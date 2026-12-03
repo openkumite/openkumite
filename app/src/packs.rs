@@ -392,6 +392,25 @@ mod tests {
         assert!(!crate::save::save_dir().join("openkumite_game").exists());
     }
 
+    /// The Virtua Fighter 4 Evolution pack converted into packs/vf4/ with `VF4_DISC` (its disc image): found, the main
+    /// game playable with it alone, nothing installed, within what the Game data screen asks for; its game root's fight
+    /// sets up.
+    #[test]
+    fn the_vf4_pack_lands_in_its_folder_and_fights() {
+        let Ok(disc) = std::env::var("VF4_DISC") else {
+            eprintln!("VF4_DISC is not set: skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("ok_packs_vf4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        run(&root, &Job::Convert(Part::Vf4, disc.into(), Vec::new()), &|_| {}, &AtomicBool::new(false)).unwrap();
+        let state = State::of(&root, Game::Vf4);
+        assert!(state.get(Part::Vf4).is_some() && state.ready() && !root.join(EXTRAS).exists());
+        assert!(size_of(&dir(Part::Vf4, &root)) <= crate::dataui::needed(Part::Vf4, Path::new("vf4.iso")));
+        kumite_vf4::setup(&game_root(&root, Game::Vf4), ["AKI", "LAU"], "ARE").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// The Tekken Tag Tournament pack converted into packs/ttt/ and found, nothing installed with it: with `TTT_DISC`
     /// (its disc image, any format).
     #[test]
