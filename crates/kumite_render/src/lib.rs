@@ -150,6 +150,9 @@ pub struct Camera {
     /// The picture's middle moved right, in halves of the original's 4:3 width (Tekken 3's PS1 projects about x
     /// 192, OFX, of the 368 it shows).
     pub x_shift: f32,
+    /// The picture's middle moved up, in halves of its height (Virtua Fighter 4's PS2 shows its 448-line frame's
+    /// middle lower).
+    pub y_shift: f32,
     /// The picture turned anticlockwise about the line of sight (radians).
     pub roll: f32,
     /// The backdrop drum's placement (world, metres) and its view-space Y scale.
@@ -242,6 +245,7 @@ impl Camera {
             fov_y,
             y_stretch: 1.0,
             x_shift: 0.0,
+            y_shift: 0.0,
             roll: 0.0,
             sky: Mat4::IDENTITY,
             sky_y_scale: 1.0,
@@ -270,7 +274,7 @@ impl Camera {
 
     /// The projection for a picture of `aspect` (width / height).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, 0.0, 0.0))
+        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, self.y_shift, 0.0))
             * Mat4::from_scale(Vec3::new(1.0, self.y_stretch, 1.0))
             * glam::camera::rh::proj::directx::perspective(self.fov_y, aspect, 0.05, 400.0)
     }

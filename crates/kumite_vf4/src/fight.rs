@@ -14,8 +14,8 @@ use ok_vf4_converter::rig;
 pub const FPS: i32 = 60;
 /// energy option table 161..401, default index -> 201 [V table, G default]
 pub const MAX_HP: i32 = 201;
-/// [G] metres between the fighters at the round's start
-pub const START_GAP: f32 = 2.4;
+/// metres between the fighters at the round's start (PCSX2 training: x -1 and +1)
+pub const START_GAP: f32 = 2.0;
 const ROUND_TIME: i32 = 30;
 const WINS: u32 = 2;
 const TAU: f32 = core::f32::consts::TAU;
@@ -426,10 +426,11 @@ impl Fight {
     }
 
     fn reset_round(&mut self, s: &Setup) {
+        // (PCSX2, training: 1P at x -1, 2P at +1, z 0)
         let gap = START_GAP / 2.0;
         let y = s.stage.floor_y;
-        self.f[0].pos = Vec3::new(0.0, y, gap);
-        self.f[1].pos = Vec3::new(0.0, y, -gap);
+        self.f[0].pos = Vec3::new(-gap, y, 0.0);
+        self.f[1].pos = Vec3::new(gap, y, 0.0);
         self.f[0].yaw = self.f[0].facing_to(self.f[1].pos);
         self.f[1].yaw = self.f[1].facing_to(self.f[0].pos);
         for i in 0..2 {
@@ -452,11 +453,12 @@ impl Fight {
         self.f.get(i).is_some() && self.play(s, i, name, false, End::Recover, st)
     }
 
-    /// Both fighters stood `gap` metres apart about the ring's centre, facing each other, the fight on.
+    /// Both fighters stood `gap` metres apart about the ring's centre (along x, as the round starts), facing each
+    /// other, the fight on.
     pub fn place(&mut self, s: &Setup, gap: f32) {
         let y = s.stage.floor_y;
-        self.f[0].pos = Vec3::new(0.0, y, gap / 2.0);
-        self.f[1].pos = Vec3::new(0.0, y, -gap / 2.0);
+        self.f[0].pos = Vec3::new(-gap / 2.0, y, 0.0);
+        self.f[1].pos = Vec3::new(gap / 2.0, y, 0.0);
         for i in 0..2 {
             let o = self.f[1 - i].pos;
             self.f[i].yaw = self.f[i].facing_to(o);

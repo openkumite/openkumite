@@ -1,6 +1,7 @@
 //! Virtua Fighter 4 Evolution's own rules, separate from the Tekken games': the fight (`fight`), the command
 //! recognizer (`ctrl`), from the pack ok_vf4_converter writes (`data`). Pure: no drawing, no sound, no clock.
 
+pub mod camera;
 pub mod ctrl;
 pub mod data;
 pub mod fight;

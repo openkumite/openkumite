@@ -30,6 +30,7 @@ pub struct Scene {
     bodies: [Body; 2],
     stage: Vec<StaticMesh>,
     camera: Camera,
+    vf4cam: Option<kumite_vf4::camera::Camera>,
 }
 
 /// The `arg` value of a command line option.
@@ -90,32 +91,36 @@ impl Scene {
             .collect();
         let fight = Fight::new(&setup);
         let camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
-        let mut scene = Self { setup, fight, bodies, stage, camera };
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None };
         scene.aim(true);
         Ok(scene)
     }
 
     pub fn step(&mut self, pads: [Buttons; 2]) {
+        let round = self.fight.round;
         self.fight.step(&self.setup, pads);
-        self.aim(false);
+        // (a new round: the camera set again)
+        self.aim(self.fight.round != round || self.fight.pt == 0 && self.fight.phase == kumite_vf4::fight::Phase::Ready);
     }
 
-    /// shortcut: the gallery's camera (behind the fighters' midpoint, 1P on the left), not yet calc_rob_camera
-    /// (0x215960); upgrade with its port
+    /// The fight camera (kumite_vf4::camera, calc_rob_camera's normal case) onto the renderer's.
     fn aim(&mut self, snap: bool) {
-        let [a, b] = [&self.fight.f[0], &self.fight.f[1]];
-        let mid = (a.pos + b.pos) * 0.5;
-        let axis = Vec3::new(b.pos.x - a.pos.x, 0.0, b.pos.z - a.pos.z);
-        let dist = axis.length();
-        let dir = if dist > 1e-3 { axis / dist } else { Vec3::X };
-        let fwd = Vec3::Y.cross(dir).normalize_or(Vec3::Z);
+        let [a, b] = [self.fight.f[0].pos, self.fight.f[1].pos];
         let floor = self.setup.stage.floor_y;
-        let mut eye = mid - fwd * (3.2 + dist * 0.75);
-        eye.y = floor + 1.35;
-        let look = Vec3::new(mid.x, floor + 0.95, mid.z);
-        let k = if snap { 1.0 } else { 0.12 };
-        self.camera.eye += (eye - self.camera.eye) * k;
-        self.camera.target += (look - self.camera.target) * if snap { 1.0 } else { 0.15 };
+        match &mut self.vf4cam {
+            Some(c) if !snap => c.step(a, b, floor, 0.1),
+            c => *c = Some(kumite_vf4::camera::Camera::new(a, b, floor)),
+        }
+        if let Some(c) = &self.vf4cam {
+            // nlPerspective (0x1c74f0): 579.4 and 534.6 pixels a unit at 45 degrees (PCSX2 state 16) into the PS2's
+            // 512-wide frame shown 4:3, across 0.865 of 1 / tan(fov / 2); up, 1.128 and the middle 0.1 lower, as
+            // PCSX2's picture of that state shows it (its frame's lines shown: shortcut, measured on the picture, not
+            // from the GS's display registers)
+            let t = 1.0 / (c.fov.to_radians() / 2.0).tan();
+            let across = 0.865 * t / 0.75;
+            (self.camera.eye, self.camera.target) = (c.eye, c.target);
+            (self.camera.fov_y, self.camera.y_stretch, self.camera.y_shift) = (2.0 * (1.0 / across).atan(), 1.128 * t / across, -0.1);
+        }
     }
 
     pub fn draw(&mut self, r: &mut Renderer) -> Result<()> {
