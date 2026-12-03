@@ -658,8 +658,10 @@ struct App {
     t4_models: Option<[usize; 2]>,
     /// `--buttons A,B` with `--screen t4`: the select screen's button (1-4) each side picked its costume with.
     t4_buttons: Option<[u8; 2]>,
-    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy).
+    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,DIST`: P1's
+    /// root (mm), facing (65536 a turn) and P2 that far, as a PCSX2 practice state has them.
     t4_practice: bool,
+    t4_start: Option<([f32; 2], u16, f32)>,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -5049,7 +5051,7 @@ impl App {
             }
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
-                fight.practice();
+                fight.practice(self.t4_start);
             }
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
             let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
@@ -10896,6 +10898,10 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
             [v.first().copied().unwrap_or(1), v.get(1).copied().unwrap_or(1)]
         }),
         t4_practice: flag("--practice"),
+        t4_start: arg("--start").and_then(|v| match v.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>().ok()?[..] {
+            [x, z, f, d] => Some(([x, z], f as u16, d)),
+            _ => None,
+        }),
         ttt_run: None,
         stage,
         intro: if flag("--no-intro") { None } else { Some(arg("--intro").and_then(|v| v.parse().ok()).unwrap_or(0)) },

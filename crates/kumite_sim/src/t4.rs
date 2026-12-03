@@ -422,7 +422,8 @@ struct Look {
 /// An effect the fight asks for this frame (0x23CAF8(kind, at)): the kind (a row of table 0x322A80), the place (mm) and the
 /// strike's direction (the attack's segment, last frame's point to this one; 0 for a move's effect at a bone).
 /// [`Spark::DUST`] is 0x242458's six puffs on the floor under `at` (their kinds by the arena), [`Spark::ATTACK`] the
-/// attacker's own effect (0x23C978: the other fighter's pictures and curves) at the place along the strike.
+/// attacker's own effect (0x23C978: the other fighter's pictures and curves) at the place along the strike,
+/// [`Spark::WALL`] 0x242628's six puffs about the hips `at` across the touched wall (its angle +0x290 in `dir[0]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spark {
     pub kind: u8,
@@ -433,6 +434,7 @@ pub struct Spark {
 impl Spark {
     pub const DUST: u8 = 0xFF;
     pub const ATTACK: u8 = 0xFE;
+    pub const WALL: u8 = 0xFD;
 }
 
 /// A Tekken 4 fighter (the fighter struct, 0x2AA2C0 / + 0xF20): its move state and its body as the fight places it.
@@ -2574,6 +2576,8 @@ impl Fighter {
             }
             // dust about my hips on the floor (0x1C1F60: 0x242458; the sound 0x221880 not yet)
             0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] }),
+            // a wall's dust across it about my hips (0x1C1FA0: 0x242628 by the touched wall's angle +0x290)
+            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0] }),
             // the effects at bone p (0x1C1770..0x1C18F0, table 0x30C970): 0x0E a hit's (kinds 0, 1), 0x0F kinds 7, 8,
             // 0x10 kind 9 (the dust), 0x11 kind 5 (a guard's); 0x1B kind p & 0xFF at bone p >> 8; no direction
             // shortcut: 0x10's floor test (0x186C28 by the bone 0x10 / 0x14), 0x1A's point (0x1A8B88) and 0x0C / 0x0D's
