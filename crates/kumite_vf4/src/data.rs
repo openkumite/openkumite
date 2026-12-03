@@ -132,6 +132,8 @@ pub struct Event {
 #[derive(Clone, Debug, Default)]
 pub struct Move {
     pub id: u32,
+    /// the motion header's flags (F+0x310)
+    pub flags: u32,
     pub hit_start: Option<i32>,
     pub hit_end: Option<i32>,
     pub recovery_end: Option<i32>,
@@ -153,7 +155,7 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
     for m in v["mothead"]["motions"].as_array().context("no move records")? {
         let name = m["name"].as_str().unwrap_or_default().to_string();
         let id = m["global_id"].as_u64().unwrap_or(0) as u32;
-        let mut rec = Move { id, ..Move::default() };
+        let mut rec = Move { id, flags: num(&m["flags"]).unwrap_or(0) as u32, ..Move::default() };
         for s in m["setup"].as_array().into_iter().flatten() {
             match s["type"].as_u64() {
                 Some(1) => (rec.hit_start, rec.hit_end, rec.recovery_end) = (Some(int(s, "hit_start")), Some(int(s, "hit_end")), Some(int(s, "recovery_end"))),

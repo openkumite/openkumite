@@ -7,7 +7,7 @@
 
 use crate::ctrl::{self, Request, Script, Vm};
 use crate::data::{Common, Fighter as Data, Motion, Move};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use libm::{atan2f, cosf, sinf, sqrtf};
 use ok_vf4_converter::rig;
 
@@ -110,6 +110,40 @@ pub struct Mot {
     root_prev: [f32; 3],
     /// played in the other stance (F+0x306 & 0x10: `mot_calc_mirror`)
     pub mirror: bool,
+    /// the frames after a motion change, blended from the pose before it
+    blend: Option<Blend>,
+}
+
+/// Evolution's frame smoothing at a motion change (`smooth_before_init` 0x2aac10: F+0x392 | 5, F+0x3bc = 0,
+/// F+0x3c4 = the frames): every node's matrix moves from the pose shown before the change to the motion's own by `w`,
+/// which `mot_calc_ctrl` 0x2ac330 raises by 1 / frames each frame before the pose is made.
+#[derive(Clone, Debug)]
+struct Blend {
+    w: f32,
+    frames: f32,
+    /// the motion's root at its frame 0: where the blended root starts
+    root0: [f32; 3],
+    /// the nodes shown before the change, moved onto the new motion's anchor
+    from: Box<[Mat4; 47]>,
+}
+
+/// One node's smoothing (`mhara_fsmooth_on` 0x2aaa20, `rotate_smooth_mat` 0x2aad20): the matrix's first two rows and
+/// its place by `w` from the saved one's, the rows made orthonormal again (a, then (a x b) x a, a x b).
+fn smooth_node(saved: &Mat4, cur: &Mat4, w: f32) -> Mat4 {
+    let row = |m: &Mat4, r: usize| Vec3::new(m.x_axis[r], m.y_axis[r], m.z_axis[r]);
+    let unit = |v: Vec3| {
+        let l = sqrtf(v.dot(v));
+        if l > 1.192_092_9e-7 {
+            v / l
+        } else {
+            v
+        }
+    };
+    let a = unit(row(cur, 0) * w + row(saved, 0) * (1.0 - w));
+    let c = a.cross(row(cur, 1) * w + row(saved, 1) * (1.0 - w));
+    let (b, c) = (unit(c.cross(a)), unit(c));
+    let t = cur.w_axis.truncate() * w + saved.w_axis.truncate() * (1.0 - w);
+    Mat4::from_cols(Vec4::new(a.x, b.x, c.x, 0.0), Vec4::new(a.y, b.y, c.y, 0.0), Vec4::new(a.z, b.z, c.z, 0.0), t.extend(1.0))
 }
 
 /// A fighter's state.
@@ -129,6 +163,8 @@ pub struct Fighter {
     pub hp: i32,
     pub wins: u32,
     pub mot: Mot,
+    /// the motion nodes shown last frame (character space) and its root: a motion change blends from them
+    shown: Option<Box<([Mat4; 47], [f32; 3])>>,
     /// the stance the next motion is played in (F+0x306 & 8: Brad starts in it, `rob_open` 0x20f694; a motion's
     /// timeline type 6, `pp_mirror`, turns it over; `set_motion_main` 0x200490 plays the next motion by it)
     pub stance: bool,
@@ -298,10 +334,10 @@ impl Setup {
         self.fighters.get(i)?.basic.get(row)?.as_deref().filter(|n| self.motion(i, n).is_some())
     }
 
-    /// The joints' world matrices of fighter `f` (its placement on the stage) this frame, in the rig's joint order.
-    pub fn pose(&self, i: usize, f: &Fighter) -> Vec<Mat4> {
-        let Some(d) = self.fighters.get(i) else { return Vec::new() };
-        let Some((m, _)) = self.motion(i, &f.mot.name) else { return Vec::new() };
+    /// The motion nodes of fighter `f` this frame (character space, blended after a motion change) and its root.
+    fn nodes(&self, i: usize, f: &Fighter) -> Option<(rig::Posed, [f32; 3])> {
+        let d = self.fighters.get(i)?;
+        let (m, _) = self.motion(i, &f.mot.name)?;
         let frame = f.mot.f.min((m.frames.max(1) - 1) as f32);
         // shortcut: the rig's trig is the host's (std sinf / atan2f), not detmath: VF4 has no online play yet; port
         // rig.rs onto libm before it does
@@ -309,10 +345,35 @@ impl Setup {
         if f.mot.mirror {
             rig::mirror(&mut v);
         }
-        let posed = rig::pose_sampled(d.skeleton, &v);
+        let mut posed = rig::pose_sampled(d.skeleton, &v);
+        let mut root = m.root(frame, f.mot.mirror);
+        if let Some(b) = &f.mot.blend {
+            root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
+            // (the final pass, mot_recalc_rot_loop 0x2a78f0, makes each node on its parent's blended matrix)
+            let cur = posed.nodes.map(|n| Mat4::from_cols_array(&n));
+            let mut out = cur;
+            out[0] = smooth_node(&b.from[0], &cur[0], b.w);
+            for (p, children) in rig::LINKS {
+                let back = out[p] * cur[p].inverse();
+                for &c in children {
+                    out[c] = smooth_node(&b.from[c], &(back * cur[c]), b.w);
+                }
+            }
+            // the wrists' twist frames ride on their forearms (nodes 11, 19)
+            for (t, n) in [(&mut posed.tekubi_l, 11), (&mut posed.tekubi_r, 19)] {
+                *t = (out[n] * cur[n].inverse() * Mat4::from_cols_array(t)).to_cols_array();
+            }
+            posed.nodes = out.map(|n| n.to_cols_array());
+        }
+        Some((posed, root))
+    }
+
+    /// The joints' world matrices of fighter `f` (its placement on the stage) this frame, in the rig's joint order.
+    pub fn pose(&self, i: usize, f: &Fighter) -> Vec<Mat4> {
+        let Some(d) = self.fighters.get(i) else { return Vec::new() };
+        let Some((posed, root)) = self.nodes(i, f) else { return Vec::new() };
         let joints: Vec<rig::JointIn> = d.joints.iter().map(|j| rig::JointIn { name: &j.name, inv_bind: j.inv_bind, parent: j.parent }).collect();
         let worlds = rig::joint_worlds(&joints, &posed);
-        let root = m.root(frame, f.mot.mirror);
         // on the ground the anchor follows the root over the floor; in the air the root is the anchor
         let lift = if f.air { root[1] } else { 0.0 };
         let place = Mat4::from_translation(f.pos) * Mat4::from_rotation_y(f.yaw) * Mat4::from_translation(Vec3::new(-root[0], -lift, -root[2]));
@@ -336,7 +397,8 @@ impl Fighter {
             combo: 0,
             hp: MAX_HP,
             wins: 0,
-            mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3], mirror: false },
+            mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3], mirror: false, blend: None },
+            shown: None,
             stance: false,
             state: State::Stand,
             pad: 0,
@@ -417,11 +479,25 @@ impl Fight {
         let len = m.frames.max(1) as i32;
         let mirror = self.f[i].stance;
         let root = m.root(0.0, mirror);
+        // the blend's frames (smooth_before_init): 4 into the stance, 5 for a motion with flags 0x4000, else 7
+        let frames = if s.basic(i, 0) == Some(name) {
+            4.0
+        } else if s.info(i, name).is_some_and(|m| m.flags & 0x4000 != 0) {
+            5.0
+        } else {
+            7.0
+        };
+        // (the anchor F+0x80 moves so that the new motion's first root is where the hips are: PCSX2, Akira's kick after
+        // his stance, anchor = hips + its root's 0.069 back; the pose shown moved onto it)
+        let blend = self.f[i].shown.as_ref().map(|sh| {
+            let step = Mat4::from_translation(Vec3::new(root[0] - sh.1[0], 0.0, root[2] - sh.1[2]));
+            Blend { w: 0.0, frames, root0: root, from: Box::new(sh.0.map(|n| step * n)) }
+        });
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
         f.damage = damage;
         f.recovery = None;
-        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root, mirror };
+        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root, mirror, blend };
         if !f.air {
             f.gmul = 1.0;
         }
@@ -867,8 +943,23 @@ impl Fight {
         } else {
             t = t.min(last);
         }
-        let now = m.root(t, f.mot.mirror);
-        let mut d = if wrapped {
+        // the blend after a motion change moves on (mot_calc_ctrl: F+0x3bc += 1 / F+0x3c4, then the pose), the root by it
+        if let Some(b) = &mut f.mot.blend {
+            b.w += 1.0 / b.frames;
+        }
+        if f.mot.blend.as_ref().is_some_and(|b| b.w >= 1.0) {
+            f.mot.blend = None;
+        }
+        let mut now = m.root(t, f.mot.mirror);
+        let mut d = if let Some(b) = &mut f.mot.blend {
+            // (a loop wrapping inside the blend: its start where its end was)
+            if wrapped {
+                let (end, st) = (m.root(last, f.mot.mirror), m.root(0.0, f.mot.mirror));
+                b.root0 = [0, 1, 2].map(|k| b.root0[k] + (end[k] - st[k]) * b.w / (1.0 - b.w));
+            }
+            now = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + now[k] * b.w);
+            [0, 1, 2].map(|k| now[k] - f.mot.root_prev[k])
+        } else if wrapped {
             let end = m.root(last, f.mot.mirror);
             let st = m.root(0.0, f.mot.mirror);
             [0, 1, 2].map(|k| end[k] - f.mot.root_prev[k] + now[k] - st[k])
@@ -947,6 +1038,7 @@ impl Fight {
     /// the live attack's mask.
     fn build(&mut self, s: &Setup, i: usize) {
         let joints = s.pose(i, &self.f[i]);
+        self.f[i].shown = s.nodes(i, &self.f[i]).map(|(p, r)| Box::new((p.nodes.map(|n| Mat4::from_cols_array(&n)), r)));
         let d = &s.fighters[i];
         let info = s.info(i, &self.f[i].mot.name);
         let f = &mut self.f[i];
@@ -1431,20 +1523,10 @@ impl Fight {
         }
         let flat = |f: &Fighter| matches!(f.state, State::Falling | State::Thrown);
         let lying = |f: &Fighter| matches!(f.state, State::Down | State::Landed | State::Rising);
-        let atk = |f: &Fighter| matches!(f.state, State::Attack | State::Throw);
+        // (an attacker is pushed as much as its victim: PCSX2, Akira's jab on Brad moves both anchors F+0x80 apart)
         let who = if flat(a) || flat(b) {
             if flat(a) {
                 if flat(b) {
-                    3
-                } else {
-                    2
-                }
-            } else {
-                1
-            }
-        } else if atk(a) || atk(b) {
-            if atk(a) {
-                if atk(b) {
                     3
                 } else {
                     2
