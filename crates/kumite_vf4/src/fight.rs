@@ -172,7 +172,8 @@ pub struct Fighter {
     pub pad: u32,
     pub crouch: bool,
     guarding: bool,
-    stun: i32,
+    /// the lock (F+0x12): frames until a reaction frees the fighter
+    pub stun: i32,
     hit_done: bool,
     throw_hit: bool,
     pub back_turned: bool,
@@ -1219,12 +1220,13 @@ impl Fight {
     }
 
     /// The attacker's recovery end by its attack's result (0 guarded, 1 hit, 2 counter hit): the type 4 record's
-    /// own when not -1, clamped below recovery_end and to the next frame at least.
+    /// own when not -1, clamped below the motion's length (`smd_attack_sub` 0x1ff860: F+0x2d2, `set_mot_dat`'s frame
+    /// count; PCSX2: Jacky's 6P guarded recovers on 38, past its recovery_end 36) and to the next frame at least.
     fn result_recovery(&mut self, a: usize, info: &Move, result: usize) {
-        let (Some(w), Some(end)) = (info.windows, info.recovery_end) else { return };
+        let Some(w) = info.windows else { return };
         let Some(&v) = w.recovery.get(result).filter(|&&v| v >= 0) else { return };
         let f = &mut self.f[a];
-        f.recovery = Some(v.min(end - 1).max(f.mot.f as i32 + 1));
+        f.recovery = Some(v.min(f.mot.len - 1).max(f.mot.f as i32 + 1));
     }
 
     /// The outcome of a hit (0x144678).
@@ -1261,9 +1263,12 @@ impl Fight {
             dmg = (dmg as f32 * 0.8).round() as i32;
         }
         let ko = self.f[v].hp <= dmg;
-        // (Evolution's knockdown bit 0x200, not VF4's 0x400 [G, PCSX2: Akira's K, flags 0x601, knocks a standing
-        // dummy down; his KOBOKU, 0x414, does not])
-        let kd = (dmg >= 30 && fl & 0x8000 == 0) || fl & (0x200 | 0x80 | 0x800) != 0 || (fl & (0x4000_0000 | 0x1000) != 0 && counter == 2) || (fl & 0x10_0000 != 0 && counter == 1) || airborne || ko;
+        // down (`rcc_attack_hit_sub` 0x1f9aa0, efc_type = type 3 @0xc): none when the flag staggers this counter
+        // (0x4000_0000 full, 0x10_0000 minor), else 0x400, 0x1000 on a full counter, 0x800, or 30 damage without 0x8000
+        // (PCSX2: Lau's, Shun's and Pai's K, 0x601 / 0x416, knock the standing dummy down; Jacky's, 0x8201, do not).
+        // shortcut: efc_type2 (@0x10) and the victim's F+0x1d0 / F+0x20 0x100_0000 cases are not in the pack yet
+        let staggers = (fl & 0x4000_0000 != 0 && counter == 2) || (fl & 0x10_0000 != 0 && counter == 1);
+        let kd = airborne || ko || (!staggers && (fl & (0x400 | 0x800) != 0 || (fl & 0x1000 != 0 && counter == 2) || (dmg >= 30 && fl & 0x8000 == 0)));
         let crouch = self.f[v].crouch;
         let c = usize::from(crouch);
         let group = if ko {
@@ -1292,21 +1297,16 @@ impl Fight {
         vf.flash = 10;
         vf.crouch = false;
         self.result_recovery(a, &info, if counter == 2 { 2 } else { 1 });
-        // hit stun (0x146e40)
-        // (t = the attacker's recovery end as the result set it, less its frame: charlogic.md 2.1.0)
-        let rec_end = self.f[a].recovery.or(info.recovery_end).unwrap_or(self.f[a].mot.len);
-        let rem = rec_end - self.f[a].mot.f as i32;
+        // hit stun (`set_dc_HIT` 0x1f68b0): type 4's, else damage x 4 / 5 + 8, at least the recovery left after the
+        // first active frame when u16 8 & 2 (F+0x2d8 - F+0x2d4). Its clamps to the attacker's recovery left (+6 / -2)
+        // are off under the flag word 0x737f90's 0x2000_0000 (PCSX2: Shun's 2K locks 16 where they give 24).
         let w = info.windows.unwrap_or_default();
         let mut stun = if counter == 2 { w.counter } else { w.hit };
         if stun == 0 || atk.opt & 2 != 0 {
             stun = dmg * 4 / 5 + 8;
             if atk.opt & 2 != 0 {
-                stun = stun.max(info.recovery_end.unwrap_or(0) - info.hit_start.unwrap_or(0));
-            } else {
-                stun = stun.min(rem + 6);
-                if atk.opt & 1 == 0 {
-                    stun = stun.max(rem - 2);
-                }
+                let rec_end = self.f[a].recovery.or(info.recovery_end).unwrap_or(self.f[a].mot.len);
+                stun = stun.max(rec_end - info.hit_start.unwrap_or(0));
             }
         }
         let down = kd || ko;
@@ -1316,7 +1316,8 @@ impl Fight {
         }
         let name = name.unwrap_or_default();
         self.play(s, v, &name, false, End::Fall, Some(if down { State::Falling } else { State::Hitstun }));
-        self.f[v].stun = if down { 0 } else { stun };
+        // (rcc_set_down sets the lock too: set_dc_HIT's)
+        self.f[v].stun = stun;
         // hitstop counter (no freeze: it only gates throws, escapes and the CPU) (0x147160)
         self.hs = self.hs.max((stun + 3).min(34));
         // the reaction starts facing the attacker (+0x2a4)

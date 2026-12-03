@@ -103,8 +103,9 @@ fn moves_hit_as_on_the_ps2() {
 
 /// The advantage rows PCSX2 measured (ok_vf4_converter's tests/evo_ps2_moves.json "advantage": hit and guard, the
 /// move started at 0.9 m from a standing or guarding dummy): the contact on the PS2's frame, the victim's lock and
-/// the advantage (the victim's first free frame less the attacker's) the PS2's. Counter hits need the dummy attacking
-/// (not here); a string's later contacts are left out.
+/// the advantage (the victim's first free frame less the attacker's) the PS2's; a hit the PS2 does not answer with a
+/// plain stun (advantage null) knocks ours down with the PS2's lock (rcc_set_down's F+0x12). Counter hits need the
+/// dummy attacking (not here); a string's later contacts are left out.
 #[test]
 fn locks_and_advantage_are_the_ps2s() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
@@ -125,16 +126,21 @@ fn locks_and_advantage_are_the_ps2s() {
             all += 1;
             let mut f = Fight::new(&s);
             f.place(&s, 0.9);
-            let g = Buttons { g: mode == "guard", ..Buttons::default() };
+            // (the dummy's "guard all" crouches under a low: levels 3, 5, 12 hit a standing guard)
+            let low = s.fighters[0].moves.get(&name).and_then(|m| m.attack).is_some_and(|a| matches!(a.hit_level, 3 | 5 | 12));
+            let g = Buttons { g: mode == "guard", down: mode == "guard" && low, ..Buttons::default() };
             for _ in 0..5 {
                 f.step(&s, [Buttons::default(), g]);
             }
-            let (start, mut contact, mut a_free, mut v_free) = (f.frame, None, None, None);
+            let (start, mut contact, mut a_free, mut v_free, mut down) = (f.frame, None, None, None, None);
             f.start(&s, 0, &name);
             for _ in 0..90 {
                 f.step(&s, [Buttons::default(), g]);
                 let t = (f.frame - start) as i32;
                 let stunned = matches!(f.f[1].state, State::Hitstun | State::Blockstun);
+                if contact.is_none() && f.f[1].state == State::Falling {
+                    (contact, down) = (Some(t), Some(f.f[1].stun));
+                }
                 if contact.is_none() && stunned {
                     contact = Some(t);
                 }
@@ -145,7 +151,10 @@ fn locks_and_advantage_are_the_ps2s() {
                     a_free = Some(t);
                 }
             }
-            let got = contact.zip(v_free).zip(a_free).map(|((c, v), a)| (c, v - c - 1, adv.map(|_| v - a)));
+            let got = match down {
+                Some(l) if mode == "hit" && adv.is_none() => contact.map(|c| (c, l, None)),
+                _ => contact.zip(v_free).zip(a_free).map(|((c, v), a)| (c, v - c - 1, adv.map(|_| v - a))),
+            };
             if got != Some((c, lock, adv)) {
                 off.push(format!("{dir} {name} {mode}: ours (contact, lock, advantage) {got:?}, PS2 ({c}, {lock}, {adv:?})"));
             }
