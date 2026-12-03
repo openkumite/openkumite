@@ -155,6 +155,8 @@ pub struct Fighter {
     pub flash: i32,
     /// the reactions' damage trail of the HUD
     pub hp_trail: f32,
+    /// the attack's recovery end as its result set it (type 4 @0x10 / 12 / 14), else the type 1 record's
+    recovery: Option<i32>,
     /// the attack's damage as set at its start (setup type 11's, by distance; else the type 3 record's)
     damage: Option<i32>,
 }
@@ -353,6 +355,7 @@ impl Fighter {
             flash: 0,
             hp_trail: MAX_HP as f32,
             damage: None,
+            recovery: None,
         }
     }
 
@@ -406,6 +409,7 @@ impl Fight {
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
         f.damage = damage;
+        f.recovery = None;
         f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root };
         if !f.air {
             f.gmul = 1.0;
@@ -661,8 +665,8 @@ impl Fight {
         }
         // an attack's recovery over (type 1 recovery_end), the attacker acts again; its motion plays on to its end
         // otherwise (charlogic.md 2.1.0)
-        let rec = s.info(i, &self.f[i].mot.name).and_then(|m| m.recovery_end);
         let f = &mut self.f[i];
+        let rec = f.recovery.or_else(|| s.info(i, &f.mot.name).and_then(|m| m.recovery_end));
         if matches!(f.state, State::Attack | State::Throw) && rec.is_some_and(|r| f.mot.f as i32 >= r) {
             f.state = if f.crouch { State::Crouch } else { State::Stand };
         }
@@ -1102,6 +1106,15 @@ impl Fight {
         Vec3::new(dir.x * h, vy, dir.z * h)
     }
 
+    /// The attacker's recovery end by its attack's result (0 guarded, 1 hit, 2 counter hit): the type 4 record's
+    /// own when not -1, clamped below recovery_end and to the next frame at least.
+    fn result_recovery(&mut self, a: usize, info: &Move, result: usize) {
+        let (Some(w), Some(end)) = (info.windows, info.recovery_end) else { return };
+        let Some(&v) = w.recovery.get(result).filter(|&&v| v >= 0) else { return };
+        let f = &mut self.f[a];
+        f.recovery = Some(v.min(end - 1).max(f.mot.f as i32 + 1));
+    }
+
     /// The outcome of a hit (0x144678).
     fn apply_hit(&mut self, s: &Setup, a: usize) {
         let v = 1 - a;
@@ -1136,7 +1149,9 @@ impl Fight {
             dmg = (dmg as f32 * 0.8).round() as i32;
         }
         let ko = self.f[v].hp <= dmg;
-        let kd = (dmg >= 30 && fl & 0x8000 == 0) || fl & (0x400 | 0x80 | 0x800) != 0 || (fl & (0x4000_0000 | 0x1000) != 0 && counter == 2) || (fl & 0x10_0000 != 0 && counter == 1) || airborne || ko;
+        // (Evolution's knockdown bit 0x200, not VF4's 0x400 [G, PCSX2: Akira's K, flags 0x601, knocks a standing
+        // dummy down; his KOBOKU, 0x414, does not])
+        let kd = (dmg >= 30 && fl & 0x8000 == 0) || fl & (0x200 | 0x80 | 0x800) != 0 || (fl & (0x4000_0000 | 0x1000) != 0 && counter == 2) || (fl & 0x10_0000 != 0 && counter == 1) || airborne || ko;
         let crouch = self.f[v].crouch;
         let c = usize::from(crouch);
         let group = if ko {
@@ -1164,8 +1179,10 @@ impl Fight {
         vf.hp = (vf.hp - dmg).max(0);
         vf.flash = 10;
         vf.crouch = false;
+        self.result_recovery(a, &info, if counter == 2 { 2 } else { 1 });
         // hit stun (0x146e40)
-        let rec_end = info.recovery_end.unwrap_or(self.f[a].mot.len);
+        // (t = the attacker's recovery end as the result set it, less its frame: charlogic.md 2.1.0)
+        let rec_end = self.f[a].recovery.or(info.recovery_end).unwrap_or(self.f[a].mot.len);
         let rem = rec_end - self.f[a].mot.f as i32;
         let w = info.windows.unwrap_or_default();
         let mut stun = if counter == 2 { w.counter } else { w.hit };
@@ -1293,6 +1310,7 @@ impl Fight {
             };
             stun = stun.clamp(10, 26);
         }
+        self.result_recovery(a, info, 0);
         if (lvl == 2 || lvl == 4) && crouch && fl & 0x2_0000 != 0 {
             self.f[v].hp = (self.f[v].hp - dmg / 2).max(1);
         }

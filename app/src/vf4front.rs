@@ -182,11 +182,19 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut scene = Scene::load(&r, root, args)?;
     let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
-    // (`--clip DIR`: every frame's picture there too, NNNN.png)
+    // (`--clip DIR`: every frame's picture there too, NNNN.png; `--training`: the fight on from the first frame, as
+    // Training FREE; `--trace FILE`: every frame's motions, places and camera, as JSON lines)
     let clip = arg(args, "--clip").map(std::path::PathBuf::from);
+    if args.iter().any(|a| a == "--training") {
+        scene.fight.place(&scene.setup, kumite_vf4::fight::START_GAP);
+    }
+    let mut trace = String::new();
     for t in 0..frames {
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
+        let f = |i: usize| serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "pos": scene.fight.f[i].pos.to_array()});
+        let cam = scene.vf4cam.as_ref().map(|c| (c.eye.to_array(), c.target.to_array()));
+        trace += &format!("{}\n", serde_json::json!({"t": t, "f": [f(0), f(1)], "eye": cam.map(|c| c.0), "target": cam.map(|c| c.1)}));
         if let Some(dir) = &clip {
             scene.draw(&mut r)?;
             std::fs::create_dir_all(dir)?;
@@ -198,6 +206,9 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     }
     for l in &scene.fight.log {
         log::info!("{l}");
+    }
+    if let Some(path) = arg(args, "--trace") {
+        std::fs::write(&path, trace).with_context(|| format!("writing {path}"))?;
     }
     scene.draw(&mut r)?;
     crate::write_png(out, &r.capture()?)

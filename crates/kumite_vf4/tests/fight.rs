@@ -11,6 +11,16 @@ fn setup(dirs: [&str; 2], stage: &str) -> Option<kumite_vf4::fight::Setup> {
     Some(kumite_vf4::setup(std::path::Path::new(&root), dirs, stage).unwrap())
 }
 
+/// The pack's fighter folder of a motion bank's code (the PS2 measurements name the banks).
+fn dir_of(code: &str) -> &str {
+    match code {
+        "WLF" => "WOL",
+        "LEI" => "BOZ",
+        "VAN" => "BLK",
+        c => c,
+    }
+}
+
 /// Akira's jab (P) on a standing Lau: it hits once on its first active frame for MOTHEAD's damage, Lau reacts; the
 /// same inputs give the same fight (hash) twice.
 #[test]
@@ -55,8 +65,9 @@ fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
-    for (dir, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage") {
-        let s = setup([dir, "LAU"], "ARE").unwrap();
+    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage") {
+        let dir = dir_of(code);
+        let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
         for r in rows.as_array().unwrap() {
             let (id, frame, damage) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_i64().unwrap() as i32);
             let name = s.fighters[0].names.get(&id).cloned().unwrap();
@@ -90,36 +101,55 @@ fn moves_hit_as_on_the_ps2() {
     assert_eq!(ok, all, "{off:#?}");
 }
 
-/// The advantage rows PCSX2 measured for Akira's jab (AKI_PU_01_VFX, contact on frame 12): the victim's lock is 17
-/// on a hit and 13 guarded, the victim acting again on frame 12 + lock + 1; the attacker from frame 25 (recovery_end
-/// 24 + 1): +5 and +1.
+/// The advantage rows PCSX2 measured (ok_vf4_converter's tests/evo_ps2_moves.json "advantage": hit and guard, the
+/// move started at 0.9 m from a standing or guarding dummy): the contact on the PS2's frame, the victim's lock and
+/// the advantage (the victim's first free frame less the attacker's) the PS2's. Counter hits need the dummy attacking
+/// (not here); a string's later contacts are left out.
 #[test]
-fn the_jabs_lock_and_advantage_are_the_ps2s() {
-    let Some(s) = setup(["AKI", "LAU"], "ARE") else { return };
-    for (guard, lock, adv) in [(false, 17, 5), (true, 13, 1)] {
-        let mut f = Fight::new(&s);
-        f.place(&s, 0.9);
-        let g = Buttons { g: guard, ..Buttons::default() };
-        for _ in 0..5 {
-            f.step(&s, [Buttons::default(), g]);
+fn locks_and_advantage_are_the_ps2s() {
+    let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let (mut all, mut off) = (0, Vec::new());
+    for (code, rows) in ps2["advantage"].as_object().unwrap() {
+        let dir = dir_of(code);
+        let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
+        for r in rows.as_array().unwrap() {
+            // (the advantage where it was measured, else the lock alone)
+            let (Some(c), Some(lock)) = (r[2].as_i64(), r[3].as_i64()) else { continue };
+            let (id, mode, c, lock, adv) = (r[0].as_u64().unwrap() as u32, r[1].as_str().unwrap(), c as i32, lock as i32, r[4].as_i64().map(|a| a as i32));
+            let name = s.fighters[0].names.get(&id).cloned().unwrap();
+            let first = s.fighters[0].moves.get(&name).and_then(|m| m.hit_start);
+            if mode == "counter" || first != Some(c) {
+                continue;
+            }
+            all += 1;
+            let mut f = Fight::new(&s);
+            f.place(&s, 0.9);
+            let g = Buttons { g: mode == "guard", ..Buttons::default() };
+            for _ in 0..5 {
+                f.step(&s, [Buttons::default(), g]);
+            }
+            let (start, mut contact, mut a_free, mut v_free) = (f.frame, None, None, None);
+            f.start(&s, 0, &name);
+            for _ in 0..90 {
+                f.step(&s, [Buttons::default(), g]);
+                let t = (f.frame - start) as i32;
+                let stunned = matches!(f.f[1].state, State::Hitstun | State::Blockstun);
+                if contact.is_none() && stunned {
+                    contact = Some(t);
+                }
+                if contact.is_some() && v_free.is_none() && !stunned {
+                    v_free = Some(t);
+                }
+                if a_free.is_none() && !matches!(f.f[0].state, State::Attack | State::Throw) {
+                    a_free = Some(t);
+                }
+            }
+            let got = contact.zip(v_free).zip(a_free).map(|((c, v), a)| (c, v - c - 1, adv.map(|_| v - a)));
+            if got != Some((c, lock, adv)) {
+                off.push(format!("{dir} {name} {mode}: ours (contact, lock, advantage) {got:?}, PS2 ({c}, {lock}, {adv:?})"));
+            }
         }
-        let (start, mut contact, mut a_free, mut v_free) = (f.frame, None, None, None);
-        f.start(&s, 0, "AKI_PU_01_VFX");
-        for _ in 0..60 {
-            f.step(&s, [Buttons::default(), g]);
-            let t = (f.frame - start) as i32;
-            if contact.is_none() && matches!(f.f[1].state, State::Hitstun | State::Blockstun) {
-                contact = Some(t);
-            }
-            if contact.is_some() && v_free.is_none() && !matches!(f.f[1].state, State::Hitstun | State::Blockstun) {
-                v_free = Some(t);
-            }
-            if a_free.is_none() && !matches!(f.f[0].state, State::Attack) {
-                a_free = Some(t);
-            }
-        }
-        let (c, a, v) = (contact.unwrap(), a_free.unwrap(), v_free.unwrap());
-        assert_eq!((c, v - c), (12, lock + 1), "guard {guard}");
-        assert_eq!(v - a, adv, "guard {guard}: advantage");
     }
+    assert!(all >= 28 && off.is_empty(), "{all} rows; {off:#?}");
 }

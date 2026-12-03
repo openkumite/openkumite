@@ -113,6 +113,9 @@ pub struct Windows {
     pub hit: i32,
     pub counter: i32,
     pub grow: f32,
+    /// i16 @0x10 / @0x12 / @0x14: the attacker's own recovery end when guarded / hit / counter-hit (-1: keep
+    /// recovery_end; `rcc_attack_result_follow2` 0x1fa3c0)
+    pub recovery: [i32; 3],
 }
 
 /// A timeline event (MOTHEAD's frame-keyed records).
@@ -173,7 +176,10 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
                         flags: num(&s["flags"]).unwrap_or(0) as u32,
                     })
                 }
-                Some(4) => rec.windows = Some(Windows { guard: int(s, "u16_0"), hit: int(s, "u16_2"), counter: int(s, "u16_4"), grow: f(s, "f32_8") }),
+                Some(4) => {
+                    let w = |k: &str| s[k].as_i64().unwrap_or(-1) as i32;
+                    rec.windows = Some(Windows { guard: int(s, "u16_0"), hit: int(s, "u16_2"), counter: int(s, "u16_4"), grow: f(s, "f32_8"), recovery: [w("w16"), w("w18"), w("w20")] })
+                }
                 Some(11) => rec.by_distance = Some((int(s, "damage_a"), int(s, "damage_b"), f(s, "dist_a"), f(s, "dist_b"), f(s, "dist_c"))),
                 Some(6) if rec.throw.is_none() => rec.throw = Some((s["victim_motion"]["id"].as_u64().unwrap_or(0) as u32, int(s, "damage"))),
                 _ => {}
