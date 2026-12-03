@@ -1,0 +1,295 @@
+//! Virtua Fighter 4 Evolution as the main game: a fight (Training FREE: P2 a standing dummy unless a pad or a
+//! script drives it) of two of its fighters on one of its stages, by kumite_vf4's rules, drawn from the pack's
+//! models; in a window, or headless (`--shot FILE.png --frames N`). Options: `--player DIR`, `--opponent DIR`
+//! (AKI, LAU, ...), `--stage CODE` (ARE, NYC, ...), `--p1 SCRIPT`, `--p2 SCRIPT` (`r*30,p,n*40`: l r u d g p k n
+//! held for so many frames), `--vs` (P2 on the second set of keys).
+
+use anyhow::{Context, Result};
+use glam::{Mat4, Vec3};
+use kumite_assets::vf4::{Blend, Model};
+use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
+use kumite_vf4::fight::{Buttons, Fight, Setup};
+use std::path::Path;
+use std::sync::Arc;
+
+/// One drawn part of a fighter: its mesh on the fighter's bones, its hand-shape group (`hand_l_3`...).
+struct Piece {
+    model: SkinnedModel,
+    group: Option<String>,
+}
+
+/// A fighter's model: its parts, and for each skin joint the rig joint posing it and its inverse bind.
+struct Body {
+    pieces: Vec<Piece>,
+    joints: Vec<(usize, Mat4)>,
+}
+
+pub struct Scene {
+    setup: Setup,
+    pub fight: Fight,
+    bodies: [Body; 2],
+    stage: Vec<StaticMesh>,
+    camera: Camera,
+}
+
+/// The `arg` value of a command line option.
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Texture> {
+    match &p.texture {
+        Some(t) if p.tiled => r.texture_tiled(t.width, t.height, &t.rgba),
+        Some(t) => r.texture(t.width, t.height, &t.rgba),
+        None => r.texture(1, 1, &p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)),
+    }
+}
+
+fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
+    let joints = model.joints.iter().zip(&model.inverse_bind).map(|(name, ib)| (rig.iter().position(|j| &j.name == name).unwrap_or(0), *ib)).collect();
+    let pieces = model
+        .parts
+        .iter()
+        .filter(|p| !p.indices.is_empty())
+        .map(|p| {
+            let v: Vec<SkinVertex> = p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
+            // (the blended parts drawn after the others)
+            let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
+            Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone() }
+        })
+        .collect();
+    Body { pieces, joints }
+}
+
+impl Scene {
+    pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
+        let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
+        let p2 = arg(args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
+        let stage = arg(args, "--stage").unwrap_or_else(|| "ARE".into()).to_uppercase();
+        let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
+        let m = kumite_vf4::manifest(root)?;
+        let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
+        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints)));
+        let [a, b] = bodies;
+        let bodies = [a?, b?];
+        let file = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(&stage)).and_then(|s| s["file"].as_str()).context("no such stage")?;
+        let st = model(&root.join(file))?;
+        let stage = st
+            .parts
+            .iter()
+            .filter(|p| !p.indices.is_empty())
+            .map(|p| {
+                let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0; 4] }).collect();
+                let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
+                match p.blend {
+                    Blend::Add => mesh.blended(1),
+                    Blend::Blend => mesh.blended(3),
+                    Blend::Opaque | Blend::Cut => mesh,
+                }
+            })
+            .collect();
+        let fight = Fight::new(&setup);
+        let camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        let mut scene = Self { setup, fight, bodies, stage, camera };
+        scene.aim(true);
+        Ok(scene)
+    }
+
+    pub fn step(&mut self, pads: [Buttons; 2]) {
+        self.fight.step(&self.setup, pads);
+        self.aim(false);
+    }
+
+    /// shortcut: the gallery's camera (behind the fighters' midpoint, 1P on the left), not yet calc_rob_camera
+    /// (0x215960); upgrade with its port
+    fn aim(&mut self, snap: bool) {
+        let [a, b] = [&self.fight.f[0], &self.fight.f[1]];
+        let mid = (a.pos + b.pos) * 0.5;
+        let axis = Vec3::new(b.pos.x - a.pos.x, 0.0, b.pos.z - a.pos.z);
+        let dist = axis.length();
+        let dir = if dist > 1e-3 { axis / dist } else { Vec3::X };
+        let fwd = Vec3::Y.cross(dir).normalize_or(Vec3::Z);
+        let floor = self.setup.stage.floor_y;
+        let mut eye = mid - fwd * (3.2 + dist * 0.75);
+        eye.y = floor + 1.35;
+        let look = Vec3::new(mid.x, floor + 0.95, mid.z);
+        let k = if snap { 1.0 } else { 0.12 };
+        self.camera.eye += (eye - self.camera.eye) * k;
+        self.camera.target += (look - self.camera.target) * if snap { 1.0 } else { 0.15 };
+    }
+
+    pub fn draw(&mut self, r: &mut Renderer) -> Result<()> {
+        let mut shown = Vec::new();
+        for i in 0..2 {
+            let f = &self.fight.f[i];
+            let worlds = self.setup.pose(i, f);
+            let body = &self.bodies[i];
+            let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+            for p in &body.pieces {
+                r.update_bones(&p.model, &bones);
+            }
+            // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake)
+            let s = self.setup.motion(i, &f.mot.name).map_or([0, 0], |(m, _)| {
+                [13usize, 21].map(|n| {
+                    let v = m.ch.nodes.get(n).and_then(|c| c[0].as_deref()).map_or(0.2, |k| ok_vf4_converter::rig::eval_keys(k, f.mot.f));
+                    ((0.2 - v) / 0.2 * 7.0).round().clamp(0.0, 7.0) as usize
+                })
+            });
+            shown.push([format!("hand_l_{}", s[0]), format!("hand_r_{}", s[1])]);
+        }
+        let models: Vec<&SkinnedModel> = self.bodies.iter().zip(&shown).flat_map(|(b, s)| b.pieces.iter().filter(move |p| p.group.as_ref().is_none_or(|g| s.contains(g))).map(|p| &p.model)).collect();
+        let stage: Vec<&StaticMesh> = self.stage.iter().collect();
+        r.render_with(&self.camera, &[], &stage, &models, None, &[], None)?;
+        Ok(())
+    }
+}
+
+/// `r*30,p,n*40`: per token the buttons held (l r u d g p k; n none) for so many frames.
+fn script(s: &str) -> Vec<Buttons> {
+    let mut out = Vec::new();
+    for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let (keys, n) = tok.split_once('*').map_or((tok, 1), |(k, n)| (k, n.parse().unwrap_or(1)));
+        let has = |c: char| keys.contains(c);
+        let b = Buttons { left: has('l'), right: has('r'), up: has('u'), down: has('d'), g: has('g'), p: has('p'), k: has('k') };
+        out.extend(std::iter::repeat_n(b, n));
+    }
+    out
+}
+
+/// Headless: `frames` steps by the scripts, then the picture into `out`.
+pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
+    let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 720));
+    let mut r = Renderer::headless(size.0, size.1)?;
+    let mut scene = Scene::load(&r, root, args)?;
+    let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
+    let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
+    for t in 0..frames {
+        let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
+        scene.step(pads);
+    }
+    for f in &scene.fight.f {
+        log::info!("{} frame {} hp {} at {}", f.mot.name, f.mot.f, f.hp, f.pos);
+    }
+    for l in &scene.fight.log {
+        log::info!("{l}");
+    }
+    scene.draw(&mut r)?;
+    crate::write_png(out, &r.capture()?)
+}
+
+/// In a window: P1 on the arrows and J (guard), K (punch), L (kick); with `--vs`, P2 on F H T G and Z X C (else the
+/// training dummy, or `--p2`'s script). Escape quits.
+pub fn play(root: &Path, args: &[String]) -> Result<()> {
+    use winit::application::ApplicationHandler;
+    use winit::event::{ElementState, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    use winit::window::{Window, WindowId};
+
+    struct Play {
+        root: std::path::PathBuf,
+        args: Vec<String>,
+        window: Option<Arc<Window>>,
+        renderer: Option<Renderer>,
+        scene: Option<Scene>,
+        held: std::collections::HashSet<KeyCode>,
+        script: Vec<Buttons>,
+        clock: std::time::Instant,
+        steps: u64,
+        error: Option<anyhow::Error>,
+    }
+
+    impl Play {
+        fn pads(&self) -> [Buttons; 2] {
+            let k = |c| self.held.contains(&c);
+            let p1 = Buttons {
+                left: k(KeyCode::ArrowLeft),
+                right: k(KeyCode::ArrowRight),
+                up: k(KeyCode::ArrowUp),
+                down: k(KeyCode::ArrowDown),
+                g: k(KeyCode::KeyJ),
+                p: k(KeyCode::KeyK),
+                k: k(KeyCode::KeyL),
+            };
+            let p2 = if self.args.iter().any(|a| a == "--vs") {
+                Buttons { left: k(KeyCode::KeyF), right: k(KeyCode::KeyH), up: k(KeyCode::KeyT), down: k(KeyCode::KeyG), g: k(KeyCode::KeyZ), p: k(KeyCode::KeyX), k: k(KeyCode::KeyC) }
+            } else {
+                self.script.get(self.steps as usize).copied().unwrap_or_default()
+            };
+            [p1, p2]
+        }
+    }
+
+    impl ApplicationHandler for Play {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            if self.window.is_some() {
+                return;
+            }
+            let made = (|| -> Result<()> {
+                let window = Arc::new(el.create_window(Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720)))?);
+                let size = window.inner_size();
+                let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                self.scene = Some(Scene::load(&r, &self.root, &self.args)?);
+                (self.window, self.renderer) = (Some(window), Some(r));
+                Ok(())
+            })();
+            if let Err(e) = made {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
+
+        fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::Resized(s) => {
+                    if let Some(r) = &mut self.renderer {
+                        r.resize(s.width.max(1), s.height.max(1));
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } => {
+                    if let PhysicalKey::Code(c) = event.physical_key {
+                        if c == KeyCode::Escape {
+                            el.exit();
+                        }
+                        if event.state == ElementState::Pressed {
+                            self.held.insert(c);
+                        } else {
+                            self.held.remove(&c);
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    // 60 steps a second of the clock
+                    let due = (self.clock.elapsed().as_secs_f64() * 60.0) as u64;
+                    while self.steps < due {
+                        let pads = self.pads();
+                        if let Some(s) = &mut self.scene {
+                            s.step(pads);
+                        }
+                        self.steps += 1;
+                    }
+                    if let (Some(s), Some(r)) = (&mut self.scene, &mut self.renderer) {
+                        if let Err(e) = s.draw(r) {
+                            log::error!("{e:#}");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            el.set_control_flow(ControlFlow::Poll);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    let script = arg(args, "--p2").map(|s| script(&s)).unwrap_or_default();
+    let mut app =
+        Play { root: root.to_path_buf(), args: args.to_vec(), window: None, renderer: None, scene: None, held: Default::default(), script, clock: std::time::Instant::now(), steps: 0, error: None };
+    EventLoop::new()?.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
+}

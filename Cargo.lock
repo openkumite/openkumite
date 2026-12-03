@@ -4023,6 +4023,7 @@ dependencies = [
  "kumite_packs",
  "kumite_render",
  "kumite_sim",
+ "kumite_vf4",
  "log",
  "matchbox_socket",
  "muxide",

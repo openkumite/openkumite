@@ -15,8 +15,9 @@ pub fn find(args: &[String], env: &dyn Fn(&str) -> Option<OsString>, exe: Option
         return given("OPENKUMITE_ASSETS", &dir, env);
     }
     let places = places(env, exe, os);
-    // (a place with Tekken Tag Tournament's pack alone holds game data too)
-    if let Some(dir) = places.iter().find(|d| d.join("manifest.json").is_file() || crate::packs::dir(crate::packs::Part::Ttt, d).join("manifest.json").is_file()) {
+    // (a place with Tekken Tag Tournament's or Virtua Fighter 4's pack alone holds game data too)
+    let own = |d: &Path, p| crate::packs::dir(p, d).join("manifest.json").is_file();
+    if let Some(dir) = places.iter().find(|d| d.join("manifest.json").is_file() || own(d, crate::packs::Part::Ttt) || own(d, crate::packs::Part::Vf4)) {
         return Ok(dir.clone());
     }
     let list: String = places.iter().map(|d| format!("\n  {}", d.display())).collect();

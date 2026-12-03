@@ -8,6 +8,7 @@
 //! Space: glTF metres, y up (the converters already applied the original hardware → glTF axis change).
 
 pub mod avi;
+pub mod vf4;
 
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3};

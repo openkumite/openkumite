@@ -99,6 +99,8 @@ mod ttt;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod touchpad;
 #[cfg(not(target_arch = "wasm32"))]
+mod vf4front;
+#[cfg(not(target_arch = "wasm32"))]
 mod video;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_export;
@@ -9479,6 +9481,13 @@ pub fn main() -> Result<()> {
     }
     let game_root = packs::game_root(&root, state.game);
     anyhow::ensure!(game_root.is_dir(), "{}: its pack has no {}", gamedata::NOT_YET, game_root.display());
+    // (Virtua Fighter 4: a game of its own, its own front end)
+    if state.game == packs::Game::Vf4 {
+        return match args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)) {
+            Some(out) => vf4front::shot(&game_root, &args, Path::new(out)),
+            None => vf4front::play(&game_root, &args),
+        };
+    }
     run(root, game_root, args)
 }
 
