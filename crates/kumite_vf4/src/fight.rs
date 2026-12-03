@@ -1,0 +1,1583 @@
+//! One Virtua Fighter 4 fight, a 60 Hz step at a time: two fighters driven by their pads through their own CTRL
+//! scripts, their motions' root motion and air timing, the hit routine (0x144678: guard, counter and minor counter,
+//! stun, knockback, launches, juggle scaling, K.O.), the 26 body spheres per fighter (0x11993c: swept contacts, body
+//! push, the 8 m leash, fences, ring-out) and the round flow. Ported from vf4conv's gallery (fight.js,
+//! fight_rules.js, fight_collision.js), which follows the decompiled routines named; their [G] guesses are marked
+//! here too. Addresses are SLUS_203.23's (VF4) unless said; Evolution's tables are read from the pack.
+
+use crate::ctrl::{self, Request, Script, Vm};
+use crate::data::{Common, Fighter as Data, Motion, Move};
+use glam::{Mat4, Vec3};
+use libm::{atan2f, cosf, sinf, sqrtf};
+use ok_vf4_converter::rig;
+
+pub const FPS: i32 = 60;
+/// energy option table 161..401, default index -> 201 [V table, G default]
+pub const MAX_HP: i32 = 201;
+/// [G] metres between the fighters at the round's start
+pub const START_GAP: f32 = 2.4;
+const ROUND_TIME: i32 = 30;
+const WINS: u32 = 2;
+const TAU: f32 = core::f32::consts::TAU;
+const PI: f32 = core::f32::consts::PI;
+
+/// Pad bits as the game stores them (CMTR demos): G 1, P 2, K 4, forward 0x10, back 0x20, down 0x40, up 0x80.
+pub mod pad {
+    pub const G: u32 = 1;
+    pub const P: u32 = 2;
+    pub const K: u32 = 4;
+    pub const F: u32 = 0x10;
+    pub const B: u32 = 0x20;
+    pub const D: u32 = 0x40;
+    pub const U: u32 = 0x80;
+}
+
+/// A player's pad as on the screen (left / right, not toward / away).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Buttons {
+    pub left: bool,
+    pub right: bool,
+    pub up: bool,
+    pub down: bool,
+    pub g: bool,
+    pub p: bool,
+    pub k: bool,
+}
+
+// reaction groups in each table (0x145d90)
+const GUARD: usize = 0;
+const CRUSH: usize = 2;
+const NORMAL: usize = 6;
+const COUNTER: usize = 8;
+const DOWN: usize = 12;
+const DOWN_CH: usize = 14;
+const AIR: usize = 17;
+const KO: usize = 18;
+const KO2: usize = 19;
+/// guard stun per hit level (0x4e3fa0)
+const GT: [[i32; 2]; 14] = [[0, 0], [4, 4], [6, 4], [10, 8], [6, 4], [10, 8], [10, 10], [4, 4], [0, 0], [0, 0], [0, 0], [10, 8], [10, 8], [10, 8]];
+/// knockdown reaction fix-ups (0x4f4e68): VFX_TD_NORMAL by stance / height
+const TD_SET: [&str; 4] = ["VFX_TD_NORMAL", "VFX_SD_NORMAL", "VFX_AIR_DOWN_UT", "VFX_AD_NORMAL_R"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Stand,
+    Crouch,
+    Walk,
+    Guard,
+    Move,
+    Attack,
+    Throw,
+    Hitstun,
+    Blockstun,
+    Falling,
+    Landed,
+    Down,
+    Rising,
+    Thrown,
+    Ko,
+    Win,
+}
+
+impl State {
+    /// free to act: stance, walking, crouching, guarding
+    fn free(self) -> bool {
+        matches!(self, State::Stand | State::Crouch | State::Walk | State::Guard)
+    }
+}
+
+/// What happens when a motion that does not loop ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    None,
+    /// back to the stance after an attack, a move, a crouch change
+    Recover,
+    /// a hit reaction ends: lie down when knocked down
+    Fall,
+    /// a rise ends
+    Stance,
+}
+
+/// The motion playing.
+#[derive(Clone, Debug)]
+pub struct Mot {
+    pub name: String,
+    /// its frame (fractional in the air's timing)
+    pub f: f32,
+    pub len: i32,
+    looped: bool,
+    end: End,
+    root_prev: [f32; 3],
+}
+
+/// A fighter's state.
+#[derive(Clone, Debug)]
+pub struct Fighter {
+    pub side: usize,
+    pub pos: Vec3,
+    pub yaw: f32,
+    vel: Vec3,
+    ex: f32,
+    pub air: bool,
+    gmul: f32,
+    launch: Option<Vec3>,
+    launch_min: f32,
+    juggle: i32,
+    combo: i32,
+    pub hp: i32,
+    pub wins: u32,
+    pub mot: Mot,
+    pub state: State,
+    pub pad: u32,
+    pub crouch: bool,
+    guarding: bool,
+    stun: i32,
+    hit_done: bool,
+    throw_hit: bool,
+    pub back_turned: bool,
+    target: Option<f32>,
+    knock: i32,
+    wall_hit: bool,
+    last_dmg: i32,
+    pub out: bool,
+    recent: Vec<String>,
+    down_t: i32,
+    down_after_landing: Option<String>,
+    vm: Vm,
+    request: Option<(String, bool)>,
+    /// the body spheres' centres (this frame, last frame) and radii; the live attack's sphere mask, the contacts
+    cur: [Vec3; 26],
+    prev: [Vec3; 26],
+    r: [f32; 26],
+    atk: u32,
+    contact: u32,
+    fresh: bool,
+    pub flash: i32,
+    /// the reactions' damage trail of the HUD
+    pub hp_trail: f32,
+    /// the attack's damage as set at its start (setup type 11's, by distance; else the type 3 record's)
+    damage: Option<i32>,
+}
+
+/// The phase of the round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Ready,
+    Fight,
+    Ko,
+    Over,
+}
+
+/// The stage as the fight sees it (collision.json's stage_collision summary).
+#[derive(Clone, Debug, Default)]
+pub struct Stage {
+    pub floor_y: f32,
+    /// the ring floor's square (x0, x1, z0, z1)
+    pub ring: Option<[f32; 4]>,
+    pub walled: bool,
+    pub wall: f32,
+    /// ring-out motions: front, back, ..., down (ringout_motion_tables' main)
+    pub ringout: Vec<String>,
+}
+
+impl Stage {
+    /// The stage `code` (ARE, NYC, ...) of collision.json, its floor at `floor_y`.
+    pub fn new(common: &Common, code: &str, floor_y: f32) -> Self {
+        let c = &common.collision;
+        let s = &c["stage_collision"][code]["summary"];
+        let ring = s["ring_floor"]["x"][0]
+            .as_f64()
+            .map(|_| [&s["ring_floor"]["x"][0], &s["ring_floor"]["x"][1], &s["ring_floor"]["z"][0], &s["ring_floor"]["z"][1]].map(|v| v.as_f64().unwrap_or(0.0) as f32));
+        let alias = match code {
+            "ROM" => "ROME",
+            "SUI" => "AQUARIUM",
+            "GDN" => "GARDEN",
+            c => c,
+        };
+        let table = c["stages"]
+            .as_array()
+            .and_then(|l| l.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with(alias))))
+            .and_then(|st| c["ringout_motion_tables"].as_array()?.iter().find(|t| t["va"] == st["ringout_table"]));
+        let ringout = table.and_then(|t| t["main"].as_array()).map(|m| m.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        Self { floor_y, ring, walled: s["walls"]["enabled"].as_u64().is_some_and(|n| n > 0), wall: s["walls"]["plane_offset_max"].as_f64().unwrap_or(99.0) as f32, ringout }
+    }
+}
+
+/// Both fighters' data, the shared tables and the stage.
+pub struct Setup {
+    pub common: Common,
+    pub fighters: [Data; 2],
+    pub scripts: [Script; 2],
+    pub stage: Stage,
+}
+
+/// The fight: everything that changes, `Clone` (a rollback's snapshot).
+#[derive(Clone, Debug)]
+pub struct Fight {
+    pub f: [Fighter; 2],
+    pub phase: Phase,
+    pub pt: i32,
+    pub time: i32,
+    pub round: u32,
+    pub winner: Option<usize>,
+    pub frame: u64,
+    hs: i32,
+    seed: u32,
+    dir: Vec3,
+    /// the body push's direction (frozen inside 1.2 m)
+    dir_push: Vec3,
+    /// F+0x1e0: the fighters' horizontal distance as `rob_info_sub` 0x20e160 left it last frame (kept while within
+    /// 0.05 m)
+    dist: f32,
+    /// what happened (hits, guards, K.O.s), the last ones
+    pub log: Vec<String>,
+}
+
+/// Setup type 11, damage by distance (Evolution `smd_dist_damage` 0x1ff580; charlogic.md 2.1.1): the attack's
+/// damage `d0` and the record's two or three points, at the distance `d` when the motion starts.
+fn dist_damage(d0: i32, (da, db, xa, xb, xc): (i32, i32, f32, f32, f32), d: f32) -> i32 {
+    let ((mut n, mut dn), (mut f, mut df)) = if xc < xa { ((xc, d0), (xa, da)) } else { ((xa, da), (xc, d0)) };
+    if d < n {
+        return dn;
+    }
+    if d > f {
+        return df;
+    }
+    if db != 0 {
+        if xb <= d {
+            (n, dn) = (xb, db);
+        } else {
+            (f, df) = (xb, db);
+        }
+    }
+    // (f32 in this order; cvt.w.s truncates)
+    (dn as f32 + (df - dn) as f32 * (d - n) / (f - n)) as i32
+}
+
+fn wrap(mut a: f32) -> f32 {
+    while a > PI {
+        a -= TAU;
+    }
+    while a < -PI {
+        a += TAU;
+    }
+    a
+}
+
+fn forward(yaw: f32) -> Vec3 {
+    Vec3::new(-sinf(yaw), 0.0, -cosf(yaw))
+}
+
+fn turn(v: Vec3, a: f32) -> Vec3 {
+    let (s, c) = (sinf(a), cosf(a));
+    Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
+}
+
+impl Setup {
+    /// A motion of fighter `i` by name: its own bank first, then COMMON.
+    pub fn motion(&self, i: usize, name: &str) -> Option<(&Motion, bool)> {
+        self.fighters.get(i)?.bank.get(name).map(|m| (m, true)).or_else(|| self.common.bank.get(name).map(|m| (m, false)))
+    }
+
+    fn info(&self, i: usize, name: &str) -> Option<&Move> {
+        self.fighters.get(i)?.moves.get(name).or_else(|| self.common.moves.get(name))
+    }
+
+    fn name_of(&self, i: usize, id: u32) -> Option<&str> {
+        self.fighters.get(i)?.names.get(&id).or_else(|| self.common.names.get(&id)).map(String::as_str)
+    }
+
+    fn basic(&self, i: usize, row: usize) -> Option<&str> {
+        self.fighters.get(i)?.basic.get(row)?.as_deref().filter(|n| self.motion(i, n).is_some())
+    }
+
+    /// The joints' world matrices of fighter `f` (its placement on the stage) this frame, in the rig's joint order.
+    pub fn pose(&self, i: usize, f: &Fighter) -> Vec<Mat4> {
+        let Some(d) = self.fighters.get(i) else { return Vec::new() };
+        let Some((m, _)) = self.motion(i, &f.mot.name) else { return Vec::new() };
+        let frame = f.mot.f.min((m.frames.max(1) - 1) as f32);
+        // shortcut: the rig's trig is the host's (std sinf / atan2f), not detmath: VF4 has no online play yet; port
+        // rig.rs onto libm before it does
+        let posed = rig::pose_world(d.skeleton, &m.ch, frame);
+        let joints: Vec<rig::JointIn> = d.joints.iter().map(|j| rig::JointIn { name: &j.name, inv_bind: j.inv_bind, parent: j.parent }).collect();
+        let worlds = rig::joint_worlds(&joints, &posed);
+        let root = m.root(frame);
+        // on the ground the anchor follows the root over the floor; in the air the root is the anchor
+        let lift = if f.air { root[1] } else { 0.0 };
+        let place = Mat4::from_translation(f.pos) * Mat4::from_rotation_y(f.yaw) * Mat4::from_translation(Vec3::new(-root[0], -lift, -root[2]));
+        worlds.iter().map(|w| place * Mat4::from_cols_array(w)).collect()
+    }
+}
+
+impl Fighter {
+    fn new(side: usize) -> Self {
+        Self {
+            side,
+            pos: Vec3::ZERO,
+            yaw: 0.0,
+            vel: Vec3::ZERO,
+            ex: 0.0,
+            air: false,
+            gmul: 1.0,
+            launch: None,
+            launch_min: 1.0,
+            juggle: 0,
+            combo: 0,
+            hp: MAX_HP,
+            wins: 0,
+            mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3] },
+            state: State::Stand,
+            pad: 0,
+            crouch: false,
+            guarding: false,
+            stun: 0,
+            hit_done: false,
+            throw_hit: false,
+            back_turned: false,
+            target: None,
+            knock: 0,
+            wall_hit: false,
+            last_dmg: 0,
+            out: false,
+            recent: Vec::new(),
+            down_t: 0,
+            down_after_landing: None,
+            vm: Vm::default(),
+            request: None,
+            cur: [Vec3::ZERO; 26],
+            prev: [Vec3::ZERO; 26],
+            r: [0.0; 26],
+            atk: 0,
+            contact: 0,
+            fresh: true,
+            flash: 0,
+            hp_trail: MAX_HP as f32,
+            damage: None,
+        }
+    }
+
+    fn facing_to(&self, o: Vec3) -> f32 {
+        atan2f(-(o.x - self.pos.x), -(o.z - self.pos.z))
+    }
+}
+
+impl Fight {
+    pub fn new(s: &Setup) -> Self {
+        let mut fight = Self {
+            f: [Fighter::new(0), Fighter::new(1)],
+            phase: Phase::Ready,
+            pt: 0,
+            time: ROUND_TIME * FPS,
+            round: 1,
+            winner: None,
+            frame: 0,
+            hs: 0,
+            seed: 1,
+            dir: Vec3::X,
+            dir_push: Vec3::Z,
+            dist: START_GAP,
+            log: Vec::new(),
+        };
+        fight.reset_round(s);
+        fight
+    }
+
+    /// The seeded generator (the gallery's mulberry32): win poses.
+    fn rand(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_add(0x6d2b_79f5);
+        let mut t = self.seed;
+        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
+        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
+        (t ^ (t >> 14)) as f32 / 4_294_967_296.0
+    }
+
+    fn say(&mut self, line: String) {
+        if self.log.len() >= 64 {
+            self.log.remove(0);
+        }
+        self.log.push(line);
+    }
+
+    /// Start a motion; false when the fighter has none of that name.
+    fn play(&mut self, s: &Setup, i: usize, name: &str, looped: bool, end: End, state: Option<State>) -> bool {
+        let Some((m, _)) = s.motion(i, name) else { return false };
+        let len = m.frames.max(1) as i32;
+        let root = m.root(0.0);
+        let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
+        let f = &mut self.f[i];
+        f.damage = damage;
+        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root };
+        if !f.air {
+            f.gmul = 1.0;
+        }
+        f.hit_done = false;
+        if let Some(st) = state {
+            f.state = st;
+        }
+        true
+    }
+
+    fn stance(&mut self, s: &Setup, i: usize) {
+        let crouch = self.f[i].crouch;
+        let name = if crouch { s.basic(i, 1) } else { s.basic(i, 0) }.map(str::to_string);
+        if let Some(n) = name {
+            self.play(s, i, &n, true, End::None, Some(if crouch { State::Crouch } else { State::Stand }));
+        }
+    }
+
+    fn reset_round(&mut self, s: &Setup) {
+        let gap = START_GAP / 2.0;
+        let y = s.stage.floor_y;
+        self.f[0].pos = Vec3::new(0.0, y, gap);
+        self.f[1].pos = Vec3::new(0.0, y, -gap);
+        self.f[0].yaw = self.f[0].facing_to(self.f[1].pos);
+        self.f[1].yaw = self.f[1].facing_to(self.f[0].pos);
+        for i in 0..2 {
+            let wins = self.f[i].wins;
+            let (pos, yaw) = (self.f[i].pos, self.f[i].yaw);
+            self.f[i] = Fighter { pos, yaw, wins, ..Fighter::new(i) };
+            self.stance(s, i);
+        }
+        self.dir = (self.f[1].pos - self.f[0].pos).normalize_or(Vec3::X);
+        self.phase = Phase::Ready;
+        self.pt = 0;
+        self.time = ROUND_TIME * FPS;
+        self.winner = None;
+    }
+
+    /// Fighter `i` starts the motion `name` as a request of its own would (a scripted move, the tests); false when it
+    /// has none of that name.
+    pub fn start(&mut self, s: &Setup, i: usize, name: &str) -> bool {
+        let st = self.move_state(s, i, name);
+        self.f.get(i).is_some() && self.play(s, i, name, false, End::Recover, st)
+    }
+
+    /// Both fighters stood `gap` metres apart about the ring's centre, facing each other, the fight on.
+    pub fn place(&mut self, s: &Setup, gap: f32) {
+        let y = s.stage.floor_y;
+        self.f[0].pos = Vec3::new(0.0, y, gap / 2.0);
+        self.f[1].pos = Vec3::new(0.0, y, -gap / 2.0);
+        for i in 0..2 {
+            let o = self.f[1 - i].pos;
+            self.f[i].yaw = self.f[i].facing_to(o);
+            self.f[i].fresh = true;
+        }
+        self.dir = (self.f[1].pos - self.f[0].pos).normalize_or(Vec3::X);
+        self.phase = Phase::Fight;
+        self.pt = 0;
+    }
+
+    /// What the CTRL scripts read of fighter `i`.
+    fn view(&self, s: &Setup, i: usize) -> ctrl::View {
+        let f = &self.f[i];
+        let o = &self.f[1 - i];
+        let info = s.info(i, &f.mot.name);
+        let id = info.map_or(0, |m| m.id);
+        let he = info.and_then(|m| m.hit_end).unwrap_or(0);
+        let attacking = matches!(f.state, State::Attack | State::Throw);
+        ctrl::View {
+            motion_id: id,
+            frame: f.mot.f as i32,
+            len: f.mot.len,
+            crouch: f.crouch,
+            side: i,
+            ko: f.hp <= 0,
+            female: matches!(s.fighters[i].char_id, 1 | 5 | 10 | 12),
+            char_id: s.fighters[i].char_id as u32,
+            attacking,
+            active: (f.mot.f as i32) < he,
+            airborne: matches!(f.state, State::Falling),
+            down: f.state == State::Down,
+            back_turned: f.back_turned,
+            hit_start: info.and_then(|m| m.hit_start).unwrap_or(1),
+            hit_end: info.and_then(|m| m.hit_end).unwrap_or(f.mot.len),
+            recovery_end: info.and_then(|m| m.recovery_end).unwrap_or(f.mot.len),
+            dist: (f.pos - o.pos).length(),
+            throw_hit: f.throw_hit,
+            upright: matches!(f.state, State::Stand | State::Walk | State::Guard | State::Attack | State::Blockstun),
+        }
+    }
+
+    /// One 60 Hz step with both players' pads.
+    pub fn step(&mut self, s: &Setup, pads: [Buttons; 2]) {
+        self.frame += 1;
+        let fighting = self.phase == Phase::Fight;
+        for i in 0..2 {
+            // the screen's pad -> toward / away: 1P starts on the left, facing right
+            let b = pads[i];
+            let right = (self.f[1 - i].pos - self.f[i].pos).dot(self.screen_right()) > 0.0;
+            let mut p = 0;
+            for (on, bit) in [(b.g, pad::G), (b.p, pad::P), (b.k, pad::K), (b.up, pad::U), (b.down, pad::D)] {
+                if on {
+                    p |= bit;
+                }
+            }
+            if b.right {
+                p |= if right { pad::F } else { pad::B };
+            }
+            if b.left {
+                p |= if right { pad::B } else { pad::F };
+            }
+            self.f[i].pad = p;
+        }
+        // command recognition (CTRL bytecode): a request starts on this frame
+        for i in 0..2 {
+            let (me, opp) = (self.view(s, i), self.view(s, 1 - i));
+            let f = &self.f[i];
+            let locked = !fighting || !matches!(f.state, State::Stand | State::Crouch | State::Walk | State::Guard | State::Move | State::Attack | State::Throw);
+            let busy = !f.state.free();
+            let pad = f.pad;
+            let mut vm = std::mem::take(&mut self.f[i].vm);
+            let req = vm.frame(&s.scripts[i], pad, &me, &opp, busy, locked);
+            self.f[i].vm = vm;
+            if let Some(word) = req {
+                let name = match ctrl::resolve(word) {
+                    Some(Request::Basic(row)) => s.basic(i, row).map(|n| (n.to_string(), true)),
+                    Some(Request::Motion(id)) => s.name_of(i, id).filter(|n| s.motion(i, n).is_some()).map(|n| (n.to_string(), false)),
+                    None => None,
+                };
+                if let Some(n) = name {
+                    self.f[i].request = Some(n);
+                }
+            }
+        }
+        for i in 0..2 {
+            self.control(s, i, fighting);
+            self.turn(i);
+        }
+        if self.hs > 0 {
+            self.hs -= 1;
+        }
+        for i in 0..2 {
+            self.tick(s, i);
+        }
+        self.resolve(s);
+        let d = Vec3::new(self.f[0].pos.x - self.f[1].pos.x, 0.0, self.f[0].pos.z - self.f[1].pos.z).length();
+        if d > 0.05 {
+            self.dist = d;
+        }
+        self.pt += 1;
+        match self.phase {
+            Phase::Ready => {
+                if self.pt >= 100 {
+                    self.phase = Phase::Fight;
+                    self.pt = 0;
+                }
+            }
+            Phase::Fight => {
+                if self.time > 0 {
+                    self.time -= 1;
+                }
+                if self.time == 0 {
+                    let w = match self.f[0].hp.cmp(&self.f[1].hp) {
+                        std::cmp::Ordering::Greater => Some(0),
+                        std::cmp::Ordering::Less => Some(1),
+                        std::cmp::Ordering::Equal => None,
+                    };
+                    self.end_round(w, "time");
+                }
+            }
+            Phase::Ko => {
+                if self.pt == 150 {
+                    if let Some(w) = self.winner {
+                        let list: Vec<String> = s.fighters[w].bank.motions.iter().filter(|m| m.name.contains("_SYORI_") && !m.name.ends_with("_KAO")).map(|m| m.name.clone()).collect();
+                        if !list.is_empty() {
+                            let k = ((self.rand() * list.len() as f32) as usize).min(list.len() - 1);
+                            let n = list[k].clone();
+                            self.play(s, w, &n, false, End::None, Some(State::Win));
+                        }
+                    }
+                }
+                if self.pt == 330 {
+                    if self.f.iter().any(|f| f.wins >= WINS) {
+                        self.phase = Phase::Over;
+                        self.pt = 0;
+                    } else {
+                        self.round += 1;
+                        self.reset_round(s);
+                    }
+                }
+            }
+            Phase::Over => {
+                if self.pt == 420 {
+                    for f in &mut self.f {
+                        f.wins = 0;
+                    }
+                    self.round = 1;
+                    self.reset_round(s);
+                }
+            }
+        }
+        for f in &mut self.f {
+            if (f.hp as f32) > f.hp_trail {
+                f.hp_trail = f.hp as f32;
+            } else {
+                f.hp_trail = (f.hp_trail - 1.2).max(f.hp as f32);
+            }
+            if f.flash > 0 {
+                f.flash -= 1;
+            }
+        }
+    }
+
+    /// The camera's right on the screen: 1P on the left (the line between them, eased).
+    fn screen_right(&self) -> Vec3 {
+        self.dir
+    }
+
+    fn end_round(&mut self, winner: Option<usize>, why: &str) {
+        if self.phase != Phase::Fight {
+            return;
+        }
+        self.winner = winner;
+        if let Some(w) = winner {
+            self.f[w].wins += 1;
+        }
+        self.phase = Phase::Ko;
+        self.pt = 0;
+        self.say(format!("round {} ends ({why}): winner {winner:?}", self.round));
+    }
+
+    /// One frame of control from the fighter's pad (fighter-relative bits).
+    fn control(&mut self, s: &Setup, i: usize, fighting: bool) {
+        // stun timers count down every frame (V+0x12)
+        {
+            let f = &mut self.f[i];
+            // the lock counts down to 0 and the frame after, the victim acts again (c + lock + 1, charlogic.md
+            // 2.1.0); its reaction plays on to its end unless it does (PCSX2: Lau's K_UFYARA1 under Akira's jab, lock
+            // 17 of its 29 frames)
+            if f.stun > 0 {
+                f.stun -= 1;
+            } else if matches!(f.state, State::Hitstun | State::Blockstun) {
+                if f.state == State::Blockstun && f.pad & pad::G != 0 {
+                    f.state = State::Guard;
+                } else {
+                    f.state = if f.crouch { State::Crouch } else { State::Stand };
+                    f.mot.end = End::Stance;
+                }
+            }
+        }
+        // an attack's recovery over (type 1 recovery_end), the attacker acts again; its motion plays on to its end
+        // otherwise (charlogic.md 2.1.0)
+        let rec = s.info(i, &self.f[i].mot.name).and_then(|m| m.recovery_end);
+        let f = &mut self.f[i];
+        if matches!(f.state, State::Attack | State::Throw) && rec.is_some_and(|r| f.mot.f as i32 >= r) {
+            f.state = if f.crouch { State::Crouch } else { State::Stand };
+        }
+        self.down_tick(s, i);
+        if !fighting {
+            return;
+        }
+        let f = &self.f[i];
+        let p = f.pad;
+        // a move request from the command parser (cancel: inside the current move's branch window)
+        if let Some((name, basic)) = self.f[i].request.take() {
+            if self.f[i].state.free() {
+                let st = if basic { Some(State::Move) } else { self.move_state(s, i, &name) };
+                if self.play(s, i, &name, false, End::Recover, st) {
+                    if basic || !(name.contains("_SY_") || name.contains("SYAGAMI")) || name.contains("_SY_TA") {
+                        self.f[i].crouch = false;
+                    }
+                    self.f[i].throw_hit = false;
+                    return;
+                }
+            }
+        }
+        let f = &self.f[i];
+        if !f.state.free() {
+            return;
+        }
+        let (g, d, fw, bk) = (p & pad::G != 0, p & pad::D != 0, p & pad::F != 0, p & pad::B != 0);
+        self.f[i].guarding = g;
+        let state = self.f[i].state;
+        let crouch = self.f[i].crouch;
+        let go = |fight: &mut Fight, row: usize, looped: bool, end: End, st: State| -> bool {
+            match s.basic(i, row).map(str::to_string) {
+                Some(n) => fight.play(s, i, &n, looped, end, Some(st)),
+                None => false,
+            }
+        };
+        if d {
+            if !crouch {
+                self.f[i].crouch = true;
+                if !go(self, if g { 10 } else { 2 }, false, End::Recover, State::Crouch) {
+                    self.stance(s, i);
+                }
+            } else if g && state != State::Guard {
+                go(self, 7, true, End::None, State::Guard);
+            } else if !g && state == State::Guard {
+                self.stance(s, i);
+            }
+            return;
+        }
+        if crouch {
+            self.f[i].crouch = false;
+            if !go(self, 3, false, End::Recover, State::Stand) {
+                self.stance(s, i);
+            }
+            return;
+        }
+        if g {
+            if state != State::Guard && !go(self, 4, true, End::None, State::Guard) {
+                self.f[i].state = State::Guard;
+            }
+            return;
+        }
+        if state == State::Guard {
+            self.stance(s, i);
+            return;
+        }
+        if fw || bk {
+            let row = if fw { 14 } else { 19 };
+            if s.basic(i, row).is_some_and(|n| n != self.f[i].mot.name) {
+                go(self, row, true, End::None, State::Walk);
+            }
+            return;
+        }
+        if state == State::Walk {
+            self.stance(s, i);
+        }
+    }
+
+    /// An attack, a throw or a move, by the motion's record.
+    fn move_state(&self, s: &Setup, i: usize, name: &str) -> Option<State> {
+        let info = s.info(i, name);
+        let lvl = info.and_then(|m| m.attack).map_or(-1, |a| a.hit_level);
+        Some(if info.is_some_and(|m| m.attack.is_some() || m.throw.is_some()) {
+            if (8..=10).contains(&lvl) {
+                State::Throw
+            } else {
+                State::Attack
+            }
+        } else {
+            State::Move
+        })
+    }
+
+    /// Facing (0x18e558 / 0x18e920): toward the opponent at the state's rate, degrees a frame: idle 12, guard 24,
+    /// moving 8, an attack's recovery 2, none while an attack is live or in a reaction.
+    fn turn(&mut self, i: usize) {
+        let o = self.f[1 - i].pos;
+        let f = &mut self.f[i];
+        let (dx, dz) = (o.x - f.pos.x, o.z - f.pos.z);
+        if sqrtf(dx * dx + dz * dz) > 0.2 {
+            f.target = Some(atan2f(-dx, -dz));
+        }
+        let Some(target) = f.target else { return };
+        let mut diff = wrap(target - f.yaw);
+        let back = 0x4800 as f32 / 65536.0 * TAU;
+        f.back_turned = diff.abs() > back;
+        let rate = if f.air || matches!(f.state, State::Hitstun | State::Falling | State::Landed | State::Down | State::Thrown | State::Ko | State::Win) {
+            0.0
+        } else if matches!(f.state, State::Guard | State::Blockstun) {
+            24.0
+        } else if matches!(f.state, State::Attack | State::Throw) {
+            if f.mot.f as i32 >= f.mot.len {
+                2.0
+            } else {
+                0.0
+            }
+        } else if matches!(f.state, State::Move | State::Rising) {
+            8.0
+        } else {
+            12.0
+        };
+        if rate == 0.0 || diff.abs() <= 0x5b as f32 / 65536.0 * TAU {
+            return;
+        }
+        if diff.abs() > back {
+            diff = wrap(diff - PI);
+        }
+        let step = rate * PI / 180.0;
+        f.yaw += diff.clamp(-step, step);
+    }
+
+    /// One game frame of the fighter: the motion's time (with the air's sync), root motion on the ground, velocity
+    /// (0x18e188), timeline events, the motion's end.
+    fn tick(&mut self, s: &Setup, i: usize) {
+        // a motion that does not loop plays its frames 1..=len, then what follows starts (PCSX2: Akira's jab 1079
+        // frames 1..32, his stance's frame 1 the next)
+        let f = &mut self.f[i];
+        if !f.mot.looped && f.mot.f >= f.mot.len as f32 && f.mot.end != End::None {
+            let end = f.mot.end;
+            f.mot.end = End::None;
+            match end {
+                End::Recover | End::Stance if matches!(f.state, State::Attack | State::Throw | State::Move | State::Crouch | State::Stand) => self.stance(s, i),
+                End::Fall if matches!(f.state, State::Falling | State::Ko | State::Landed | State::Thrown) => {
+                    let n = self.f[i].mot.name.clone();
+                    self.down(s, i, &n);
+                }
+                End::Stance if f.state == State::Rising => self.stance(s, i),
+                _ => {}
+            }
+        }
+        let floor = s.stage.floor_y;
+        let info = s.info(i, &self.f[i].mot.name).cloned();
+        let air = info.as_ref().and_then(|m| m.air);
+        let Some((m, _)) = s.motion(i, &self.f[i].mot.name) else { return };
+        let g = s.common.gravity;
+        let f = &mut self.f[i];
+        let mut step = 1.0;
+        if let (true, Some(a)) = (f.air, air) {
+            if f.mot.f > a.land_win as f32 && f.vel.y < 0.0 {
+                // frames until the root reaches floor + landing height (0x191ad0)
+                let acc = g * f.gmul;
+                let y = f.pos.y - (floor + a.land_h);
+                let b = f.vel.y - acc / 2.0;
+                let n = if acc <= 0.0 { 99.0 } else { ((b + sqrtf((b * b + 2.0 * acc * y).max(0.0))) / acc).round().max(0.0) };
+                let rem = a.land_frame as f32 - f.mot.f;
+                step = if rem < n {
+                    0.0
+                } else if rem > n {
+                    1.5
+                } else {
+                    1.0
+                };
+            }
+        }
+        let f0 = f.mot.f;
+        f.mot.f += step;
+        let last = (m.frames.max(1) - 1) as f32;
+        let mut t = f.mot.f;
+        let mut wrapped = false;
+        if f.mot.looped {
+            if t > last && last > 0.0 {
+                t %= last;
+                f.mot.f = t;
+                wrapped = true;
+            }
+        } else {
+            t = t.min(last);
+        }
+        let now = m.root(t);
+        let mut d = if wrapped {
+            let end = m.root(last);
+            let st = m.root(0.0);
+            [0, 1, 2].map(|k| end[k] - f.mot.root_prev[k] + now[k] - st[k])
+        } else {
+            [0, 1, 2].map(|k| now[k] - f.mot.root_prev[k])
+        };
+        f.mot.root_prev = now;
+        if !f.mot.looped && f.mot.f > (f.mot.len + 1) as f32 {
+            d = [0.0; 3];
+        }
+        let dv = turn(Vec3::new(d[0], 0.0, d[2]), f.yaw);
+        if !f.air {
+            f.pos += dv;
+        }
+        // a launch takes off on the reaction's take-off frame (0x195978 state 1)
+        if let (Some(launch), false, Some(a)) = (f.launch, f.air, air) {
+            if a.takeoff >= 0 && f.mot.f >= a.takeoff as f32 {
+                // the root becomes the anchor; launched bodies start at least the lowest launch height up
+                f.pos.y += now[1];
+                f.pos.y = f.pos.y.max(floor + f.launch_min);
+                f.air = true;
+                f.vel = launch;
+                f.ex = 0.0;
+                f.launch = None;
+                f.gmul = a.gmul;
+            }
+        }
+        // velocity: Euler with gravity in the air, a slide decaying on the ground (0.4 a frame, 0.6 when down)
+        if f.air {
+            f.pos += f.vel;
+            f.vel.y -= g * f.gmul;
+            if f.vel.y < 0.0 && f.pos.y <= floor + air.map_or(0.0, |a| a.land_h) + 0.1 {
+                f.air = false;
+                f.pos.y = floor;
+                f.vel.y = 0.0;
+                // the animation jumps to the motion's landing frame (0x18d860)
+                if let Some(a) = air {
+                    if a.land_frame as f32 > f.mot.f {
+                        f.mot.f = a.land_frame as f32;
+                    }
+                }
+                if f.state == State::Falling {
+                    f.state = State::Landed;
+                }
+                f.mot.root_prev = m.root(f.mot.f.min(last));
+                if let Some(from) = f.down_after_landing.take() {
+                    self.down(s, i, &from);
+                    return;
+                }
+            }
+        } else if f.vel.x != 0.0 || f.vel.z != 0.0 || f.ex != 0.0 {
+            f.pos.x += f.vel.x + f.ex;
+            f.pos.z += f.vel.z;
+            let k = if matches!(f.state, State::Down | State::Landed | State::Rising) { 0.6 } else { 0.4 };
+            f.vel.x *= k;
+            f.vel.z *= k;
+            f.ex *= k;
+            if f.vel.x.abs() + f.vel.z.abs() + f.ex.abs() < 1e-5 {
+                (f.vel.x, f.vel.z, f.ex) = (0.0, 0.0, 0.0);
+            }
+        }
+        // timeline type 7 sets the lying flags (0xc00) where a knocked-down body lands: no more juggles
+        if let Some(info) = &info {
+            let (a, b) = (f0 as i32, f.mot.f as i32);
+            if info.timeline.iter().any(|e| e.kind == "set_flags_c00" && e.frame > a && e.frame <= b) && f.state == State::Falling {
+                f.state = State::Landed;
+            }
+        }
+    }
+
+    /// The body spheres this frame (0x119cd0 / 0x11a210): centres on their joints (y kept over the floor), radii,
+    /// the live attack's mask.
+    fn build(&mut self, s: &Setup, i: usize) {
+        let joints = s.pose(i, &self.f[i]);
+        let d = &s.fighters[i];
+        let info = s.info(i, &self.f[i].mot.name);
+        let f = &mut self.f[i];
+        let atk = info.and_then(|m| m.attack);
+        let hit_end = info.and_then(|m| m.hit_end).unwrap_or(f.mot.len);
+        let hit_start = info.and_then(|m| m.hit_start).unwrap_or(1);
+        let live = atk.is_some() && matches!(f.state, State::Attack | State::Throw) && (f.mot.f as i32) < hit_end;
+        f.atk = if live { atk.and_then(|a| s.common.limbs.get(a.reaction as usize).copied()).unwrap_or(0) } else { 0 };
+        let grow = info.and_then(|m| m.windows).map_or(1.2, |w| if w.grow != 0.0 { w.grow } else { 1.2 });
+        let launched = f.state == State::Falling;
+        f.prev = f.cur;
+        for (k, sp) in d.spheres.iter().take(26).enumerate() {
+            let at = d.joints.iter().position(|j| j.name == sp.joint).and_then(|j| joints.get(j)).copied().unwrap_or(Mat4::from_translation(f.pos));
+            let mut c = at.transform_point3(Vec3::from(sp.offset));
+            if c.y < s.stage.floor_y {
+                c.y = s.stage.floor_y + 0.0001;
+            }
+            f.cur[k] = c;
+            let mut r = sp.radius * if launched { 1.3 } else { 1.0 };
+            if f.atk & (1 << k) != 0 && f.mot.f as i32 >= hit_start {
+                r *= grow;
+            }
+            if k == 3 && f.crouch {
+                r *= 1.2;
+            }
+            f.r[k] = r;
+        }
+        if f.fresh {
+            f.prev = f.cur;
+            f.fresh = false;
+        }
+    }
+
+    /// Per-frame resolution in 0x11993c's order: spheres, swept contacts, body push and leash, walls, ring-out, then
+    /// the hits found before any push.
+    fn resolve(&mut self, s: &Setup) {
+        for i in 0..2 {
+            self.build(s, i);
+        }
+        // 0x11a8f0: the swept test of all 26 x 26 pairs; the closest approach for the push
+        let (mut n, mut dmax) = (0, 0.0f32);
+        self.f[0].contact = 0;
+        self.f[1].contact = 0;
+        for i in 0..26 {
+            for j in 0..26 {
+                let (a, b) = (&self.f[0], &self.f[1]);
+                let d0 = a.prev[i] - b.prev[j];
+                let dv = a.cur[i] - b.cur[j] - d0;
+                let aa = dv.dot(dv);
+                if aa == 0.0 {
+                    continue;
+                }
+                let bb = d0.dot(dv);
+                let rr = a.r[i] + b.r[j];
+                let cc = d0.dot(d0) - rr * rr;
+                if bb * bb - aa * cc < 0.0 || (cc > 0.0 && cc + 2.0 * bb + aa > 0.0 && (bb >= 0.0 || aa <= -bb)) {
+                    continue;
+                }
+                n += 1;
+                // attack spheres never push
+                let atk = (a.atk >> i) & 1 != 0 || (b.atk >> j) & 1 != 0;
+                self.f[0].contact |= 1 << i;
+                self.f[1].contact |= 1 << j;
+                if atk {
+                    continue;
+                }
+                let t = -bb / aa;
+                let dd = d0.dot(d0);
+                let d2 = if t <= 0.0 {
+                    dd
+                } else if t >= 1.0 {
+                    dd + bb
+                } else {
+                    dd + bb * t
+                };
+                dmax = dmax.max(sqrtf(d2.max(0.0)));
+            }
+        }
+        let hit = [0, 1].map(|i| self.contact_ok(s, i) && self.f[i].atk & self.f[i].contact != 0);
+        let dist = Vec3::new(self.f[0].pos.x - self.f[1].pos.x, 0.0, self.f[0].pos.z - self.f[1].pos.z).length();
+        self.push(s, n, dmax, dist);
+        self.leash(s);
+        for i in 0..2 {
+            self.walls(s, i);
+        }
+        if self.phase == Phase::Fight {
+            for i in 0..2 {
+                if self.ringout(s, i) {
+                    self.end_round(Some(1 - i), "ring out");
+                    return;
+                }
+            }
+            // both attacks are tested before either applies; the bigger damage first (0x1442c8)
+            let dmg = |i: usize| s.info(i, &self.f[i].mot.name).and_then(|m| m.attack).map_or(0, |a| a.damage);
+            let mut order: Vec<usize> = (0..2).filter(|&i| hit[i]).collect();
+            order.sort_by_key(|&i| -dmg(i));
+            for i in order {
+                if matches!(self.f[i].state, State::Attack | State::Throw) {
+                    self.apply_hit(s, i);
+                }
+            }
+        }
+        // the screen's right: from 1P toward 2P, eased so cross-ups turn it slowly
+        let axis = Vec3::new(self.f[1].pos.x - self.f[0].pos.x, 0.0, self.f[1].pos.z - self.f[0].pos.z);
+        if axis.length() > 1e-3 {
+            self.dir = (self.dir + (axis.normalize() - self.dir) * 0.06).normalize_or(self.dir);
+        }
+        for f in &mut self.f {
+            if f.knock > 0 {
+                f.knock -= 1;
+            }
+        }
+    }
+
+    /// The registration filter (0x143f90): a live attack and what the victim is doing.
+    fn contact_ok(&self, s: &Setup, i: usize) -> bool {
+        let (a, d) = (&self.f[i], &self.f[1 - i]);
+        if a.hit_done || !matches!(a.state, State::Attack | State::Throw) {
+            return false;
+        }
+        let Some(info) = s.info(i, &a.mot.name) else { return false };
+        let Some(atk) = info.attack else { return false };
+        let hs = info.hit_start.unwrap_or(1);
+        let he = info.hit_end.unwrap_or(hs + 1);
+        let fr = a.mot.f as i32;
+        // start inclusive, end exclusive
+        if fr < hs || fr >= he {
+            return false;
+        }
+        let lvl = atk.hit_level;
+        if matches!(d.state, State::Down | State::Rising | State::Landed) {
+            if lvl != 11 && lvl != 13 {
+                return false;
+            }
+        } else if lvl == 11 || lvl == 13 {
+            return false;
+        }
+        if matches!(d.state, State::Thrown | State::Ko) || d.out {
+            return false;
+        }
+        !((8..=10).contains(&lvl) && (d.crouch || d.state == State::Falling))
+    }
+
+    /// The reaction motion (0x145d90).
+    fn reaction(&self, s: &Setup, v: usize, flags: u32, group: usize, crouch: bool, airborne: bool) -> Option<String> {
+        let tables = &s.common.reactions;
+        let t = tables.get((flags & 0x7f) as usize).or(tables.first())?;
+        let col = usize::from(flags & 0x100 != 0) + if self.f[v].back_turned { 2 } else { 0 };
+        let mut id = t.get(group)?.get(col).copied()?;
+        if id >= 0x10000 {
+            id &= 0x1fff;
+        }
+        if id == 0x208 {
+            return Some(TD_SET[usize::from(crouch)].into());
+        }
+        if id == 0xca && airborne {
+            return Some(TD_SET[2].into());
+        }
+        s.common.reaction_names.get(&id).cloned().or_else(|| s.name_of(v, id).map(str::to_string))
+    }
+
+    /// The knockback velocity (0x147278): energy from the damage and the attack's class, speed from the victim's
+    /// weight.
+    fn knock(&self, s: &Setup, a: usize, v: usize, dmg: i32, elev: f32, e_mul: f32) -> Vec3 {
+        let atk = s.info(a, &self.f[a].mot.name).and_then(|m| m.attack).unwrap_or_default();
+        let k = &s.common.knock;
+        let cls = k.get(if atk.class == 1 { 0 } else { atk.class }).or(k.first()).copied().unwrap_or_default();
+        let e = sqrtf(dmg.max(0) as f32 / 30.0) * 30.0 * 0.0025 * cls.energy_mult * e_mul;
+        let w = s.common.weights.get(s.fighters[v].char_id).map_or(70.0, |w| w.0);
+        let speed = sqrtf(e / (w * 0.17 + 20.0));
+        let dir = turn(forward(self.f[a].yaw), atk.angle as f32 / 65536.0 * TAU);
+        let (h, vy) = (speed * cosf(elev), speed * sinf(elev));
+        Vec3::new(dir.x * h, vy, dir.z * h)
+    }
+
+    /// The outcome of a hit (0x144678).
+    fn apply_hit(&mut self, s: &Setup, a: usize) {
+        let v = 1 - a;
+        let Some(info) = s.info(a, &self.f[a].mot.name).cloned() else { return };
+        let Some(atk) = info.attack else { return };
+        let (lvl, fl) = (atk.hit_level, atk.flags);
+        let mut dmg = self.f[a].damage.unwrap_or(atk.damage);
+        self.f[a].hit_done = true;
+        // high attacks whiff over a crouching fighter
+        if (lvl == 0 || lvl == 1) && self.f[v].crouch {
+            self.f[a].hit_done = false;
+            return;
+        }
+        if (8..=10).contains(&lvl) {
+            self.f[a].throw_hit = true;
+            self.throw_connect(s, a, &info);
+            return;
+        }
+        if self.guard(s, a, &info, lvl, fl, dmg) {
+            return;
+        }
+        // counter hit: the victim in an attack; full before its active frames end, minor after
+        let mut counter = 0;
+        if matches!(self.f[v].state, State::Attack | State::Throw) {
+            let vhe = s.info(v, &self.f[v].mot.name).and_then(|m| m.hit_end).unwrap_or(i32::MAX);
+            counter = if (self.f[v].mot.f as i32) < vhe { 2 } else { 1 };
+            dmg += if counter == 2 { dmg / 2 } else { dmg / 4 };
+        }
+        let airborne = self.f[v].air || self.f[v].state == State::Falling;
+        let lying = matches!(self.f[v].state, State::Landed | State::Down);
+        if airborne {
+            dmg = (dmg as f32 * 0.8).round() as i32;
+        }
+        let ko = self.f[v].hp <= dmg;
+        let kd = (dmg >= 30 && fl & 0x8000 == 0) || fl & (0x400 | 0x80 | 0x800) != 0 || (fl & (0x4000_0000 | 0x1000) != 0 && counter == 2) || (fl & 0x10_0000 != 0 && counter == 1) || airborne || ko;
+        let crouch = self.f[v].crouch;
+        let c = usize::from(crouch);
+        let group = if ko {
+            if counter != 0 {
+                KO2
+            } else {
+                KO
+            }
+        } else if airborne {
+            AIR
+        } else if kd {
+            (if counter == 2 { DOWN_CH } else { DOWN }) + c
+        } else if (fl & 0x80_0000 != 0 && !crouch) || (fl & 0x100_0000 != 0 && crouch) {
+            CRUSH + c
+        } else {
+            (if counter == 2 { COUNTER } else { NORMAL }) + c
+        };
+        let mut name = self.reaction(s, v, fl, group, crouch, airborne);
+        // juggle scaling from the 4th hit (0x191c98)
+        let vf = &mut self.f[v];
+        vf.combo = if airborne { vf.combo.max(1) + 1 } else { 1 };
+        if vf.combo >= 4 {
+            dmg = (dmg as f32 * libm::powf(0.8, (vf.combo - 3) as f32)).round() as i32;
+        }
+        vf.hp = (vf.hp - dmg).max(0);
+        vf.flash = 10;
+        vf.crouch = false;
+        // hit stun (0x146e40)
+        let rec_end = info.recovery_end.unwrap_or(self.f[a].mot.len);
+        let rem = rec_end - self.f[a].mot.f as i32;
+        let w = info.windows.unwrap_or_default();
+        let mut stun = if counter == 2 { w.counter } else { w.hit };
+        if stun == 0 || atk.opt & 2 != 0 {
+            stun = dmg * 4 / 5 + 8;
+            if atk.opt & 2 != 0 {
+                stun = stun.max(info.recovery_end.unwrap_or(0) - info.hit_start.unwrap_or(0));
+            } else {
+                stun = stun.min(rem + 6);
+                if atk.opt & 1 == 0 {
+                    stun = stun.max(rem - 2);
+                }
+            }
+        }
+        let down = kd || ko;
+        if name.as_deref().is_none_or(|n| s.motion(v, n).is_none()) {
+            let list: &[&str] = if down { &TD_SET } else { &["K_UFYARA1", "VFX_TA_CM_YARARE"] };
+            name = list.iter().find(|n| s.motion(v, n).is_some()).map(|n| n.to_string());
+        }
+        let name = name.unwrap_or_default();
+        self.play(s, v, &name, false, End::Fall, Some(if down { State::Falling } else { State::Hitstun }));
+        self.f[v].stun = if down { 0 } else { stun };
+        // hitstop counter (no freeze: it only gates throws, escapes and the CPU) (0x147160)
+        self.hs = self.hs.max((stun + 3).min(34));
+        // the reaction starts facing the attacker (+0x2a4)
+        if !airborne {
+            self.f[v].yaw = self.f[v].facing_to(self.f[a].pos) + if self.f[v].back_turned { PI } else { 0.0 };
+        }
+        // knockback / launch (0x1454f8, 0x1458b0, docs/physics.md 4.4)
+        let raw = atk.damage;
+        if down {
+            self.f[v].juggle = if airborne { self.f[v].juggle } else { 0 } + 1;
+            let k = &s.common.knock;
+            let c = k.get(if atk.class == 1 { 0 } else { atk.class }).or(k.first()).copied().unwrap_or_default();
+            let (mut elev, mut e_mul, mut e0) = (c.angle_normal, c.launch_normal, None);
+            if let Some(&(angle, energy)) = s.common.launch.get(&name) {
+                (elev, e0) = (angle, Some(energy));
+            } else if lying {
+                (elev, e0) = (c.angle_down_hit, Some(c.down_hit_energy));
+            } else if crouch {
+                (elev, e_mul) = (c.angle_crouch, c.launch_crouch);
+            } else if airborne {
+                (elev, e_mul) = (c.angle_airborne, c.launch_airborne);
+            } else if counter == 2 {
+                (elev, e_mul) = (c.angle_counter, c.launch_counter);
+            }
+            let juggle = self.f[v].juggle;
+            if !s.common.launch.contains_key(&name) && juggle >= 2 {
+                let same = self.f[a].recent.iter().filter(|x| **x == self.f[a].mot.name).count() as i32;
+                elev = (elev - 0x600 * same).max(-0x3e00);
+            }
+            if juggle > 3 {
+                elev = (elev - 0x600 * (juggle - 1)).max(if elev < -0x3e00 { 0 } else { -0x3e00 });
+            }
+            elev = elev.min(0x3e00);
+            let a_rad = elev as f32 / 65536.0 * TAU;
+            let mut kv = match e0 {
+                Some(e) => {
+                    let w = s.common.weights.get(s.fighters[v].char_id).map_or(70.0, |w| w.0);
+                    let sp = sqrtf(e / (w * 0.17 + 20.0));
+                    let d2 = forward(self.f[a].yaw);
+                    Vec3::new(d2.x * sp * cosf(a_rad), sp * sinf(a_rad), d2.z * sp * cosf(a_rad))
+                }
+                None => self.knock(s, a, v, raw, a_rad, e_mul),
+            };
+            if let Some(vm) = s.info(v, &name).and_then(|m| m.air).map(|a| a.vmul).filter(|&m| m != 0.0) {
+                kv.y *= vm;
+            }
+            let vf = &mut self.f[v];
+            if vf.air {
+                vf.vel = kv;
+                vf.launch = None;
+            } else {
+                vf.launch = Some(kv);
+                vf.vel = Vec3::ZERO;
+            }
+            vf.launch_min = s.common.weights.get(s.fighters[v].char_id).map_or(1.0, |w| w.1);
+        } else {
+            let kv = self.knock(s, a, v, raw, 0.0, 1.0);
+            let vf = &mut self.f[v];
+            vf.vel = Vec3::new(kv.x, 0.0, kv.z);
+            // e.x = 2 vx: the original's extra world-X slide
+            vf.ex = 2.0 * kv.x;
+        }
+        let mn = self.f[a].mot.name.clone();
+        self.f[a].recent.push(mn.clone());
+        if self.f[a].recent.len() > 16 {
+            self.f[a].recent.remove(0);
+        }
+        let vf = &mut self.f[v];
+        vf.knock = 20;
+        vf.wall_hit = false;
+        vf.last_dmg = dmg;
+        let stun_now = vf.stun;
+        let ch = if counter == 2 { "COUNTER " } else { "" };
+        self.say(format!("{} {mn} {ch}hit {dmg} -> {} {name}{} stun {stun_now}", s.fighters[a].dir, s.fighters[v].dir, if down { " (down)" } else { "" }));
+        if self.f[v].hp <= 0 {
+            self.end_round(Some(a), "K.O.");
+        }
+    }
+
+    /// The guard decision (0x1460b0 / 0x146160 / 0x146348); true when the attack was blocked.
+    fn guard(&mut self, s: &Setup, a: usize, info: &Move, lvl: i32, fl: u32, dmg: i32) -> bool {
+        let v = 1 - a;
+        let vf = &self.f[v];
+        let guarding = (matches!(vf.state, State::Guard | State::Blockstun) || (vf.state.free() && vf.guarding)) && !vf.back_turned;
+        if !guarding || fl & 0x1_0000 != 0 {
+            return false;
+        }
+        let crouch = vf.crouch;
+        let blocked =
+            if !crouch { !(lvl == 3 || lvl == 5 || lvl == 12) && fl & 0x20_0000 == 0 } else { lvl == 3 || lvl == 5 || lvl == 12 || lvl == 6 || ((lvl == 2 || lvl == 4) && fl & 0x2_0000 != 0) };
+        if !blocked {
+            return false;
+        }
+        // guard stun (0x146fc0)
+        let atk = info.attack.unwrap_or_default();
+        let mut stun = info.windows.map_or(0, |w| w.guard);
+        if stun == 0 {
+            stun = if atk.opt & 8 == 0 {
+                (if dmg >= 15 { 10 } else { 6 }) + dmg * 2 / 3
+            } else {
+                let gt = GT.get(lvl as usize).copied().unwrap_or([0, 0]);
+                (info.recovery_end.unwrap_or(0) - self.f[a].mot.f as i32) - gt[if atk.opt & 4 != 0 { 0 } else { 1 }]
+            };
+            stun = stun.clamp(10, 26);
+        }
+        if (lvl == 2 || lvl == 4) && crouch && fl & 0x2_0000 != 0 {
+            self.f[v].hp = (self.f[v].hp - dmg / 2).max(1);
+        }
+        let name = self.reaction(s, v, fl, GUARD + usize::from(crouch), crouch, false).filter(|n| s.motion(v, n).is_some()).unwrap_or_else(|| "GU_TA_00".into());
+        self.play(s, v, &name, false, End::None, Some(State::Blockstun));
+        self.f[v].stun = stun;
+        self.hs = self.hs.max((stun + 3).min(34));
+        let gk = self.knock(s, a, v, dmg, 0.0, if fl & 0x2_0000 != 0 { 0.5 } else { 1.0 });
+        self.f[v].vel = Vec3::new(gk.x, 0.0, gk.z);
+        self.f[v].ex = 2.0 * gk.x;
+        let line = format!("{} {} guarded by {} (stun {stun})", s.fighters[a].dir, self.f[a].mot.name, s.fighters[v].dir);
+        self.say(line);
+        true
+    }
+
+    /// A throw connected: the type 6 record names the victim's motion and the damage [V data, G flow].
+    fn throw_connect(&mut self, s: &Setup, a: usize, info: &Move) {
+        let v = 1 - a;
+        let Some((victim, damage)) = info.throw else {
+            self.f[a].hit_done = false;
+            return;
+        };
+        let name = s.name_of(a, victim).or_else(|| s.name_of(v, victim)).map(str::to_string);
+        self.f[v].hp = (self.f[v].hp - damage).max(0);
+        self.f[v].crouch = false;
+        // the victim plays the thrower's *_YA motion
+        match name.filter(|n| s.motion(v, n).is_some()) {
+            Some(n) => {
+                self.f[v].pos = self.f[a].pos;
+                self.f[v].yaw = self.f[a].yaw;
+                self.play(s, v, &n, false, End::Fall, Some(State::Thrown));
+            }
+            None => {
+                if let Some(n) = TD_SET.iter().find(|n| s.motion(v, n).is_some()) {
+                    self.play(s, v, n, false, End::Fall, Some(State::Falling));
+                }
+            }
+        }
+        let line = format!("{} throw {} -> {} {damage}", s.fighters[a].dir, self.f[a].mot.name, s.fighters[v].dir);
+        self.say(line);
+        if self.f[v].hp <= 0 {
+            self.end_round(Some(a), "K.O.");
+        }
+    }
+
+    /// The knockdown chain: reaction, lying, rise [G timing: the game's rises are chosen by input or the CPU].
+    fn down(&mut self, s: &Setup, i: usize, from: &str) {
+        if self.f[i].air {
+            self.f[i].down_after_landing = Some(from.to_string());
+            return;
+        }
+        let face_down = from.contains("UTU") || from.ends_with("_UT");
+        let lie = if face_down { ["VFX_DD_NORMALDOWN_R", "VFX_DD_NORMALDOWN"] } else { ["VFX_DD_NORMALDOWN", "VFX_DD_KAMAE"] };
+        self.f[i].state = State::Down;
+        self.f[i].combo = 0;
+        if let Some(n) = lie.iter().find(|n| s.motion(i, n).is_some()) {
+            self.play(s, i, n, true, End::None, Some(State::Down));
+        }
+        let r = self.rand();
+        self.f[i].down_t = if self.f[i].hp <= 0 { 0 } else { 34 + (r * 20.0) as i32 };
+    }
+
+    fn down_tick(&mut self, s: &Setup, i: usize) {
+        let f = &mut self.f[i];
+        if f.state != State::Down || f.down_t <= 0 || f.hp <= 0 {
+            return;
+        }
+        f.down_t -= 1;
+        if f.down_t > 0 || self.phase != Phase::Fight {
+            return;
+        }
+        let face_down = f.mot.name.ends_with("_R");
+        let rise = if face_down { ["VFX_DS_UTUBUSE_RISEF", "VFX_DS_SONOBA_R"] } else { ["VFX_DS_AOMUKE_RISEF", "VFX_DS_SONOBA"] };
+        let o = self.f[1 - i].pos;
+        self.f[i].yaw = self.f[i].facing_to(o);
+        match rise.iter().find(|n| s.motion(i, n).is_some()) {
+            Some(n) => {
+                self.play(s, i, n, false, End::Stance, Some(State::Rising));
+            }
+            None => self.stance(s, i),
+        }
+    }
+
+    /// The body push (0x11a020 + 0x11a3f8): its direction frozen inside 1.2 m so the fighters do not swap sides.
+    fn push(&mut self, s: &Setup, n: i32, d: f32, dist: f32) {
+        let [base, lin, quad, pair, lock, _] = s.common.push;
+        let (a, b) = (&self.f[0], &self.f[1]);
+        if dist > lock || a.mot.f as i32 == 1 || b.mot.f as i32 == 1 {
+            let v = Vec3::new(a.pos.x - b.pos.x, 0.0, a.pos.z - b.pos.z);
+            // (the direction from 1P to 2P's other way: kept until the next unlock)
+            if v.length_squared() > 1e-8 {
+                self.dir_push = v.normalize();
+            }
+        }
+        if d <= 0.0 || a.state == State::Thrown || b.state == State::Thrown {
+            return;
+        }
+        let flat = |f: &Fighter| matches!(f.state, State::Falling | State::Thrown);
+        let lying = |f: &Fighter| matches!(f.state, State::Down | State::Landed | State::Rising);
+        let atk = |f: &Fighter| matches!(f.state, State::Attack | State::Throw);
+        let who = if flat(a) || flat(b) {
+            if flat(a) {
+                if flat(b) {
+                    3
+                } else {
+                    2
+                }
+            } else {
+                1
+            }
+        } else if atk(a) || atk(b) {
+            if atk(a) {
+                if atk(b) {
+                    3
+                } else {
+                    2
+                }
+            } else {
+                1
+            }
+        } else if lying(a) || lying(b) {
+            if !lying(a) {
+                1
+            } else if !lying(b) {
+                2
+            } else {
+                3
+            }
+        } else {
+            3
+        };
+        let mut k = base;
+        if dist < 1.0 {
+            k += quad * (1.0 - dist) * (1.0 - dist) + lin * (1.0 - dist) + pair * n as f32;
+        }
+        let k = k.clamp(0.05, 1.0);
+        let p = self.dir_push * if who == 3 { d * 0.5 } else { d } * k;
+        if who & 1 != 0 {
+            self.f[0].pos += p;
+        }
+        if who & 2 != 0 {
+            self.f[1].pos -= p;
+        }
+    }
+
+    /// The leash (0x11ac50): fighters more than 8 m apart are pulled back together.
+    fn leash(&mut self, s: &Setup) {
+        let max = s.common.push[5];
+        let d = Vec3::new(self.f[1].pos.x - self.f[0].pos.x, 0.0, self.f[1].pos.z - self.f[0].pos.z);
+        let len = d.length();
+        if max <= 0.0 || len < max {
+            return;
+        }
+        let d = d * ((max - len) / len);
+        self.f[0].pos -= d * 0.5;
+        self.f[1].pos += d * 0.5;
+    }
+
+    /// Fences (0x11b5c4): the body spheres pushed back inside; a fighter knocked into one plays a wall hit [V/G].
+    fn walls(&mut self, s: &Setup, i: usize) {
+        if !s.stage.walled {
+            return;
+        }
+        const WALL_SET: [usize; 16] = [0, 1, 2, 3, 7, 8, 12, 13, 15, 16, 18, 19, 21, 22, 24, 25];
+        let w = s.stage.wall;
+        let f = &mut self.f[i];
+        let (mut px, mut pz) = (0.0f32, 0.0f32);
+        for k in WALL_SET {
+            let (c, r) = (f.cur[k], f.r[k]);
+            let ox = c.x.abs() + r - w;
+            let oz = c.z.abs() + r - w;
+            if ox > 0.0 && ox > px.abs() {
+                px = -c.x.signum() * ox;
+            }
+            if oz > 0.0 && oz > pz.abs() {
+                pz = -c.z.signum() * oz;
+            }
+        }
+        if px == 0.0 && pz == 0.0 {
+            return;
+        }
+        f.pos.x += px;
+        f.pos.z += pz;
+        for c in &mut f.cur {
+            c.x += px;
+            c.z += pz;
+        }
+        f.vel.x = 0.0;
+        f.vel.z = 0.0;
+        // a wall hit while knocked back: the reaction by the side of the body that hits [V tables, G side]
+        if f.knock > 0 && !f.wall_hit {
+            f.wall_hit = true;
+            f.knock = 0;
+            let n = Vec3::new(px, 0.0, pz).normalize_or_zero();
+            let fw = forward(f.yaw);
+            let right = Vec3::new(-fw.z, 0.0, fw.x);
+            let (back, side) = (-fw.dot(n), right.dot(n));
+            let q = if back > 0.7 {
+                0
+            } else if back < -0.7 {
+                2
+            } else if side > 0.0 {
+                3
+            } else {
+                1
+            };
+            let standing = matches!(f.state, State::Hitstun | State::Blockstun);
+            let light = f.last_dmg < 21;
+            let t = &s.common.collision["wall_hit_motions"];
+            let tab = t.as_object().and_then(|o| o.values().nth(if standing { 0 } else { 1 }));
+            let row = tab.map(|t| &t[format!("q{q}")]);
+            let name = row.and_then(|r| r[if standing && !light { 1 } else { 0 }]["name"].as_str()).map(str::to_string);
+            if let Some(n) = name.filter(|n| s.motion(i, n).is_some()) {
+                let down = !standing;
+                self.play(s, i, &n, false, if down { End::Fall } else { End::Stance }, Some(if down { State::Falling } else { State::Hitstun }));
+                self.f[i].stun = if standing { self.f[i].mot.len } else { 0 };
+                self.say(format!("{} wall hit {n}", s.fighters[i].dir));
+            }
+        }
+    }
+
+    /// Ring-out (0x11c3b0): a low body sphere outside the ring floor (open stages) [V/G].
+    fn ringout(&mut self, s: &Setup, i: usize) -> bool {
+        const PROBE_SET: [usize; 14] = [0, 1, 2, 3, 6, 8, 11, 13, 15, 18, 19, 21, 24, 25];
+        let Some([x0, x1, z0, z1]) = s.stage.ring else { return false };
+        let f = &self.f[i];
+        if s.stage.walled || f.out {
+            return false;
+        }
+        let hanging = PROBE_SET.iter().any(|&k| {
+            let c = f.cur[k];
+            (c.x < x0 || c.x > x1 || c.z < z0 || c.z > z1) && c.y <= s.stage.floor_y + f.r[k] + 0.3
+        });
+        if !hanging {
+            return false;
+        }
+        let down = matches!(f.state, State::Falling | State::Landed | State::Down | State::Rising | State::Thrown);
+        // facing the edge: the front entry, facing away: the back one
+        let out = if f.pos.x.abs() > f.pos.z.abs() { Vec3::new(f.pos.x.signum(), 0.0, 0.0) } else { Vec3::new(0.0, 0.0, f.pos.z.signum()) };
+        let facing = forward(f.yaw).dot(out) > 0.0;
+        let name = s
+            .stage
+            .ringout
+            .get(if down {
+                4
+            } else if facing {
+                0
+            } else {
+                1
+            })
+            .cloned();
+        self.f[i].out = true;
+        if let Some(n) = name.filter(|n| s.motion(i, n).is_some()) {
+            self.f[i].yaw = atan2f(-out.x, -out.z) + if facing { 0.0 } else { PI };
+            self.play(s, i, &n, false, End::None, Some(State::Ko));
+        }
+        self.say(format!("{} ring out", s.fighters[i].dir));
+        true
+    }
+
+    /// The state hash of the fight (determinism tests, replays): every fighter's place, motion, frame and health.
+    pub fn hash(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for f in &self.f {
+            for v in [f.pos.x, f.pos.y, f.pos.z, f.yaw, f.mot.f] {
+                add(&v.to_bits().to_le_bytes());
+            }
+            add(f.mot.name.as_bytes());
+            add(&f.hp.to_le_bytes());
+        }
+        add(&self.time.to_le_bytes());
+        h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Akira's AKI_SY_PU_MOUKO (damage 35; 22 at 1.55 m, 30 at 0.9, 35 at 0.85) as PCSX2 dealt it by distance.
+    #[test]
+    fn damage_by_distance_is_the_ps2s() {
+        for (d, dmg) in [(2.02, 22), (1.40, 23), (1.33, 24), (1.21, 26), (1.15, 26)] {
+            assert_eq!(super::dist_damage(35, (22, 30, 1.55, 0.9, 0.85), d), dmg, "{d}");
+        }
+    }
+}

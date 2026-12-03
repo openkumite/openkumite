@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kumite_fs", "crates/kumite_assets", "crates/kumite_game", "crates/kumite_sim", "crates/kumite_render", "crates/kumite_net", "crates/kumite_packs", "crates/kumite_convert_web", "crates/serve", "app"]
+members = ["crates/kumite_fs", "crates/kumite_assets", "crates/kumite_game", "crates/kumite_sim", "crates/kumite_render", "crates/kumite_net", "crates/kumite_packs", "crates/kumite_vf4", "crates/kumite_convert_web", "crates/serve", "app"]
 exclude = ["fuzz"]
 
 [workspace.package]

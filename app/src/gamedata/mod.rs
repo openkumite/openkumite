@@ -93,8 +93,8 @@ pub struct Abilities {
 /// The game data as the host knows it.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament (`Part::ALL`'s order).
-    pub parts: [PartView; 5],
+    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament, Virtua Fighter 4 (`Part::ALL`'s order).
+    pub parts: [PartView; 6],
     pub playable: bool,
     /// The main game (Tekken 3 or Tekken Tag Tournament).
     pub main: Part,
@@ -205,6 +205,7 @@ pub fn part_title(p: Part) -> &'static str {
         Part::Cs => "COUNTER-STRIKE",
         Part::Arcade => "TEKKEN 3 ARCADE",
         Part::Ttt => "TEKKEN TAG TOURNAMENT",
+        Part::Vf4 => "VIRTUA FIGHTER 4 EVOLUTION",
     }
 }
 
@@ -215,6 +216,7 @@ fn part_about(p: Part) -> &'static str {
         Part::Cs => "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
         Part::Arcade => "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
         Part::Ttt => "PlayStation 2, USA v2.00 (SLUS-20001). A game of its own: needed only as the main game.",
+        Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
     }
 }
 
@@ -223,7 +225,7 @@ fn part_input(p: Part, folders: bool) -> &'static str {
         (Part::Cs, _) => "Choose the Half-Life folder (with cstrike/ and valve/).",
         (Part::Arcade, true) => "Choose the folder that holds its ROM set, MAME's tekken3.zip: a folder of its own, not Download itself.",
         (Part::Arcade, false) => "Choose its ROM set: MAME's tekken3.zip.",
-        (Part::Ttt, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
+        (Part::Ttt | Part::Vf4, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         (_, true) => "Choose the folder that holds its disc image (a folder of its own, not Download itself): .cue with its .bin files, .chd, .iso, .pbp, or a .zip or .7z of them.",
         _ => "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
     }
@@ -246,7 +248,7 @@ pub fn optional(p: Part) -> &'static [(&'static str, &'static str, u64)] {
         Part::T3 => &[("endings", "ENDING MOVIES", 250_000_000), ("opening", "OPENING MOVIE", 34_000_000), ("movies", "PROLOGUE MOVIE", 7_000_000), ("music", "MUSIC", 731_000_000)],
         Part::T2 => &[("endings", "ENDING MOVIES", 267_000_000), ("music", "MUSIC", 668_000_000)],
         Part::Ttt => &[("endings", "ENDINGS", 178_000_000), ("opening", "OPENING MOVIE", 89_000_000), ("movies", "ARCADE MOVIE", 30_000_000), ("music", "MUSIC", 209_000_000)],
-        Part::Cs | Part::Arcade => &[],
+        Part::Cs | Part::Arcade | Part::Vf4 => &[],
     }
 }
 
@@ -708,7 +710,12 @@ impl Screen {
                 }
                 self.commands.push(Command::Skip(p, skip));
             }
-            Act::MainGame => self.commands.push(Command::MainGame(if status.main == Part::T3 { Part::Ttt } else { Part::T3 })),
+            // (Tekken 3, Tekken Tag, then Virtua Fighter 4 once its pack is converted)
+            Act::MainGame => self.commands.push(Command::MainGame(match status.main {
+                Part::T3 => Part::Ttt,
+                Part::Ttt if status.parts[part_index(Part::Vf4)].converted => Part::Vf4,
+                _ => Part::T3,
+            })),
             Act::Seen => {
                 self.log = false;
                 self.commands.push(Command::Seen);

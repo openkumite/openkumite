@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "openkumite_save.json";
 /// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
-/// Tournament; absent, Tekken 3.
+/// Tournament, "vf4" for Virtua Fighter 4; absent, Tekken 3.
 const GAME: &str = "openkumite_game";
 
 /// The main game's kind, as kept (None: Tekken 3).
@@ -28,10 +28,10 @@ pub fn main_game() -> Option<String> {
 
 /// The save's file: the main game's own (Tekken 3's [`FILE`]).
 pub fn file() -> &'static str {
-    if main_game().as_deref() == Some("ttt") {
-        "openkumite_save_ttt.json"
-    } else {
-        FILE
+    match main_game().as_deref() {
+        Some("ttt") => "openkumite_save_ttt.json",
+        Some("vf4") => "openkumite_save_vf4.json",
+        _ => FILE,
     }
 }
 

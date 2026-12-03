@@ -2817,6 +2817,7 @@ dependencies = [
  "ok_tekken3_arcade_converter",
  "ok_tekken3_converter",
  "ok_tekken_tag_converter",
+ "ok_vf4_converter",
  "serde_json",
 ]
 
@@ -2845,6 +2846,18 @@ dependencies = [
  "libm",
  "log",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kumite_vf4"
+version = "0.7.5"
+dependencies = [
+ "anyhow",
+ "glam",
+ "kumite_fs",
+ "libm",
+ "ok_vf4_converter",
  "serde_json",
 ]
 
@@ -3950,6 +3963,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_vf4_converter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "encoding_rs",
+ "flate2",
+ "ok_converter_common",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4015,6 +4040,7 @@ dependencies = [
  "ok_tekken3_arcade_converter",
  "ok_tekken3_converter",
  "ok_tekken_tag_converter",
+ "ok_vf4_converter",
  "opus-rs",
  "png",
  "rav1e",

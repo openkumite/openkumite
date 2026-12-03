@@ -25,7 +25,7 @@ pub struct Jobs {
     pub root: PathBuf,
     pub state: State,
     /// Each part's size on disk (`Part::ALL`'s order).
-    pub sizes: [u64; 5],
+    pub sizes: [u64; 6],
     pub running: Option<Running>,
     /// The last job's, until seen.
     pub outcome: Option<Outcome>,
@@ -34,7 +34,7 @@ pub struct Jobs {
     /// What went wrong outside a job (a pick), until the next command.
     pub message: Option<String>,
     /// What the next conversion of each part leaves out, as the player chose it (None: what its pack left out).
-    pub skip: [Option<Vec<String>>; 5],
+    pub skip: [Option<Vec<String>>; 6],
 }
 
 /// A part's job kind.
@@ -59,6 +59,8 @@ pub fn needed(part: Part, input: &Path) -> u64 {
         Part::Arcade => 30_000_000,
         // (the game-only pack, 0.86 GB at its format 42 with the movies and the floors' levels, and the Tekken 3 slice's extras, ~70 MB)
         Part::Ttt => TTT_PACK + 100_000_000,
+        // (fighters, stages, motions and gameplay tables: 240 MB at format 1)
+        Part::Vf4 => 300_000_000,
     };
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (the arcade ROM set's .zip is read as it is)
@@ -82,7 +84,7 @@ impl Jobs {
     /// installed at once, Tekken Tag Tournament's extras too (made on the games' data as it was before: web/index.html's
     /// refresh alike).
     pub fn new(root: &Path) -> Self {
-        let mut j = Self { root: root.to_path_buf(), state: State::default(), sizes: [0; 5], running: None, outcome: None, pending: None, message: None, skip: Default::default() };
+        let mut j = Self { root: root.to_path_buf(), state: State::default(), sizes: [0; 6], running: None, outcome: None, pending: None, message: None, skip: Default::default() };
         j.refresh();
         if (j.state.get(Part::T3).is_some() && !j.state.installed) || (j.state.ttt_assets && !j.state.ttt_installed) {
             j.start(Job::Install, None);
@@ -195,6 +197,7 @@ impl Jobs {
                         Part::Cs => "Counter-Strike is converted: its levels are arenas now.",
                         Part::Arcade => "The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).",
                         Part::Ttt => "Tekken Tag Tournament is converted.",
+                        Part::Vf4 => "Virtua Fighter 4 Evolution is converted.",
                     };
                     (true, false, note(*p).map_or(done.to_string(), |n| format!("{done} {n}")))
                 }

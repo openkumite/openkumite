@@ -11,6 +11,8 @@
 //! ROOT/packs/ttt/      the Tekken Tag Tournament pack (ok_tekken_tag_converter: its disc alone); not installed, a
 //!                      game of its own: its `assets/` the game root when it is the main game ([`game`])
 //! ROOT/packs/ttt/extras/ what the Tekken 3 pack brings to Tekken Tag Tournament ([`install_ttt`]), and manifest.json
+//! ROOT/packs/vf4/      the Virtua Fighter 4 Evolution pack (ok_vf4_converter: its disc alone); a game of its own, its
+//!                      `assets/` the game root when it is the main game, with no layers
 //! ```
 //!
 //! The game reads the layers ([`activate`]: kumite_fs): a file of ROOT from `extras/`, else a pack's `assets/` (the
@@ -45,15 +47,16 @@ pub fn game_root(root: &Path, game: Game) -> PathBuf {
     match game {
         Game::T3 => root.to_path_buf(),
         Game::Ttt => dir(Part::Ttt, root).join(kumite_packs::ASSETS),
+        Game::Vf4 => dir(Part::Vf4, root).join(kumite_packs::ASSETS),
     }
 }
 
 /// The main game, as the player chose it (the save's `openkumite_game`; none: Tekken 3).
 pub fn game() -> Game {
-    if crate::save::main_game().as_deref() == Some(Part::Ttt.kind()) {
-        Game::Ttt
-    } else {
-        Game::T3
+    match crate::save::main_game().as_deref() {
+        Some(k) if k == Part::Ttt.kind() => Game::Ttt,
+        Some(k) if k == Part::Vf4.kind() => Game::Vf4,
+        _ => Game::T3,
     }
 }
 
@@ -75,7 +78,7 @@ pub struct State {
 impl State {
     pub fn of(root: &Path, game: Game) -> Self {
         let m = |p: Part| p.manifest(&StdFs(dir(p, root)));
-        let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt) };
+        let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt), vf4: m(Part::Vf4) };
         let installed = manifests.installed(&StdFs(root.join(EXTRAS)));
         let ttt_installed = kumite_packs::ttt_installed(&StdFs(game_root(root, Game::Ttt)), &StdFs(root.to_path_buf()), &StdFs(dir(Part::Ttt, root).join(EXTRAS)));
         Self { manifests, installed, game, ttt_assets: game_root(root, Game::Ttt).is_dir(), ttt_installed }
@@ -95,13 +98,14 @@ impl State {
         match self.game {
             Game::T3 => self.manifests.t3.is_some() && self.installed,
             Game::Ttt => self.manifests.ttt.is_some() && self.ttt_assets,
+            Game::Vf4 => self.manifests.vf4.is_some(),
         }
     }
 
     /// The game starts straight away (else the Game data screen first, installing what is not: Tekken Tag
     /// Tournament's extras too, when it is the main game).
     pub fn ready(&self) -> bool {
-        self.playable() && (self.game == Game::T3 || self.ttt_installed)
+        self.playable() && (self.game != Game::Ttt || self.ttt_installed)
     }
 }
 
@@ -136,6 +140,7 @@ pub fn activate(root: &Path) -> State {
         Game::T3 if state.installed => layers(root, &state),
         Game::T3 => Vec::new(),
         Game::Ttt => ttt_layers(root, &state),
+        Game::Vf4 => Vec::new(),
     };
     kumite_fs::set_layers(&game_root(root, state.game), layers);
     state
@@ -252,6 +257,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                     log(&disc.summary());
                     ok_tekken_tag_converter::pack::convert(&ctx, disc.data()?, false, &skip).inspect_err(|_| drop(remove(&dir(Part::Ttt, root))))?;
                 }
+                // (its own disc reading: an image, an archive of one or a folder of its files)
+                Part::Vf4 => ok_vf4_converter::pack::convert(&ctx, from).inspect_err(|_| drop(remove(&dir(Part::Vf4, root))))?,
             }
         }
         Job::Remove(Part::T3) => {
@@ -269,7 +276,7 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
         install_ttt(root, log, cancel)?;
     }
     // (the arcade and Tekken Tag Tournament packs are not installed: nothing of the extras changes with them)
-    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt, ..) | Job::Remove(Part::Arcade | Part::Ttt)) {
+    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt | Part::Vf4, ..) | Job::Remove(Part::Arcade | Part::Ttt | Part::Vf4)) {
         return Ok(());
     }
     install(root, log, cancel)
