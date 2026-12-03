@@ -39,9 +39,17 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Texture> {
+    // (an opaque material's alpha is a gloss factor for an added pass, not see-through: vf4conv's gltf.rs)
+    let opaque = |t: &kumite_assets::Image| -> Vec<u8> {
+        let mut rgba = t.rgba.clone();
+        if p.blend == Blend::Opaque {
+            rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        }
+        rgba
+    };
     match &p.texture {
-        Some(t) if p.tiled => r.texture_tiled(t.width, t.height, &t.rgba),
-        Some(t) => r.texture(t.width, t.height, &t.rgba),
+        Some(t) if p.tiled => r.texture_tiled(t.width, t.height, &opaque(t)),
+        Some(t) => r.texture(t.width, t.height, &opaque(t)),
         None => r.texture(1, 1, &p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)),
     }
 }
@@ -149,6 +157,11 @@ impl Scene {
     }
 }
 
+/// The PS2's picture: its textures filtered (the GS's bilinear).
+fn settings() -> kumite_render::RenderSettings {
+    kumite_render::RenderSettings { smooth_textures: true, ..Default::default() }
+}
+
 /// `r*30,p,n*40`: per token the buttons held (l r u d g p k; n none) for so many frames.
 fn script(s: &str) -> Vec<Buttons> {
     let mut out = Vec::new();
@@ -165,6 +178,7 @@ fn script(s: &str) -> Vec<Buttons> {
 pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 720));
     let mut r = Renderer::headless(size.0, size.1)?;
+    r.set_settings(settings());
     let mut scene = Scene::load(&r, root, args)?;
     let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
@@ -240,7 +254,8 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
             let made = (|| -> Result<()> {
                 let window = Arc::new(el.create_window(Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720)))?);
                 let size = window.inner_size();
-                let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                let mut r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                r.set_settings(settings());
                 self.scene = Some(Scene::load(&r, &self.root, &self.args)?);
                 (self.window, self.renderer) = (Some(window), Some(r));
                 Ok(())
