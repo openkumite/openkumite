@@ -183,8 +183,9 @@ fn brad_stands_mirrored_as_on_the_ps2() {
 
 /// PCSX2's slow trace of training state 16 (vf4eng2: Akira walks in, jabs and kicks Brad; the pad script as
 /// vf4front's `--p1`): after `t` frames each fighter plays the PS2's motion with its hips (F+0x98) within 5 cm, the
-/// motion changes blended (smooth_before_init) and the push split as the PS2's. (Past the kick's launch the hips are
-/// up to 21 cm apart: open.)
+/// motion changes blended (smooth_before_init) and the push split as the PS2's; Brad's flight after the kick's launch
+/// (take-off, the push both ways in the air, the landing) too. (Akira's anchor then is up to 9 cm behind the PS2's:
+/// open, not checked.)
 #[test]
 fn the_traced_fight_follows_pcsx2() {
     let Some(s) = setup(["AKI", "MUE"], "TRA1") else { return };
@@ -195,6 +196,9 @@ fn the_traced_fight_follows_pcsx2() {
         (72, "AKI_PU_01_VFX", 0.169, "K_UFYARA1", 1.324),
         (88, "AKI_PU_01_VFX", 0.053, "K_UFYARA1", 1.551),
         (112, "AKI_TA_KI_VFX", 0.397, "MUE_TA_IDOL", 1.544),
+        (128, "", 0.0, "VFX_TD_NORMAL", 1.909),
+        (144, "", 0.0, "VFX_TD_NORMAL", 2.423),
+        (156, "", 0.0, "VFX_TD_NORMAL", 2.809),
     ];
     let (n, r, p, k) = (Buttons::default(), Buttons { right: true, ..Buttons::default() }, Buttons { p: true, ..Buttons::default() }, Buttons { k: true, ..Buttons::default() });
     let script: Vec<Buttons> = [(n, 20), (r, 25), (n, 10), (p, 3), (n, 45), (k, 3), (n, 60)].iter().flat_map(|&(b, c)| std::iter::repeat_n(b, c)).collect();
@@ -205,7 +209,7 @@ fn the_traced_fight_follows_pcsx2() {
         f.step(&s, [*pad, n]);
         // (ours after t + 1 steps is PCSX2's frame t + 1: its pad shows a frame late)
         for &(at, ma, xa, mb, xb) in ps2.iter().filter(|e| e.0 == t + 1) {
-            for (i, m, x) in [(0, ma, xa), (1, mb, xb)] {
+            for (i, m, x) in [(0, ma, xa), (1, mb, xb)].into_iter().filter(|e| !e.1.is_empty()) {
                 if f.f[i].mot.name != m || (f.f[i].pos.x - x).abs() > 0.05 {
                     off.push(format!("{at} {i}: ours {} at {:.3}, the PS2's {m} at {x}", f.f[i].mot.name, f.f[i].pos.x));
                 }

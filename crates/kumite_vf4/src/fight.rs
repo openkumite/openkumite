@@ -185,6 +185,9 @@ pub struct Fighter {
     recent: Vec<String>,
     down_t: i32,
     down_after_landing: Option<String>,
+    /// landed this frame: the motion jumps to its landing frame on the next (PCSX2: Brad's VFX_TD_NORMAL shows 47 on
+    /// the landing frame, 63 on the next)
+    landed: bool,
     vm: Vm,
     request: Option<(String, bool)>,
     /// the body spheres' centres (this frame, last frame) and radii; the live attack's sphere mask, the contacts
@@ -417,6 +420,7 @@ impl Fighter {
             recent: Vec::new(),
             down_t: 0,
             down_after_landing: None,
+            landed: false,
             vm: Vm::default(),
             request: None,
             cur: [Vec3::ZERO; 26],
@@ -913,6 +917,9 @@ impl Fight {
         let g = s.common.gravity;
         let f = &mut self.f[i];
         let mut step = 1.0;
+        if let (true, Some(a)) = (std::mem::take(&mut f.landed), air) {
+            f.mot.f = f.mot.f.max(a.land_frame as f32 - 1.0);
+        }
         if let (true, Some(a)) = (f.air, air) {
             if f.mot.f > a.land_win as f32 && f.vel.y < 0.0 {
                 // frames until the root reaches floor + landing height (0x191ad0)
@@ -978,8 +985,9 @@ impl Fight {
         // a launch takes off on the reaction's take-off frame (0x195978 state 1)
         if let (Some(launch), false, Some(a)) = (f.launch, f.air, air) {
             if a.takeoff >= 0 && f.mot.f >= a.takeoff as f32 {
-                // the root becomes the anchor; launched bodies start at least the lowest launch height up
-                f.pos.y += now[1];
+                // the root becomes the anchor (the motion's own at the frame before: PCSX2, Brad's VFX_TD_NORMAL takes
+                // off from its frame 0's 1.016); launched bodies start at least the lowest launch height up
+                f.pos.y += m.root(f0.min(last), f.mot.mirror)[1];
                 f.pos.y = f.pos.y.max(floor + f.launch_min);
                 f.air = true;
                 f.vel = launch;
@@ -989,27 +997,23 @@ impl Fight {
             }
         }
         // velocity: Euler with gravity in the air, a slide decaying on the ground (0.4 a frame, 0.6 when down)
-        if f.air {
+        // (it lands when the last frame left the root at or under floor + the landing height: PCSX2, Brad at 4.398 of
+        // 4.4 lands the frame after, the motion's landing frame shown the frame after that)
+        if f.air && !(f.vel.y < 0.0 && f.pos.y <= floor + air.map_or(0.0, |a| a.land_h)) {
             f.pos += f.vel;
             f.vel.y -= g * f.gmul;
-            if f.vel.y < 0.0 && f.pos.y <= floor + air.map_or(0.0, |a| a.land_h) + 0.1 {
-                f.air = false;
-                f.pos.y = floor;
-                f.vel.y = 0.0;
-                // the animation jumps to the motion's landing frame (0x18d860)
-                if let Some(a) = air {
-                    if a.land_frame as f32 > f.mot.f {
-                        f.mot.f = a.land_frame as f32;
-                    }
-                }
-                if f.state == State::Falling {
-                    f.state = State::Landed;
-                }
-                f.mot.root_prev = m.root(f.mot.f.min(last), f.mot.mirror);
-                if let Some(from) = f.down_after_landing.take() {
-                    self.down(s, i, &from);
-                    return;
-                }
+        } else if f.air {
+            f.air = false;
+            f.pos.y = floor;
+            f.vel.y = 0.0;
+            f.landed = true;
+            if f.state == State::Falling {
+                f.state = State::Landed;
+            }
+            f.mot.root_prev = m.root(air.map_or(f.mot.f, |a| f.mot.f.max(a.land_frame as f32)).min(last), f.mot.mirror);
+            if let Some(from) = f.down_after_landing.take() {
+                self.down(s, i, &from);
+                return;
             }
         } else if f.vel.x != 0.0 || f.vel.z != 0.0 || f.ex != 0.0 {
             f.pos.x += f.vel.x + f.ex;
@@ -1031,6 +1035,17 @@ impl Fight {
             // (type 6, pp_mirror 0x1fe510: the stance turns over)
             if info.timeline.iter().filter(|e| e.kind == "toggle_side" && e.frame > a && e.frame <= b).count() % 2 == 1 {
                 f.stance = !f.stance;
+            }
+        }
+        // (type 15, pp_ex_damage 0x1fdf50: the one playing it takes the damage, a throw's hits in its victim motion, the
+        // thrower's record) shortcut: the opponent's damage percent (x (100 + it) / 100) is taken as 0 until the pack has it
+        let (a, b) = (f0 as i32, f.mot.f as i32);
+        let ex: i32 =
+            s.info(i, &f.mot.name).or_else(|| s.info(1 - i, &f.mot.name)).map_or(0, |m| m.timeline.iter().filter(|e| e.kind == "ex_damage" && e.frame > a && e.frame <= b).map(|e| e.id.max(0)).sum());
+        if ex > 0 {
+            f.hp = (f.hp - ex).max(0);
+            if f.hp == 0 {
+                self.end_round(Some(1 - i), "K.O.");
             }
         }
     }
@@ -1224,7 +1239,11 @@ impl Fight {
     /// count; PCSX2: Jacky's 6P guarded recovers on 38, past its recovery_end 36) and to the next frame at least.
     fn result_recovery(&mut self, a: usize, info: &Move, result: usize) {
         let Some(w) = info.windows else { return };
-        let Some(&v) = w.recovery.get(result).filter(|&&v| v >= 0) else { return };
+        // (a counter hit's -1 falls through to the hit's: rcc_attack_result_follow2's order)
+        let v = if result == 2 && w.recovery[2] < 0 { w.recovery[1] } else { w.recovery.get(result).copied().unwrap_or(-1) };
+        if v < 0 {
+            return;
+        }
         let f = &mut self.f[a];
         f.recovery = Some(v.min(f.mot.len - 1).max(f.mot.f as i32 + 1));
     }
@@ -1522,7 +1541,9 @@ impl Fight {
         if d <= 0.0 || a.state == State::Thrown || b.state == State::Thrown {
             return;
         }
-        let flat = |f: &Fighter| matches!(f.state, State::Falling | State::Thrown);
+        // (an airborne body, F+0x18 & 8, is pushed with the other: rcc_calc_rob_coli 0x205160; PCSX2, Brad launched off
+        // Akira's K moves on faster, Akira stays)
+        let flat = |f: &Fighter| f.state == State::Falling && !f.air;
         let lying = |f: &Fighter| matches!(f.state, State::Down | State::Landed | State::Rising);
         // (an attacker is pushed as much as its victim: PCSX2, Akira's jab on Brad moves both anchors F+0x80 apart)
         let who = if flat(a) || flat(b) {
