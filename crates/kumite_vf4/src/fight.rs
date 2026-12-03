@@ -1363,14 +1363,15 @@ impl Fight {
             return;
         }
         let face_down = from.contains("UTU") || from.ends_with("_UT");
-        let lie = if face_down { ["VFX_DD_NORMALDOWN_R", "VFX_DD_NORMALDOWN"] } else { ["VFX_DD_NORMALDOWN", "VFX_DD_KAMAE"] };
+        // (PCSX2, training: Brad lies in VFX_DD_KAMAE after VFX_TD_NORMAL, 20 frames, then VFX_DT_SONOBA rises in
+        // place: a fighter that presses nothing)
+        let lie = if face_down { ["VFX_DD_KAMAE_R", "VFX_DD_NORMALDOWN_R"] } else { ["VFX_DD_KAMAE", "VFX_DD_NORMALDOWN"] };
         self.f[i].state = State::Down;
         self.f[i].combo = 0;
         if let Some(n) = lie.iter().find(|n| s.motion(i, n).is_some()) {
             self.play(s, i, n, true, End::None, Some(State::Down));
         }
-        let r = self.rand();
-        self.f[i].down_t = if self.f[i].hp <= 0 { 0 } else { 34 + (r * 20.0) as i32 };
+        self.f[i].down_t = if self.f[i].hp <= 0 { 0 } else { 20 };
     }
 
     fn down_tick(&mut self, s: &Setup, i: usize) {
@@ -1383,7 +1384,7 @@ impl Fight {
             return;
         }
         let face_down = f.mot.name.ends_with("_R");
-        let rise = if face_down { ["VFX_DS_UTUBUSE_RISEF", "VFX_DS_SONOBA_R"] } else { ["VFX_DS_AOMUKE_RISEF", "VFX_DS_SONOBA"] };
+        let rise = if face_down { ["VFX_DT_SONOBA_R", "VFX_DS_UTUBUSE_RISEF"] } else { ["VFX_DT_SONOBA", "VFX_DS_AOMUKE_RISEF"] };
         let o = self.f[1 - i].pos;
         self.f[i].yaw = self.f[i].facing_to(o);
         match rise.iter().find(|n| s.motion(i, n).is_some()) {
