@@ -2,7 +2,7 @@
 //! script drives it) of two of its fighters on one of its stages, by kumite_vf4's rules, drawn from the pack's
 //! models; in a window, or headless (`--shot FILE.png --frames N`). Options: `--player DIR`, `--opponent DIR`
 //! (AKI, LAU, ...), `--stage CODE` (ARE, NYC, ...), `--p1 SCRIPT`, `--p2 SCRIPT` (`r*30,p,n*40`: l r u d g p k n
-//! held for so many frames), `--vs` (P2 on the second set of keys).
+//! held for so many frames), `--vs` (P2 on the second set of keys), `--clip DIR` (headless: every frame's picture).
 
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
@@ -168,9 +168,16 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut scene = Scene::load(&r, root, args)?;
     let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
+    // (`--clip DIR`: every frame's picture there too, NNNN.png)
+    let clip = arg(args, "--clip").map(std::path::PathBuf::from);
     for t in 0..frames {
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
+        if let Some(dir) = &clip {
+            scene.draw(&mut r)?;
+            std::fs::create_dir_all(dir)?;
+            crate::write_png(&dir.join(format!("{t:04}.png")), &r.capture()?)?;
+        }
     }
     for f in &scene.fight.f {
         log::info!("{} frame {} hp {} at {}", f.mot.name, f.mot.f, f.hp, f.pos);
