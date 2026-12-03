@@ -39,9 +39,17 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Texture> {
-    // (an opaque material's alpha is a gloss factor for an added pass, not see-through: vf4conv's gltf.rs)
+    // (an opaque material's alpha is a gloss factor for an added pass, not see-through: vf4conv's gltf.rs; the
+    // material's diffuse tints its texture, bind_texture_mater_list2: Lion's vest, Akira's belt)
     let opaque = |t: &kumite_assets::Image| -> Vec<u8> {
         let mut rgba = t.rgba.clone();
+        if p.color != [1.0; 4] {
+            for px in rgba.as_chunks_mut::<4>().0 {
+                for (v, c) in px.iter_mut().zip(p.color) {
+                    *v = (*v as f32 * c.clamp(0.0, 1.0)).round() as u8;
+                }
+            }
+        }
         if p.blend == Blend::Opaque {
             rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         }
