@@ -150,8 +150,8 @@ pub struct Camera {
     /// The picture's middle moved right, in halves of the original's 4:3 width (Tekken 3's PS1 projects about x
     /// 192, OFX, of the 368 it shows).
     pub x_shift: f32,
-    /// The picture's middle moved up, in halves of its height (Virtua Fighter 4's PS2 shows its 448-line frame's
-    /// middle lower).
+    /// The picture's middle moved up, in halves of its height (Virtua Fighter 4's PS2 projects to line 240 of the 448
+    /// it shows).
     pub y_shift: f32,
     /// The picture turned anticlockwise about the line of sight (radians).
     pub roll: f32,

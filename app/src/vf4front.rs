@@ -120,14 +120,14 @@ impl Scene {
             c => *c = Some(kumite_vf4::camera::Camera::new(a, b, floor)),
         }
         if let Some(c) = &self.vf4cam {
-            // nlPerspective (0x1c74f0): 579.4 and 534.6 pixels a unit at 45 degrees (PCSX2 state 16) into the PS2's
-            // 512-wide frame shown 4:3, across 0.865 of 1 / tan(fov / 2); up, 1.128 and the middle 0.1 lower, as
-            // PCSX2's picture of that state shows it (its frame's lines shown: shortcut, measured on the picture, not
-            // from the GS's display registers)
+            // nlPerspective (0x1c74f0) at 45 degrees: 534.64 pixels a unit across, 579.41 (= 240 / tan 22.5) up (PCSX2
+            // state 16's matrix 0x64a180), its middle at XYOFFSET's (256, 240) (the GS packets: 1792, 1808), so 16
+            // lines more above it than below; the display (DISPLAY1 0x923ad0: DW 2560, MAGH 4, DH 448) shows the 512 x
+            // 448 frame 4:3 (PCSX2's picture)
             let t = 1.0 / (c.fov.to_radians() / 2.0).tan();
-            let across = 0.865 * t / 0.75;
+            let (across, up) = (534.64 / 579.41 * t * 240.0 / 256.0 / 0.75, t * 240.0 / 224.0);
             (self.camera.eye, self.camera.target) = (c.eye, c.target);
-            (self.camera.fov_y, self.camera.y_stretch, self.camera.y_shift) = (2.0 * (1.0 / across).atan(), 1.128 * t / across, -0.1);
+            (self.camera.fov_y, self.camera.y_stretch, self.camera.y_shift) = (2.0 * (1.0 / across).atan(), up / across, -16.0 / 224.0);
         }
     }
 
@@ -141,9 +141,10 @@ impl Scene {
             for p in &body.pieces {
                 r.update_bones(&p.model, &bones);
             }
-            // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake)
+            // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake; swapped in the other
+            // stance, rig::mirror)
             let s = self.setup.motion(i, &f.mot.name).map_or([0, 0], |(m, _)| {
-                [13usize, 21].map(|n| {
+                (if f.mot.mirror { [21usize, 13] } else { [13, 21] }).map(|n| {
                     let v = m.ch.nodes.get(n).and_then(|c| c[0].as_deref()).map_or(0.2, |k| ok_vf4_converter::rig::eval_keys(k, f.mot.f));
                     ((0.2 - v) / 0.2 * 7.0).round().clamp(0.0, 7.0) as usize
                 })
@@ -192,7 +193,12 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     for t in 0..frames {
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
-        let f = |i: usize| serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "pos": scene.fight.f[i].pos.to_array()});
+        // (each rig joint's world place too, by name: the PS2's joint matrices beside them)
+        let f = |i: usize| {
+            let joints: serde_json::Map<String, serde_json::Value> =
+                scene.setup.fighters[i].joints.iter().zip(scene.setup.pose(i, &scene.fight.f[i])).map(|(j, m)| (j.name.clone(), serde_json::json!(m.w_axis.truncate().to_array()))).collect();
+            serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "pos": scene.fight.f[i].pos.to_array(), "joints": joints})
+        };
         let cam = scene.vf4cam.as_ref().map(|c| (c.eye.to_array(), c.target.to_array()));
         trace += &format!("{}\n", serde_json::json!({"t": t, "f": [f(0), f(1)], "eye": cam.map(|c| c.0), "target": cam.map(|c| c.1)}));
         if let Some(dir) = &clip {

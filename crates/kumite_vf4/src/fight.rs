@@ -108,6 +108,8 @@ pub struct Mot {
     looped: bool,
     end: End,
     root_prev: [f32; 3],
+    /// played in the other stance (F+0x306 & 0x10: `mot_calc_mirror`)
+    pub mirror: bool,
 }
 
 /// A fighter's state.
@@ -127,6 +129,9 @@ pub struct Fighter {
     pub hp: i32,
     pub wins: u32,
     pub mot: Mot,
+    /// the stance the next motion is played in (F+0x306 & 8: Brad starts in it, `rob_open` 0x20f694; a motion's
+    /// timeline type 6, `pp_mirror`, turns it over; `set_motion_main` 0x200490 plays the next motion by it)
+    pub stance: bool,
     pub state: State,
     pub pad: u32,
     pub crouch: bool,
@@ -300,10 +305,14 @@ impl Setup {
         let frame = f.mot.f.min((m.frames.max(1) - 1) as f32);
         // shortcut: the rig's trig is the host's (std sinf / atan2f), not detmath: VF4 has no online play yet; port
         // rig.rs onto libm before it does
-        let posed = rig::pose_world(d.skeleton, &m.ch, frame);
+        let mut v = m.ch.sample(frame);
+        if f.mot.mirror {
+            rig::mirror(&mut v);
+        }
+        let posed = rig::pose_sampled(d.skeleton, &v);
         let joints: Vec<rig::JointIn> = d.joints.iter().map(|j| rig::JointIn { name: &j.name, inv_bind: j.inv_bind, parent: j.parent }).collect();
         let worlds = rig::joint_worlds(&joints, &posed);
-        let root = m.root(frame);
+        let root = m.root(frame, f.mot.mirror);
         // on the ground the anchor follows the root over the floor; in the air the root is the anchor
         let lift = if f.air { root[1] } else { 0.0 };
         let place = Mat4::from_translation(f.pos) * Mat4::from_rotation_y(f.yaw) * Mat4::from_translation(Vec3::new(-root[0], -lift, -root[2]));
@@ -327,7 +336,8 @@ impl Fighter {
             combo: 0,
             hp: MAX_HP,
             wins: 0,
-            mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3] },
+            mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3], mirror: false },
+            stance: false,
             state: State::Stand,
             pad: 0,
             crouch: false,
@@ -405,12 +415,13 @@ impl Fight {
     fn play(&mut self, s: &Setup, i: usize, name: &str, looped: bool, end: End, state: Option<State>) -> bool {
         let Some((m, _)) = s.motion(i, name) else { return false };
         let len = m.frames.max(1) as i32;
-        let root = m.root(0.0);
+        let mirror = self.f[i].stance;
+        let root = m.root(0.0, mirror);
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
         f.damage = damage;
         f.recovery = None;
-        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root };
+        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root, mirror };
         if !f.air {
             f.gmul = 1.0;
         }
@@ -440,7 +451,8 @@ impl Fight {
         for i in 0..2 {
             let wins = self.f[i].wins;
             let (pos, yaw) = (self.f[i].pos, self.f[i].yaw);
-            self.f[i] = Fighter { pos, yaw, wins, ..Fighter::new(i) };
+            // (Brad, id 15, in the other stance: rob_open 0x20f694)
+            self.f[i] = Fighter { pos, yaw, wins, stance: s.fighters.get(i).is_some_and(|d| d.char_id == 15), ..Fighter::new(i) };
             self.stance(s, i);
         }
         self.dir = (self.f[1].pos - self.f[0].pos).normalize_or(Vec3::X);
@@ -855,10 +867,10 @@ impl Fight {
         } else {
             t = t.min(last);
         }
-        let now = m.root(t);
+        let now = m.root(t, f.mot.mirror);
         let mut d = if wrapped {
-            let end = m.root(last);
-            let st = m.root(0.0);
+            let end = m.root(last, f.mot.mirror);
+            let st = m.root(0.0, f.mot.mirror);
             [0, 1, 2].map(|k| end[k] - f.mot.root_prev[k] + now[k] - st[k])
         } else {
             [0, 1, 2].map(|k| now[k] - f.mot.root_prev[k])
@@ -901,7 +913,7 @@ impl Fight {
                 if f.state == State::Falling {
                     f.state = State::Landed;
                 }
-                f.mot.root_prev = m.root(f.mot.f.min(last));
+                f.mot.root_prev = m.root(f.mot.f.min(last), f.mot.mirror);
                 if let Some(from) = f.down_after_landing.take() {
                     self.down(s, i, &from);
                     return;
@@ -924,6 +936,10 @@ impl Fight {
             if info.timeline.iter().any(|e| e.kind == "set_flags_c00" && e.frame > a && e.frame <= b) && f.state == State::Falling {
                 f.state = State::Landed;
             }
+            // (type 6, pp_mirror 0x1fe510: the stance turns over)
+            if info.timeline.iter().filter(|e| e.kind == "toggle_side" && e.frame > a && e.frame <= b).count() % 2 == 1 {
+                f.stance = !f.stance;
+            }
         }
     }
 
@@ -938,7 +954,9 @@ impl Fight {
         let hit_end = info.and_then(|m| m.hit_end).unwrap_or(f.mot.len);
         let hit_start = info.and_then(|m| m.hit_start).unwrap_or(1);
         let live = atk.is_some() && matches!(f.state, State::Attack | State::Throw) && (f.mot.f as i32) < hit_end;
-        f.atk = if live { atk.and_then(|a| s.common.limbs.get(a.reaction as usize).copied()).unwrap_or(0) } else { 0 };
+        // (the other stance strikes with the other limb: the reaction through au_mirror_tbl 0x56dba0)
+        let limb = |r: u8| s.common.limbs.get(r as usize).map_or(0, |l| if f.mot.mirror { s.common.limbs.get(l.1).map_or(0, |m| m.0) } else { l.0 });
+        f.atk = if live { atk.map_or(0, |a| limb(a.reaction)) } else { 0 };
         let grow = info.and_then(|m| m.windows).map_or(1.2, |w| if w.grow != 0.0 { w.grow } else { 1.2 });
         let launched = f.state == State::Falling;
         f.prev = f.cur;
@@ -1101,7 +1119,9 @@ impl Fight {
         let e = sqrtf(dmg.max(0) as f32 / 30.0) * 30.0 * 0.0025 * cls.energy_mult * e_mul;
         let w = s.common.weights.get(s.fighters[v].char_id).map_or(70.0, |w| w.0);
         let speed = sqrtf(e / (w * 0.17 + 20.0));
-        let dir = turn(forward(self.f[a].yaw), atk.angle as f32 / 65536.0 * TAU);
+        // (its angle negated in the other stance)
+        let angle = if self.f[a].mot.mirror { -atk.angle } else { atk.angle };
+        let dir = turn(forward(self.f[a].yaw), angle as f32 / 65536.0 * TAU);
         let (h, vy) = (speed * cosf(elev), speed * sinf(elev));
         Vec3::new(dir.x * h, vy, dir.z * h)
     }

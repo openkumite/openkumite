@@ -153,3 +153,21 @@ fn locks_and_advantage_are_the_ps2s() {
     }
     assert!(all >= 28 && off.is_empty(), "{all} rows; {off:#?}");
 }
+
+/// PCSX2's training state 16 (Akira vs Brad, both standing at x -1 / +1): Brad stands in the other stance (F+0x306
+/// 0x58: his motion mirrored, rob_open), so his right ankle is on the far side; the joints' places as the PS2's joint
+/// matrices (0x7c2d70.., 0x7c5630..) within 2 cm.
+#[test]
+fn brad_stands_mirrored_as_on_the_ps2() {
+    let Some(s) = setup(["AKI", "MUE"], "TRA1") else { return };
+    let mut f = Fight::new(&s);
+    f.place(&s, kumite_vf4::fight::START_GAP);
+    f.step(&s, [Buttons::default(); 2]);
+    assert!(!f.f[0].mot.mirror && f.f[1].mot.mirror);
+    // (PS2 matrix index: Akira 17 the left toe; Brad 20 the right ankle, 17 the left toe)
+    for (i, joint, ps2) in [(0, "k_toe_l", [-1.229, 4.019, -0.256]), (1, "k_asi_r", [1.318, 4.131, -0.172]), (1, "k_toe_l", [0.452, 4.023, 0.121])] {
+        let j = s.fighters[i].joints.iter().position(|j| j.name == joint).unwrap();
+        let at = s.pose(i, &f.f[i])[j].w_axis.truncate();
+        assert!(at.distance(glam::Vec3::from(ps2)) < 0.02, "{i} {joint} at {at}, the PS2's {ps2:?}");
+    }
+}

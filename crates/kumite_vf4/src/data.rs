@@ -35,9 +35,11 @@ pub struct Motion {
 impl Motion {
     /// The centre node's (46: the hips' anchor, `w[46] = w[0] x t(46)` in 0x185860) translation at `frame`: where
     /// the motion carries the fighter (character space; node 0 stays at the origin), y its hips' height.
-    pub fn root(&self, frame: f32) -> [f32; 3] {
+    /// `mirror`: in the other stance (x negated: `mirror_trns_unit`).
+    pub fn root(&self, frame: f32, mirror: bool) -> [f32; 3] {
         let node = self.ch.nodes.get(46);
-        [0, 1, 2].map(|i| node.and_then(|n| n[i].as_deref()).map_or(0.0, |k| ok_vf4_converter::rig::eval_keys(k, frame)))
+        let [x, y, z] = [0, 1, 2].map(|i| node.and_then(|n| n[i].as_deref()).map_or(0.0, |k| ok_vf4_converter::rig::eval_keys(k, frame)));
+        [if mirror { -x } else { x }, y, z]
     }
 }
 
@@ -238,8 +240,8 @@ pub struct Common {
     pub gravity: f32,
     /// per character id: weight (kg), lowest launch root height
     pub weights: Vec<(f32, f32)>,
-    /// limb (attack reaction) -> sphere mask (0x56dbe0)
-    pub limbs: Vec<u32>,
+    /// limb (attack reaction) -> sphere mask (0x56dbe0), its mirror limb (0x56dba0)
+    pub limbs: Vec<(u32, usize)>,
     pub push: [f32; 6],
     pub collision: Value,
     /// motion name -> launch override (setup type 5 of a reaction motion)
@@ -283,7 +285,7 @@ impl Common {
         let launch =
             p["motion_launch_override_type5"]["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["motion"].as_str()?.to_string(), (int(e, "angle"), f(e, "energy"))))).collect();
         let collision = json(root, "gameplay/collision.json")?;
-        let limbs = collision["limbs"].as_array().into_iter().flatten().map(|l| num(&l["mask"]).unwrap_or(0) as u32).collect();
+        let limbs = collision["limbs"].as_array().into_iter().flatten().map(|l| (num(&l["mask"]).unwrap_or(0) as u32, l["mirror_limb"].as_u64().unwrap_or(0) as usize)).collect();
         let k = &collision["constants"];
         let c = |key: &str| k.as_object().and_then(|o| o.iter().find(|(n, _)| n.starts_with(key))).and_then(|(_, v)| v.as_f64()).unwrap_or(0.0) as f32;
         let push = [c("push_k_base"), c("push_k_lin"), c("push_k_quad"), c("push_k_per_pair"), c("dir_lock_distance"), c("max_separation")];
