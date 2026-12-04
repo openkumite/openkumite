@@ -3981,7 +3981,7 @@ dependencies = [
 [[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_vf4_converter?branch=main#0c5789569ba9f7325f501b94cf990d1781c85564"
+source = "git+https://github.com/openkumite/ok_vf4_converter?branch=main#76acb2fb238b312739a87339c217d0e489733a9b"
 dependencies = [
  "anyhow",
  "encoding_rs",
