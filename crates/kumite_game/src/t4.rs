@@ -362,16 +362,21 @@ impl T4Fight {
 
     /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: P1's root, facing and P2's root's distance
     /// instead of the arena's start.
-    pub fn practice(&mut self, start: Option<([f32; 2], u16, f32)>) {
+    pub fn practice(&mut self, start: Option<([f32; 2], u16, [[f32; 2]; 2])>) {
         let mut fight = {
             let this = &*self;
             let l = [&*this.lists[0], &*this.lists[1]];
             match start {
-                // (PCSX2's practice placement is root to root: the hips' distance that gives it)
-                Some((at, facing, dist)) => {
-                    let f = Fight::new(l, at, facing, dist, false);
-                    let roots = (f.p[1].root[0] - f.p[0].root[0]).hypot(f.p[1].root[1] - f.p[0].root[1]);
-                    Fight::new(l, at, facing, 2.0 * dist - roots, false)
+                // (a PCSX2 state: P1's root lags its hips by the stance's drift, a metre on state 60, and the camera
+                // restarted on that root; then both hips where the state has them)
+                Some((root, facing, hips)) => {
+                    let mut f = Fight::new(l, root, facing, START, false);
+                    let to = |p: &mut kumite_sim::t4::Fighter, h: [f32; 2]| p.shift([h[0] - p.hips[0], h[1] - p.hips[2]]);
+                    to(&mut f.p[1], hips[1]);
+                    let fl = this.floor.as_deref();
+                    f.restart_camera(l, |p, was| fl.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was)));
+                    to(&mut f.p[0], hips[0]);
+                    f
                 }
                 None => Fight::new(l, this.start_root(), this.facing, START, false),
             }
@@ -588,6 +593,11 @@ impl T4Fight {
     /// Is side `k` on the screen's left (the fight camera's screen side, 0x216E30)?
     pub fn on_left(&self, k: usize) -> bool {
         !self.shown().p[k].right
+    }
+
+    /// Side `k`'s hit level +0x154.
+    pub fn level(&self, k: usize) -> u16 {
+        self.fight.p[k].level()
     }
 
     /// One frame: each side's pad (screen directions).

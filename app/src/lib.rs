@@ -660,10 +660,12 @@ struct App {
     t4_models: Option<[usize; 2]>,
     /// `--buttons A,B` with `--screen t4`: the select screen's button (1-4) each side picked its costume with.
     t4_buttons: Option<[u8; 2]>,
-    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,DIST`: P1's
-    /// root (mm), facing (65536 a turn) and P2 that far, as a PCSX2 practice state has them.
+    /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
+    t4_dummy: usize,
+    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,X1,Z1,X2,Z2`:
+    /// P1's root (mm) and facing (65536 a turn), both hips, as a PCSX2 practice state has them.
     t4_practice: bool,
-    t4_start: Option<([f32; 2], u16, f32)>,
+    t4_start: Option<([f32; 2], u16, [[f32; 2]; 2])>,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -2792,7 +2794,7 @@ impl App {
             }
             // PRACTICE: START opens its pause menu (FREESTYLE) over the frozen fight; its CHARACTER SELECT leaves for the
             // select, RETURN TO MODE SELECT for MODE SELECT
-            let practice = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Practice);
+            let practice = self.t4.as_ref().is_some_and(|r| r.choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice));
             let p1 = sp1.unwrap_or(pads[0]);
             if practice && self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
                 let action = self.t4front.as_mut().and_then(|f| f.step_pause([p1, pads[1]]));
@@ -2855,13 +2857,17 @@ impl App {
                 run.fight.set_cpu(cpu, level);
                 let p2 = sp2.unwrap_or_else(|| {
                     if practice {
-                        // the TRAINING DUMMY setting: STAND GUARD holds back, CROUCH down, CROUCH GUARD both, CONTROLLER
-                        // P2's pad
-                        // shortcut: GUARD ALL and AUTO GUARD stand guarding, the rolls and SPRING FORWARD stand; upgrade
-                        // from the dummy's own rule (0x19F704)
-                        let back = Pad { left: !run.fight.on_left(1), right: run.fight.on_left(1), ..Pad::default() };
-                        match self.t4front.as_ref().map_or(0, |f| f.practice[0]) {
-                            1 | 4 | 5 => back,
+                        // the TRAINING DUMMY setting (0x2AFF48 -> table 0x30AED0): STAND GUARD holds back, CROUCH down,
+                        // CROUCH GUARD both, GUARD ALL (0x19ECD0) back against P1's level +0x154 & 0x10 (high, mid),
+                        // down-back against & 8 (low), CONTROLLER P2's pad; 0 / 5 the default (PCSX2 t4fx10)
+                        // shortcut: the rolls and SPRING FORWARD stand; upgrade from the dummy's own rule (0x19F704)
+                        // (back: away from P1 on the screen, the right while on the right)
+                        let back = Pad { left: run.fight.on_left(1), right: !run.fight.on_left(1), ..Pad::default() };
+                        let level = run.fight.level(0);
+                        match self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]) {
+                            1 => back,
+                            4 if level & 0x10 != 0 => back,
+                            4 if level & 8 != 0 => Pad { down: true, ..back },
                             2 => Pad { down: true, ..Pad::default() },
                             3 => Pad { down: true, ..back },
                             10 => pads[1],
@@ -10085,7 +10091,7 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
             if let Some(run) = &app.t4 {
                 let f = &run.fight;
                 log::info!(
-                    "t4 frame {}: moves {:?} frames {:?} health {:?} round {} wins {:?} {:?} hips {:?}",
+                    "t4 frame {}: moves {:?} frames {:?} health {:?} round {} wins {:?} {:?} hips {:?} camera {:?}",
                     run.frame,
                     f.fight.p.iter().map(|x| x.mv).collect::<Vec<_>>(),
                     f.fight.p.iter().map(|x| x.frame).collect::<Vec<_>>(),
@@ -10093,7 +10099,8 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
                     f.round,
                     f.wins,
                     f.phase,
-                    f.hips()
+                    f.hips(),
+                    f.fight.camera()
                 );
             }
             return Ok(());
@@ -10915,13 +10922,14 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         models,
         tag_models,
         t4_models: arg("--models").map(|_| models),
+        t4_dummy: arg("--dummy").and_then(|v| v.parse().ok()).unwrap_or(0),
         t4_buttons: arg("--buttons").map(|b| {
             let v: Vec<u8> = b.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             [v.first().copied().unwrap_or(1), v.get(1).copied().unwrap_or(1)]
         }),
         t4_practice: flag("--practice"),
         t4_start: arg("--start").and_then(|v| match v.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>().ok()?[..] {
-            [x, z, f, d] => Some(([x, z], f as u16, d)),
+            [x, z, f, x1, z1, x2, z2] => Some(([x, z], f as u16, [[x1, z1], [x2, z2]])),
             _ => None,
         }),
         ttt_run: None,
