@@ -830,6 +830,7 @@ pub struct Joint {
 /// all negated when a <= b, (d - b) / (a - b)), 0x200, when that gave 1, by the eye's distance from its `centre`
 /// (0x181cbc: out from `near` to `far`, or in when near >= far). Metres, in the arena's place. 0x20, when the angle
 /// gave 1, the ghost (0x1816EC): see [`Fade::ghost`] (its span `half` along `side` from `origin`, at least `low`).
+/// 0x10 / 0x08, when those gave 1, the near fade (0x181A70 / 0x181C04): see [`Fade::near_fade`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fade {
     pub flags: u32,
@@ -847,6 +848,10 @@ pub struct Fade {
     /// beyond the railing over Hon-Maru's outer boards (Tekken Tag's), where they would leave the void under it;
     /// Tekken 4's own fight clears it (PCSX2 hides those boards so).
     pub floors: bool,
+    pub gone: f32,
+    pub shift: f32,
+    pub gain: f32,
+    pub radius: f32,
 }
 
 impl Fade {
@@ -865,6 +870,9 @@ impl Fade {
         }
         if self.flags & 0x20 != 0 && f >= 1.0 {
             f = self.ghost(eye, forward, view_proj, hips);
+        }
+        if self.flags & 0x18 != 0 && f >= 1.0 {
+            f = self.near_fade(eye, forward, view_proj, hips);
         }
         if self.flags & 0x200 != 0 && f >= 1.0 {
             instant = true;
@@ -917,6 +925,32 @@ impl Fade {
             f = f.min(a).min(b);
         }
         f.max(self.low)
+    }
+
+    /// 0x181A70 / 0x181C04: with 0x08, or with 0x10 when `origin` is behind the eye or, on screen (x), within `radius`
+    /// at its depth of a fighter's hips, the node whose `origin`, `shift` farther, stands nearer the eye than the
+    /// farther fighter's hips fades to (how far beyond `gone` it stands) / (how far beyond `gone` they stand) x `gain`,
+    /// at least 0 (Underground's crates before the eye: gone 2 m out).
+    fn near_fade(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> f32 {
+        let forward = forward.normalize_or_zero();
+        let depth = |p: Vec3| (p - eye).dot(forward);
+        let x = |p: Vec3| {
+            let c = view_proj * p.extend(1.0);
+            c.x / c.w
+        };
+        let z = depth(self.origin);
+        let reach = (x(self.origin + forward.cross(Vec3::Y).normalize_or_zero() * self.radius) - x(self.origin)).abs();
+        let near = z < 0.0 || hips.iter().any(|&h| (x(self.origin) - x(h)).abs() < reach);
+        let Some(far) = hips.iter().map(|&h| depth(h)).reduce(f32::max) else { return 1.0 };
+        if (self.flags & 0x08 == 0 && !near) || z - self.shift >= far {
+            return 1.0;
+        }
+        let beyond = z - self.shift - self.gone;
+        if beyond < 0.0 {
+            0.0
+        } else {
+            (beyond / (far - self.gone) * self.gain).max(0.0)
+        }
     }
 }
 
@@ -1520,10 +1554,11 @@ impl Stage {
             let pieces = split_pieces(&mut st.sky);
             let whole = st.sky.len() - pieces;
             let pos = |m: &Mesh, i: u32| m.vertices.get(i as usize).map(|v| Vec3::from(v.pos));
-            // (the solid faces first, then the blended ones)
+            // (the solid faces first, then the blended ones; not a node's that fades away by the view, 0x100, or the
+            // eye's nearness, 0x18: its shadow would float there)
             let faces = |solid: bool| {
                 (st.sky[..whole].iter())
-                    .filter(move |m| m.motion.is_none() && matches!(m.blend, 0 | 3 | 7 | 12) && (m.blend != 3) == solid && m.fade.is_none_or(|(f, part)| part != 2 && f.flags & 0x100 == 0))
+                    .filter(move |m| m.motion.is_none() && matches!(m.blend, 0 | 3 | 7 | 12) && (m.blend != 3) == solid && m.fade.is_none_or(|(f, part)| part != 2 && f.flags & 0x118 == 0))
                     .flat_map(|m| m.indices.as_chunks::<3>().0.iter().filter_map(|t| Some([pos(m, t[0])?, pos(m, t[1])?, pos(m, t[2])?])))
                     .filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y.abs() > 0.8 && [a, b, c].iter().all(|v| v.y.abs() < 3.0))
             };
@@ -1670,7 +1705,7 @@ impl Stage {
             let place = chain.first().map_or(Mat4::IDENTITY, |j| j.at(0));
             let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
             let num = |k: &str| fx[k].as_f64().unwrap_or(0.0) as f32;
-            let fade = fx["flags"].as_u64().map(|f| f as u32).filter(|f| f & 0x320 != 0).map(|flags| Fade {
+            let fade = fx["flags"].as_u64().map(|f| f as u32).filter(|f| f & 0x338 != 0).map(|flags| Fade {
                 flags,
                 a: num("a"),
                 b: num("b"),
@@ -1683,6 +1718,10 @@ impl Stage {
                 side: place.transform_vector3(v3(&fx["side"])),
                 origin: place.transform_point3(v3(&fx["origin"])),
                 floors: false,
+                gone: num("gone"),
+                shift: num("shift"),
+                gain: num("gain"),
+                radius: num("radius"),
             });
             chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: n.name().unwrap_or_default().to_string(), fade });
             if let Some(m) = n.mesh() {
@@ -2003,6 +2042,19 @@ mod tests {
         assert!((0.15..0.25).contains(&k), "{k}");
     }
 
+    /// 0x181C04: a crate 3 m out, gone 2 m out, the fighters 4 m out: half shown; 1 m out gone; past them whole. With
+    /// 0x10 alone only while a fighter stands within its radius on screen.
+    #[test]
+    fn a_node_before_the_fighters_fades_by_its_depth() {
+        use glam::{Mat4, Vec3};
+        let (eye, forward) = (Vec3::ZERO, Vec3::Z);
+        let vp = Mat4::from_cols(glam::Vec4::X, glam::Vec4::Y, glam::Vec4::W, -glam::Vec4::Y);
+        let hips = [Vec3::new(0.0, 0.0, 4.0)];
+        let at = |flags, z: f32, x: f32| super::Fade { flags, origin: Vec3::new(x, 0.0, z), gone: 2.0, gain: 1.0, radius: 0.5, ..Default::default() }.at(eye, forward, vp, &hips).0;
+        assert_eq!((at(0x08, 3.0, 2.0), at(0x08, 1.0, 2.0), at(0x08, 5.0, 2.0)), (0.5, 0.0, 1.0));
+        assert_eq!((at(0x10, 3.0, 0.2), at(0x10, 3.0, 2.0)), (0.5, 1.0));
+    }
+
     /// A floor quad and a pillar's two faces in one mesh: the pillar moved into a mesh of its own, the floor left.
     #[test]
     fn a_world_meshs_pillar_is_its_own_piece() {
@@ -2051,5 +2103,27 @@ mod tests {
         let boards = st.sky.iter().filter_map(|m| m.fade).map(|f| f.0).find(|f| f.floors && f.origin.distance(at(28556.4, 4710.9, -15493.7)) < 0.01).expect("node 185's fade");
         let shown = |f: super::Fade| f.at(eye, (look - eye).normalize(), Mat4::IDENTITY, &[]).0;
         assert_eq!((shown(super::Fade { floors: false, ..boards }), shown(boards)), (0.0, 1.0));
+    }
+
+    /// Underground's stacked crates (node 45, flags 0x88) fade out 2 m before the eye, 0x181C04: Tekken Tag's camera
+    /// of Paul vs Law at frame 800, 0.8 m behind them, saw the upper one as a dark box over a quarter of the screen.
+    #[test]
+    fn undergrounds_crates_before_the_eye_are_gone() {
+        use glam::Vec3;
+        let Some(file) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4/assets/t4/stage_08.glb")).filter(|f| f.is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let st = super::Stage::load(&file).unwrap();
+        let (eye, hips) = (Vec3::new(5.117, 1.043, -0.160), [Vec3::new(1.172, 1.0, -1.414), Vec3::new(2.037, 1.0, -2.736)]);
+        let target = (hips[0] + hips[1]) / 2.0;
+        let vp = glam::camera::rh::proj::directx::perspective(0.7, 4.0 / 3.0, 0.05, 400.0) * glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+        let crate_at = Vec3::new(4.04, 1.76, -1.06);
+        let solid: Vec<_> = (st.sky.iter()).filter(|m| m.blend != 3 && m.indices.iter().filter_map(|&i| m.vertices.get(i as usize)).any(|v| Vec3::from(v.pos).distance(crate_at) < 0.7)).collect();
+        assert!(!solid.is_empty());
+        for m in solid {
+            // (the way it looks as the app gives it: not of length 1)
+            let k = m.fade.map(|(f, _)| f.at(eye, (target - eye) * 50.0, vp, &hips).0);
+            assert_eq!(k, Some(0.0), "a solid mesh of the crate before the eye");
+        }
     }
 }
