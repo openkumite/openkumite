@@ -618,6 +618,9 @@ pub struct Fighter {
     down: bool,
     /// My body's turn off the opponent (+0x80: +0x7E less +0x7C).
     off: i16,
+    /// The move whose motion mine plays (effect 0x6E, 0x1C2534: move p's record takes a copy of my move's but its motion
+    /// and becomes my move, +0xBC / +0xC0), to the next switch.
+    motion: Option<u32>,
     /// The camera's mode +0x168 (effect 0xBD; a switch clears it, 0x1A2A48): its weights 0x31A1F0.
     view: u16,
     opp_side: u16,
@@ -896,6 +899,11 @@ impl Fighter {
         [fr[0], fr[2], fr[3], fr[5]].map(|v| f32::from(v) * l.scale / 100.0)
     }
 
+    /// The move whose motion I play: effect 0x6E's, else my move (the record +0xC0 points at).
+    pub fn motion_move(&self) -> u32 {
+        self.motion.unwrap_or(self.mv)
+    }
+
     /// The game bones' matrices of the last pose (mm, the fight's frame; columns: x, y, z axes and the place).
     pub fn mats(&self) -> &[[[f32; 4]; 4]] {
         &self.mats
@@ -915,7 +923,7 @@ impl Fighter {
     /// The walls (0x1B8A10) hold the body off after the look-at ([`Fighter::hold_off`]).
     /// shortcut: the body on the floor (0x187808) is left out.
     fn pose(&mut self, l: &MoveList) {
-        let (fr, turns) = l.sample_at(self.mv, self.frame_f(l) - 1.0);
+        let (fr, turns) = l.sample_at(self.motion_move(), self.frame_f(l) - 1.0);
         let s = l.scale / 100.0;
         let t1 = [fr[3], fr[4], fr[5]].map(|v| v * s);
         self.local = [fr[0] + fr[3], fr[2] + fr[5]];
@@ -923,7 +931,7 @@ impl Fighter {
         // (+0xA8 - 1 - 1, at least 0), its tracks 0 + 1 and the blend's pelvis offset as far as it is shown, by the facing
         if std::mem::take(&mut self.reroot) {
             // (+0xA8 less +0xCC / 4096 less 1, at least 0: played backward, the frame after; ok_tekken4_converter b4ffc11)
-            let (was, _) = l.sample_at(self.mv, (self.frame_f(l) - self.speed as f32 / 4096.0 - 1.0).max(0.0));
+            let (was, _) = l.sample_at(self.motion_move(), (self.frame_f(l) - self.speed as f32 / 4096.0 - 1.0).max(0.0));
             let b = &self.blend;
             let w = if b.mode != 0 && b.of > 0 { b.w as f32 / b.of as f32 } else { 0.0 };
             let t = [(was[0] + was[3]) * s + b.pelvis[0] * w, (was[2] + was[5]) * s + b.pelvis[2] * w];
@@ -931,7 +939,7 @@ impl Fighter {
             self.root = [self.hips[0] - t[0], self.hips[2] - t[1]];
         }
         // (0x1834E8) +0x20: +0x7E and track 2's yaw (0x1844D8)
-        self.turn20 = wrap_pi(angle(self.yaw) + Self::track2_yaw(l, self.mv, self.frame.saturating_sub(1)));
+        self.turn20 = wrap_pi(angle(self.yaw) + Self::track2_yaw(l, self.motion_move(), self.frame.saturating_sub(1)));
         self.blend_step(l);
         self.blend.dropped = 0.0;
         let flags = l.word(self.mv, 10).unwrap_or(0);
@@ -1231,9 +1239,10 @@ impl Fighter {
     /// 4 (as 2) from my frame at effect 0x70 to its move.
     fn blend_from(&mut self, l: &MoveList, mode: u8, n: i32) {
         // (a lent list's end or pending move may be the borrower's own: its stance after a reaction)
+        let (mv, motion) = (self.mv, self.motion_move());
         let at = |m: u32, k: i32| {
             let (l, m) = resolve(l, m);
-            let fr = l.sample(m, k.max(0) as u32);
+            let fr = l.sample(if m == mv { motion } else { m }, k.max(0) as u32);
             let keep = l.word(m, 10).unwrap_or(0) & 0x8000_0000 != 0;
             (locals(&l.skeleton, &fr, keep), [fr[3], fr[4], fr[5]].map(|v| f32::from(v) * l.scale / 100.0))
         };
@@ -1754,7 +1763,8 @@ impl Fighter {
     /// shortcut: classes 0x1C0 / 0x200 (+0x78) and 0x280 (+0x290) are left out; upgrade with reversals and walls.
     fn enter(&mut self, l: &MoveList, to: u32, opt: u32, frame: u32) {
         let (l, to) = self.home(l, to);
-        let old = self.mv;
+        let (old, old_motion) = (self.mv, self.motion_move());
+        self.motion = None;
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
         self.pend = None;
@@ -1798,7 +1808,7 @@ impl Fighter {
         if !matches!(opt & 0x3C0, 0x240 | 0x2C0) && !back && l.word(to, 10).unwrap_or(0) & 0x200 == 0 {
             // (wrapped into 0..2 pi, 65535 a turn)
             let tau = std::f32::consts::TAU;
-            let d = (Self::track2_yaw(l, old, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
+            let d = (Self::track2_yaw(l, old_motion, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
             self.yaw = self.yaw.wrapping_add((d * 65535.0 / tau) as i32 as u16);
         }
         // the facing by the option's bits 6-9 (0x1A3308), before the root
@@ -2817,6 +2827,7 @@ impl Fighter {
             // the motion to blend into (0x1C25C0..0x1C25E8); the motion speed +0xCC (0x1C25EC)
             0x6F => self.other.1 = p,
             0x70 => self.other.0 = Some((l.dest(u32::from(p)), self.frame)),
+            0x6E => self.motion = Some(l.dest(u32::from(p))),
             0x71 => self.other.2 = p,
             0x6A => self.speed = i32::from(p as i16),
             0x6B => self.speed = self.speed.wrapping_add(i32::from(p as i16)),
