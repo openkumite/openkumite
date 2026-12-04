@@ -3744,8 +3744,7 @@ mod tests {
                 cpu.pick = g(0) as i32;
                 let after = Ps2::hex(f["ai"].as_str().unwrap());
                 cpu.sensed = Some((0x3CC..0x40C).step_by(4).chain([0x414]).map(|o| after.u32(o) as i32).collect());
-                let mut rand = Rand::default();
-                rand.replay = f["rand"].as_array().unwrap().iter().map(|r| (r[1].as_u64().unwrap() as u32, r[3].as_u64().unwrap() as u32)).collect();
+                let mut rand = Rand { replay: f["rand"].as_array().unwrap().iter().map(|r| (r[1].as_u64().unwrap() as u32, r[3].as_u64().unwrap() as u32)).collect(), ..Rand::default() };
                 // (OK_T4_CPU_EVAL: the rules' own requirement test instead of the trace's results, a measure only)
                 if std::env::var_os("OK_T4_CPU_EVAL").is_none() {
                     cpu.reqs = f["req"].as_array().unwrap().iter().map(|r| r[1].as_u64() != Some(0)).collect::<VecDeque<_>>();
