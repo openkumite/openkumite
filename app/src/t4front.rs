@@ -326,8 +326,9 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
-/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line.
-/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
+/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line and WALL HIT.
+/// shortcut: its other lines (+0x294's modes, COUNTER / CLEAN, the combo's hits, the command's) are left out; upgrade with
+/// 0x24E120's rest
 pub struct PracticeHud(Layout);
 
 impl PracticeHud {
@@ -337,8 +338,12 @@ impl PracticeHud {
 
     /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
     /// a digit picture of the offscreen strip 290-299; a digit past the units only while what is left is not 0.
-    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32)) {
+    /// WALL HIT (node 172) while `wall_hit` (0x24E52C: +0x630 > 0).
+    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32), wall_hit: bool) {
         let l = &self.0;
+        if wall_hit {
+            sprite(painter, v, art, root, l, 172, Look::default());
+        }
         for id in [140, 141] {
             sprite(painter, v, art, root, l, id, Look::default());
         }
@@ -349,6 +354,27 @@ impl PracticeHud {
                     sprite(painter, v, art, root, l, first + k, Look { image, ..Look::default() });
                 }
                 n /= 10;
+            }
+        }
+    }
+
+    /// The levels at the hits (0x237A70): group `kind`'s ring (node 240 + 10 kind), burst (+1) and label (+2) about the
+    /// hit point on the screen (`project`: 640 x 448), each turned and scaled by [`Mark::look`], the ring's and burst's
+    /// alpha x 0.3 when guarded (gp-0x7334).
+    pub fn marks(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, marks: &[kumite_game::t4::Mark], project: impl Fn(glam::Vec3) -> Option<[f32; 2]>) {
+        let l = &self.0;
+        for m in marks {
+            let Some([x, y]) = project(m.at / kumite_game::UNITS) else { continue };
+            for (j, (scale, alpha, turn)) in m.look().into_iter().enumerate() {
+                let Some(n) = l.nodes.get(&(240 + 10 * m.kind as i32 + j as i32)) else { continue };
+                let Some(pic) = usize::try_from(n.image).ok().and_then(|k| l.pictures.get(k)) else { continue };
+                // (the corners' texels are not the node's: its first corner's place is its half size)
+                let (hw, hh, (s, c)) = (n.verts[0].x.abs() * scale, n.verts[0].y.abs() * scale, turn.sin_cos());
+                let q = [[-hw, hh], [hw, hh], [-hw, -hh], [hw, -hh]].map(|[a, b]| [x + a * c - b * s, y - (a * s + b * c)]);
+                let rgba = n.verts[0].rgba;
+                let dim = if m.guarded && j < 2 { 0.3 } else { 1.0 };
+                let alpha = rgba[3] * 256.0 / 128.0 * alpha * dim;
+                quad(painter, v, art, root, Some((&pic.file, pic.size)), q, [0.0, 0.0, pic.size[0], pic.size[1]], [rgba[0], rgba[1], rgba[2]].map(|c| c * 256.0), alpha, &n.blend);
             }
         }
     }

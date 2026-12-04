@@ -451,6 +451,8 @@ impl Spark {
     pub const DUST: u8 = 0xFF;
     pub const ATTACK: u8 = 0xFE;
     pub const WALL: u8 = 0xFD;
+    /// A move's effect 0xA8 (0x1AC720): practice's WALL HIT line.
+    pub const WALL_HIT: u8 = 0xFC;
 }
 
 /// A mist particle (0x241160, updated by 0x240FD0): a segment from `start` (+0x20) to `tip` (+0x50), both moving by
@@ -1734,7 +1736,7 @@ impl Fighter {
     /// pending.
     pub fn play(&mut self, l: &MoveList, m: u32) {
         (self.pend, self.pend_end, self.by_end, self.react, self.borrowed) = (None, None, 0, None, false);
-        self.enter(l, m, 0, 1);
+        self.enter(l, l, m, 0, 1);
         self.pose(l);
     }
 
@@ -1761,7 +1763,8 @@ impl Fighter {
     /// 6-9 (0x1A3308, throws 0x240 / 0x2C0), the root by [`switch_root`] (a throw's by the opponent), a launch (class
     /// 0x2000), the root's height, the turn mode by its class (0x1A3A40), the class's pushback.
     /// shortcut: classes 0x1C0 / 0x200 (+0x78) and 0x280 (+0x290) are left out; upgrade with reversals and walls.
-    fn enter(&mut self, l: &MoveList, to: u32, opt: u32, frame: u32) {
+    /// `was`: the list my move is in (a lent reaction's leaving into my own reads the reaction's words there).
+    fn enter(&mut self, was: &MoveList, l: &MoveList, to: u32, opt: u32, frame: u32) {
         let (l, to) = self.home(l, to);
         let (old, old_motion) = (self.mv, self.motion_move());
         self.motion = None;
@@ -1794,9 +1797,9 @@ impl Fighter {
             (self.yaw, self.facing) = (self.yaw.wrapping_sub(0x8000), self.facing.wrapping_sub(0x8000));
             self.turn20 = wrap_pi(self.turn20 + std::f32::consts::PI);
         }
-        let back = matches!(by_end, 3 | 4) && l.word(old, 10).unwrap_or(0) & 0x4000_0000 != 0;
+        let back = matches!(by_end, 3 | 4) && was.word(old, 10).unwrap_or(0) & 0x4000_0000 != 0;
         if back && opt & 0x3C00 != 0x1C00 {
-            let t = (l.word(old, 4).unwrap_or(0) >> 16) as u16;
+            let t = (was.word(old, 4).unwrap_or(0) >> 16) as u16;
             self.yaw = self.yaw.wrapping_sub(t);
             self.facing = self.yaw;
             self.turn20 = wrap_pi(self.turn20 - wrap_pi(f32::from(t as i16) * std::f32::consts::TAU / 65535.0));
@@ -1808,7 +1811,7 @@ impl Fighter {
         if !matches!(opt & 0x3C0, 0x240 | 0x2C0) && !back && l.word(to, 10).unwrap_or(0) & 0x200 == 0 {
             // (wrapped into 0..2 pi, 65535 a turn)
             let tau = std::f32::consts::TAU;
-            let d = (Self::track2_yaw(l, old_motion, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
+            let d = (Self::track2_yaw(was, old_motion, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
             self.yaw = self.yaw.wrapping_add((d * 65535.0 / tau) as i32 as u16);
         }
         // the facing by the option's bits 6-9 (0x1A3308), before the root
@@ -1838,7 +1841,7 @@ impl Fighter {
                 self.facing = self.yaw;
             }
             0x2C0 if flags & 0x40 != 0 => {
-                self.yaw = self.yaw.wrapping_sub((l.word(old, 4).unwrap_or(0) >> 16) as u16);
+                self.yaw = self.yaw.wrapping_sub((was.word(old, 4).unwrap_or(0) >> 16) as u16);
                 self.facing = self.yaw;
             }
             _ => {}
@@ -1849,7 +1852,7 @@ impl Fighter {
         if opt & 0x3C00 == 0x1C00 && !chain {
             self.drift.0 = 0;
         }
-        if !chain || flags & 0x40 != 0 || l.word(old, 10).unwrap_or(0) & 0x100 != 0 {
+        if !chain || flags & 0x40 != 0 || was.word(old, 10).unwrap_or(0) & 0x100 != 0 {
             self.root = switch_root(class0, self.root, self.anchor, hips, tracks, frame, self.facing);
         }
         // (0x1A3924) a throw's class 0x1800 entry, the first or one into a move of +0x28 bit 6: 0x1A1320 puts the root by
@@ -1877,7 +1880,7 @@ impl Fighter {
         self.mark = [self.opp_hips[0] as i32, self.opp_hips[2] as i32];
         // (0x1A2CB0) +0x25F: another motion, or taken by a reaction (+0x178 = 1) or an early end (3); kept from the last
         // switch when no frame step came between (0x1A2878 clears it)
-        self.new_motion |= matches!(by_end, 1 | 3) || l.word(old, 0) != l.word(to, 0);
+        self.new_motion |= matches!(by_end, 1 | 3) || was.word(old, 0) != l.word(to, 0);
         self.clock[2] = if self.new_motion { 0x1000 } else { frame as i32 * 0x1000 };
         // (0x1A3880..0x1A390C) classes 0x400 (not taken by a move's early end) / 0xC00 / 0x1000 without bit 16 re-root at
         // the pose (+0x198)
@@ -1892,14 +1895,14 @@ impl Fighter {
         (self.rooted, self.guard_win) = (u8::from(opt & 0x3C00 == 0x2000), u8::from(opt & 0x3C00 == 0x1400));
         if opt & 0x3C00 == 0x2000 {
             self.juggle = self.juggle.wrapping_add(1);
-            self.stunned(l, old, to);
-            self.launch(l, old);
+            self.stunned(was, l, old, to);
+            self.launch(was, l, old);
         }
         // (0x1A37A4, after the launch) facing class 0x300: where the opponent was seen (+0x8A), less the reaction
         // record's direction (+0x338 +0x1C) when the old move has +0x28 bit 2; the body keeps its turn
         if opt & 0x3C0 == 0x300 {
             let dir = self.rec.get(0x1C..0x1E).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-            let down = l.word(old, 10).unwrap_or(0) & 4 != 0;
+            let down = was.word(old, 10).unwrap_or(0) & 4 != 0;
             self.facing = self.seen.wrapping_sub(if down { dir } else { 0 });
         }
         // the root's height (0x1A3198): into a move of +0x28 bit 27 (in the air) it is the hips', out of one 0
@@ -1955,7 +1958,7 @@ impl Fighter {
             }
             // (0x1A40C8) the reactions: no turn of their own (+0x2BE / +0x2C0 = 0), the record's turned the facing and body
             0x18..=0x1E => {
-                self.stunned(l, old, to);
+                self.stunned(was, l, old, to);
                 // (0x1A3FAC) class 0x19 then clears the stun
                 if opt & 0x3F == 0x19 {
                     self.stun = 0;
@@ -1975,7 +1978,7 @@ impl Fighter {
         };
         // (0x1A40FC) class 0x1F
         if opt & 0x3F == 0x1F {
-            self.stunned(l, old, to);
+            self.stunned(was, l, old, to);
         }
         // (0x1A4234) a throw partner's recovery (0x1A0E20): the thrower's taken move's +0x1F and my move's frames, or
         // its frames, at most 300; the stun kept within 0x22..0x42
@@ -2006,7 +2009,7 @@ impl Fighter {
     /// 0x30B550 over the floor) in its frames (0x30B560) or later; airborne +0x26F; with the counter-hit record
     /// (+0x32C) the record's pushback and turn, else a float (+0x270) pushed straight away (table 0x30B540).
     /// shortcut: the floor's height under the hips taken as 0 (the fight's floor is the game's); upgrade with it.
-    fn launch(&mut self, l: &MoveList, old: u32) {
+    fn launch(&mut self, was: &MoveList, l: &MoveList, old: u32) {
         const HEIGHT: [i32; 6] = [440, 550, 436, 436, 436, 436];
         const FRAMES: i32 = 37;
         let n = f32::from(self.juggle as i16) - 1.0;
@@ -2029,7 +2032,7 @@ impl Fighter {
             f = (FRAMES - t + 1).max(1);
         }
         // the same motion: from the frame (1) on
-        if l.word(old, 0) == l.word(self.mv, 0) && (1 - f).abs() < 10 {
+        if was.word(old, 0) == l.word(self.mv, 0) && (1 - f).abs() < 10 {
             t += f - 1;
             f = 1;
         }
@@ -2343,7 +2346,7 @@ impl Fighter {
         (self.time, self.new_motion, self.switched) = ((self.time.1, (self.clock[1] >> 12).max(0) as u32), self.new_motion && due.is_some(), false);
         self.ticks += 1;
         match due {
-            Some((to, opt, _)) if given.is_some() => self.enter(given.map_or(l, |g| g.0), to, opt, 1),
+            Some((to, opt, _)) if given.is_some() => self.enter(l, given.map_or(l, |g| g.0), to, opt, 1),
             Some((to, opt, wait)) => self.take(l, to, opt, wait),
             None if self.hold > 0 && self.frame == l.word(self.mv, 7).unwrap_or(0) >> 24 => self.hold -= 1,
             None => {
@@ -2362,11 +2365,11 @@ impl Fighter {
                         self.effect(l, c & 0x7FFF, p);
                     }
                     self.code = to;
-                    let (l, to) = self.home(l, l.dest(to));
-                    let at = if opt & 0x3C00 == 0x800 { self.start_at(l, to, n) } else { 1 };
+                    let (h, to) = self.home(l, l.dest(to));
+                    let at = if opt & 0x3C00 == 0x800 { self.start_at(h, to, n) } else { 1 };
                     // (0x1A22CC: the end entry's bits 14-17 kept)
                     self.by_end = 4;
-                    self.enter(l, to, self.option(l, to, opt, n), at);
+                    self.enter(l, h, to, self.option(h, to, opt, n), at);
                 }
             }
         }
@@ -2374,8 +2377,8 @@ impl Fighter {
 
     /// 0x1A0DC0 at a reaction's or a launch's switch: the stun +0x2C2 = half of it plus the hit's damage +0x286, 0x42 at
     /// most (0 when the old move has +0x28 bit 2), the recovery +0x2C4 = the new move's frame count (a byte).
-    fn stunned(&mut self, l: &MoveList, old: u32, to: u32) {
-        let down = l.word(old, 10).unwrap_or(0) & 4 != 0;
+    fn stunned(&mut self, was: &MoveList, l: &MoveList, old: u32, to: u32) {
+        let down = was.word(old, 10).unwrap_or(0) & 4 != 0;
         self.stun = if down { 0 } else { (self.stun / 2).wrapping_add(self.struck_by).min(0x42) };
         self.recover = i16::from(l.len(to) as u8);
     }
@@ -2405,8 +2408,9 @@ impl Fighter {
     /// The pending entry due (0x1A2740): option 0x400 (0x800 on the same motion) goes on from this move's frame, class
     /// 0x800 at its start frame (an early end's too), else frame 1.
     fn take(&mut self, l: &MoveList, to: u32, opt: u32, wait: u32) {
+        let was = l;
         let (l, to) = self.home(l, to);
-        let same = l.word(to, 0) == l.word(self.mv, 0);
+        let same = l.word(to, 0) == was.word(self.mv, 0);
         let keep = opt & 0x400 != 0 || opt & 0x800 != 0 && same;
         let end = self.pend_end.take().is_some();
         self.pend = None;
@@ -2426,7 +2430,7 @@ impl Fighter {
             1
         };
         let o = self.option(l, to, opt, wait);
-        self.enter(l, to, if end { o & !0x3FFF | o & 0x3FF | 0x800 } else { o }, at);
+        self.enter(was, l, to, if end { o & !0x3FFF | o & 0x3FF | 0x800 } else { o }, at);
     }
 
     /// The option +0x324 a taken entry leaves (0x1A0D00; `wait` +0x322, the frame the entry waits for): a class 0x400
@@ -2784,6 +2788,7 @@ impl Fighter {
                 return self.pushed_to = ((t * 10430.378) as i32 as u16).wrapping_add(p);
             }
             0x54 => return self.level = p,
+            0xA8 => return self.sparks.push(Spark { kind: Spark::WALL_HIT, ..Spark::default() }),
             // the hands: 0xAD both, 0xAE the right, 0xAF the left to pose p >> 8 over p & 0xFF frames; 0xB0 both back
             0xAD..=0xB0 => {
                 for (k, to) in self.hand_to.iter_mut().enumerate() {
@@ -2991,6 +2996,12 @@ impl Fight {
             cam.eye_floor = under(cam.place, cam.eye_floor);
         }
         self.cam = cam;
+    }
+
+    /// The fight camera as a PCSX2 state has it (0x1CCC040: place, look-at, yaw +0x2C, pitch +0x28), past its first 60
+    /// frames (+0x48 = 120) at the weight 0.06.
+    pub fn set_camera(&mut self, place: [f32; 3], at: [f32; 3], yaw: u16, pitch: i32) {
+        self.cam = Camera { place, at, yaw, pitch, w: 0.06, frames: 120, ..std::mem::take(&mut self.cam) };
     }
 
     /// The floor under the fight camera's eye (+0x44, 0x218F10) its pitch looks over: `under` the floor's height under

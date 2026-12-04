@@ -209,6 +209,10 @@ pub struct T4Fight {
     /// and that as a percent of the undiluted (truncated).
     /// shortcut: +0x310's percent and 0x1AD1B8's (2 / 3 of the undiluted, 150 %) are left out; upgrade with their callers
     pub damage: (u32, u32),
+    /// PRACTICE's attack levels at the hits and guards ([`Mark`]), and its WALL HIT line's frames (0x2AFC78 +0x630: 120
+    /// at a move's effect 0xA8, one less a frame, 0x1ADE3C).
+    pub marks: Vec<Mark>,
+    pub wall_hit: u32,
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
@@ -233,6 +237,67 @@ pub struct T4Fight {
     pub stage: usize,
     /// The arena's wind ([`crate::t4wind`], [`T4Fight::set_stage`]).
     wind: crate::t4wind::Wind,
+}
+
+/// The floor under the fight camera's eye `p` over the lower one under `f`'s fighters (the camera's frame: its view is
+/// put back over that, [`T4Fight::camera`]; the PS2's are both the arena's), `was` kept where there is none.
+fn eye_floor<'a>(floor: Option<&'a kumite_sim::Floor>, f: &Fight) -> impl Fn([f32; 3], f32) -> f32 + 'a {
+    let g = f.p.iter().map(|p| floor.map_or(0.0, |fl| fl.under(Vec3::new(p.hips[0], 0.0, p.hips[2]), 0.0))).fold(f32::INFINITY, f32::min);
+    move |p, was| floor.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
+}
+
+/// A PCSX2 practice state's places (`--start`, the fight's frame): P1's root, facing (65536 a turn) and its stance's
+/// frame, P2's hips, and the fight camera (place, look-at, yaw, pitch: [`Fight::set_camera`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    pub root: [f32; 2],
+    pub facing: u16,
+    pub frame: u32,
+    pub hips: [f32; 2],
+    pub camera: Option<([f32; 3], [f32; 3], u16, i32)>,
+}
+
+/// A level shown at a hit in PRACTICE (0x24ED58: a copy of the practice HUD's group 240 + 10 `kind`, its ring, burst
+/// and label animated by 0x24E970 for 60 frames).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    /// HIGH, MIDDLE, MIDDLE (green), LOW, !
+    pub kind: usize,
+    /// The hit point (mm).
+    pub at: Vec3,
+    pub guarded: bool,
+    pub age: u32,
+}
+
+impl Mark {
+    pub const LIFE: u32 = 60;
+
+    /// 0x1AC2C0: the attacker's hit level +0x154 to the group.
+    fn kind(level: u16) -> usize {
+        match level {
+            0x412 => 0,
+            0x31F => 2,
+            0x10F => 3,
+            0x607 | 0x706 => 4,
+            _ => 1,
+        }
+    }
+
+    /// The ring's, burst's and label's scale, alpha and turn (radians) at the mark's age: 0x24E970 moves each from 1 /
+    /// 1 / 0 to its targets of frames 2, 40 and 60 (gp-0x7080..-0x704C) a step a frame.
+    pub fn look(&self) -> [(f32, f32, f32); 3] {
+        const KEYS: [u32; 4] = [0, 2, 40, 60];
+        const TO: [[(f32, f32, f32); 4]; 3] = [
+            [(1.0, 1.0, 0.0), (1.2, 0.6, 0.0), (1.2, 0.6, -1.570_796_4), (1.4, 0.0, -2.094_395_2)],
+            [(1.0, 1.0, 0.0), (2.4, 0.6, 0.0), (2.6, 0.4, 1.570_796_4), (2.6, 0.0, 2.094_395_2)],
+            [(1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 0.5, 0.0)],
+        ];
+        let a = self.age.min(Self::LIFE);
+        let k = KEYS.windows(2).position(|w| a <= w[1]).unwrap_or(2);
+        let t = (a - KEYS[k]) as f32 / (KEYS[k + 1] - KEYS[k]) as f32;
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        TO.map(|v| (lerp(v[k].0, v[k + 1].0), lerp(v[k].1, v[k + 1].1), lerp(v[k].2, v[k + 1].2)))
+    }
 }
 
 impl T4Fight {
@@ -342,6 +407,8 @@ impl T4Fight {
             shot: None,
             practice: false,
             damage: (0, 0),
+            marks: Vec::new(),
+            wall_hit: 0,
             show_loser: false,
             solo: false,
             walls: Arc::new([]),
@@ -360,22 +427,24 @@ impl T4Fight {
         f
     }
 
-    /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: P1's root, facing and P2's root's distance
-    /// instead of the arena's start.
-    pub fn practice(&mut self, start: Option<([f32; 2], u16, [[f32; 2]; 2])>) {
+    /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: where a PCSX2 state has them instead of the
+    /// arena's start.
+    pub fn practice(&mut self, start: Option<Start>) {
         let mut fight = {
             let this = &*self;
             let l = [&*this.lists[0], &*this.lists[1]];
             match start {
-                // (a PCSX2 state: P1's root lags its hips by the stance's drift, a metre on state 60, and the camera
-                // restarted on that root; then both hips where the state has them)
-                Some((root, facing, hips)) => {
+                // (a PCSX2 state: P1 at its root in its stance's frame, whose drift puts the hips a metre off on state
+                // 60; P2's hips where the state has them; its camera, else one restarted on them)
+                Some(Start { root, facing, frame, hips, camera }) => {
                     let mut f = Fight::new(l, root, facing, START, false);
-                    let to = |p: &mut kumite_sim::t4::Fighter, h: [f32; 2]| p.shift([h[0] - p.hips[0], h[1] - p.hips[2]]);
-                    to(&mut f.p[1], hips[1]);
-                    let fl = this.floor.as_deref();
-                    f.restart_camera(l, |p, was| fl.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was)));
-                    to(&mut f.p[0], hips[0]);
+                    f.p[0].at_frame(frame);
+                    let p = &mut f.p[1];
+                    p.shift([hips[0] - p.hips[0], hips[1] - p.hips[2]]);
+                    match camera {
+                        Some((place, at, yaw, pitch)) => f.set_camera(place, at, yaw, pitch),
+                        None => f.restart_camera(l, eye_floor(this.floor.as_deref(), &f)),
+                    }
                     f
                 }
                 None => Fight::new(l, this.start_root(), this.facing, START, false),
@@ -412,8 +481,7 @@ impl T4Fight {
             let r = f.p[1].root;
             f.p[1].shift([s[2] - r[0], s[3] - r[1]]);
         }
-        let fl = self.floor.as_deref();
-        f.restart_camera([&*self.lists[0], &*self.lists[1]], |p, was| fl.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was)));
+        f.restart_camera([&*self.lists[0], &*self.lists[1]], eye_floor(self.floor.as_deref(), f));
     }
 
     /// P1's facing as x / z.
@@ -641,9 +709,7 @@ impl T4Fight {
             let bits = [0, 1].map(|k| if control { pad_bits(pads[k], k == 0) } else { 0 });
             let mut fight = std::mem::take(&mut self.fight);
             fight.cpu_control = control;
-            if let Some(fl) = self.floor.as_deref() {
-                fight.eye_floor(|p, was| fl.under(Vec3::new(p[0], 0.0, p[2]), was));
-            }
+            fight.eye_floor(eye_floor(self.floor.as_deref(), &fight));
             let hits;
             {
                 let this = &*self;
@@ -685,15 +751,30 @@ impl T4Fight {
 
     /// The effects a frame: the shown frame's new ones (the replay's again as it shows them), then each particle.
     fn step_effects(&mut self) {
+        // (a new mark shows its first look this frame)
+        self.wall_hit = self.wall_hit.saturating_sub(1);
+        self.marks.retain_mut(|m| {
+            m.age += 1;
+            m.age < Mark::LIFE
+        });
         let count = self.shown().frames();
         if count != self.sparked {
             for k in 0..2 {
                 let y = self.floor_y(k);
                 let sparks = self.shown().p[k].sparks.clone();
+                // PRACTICE's level at a hit, a guard or a grab's touch (0x1A4780 / 0x1A485C -> 0x1AC2C0) by the attacker's
+                // +0x154, the guarded one's ring and burst dim
+                // shortcut: the PS2 asks +0x294 (ATTACK DATA, on by default) too; upgrade when the menu's settings reach it
+                if let Some(s) = sparks.iter().find(|s| matches!(s.kind, 0 | 5 | 7)).filter(|_| self.practice) {
+                    let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
+                    self.marks.push(Mark { kind: Mark::kind(self.shown().p[1 - k].level()), at, guarded: s.kind == 5, age: 0 });
+                }
                 for s in sparks {
                     let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
                     if s.kind == kumite_sim::t4::Spark::DUST {
                         self.effects.dust(at, self.stage);
+                    } else if s.kind == kumite_sim::t4::Spark::WALL_HIT {
+                        self.wall_hit = 120;
                     } else if s.kind == kumite_sim::t4::Spark::WALL {
                         self.effects.wall(at, s.dir[0] as u16, self.lists[k].scale / 100.0);
                     } else if s.kind == kumite_sim::t4::Spark::ATTACK {
@@ -1589,6 +1670,39 @@ mod tests {
         // (Paul on the right: forward is left)
         let (d, line) = dealt(Pad { left: true, ..Default::default() });
         assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Lei's jabs on practice's dummy of +0x1A1 (setting 5, PCSX2 t4fx12 state 60), the
+    /// first out of reach: both others guarded, as PCSX2's: leaving Lei's guard reaction 692 (Lei's list) reads that
+    /// move's +0x28 there, not Steve's own 692 (a fall: its turn back), so Steve does not turn its back on Lei.
+    #[test]
+    fn the_dummy_guards_jab_after_jab() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [2, 16], [1, 1], None, Arc::default()).unwrap();
+        f.practice(None);
+        f.fight.p[1].auto_guard = true;
+        let mut kinds = Vec::new();
+        for t in 0..240 {
+            let jab = matches!(t % 80, 10..13);
+            f.step([Pad { buttons: u8::from(jab), ..Default::default() }, Pad::default()]);
+            kinds.extend(f.fight.p[1].sparks.iter().map(|s| s.kind).filter(|k| matches!(k, 0 | 5)));
+        }
+        assert_eq!(kinds, [5, 5]);
+        // (the guarded jab's mark: HIGH, gone after 60 frames)
+        assert!(f.marks.iter().all(|m| m.kind == 0 && m.guarded && m.age < Mark::LIFE), "{:?}", f.marks);
+    }
+
+    /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha
+    /// by its end; the attacker's level picks HIGH / MIDDLE / LOW / !.
+    #[test]
+    fn a_mark_grows_and_fades_as_the_ps2s() {
+        let at = |age| Mark { kind: 0, at: Vec3::ZERO, guarded: false, age }.look();
+        assert_eq!(at(0), [(1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 1.0, 0.0)]);
+        assert_eq!(at(2)[0], (1.2, 0.6, 0.0));
+        assert_eq!(at(2)[1].0, 2.4);
+        let [ring, burst, label] = at(Mark::LIFE);
+        assert_eq!((ring.1, burst.1, label.1), (0.0, 0.0, 0.5));
+        assert_eq!([0x412, 0x217, 0x31F, 0x10F, 0x706, 0x800].map(Mark::kind), [0, 1, 2, 3, 4, 1]);
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`, `T4_PS2_TRACE=<a PCSX2 practice trace>` (t4eng14's ps/session.py, placed in the
