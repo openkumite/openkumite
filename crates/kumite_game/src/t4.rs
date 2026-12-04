@@ -537,6 +537,28 @@ impl T4Fight {
         // roots' tracks only, as the rules' pose, the bones and the mesh drawn by them not (0x182CC8))
         let more = self.bones[k].first().and_then(|&n| pose.get(n)).map_or(Vec3::ZERO, |m| m.w_axis.truncate()) * (self.scale(k) - 1.0);
         let place = Mat4::from_scale_rotation_translation(Vec3::splat(1.0 / crate::UNITS), Quat::from_rotation_y(yaw), at / crate::UNITS) * Mat4::from_translation(more);
+        // the bones as the rules posed them (their look-at, 0x18B5E8, turns the body, neck and head after the motion's
+        // pose), the nodes under them carried along
+        let to_model = place.inverse() * Mat4::from_scale(Vec3::splat(1.0 / crate::UNITS)) * Mat4::from_translation(Vec3::Y * y);
+        let old = pose.clone();
+        let mut ruled = vec![false; pose.len()];
+        for (&n, m) in self.bones[k].iter().zip(f.mats().iter().skip(1)) {
+            if let (Some(p), Some(r)) = (pose.get_mut(n), ruled.get_mut(n)) {
+                (*p, *r) = (to_model * Mat4::from_cols_array_2d(m), true);
+            }
+        }
+        for n in 0..pose.len() {
+            let mut a = self.parents[k].get(n).copied().flatten();
+            while let Some(p) = a.filter(|&p| !ruled.get(p).copied().unwrap_or(true)) {
+                a = self.parents[k].get(p).copied().flatten();
+            }
+            if let (Some(false), Some(a)) = (ruled.get(n), a) {
+                let moved = pose.get(a).zip(old.get(a)).map(|(now, was)| *now * was.inverse());
+                if let (Some(d), Some(p)) = (moved, pose.get_mut(n)) {
+                    *p = d * *p;
+                }
+            }
+        }
         let place = if self.ground.is_empty() { place } else { crate::feet::plant_joints(ch, &[], LEGS, PELVIS, &mut pose, place, self.ground.as_chunks::<3>().0, y / crate::UNITS) };
         crate::t4rig::apply_helpers(&mut pose, &self.bones[k], &self.parents[k]);
         // the fingers by the hands' poses (file bones 54-68 the left, 69-83 the right mirrored per joint: 0x184028)
@@ -1644,5 +1666,28 @@ mod tests {
         assert!(lent, "Paul's guard reaction is from Steve's list");
         assert_eq!(f.fight.p[0].health, HEALTH, "Paul's guard does not hit Steve");
         assert!(!f.fight.p[1].borrowed && f.fight.p[1].mv == f.lists[1].stance(), "Paul back in his own stance: {}", f.fight.p[1].mv);
+    }
+
+    /// `OK_T4_PACK`: the drawn bones are the rules' (PCSX2 Hon-Maru, t4eng22): with the opponent 155 degrees behind,
+    /// the look-at turns Kazuya's head (game bone 4) off his stance's motion, and the drawn head turns with it.
+    #[test]
+    fn the_drawn_head_looks_at_the_opponent_behind() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [14, 14], [1, 1], None, Arc::default()).unwrap();
+        f.practice(None);
+        let turned = f.fight.p[0].facing.wrapping_add(0x6E00);
+        for _ in 0..60 {
+            (f.fight.p[0].facing, f.fight.p[0].yaw) = (turned, turned);
+            f.step([Pad::default(); 2]);
+        }
+        let p = &f.fight.p[0];
+        let (pose, place) = f.pose(0);
+        let n = f.bones[0][3];
+        let world = |m: Mat4| Mat4::from_scale(Vec3::splat(crate::UNITS)) * place * m;
+        let (drawn, rules) = (world(pose[n]), Mat4::from_cols_array_2d(&p.mats()[4]));
+        let clip = world(f.node_pose(0, f.lists[0].motion_of(p.mv), p.frame - 1)[n]);
+        eprintln!("head: drawn {drawn:?} rules {rules:?} motion {clip:?}");
+        assert!((drawn.w_axis - rules.w_axis).length() < 1.0 && (drawn.x_axis - rules.x_axis).length() < 1e-3, "the drawn head is the rules'");
+        assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
     }
 }
