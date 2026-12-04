@@ -1917,7 +1917,7 @@ impl App {
                 scene.t4_quads = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
                 scene.floor = (!st.floor.is_empty()).then(|| {
                     let units = |t: &Vec<[glam::Vec3; 3]>| t.iter().map(|t| t.map(|v| v * kumite_game::UNITS)).collect();
-                    Arc::new(kumite_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water) })
+                    Arc::new(kumite_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) })
                 });
                 let conv = |m: &kumite_assets::Mesh| -> Vec<StaticVertex> {
                     m.vertices.iter().map(|v| StaticVertex { pos: place(glam::Vec3::from(v.pos)).to_array(), uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect()

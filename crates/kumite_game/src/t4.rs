@@ -356,7 +356,8 @@ impl T4Fight {
         f.se = kumite_sim::data::load(&root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default();
         // (without it the CPU plays with no parameters: never by chance)
         f.cpu_data = Arc::new(kumite_sim::t4::cpu::Data::load(&root.join("t4/cpu.json")).map_err(|e| log::warn!("Tekken 4's CPU: {e:#}")).unwrap_or_default());
-        f.camera_events = Arc::new(kumite_sim::data::load(&root.join("t4/camera.json")).map_err(|e| log::warn!("Tekken 4's event cameras: {e:#}")).unwrap_or_default());
+        let events: kumite_sim::t4::CameraEvents = kumite_sim::data::load(&root.join("t4/camera.json")).map_err(|e| log::warn!("Tekken 4's event cameras: {e:#}")).unwrap_or_default();
+        f.camera_events = Arc::new(kumite_sim::t4::CameraEvents { floor: f.floor.clone(), ..events });
         f.fight.camera_events = f.camera_events.clone();
         f.root = root.to_path_buf();
         f.effects = crate::t4fx::Effects::new(crate::t4fx::Data::load(root));
@@ -558,6 +559,8 @@ impl T4Fight {
     /// start).
     pub fn set_stage(&mut self, stage: usize) {
         self.stage = stage;
+        Arc::make_mut(&mut self.camera_events).stage = stage;
+        self.fight.camera_events = self.camera_events.clone();
         self.wind = crate::t4wind::Wind::load(&self.root, stage);
     }
 
@@ -1422,6 +1425,63 @@ mod tests {
         // (the shot's frames from its first shown to the one that ends the slot, which PCSX2's +0x08 counts too)
         let end = runs.last().copied().unwrap_or(0) + 1;
         assert_eq!(end + 1 - first, 164, "shown {first}..{end}, {} of them with a share", shown.len());
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: an event's entry of flag 0x20 holds only over its arena's camera floor (0x21F824,
+    /// list 3, flag 0x8000): Christie's Rodeo Spin (row 125, code 0xA1) drawn onto its scripted entry 4 (flags 0x72)
+    /// shows entry 0's shot 15 on the Underground, which has no such floor (PCSX2 t4eng24_job/t33/christie_cam.json:
+    /// rand() from the traced seed picks entry 4, the slot shows id 15); without an arena given the entry runs.
+    #[test]
+    fn an_entry_off_the_camera_floor_falls_back_to_the_first() {
+        let Some(root) = pack() else { return };
+        let stage = kumite_assets::Stage::load(&root.join("t4/stage_08.glb")).unwrap();
+        let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = kumite_sim::Floor { triangles: mm(&stage.floor), rise: mm(&stage.t4_rise), cam: mm(&stage.t4_cam), ..Default::default() };
+        let id = |floor: Option<Arc<kumite_sim::Floor>>| {
+            let mut f = T4Fight::load(&root, [8, 8], [1, 1], floor, Arc::default()).unwrap();
+            f.set_stage(8);
+            let l = &*f.lists[0];
+            let row = &l.rows[125];
+            let mut fight = Fight::new([l, l], [0.0; 2], 0, 900.0, false);
+            (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
+            fight.practice_camera();
+            // (rand() past 60 of the entries' 90: entry 4)
+            fight.rand.replay.push_back((0x7000_0000, 0));
+            fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+            (1..=row.demo.len() + 60).find_map(|k| {
+                fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+                fight.event_id().map(|e| e.0)
+            })
+        };
+        assert_eq!((id(Some(Arc::new(floor))), id(None)), (Some(15), Some(280)));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: a chain throw's scripted camera eases in (0x219710, +0x20): King's Struggle
+    /// Combination (row 116) at its count 2 runs scripted camera 103 (code 0x6B; PCSX2's picks, the scripted entries),
+    /// its share (k - 1) / 60 at its frame +0x08 = k, 1 from 61, as PCSX2's (t4eng24_job/t33/king_chain2.json: 0 / 0 /
+    /// 0.017 / 0.15 / 0.483 / 0.983 / 1 at 0 / 1 / 2 / 10 / 30 / 60 / 61).
+    #[test]
+    fn a_chain_throws_scripted_camera_eases_in() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [3, 3], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let row = &l.rows[116];
+        let mut fight = Fight::new([l, l], [0.0; 2], 0, 1200.0, false);
+        // (PCSX2's picks, the scripted entries: its rand() is not ours here)
+        let mut events = (*f.camera_events).clone();
+        events.events.iter_mut().for_each(|e| e.retain(|e| e[2] >= 30));
+        (fight.dummy, fight.camera_events) = (true, Arc::new(events));
+        fight.practice_camera();
+        fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+        let mut shares = vec![];
+        for k in 1..=row.demo.len() + 200 {
+            fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+            if let Some((103, w)) = fight.event_id() {
+                shares.push(w);
+            }
+        }
+        let want: Vec<f32> = (0..63).map(|k: u16| (f32::from(k.saturating_sub(1)) / 60.0).min(1.0)).collect();
+        assert!(shares.len() > 63 && shares.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{shares:?}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the replay camera (0x21B760) stands behind the winner, 40 degrees off its back

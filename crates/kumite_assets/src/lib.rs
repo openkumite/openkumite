@@ -1086,6 +1086,8 @@ pub struct Stage {
     /// water's surface over them, 0x18A228), as triangles (m): the floor effects' splashes and rings.
     pub t4_wet: Vec<[Vec3; 3]>,
     pub t4_water: Vec<[Vec3; 3]>,
+    /// Its floor polygons of group flag 0x8000, as triangles (m): where an event camera may stand.
+    pub t4_cam: Vec<[Vec3; 3]>,
     /// A Tekken 4 arena's walls at the fighters' height (scene extras `t4_walls`, its MHO quads' feet): each one's ends
     /// x, z to x, z and its outward normal x, z (m).
     pub t4_walls: Vec<[f32; 6]>,
@@ -1396,6 +1398,7 @@ impl Stage {
             t4_rise: vec![],
             t4_wet: vec![],
             t4_water: vec![],
+            t4_cam: vec![],
             t4_walls: vec![],
             t4_quads: vec![],
         };
@@ -1502,6 +1505,9 @@ impl Stage {
                 }
                 if flags & 0x1000 != 0 {
                     st.t4_water.extend(tris.clone());
+                }
+                if flags & 0x8000 != 0 {
+                    st.t4_cam.extend(tris.clone());
                 }
                 // (the floor is group flag 1's, 0x18AC68 with mask 1: not the water's surface over Beach's sea, Jungle's stream)
                 if flags & 1 != 0 && f(&p["n"][1]) > 0.05 {
