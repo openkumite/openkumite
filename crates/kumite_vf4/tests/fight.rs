@@ -196,7 +196,9 @@ fn brad_stands_mirrored_as_on_the_ps2() {
 /// (take-off, the push both ways in the air, the landing) too; on the frames the jab connects (F+0x20 & 0x4000) only
 /// Brad is pushed, Akira within 5 mm of the PS2's place (vf4eng4's trace3: 1.2 cm off when both were). (Akira's
 /// anchor then is up to 9 cm behind the PS2's during the K: his hips lean back against the planted foot more than
-/// the PS2's, a pose difference; open, not checked.)
+/// the PS2's, a pose difference; open, not checked.) Open (vf4eng9): the jab's place at 68 is 1.3 cm short because
+/// Brad's hands stand 1.5-4.5 cm off the PS2's (a constant offset per hand through his idle, his IK targets; every
+/// other joint within 0.1 mm), more overlap and push on frame 67.
 #[test]
 fn the_traced_fight_follows_pcsx2() {
     let Some(s) = setup(["AKI", "MUE"], "TRA1") else { return };
@@ -215,6 +217,8 @@ fn the_traced_fight_follows_pcsx2() {
     let script: Vec<Buttons> = [(n, 20), (r, 25), (n, 10), (p, 3), (n, 45), (k, 3), (n, 60)].iter().flat_map(|&(b, c)| std::iter::repeat_n(b, c)).collect();
     let mut f = Fight::new(&s);
     f.place(&s, kumite_vf4::fight::START_GAP);
+    // (the PS2's state 16 has Brad 4 frames into his idle: trace2's t 0 MUE_TA_IDOL frame 4)
+    f.f[1].mot.f = 4.0;
     let still = [(68, 0.1925), (69, 0.1919)];
     let mut off = Vec::new();
     for (t, pad) in script.iter().enumerate() {
