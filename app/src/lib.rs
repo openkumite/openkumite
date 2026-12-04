@@ -662,10 +662,11 @@ struct App {
     t4_buttons: Option<[u8; 2]>,
     /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
     t4_dummy: usize,
-    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,X1,Z1,X2,Z2`:
-    /// P1's root (mm) and facing (65536 a turn), both hips, as a PCSX2 practice state has them.
+    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,FRAME,X2,Z2`
+    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's hips and the fight
+    /// camera, as a PCSX2 practice state has them in the fight's frame.
     t4_practice: bool,
-    t4_start: Option<([f32; 2], u16, [[f32; 2]; 2])>,
+    t4_start: Option<kumite_game::t4::Start>,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -2864,7 +2865,10 @@ impl App {
                         // (back: away from P1 on the screen, the right while on the right)
                         let back = Pad { left: run.fight.on_left(1), right: !run.fight.on_left(1), ..Pad::default() };
                         let level = run.fight.level(0);
-                        match self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]) {
+                        let setting = self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]);
+                        // (0x1AC5B8: settings 5 and 10 give the dummy +0x1A1, its stance guarding from its next switch on)
+                        run.fight.fight.p[1].auto_guard = matches!(setting, 5 | 10);
+                        match setting {
                             1 => back,
                             4 if level & 0x10 != 0 => back,
                             4 if level & 8 != 0 => Pad { down: true, ..back },
@@ -7607,7 +7611,7 @@ impl App {
                     };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
-                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage))))
+                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.wall_hit > 0))))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
@@ -7639,8 +7643,10 @@ impl App {
                         let v = art::Screen::fit(ctx.content_rect());
                         if *shown {
                             hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
-                            if let Some((p, damage)) = practice {
-                                p.draw(&painter, &v, art, t4_root, *damage);
+                            if let Some((p, damage, marks, wall_hit)) = practice {
+                                let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
+                                p.marks(&painter, &v, art, t4_root, marks, project);
+                                p.draw(&painter, &v, art, t4_root, *damage, *wall_hit);
                             }
                         }
                         let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
@@ -10935,7 +10941,16 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         }),
         t4_practice: flag("--practice"),
         t4_start: arg("--start").and_then(|v| match v.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>().ok()?[..] {
-            [x, z, f, x1, z1, x2, z2] => Some(([x, z], f as u16, [[x1, z1], [x2, z2]])),
+            [x, z, f, frame, x2, z2, ref cam @ ..] => Some(kumite_game::t4::Start {
+                root: [x, z],
+                facing: f as u16,
+                frame: frame as u32,
+                hips: [x2, z2],
+                camera: match *cam {
+                    [cx, cy, cz, ax, ay, az, yaw, pitch] => Some(([cx, cy, cz], [ax, ay, az], yaw as u16, pitch as i32)),
+                    _ => None,
+                },
+            }),
             _ => None,
         }),
         ttt_run: None,
