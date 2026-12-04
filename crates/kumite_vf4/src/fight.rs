@@ -175,6 +175,8 @@ pub struct Fighter {
     /// the lock (F+0x12): frames until a reaction frees the fighter
     pub stun: i32,
     hit_done: bool,
+    /// F+0x20 & 0x4000: its attack connected this frame or the last (PCSX2: Akira's jab and K, two frames each)
+    struck: i32,
     throw_hit: bool,
     pub back_turned: bool,
     target: Option<f32>,
@@ -410,6 +412,7 @@ impl Fighter {
             guarding: false,
             stun: 0,
             hit_done: false,
+            struck: 0,
             throw_hit: false,
             back_turned: false,
             target: None,
@@ -1136,6 +1139,9 @@ impl Fight {
             }
         }
         let hit = [0, 1].map(|i| self.contact_ok(s, i) && self.f[i].atk & self.f[i].contact != 0);
+        for (f, h) in self.f.iter_mut().zip(hit) {
+            f.struck = if h { 2 } else { (f.struck - 1).max(0) };
+        }
         let dist = Vec3::new(self.f[0].pos.x - self.f[1].pos.x, 0.0, self.f[0].pos.z - self.f[1].pos.z).length();
         self.push(s, n, dmax, dist);
         self.leash(s);
@@ -1545,8 +1551,18 @@ impl Fight {
         // Akira's K moves on faster, Akira stays)
         let flat = |f: &Fighter| f.state == State::Falling && !f.air;
         let lying = |f: &Fighter| matches!(f.state, State::Down | State::Landed | State::Rising);
-        // (an attacker is pushed as much as its victim: PCSX2, Akira's jab on Brad moves both anchors F+0x80 apart)
-        let who = if flat(a) || flat(b) {
+        // (an attacker is pushed as much as its victim: PCSX2, Akira's jab on Brad moves both anchors F+0x80 apart;
+        // but not on the frames its attack connects, F+0x20 & 0x4000, tested before the airborne and down states:
+        // PCSX2, Akira's jab and K, his anchor still while Brad's moves)
+        let who = if a.struck > 0 || b.struck > 0 {
+            if a.struck == 0 {
+                1
+            } else if b.struck == 0 {
+                2
+            } else {
+                3
+            }
+        } else if flat(a) || flat(b) {
             if flat(a) {
                 if flat(b) {
                     3
