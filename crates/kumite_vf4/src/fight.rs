@@ -123,6 +123,15 @@ fn fence_side(p: Vec3) -> usize {
     }
 }
 
+/// The breakable fence's segment at `p`: 24 of 2 m, six a side from -6 m along it (PCSX2 vf4conv10 on ROME:
+/// `fence_break_no` 0x737968 8 for z -2..0 and 9 for 0..2 on the +x side; `efc_fence_ctrl_sub_simple` 0x278760 walks 24;
+/// the numbers here are this engine's own, not the PS2's order of the sides).
+fn fence_segment(p: Vec3) -> usize {
+    let side = fence_side(p);
+    let along = if side < 2 { p.z } else { p.x };
+    side * 6 + (((along + 6.0) / 2.0).floor() as i32).clamp(0, 5) as usize
+}
+
 /// The ring-out table's entry (PCSX2 vf4conv9 on NOH: Aoi standing, facing away from the edge, plays entry 1; knocked
 /// down facing away, entry 5): standing 0 / 1 facing the edge / away; down 4 / 5 face up with the feet / the head to the
 /// edge, 6 / 7 face down head / feet (the face-down pair by the tables' names).
@@ -144,12 +153,9 @@ fn ringout_entry(down: bool, face_down: bool, facing: bool) -> usize {
 struct Blend {
     w: f32,
     frames: f32,
-    /// the motion's root at its frame 0: where the blended root starts
+    /// the motion's root at its frame 0: where the blended root starts (`mot_calc_smooth_loop` 0x2ab7d0 blends the
+    /// root node's translation too, F+0x392 & 1)
     root0: [f32; 3],
-    /// whether the root blends too: a motion with flag 0x4000 or 8 (PCSX2 trace2: Akira's K and jab (0x4001) and walk
-    /// (0xc) blend it, Brad's hit reaction K_UFYARA1 (0x201) moves at once; the flag read by the PS2 not found: a guess
-    /// from those cases)
-    root: bool,
     /// the nodes shown before the change, moved onto the new motion's anchor
     from: Box<[Mat4; 47]>,
 }
@@ -186,7 +192,8 @@ pub struct Fighter {
     launch: Option<Vec3>,
     launch_min: f32,
     juggle: i32,
-    combo: i32,
+    /// F+0x242: hits in the combo taken (1 a ground hit, +1 each juggle hit)
+    pub combo: i32,
     pub hp: i32,
     pub wins: u32,
     pub mot: Mot,
@@ -320,8 +327,8 @@ pub struct Fight {
     dist: f32,
     /// what happened (hits, guards, K.O.s), the last ones
     pub log: Vec<String>,
-    /// the breakable fence's broken sides this round (+x, -x, +z, -z)
-    broken: [bool; 4],
+    /// the breakable fence's broken segments this round (fence_segment)
+    broken: [bool; 24],
 }
 
 /// Setup type 11, damage by distance (Evolution `smd_dist_damage` 0x1ff580; charlogic.md 2.1.1): the attack's
@@ -424,9 +431,7 @@ impl Setup {
         let mut posed = rig::pose_sampled(d.skeleton, &v);
         let mut root = m.root(lag, f.mot.mirror);
         if let Some(b) = &f.mot.blend {
-            if b.root {
-                root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
-            }
+            root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
             // (each node smoothed in its parent's frame, then made on its parent's blended matrix: mot_recalc_rot_loop
             // 0x2a78f0; PCSX2, Akira's feet swap over the walk's blend into his stance along the arc the legs turn)
             let cur = posed.nodes.map(|n| Mat4::from_cols_array(&n));
@@ -547,7 +552,7 @@ impl Fight {
             dir_push: Vec3::Z,
             dist: START_GAP,
             log: Vec::new(),
-            broken: [false; 4],
+            broken: [false; 24],
         };
         fight.reset_round(s);
         fight
@@ -599,9 +604,14 @@ impl Fight {
         };
         // (the anchor F+0x80 moves so that the new motion's first root is where the hips are: PCSX2, Akira's kick after
         // his stance, anchor = hips + its root's 0.069 back; the pose shown moved onto it)
-        let blend = self.f[i].shown.as_ref().map(|sh| {
+        // (`mot_calc_init` 0x2acc70: no smoothing at all, F+0x392 & 3 cleared, for a motion whose flags (F+0x20 = F+0x310's
+        // motion head flags, `play_motion` 0x1fec68) have 0x1_0200: Brad's K_UFYARA1 (0x201) moves at once in PCSX2
+        // trace2; nor with F+0x392 & 2 / 0x80 from the motion's `smd_smooth` 0x1ff270 op) shortcut: smd_smooth's bits not
+        // read; the converter's setup data would carry them
+        let smooth = s.info(i, name).is_none_or(|m| m.flags & 0x1_0200 == 0);
+        let blend = self.f[i].shown.as_ref().filter(|_| smooth).map(|sh| {
             let step = Mat4::from_translation(Vec3::new(root0[0] - sh.1[0], 0.0, root0[2] - sh.1[2]));
-            Blend { w: 0.0, frames, root0, root: s.info(i, name).is_some_and(|m| m.flags & 0x4008 != 0), from: Box::new(sh.0.map(|n| step * n)) }
+            Blend { w: 0.0, frames, root0, from: Box::new(sh.0.map(|n| step * n)) }
         });
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
@@ -627,7 +637,7 @@ impl Fight {
     }
 
     fn reset_round(&mut self, s: &Setup) {
-        self.broken = [false; 4];
+        self.broken = [false; 24];
         // (PCSX2, training: 1P at x -1, 2P at +1, z 0)
         let gap = START_GAP / 2.0;
         let y = s.stage.floor_y;
@@ -1142,7 +1152,7 @@ impl Fight {
             f.mot.blend = None;
         }
         let mut now = m.root((t - 1.0).max(0.0), f.mot.mirror);
-        let mut d = if let Some(b) = f.mot.blend.as_mut().filter(|b| b.root) {
+        let mut d = if let Some(b) = f.mot.blend.as_mut() {
             // (a loop wrapping inside the blend: its start where its end was)
             if wrapped {
                 let (end, st) = (m.root(last, f.mot.mirror), m.root(0.0, f.mot.mirror));
@@ -1928,16 +1938,18 @@ impl Fight {
         if px == 0.0 && pz == 0.0 {
             return;
         }
-        // (a broken side lets the body through: the ring-out takes it)
+        // (a broken segment lets the body through: the ring-out takes it)
         let side = fence_side(Vec3::new(-px, 0.0, -pz));
-        if self.broken[side] {
+        let at = Vec3::new(if side < 2 { -px.signum() * w } else { f.pos.x }, 0.0, if side < 2 { f.pos.z } else { -pz.signum() * w });
+        let segment = fence_segment(at);
+        if self.broken[segment] {
             return;
         }
-        // (ROME: a knockdown of type 3 flag 0x2000_0000 breaks the fence it meets; the body bounces back as off a wall,
-        // the gap stays for the round: PCSX2 vf4conv10, collision.md 9) shortcut: a whole side breaks, not the one
-        // segment (rom_fence_motobj_tbl's pieces are not in the pack)
+        // (ROME: a knockdown of type 3 flag 0x2000_0000 breaks the fence segment it meets; the body bounces back as off
+        // a wall, the gap stays for the round: PCSX2 vf4conv10, collision.md 9) shortcut: the segment's pieces
+        // (rom_fence_motobj_tbl) are not in the pack: it stays drawn
         if s.stage.breakable && f.breaks && f.knock > 0 && !f.wall_hit {
-            self.broken[side] = true;
+            self.broken[segment] = true;
             self.say(format!("{} breaks the fence", s.fighters[i].dir));
         }
         let f = &mut self.f[i];
@@ -1986,7 +1998,7 @@ impl Fight {
         const PROBE_SET: [usize; 14] = [0, 1, 2, 3, 6, 8, 11, 13, 15, 18, 19, 21, 24, 25];
         let Some([x0, x1, z0, z1]) = s.stage.ring else { return false };
         let f = &self.f[i];
-        if (s.stage.walled && !self.broken[fence_side(f.pos)]) || f.out {
+        if (s.stage.walled && !self.broken[fence_segment(f.pos)]) || f.out {
             return false;
         }
         let hanging = PROBE_SET.iter().any(|&k| {
@@ -2032,6 +2044,16 @@ impl Fight {
 
 #[cfg(test)]
 mod tests {
+    /// PCSX2 vf4conv10 on ROME: the +x side's segment 8 is z -2..0, 9 is z 0..2; a gap there is not the next one.
+    #[test]
+    fn fence_segments_are_2_m() {
+        let at = |x, z| super::fence_segment(glam::Vec3::new(x, 0.0, z));
+        assert_ne!(at(5.85, -1.0), at(5.85, 1.0));
+        assert_eq!(at(5.85, 0.5), at(5.85, 1.5));
+        assert_ne!(at(5.85, 1.5), at(5.85, 2.5));
+        assert_ne!(at(-5.85, 1.0), at(5.85, 1.0));
+    }
+
     /// tests/evo_ps2_moves.json "ringouts": on NOH Aoi, facing away from the edge, standing -> entry 1, down -> entry 5.
     #[test]
     fn ringout_entries_are_the_ps2s() {
