@@ -2985,6 +2985,12 @@ impl Fight {
         (self.event, self.rand) = (ev, rand);
     }
 
+    /// An event camera runs (the camera manager's slot mode not 0), shown or not (its share 0 at its end's last frames
+    /// while a fighter is still in the throw).
+    pub fn event_camera(&self) -> bool {
+        self.event.is_some()
+    }
+
     /// The frames run since the fight started.
     pub fn frames(&self) -> u32 {
         self.count

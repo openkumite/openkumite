@@ -1265,8 +1265,10 @@ mod tests {
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Marduk's throw in his Sample Combo 4 (row 77, camera code 0x1B) cuts to the
-    /// throw's event camera as PCSX2 (t4eng17/ps/m8_marduk.json: mode 3 id 20 from row frame 27, its shot shown from frame
-    /// 44: 4 m flat from the look-at, field of view 41-44, for 164 frames).
+    /// throw's event camera as PCSX2 (t4eng17/ps/m8_marduk.json, t4eng21/ps/m77.json: mode 3 from row frame 27, its shot
+    /// shown from frame 44: 4 m flat from the look-at, field of view 41-44; its end eased out from the throw's damage
+    /// (frame 110 of 780) over 50 frames, then held at no share till the partner's 781 ends: 164 frames of the shot,
+    /// +0x08, and mode 0 at row frame 207).
     #[test]
     fn marduks_throw_cuts_to_its_event_camera() {
         let Some(root) = pack() else { return };
@@ -1277,11 +1279,14 @@ mod tests {
         (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
         fight.practice_camera();
         fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
-        let (mut code, mut shown) = (None, vec![]);
+        let (mut code, mut shown, mut runs) = (None, vec![], vec![]);
         for k in 1..=row.demo.len() + 200 {
             fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
             if code.is_none() && fight.p[0].camera_code() == 0x1B {
                 code = Some(k);
+            }
+            if fight.event_camera() {
+                runs.push(k);
             }
             let (place, at, fov) = fight.view();
             if fov != kumite_sim::t4::FIGHT_FOV {
@@ -1291,7 +1296,9 @@ mod tests {
         let (Some(code), Some(&(first, (d, fov)))) = (code, shown.first()) else { panic!("no code 0x1B or no event camera: {shown:?}") };
         eprintln!("code 0x1B at {code}, shown {first}..{:?} ({} frames), {d:.0} mm flat, fov {fov:.2}", shown.last().map(|s| s.0), shown.len());
         assert!((16..=18).contains(&(first - code)) && (3990.0..4100.0).contains(&d) && (41.0..=44.0).contains(&fov), "{shown:?}");
-        assert!((140..=190).contains(&shown.len()), "{} frames", shown.len());
+        // (the shot's frames from its first shown to the one that ends the slot, which PCSX2's +0x08 counts too)
+        let end = runs.last().copied().unwrap_or(0) + 1;
+        assert_eq!(end + 1 - first, 164, "shown {first}..{end}, {} of them with a share", shown.len());
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the replay camera (0x21B760) stands behind the winner, 40 degrees off its back
