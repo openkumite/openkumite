@@ -843,6 +843,10 @@ pub struct Fade {
     pub low: f32,
     pub side: Vec3,
     pub origin: Vec3,
+    /// A still node of floors only: [our rule] it keeps no angle fade (0x100) for another game's camera, which stands
+    /// beyond the railing over Hon-Maru's outer boards (Tekken Tag's), where they would leave the void under it;
+    /// Tekken 4's own fight clears it (PCSX2 hides those boards so).
+    pub floors: bool,
 }
 
 impl Fade {
@@ -851,7 +855,7 @@ impl Fade {
     pub fn at(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> (f32, bool) {
         let mut f = 1.0;
         let mut instant = false;
-        if self.flags & 0x100 != 0 {
+        if self.flags & 0x100 != 0 && !self.floors {
             let (view, axis) = (Vec3::new(-forward.x, 0.0, -forward.z).normalize_or_zero(), Vec3::new(self.axis.x, 0.0, self.axis.z).normalize_or_zero());
             let (mut d, mut a, mut b) = (view.dot(axis), self.a, self.b);
             if a <= b {
@@ -1678,6 +1682,7 @@ impl Stage {
                 low: num("low"),
                 side: place.transform_vector3(v3(&fx["side"])),
                 origin: place.transform_point3(v3(&fx["origin"])),
+                floors: false,
             });
             chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: n.name().unwrap_or_default().to_string(), fade });
             if let Some(m) = n.mesh() {
@@ -1693,16 +1698,14 @@ impl Stage {
                     // (a still node with solid layers fades too, 0x1814f4 on every node: its blended layers by their
                     // colours, its opaque ones swapped for a blended copy while under 1; the converter's axis is the
                     // runtime node's +0x20, PCSX2 RAM, Hon-Maru: the railing gone with the eye beyond it)
-                    // [our rule] a node of floors only keeps no angle fade: Tekken 4's camera, turning to the side it
-                    // is nearest (0x2180E4), stays over the arena's floor (PCSX2), Tekken Tag's stands beyond the
-                    // railing over Hon-Maru's outer boards, which would leave the void under it
+                    // (a node of floors only: `Fade::floors`)
                     let flat = meshes.iter().all(|m| {
                         m.indices.as_chunks::<3>().0.iter().all(|t| {
                             let p = t.map(|i| m.vertices.get(i as usize).map_or(Vec3::ZERO, |v| Vec3::from(v.pos)));
                             (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero().y.abs() > 0.8
                         })
                     });
-                    let f = Fade { flags: if flat { f.flags & !0x100 } else { f.flags }, ..f };
+                    let f = Fade { floors: flat, ..f };
                     let copies: Vec<Mesh> = (meshes.iter_mut())
                         .filter_map(|m| {
                             m.fade = match m.blend {
@@ -2030,5 +2033,23 @@ mod tests {
         let st = super::Stage::load(&file).unwrap();
         let flames: Vec<_> = st.sky.iter().filter_map(|m| m.frames).collect();
         assert!(flames.len() >= 4 && flames.iter().all(|&f| f == (32, 2)), "{flames:?}");
+    }
+
+    /// Hon-Maru's outer boards (node 185, 570 mm over the fight floor) seen from the fight camera standing over them
+    /// (PCSX2 RAM 0x1CCC040 with the fighters at the fence, t4eng21/ps/face.py) fade out by the view's angle, so the
+    /// fighter beyond their edge stands on the floor in full view; another game's camera keeps them (`Fade::floors`).
+    #[test]
+    fn hon_marus_outer_boards_fade_by_the_angle() {
+        use glam::{Mat4, Vec3};
+        let Some(file) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4/assets/t4/stage_16.glb")).filter(|f| f.is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let st = super::Stage::load(&file).unwrap();
+        // (the arena's place of PS2 world mm: t4_place)
+        let at = |x: f32, y: f32, z: f32| Vec3::new(z + 7488.4, y - 4139.2, 34678.7 - x) / 1000.0;
+        let (eye, look) = (at(32658.0, 5137.0, -15025.0), at(29795.0, 5175.0, -11511.0));
+        let boards = st.sky.iter().filter_map(|m| m.fade).map(|f| f.0).find(|f| f.floors && f.origin.distance(at(28556.4, 4710.9, -15493.7)) < 0.01).expect("node 185's fade");
+        let shown = |f: super::Fade| f.at(eye, (look - eye).normalize(), Mat4::IDENTITY, &[]).0;
+        assert_eq!((shown(super::Fade { floors: false, ..boards }), shown(boards)), (0.0, 1.0));
     }
 }
