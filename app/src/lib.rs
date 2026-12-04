@@ -663,8 +663,8 @@ struct App {
     /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
     t4_dummy: usize,
     /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,FRAME,X2,Z2`
-    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's hips and the fight
-    /// camera, as a PCSX2 practice state has them in the fight's frame.
+    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's hips, the
+    /// fight camera and P2's stance frame, as a PCSX2 practice state has them in the fight's frame.
     t4_practice: bool,
     t4_start: Option<kumite_game::t4::Start>,
     /// `--trace FILE` with `--practice`: a PCSX2 trace's start (t4eng14's ps/placed.py: the area's spots, each side's
@@ -2871,6 +2871,7 @@ impl App {
                         let setting = self.t4front.as_ref().map_or(self.t4_dummy, |f| f.practice[0]);
                         // (0x1AC5B8: settings 5 and 10 give the dummy +0x1A1, its stance guarding from its next switch on)
                         run.fight.fight.p[1].auto_guard = matches!(setting, 5 | 10);
+                        run.fight.fight.dummy_guards = matches!(setting, 1 | 4);
                         match setting {
                             1 => back,
                             4 if level & 0x10 != 0 => back,
@@ -10953,9 +10954,10 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
                 frame: frame as u32,
                 hips: [x2, z2],
                 camera: match *cam {
-                    [cx, cy, cz, ax, ay, az, yaw, pitch] => Some(([cx, cy, cz], [ax, ay, az], yaw as u16, pitch as i32)),
+                    [cx, cy, cz, ax, ay, az, yaw, pitch, ..] => Some(([cx, cy, cz], [ax, ay, az], yaw as u16, pitch as i32)),
                     _ => None,
                 },
+                frame2: cam.get(8).map_or(0, |&f| f as u32),
             }),
             _ => None,
         }),
