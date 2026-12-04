@@ -2163,8 +2163,8 @@ impl Front {
             }
         }
         // (OpenKumite's: Tekken 4's BETA mark, t4front.rs)
-        if crate::gamedata::beta(crate::gamedata::Part::Ttt) && matches!(self.page, Page::Title | Page::Menu { .. }) {
-            font(painter, v, art, d, "BETA", 612.0, 432.0, 0.3, Color32::from_rgb(222, 214, 96));
+        if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::Ttt), matches!(self.page, Page::Title | Page::Menu { .. })) {
+            font(painter, v, art, d, mark, 612.0, 432.0, 0.3, Color32::from_rgb(222, 214, 96));
         }
     }
 

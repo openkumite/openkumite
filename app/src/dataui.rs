@@ -25,7 +25,7 @@ pub struct Jobs {
     pub root: PathBuf,
     pub state: State,
     /// Each part's size on disk (`Part::ALL`'s order).
-    pub sizes: [u64; 6],
+    pub sizes: [u64; 7],
     pub running: Option<Running>,
     /// The last job's, until seen.
     pub outcome: Option<Outcome>,
@@ -34,7 +34,7 @@ pub struct Jobs {
     /// What went wrong outside a job (a pick), until the next command.
     pub message: Option<String>,
     /// What the next conversion of each part leaves out, as the player chose it (None: what its pack left out).
-    pub skip: [Option<Vec<String>>; 6],
+    pub skip: [Option<Vec<String>>; 7],
 }
 
 /// A part's job kind.
@@ -61,6 +61,8 @@ pub fn needed(part: Part, input: &Path) -> u64 {
         Part::Ttt => TTT_PACK + 100_000_000,
         // (3.8 GB: the movies 2.9 GB, the fighters 0.5 GB, the music 0.2 GB, the arenas and the rest)
         Part::T4 => 4_000_000_000,
+        // (2.5 GB: the movies 1.0 GB, music and sounds 0.75 GB, the fighters 0.33 GB, the stages 0.2 GB and the rest)
+        Part::Vf4 => 2_700_000_000,
     };
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (the arcade ROM set's .zip is read as it is)
@@ -84,7 +86,7 @@ impl Jobs {
     /// installed at once, Tekken Tag Tournament's extras too (made on the games' data as it was before: web/index.html's
     /// refresh alike).
     pub fn new(root: &Path) -> Self {
-        let mut j = Self { root: root.to_path_buf(), state: State::default(), sizes: [0; 6], running: None, outcome: None, pending: None, message: None, skip: Default::default() };
+        let mut j = Self { root: root.to_path_buf(), state: State::default(), sizes: [0; 7], running: None, outcome: None, pending: None, message: None, skip: Default::default() };
         j.refresh();
         if (j.state.get(Part::T3).is_some() && !j.state.installed) || (j.state.ttt_assets && !j.state.ttt_installed) {
             j.start(Job::Install, None);
@@ -196,12 +198,12 @@ impl Jobs {
                         Part::T2 => "Tekken 2 is converted: its fighters are in the roster.",
                         Part::Cs => "Counter-Strike is converted: its levels are arenas now.",
                         Part::Arcade => "The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).",
-                        Part::Ttt if crate::gamedata::beta(*p) => "Tekken Tag Tournament (beta) is converted.",
-                        Part::Ttt => "Tekken Tag Tournament is converted.",
-                        Part::T4 if crate::gamedata::beta(*p) => {
-                            "Tekken 4 (beta) is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON."
-                        }
-                        Part::T4 => "Tekken 4 is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON.",
+                        Part::Ttt => &format!("Tekken Tag Tournament{} is converted.", crate::gamedata::stage_note(*p)),
+                        Part::T4 => &format!(
+                            "Tekken 4{} is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON.",
+                            crate::gamedata::stage_note(*p)
+                        ),
+                        Part::Vf4 => &format!("Virtua Fighter 4 Evolution{} is converted: MAIN GAME plays it.", crate::gamedata::stage_note(*p)),
                     };
                     (true, false, note(*p).map_or(done.to_string(), |n| format!("{done} {n}")))
                 }
@@ -210,7 +212,7 @@ impl Jobs {
                 false,
                 true,
                 match &job {
-                    Job::Convert(p, ..) => format!("{}{} was not converted. Convert it again whenever you like.", p.name(), if crate::gamedata::beta(*p) { " (beta)" } else { "" }),
+                    Job::Convert(p, ..) => format!("{}{} was not converted. Convert it again whenever you like.", p.name(), crate::gamedata::stage_note(*p)),
                     _ => "Stopped. The game data is installed again the next time OpenKumite starts.".into(),
                 },
             ),

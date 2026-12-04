@@ -159,6 +159,8 @@ fn pack(part: Option<Part>) -> Result<PackVfs> {
         Some(Part::Arcade) => 9,
         Some(Part::Ttt) => 11,
         Some(Part::T4) => 13,
+        // (Virtua Fighter 4 converts natively only: its converter reads a disc's path; its stores 15 and 16 unused)
+        Some(Part::Vf4) => 15,
         None => 6,
     };
     PackVfs::open(Box::new(Opfs(first)), Box::new(Opfs(first + 1)))
@@ -192,7 +194,7 @@ pub fn state() -> Result<String, String> {
 
 fn manifests() -> Result<kumite_packs::Manifests> {
     let m = |p: Part| -> Result<Option<Value>> { Ok(p.manifest(&pack(Some(p))?)) };
-    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)? })
+    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)?, vf4: None })
 }
 
 fn state_json() -> Result<Value> {
@@ -226,6 +228,7 @@ fn job(options: &str) -> Result<String> {
                 Ok(disc)
             };
             let skip: Vec<&str> = o["skip"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            anyhow::ensure!(part != Part::Vf4, "Virtua Fighter 4 is converted by the desktop game only, for now");
             let out = pack(Some(part))?;
             let ctx = Ctx { out: &out, log: &log, jobs: 1 };
             let converted = (|| -> Result<()> {
@@ -269,6 +272,7 @@ fn job(options: &str) -> Result<String> {
                         let disc = disc()?;
                         ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip)?;
                     }
+                    Part::Vf4 => {}
                 }
                 Ok(())
             })();

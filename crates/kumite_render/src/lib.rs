@@ -151,6 +151,9 @@ pub struct Camera {
     /// The picture's middle moved right, in halves of the original's 4:3 width (Tekken 3's PS1 projects about x
     /// 192, OFX, of the 368 it shows).
     pub x_shift: f32,
+    /// The picture's middle moved up, in halves of its height (Virtua Fighter 4's PS2 projects to line 240 of the 448
+    /// it shows).
+    pub y_shift: f32,
     /// The picture turned anticlockwise about the line of sight (radians).
     pub roll: f32,
     /// The backdrop drum's placement (world, metres) and its view-space Y scale.
@@ -181,8 +184,9 @@ pub struct Camera {
     pub hit_light: Option<([f32; 3], Vec3)>,
     /// Tekken Tag's floor cells: their levels of detail and their window.
     pub floor_levels: Option<FloorLevels>,
-    /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm).
-    pub fog: Option<([f32; 3], [f32; 2])>,
+    /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
+    /// floor (Tekken Tag 0, Virtua Fighter 4 its fog's 255 x (1 - density)).
+    pub fog: Option<([f32; 3], [f32; 3])>,
     /// Eddy's grass: the floor cells' vertices moved by a lattice ([`Grass`]).
     pub grass: Option<Grass>,
     /// Tekken Tag's: the 3D pass drawn on the frame's sRGB bytes (textures, colours, blending and fog as the PS2's GS
@@ -211,6 +215,8 @@ pub struct Camera {
     pub shadow: Option<Shadow>,
     /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it.
     pub env_turn: f32,
+    /// The near and far clip distances (None: 0.05 and 400; Virtua Fighter 4's nlPerspective 0.1 and 1000).
+    pub clip: Option<(f32, f32)>,
 }
 
 /// Tekken Tag's floor cells (metres): a cell shows the level of detail its square's mean depth picks (0x340408: the
@@ -245,6 +251,7 @@ impl Camera {
             fov_y,
             y_stretch: 1.0,
             x_shift: 0.0,
+            y_shift: 0.0,
             roll: 0.0,
             sky: Mat4::IDENTITY,
             sky_y_scale: 1.0,
@@ -269,14 +276,16 @@ impl Camera {
             light: None,
             shadow: None,
             env_turn: 0.0,
+            clip: None,
         }
     }
 
     /// The projection for a picture of `aspect` (width / height).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, 0.0, 0.0))
-            * Mat4::from_scale(Vec3::new(1.0, self.y_stretch, 1.0))
-            * glam::camera::rh::proj::directx::perspective(self.fov_y, aspect, 0.05, 400.0)
+        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, self.y_shift, 0.0)) * Mat4::from_scale(Vec3::new(1.0, self.y_stretch, 1.0)) * {
+            let (near, far) = self.clip.unwrap_or((0.05, 400.0));
+            glam::camera::rh::proj::directx::perspective(self.fov_y, aspect, near, far)
+        }
     }
 
     /// The view matrix: a right-handed look-at, y up, then the roll.
@@ -1818,7 +1827,7 @@ impl Renderer {
             grass_grid: cam.grass.map_or([0.0; 4], |l| [l.first[0], l.first[1], l.cell[0], l.cell[1]]),
             grass_info: cam.grass.map_or([0.0; 4], |l| [l.row as f32, l.rows as f32, l.size, 1.0]),
             grass: cam.grass.map_or([[0.0; 4]; GRASS], |l| l.moves),
-            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], 0.0, 1.0]),
+            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], 1.0]),
             enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),

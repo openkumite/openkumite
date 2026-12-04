@@ -8,6 +8,7 @@
 //! Space: glTF metres, y up (the converters already applied the original hardware → glTF axis change).
 
 pub mod avi;
+pub mod vf4;
 
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3};
@@ -1030,8 +1031,8 @@ pub struct Stage {
     /// Tekken Tag's floor cells (scene extras `floor_levels`): their levels of detail and the window they are laid in.
     pub floor_levels: Option<FloorLevels>,
     /// Tekken Tag's arena fog (scene extras `fog`): FOGCOL (0..1) and the coefficient `line[0] + line[1] x depth` (mm,
-    /// 255 none); the fogged strips' vertices have 16 added to their normal's w.
-    pub fog: Option<([f32; 3], [f32; 2])>,
+    /// 255 none) and its floor (0); the fogged strips' vertices have 16 added to their normal's w.
+    pub fog: Option<([f32; 3], [f32; 3])>,
     /// Tekken Tag's looping texture channels (scene extras `channels`).
     pub channels: Vec<TextureChannel>,
     pub placements: Vec<Placement>,
@@ -1471,7 +1472,7 @@ impl Stage {
             })()
             .filter(|l| l.cell.iter().all(|c| *c > 0.0));
             let fog = &v["fog"];
-            st.fog = (|| Some(([0, 1, 2].map(|k| fog["colour"][k].as_f64().unwrap_or(0.0) as f32 / 255.0), [fog["line"][0].as_f64()? as f32, fog["line"][1].as_f64()? as f32])))();
+            st.fog = (|| Some(([0, 1, 2].map(|k| fog["colour"][k].as_f64().unwrap_or(0.0) as f32 / 255.0), [fog["line"][0].as_f64()? as f32, fog["line"][1].as_f64()? as f32, 0.0])))();
             // (each channel's textures among the stage's, its rectangle inside its image)
             let fits = |c: &TextureChannel| {
                 let (Some(im), Some(last)) = (st.textures.get(c.image), c.first.checked_add(c.frames).filter(|e| *e <= st.textures.len())) else { return false };
@@ -1642,7 +1643,7 @@ impl Stage {
         let near = fog["near"].as_f64().unwrap_or(0.0);
         if let Some(far) = fog["far"].as_f64().filter(|f| *f > near) {
             let k = 255.0 / ((far - near) * 1000.0);
-            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(255.0 + k * near * 1000.0) as f32, -k as f32]));
+            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(255.0 + k * near * 1000.0) as f32, -k as f32, 0.0]));
             st.background = [0, 1, 2].map(|c| (fog["color"][c].as_f64().unwrap_or(0.0) * 255.0).clamp(0.0, 255.0) as u8);
         }
         st.fighter_light = v.get("fighter_light").cloned();

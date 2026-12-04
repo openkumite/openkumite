@@ -1915,8 +1915,8 @@ impl Front {
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
         }
-        if crate::gamedata::beta(crate::gamedata::Part::T4) && matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. }) {
-            glyphs(painter, v, art, &self.a.root, &self.hud, "BETA", 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
+        if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
+            glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
         }
         // (MODE SELECT left alone fades out to the title)
         if let Screen::Mode { idle, diff: None, leave: None, .. } = &self.screen {

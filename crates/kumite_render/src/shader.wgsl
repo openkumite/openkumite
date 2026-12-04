@@ -122,7 +122,7 @@ fn ttt_to_eye() -> vec3<f32> {
 // A Tekken Tag fighter's vertex colour (128 = 1), by its lighting `look.y`: 0 the ambient and three lights on its
 // summed normal (program 0x000, not normalised), 1 and 2 none (the GS's decal), 3 those on the normalised normal and
 // light 0's highlight added to light 0 (0x04A), 4 the highlight alone (0x0EA): (R . L0)^(2^n) x strength, R the
-// way to the eye reflected about the normal; the hit light as in Tekken 3's. Saturating at 255.
+// way to the eye reflected about the normal, 5 Virtua Fighter 4's; the hit light as in Tekken 3's. Saturating at 255.
 fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let mode = look.y;
     if (mode > 0.5 && mode < 2.5) { return vec3(1.0); }
@@ -136,6 +136,12 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
         s = s * look.z;
     }
     let cap = vec3(255.0 / 128.0);
+    if (mode > 4.5) {
+        // Virtua Fighter 4's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
+        // infinite light on the normalised normal
+        let m = normalize(n);
+        return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)), cap);
+    }
     if (mode > 3.5) { return min(g.key_color.rgb * s, cap); }
     let hit = g.hit_colour.rgb * max(0.0, dot(n, normalize(g.hit_pos.xyz - o.world + vec3(0.0, 0.0001, 0.0))));
     // (light 2 the model's own when its last bone's y.w is set: an ending's actor, 0x353448)
@@ -369,10 +375,11 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
 }
 
 // Tekken Tag's arena: a fogged strip's (normal.w 16 or more; its PRIM's FGE) share of the fog colour, the GS's
-// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped
+// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped (Virtua Fighter 4's at its floor: STAGE_FOG's
+// density)
 fn fog_of(normal: vec4<f32>, w: f32) -> f32 {
     if (g.fog_line.w < 0.5 || normal.w < 15.5) { return 0.0; }
-    return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, 0.0, 255.0) / 255.0;
+    return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, g.fog_line.z, 255.0) / 255.0;
 }
 
 // Tekken Tag's floor cell's level of detail (0x340408): the mean depth of its square's corners in front of the camera

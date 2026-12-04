@@ -2819,6 +2819,7 @@ dependencies = [
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "ok_vf4_converter",
  "serde_json",
 ]
 
@@ -2847,6 +2848,18 @@ dependencies = [
  "libm",
  "log",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kumite_vf4"
+version = "0.7.5"
+dependencies = [
+ "anyhow",
+ "glam",
+ "kumite_fs",
+ "libm",
+ "ok_vf4_converter",
  "serde_json",
 ]
 
@@ -3966,6 +3979,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_vf4_converter"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_vf4_converter?branch=main#76acb2fb238b312739a87339c217d0e489733a9b"
+dependencies = [
+ "anyhow",
+ "encoding_rs",
+ "filmcraft-mpeg2v",
+ "flate2",
+ "image",
+ "ok_converter_common",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4014,6 +4042,7 @@ dependencies = [
  "kumite_packs",
  "kumite_render",
  "kumite_sim",
+ "kumite_vf4",
  "log",
  "matchbox_socket",
  "muxide",
@@ -4032,6 +4061,7 @@ dependencies = [
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "ok_vf4_converter",
  "opus-rs",
  "png",
  "rav1e",
