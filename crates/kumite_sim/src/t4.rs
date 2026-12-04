@@ -62,6 +62,9 @@ pub struct Tables {
     /// Header +0x98: the front's half width and the widths of sides 1, 2, 3 (+0x88, 0x1A5660).
     #[serde(default)]
     pub bounds: Vec<u16>,
+    /// Header +0x13C from 0x1A0: the move numbers the parries' requirements 0xF1 / 0xF8 read (0x1B5138).
+    #[serde(default)]
+    pub numbers: Vec<u16>,
 }
 
 /// A motion: its frames, and per frame its root track (track 0's x, z, mm, the model's axes).
@@ -180,6 +183,19 @@ impl MoveList {
     fn sample(&self, m: u32, k: u32) -> [i16; CHANNELS] {
         let at = |x: &Motion| Some(x.at? + (k as usize).min(x.frames.max(1) as usize - 1));
         self.motion(m).and_then(at).and_then(|i| self.channels.get(i)).copied().unwrap_or([0; CHANNELS])
+    }
+
+    /// Move `m`'s motion at the float frame `x` as a fight samples it (0x1847D0 / 0x184D30): under 1e-5 past sample k
+    /// sample k, else k and k + 1 mixed: tracks 0, 1 and 6 (the places) by their share, the turns slerped.
+    fn sample_at(&self, m: u32, x: f32) -> ([f32; 9], [M3; 23]) {
+        let (k, w) = (x.trunc().max(0.0) as u32, x - x.trunc());
+        let a = self.sample(m, k);
+        let places = |b: &[i16; CHANNELS], w: f32| [0, 1, 2, 3, 4, 5, 18, 19, 20].map(|c| f32::from(a[c]) * (1.0 - w) + f32::from(b[c]) * w);
+        if w < 1e-5 {
+            return (places(&a, 0.0), turns(&a));
+        }
+        let b = self.sample(m, k + 1);
+        (places(&b, w), turns_between(&a, &b, w))
     }
 
     /// Word `k` of move `m`.
@@ -422,7 +438,8 @@ struct Look {
 /// An effect the fight asks for this frame (0x23CAF8(kind, at)): the kind (a row of table 0x322A80), the place (mm) and the
 /// strike's direction (the attack's segment, last frame's point to this one; 0 for a move's effect at a bone).
 /// [`Spark::DUST`] is 0x242458's six puffs on the floor under `at` (their kinds by the arena), [`Spark::ATTACK`] the
-/// attacker's own effect (0x23C978: the other fighter's pictures and curves) at the place along the strike.
+/// attacker's own effect (0x23C978: the other fighter's pictures and curves) at the place along the strike,
+/// [`Spark::WALL`] 0x242628's six puffs about the hips `at` across the touched wall (its angle +0x290 in `dir[0]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spark {
     pub kind: u8,
@@ -433,6 +450,31 @@ pub struct Spark {
 impl Spark {
     pub const DUST: u8 = 0xFF;
     pub const ATTACK: u8 = 0xFE;
+    pub const WALL: u8 = 0xFD;
+}
+
+/// A mist particle (0x241160, updated by 0x240FD0): a segment from `start` (+0x20) to `tip` (+0x50), both moving by
+/// `vel` (+0x40); `age` +0x84, `dur` +0x86; `live` its flag 0x10 (hits).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Mist {
+    start: [f32; 3],
+    tip: [f32; 3],
+    vel: [f32; 3],
+    age: i16,
+    dur: i16,
+    live: bool,
+}
+
+/// What a parry's or reversal's requirements read of the attacker (0x1B70EC..0x1B7540's s2): its hit level +0x154,
+/// +0x189 (effect 0x4F: not to be parried), its bearing +0x80, its move's limb bytes +0x2C and number +0x14, its +0x152.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Att {
+    level: u16,
+    no_parry: bool,
+    off: i16,
+    limbs: u32,
+    id: u32,
+    dmg: u32,
 }
 
 /// A Tekken 4 fighter (the fighter struct, 0x2AA2C0 / + 0xF20): its move state and its body as the fight places it.
@@ -491,6 +533,10 @@ pub struct Fighter {
     /// The attack volumes +0x33C (a segment each: start x, y, z, end x, y, z) and how many are live (+0x26B).
     attack: [[i32; 6]; 2],
     live: usize,
+    /// A move whose first volume end is 0x73 (Yoshimitsu's Poison Breath) hits with its mist instead (0x1C1318): the
+    /// particles and their segments of this frame (0x1CE1E38 + 0x188 x player, up to 16).
+    mist: Vec<Mist>,
+    mist_segs: Vec<[i32; 6]>,
     /// Inside my move's counter-hit window +0x1D..+0x1E (+0x261).
     counter: bool,
     /// The reaction the hit chose (0x1A5F68 -> 0x1A2368: move, class +0x324) for each side +0x88, taken by my move step
@@ -521,6 +567,12 @@ pub struct Fighter {
     pushed_to: u16,
     /// Homing (+0x172: 1 armed by an entry of class 7, 2 moving) and its velocity +0xD0 / +0xD4.
     homing: u8,
+    /// +0x181: 1 by a launch's entry (class 0x2000, 0x1A3174), 2 by homing's move (0x1AF564), 0 by every switch
+    /// (0x1A29DC): the pose (0x183840) leaves +0x14 and the root's matrix on the root, track 0 and the pelvis' x / z
+    /// not added (1: its y neither) (ok_tekken4_converter ae2499a)
+    rooted: u8,
+    /// The opponent's +0x170 (its move's +0x08 bits 8-15 at the switch, 0x1A2B54).
+    opp_kind: u32,
     vel: [i32; 2],
     /// Health +0x6BC (points; 16.16 on the PS2).
     pub health: i32,
@@ -573,6 +625,11 @@ pub struct Fighter {
     /// The opponent's move's first and last active frames (+0x30 / +0x31) and its frame +0x94; its entry class (+0x324 &
     /// 0x3C00, requirement 0x21), hit level (+0x154), move id (its +0x14) and +0x16A.
     opp_act: [u32; 3],
+    /// Not to be parried (+0x189: effect 0x4F, cleared by a switch 0x1A2A40); the attacker while my list is walked for a
+    /// parry (0x1A1AE0); a reversal's damage +0x288 (the attacker's +0x152 / 2 + 25), my +0x152 at the next switch.
+    no_parry: bool,
+    att: Option<Att>,
+    reversal: u16,
     opp_class: u32,
     opp_level: u16,
     opp_id: u32,
@@ -639,9 +696,10 @@ pub struct Fighter {
     latch: bool,
     blend: Blend,
     /// What the CPU reads besides (0x1C3D90): my move was entered on a hit (+0x176, = +0x257 at the switch, 0x1A2C94), a
-    /// move's guard window (+0x17F: effect 0x47, a switch clears it), my hit landed on my attack's last active frame
+    /// move's guard window (+0x17F: effect 0x47, a switch clears it, a class 0x1400 entry sets 1; while not 0 the update
+    /// takes my state from the held direction, 0x1B0AD4), my hit landed on my attack's last active frame
     /// (+0x259, 0x1A5EA8) and my attack's last frames before it is active (+0x267, 0x1B0A90).
-    /// shortcut: +0x17F's set by the switch's path 0x1A30B0 and +0x267's by +0x18A are left out; upgrade with them
+    /// shortcut: +0x267's set by +0x18A is left out; upgrade with it
     reacting: bool,
     guard_win: u8,
     late: bool,
@@ -654,6 +712,9 @@ pub struct Fighter {
     contact: [u8; 6],
     wall: u16,
     wall_off: [f32; 2],
+    /// The walls move me with my throw's partner (+0x188: set by each switch 0x1A2A2C, effect 0x4D), or with the
+    /// opponent whatever the throw (+0x193: cleared by each switch 0x1A2A9C, effect 0x4E).
+    with_pair: (bool, bool),
     /// The hands (0x184028; commands 0xAD-0xB0, 0x1C27E8): each hand's (left, right) finger turns as shown, the pose
     /// they blend to and the frames of the blend left (each frame 1 / n of the way).
     pub hand: [[[f32; 4]; 15]; 2],
@@ -807,6 +868,7 @@ impl Fighter {
             dir: 1,
             other: (None, 1, 1),
             body: body_type(l.character),
+            with_pair: (true, false),
             ..Default::default()
         };
         f.pose(l);
@@ -825,23 +887,28 @@ impl Fighter {
         self.bones.get(g).copied().unwrap_or(self.hips)
     }
 
-    /// The pose (0x1833D0): the motion at frame - 1 with the blend (0x253F30) on the pelvis and the bones' turns
+    /// The float frame +0xA8 (0x1A2960: +0xAC / 4096, at most the motion's length).
+    fn frame_f(&self, l: &MoveList) -> f32 {
+        (self.clock[0] as f32 * (1.0 / 4096.0)).min(l.len(self.mv) as f32)
+    }
+
+    /// The pose (0x1833D0): the motion at +0xA8 - 1 (ok_tekken4_converter ae2499a) with the blend (0x253F30) on the pelvis and the bones' turns
     /// (0x183170), the look-at's body turn, the hips +0xE00 and +0x14 (the root plus track 0).
     /// The walls (0x1B8A10) hold the body off after the look-at ([`Fighter::hold_off`]).
     /// shortcut: the body on the floor (0x187808) is left out.
     fn pose(&mut self, l: &MoveList) {
-        let fr = l.sample(self.mv, self.frame.saturating_sub(1));
+        let (fr, turns) = l.sample_at(self.mv, self.frame_f(l) - 1.0);
         let s = l.scale / 100.0;
-        let t1 = [fr[3], fr[4], fr[5]].map(|v| f32::from(v) * s);
-        self.local = [f32::from(fr[0]) + f32::from(fr[3]), f32::from(fr[2]) + f32::from(fr[5])];
+        let t1 = [fr[3], fr[4], fr[5]].map(|v| v * s);
+        self.local = [fr[0] + fr[3], fr[2] + fr[5]];
         // (re-rooted on the hips when the turn modes turned me: 0x183514 with +0x198): the move at the frame before
         // (+0xA8 - 1 - 1, at least 0), its tracks 0 + 1 and the blend's pelvis offset as far as it is shown, by the facing
         if std::mem::take(&mut self.reroot) {
             // (+0xA8 less +0xCC / 4096 less 1, at least 0: played backward, the frame after; ok_tekken4_converter b4ffc11)
-            let was = l.sample(self.mv, (self.frame as f32 - self.speed as f32 / 4096.0 - 1.0).max(0.0) as u32);
+            let (was, _) = l.sample_at(self.mv, (self.frame_f(l) - self.speed as f32 / 4096.0 - 1.0).max(0.0));
             let b = &self.blend;
             let w = if b.mode != 0 && b.of > 0 { b.w as f32 / b.of as f32 } else { 0.0 };
-            let t = [(f32::from(was[0]) + f32::from(was[3])) * s + b.pelvis[0] * w, (f32::from(was[2]) + f32::from(was[5])) * s + b.pelvis[2] * w];
+            let t = [(was[0] + was[3]) * s + b.pelvis[0] * w, (was[2] + was[5]) * s + b.pelvis[2] * w];
             let t = turn(t, self.facing);
             self.root = [self.hips[0] - t[0], self.hips[2] - t[1]];
         }
@@ -865,7 +932,7 @@ impl Fighter {
             pelvis.iter_mut().zip(b.pelvis).for_each(|(p, o)| *p += o * w);
         }
         b.shown_pelvis = pelvis;
-        let mut locals = locals(&l.skeleton, &fr, flags & 0x8000_0000 != 0);
+        let mut locals = locals_of(&l.skeleton, &turns, fr[6], flags & 0x8000_0000 != 0);
         if b.mode != 0 {
             for (r, d) in locals.iter_mut().zip(&b.delta).skip(1) {
                 *r = blend_turn(*r, *d, w);
@@ -874,15 +941,21 @@ impl Fighter {
         // (0x183840) the root's matrix: the root, track 0 turned by the facing, the body by its turn +0x7E
         // its place the root plus the pelvis and track 0 turned, summed in the PS2's order on its FPU (+0x14: the root
         // and track 0; ok_tekken4_converter a34188b)
-        self.track0 = [fr[0], fr[2]].map(|v| f32::from(v) * s);
+        self.track0 = [fr[0], fr[2]].map(|v| v * s);
         let (p, t, m, d) = (ps2::add, self.track0, ps2::mul, ps2::sub);
         let [ay, af] = [self.yaw, self.facing].map(ps2::angle);
         let ([cy, sy], [cf, sf]) = ([ps2::cos(ay), ps2::sin(ay)], [ps2::cos(af), ps2::sin(af)]);
         // (the game's z is ours negated)
-        self.anchor = [p(self.root[0], p(m(t[0], cf), m(-t[1], sf))), p(self.root[1], d(m(t[0], sf), m(-t[1], cf)))];
-        let place =
-            [p(self.root[0], p(p(p(m(pelvis[0], cy), m(t[0], cf)), m(-pelvis[2], sy)), m(-t[1], sf))), p(self.root[1], d(d(p(m(pelvis[0], sy), m(t[0], sf)), m(-pelvis[2], cy)), m(-t[1], cf)))];
-        let mut bones = game_bones(&l.skeleton, &locals, [0.0, pelvis[1], 0.0], base(place, f32::from(fr[1]) * s + self.y, self.yaw));
+        // (+0x181: on the root, track 0 and the pelvis' x / z not added, 1: its y neither)
+        let (place, y, up) = if self.rooted != 0 {
+            (self.root, self.y, if self.rooted == 1 { 0.0 } else { pelvis[1] })
+        } else {
+            let place =
+                [p(self.root[0], p(p(p(m(pelvis[0], cy), m(t[0], cf)), m(-pelvis[2], sy)), m(-t[1], sf))), p(self.root[1], d(d(p(m(pelvis[0], sy), m(t[0], sf)), m(-pelvis[2], cy)), m(-t[1], cf)))];
+            (place, fr[1] * s + self.y, pelvis[1])
+        };
+        self.anchor = if self.rooted != 0 { self.root } else { [p(self.root[0], p(m(t[0], cf), m(-t[1], sf))), p(self.root[1], d(m(t[0], sf), m(-t[1], cf)))] };
+        let mut bones = game_bones(&l.skeleton, &locals, [0.0, up, 0.0], base(place, y, self.yaw));
         b.shown = locals;
         self.look_body(l, &mut bones, flags);
         self.wall_off = self.hold_off(l, &bones);
@@ -896,8 +969,7 @@ impl Fighter {
     /// (100 passes at most); the contact bits by point, the wall, the places kept for the next frame and what the hips'
     /// point moved (x, z: 0x1B8F00 moves the root and the hips by it after the poses). The heading is the body's turn
     /// while my move deals damage (+0x152, not a throw's partner), else the pushback's direction +0x2B4.
-    /// shortcut: a throw's pair moved by the larger of their two corrections (0x1B8F00) and +0x170 = 10 are left out;
-    /// upgrade with throws at walls.
+    /// shortcut: +0x170 = 10 is left out; upgrade with throws at walls.
     // (k < 6: the six points' arrays)
     #[allow(clippy::indexing_slicing)]
     fn hold_off(&mut self, l: &MoveList, bones: &Bones) -> [f32; 2] {
@@ -1338,8 +1410,36 @@ impl Fighter {
         // 0x1B0B8C (+0x17F 0): a move of +0x28 bit 8 guards by the held direction, back (or neutral with +0x1A1)
         // standing, down-back (or down) crouching; the guard +0x156 none in the counter window or with the back to the
         // opponent (+0x82 >= 0x4000)
-        // shortcut: +0x17F (effect 0x47) and its guard by the opponent's level are left out
-        if l.word(self.mv, 10).unwrap_or(0) & 8 != 0 {
+        // (0x1B0AD4) with +0x17F my state by the held direction +0x6CC: back 0x4072, down-back 0x5029 / 0x4832 by the
+        // opponent's +0x170, down / down-forward 0x5822, else the move's +0x04 as a signed half (3: 0x1052 / 0x2821 by the
+        // opponent's +0x170); a state of bit 8 does not guard unless +0x1A1 (ok_tekken4_converter 3695f7f)
+        if self.guard_win != 0 {
+            let held = self.ring.back().map_or(0, |i| i.held);
+            self.c8 = if self.guard_win == 3 {
+                if matches!(self.opp_kind, 2 | 3) {
+                    0x1052
+                } else {
+                    0x2821
+                }
+            } else if held & 0x10 != 0 {
+                0x4072
+            } else if held & 2 != 0 {
+                if self.opp_kind == 1 {
+                    0x5029
+                } else {
+                    0x4832
+                }
+            } else if held & 0xC != 0 {
+                0x5822
+            } else {
+                let st = (l.word(self.mv, 1).unwrap_or(0) as i16) as u32;
+                if st & 0x100 != 0 && !self.auto_guard {
+                    st & !0x18
+                } else {
+                    st
+                }
+            };
+        } else if l.word(self.mv, 10).unwrap_or(0) & 8 != 0 {
             let held = self.ring.back().map_or(0, |i| i.held);
             let (stand, crouch) = if self.auto_guard { (0x30, 6) } else { (0x10, 2) };
             if held & stand != 0 {
@@ -1358,7 +1458,7 @@ impl Fighter {
             let left = end.wrapping_sub(f) as i32;
             let s = ((self.dist.min(3072.0) as i32) - 500).checked_div(if left == 0 { 1 } else { left }).unwrap_or(0);
             let (sn, cs) = angle(self.to).dsin_cos();
-            (self.homing, self.vel) = (2, [(s as f32 * sn) as i32, (s as f32 * cs) as i32]);
+            (self.homing, self.vel, self.rooted) = (2, [(s as f32 * sn) as i32, (s as f32 * cs) as i32], 2);
         } else if self.homing == 2 {
             self.root = [self.root[0] + self.vel[0] as f32, self.root[1] + self.vel[1] as f32];
             if f >= end {
@@ -1615,7 +1715,9 @@ impl Fighter {
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
         self.pend = None;
-        self.dmg = l.hit_record(to, |c, p| self.test(l, c, p)).map_or(0, |h| if h.0 >> 14 == 1 { 0 } else { h.0 & 0x3FFF });
+        // (0x1A2AB8: a reversal's +0x288 instead of the hit record's; 0x1A2A40 clears +0x189)
+        self.dmg = if self.reversal != 0 { u32::from(self.reversal) } else { l.hit_record(to, |c, p| self.test(l, c, p)).map_or(0, |h| if h.0 >> 14 == 1 { 0 } else { h.0 & 0x3FFF }) };
+        self.no_parry = false;
         // (0x1A3054 / 0x1A3074) class 0xC00 plays the move backward from its end, 0x1000 from my frame - 1
         let (frame, dir) = match opt & 0x3C00 {
             0xC00 => (l.len(to).max(1), -1),
@@ -1688,7 +1790,15 @@ impl Fighter {
             }
             _ => {}
         }
-        self.root = switch_root(class0, self.root, self.anchor, hips, tracks, frame, self.facing);
+        // (0x1A3994) a partner already (+0x14C < 0) of a throw still going (the opponent's +0x14C) keeps its root into
+        // class 0x1C00 unless the new move has +0x28 bit 6 or the old one bit 8; the others clear +0x2BC
+        let chain = opt & 0x3C00 == 0x1C00 && self.pair < 0 && o_pair != 0;
+        if opt & 0x3C00 == 0x1C00 && !chain {
+            self.drift.0 = 0;
+        }
+        if !chain || flags & 0x40 != 0 || l.word(old, 10).unwrap_or(0) & 0x100 != 0 {
+            self.root = switch_root(class0, self.root, self.anchor, hips, tracks, frame, self.facing);
+        }
         // (0x1A3924) a throw's class 0x1800 entry, the first or one into a move of +0x28 bit 6: 0x1A1320 puts the root by
         // the opponent: on its anchor with the move's +0x28 bit 7, else track 0 of the move's first sample where the
         // opponent's facing turns it from my anchor, then 16 frames toward the opponent's root
@@ -1708,7 +1818,7 @@ impl Fighter {
         (self.mv, self.frame, self.done, self.opt, self.hold, self.came) = (to, frame, false, opt, 0, self.code);
         (self.timed, self.time, self.ticks, self.switched, self.down) = (frame - 1, (0, 1), 1, true, false);
         self.level = l.word(to, 2).unwrap_or(0) as u16;
-        (self.other, self.view) = ((None, 1, 1), 0);
+        (self.other, self.view, self.with_pair) = ((None, 1, 1), 0, (true, false));
         // (0x1A4360) +0xAC / +0xB4 from the frame and the time, +0xCC = +0x14A x 4096
         (self.dir, self.speed, self.clock[0], self.clock[1]) = (dir, dir * 0x1000, frame as i32 * 0x1000, 0x1000);
         self.mark = [self.opp_hips[0] as i32, self.opp_hips[2] as i32];
@@ -1720,11 +1830,13 @@ impl Fighter {
         // the pose (+0x198)
         self.reroot |= reroot;
         (self.latch, self.thrown) = (false, opt & 0x3C00 == 0x1C00);
-        (self.reacting, self.guard_win) = (self.struck_now, 0);
+        self.reacting = self.struck_now;
         // +0x173 and +0x15A last until a switch on a frame without a hit (0x1A2BF0); class 0x2000 counts +0x15A
         if !self.struck_now {
             (self.struck, self.juggle) = (false, 0);
         }
+        // (+0x17F: 1 by a class 0x1400 entry, 0x1A30F8)
+        (self.rooted, self.guard_win) = (u8::from(opt & 0x3C00 == 0x2000), u8::from(opt & 0x3C00 == 0x1400));
         if opt & 0x3C00 == 0x2000 {
             self.juggle = self.juggle.wrapping_add(1);
             self.launch(l, old);
@@ -1922,8 +2034,6 @@ impl Fighter {
     /// the last move step went through (0x1C2E90 -> 0x1C2B70 at the frame's start, before the update): frame 0x4000 | f
     /// from f on, 0x2000 | f up to f, else f; then 0x8000 | t by the move's time +0x9C from +0x9E on; their effects.
     fn timed_effects(&mut self, l: &MoveList) {
-        // (0x19A2F0: cleared at the frame's start)
-        self.throw_dmg = (0, 0);
         let (from, to) = (self.timed, self.frame);
         self.timed = to;
         let list = l.commands(self.mv).to_vec();
@@ -2028,15 +2138,18 @@ impl Fighter {
 
     /// The place of game bone `g` (model +0x18C + 0x90 g, +0x70): a pose's bone, or a helper point by its parent.
     fn at(&self, l: &MoveList, g: u16) -> Option<[f32; 3]> {
-        let g = usize::from(g);
-        let m = match self.mats.get(g) {
-            Some(m) => m[3],
-            None => {
-                let b = l.skeleton.get(g.checked_sub(1)?)?;
-                apply(self.mats.get(b.0? + 1)?, [b.1[0], b.1[1], b.1[2], 1.0])
-            }
-        };
-        Some([m[0], m[1], m[2]])
+        self.mat(l, usize::from(g)).map(|m| [m[3][0], m[3][1], m[3][2]])
+    }
+
+    /// Game bone `g`'s matrix: the pose's, or past the posed ones its parent's with the bone's rest turn and place
+    /// (0x1B47B0: the whole chain of helpers).
+    fn mat(&self, l: &MoveList, g: usize) -> Option<M> {
+        if let Some(m) = self.mats.get(g) {
+            return Some(*m);
+        }
+        let b = l.skeleton.get(g.checked_sub(1)?)?;
+        let p = b.0.map(|p| p + 1).filter(|&p| p < g)?;
+        Some(mul4(&self.mat(l, p)?, &turn_place(&b.2, b.1)))
     }
 
     /// Does any live attack volume of mine touch a hurt sphere of `o` (0x1C1318 -> 0x1C0FA0)?
@@ -2045,11 +2158,53 @@ impl Fighter {
     /// shortcut: lows in a jump (+0x171), +0x17F's and invincible frames (+0x2AC) are not tested.
     /// The first of my attack's segments touching one of `o`'s hurt spheres (0x1C1318: the hit's point is its end).
     fn touches(&self, l: &MoveList, o: &Fighter) -> Option<[i32; 6]> {
-        let _ = l;
         if u32::from(self.level) & o.state() & 7 == 0 {
             return None;
         }
-        self.attack.iter().take(self.live).copied().find(|&seg| o.hurt.iter().zip(HURT_RADII[o.body.min(2)]).any(|(&c, r)| hits(seg, c, r)))
+        // (a move of volume end 0x73 tests its mist's segments instead, 0x1C1318)
+        let segs = if l.word(self.mv, 11).unwrap_or(0) & 0xFF == 0x73 { &self.mist_segs[..] } else { self.attack.get(..self.live.min(2)).unwrap_or_default() };
+        segs.iter().copied().find(|&seg| o.hurt.iter().zip(HURT_RADII[o.body.min(2)]).any(|(&c, r)| hits(seg, c, r)))
+    }
+
+    /// The mist of a move whose first volume end is 0x73: spawned at its first active frame +0x30 (0x2429C4 ->
+    /// 0x241160: at game bone 90's (100, 0, 0), moving by its (148, 0, 0) less that a frame, for +0x31 - +0x30 frames);
+    /// then the particles' frame (0x2340E8: the lists cleared 0x240EB0, each update 0x240FD0): a live one lists its
+    /// segment and stays live while my move is one of 0x73 at or past +0x30 (0x240F90); the tip moves for 22 frames, the
+    /// start too from `dur` on, gone at `dur` + 21.
+    fn mist_step(&mut self, l: &MoveList) {
+        let [e0, ..] = l.word(self.mv, 11).unwrap_or(0).to_le_bytes();
+        let [first, last, ..] = l.word(self.mv, 12).unwrap_or(0).to_le_bytes();
+        let ours = e0 == 0x73;
+        if let Some(m) = self.mat(l, 90).filter(|_| ours && self.frame == u32::from(first)) {
+            let at = |x: f32| {
+                let p = apply(&m, [x, 0.0, 0.0, 1.0]);
+                [p[0], p[1], p[2]]
+            };
+            let (a, b) = (at(100.0), at(148.0));
+            let vel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            self.mist.push(Mist { start: a, tip: a, vel, age: 0, dur: i16::from(last) - i16::from(first), live: true });
+        }
+        self.mist_segs.clear();
+        let keep = ours && self.frame >= u32::from(first);
+        let add = |p: &mut [f32; 3], v: [f32; 3]| p.iter_mut().zip(v).for_each(|(p, v)| *p += v);
+        for m in &mut self.mist {
+            if m.live {
+                if self.mist_segs.len() < 16 {
+                    let i = |p: [f32; 3]| p.map(|v| v as i32);
+                    let (a, b) = (i(m.start), i(m.tip));
+                    self.mist_segs.push([a[0], a[1], a[2], b[0], b[1], b[2]]);
+                }
+                m.live = keep;
+            }
+            if m.age < 0x16 {
+                add(&mut m.tip, m.vel);
+            }
+            m.age += 1;
+            if m.age >= m.dur && m.age < m.dur + 0x15 {
+                add(&mut m.start, m.vel);
+            }
+        }
+        self.mist.retain(|m| m.age < m.dur + 0x15);
     }
 
     /// Does my guard take an attack of +0x154 `bits` (the move's +0x08: 0x10 guarded standing, 0x08 crouching), facing
@@ -2098,7 +2253,9 @@ impl Fighter {
 
     /// The move step at the next frame's start (0x1A6B50 -> 0x1A2740): the pending entry when its frame is due, else the
     /// next frame (held at +0x1F by a launch; at the motion's end the end entry).
-    fn advance(&mut self, l: &MoveList) {
+    /// `given`: a throw's move for its partner (0x1A19B8) and the list it is in, waiting at frame 1 as an entry of class
+    /// 0x1ED6.
+    fn advance(&mut self, l: &MoveList, given: Option<(&MoveList, u16)>) {
         // +0x2E0 counts frames (PCSX2); the effects 0x8037.. set it; +0x2D6 counts up, +0x2D8 / +0x2DA down to 0
         // (0x1B0888)
         self.var[6] = self.var[6].wrapping_add(1);
@@ -2108,10 +2265,15 @@ impl Fighter {
         self.clock[1] = self.clock[1].wrapping_add(self.speed);
         self.clock[2] = self.clock[2].wrapping_add(self.speed);
         // (0x1A279C) due at its frame, backward at or before it; the frame step alone clears +0x25F (0x1A2878)
-        let due = self.pend.filter(|p| if self.dir < 0 { self.frame <= p.2 } else { self.frame >= p.2 });
+        let given = given.map(|(gl, m)| {
+            (self.pend, self.pend_end, self.by_end, self.code) = (None, None, 0, u32::from(m));
+            (gl, gl.dest(u32::from(m)))
+        });
+        let due = given.map(|(_, to)| (to, 0x1ED6, 1)).or(self.pend.filter(|p| if self.dir < 0 { self.frame <= p.2 } else { self.frame >= p.2 }));
         (self.time, self.new_motion, self.switched) = ((self.time.1, (self.clock[1] >> 12).max(0) as u32), self.new_motion && due.is_some(), false);
         self.ticks += 1;
         match due {
+            Some((to, opt, _)) if given.is_some() => self.enter(given.map_or(l, |g| g.0), to, opt, 1),
             Some((to, opt, wait)) => self.take(l, to, opt, wait),
             None if self.hold > 0 && self.frame == l.word(self.mv, 7).unwrap_or(0) >> 24 => self.hold -= 1,
             None => {
@@ -2303,8 +2465,8 @@ impl Fighter {
             }
             // (testing the break presses 0x5A-0x5C keeps them: +0x179)
             self.latch |= r.iter().any(|&(c, _)| (0x5A..=0x5C).contains(&c));
-            // 0x1B51B0: lists with a code 0xEB-0x7FFF are for another walker
-            if r.iter().any(|&(c, _)| (0xEB..0x8000).contains(&c)) || !r.iter().all(|&(c, p)| c & 0x8000 != 0 || self.test(l, c, p)) {
+            // 0x1B51B0: lists with a code 0xEB-0x7FFF are for the parry's walker (0x1A0888: `att`) only
+            if r.iter().any(|&(c, _)| (0xEB..0x8000).contains(&c)) != self.att.is_some() || !r.iter().all(|&(c, p)| c & 0x8000 != 0 || self.test(l, c, p)) {
                 continue;
             }
             for &(c, p) in r.iter().filter(|r| r.0 & 0x8000 != 0) {
@@ -2315,6 +2477,10 @@ impl Fighter {
                 to_end = true;
             } else if opt & 0x3C00 != 0x2400 {
                 self.code = dst & 0xFFFF;
+                // (0x1B51F8) a parry's entry without a code 0xF9-0x7FFF is a reversal's
+                if let Some(a) = self.att.filter(|_| !r.iter().any(|&(c, _)| (0xF9..0x8000).contains(&c))) {
+                    self.reversal = (a.dmg / 2 + 25) as u16;
+                }
                 // (0x1A1E44: the frame it waits for, +0x11 backward)
                 return Some((l.dest(dst), opt, (win >> if self.dir < 0 { 8 } else { 16 }) & 0xFF));
             }
@@ -2369,6 +2535,7 @@ impl Fighter {
         let a = lo.word(o.mv, 12).unwrap_or(0);
         self.opp_act = [a & 0xFF, a >> 8 & 0xFF, o.frame];
         (self.opp_class, self.opp_level, self.opp_id, self.opp_16a, self.opp_char) = (o.opt & 0x3C00, o.level, lo.word(o.mv, 5).unwrap_or(0) & 0xFFFF, o.var[5], lo.character);
+        self.opp_kind = lo.word(o.mv, 2).unwrap_or(0) >> 8 & 0xFF;
     }
 
     /// Requirement code `c` with parameter `p` (0x1B5300, jump table 0x30C130): the codes the walker reads so far;
@@ -2390,6 +2557,8 @@ impl Fighter {
             // (0x1B7268) the opponent's move id; (0x1B7084) its +0x16A
             0x69 => self.opp_id == u32::from(p),
             0xB0 => self.opp_16a == p,
+            // (0x1B6FDC) my own +0x16A
+            0x9D => v(5) == p,
             0x78 => me != p,
             // the opponent standing (+0xC8 & 0x407 == 2, 0x1B601C), down (& 4, 0x1B6400)
             0x26 => self.opp_state & 0x407 == 2,
@@ -2464,6 +2633,27 @@ impl Fighter {
                     _ => o < 0 && o as u16 <= 0xB1C6,
                 }
             }
+            // parries and reversals, read only by their walk (0x1A1AE0 with `att`, the attacker; 0x1B70EC..0x1B7540):
+            // both facing (my +0x82 and the attacker's under 0x2AAA) or it turned away (its +0x82 at least 0x5556); 0xEB /
+            // 0xF2 my hit this frame (+0x254: this walk's own); 0xEC-0xEF / 0xF3-0xF6 not +0x189, its hit level high,
+            // mid, low, high or mid and its limbs (0x1B4ED8); 0xF0 / 0xF7 its move number p; 0xF1 / 0xF8 its move number
+            // in my list from p (0x1B5138); 0xF9-0x106 as 0xEB-0xF8 (no +0x288)
+            0xEB..=0x106 => self.att.is_some_and(|a| {
+                let size = |o: i16| if o < 0 { -o - 1 } else { o };
+                let c = if c >= 0xF9 { c - 0xE } else { c };
+                let mine = size(self.off) < 0x2AAA;
+                let at = if c >= 0xF2 { mine && size(a.off) >= 0x5556 } else { mine && size(a.off) < 0x2AAA };
+                let level = |lv: &[u16]| !a.no_parry && lv.contains(&a.level) && limbs(a.limbs, p);
+                at && match if c >= 0xF2 { c - 7 } else { c } {
+                    0xEC => level(&[0x412]),
+                    0xED => level(&[0x217]),
+                    0xEE => level(&[0x10F]),
+                    0xEF => level(&[0x412, 0x217]),
+                    0xF0 => a.id == u32::from(p),
+                    0xF1 => l.moves.numbers.iter().skip(usize::from(p)).take(256).take_while(|&&n| n != 0).any(|&n| u32::from(n) == a.id),
+                    _ => true,
+                }
+            }),
             // the hips under / at least p over the floor (0x1B6DEC / 0x1B6E1C)
             // shortcut: the floor's height taken as 0 (the fight's floor is the game's)
             0xE5 => self.hips[1] < f32::from(p),
@@ -2565,6 +2755,9 @@ impl Fighter {
             // the floor under the hips, the hips with it (0x1C280C)
             // shortcut: the floor's height 0 (the fight's floor is the game's)
             0x4B => self.hold = p,
+            0x4D => self.with_pair.0 = p as u8 != 0,
+            0x4E => self.with_pair.1 = p as u8 != 0,
+            0x4F => self.no_parry = p as u8 != 0,
             0x73 => self.push_record(l, u32::from(p)),
             0x74 => self.push_dir = self.wall.wrapping_add(p),
             0x76 => (self.air, self.float, self.vy, self.fall) = (p != 0, false, 0.0, 0.0),
@@ -2574,6 +2767,8 @@ impl Fighter {
             }
             // dust about my hips on the floor (0x1C1F60: 0x242458; the sound 0x221880 not yet)
             0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] }),
+            // a wall's dust across it about my hips (0x1C1FA0: 0x242628 by the touched wall's angle +0x290)
+            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0] }),
             // the effects at bone p (0x1C1770..0x1C18F0, table 0x30C970): 0x0E a hit's (kinds 0, 1), 0x0F kinds 7, 8,
             // 0x10 kind 9 (the dust), 0x11 kind 5 (a guard's); 0x1B kind p & 0xFF at bone p >> 8; no direction
             // shortcut: 0x10's floor test (0x186C28 by the bone 0x10 / 0x14), 0x1A's point (0x1A8B88) and 0x0C / 0x0D's
@@ -2637,10 +2832,11 @@ impl Fight {
             (f.frame + n * 64 - 1 - k) % n + 1
         };
         let settle = |f: &mut Fighter, l: &MoveList, k: u32, head: [f32; 3]| {
-            let fr = f.frame;
+            let (fr, clock) = (f.frame, f.clock[0]);
             (f.frame, f.opp_head) = (back(f, l, k), head);
+            f.clock[0] = f.frame as i32 * 0x1000;
             f.pose(l);
-            (f.frame, f.blend.mode) = (fr, 0);
+            (f.frame, f.clock[0], f.blend.mode) = (fr, clock, 0);
         };
         let mut cam = Camera { w: 0.06, ..Camera::default() };
         for k in (0..64).rev() {
@@ -2729,23 +2925,26 @@ impl Fight {
                 f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw);
             }
             f.start_points(lf);
-            f.advance(lf);
+            // (the partner's given move, in its own step before its motion's end entry: King 133's dummy takes 1070, not
+            // its 1068's end entry first, ok_tekken4_converter 9203bd7)
             let (lo, to) = resolve(lo, due[1 - i].unwrap_or(0));
             let throw = (thrower == Some(1 - i)).then(|| lo.hit_record(to, |c, p| o.test(lo, c, p))).flatten();
-            if let Some(m) = throw.and_then(|h| lo.moves.reactions.get(h.1 as usize)).and_then(|r| r.get(0x34..0x36)).map(|b| u16::from_le_bytes([b[0], b[1]])) {
-                (f.pend, f.pend_end, f.by_end) = (None, None, 0);
-                f.code = u32::from(m);
+            let given = throw.and_then(|h| lo.moves.reactions.get(h.1 as usize)).and_then(|r| r.get(0x34..0x36)).map(|b| u16::from_le_bytes([b[0], b[1]]));
+            let given = given.map(|m| {
                 // (0x1A19E4: a move of the thrower's list, a shortcut my own)
                 f.borrowed = m & 0x8000 == 0 && !o.borrowed;
-                let lf = if m & 0x8000 != 0 {
-                    own[i]
-                } else if f.borrowed {
-                    lent[i]
-                } else {
-                    lf
-                };
-                f.enter(lf, lf.dest(u32::from(m)), 0x1ED6, 1);
-            }
+                (
+                    if m & 0x8000 != 0 {
+                        own[i]
+                    } else if f.borrowed {
+                        lent[i]
+                    } else {
+                        lf
+                    },
+                    m,
+                )
+            });
+            f.advance(lf, given);
         }
         let l = lists(&self.p);
         // the updates (0x1B0E78: P1's, then P2's, which reads P1's hips as P1's update moved them, before its pose); then
@@ -2784,7 +2983,14 @@ impl Fight {
                 f.update(l[k], hips[k]);
             }
         }
-        // then the walls move the roots and the hips (0x1B8F00)
+        // then the walls move the roots and the hips (0x1B8F00); a pair, a throw's (+0x14C) with both +0x188 or either's
+        // +0x193, both by the larger correction
+        let [a, b] = &mut self.p;
+        if (a.pair != 0 || b.pair != 0) && a.with_pair.0 && b.with_pair.0 || a.with_pair.1 || b.with_pair.1 {
+            let len = |o: [f32; 2]| o[0] * o[0] + o[1] * o[1];
+            let o = if len(b.wall_off) < len(a.wall_off) { a.wall_off } else { b.wall_off };
+            (a.wall_off, b.wall_off) = (o, o);
+        }
         for f in &mut self.p {
             let o = std::mem::take(&mut f.wall_off);
             f.root = [f.root[0] + o[0], f.root[1] + o[1]];
@@ -2816,16 +3022,20 @@ impl Fight {
             f.root = [f.root[0] + p[0], f.root[1] + p[1]];
             f.hips = [f.hips[0] + p[0], f.hips[1], f.hips[2] + p[1]];
         }
+        // (the particles' frame: before the hit test, as PCSX2's mist hits)
+        for (f, l) in self.p.iter_mut().zip(l) {
+            f.mist_step(l);
+        }
         // 0x1A6DD8 clears last frame's hit flags; the hit test per pair 0x1A6F80 -> 0x1A5C08, the hit record 0x1A4458
         // and the reaction 0x1A2368
         for f in &mut self.p {
-            (f.struck_now, f.strong, f.late) = (false, false, false);
+            (f.struck_now, f.strong, f.late, f.reversal) = (false, false, false, 0);
         }
         let mut dealt = [None; 2];
         for i in [0, 1] {
             let [a, b] = &mut self.p;
             let (s, o, ls) = if i == 0 { (a, b, l[0]) } else { (b, a, l[1]) };
-            let Some(seg) = (s.live != 0 && !s.done).then(|| s.touches(ls, o)).flatten() else { continue };
+            let Some(seg) = (!s.done).then(|| s.touches(ls, o)).flatten() else { continue };
             (s.hit, s.done) = (true, true);
             let (counter, state) = (o.counter, o.state());
             let pass = |c: u16, p: u16| if matches!(c, 0xE8 | 0xE9) { counter || state & 0x400 != 0 } else { s.test(ls, c, p) };
@@ -2844,6 +3054,19 @@ impl Fight {
             if damage == 0x4000 {
                 continue;
             }
+            // (0x1A63B8 -> 0x1A1AE0, after the hit tests, before the reactions and the damage) the defender's parry or
+            // reversal: the first entry of its move with a code 0xEB-0x7FFF at its frame (0x1A0888) waits as its entry
+            // and cancels the hit (+0x254 .. and my +0x258, 0x1A4DD8)
+            // shortcut: each hit's defender walks at its hit, not both after all hit tests (P1 first on odd frames);
+            // upgrade with trades
+            let lo = l[1 - i];
+            o.att = Some(Att { level: s.level, no_parry: s.no_parry, off: s.off, limbs: ls.word(s.mv, 11).unwrap_or(0), id: ls.word(s.mv, 5).unwrap_or(0) & 0xFFFF, dmg: s.dmg });
+            let parry = o.walk_list(lo, o.mv, o.frame, false, false);
+            o.att = None;
+            if parry.is_some() {
+                (o.pend, o.pend_end, s.hit) = (parry, None, false);
+                continue;
+            }
             s.late = s.frame == ls.word(s.mv, 12).unwrap_or(0) >> 8 & 0xFF;
             s.blocked = guarded;
             // the damage 0x1A4A18 (slot flags 0x1A48F8): the defender inside its counter window (+0x261) or with +0xC8 &
@@ -2853,7 +3076,6 @@ impl Fight {
             // frame / 10 without a +0x2C8
             // shortcut: chip (+0x2A) is left out
             let d = damage & 0x3FFF;
-            let lo = l[1 - i];
             let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
             let own = o.dmg;
             let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || s.nog > 0);
@@ -2959,7 +3181,7 @@ impl Fight {
         // under 300 mm apart; then P1's screen side (0x216E30: pelvis b13's screen x +0xDA8 against the opponent's), by
         // which 0x19DBE0 reads the pad (table 0x30AF10 + 18: on the right, left is forward)
         // shortcut: the camera's own points (0x21E0B0) are taken as the pelvis, the screen x as along the yaw (no
-        // perspective) and its other rules (+0x48 < 60 frames, +0x168 0x13 / 0x16, the walls' dot products) are left out
+        // perspective) and its other rules (+0x48 < 60 frames, +0x168 0x13 / 0x16) are left out
         // P1's screen side by the camera of the frame before, then this frame's camera (0x217268: the points before the
         // steps)
         // (each player's pad as given on its side of the start, P1 on the left; the CPU's its own)
@@ -2984,6 +3206,8 @@ impl Fight {
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
+            // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
+            s.throw_dmg = (0, 0);
             // (0x1A6588: the reaction a move of the hitter's list, a shortcut my own)
             // (the side the walk picks it by: 0x1A5660 after the push-out)
             s.look(if s.borrowed { lent[i] } else { own[i] }, o.hips);
@@ -3079,8 +3303,8 @@ impl Camera {
     /// 0.05 a frame, at most 15 degrees down: 0x2186AC), risen 1.5 mm a unit the yaw is past 25 degrees off the line (+0x38:
     /// 15 up / 5 down a frame, not past 195; down while a throw pairs them, +0x14C) and both eased by the weight of the
     /// camera modes +0x168 (0x31A1F0; 0.06, 0x21E320).
-    /// shortcut: the far camera (0x21EC50), the throws' and moves' camera events (0x21F1D8), +0x168's 0x13 / 0x16 rules
-    /// beyond the yaw and the walls' dot products are left out, as the converter's
+    /// shortcut: the far camera (0x21EC50), the throws' and moves' camera events (0x21F1D8) and +0x168's 0x13 / 0x16 rules
+    /// beyond the yaw are left out, as the converter's
     fn step(&mut self, a: (&Fighter, &MoveList), b: (&Fighter, &MoveList), snap: bool) {
         const U: f32 = std::f32::consts::TAU / 65536.0;
         let s16 = |v: u16| i32::from(v as i16);
@@ -3090,7 +3314,19 @@ impl Camera {
         let d = (dx * dx + dz * dz).sqrt();
         let mut line = 0u16.wrapping_sub((dz.datan2(dx) * 10430.378) as i32 as u16);
         let old = self.yaw;
-        if snap || self.frames < 60 || a.view == 0x16 || b.view == 0x16 {
+        // (0x217FDC..0x2180A8) the view of the frame before (place to look-at, flat) within 15 degrees of the line either
+        // way (one before the other): the nearer of the two too
+        let unit = |x: f32, z: f32| {
+            let n = (x * x + z * z).sqrt();
+            if n > 0.0 {
+                [x / n, z / n]
+            } else {
+                [0.0; 2]
+            }
+        };
+        let (v, u) = (unit(self.at[0] - self.place[0], self.at[2] - self.place[2]), unit(dx, dz));
+        let along = (v[0] * u[0] + v[1] * u[1]).abs() > 0.261_799_4f32.dcos();
+        if snap || self.frames < 60 || a.view == 0x16 || b.view == 0x16 || along {
             if !snap && !(-0x3FFF..0x4000).contains(&s16(line.wrapping_sub(old))) {
                 line = line.wrapping_add(0x8000);
             }
@@ -3343,6 +3579,27 @@ fn angle_to(s: [f32; 3], o: [f32; 3]) -> u16 {
 
 fn angle(a: u16) -> f32 {
     f32::from(a as i16) * std::f32::consts::TAU / 65536.0
+}
+
+/// Whether a move's limb bytes `limbs` (+0x2C..+0x2F) have one of kind `p` (0x1B4ED8, table 0x30C0D0; p 0: any).
+fn limbs(limbs: u32, p: u16) -> bool {
+    p == 0
+        || limbs.to_le_bytes().into_iter().map(u16::from).any(|b| match p {
+            1 => matches!(b, 1 | 2 | 0x1B..=0x22),
+            3 => matches!(b, 3 | 4 | 0x16 | 0x55..=0x59 | 0x5C..=0x6E),
+            7 => matches!(b, 7 | 0x28),
+            8 => matches!(b, 8 | 0x37..=0x45),
+            0xB => matches!(b, 7 | 0xB | 0x28 | 0x2E),
+            0xC => matches!(b, 0xC | 0x46..=0x54),
+            0xD => b == 0xD,
+            0xE => matches!(b, 0xE | 0x31),
+            0xF => matches!(b, 0xF | 0x32),
+            0x10 => matches!(b, 0x10 | 0x11 | 0x17 | 0x18),
+            0x12 => matches!(b, 0x12 | 0x35),
+            0x13 => matches!(b, 0x13 | 0x36),
+            0x14 => matches!(b, 0x14 | 0x15 | 0x19 | 0x1A),
+            _ => b == p,
+        })
 }
 
 /// `a` wrapped into -pi..pi (0x252430: fmod, then a turn off past either end).
@@ -3715,15 +3972,49 @@ fn track_rot(fr: &[i16; CHANNELS], t: usize) -> M3 {
     rot_of([fr[3 * t], fr[3 * t + 1], fr[3 * t + 2]])
 }
 
+/// Each track's turn in frame `fr`.
+fn turns(fr: &[i16; CHANNELS]) -> [M3; 23] {
+    std::array::from_fn(|t| track_rot(fr, t))
+}
+
+/// The turns between frames `a` and `b` at `w` (0 < w < 1) as 0x184D30 samples a fractional frame: each track's
+/// quaternion slerped (0x253828: the shorter way; under 1e-5 radians apart `a`'s; ok_tekken4_converter ae2499a).
+fn turns_between(a: &[i16; CHANNELS], b: &[i16; CHANNELS], w: f32) -> [M3; 23] {
+    let quat = |t: usize, v: &[i16; CHANNELS]| {
+        let k = std::f32::consts::TAU / 65536.0;
+        let (ax, ay, h) = (f32::from(v[3 * t]) * k, f32::from(v[3 * t + 1]) * k, -f32::from(v[3 * t + 2]) * k / 2.0);
+        let ((sx, cx), (sy, cy), (s, c)) = (ax.dsin_cos(), ay.dsin_cos(), h.dsin_cos());
+        [cx * sy * s, -sx * s, cx * cy * s, c]
+    };
+    std::array::from_fn(|t| {
+        let (p, q) = (quat(t, a), quat(t, b));
+        let d = (0..4).map(|i| p[i] * q[i]).sum::<f32>().clamp(-1.0, 1.0);
+        // (acos |d| as atan2 of its sine and cosine: the deterministic maths has no acos)
+        let th = (1.0 - d * d).max(0.0).sqrt().datan2(d.abs());
+        let r = if th < 1e-5 {
+            p
+        } else {
+            let (k0, k1, n) = (((1.0 - w) * th).dsin(), (w * th).dsin() * d.signum(), th.dsin());
+            [0, 1, 2, 3].map(|i| (p[i] * k0 + q[i] * k1) / n)
+        };
+        let [x, y, z, qw] = r;
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * qw), 2.0 * (x * z + y * qw)],
+            [2.0 * (x * y + z * qw), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * qw)],
+            [2.0 * (x * z - y * qw), 2.0 * (y * z + x * qw), 1.0 - 2.0 * (x * x + y * y)],
+        ]
+    })
+}
+
 /// The turns of tracks 3, 4, 5 (global root, upper body, pelvis) as 0x1852E0 leaves them (0x185168): unless the move
 /// keeps them (`keep`: its +0x28 bit 31) or the root tilts more than 45 degrees (|m11| < gp-0x7020), the root keeps only
 /// track 2's yaw (0x1844D8) and hands the rest of its turn to the upper body and the pelvis.
-fn roots(fr: &[i16; CHANNELS], keep: bool) -> [M3; 3] {
-    let (m3, m4, m5) = (track_rot(fr, 3), track_rot(fr, 4), track_rot(fr, 5));
+fn roots(r: &[M3; 23], keep: bool) -> [M3; 3] {
+    let (m3, m4, m5) = (r[3], r[4], r[5]);
     if keep || m3[1][1].abs() < std::f32::consts::FRAC_1_SQRT_2 {
         return [m3, m4, m5];
     }
-    let r2 = track_rot(fr, 2);
+    let r2 = r[2];
     let (s, c) = (-r2[2][0]).datan2(r2[0][0]).dsin_cos();
     let y = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
     let q = mul3(transpose(y), m3);
@@ -3733,7 +4024,7 @@ fn roots(fr: &[i16; CHANNELS], keep: bool) -> [M3; 3] {
 /// The spine as the game computes it after setting the tracks (0x182E28..0x183138): the pelvis M5 (file bone 12) and
 /// the upper body M4 (file bone 0), constant points (0x32A520..0x32A550, mm) and channel 18 (a point up the spine in
 /// the pelvis' frame): the lower spine's turn (in track 4's place) and the upper spine's local one.
-fn spine(fr: &[i16; CHANNELS], [_, m4, m5]: [M3; 3], t0: [f32; 3], t12: [f32; 3]) -> (M3, M3) {
+fn spine(x6: f32, [_, m4, m5]: [M3; 3], t0: [f32; 3], t12: [f32; 3]) -> (M3, M3) {
     let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -3755,7 +4046,7 @@ fn spine(fr: &[i16; CHANNELS], [_, m4, m5]: [M3; 3], t0: [f32; 3], t12: [f32; 3]
         [[x2[0], y2[0], z2[0]], [x2[1], y2[1], z2[1]], [x2[2], y2[2], z2[2]]]
     };
     let p0 = at(m5, t12, [-130.0, 400.0, 0.0]);
-    let p1 = at(m5, t12, [f32::from(fr[18]), 0.0, 0.0]);
+    let p1 = at(m5, t12, [x6, 0.0, 0.0]);
     let b = at(m4, t0, [130.0, -400.0, 0.0]);
     let c = at(m4, t0, [400.0, 0.0, 0.0]);
     let f1 = frame(add(b, p0), c, add(p1, c));
@@ -3768,10 +4059,15 @@ fn spine(fr: &[i16; CHANNELS], [_, m4, m5]: [M3; 3], t0: [f32; 3], t12: [f32; 3]
 /// (ok_tekken4_converter's `export_motion::locals`): game bone 0 the global root, game bone g the file's g - 1 (its
 /// track, the spine's rebuild, or the bind); `keep` the move's +0x28 bit 31 ([`roots`]).
 fn locals(skel: &[(Option<usize>, [f32; 3], M3)], fr: &[i16; CHANNELS], keep: bool) -> Vec<M3> {
+    locals_of(skel, &turns(fr), f32::from(fr[18]), keep)
+}
+
+/// [`locals`] of each track's turn `r` and track 6's x `x6`.
+fn locals_of(skel: &[(Option<usize>, [f32; 3], M3)], r: &[M3; 23], x6: f32, keep: bool) -> Vec<M3> {
     let nb = skel.len().min(21);
-    let turns = roots(fr, keep);
+    let turns = roots(r, keep);
     let sp = match (skel.first(), skel.get(12)) {
-        (Some(b0), Some(b12)) => Some(spine(fr, turns, b0.1, b12.1)),
+        (Some(b0), Some(b12)) => Some(spine(x6, turns, b0.1, b12.1)),
         _ => None,
     };
     let own = skel.iter().enumerate().take(nb).map(|(i, bone)| {
@@ -3779,7 +4075,7 @@ fn locals(skel: &[(Option<usize>, [f32; 3], M3)], fr: &[i16; CHANNELS], keep: bo
         match (tracked, sp) {
             (Some(_), Some(s)) if i == 0 => s.0,
             (Some(t @ (4 | 5)), _) => turns.get(t - 3).copied().unwrap_or(bone.2),
-            (Some(t), _) => track_rot(fr, t),
+            (Some(t), _) => r.get(t).copied().unwrap_or(bone.2),
             (None, Some(s)) if i == 1 => s.1,
             _ => bone.2,
         }
@@ -3793,21 +4089,23 @@ fn base(anchor: [f32; 2], y: f32, yaw: u16) -> M {
     [[c, 0.0, -s, 0.0], [0.0, 1.0, 0.0, 0.0], [s, 0.0, c, 0.0], [anchor[0], y, anchor[1], 1.0]]
 }
 
+/// A bone's local matrix from its turn `m` (columns = the game's rows) and place `t`.
+fn turn_place(m: &M3, t: [f32; 3]) -> M {
+    let [a, b, c] = m;
+    [[a[0], b[0], c[0], 0.0], [a[1], b[1], c[1], 0.0], [a[2], b[2], c[2], 0.0], [t[0], t[1], t[2], 1.0]]
+}
+
 /// The game bones' matrices (0x182D28's 0x90 records: game bone 0 the global root at the pelvis, g the file's g - 1 up
 /// to the helper points 22-26 by their bind) from the motion's local turns `locals` ([`locals`], columns = the game's
 /// rows), the pelvis and the root's matrix.
 fn game_bones(skel: &[(Option<usize>, [f32; 3], M3)], locals: &[M3], pelvis: [f32; 3], base: M) -> Bones {
-    let rows = |m: &M3, t: [f32; 3]| -> M {
-        let [a, b, c] = m;
-        [[a[0], b[0], c[0], 0.0], [a[1], b[1], c[1], 0.0], [a[2], b[2], c[2], 0.0], [t[0], t[1], t[2], 1.0]]
-    };
     let n = skel.len().min(26);
-    let mut local = vec![rows(locals.first().unwrap_or(&[[0.0; 3]; 3]), pelvis)];
+    let mut local = vec![turn_place(locals.first().unwrap_or(&[[0.0; 3]; 3]), pelvis)];
     let mut parent = vec![None];
     for (i, bone) in skel.iter().enumerate().take(n) {
         let p = bone.0.filter(|&p| p < i);
         let turn = locals.get(i + 1).copied().unwrap_or(bone.2);
-        local.push(rows(&turn, if p.is_some() { bone.1 } else { [0.0; 3] }));
+        local.push(turn_place(&turn, if p.is_some() { bone.1 } else { [0.0; 3] }));
         parent.push(Some(p.map_or(0, |p| p + 1)));
     }
     let mut bones = Bones { world: local.clone(), local, parent, base };
@@ -4011,6 +4309,22 @@ fn hits(seg: [i32; 6], c: [i32; 3], r: i32) -> bool {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests: a failure stops them
 mod tests {
     use super::*;
+
+    /// A fractional frame's turns are each track's slerp (ok_tekken4_converter ae2499a): halfway between a tilted axis
+    /// turned 0 and 90 degrees is the same axis turned 45; a track the same both ends stays.
+    #[test]
+    fn turns_between_slerps_each_track() {
+        let (mut a, mut b, mut half) = ([0i16; CHANNELS], [0i16; CHANNELS], [0i16; CHANNELS]);
+        a[21..24].copy_from_slice(&[3000, -2000, 0]);
+        b[21..24].copy_from_slice(&[3000, -2000, 16384]);
+        half[21..24].copy_from_slice(&[3000, -2000, 8192]);
+        for f in [&mut a, &mut b, &mut half] {
+            f[24..27].copy_from_slice(&[-500, 7000, 12000]);
+        }
+        let (got, want) = (turns_between(&a, &b, 0.5), turns(&half));
+        let off = got.iter().zip(&want).flat_map(|(g, w)| (0..9).map(move |i| (g[i / 3][i % 3] - w[i / 3][i % 3]).abs()));
+        assert!(off.fold(0.0, f32::max) < 1e-5);
+    }
 
     /// A wall along x = -1000 facing +x (ok_tekken4_converter's case): a hips' point crossing it goes back 1 mm outside
     /// its radius, a contact behind the body (bit 4: the wall's angle to a body turned to +x) while pushed into it; not

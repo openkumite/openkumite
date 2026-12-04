@@ -350,14 +350,25 @@ impl T4Fight {
         f
     }
 
-    /// The fight as PRACTICE plays it: at once, P2 practice's dummy.
-    pub fn practice(&mut self) {
+    /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: P1's root, facing and P2's root's distance
+    /// instead of the arena's start.
+    pub fn practice(&mut self, start: Option<([f32; 2], u16, f32)>) {
         let mut fight = {
             let this = &*self;
             let l = [&*this.lists[0], &*this.lists[1]];
-            Fight::new(l, this.start_root(), this.facing, START, false)
+            match start {
+                // (PCSX2's practice placement is root to root: the hips' distance that gives it)
+                Some((at, facing, dist)) => {
+                    let f = Fight::new(l, at, facing, dist, false);
+                    let roots = (f.p[1].root[0] - f.p[0].root[0]).hypot(f.p[1].root[1] - f.p[0].root[1]);
+                    Fight::new(l, at, facing, 2.0 * dist - roots, false)
+                }
+                None => Fight::new(l, this.start_root(), this.facing, START, false),
+            }
         };
-        self.on_spots(&mut fight);
+        if start.is_none() {
+            self.on_spots(&mut fight);
+        }
         fight.dummy = true;
         fight.practice_camera();
         fight.set_walls(self.walls.clone());
@@ -629,6 +640,8 @@ impl T4Fight {
                     let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
                     if s.kind == kumite_sim::t4::Spark::DUST {
                         self.effects.dust(at, self.stage);
+                    } else if s.kind == kumite_sim::t4::Spark::WALL {
+                        self.effects.wall(at, s.dir[0] as u16, self.lists[k].scale / 100.0);
                     } else if s.kind == kumite_sim::t4::Spark::ATTACK {
                         // (the defender's sparks: the attacker's own effect is the other side's)
                         self.effects.attack(1 - k, at, s.dir);
@@ -1421,6 +1434,43 @@ mod tests {
         assert!(still.contains(&guard.unwrap()) && !still.contains(&hit.unwrap()), "guarded: {still:?}");
     }
 
+    /// `OK_T4_PACK=<a Tekken 4 pack>` (its lists with `numbers`): the parry walk (0x1A1AE0) by Steve's 296 (frames 1-12 ->
+    /// 297 on a high or mid punch, requirement 0xEF 8) against ok_tekken4_converter's guard row 1 (Steve 259, 260, 276
+    /// from 1029 mm): put in 296 three frames before the first hit, the dummy takes 297, not that hit's reaction (the
+    /// converter's steves_296_parries_a_punch).
+    #[test]
+    fn steves_296_parries_a_punch() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [16, 16], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let pad = |k: usize| match k {
+            2..=4 => 128,
+            8..=12 => 16,
+            _ => 0,
+        };
+        let play = |at: Option<usize>| {
+            let mut fight = Fight::new([l, l], [0.0; 2], 0, 1029.0, false);
+            fight.dummy = true;
+            fight.practice_camera();
+            fight.walks([l, l], [pad(0), 0]);
+            let mut moves = vec![];
+            for k in 1..151 {
+                if Some(k) == at {
+                    fight.p[1].play(l, 296);
+                }
+                fight.step([l, l], [pad(k), 0]);
+                if moves.last().is_none_or(|m: &(usize, u32)| m.1 != fight.p[1].mv) {
+                    moves.push((k, fight.p[1].mv));
+                }
+            }
+            moves
+        };
+        let guarded = play(None);
+        let Some(&(k, r)) = guarded.get(1) else { panic!("row 1 lands no hit: {guarded:?}") };
+        let parried = play(Some(k - 3));
+        assert!(parried.iter().any(|m| m.1 == 297) && !parried.iter().any(|m| m.1 == r), "guarded {guarded:?}, parried {parried:?}");
+    }
+
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Steve's jab from 900 mm, a high (+0x154 0x412): Paul standing still guards it
     /// (his stance's +0xC8 0x1952 keeps 0x10 as a player's, PCSX2 VS: no damage), Paul holding forward (his walk, no
     /// guard) takes its damage.
@@ -1457,7 +1507,7 @@ mod tests {
         let mut f = T4Fight::load(&root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
         f.set_area(std::array::from_fn(|k| t["spots"][k].as_f64().unwrap() as f32));
-        f.practice();
+        f.practice(None);
         // (each in its stance at the trace's first frame: Christie's sways)
         for (p, fr) in f.fight.p.iter_mut().zip(t["frames"].as_array().into_iter().flatten()) {
             p.at_frame(fr.as_u64().unwrap_or(1) as u32);

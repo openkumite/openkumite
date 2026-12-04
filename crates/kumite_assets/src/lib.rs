@@ -828,7 +828,8 @@ pub struct Joint {
 /// A Tekken 4 effect node's fades as the model draw routine 0x181108 gives them (t4conv's node extras `ps2_fx`; its
 /// stage.rs `Fx`): `flags` 0x100 by the view's angle to the node's z `axis` (0x1814f4: d the cosine in the xz plane,
 /// all negated when a <= b, (d - b) / (a - b)), 0x200, when that gave 1, by the eye's distance from its `centre`
-/// (0x181cbc: out from `near` to `far`, or in when near >= far). Metres, in the arena's place.
+/// (0x181cbc: out from `near` to `far`, or in when near >= far). Metres, in the arena's place. 0x20, when the angle
+/// gave 1, the ghost (0x1816EC): see [`Fade::ghost`] (its span `half` along `side` from `origin`, at least `low`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fade {
     pub flags: u32,
@@ -838,13 +839,18 @@ pub struct Fade {
     pub far: f32,
     pub axis: Vec3,
     pub centre: Vec3,
+    pub half: f32,
+    pub low: f32,
+    pub side: Vec3,
+    pub origin: Vec3,
 }
 
 impl Fade {
-    /// The factor (0..1) for the eye at `eye` looking along `forward`.
-    /// shortcut: at once (the PS2 eases the angle's 0.1 a frame); upgrade: kept per node in the scene
-    pub fn at(&self, eye: Vec3, forward: Vec3) -> f32 {
+    /// The factor (0..1) for the eye at `eye` looking along `forward` through `view_proj`, the fighters' hips at
+    /// `hips`, and whether the node takes it at once (the distance fade's, 0x181CB8) or eases to it 0.1 a frame.
+    pub fn at(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> (f32, bool) {
         let mut f = 1.0;
+        let mut instant = false;
         if self.flags & 0x100 != 0 {
             let (view, axis) = (Vec3::new(-forward.x, 0.0, -forward.z).normalize_or_zero(), Vec3::new(self.axis.x, 0.0, self.axis.z).normalize_or_zero());
             let (mut d, mut a, mut b) = (view.dot(axis), self.a, self.b);
@@ -853,7 +859,11 @@ impl Fade {
             }
             f = if d - b <= a - b { ((d - b) / (a - b)).clamp(0.0, 1.0) } else { 1.0 };
         }
+        if self.flags & 0x20 != 0 && f >= 1.0 {
+            f = self.ghost(eye, forward, view_proj, hips);
+        }
         if self.flags & 0x200 != 0 && f >= 1.0 {
+            instant = true;
             let dist = eye.distance(self.centre);
             let (near, far) = (self.near, self.far);
             f = if near < far {
@@ -869,11 +879,40 @@ impl Fade {
             };
         }
         let f = f.clamp(0.0, 1.0);
-        if f < 1.0 / 255.0 {
-            0.0
-        } else {
-            f
+        (if f < 1.0 / 255.0 { 0.0 } else { f }, instant)
+    }
+
+    /// 0x1816EC: for each fighter whose hips stand beyond the node's plane (its `axis` through `origin`, in xz) from
+    /// the eye, and on screen (x) within the node's span (`origin` -/+ `half` x `side`; an end behind the eye opens it
+    /// to that side), the node fades to 1 - (how far in from either end the hips are) / (500 mm at their depth), the
+    /// least of them (a span wider than a metre there is gone), at least `low`.
+    fn ghost(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> f32 {
+        let beyond = |p: Vec3| (p - self.origin).x * self.axis.x + (p - self.origin).z * self.axis.z < 0.0;
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let clip = |p: Vec3| view_proj * p.extend(1.0);
+        let (l, r) = (clip(self.origin - self.side * self.half), clip(self.origin + self.side * self.half));
+        let mut f = 1.0f32;
+        for &h in hips.iter().filter(|&&h| beyond(h) != beyond(eye)) {
+            let c = clip(h);
+            let x = c.x / c.w;
+            let span = match (l.w > 0.0, r.w > 0.0) {
+                (false, _) if r.x / r.w < x => (r.x / r.w, f32::INFINITY),
+                (false, _) => (f32::NEG_INFINITY, r.x / r.w),
+                (true, false) if l.x / l.w < x => (l.x / l.w, f32::INFINITY),
+                (true, false) => (f32::NEG_INFINITY, l.x / l.w),
+                _ => ((l.x / l.w).min(r.x / r.w), (l.x / l.w).max(r.x / r.w)),
+            };
+            if !(span.0 < x && x < span.1) {
+                continue;
+            }
+            // (500 mm at the hips' depth, on screen)
+            let ramp = (clip(h + right * 0.5).x / clip(h + right * 0.5).w - x).abs();
+            let (in_l, in_r) = (x - span.0, span.1 - x);
+            let a = if in_l > 0.0 { (ramp - in_l) / ramp } else { 1.0 };
+            let b = if in_r > 0.0 { (ramp - in_r) / ramp } else { 1.0 };
+            f = f.min(a).min(b);
         }
+        f.max(self.low)
     }
 }
 
@@ -1627,7 +1666,7 @@ impl Stage {
             let place = chain.first().map_or(Mat4::IDENTITY, |j| j.at(0));
             let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
             let num = |k: &str| fx[k].as_f64().unwrap_or(0.0) as f32;
-            let fade = fx["flags"].as_u64().map(|f| f as u32).filter(|f| f & 0x300 != 0).map(|flags| Fade {
+            let fade = fx["flags"].as_u64().map(|f| f as u32).filter(|f| f & 0x320 != 0).map(|flags| Fade {
                 flags,
                 a: num("a"),
                 b: num("b"),
@@ -1635,6 +1674,10 @@ impl Stage {
                 far: num("far"),
                 axis: place.transform_vector3(v3(&fx["axis"])),
                 centre: place.transform_point3(v3(&ex["centre"])),
+                half: num("half"),
+                low: num("low"),
+                side: place.transform_vector3(v3(&fx["side"])),
+                origin: place.transform_point3(v3(&fx["origin"])),
             });
             chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: n.name().unwrap_or_default().to_string(), fade });
             if let Some(m) = n.mesh() {
@@ -1938,6 +1981,24 @@ fn to_image(d: &gltf::image::Data) -> Result<Image> {
 #[cfg(test)]
 mod tests {
     use super::channel_frame;
+
+    /// 0x1816EC: a rail 6 m wide across the view, 5 m out, is hidden by a fighter beyond it, not by one on the eye's
+    /// side; a post 0.4 m wide fades by how far in from its ends the fighter is (1 - the farther / 500 mm).
+    #[test]
+    fn a_node_before_a_fighter_ghosts() {
+        use glam::{Mat4, Vec3};
+        let rail = super::Fade { flags: 0x20, axis: Vec3::Z, origin: Vec3::new(0.0, 1.0, 5.0), side: Vec3::X, half: 3.0, ..Default::default() };
+        let (eye, forward) = (Vec3::new(0.0, 1.0, 0.0), Vec3::Z);
+        // (screen x = x / z, w the depth)
+        let vp = Mat4::from_cols(glam::Vec4::X, glam::Vec4::Y, glam::Vec4::W, -glam::Vec4::Y);
+        let at = |p: Vec3| rail.at(eye, forward, vp, &[p]).0;
+        assert_eq!(at(Vec3::new(0.0, 1.0, 10.0)), 0.0);
+        assert_eq!(at(Vec3::new(0.0, 1.0, 3.0)), 1.0);
+        // (a post 0.4 m wide there spans 0.8 m at the fighter's 10 m: 0.4 m of the 0.5 m ramp in from either end)
+        let post = super::Fade { half: 0.2, ..rail };
+        let k = post.at(eye, forward, vp, &[Vec3::new(0.0, 1.0, 10.0)]).0;
+        assert!((0.15..0.25).contains(&k), "{k}");
+    }
 
     /// A floor quad and a pillar's two faces in one mesh: the pillar moved into a mesh of its own, the floor left.
     #[test]
