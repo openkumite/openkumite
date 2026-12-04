@@ -182,6 +182,13 @@ pub struct T4Fight {
     pub round: u32,
     pub wins: [u32; 2],
     pub clock: u32,
+    /// The rounds to win ([`ROUNDS_TO_WIN`]; SURVIVAL's one), full health +0x6C0 by the mode (0x1972D8) and each side's
+    /// health at the fight's start (+0x6C4 carried over, 0x1989D8).
+    pub rounds_to_win: u32,
+    pub max_health: i32,
+    pub start_health: [i32; 2],
+    /// Each side's health as the last round ended (its K.O. or time up), before the result puts both back.
+    pub ended: [i32; 2],
     /// The fight camera's rise (0x2188E4, 0..60).
     rise: u8,
     /// The pack's root, the fight UI (`t4/ui/hud.json`'s `banners`), the global SE by id (`t4/sound/se.json`: path,
@@ -204,7 +211,17 @@ pub struct T4Fight {
     /// where it stands (the fighter's root on the floor, m, and its facing then) and the frames since.
     shot: Option<(usize, usize, Vec3, u16, u32)>,
     /// PRACTICE: P2 the dummy (0x19F704), no rounds nor clock, health back once a side stands in its stance again.
-    practice: bool,
+    pub practice: bool,
+    /// PRACTICE's DAMAGE line (0x1ACBA0, 0x2AFC78 +0x308 / +0x314): the dummy's damage of the last frame it took any
+    /// and that as a percent of the undiluted (truncated).
+    /// shortcut: +0x310's percent is left out; upgrade with its callers
+    pub damage: (u32, u32),
+    /// PRACTICE's attack levels at the hits and guards ([`Mark`]), and the frames of its COUNTER, CLEAN and WALL HIT
+    /// lines (0x2AFC78 +0x300 / +0x304 / +0x630: 120, one less a frame): COUNTER when the dummy takes damage on its
+    /// strong side (+0x25A), CLEAN by a clean hit's record (+0x32E) of a move without +0x28 bit 21 (0x1AD148), WALL HIT
+    /// at a move's effect 0xA8 (0x1AC720, 0x1ADE3C).
+    pub marks: Vec<Mark>,
+    pub lines: [u32; 3],
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
@@ -220,6 +237,8 @@ pub struct T4Fight {
     /// (the pack's `t4/cpu.json`).
     cpu: Option<([bool; 2], Level)>,
     cpu_data: Arc<kumite_sim::t4::cpu::Data>,
+    /// The event cameras' table (`t4/camera.json`).
+    camera_events: Arc<kumite_sim::t4::CameraEvents>,
     /// The particle effects ([`crate::t4fx`]) and the frame count whose effects they took.
     pub effects: crate::t4fx::Effects,
     sparked: u32,
@@ -227,6 +246,69 @@ pub struct T4Fight {
     pub stage: usize,
     /// The arena's wind ([`crate::t4wind`], [`T4Fight::set_stage`]).
     wind: crate::t4wind::Wind,
+}
+
+/// The floor under the fight camera's eye `p` over the lower one under `f`'s fighters (the camera's frame: its view is
+/// put back over that, [`T4Fight::camera`]; the PS2's are both the arena's), `was` kept where there is none.
+fn eye_floor<'a>(floor: Option<&'a kumite_sim::Floor>, f: &Fight) -> impl Fn([f32; 3], f32) -> f32 + 'a {
+    let g = f.p.iter().map(|p| floor.map_or(0.0, |fl| fl.under(Vec3::new(p.hips[0], 0.0, p.hips[2]), 0.0))).fold(f32::INFINITY, f32::min);
+    move |p, was| floor.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
+}
+
+/// A PCSX2 practice state's places (`--start`, the fight's frame): P1's root, facing (65536 a turn) and its stance's
+/// frame, P2's hips, and the fight camera (place, look-at, yaw, pitch: [`Fight::set_camera`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    pub root: [f32; 2],
+    pub facing: u16,
+    pub frame: u32,
+    pub hips: [f32; 2],
+    pub camera: Option<([f32; 3], [f32; 3], u16, i32)>,
+    /// P2's stance frame (0: its first).
+    pub frame2: u32,
+}
+
+/// A level shown at a hit in PRACTICE (0x24ED58: a copy of the practice HUD's group 240 + 10 `kind`, its ring, burst
+/// and label animated by 0x24E970 for 60 frames).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    /// HIGH, MIDDLE, MIDDLE (green), LOW, !
+    pub kind: usize,
+    /// The hit point (mm).
+    pub at: Vec3,
+    pub guarded: bool,
+    pub age: u32,
+}
+
+impl Mark {
+    pub const LIFE: u32 = 60;
+
+    /// 0x1AC2C0: the attacker's hit level +0x154 to the group.
+    fn kind(level: u16) -> usize {
+        match level {
+            0x412 => 0,
+            0x31F => 2,
+            0x10F => 3,
+            0x607 | 0x706 => 4,
+            _ => 1,
+        }
+    }
+
+    /// The ring's, burst's and label's scale, alpha and turn (radians) at the mark's age: 0x24E970 moves each from 1 /
+    /// 1 / 0 to its targets of frames 2, 40 and 60 (gp-0x7080..-0x704C) a step a frame.
+    pub fn look(&self) -> [(f32, f32, f32); 3] {
+        const KEYS: [u32; 4] = [0, 2, 40, 60];
+        const TO: [[(f32, f32, f32); 4]; 3] = [
+            [(1.0, 1.0, 0.0), (1.2, 0.6, 0.0), (1.2, 0.6, -1.570_796_4), (1.4, 0.0, -2.094_395_2)],
+            [(1.0, 1.0, 0.0), (2.4, 0.6, 0.0), (2.6, 0.4, 1.570_796_4), (2.6, 0.0, 2.094_395_2)],
+            [(1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 0.5, 0.0)],
+        ];
+        let a = self.age.min(Self::LIFE);
+        let k = KEYS.windows(2).position(|w| a <= w[1]).unwrap_or(2);
+        let t = (a - KEYS[k]) as f32 / (KEYS[k + 1] - KEYS[k]) as f32;
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        TO.map(|v| (lerp(v[k].0, v[k + 1].0), lerp(v[k].1, v[k + 1].1), lerp(v[k].2, v[k + 1].2)))
+    }
 }
 
 impl T4Fight {
@@ -285,6 +367,9 @@ impl T4Fight {
         f.se = kumite_sim::data::load(&root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default();
         // (without it the CPU plays with no parameters: never by chance)
         f.cpu_data = Arc::new(kumite_sim::t4::cpu::Data::load(&root.join("t4/cpu.json")).map_err(|e| log::warn!("Tekken 4's CPU: {e:#}")).unwrap_or_default());
+        let events: kumite_sim::t4::CameraEvents = kumite_sim::data::load(&root.join("t4/camera.json")).map_err(|e| log::warn!("Tekken 4's event cameras: {e:#}")).unwrap_or_default();
+        f.camera_events = Arc::new(kumite_sim::t4::CameraEvents { floor: f.floor.clone(), ..events });
+        f.fight.camera_events = f.camera_events.clone();
         f.root = root.to_path_buf();
         f.effects = crate::t4fx::Effects::new(crate::t4fx::Data::load(root));
         for (k, c) in [(0, a.2), (1, b.2)] {
@@ -320,6 +405,10 @@ impl T4Fight {
             round: 1,
             wins: [0; 2],
             clock: ROUND_FRAMES,
+            rounds_to_win: ROUNDS_TO_WIN,
+            max_health: kumite_sim::t4::HEALTH,
+            start_health: [kumite_sim::t4::HEALTH; 2],
+            ended: [0; 2],
             rise: 0,
             root: PathBuf::new(),
             ui: Value::Null,
@@ -333,6 +422,9 @@ impl T4Fight {
             seed: 0,
             shot: None,
             practice: false,
+            damage: (0, 0),
+            marks: Vec::new(),
+            lines: [0; 3],
             show_loser: false,
             solo: false,
             walls: Arc::new([]),
@@ -341,6 +433,7 @@ impl T4Fight {
             swung: 0,
             cpu: None,
             cpu_data: Arc::default(),
+            camera_events: Arc::default(),
             effects: Default::default(),
             sparked: 0,
             stage: 0,
@@ -350,18 +443,29 @@ impl T4Fight {
         f
     }
 
-    /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: P1's root, facing and P2's root's distance
-    /// instead of the arena's start.
-    pub fn practice(&mut self, start: Option<([f32; 2], u16, f32)>) {
+    /// The fight as PRACTICE plays it: at once, P2 practice's dummy; `start`: where a PCSX2 state has them instead of the
+    /// arena's start.
+    pub fn practice(&mut self, start: Option<Start>) {
         let mut fight = {
             let this = &*self;
             let l = [&*this.lists[0], &*this.lists[1]];
             match start {
-                // (PCSX2's practice placement is root to root: the hips' distance that gives it)
-                Some((at, facing, dist)) => {
-                    let f = Fight::new(l, at, facing, dist, false);
-                    let roots = (f.p[1].root[0] - f.p[0].root[0]).hypot(f.p[1].root[1] - f.p[0].root[1]);
-                    Fight::new(l, at, facing, 2.0 * dist - roots, false)
+                // (a PCSX2 state: P1 at its root in its stance's frame, whose drift puts the hips a metre off on state
+                // 60; P2's hips where the state has them, in its stance's frame; its camera, else one restarted on them)
+                Some(Start { root, facing, frame, hips, camera, frame2 }) => {
+                    let mut f = Fight::new(l, root, facing, START, false);
+                    f.p[0].at_frame(frame);
+                    let p = &mut f.p[1];
+                    if frame2 != 0 {
+                        p.at_frame(frame2);
+                        p.pose(l[1]);
+                    }
+                    p.shift([hips[0] - p.hips[0], hips[1] - p.hips[2]]);
+                    match camera {
+                        Some((place, at, yaw, pitch)) => f.set_camera(place, at, yaw, pitch),
+                        None => f.restart_camera(l, eye_floor(this.floor.as_deref(), &f)),
+                    }
+                    f
                 }
                 None => Fight::new(l, this.start_root(), this.facing, START, false),
             }
@@ -370,14 +474,29 @@ impl T4Fight {
             self.on_spots(&mut fight);
         }
         fight.dummy = true;
+        fight.camera_events = self.camera_events.clone();
         fight.practice_camera();
         fight.set_walls(self.walls.clone());
         (self.fight, self.phase, self.practice) = (fight, Phase::Fight, true);
     }
 
+    /// PRACTICE as a PCSX2 trace starts it (t4eng14's ps/placed.py): the area's `spots`, each side at its stance's
+    /// `frames` (Christie's sways).
+    pub fn practice_trace(&mut self, spots: [f32; 4], frames: [u32; 2]) {
+        self.set_area(spots);
+        self.practice(None);
+        for (p, f) in self.fight.p.iter_mut().zip(frames) {
+            p.at_frame(f);
+        }
+    }
+
     fn start_fight(&self) -> Fight {
         let mut f = self.start_at(self.start_root(), self.facing, START);
         self.on_spots(&mut f);
+        // (0x1989D8: the carried health, 0 or past full health full)
+        for (p, h) in f.p.iter_mut().zip(self.start_health) {
+            p.health = if (1..=self.max_health).contains(&h) { h } else { self.max_health };
+        }
         f
     }
 
@@ -396,8 +515,7 @@ impl T4Fight {
             let r = f.p[1].root;
             f.p[1].shift([s[2] - r[0], s[3] - r[1]]);
         }
-        let fl = self.floor.as_deref();
-        f.restart_camera([&*self.lists[0], &*self.lists[1]], |p, was| fl.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was)));
+        f.restart_camera([&*self.lists[0], &*self.lists[1]], eye_floor(self.floor.as_deref(), f));
     }
 
     /// P1's facing as x / z.
@@ -424,17 +542,23 @@ impl T4Fight {
         let mut f = Fight::new(l, at, facing, dist, true);
         f.set_walls(self.walls.clone());
         f.practice_camera();
+        f.camera_events = self.camera_events.clone();
+        // (rand() runs on through the rounds; a new CPU's from the outcomes' seed)
+        f.rand = if self.cpu.is_some() && self.fight.cpu.is_none() { self.new_rand() } else { self.fight.rand.clone() };
         if let Some((sides, level)) = self.cpu {
-            // (rand() runs on through the rounds)
             let mut cpu = self.fight.cpu.as_deref().cloned().unwrap_or_else(|| self.new_cpu());
-            cpu.start([&f.p[0], &f.p[1]], l, level);
+            cpu.start(&mut f.rand, [&f.p[0], &f.p[1]], l, level);
             (f.cpu, f.cpu_sides, f.cpu_mode) = (Some(Box::new(cpu)), sides, level.mode);
         }
         f
     }
 
     fn new_cpu(&self) -> Cpu {
-        Cpu { data: self.cpu_data.clone(), rand: kumite_sim::t4::cpu::Rand { seed: self.seed, ..Default::default() }, ..Default::default() }
+        Cpu { data: self.cpu_data.clone(), ..Default::default() }
+    }
+
+    fn new_rand(&self) -> kumite_sim::t4::cpu::Rand {
+        kumite_sim::t4::cpu::Rand { seed: self.seed, ..Default::default() }
     }
 
     /// The CPU plays `sides` (none: players only) with the game at `level` (its mode, difficulty and stage): from
@@ -447,7 +571,8 @@ impl T4Fight {
         if self.fight.cpu.is_none() && self.cpu.is_some() {
             let l = [&*self.lists[0], &*self.lists[1]];
             let mut cpu = self.new_cpu();
-            cpu.start([&self.fight.p[0], &self.fight.p[1]], l, level);
+            self.fight.rand = self.new_rand();
+            cpu.start(&mut self.fight.rand, [&self.fight.p[0], &self.fight.p[1]], l, level);
             self.fight.cpu = Some(Box::new(cpu));
         }
         (self.fight.cpu_sides, self.fight.cpu_mode) = (sides, level.mode);
@@ -457,6 +582,8 @@ impl T4Fight {
     /// start).
     pub fn set_stage(&mut self, stage: usize) {
         self.stage = stage;
+        Arc::make_mut(&mut self.camera_events).stage = stage;
+        self.fight.camera_events = self.camera_events.clone();
         self.wind = crate::t4wind::Wind::load(&self.root, stage);
     }
 
@@ -503,7 +630,7 @@ impl T4Fight {
         let f = &self.shown().p[k];
         let ch = &self.characters[k];
         // (sample frame - 1 shows move frame f, 0x1833D0)
-        let (w, s) = (self.list(k).motion_of(f.mv), f.frame.saturating_sub(1));
+        let (w, s) = (self.list(k).motion_of(f.motion_move()), f.frame.saturating_sub(1));
         // (a move of the opponent's list: its motion on my bones)
         let lent = (self.cross && f.borrowed).then(|| self.clips[1 - k].get(&w)).flatten();
         let mut pose = match lent {
@@ -519,6 +646,28 @@ impl T4Fight {
         // roots' tracks only, as the rules' pose, the bones and the mesh drawn by them not (0x182CC8))
         let more = self.bones[k].first().and_then(|&n| pose.get(n)).map_or(Vec3::ZERO, |m| m.w_axis.truncate()) * (self.scale(k) - 1.0);
         let place = Mat4::from_scale_rotation_translation(Vec3::splat(1.0 / crate::UNITS), Quat::from_rotation_y(yaw), at / crate::UNITS) * Mat4::from_translation(more);
+        // the bones as the rules posed them (their look-at, 0x18B5E8, turns the body, neck and head after the motion's
+        // pose), the nodes under them carried along
+        let to_model = place.inverse() * Mat4::from_scale(Vec3::splat(1.0 / crate::UNITS)) * Mat4::from_translation(Vec3::Y * y);
+        let old = pose.clone();
+        let mut ruled = vec![false; pose.len()];
+        for (&n, m) in self.bones[k].iter().zip(f.mats().iter().skip(1)) {
+            if let (Some(p), Some(r)) = (pose.get_mut(n), ruled.get_mut(n)) {
+                (*p, *r) = (to_model * Mat4::from_cols_array_2d(m), true);
+            }
+        }
+        for n in 0..pose.len() {
+            let mut a = self.parents[k].get(n).copied().flatten();
+            while let Some(p) = a.filter(|&p| !ruled.get(p).copied().unwrap_or(true)) {
+                a = self.parents[k].get(p).copied().flatten();
+            }
+            if let (Some(false), Some(a)) = (ruled.get(n), a) {
+                let moved = pose.get(a).zip(old.get(a)).map(|(now, was)| *now * was.inverse());
+                if let (Some(d), Some(p)) = (moved, pose.get_mut(n)) {
+                    *p = d * *p;
+                }
+            }
+        }
         let place = if self.ground.is_empty() { place } else { crate::feet::plant_joints(ch, &[], LEGS, PELVIS, &mut pose, place, self.ground.as_chunks::<3>().0, y / crate::UNITS) };
         crate::t4rig::apply_helpers(&mut pose, &self.bones[k], &self.parents[k]);
         // the fingers by the hands' poses (file bones 54-68 the left, 69-83 the right mirrored per joint: 0x184028)
@@ -572,6 +721,11 @@ impl T4Fight {
         !self.shown().p[k].right
     }
 
+    /// Side `k`'s hit level +0x154.
+    pub fn level(&self, k: usize) -> u16 {
+        self.fight.p[k].level()
+    }
+
     /// One frame: each side's pad (screen directions).
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.sounds.clear();
@@ -582,7 +736,7 @@ impl T4Fight {
         let held = match self.phase {
             // (behind CONTINUE? too: the loser stays down through the count, PCSX2 story t4eng11 ksheet)
             Phase::Won(_) => true,
-            Phase::Result(Some(w), n) => self.wins[w] >= ROUNDS_TO_WIN && n >= self.list(w).motions.get(&self.list(w).motion_of(self.fight.p[w].mv)).map_or(u32::MAX, |m| m.frames),
+            Phase::Result(Some(w), n) => self.wins[w] >= self.rounds_to_win && n >= self.list(w).motions.get(&self.list(w).motion_of(self.fight.p[w].mv)).map_or(u32::MAX, |m| m.frames),
             _ => false,
         };
         if !matches!(self.phase, Phase::Replay(..)) && !held {
@@ -591,9 +745,7 @@ impl T4Fight {
             let bits = [0, 1].map(|k| if control { pad_bits(pads[k], k == 0) } else { 0 });
             let mut fight = std::mem::take(&mut self.fight);
             fight.cpu_control = control;
-            if let Some(fl) = self.floor.as_deref() {
-                fight.eye_floor(|p, was| fl.under(Vec3::new(p[0], 0.0, p[2]), was));
-            }
+            fight.eye_floor(eye_floor(self.floor.as_deref(), &fight));
             let hits;
             {
                 let this = &*self;
@@ -601,6 +753,26 @@ impl T4Fight {
                 hits = fight.step_lent(l, [&*this.lent[0], &*this.lent[1]], bits);
             }
             self.fight = fight;
+            let [d, base] = self.fight.taken[1].map(|v| v.unsigned_abs() as f32);
+            if d != 0.0 {
+                let mut percent = if base != 0.0 { d * 100.0 / base } else { 0.0 };
+                if self.fight.p[1].strong {
+                    self.lines[0] = 120;
+                }
+                // (a clean hit counts against 2 / 3 of the undiluted damage: 150 % for one that dealt it all)
+                if self.fight.p[1].clean && self.lists[0].word(self.fight.p[0].mv, 10).unwrap_or(0) & 0x20_0000 == 0 {
+                    (self.lines[1], self.fight.p[1].clean) = (120, false);
+                    let base = (base as i32 * 2 / 3) as f32;
+                    percent = if percent == 100.0 {
+                        150.0
+                    } else if base != 0.0 {
+                        d * 100.0 / base
+                    } else {
+                        0.0
+                    };
+                }
+                self.damage = (d as u32, percent as u32);
+            }
             self.move_sounds();
             self.hit_sounds(hits);
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
@@ -631,15 +803,30 @@ impl T4Fight {
 
     /// The effects a frame: the shown frame's new ones (the replay's again as it shows them), then each particle.
     fn step_effects(&mut self) {
+        // (a new mark shows its first look this frame)
+        self.lines = self.lines.map(|n| n.saturating_sub(1));
+        self.marks.retain_mut(|m| {
+            m.age += 1;
+            m.age < Mark::LIFE
+        });
         let count = self.shown().frames();
         if count != self.sparked {
             for k in 0..2 {
                 let y = self.floor_y(k);
                 let sparks = self.shown().p[k].sparks.clone();
+                // PRACTICE's level at a hit, a guard or a grab's touch (0x1A4780 / 0x1A485C -> 0x1AC2C0) by the attacker's
+                // +0x154, the guarded one's ring and burst dim
+                // shortcut: the PS2 asks +0x294 (ATTACK DATA, on by default) too; upgrade when the menu's settings reach it
+                if let Some(s) = sparks.iter().find(|s| s.hit && matches!(s.kind, 0 | 5 | 7)).filter(|_| self.practice) {
+                    let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
+                    self.marks.push(Mark { kind: Mark::kind(self.shown().p[1 - k].level()), at, guarded: s.kind == 5, age: 0 });
+                }
                 for s in sparks {
                     let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
                     if s.kind == kumite_sim::t4::Spark::DUST {
                         self.effects.dust(at, self.stage);
+                    } else if s.kind == kumite_sim::t4::Spark::WALL_HIT {
+                        self.lines[2] = 120;
                     } else if s.kind == kumite_sim::t4::Spark::WALL {
                         self.effects.wall(at, s.dir[0] as u16, self.lists[k].scale / 100.0);
                     } else if s.kind == kumite_sim::t4::Spark::ATTACK {
@@ -732,7 +919,7 @@ impl T4Fight {
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
-            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= ROUNDS_TO_WIN => w == k,
+            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win => w == k,
             _ => true,
         }
     }
@@ -934,7 +1121,7 @@ impl T4Fight {
                 Phase::Start(0)
             }
             Phase::Start(n) => {
-                let last = 2 * ROUNDS_TO_WIN - 1;
+                let last = 2 * self.rounds_to_win - 1;
                 if n == t("round_voice") {
                     let v = if self.round == last { self.ui["voices"]["final_round"].as_u64() } else { self.ui["voices"]["round_base"].as_u64().map(|b| b + u64::from(self.round) - 1) };
                     v.into_iter().for_each(|v| self.say(v));
@@ -963,7 +1150,7 @@ impl T4Fight {
                 self.clock = self.clock.saturating_sub(1);
                 // the K.O. table 0x30B998: 0 K.O., 1 TIME UP, 2 DOUBLE K.O., 3 PERFECT (the winner untouched)
                 // shortcut: GREAT (4) is never picked: its rule is not traced
-                let ko = |w: usize| if health[w] >= kumite_sim::t4::HEALTH { 3 } else { 0 };
+                let ko = |w: usize| if health[w] >= self.max_health { 3 } else { 0 };
                 match (health[0] <= 0, health[1] <= 0) {
                     (true, true) => Phase::Over(None, 2, 0),
                     (false, true) => Phase::Over(Some(0), ko(0), 0),
@@ -979,6 +1166,7 @@ impl T4Fight {
                     if let Some(w) = w {
                         self.wins[w] += 1;
                     }
+                    self.ended = health;
                     log::info!("Tekken 4 round {} over: winner {w:?}, health {health:?}, {} s left", self.round, self.clock / 60);
                     e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
                     e["se"].as_u64().into_iter().for_each(|v| self.se(v));
@@ -1000,7 +1188,7 @@ impl T4Fight {
             Phase::Replay(w, n) if (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
             Phase::Replay(w, _) => Phase::Result(w, 0),
             Phase::Result(w, n) => {
-                let won = w.filter(|&w| self.wins[w] >= ROUNDS_TO_WIN);
+                let won = w.filter(|&w| self.wins[w] >= self.rounds_to_win);
                 if n == 0 {
                     // both back in the stance where the next round starts, then each to its round move by the round's
                     // dispatcher (shortcut 0: PCSX2 traced both entering it on the result's first frame, the loser too:
@@ -1092,7 +1280,7 @@ impl T4Fight {
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
         match self.phase {
             // (a round's result looks at the loser getting up from behind it, the winner beyond: PCSX2 ref_vs 4:47)
-            Phase::Result(Some(k), _) if self.wins[k] < ROUNDS_TO_WIN => with(self.behind(1 - k)),
+            Phase::Result(Some(k), _) if self.wins[k] < self.rounds_to_win => with(self.behind(1 - k)),
             Phase::Intro(k, n) | Phase::Result(Some(k), n) => with(self.front(k, n)),
             Phase::Won(k) if self.show_loser => with(self.front(1 - k, 255)),
             Phase::Won(k) => with(self.front(k, 255)),
@@ -1103,7 +1291,13 @@ impl T4Fight {
                 let fov = 2.0 * (224.0 / 640.4927 * half(kumite_sim::t4::REPLAY_FOV) / half(50.0)).atan();
                 (Vec3::from(place) / crate::UNITS + Vec3::Y * ground, Vec3::from(at) / crate::UNITS + Vec3::Y * ground, Some(fov))
             }
-            _ => (aim + (eye - aim).normalize_or_zero() * dist, aim, None),
+            // (an event camera's own field of view against the fight's 50 degrees across)
+            _ => {
+                let fov = self.shown().view().2;
+                let half = |deg: f32| (deg.to_radians() / 2.0).tan();
+                let fov = (fov != kumite_sim::t4::FIGHT_FOV).then(|| 2.0 * (224.0 / 640.4927 * half(fov) / half(kumite_sim::t4::FIGHT_FOV)).atan());
+                (aim + (eye - aim).normalize_or_zero() * dist, aim, fov)
+            }
         }
     }
 
@@ -1234,6 +1428,100 @@ mod tests {
             }
             assert!(wrong.is_empty(), "{}: {wrong:#?}", l.name);
         }
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Marduk's throw in his Sample Combo 4 (row 77, camera code 0x1B) cuts to the
+    /// throw's event camera as PCSX2 (t4eng17/ps/m8_marduk.json, t4eng21/ps/m77.json: mode 3 from row frame 27, its shot
+    /// shown from frame 44: 4 m flat from the look-at, field of view 41-44; its end eased out from the throw's damage
+    /// (frame 110 of 780) over 50 frames, then held at no share till the partner's 781 ends: 164 frames of the shot,
+    /// +0x08, and mode 0 at row frame 207).
+    #[test]
+    fn marduks_throw_cuts_to_its_event_camera() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [17, 17], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let row = &l.rows[77];
+        let mut fight = Fight::new([l, l], [0.0; 2], 0, 900.0, false);
+        (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
+        fight.practice_camera();
+        fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+        let (mut code, mut shown, mut runs) = (None, vec![], vec![]);
+        for k in 1..=row.demo.len() + 200 {
+            fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+            if code.is_none() && fight.p[0].camera_code() == 0x1B {
+                code = Some(k);
+            }
+            if fight.event_camera() {
+                runs.push(k);
+            }
+            let (place, at, fov) = fight.view();
+            if fov != kumite_sim::t4::FIGHT_FOV {
+                shown.push((k, ((place[0] - at[0]).hypot(place[2] - at[2]), fov)));
+            }
+        }
+        let (Some(code), Some(&(first, (d, fov)))) = (code, shown.first()) else { panic!("no code 0x1B or no event camera: {shown:?}") };
+        eprintln!("code 0x1B at {code}, shown {first}..{:?} ({} frames), {d:.0} mm flat, fov {fov:.2}", shown.last().map(|s| s.0), shown.len());
+        assert!((16..=18).contains(&(first - code)) && (3990.0..4100.0).contains(&d) && (41.0..=44.0).contains(&fov), "{shown:?}");
+        // (the shot's frames from its first shown to the one that ends the slot, which PCSX2's +0x08 counts too)
+        let end = runs.last().copied().unwrap_or(0) + 1;
+        assert_eq!(end + 1 - first, 164, "shown {first}..{end}, {} of them with a share", shown.len());
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: an event's entry of flag 0x20 holds only over its arena's camera floor (0x21F824,
+    /// list 3, flag 0x8000): Christie's Rodeo Spin (row 125, code 0xA1) drawn onto its scripted entry 4 (flags 0x72)
+    /// shows entry 0's shot 15 on the Underground, which has no such floor (PCSX2 t4eng24_job/t33/christie_cam.json:
+    /// rand() from the traced seed picks entry 4, the slot shows id 15); without an arena given the entry runs.
+    #[test]
+    fn an_entry_off_the_camera_floor_falls_back_to_the_first() {
+        let Some(root) = pack() else { return };
+        let stage = kumite_assets::Stage::load(&root.join("t4/stage_08.glb")).unwrap();
+        let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = kumite_sim::Floor { triangles: mm(&stage.floor), rise: mm(&stage.t4_rise), cam: mm(&stage.t4_cam), ..Default::default() };
+        let id = |floor: Option<Arc<kumite_sim::Floor>>| {
+            let mut f = T4Fight::load(&root, [8, 8], [1, 1], floor, Arc::default()).unwrap();
+            f.set_stage(8);
+            let l = &*f.lists[0];
+            let row = &l.rows[125];
+            let mut fight = Fight::new([l, l], [0.0; 2], 0, 900.0, false);
+            (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
+            fight.practice_camera();
+            // (rand() past 60 of the entries' 90: entry 4)
+            fight.rand.replay.push_back((0x7000_0000, 0));
+            fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+            (1..=row.demo.len() + 60).find_map(|k| {
+                fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+                fight.event_id().map(|e| e.0)
+            })
+        };
+        assert_eq!((id(Some(Arc::new(floor))), id(None)), (Some(15), Some(280)));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: a chain throw's scripted camera eases in (0x219710, +0x20): King's Struggle
+    /// Combination (row 116) at its count 2 runs scripted camera 103 (code 0x6B; PCSX2's picks, the scripted entries),
+    /// its share (k - 1) / 60 at its frame +0x08 = k, 1 from 61, as PCSX2's (t4eng24_job/t33/king_chain2.json: 0 / 0 /
+    /// 0.017 / 0.15 / 0.483 / 0.983 / 1 at 0 / 1 / 2 / 10 / 30 / 60 / 61).
+    #[test]
+    fn a_chain_throws_scripted_camera_eases_in() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [3, 3], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let row = &l.rows[116];
+        let mut fight = Fight::new([l, l], [0.0; 2], 0, 1200.0, false);
+        // (PCSX2's picks, the scripted entries: its rand() is not ours here)
+        let mut events = (*f.camera_events).clone();
+        events.events.iter_mut().for_each(|e| e.retain(|e| e[2] >= 30));
+        (fight.dummy, fight.camera_events) = (true, Arc::new(events));
+        fight.practice_camera();
+        fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+        let mut shares = vec![];
+        for k in 1..=row.demo.len() + 200 {
+            fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+            if let Some((103, w)) = fight.event_id() {
+                shares.push(w);
+            }
+        }
+        let want: Vec<f32> = (0..63).map(|k: u16| (f32::from(k.saturating_sub(1)) / 60.0).min(1.0)).collect();
+        assert!(shares.len() > 63 && shares.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{shares:?}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the replay camera (0x21B760) stands behind the winner, 40 degrees off its back
@@ -1473,7 +1761,7 @@ mod tests {
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Steve's jab from 900 mm, a high (+0x154 0x412): Paul standing still guards it
     /// (his stance's +0xC8 0x1952 keeps 0x10 as a player's, PCSX2 VS: no damage), Paul holding forward (his walk, no
-    /// guard) takes its damage.
+    /// guard) takes its damage, which practice's DAMAGE line shows at 100 %.
     #[test]
     fn steves_jab_hits_and_is_guarded() {
         let Some(root) = pack() else { return };
@@ -1486,11 +1774,102 @@ mod tests {
             for t in 0..60 {
                 f.step([if t > 10 && t < 13 { jab } else { Pad::default() }, p2]);
             }
-            HEALTH - f.fight.p[1].health
+            (HEALTH - f.fight.p[1].health, f.damage)
         };
-        assert_eq!(dealt(Pad::default()), 0, "Paul standing still guards the high");
+        assert_eq!(dealt(Pad::default()), (0, (0, 0)), "Paul standing still guards the high");
         // (Paul on the right: forward is left)
-        assert!(dealt(Pad { left: true, ..Default::default() }) > 0, "Paul walking in takes it");
+        let (d, line) = dealt(Pad { left: true, ..Default::default() });
+        assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Lei's jabs on practice's dummy of +0x1A1 (setting 5, PCSX2 t4fx12 state 60), the
+    /// first out of reach: both others guarded, as PCSX2's: leaving Lei's guard reaction 692 (Lei's list) reads that
+    /// move's +0x28 there, not Steve's own 692 (a fall: its turn back), so Steve does not turn its back on Lei.
+    #[test]
+    fn the_dummy_guards_jab_after_jab() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [2, 16], [1, 1], None, Arc::default()).unwrap();
+        f.practice(None);
+        f.fight.p[1].auto_guard = true;
+        let mut kinds = Vec::new();
+        for t in 0..240 {
+            let jab = matches!(t % 80, 10..13);
+            f.step([Pad { buttons: u8::from(jab), ..Default::default() }, Pad::default()]);
+            kinds.extend(f.fight.p[1].sparks.iter().map(|s| s.kind).filter(|k| matches!(k, 0 | 5)));
+        }
+        assert_eq!(kinds, [5, 5]);
+        // (the guarded jab's mark: HIGH, gone after 60 frames)
+        assert!(f.marks.iter().all(|m| m.kind == 0 && m.guarded && m.age < Mark::LIFE), "{:?}", f.marks);
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's practice state 60 (t4fx11's sess11 runs, Shinjuku's fight frame) as
+    /// `--start` places it: the camera steps before the move steps (its jump as Lei leaves the stance is PCSX2's, a
+    /// frame after the switch), GUARD ALL holds back only over Lei's active frames (Steve's guard 692 runs its 29
+    /// frames, no walk back), and Steve's fall after Lei's d/f+2 lands with PCSX2's dust at its frame 48.
+    #[test]
+    fn state_60_plays_as_pcsx2() {
+        let Some(root) = pack() else { return };
+        let start =
+            Start { root: [-16348.85, 5907.54], facing: 50379, frame: 155, hips: [-17248.5, 5954.7], camera: Some(([-17283.5, 1000.4, 2009.5], [-17203.5, 1027.2, 6008.6], 32977, 70)), frame2: 19 };
+        let run = |button: u8, down: bool, guard: bool, frames: usize| {
+            let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
+            f.practice(Some(start));
+            f.fight.dummy_guards = guard;
+            let mut out = Vec::new();
+            for t in 0..frames {
+                let press = (10..13).contains(&t);
+                let p1 = Pad { buttons: if press { button } else { 0 }, down: press && down, right: press && down, ..Default::default() };
+                let back = Pad { left: f.on_left(1), right: !f.on_left(1), ..Default::default() };
+                let p2 = if guard && f.fight.p[0].level() & 0x10 != 0 { back } else { Pad::default() };
+                f.step([p1, p2]);
+                let (eye, _, _) = f.camera();
+                out.push((eye * 1000.0, f.fight.p[1].mv, f.fight.p[1].frame, f.fight.p[1].sparks.iter().filter(|s| s.kind == kumite_sim::t4::Spark::DUST).count()));
+            }
+            out
+        };
+        // (PCSX2's eye x / z at records 12 and 13, Lei's jab entered at 12)
+        let jab = run(1, false, true, 52);
+        for (k, x, z) in [(12, -17069.0, 1984.0), (13, -17178.0, 1951.0)] {
+            let e = jab[k - 1].0;
+            assert!((e.x - x).abs() < 5.0 && (e.z - z).abs() < 5.0, "record {k}: {e}");
+        }
+        assert_eq!((jab[47].1, jab[47].2), (692, 29), "the guard reaction runs to its frame 29");
+        assert_eq!(jab[50].1, 121, "then the stance, no walk back");
+        let launch = run(2, true, false, 80);
+        let dust: Vec<_> = launch.iter().enumerate().filter(|(_, r)| r.3 > 0).map(|(k, r)| (k + 1, r.2)).collect();
+        assert_eq!(dust, [(74, 48)], "the landing's dust at PCSX2's record 74, the fall's frame 48");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's Laboratory state 61 (t4fx13's sess13 lab_counter: Hwoarang's jab into Jin's
+    /// d/f+1): the counter hit's 6 (120 %) and COUNTER from record 24 (119 frames left), as PCSX2's HUD.
+    #[test]
+    fn a_counter_hit_shows_counter() {
+        let Some(root) = pack() else { return };
+        let start = Start { root: [-2107.9, 1.2], facing: 16381, frame: 42, hips: [-1081.8, 7.5], camera: Some(([-1602.3, 1000.3, 4000.5], [-1601.9, 1047.5, 0.8], 65535, 123)), frame2: 102 };
+        let mut f = T4Fight::load(&root, [6, 9], [3, 1], None, Arc::default()).unwrap();
+        f.practice(Some(start));
+        let mut seen = Vec::new();
+        for t in 0..30 {
+            // (the tables' pad k at step k + 1, as `--p1` / `--p2` give them)
+            let p1 = Pad { buttons: u8::from((13..16).contains(&t)), ..Default::default() };
+            let p2 = Pad { down: (9..13).contains(&t), left: (9..13).contains(&t), buttons: u8::from((11..13).contains(&t)), ..Default::default() };
+            f.step([p1, p2]);
+            seen.push((f.damage, f.lines[0]));
+        }
+        assert_eq!(seen[23], ((6, 120), 119), "record 24: {:?}", &seen[20..]);
+    }
+
+    /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha
+    /// by its end; the attacker's level picks HIGH / MIDDLE / LOW / !.
+    #[test]
+    fn a_mark_grows_and_fades_as_the_ps2s() {
+        let at = |age| Mark { kind: 0, at: Vec3::ZERO, guarded: false, age }.look();
+        assert_eq!(at(0), [(1.0, 1.0, 0.0), (1.0, 1.0, 0.0), (1.0, 1.0, 0.0)]);
+        assert_eq!(at(2)[0], (1.2, 0.6, 0.0));
+        assert_eq!(at(2)[1].0, 2.4);
+        let [ring, burst, label] = at(Mark::LIFE);
+        assert_eq!((ring.1, burst.1, label.1), (0.0, 0.0, 0.5));
+        assert_eq!([0x412, 0x217, 0x31F, 0x10F, 0x706, 0x800].map(Mark::kind), [0, 1, 2, 3, 4, 1]);
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`, `T4_PS2_TRACE=<a PCSX2 practice trace>` (t4eng14's ps/session.py, placed in the
@@ -1506,12 +1885,7 @@ mod tests {
         let floor = kumite_sim::Floor { triangles: stage.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
-        f.set_area(std::array::from_fn(|k| t["spots"][k].as_f64().unwrap() as f32));
-        f.practice(None);
-        // (each in its stance at the trace's first frame: Christie's sways)
-        for (p, fr) in f.fight.p.iter_mut().zip(t["frames"].as_array().into_iter().flatten()) {
-            p.at_frame(fr.as_u64().unwrap_or(1) as u32);
-        }
+        f.practice_trace(std::array::from_fn(|k| t["spots"][k].as_f64().unwrap() as f32), [0, 1].map(|k| t["frames"][k].as_u64().unwrap_or(1) as u32));
         let pads = crate::parse_script(t["script"].as_str().unwrap()).unwrap();
         let rows = t["rows"].as_array().unwrap();
         let (mut moves, mut lent, mut far, mut health) = ([0; 2], [0; 2], [0; 2], [0; 2]);
@@ -1524,13 +1898,13 @@ mod tests {
                 let ps = |j: usize| r[i * 5 + j].as_f64().unwrap();
                 let p = &f.fight.p[i];
                 let d = ((p.hips[0] - ps(2) as f32).powi(2) + (p.hips[2] - ps(3) as f32).powi(2)).sqrt();
-                // (a mirror match's lists are one: no side plays the other's)
-                let wrong = [p.mv != ps(0) as u32, ids[0] != ids[1] && p.borrowed != (ps(1) != 0.0), d > 50.0, p.health != ps(4) as i32];
+                // (a mirror match's lists are one: no side plays the other's; the move as +0xC0 points, effect 0x6E's)
+                let wrong = [p.motion_move() != ps(0) as u32, ids[0] != ids[1] && p.borrowed != (ps(1) != 0.0), d > 50.0, p.health != ps(4) as i32];
                 if wrong.iter().take(2).chain(wrong.get(3)).any(|&w| w) && moves.iter().chain(&health).sum::<u32>() < 40 {
                     eprintln!(
                         "frame {k} P{}: move {} / {}, lent {} / {}, hips {:?} / [{}, {}] ({d:.0} mm), health {} / {}",
                         i + 1,
-                        p.mv,
+                        p.motion_move(),
                         ps(0),
                         p.borrowed,
                         ps(1),
@@ -1578,5 +1952,28 @@ mod tests {
         assert!(lent, "Paul's guard reaction is from Steve's list");
         assert_eq!(f.fight.p[0].health, HEALTH, "Paul's guard does not hit Steve");
         assert!(!f.fight.p[1].borrowed && f.fight.p[1].mv == f.lists[1].stance(), "Paul back in his own stance: {}", f.fight.p[1].mv);
+    }
+
+    /// `OK_T4_PACK`: the drawn bones are the rules' (PCSX2 Hon-Maru, t4eng22): with the opponent 155 degrees behind,
+    /// the look-at turns Kazuya's head (game bone 4) off his stance's motion, and the drawn head turns with it.
+    #[test]
+    fn the_drawn_head_looks_at_the_opponent_behind() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [14, 14], [1, 1], None, Arc::default()).unwrap();
+        f.practice(None);
+        let turned = f.fight.p[0].facing.wrapping_add(0x6E00);
+        for _ in 0..60 {
+            (f.fight.p[0].facing, f.fight.p[0].yaw) = (turned, turned);
+            f.step([Pad::default(); 2]);
+        }
+        let p = &f.fight.p[0];
+        let (pose, place) = f.pose(0);
+        let n = f.bones[0][3];
+        let world = |m: Mat4| Mat4::from_scale(Vec3::splat(crate::UNITS)) * place * m;
+        let (drawn, rules) = (world(pose[n]), Mat4::from_cols_array_2d(&p.mats()[4]));
+        let clip = world(f.node_pose(0, f.lists[0].motion_of(p.mv), p.frame - 1)[n]);
+        eprintln!("head: drawn {drawn:?} rules {rules:?} motion {clip:?}");
+        assert!((drawn.w_axis - rules.w_axis).length() < 1.0 && (drawn.x_axis - rules.x_axis).length() < 1e-3, "the drawn head is the rules'");
+        assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
     }
 }

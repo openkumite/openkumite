@@ -257,11 +257,12 @@ impl MoveList {
     /// The hit record of move `m` that lands (0x1A4458): the first of its chain (block 2 from move +0x18:
     /// requirements, damage, reaction in block 0) whose requirements `pass`; whether its list tests the counter hit
     /// (0xE9, kept in the defender's +0x32C).
-    fn hit_record(&self, m: u32, pass: impl Fn(u16, u16) -> bool) -> Option<(u32, u32, bool)> {
+    fn hit_record(&self, m: u32, pass: impl Fn(u16, u16) -> bool) -> Option<(u32, u32, bool, bool)> {
         let first = self.word(m, 6).filter(|&h| h != 0)? as usize;
         self.moves.hits.iter().skip(first).take(16).find_map(|&[rq, damage, rx]| {
             let r = self.reqs(rq as usize);
-            r.iter().all(|&(c, p)| c & 0x8000 != 0 || pass(c, p)).then_some((damage, rx, r.iter().any(|r| r.0 == 0xE9)))
+            let has = |c| r.iter().any(|r| r.0 == c);
+            r.iter().all(|&(c, p)| c & 0x8000 != 0 || pass(c, p)).then_some((damage, rx, has(0xE9), has(0x18)))
         })
     }
 
@@ -445,12 +446,16 @@ pub struct Spark {
     pub kind: u8,
     pub at: [i32; 3],
     pub dir: [i32; 3],
+    /// The hit test's (0x1A46D0: practice's level mark 0x1AC2C0 follows), not a move's effect.
+    pub hit: bool,
 }
 
 impl Spark {
     pub const DUST: u8 = 0xFF;
     pub const ATTACK: u8 = 0xFE;
     pub const WALL: u8 = 0xFD;
+    /// A move's effect 0xA8 (0x1AC720): practice's WALL HIT line.
+    pub const WALL_HIT: u8 = 0xFC;
 }
 
 /// A mist particle (0x241160, updated by 0x240FD0): a segment from `start` (+0x20) to `tip` (+0x50), both moving by
@@ -597,7 +602,7 @@ pub struct Fighter {
     /// A throw's count (+0x14C: 1, 2.. the thrower's moves, -1, -2.. the partner's), the opponent's root, anchor,
     /// facing, count and body's turn at the frame's start, and a thrower's drift (+0x2BC frames of x, z: 0x1AF820).
     pair: i16,
-    opp_place: ([f32; 2], [f32; 2], u16, i16, u16),
+    opp_place: ([f32; 2], [f32; 2], u16, i16, u16, [u8; 2]),
     drift: (u16, [f32; 2]),
     /// The push-out moved me this frame (+0x6B0 not 0), and none this frame (+0x25E: the timed effect 0x56 with 0).
     pushed: bool,
@@ -618,6 +623,9 @@ pub struct Fighter {
     down: bool,
     /// My body's turn off the opponent (+0x80: +0x7E less +0x7C).
     off: i16,
+    /// The move whose motion mine plays (effect 0x6E, 0x1C2534: move p's record takes a copy of my move's but its motion
+    /// and becomes my move, +0xBC / +0xC0), to the next switch.
+    motion: Option<u32>,
     /// The camera's mode +0x168 (effect 0xBD; a switch clears it, 0x1A2A48): its weights 0x31A1F0.
     view: u16,
     opp_side: u16,
@@ -672,7 +680,13 @@ pub struct Fighter {
     /// Frames I cannot guard (+0x2C8: effect 0x49; 0x1B0D10 counts it down, an unguarded hit ends it); I was hit on the
     /// strong side this frame (+0x25A), and the opponent was, out of its counter window (requirement 0x59).
     nog: u16,
-    strong: bool,
+    /// Frames an attacker's turn follows me (+0x2C6: effect 0x4A, counted down by the update 0x1B0860; Xiaoyu's Rain
+    /// Dance 525 / 526 give 9), and the opponent's as my update reads it.
+    evade: u16,
+    opp_evade: u16,
+    pub strong: bool,
+    /// The record that hit me had a clean hit's requirement 0x18 (+0x32E, 0x1A4458).
+    pub clean: bool,
     opp_strong: bool,
     /// The move effect 0x69 gives the opponent (0x1A1D28) and the effects on its variables (0x29-0x2B, 0x3E-0x45).
     gives: Option<u16>,
@@ -684,12 +698,16 @@ pub struct Fighter {
     was_y: f32,
     swing: i32,
     struck_by: i16,
+    /// The stun +0x2C2 and the recovery +0x2C4 (requirements 0x51 / 0x52: both 0 / not): set by the reactions' and the
+    /// launch's switch (0x1A0DC0) and a throw partner's (0x1A0E20), counted down by the update (0x1B0A18).
+    stun: i16,
+    recover: i16,
     shortcut: u16,
     counter_rec: bool,
     /// The start frame +0x326 of a class 0x800 entry (effects 0x5D-0x62), the frames a launch holds my move at its
-    /// +0x1F (+0x148).
+    /// +0x1F (+0x148: -1 from a switch).
     start: u16,
-    hold: u16,
+    hold: i16,
     /// The break presses (0x19DBE0): 1 (+0x268), 2 (+0x269), 1 + 2 (+0x26A), kept while +0x179 (a list tested them,
     /// until the next switch) and one is set.
     breaks: [bool; 3],
@@ -846,6 +864,11 @@ fn in_quad(q: &[[f32; 3]; 4], n: [f32; 3], p: [f32; 3]) -> bool {
 pub const HEALTH: i32 = 165;
 
 impl Fighter {
+    /// The camera's mode +0x168 (its event cameras' code).
+    pub fn camera_code(&self) -> u16 {
+        self.view
+    }
+
     /// In the stance at its first frame, its root at `root` facing `facing`; `auto_guard` +0x1A1.
     pub fn new(l: &MoveList, root: [f32; 2], facing: u16, auto_guard: bool) -> Self {
         let c8 = l.word(l.stance(), 1).unwrap_or(0);
@@ -883,6 +906,16 @@ impl Fighter {
         [fr[0], fr[2], fr[3], fr[5]].map(|v| f32::from(v) * l.scale / 100.0)
     }
 
+    /// The move whose motion I play: effect 0x6E's, else my move (the record +0xC0 points at).
+    pub fn motion_move(&self) -> u32 {
+        self.motion.unwrap_or(self.mv)
+    }
+
+    /// The game bones' matrices of the last pose (mm, the fight's frame; columns: x, y, z axes and the place).
+    pub fn mats(&self) -> &[[[f32; 4]; 4]] {
+        &self.mats
+    }
+
     fn bone(&self, g: usize) -> [f32; 3] {
         self.bones.get(g).copied().unwrap_or(self.hips)
     }
@@ -896,8 +929,8 @@ impl Fighter {
     /// (0x183170), the look-at's body turn, the hips +0xE00 and +0x14 (the root plus track 0).
     /// The walls (0x1B8A10) hold the body off after the look-at ([`Fighter::hold_off`]).
     /// shortcut: the body on the floor (0x187808) is left out.
-    fn pose(&mut self, l: &MoveList) {
-        let (fr, turns) = l.sample_at(self.mv, self.frame_f(l) - 1.0);
+    pub fn pose(&mut self, l: &MoveList) {
+        let (fr, turns) = l.sample_at(self.motion_move(), self.frame_f(l) - 1.0);
         let s = l.scale / 100.0;
         let t1 = [fr[3], fr[4], fr[5]].map(|v| v * s);
         self.local = [fr[0] + fr[3], fr[2] + fr[5]];
@@ -905,7 +938,7 @@ impl Fighter {
         // (+0xA8 - 1 - 1, at least 0), its tracks 0 + 1 and the blend's pelvis offset as far as it is shown, by the facing
         if std::mem::take(&mut self.reroot) {
             // (+0xA8 less +0xCC / 4096 less 1, at least 0: played backward, the frame after; ok_tekken4_converter b4ffc11)
-            let (was, _) = l.sample_at(self.mv, (self.frame_f(l) - self.speed as f32 / 4096.0 - 1.0).max(0.0));
+            let (was, _) = l.sample_at(self.motion_move(), (self.frame_f(l) - self.speed as f32 / 4096.0 - 1.0).max(0.0));
             let b = &self.blend;
             let w = if b.mode != 0 && b.of > 0 { b.w as f32 / b.of as f32 } else { 0.0 };
             let t = [(was[0] + was[3]) * s + b.pelvis[0] * w, (was[2] + was[5]) * s + b.pelvis[2] * w];
@@ -913,7 +946,7 @@ impl Fighter {
             self.root = [self.hips[0] - t[0], self.hips[2] - t[1]];
         }
         // (0x1834E8) +0x20: +0x7E and track 2's yaw (0x1844D8)
-        self.turn20 = wrap_pi(angle(self.yaw) + Self::track2_yaw(l, self.mv, self.frame.saturating_sub(1)));
+        self.turn20 = wrap_pi(angle(self.yaw) + Self::track2_yaw(l, self.motion_move(), self.frame.saturating_sub(1)));
         self.blend_step(l);
         self.blend.dropped = 0.0;
         let flags = l.word(self.mv, 10).unwrap_or(0);
@@ -1213,9 +1246,10 @@ impl Fighter {
     /// 4 (as 2) from my frame at effect 0x70 to its move.
     fn blend_from(&mut self, l: &MoveList, mode: u8, n: i32) {
         // (a lent list's end or pending move may be the borrower's own: its stance after a reaction)
+        let (mv, motion) = (self.mv, self.motion_move());
         let at = |m: u32, k: i32| {
             let (l, m) = resolve(l, m);
-            let fr = l.sample(m, k.max(0) as u32);
+            let fr = l.sample(if m == mv { motion } else { m }, k.max(0) as u32);
             let keep = l.word(m, 10).unwrap_or(0) & 0x8000_0000 != 0;
             (locals(&l.skeleton, &fr, keep), [fr[3], fr[4], fr[5]].map(|v| f32::from(v) * l.scale / 100.0))
         };
@@ -1405,6 +1439,22 @@ impl Fighter {
         let dealing = l.hit_record(self.mv, |c, p| self.test(l, c, p)).is_some_and(|h| h.0 & 0x3FFF != 0 && h.0 >> 14 != 1);
         self.landing = dealing && (if first >= 3 { first - 3 } else { 1 }..=first).contains(&(f as i32));
         self.live = if a & 0xFF != 0 && (a & 0xFF..=a >> 8 & 0xFF).contains(&f) { self.volumes(l).len() } else { 0 };
+        // (0x1B0A18) the recovery counts down (0 on a hit), then the stun while the recovery is under 31
+        if self.recover != 0 {
+            self.recover = if self.struck_now { 0 } else { (self.recover - 1).max(0) };
+        }
+        if self.recover < 31 && self.stun != 0 {
+            self.stun = (self.stun - 1).max(0);
+        }
+        // (0x1B0998 -> 0x1B0DB4) a fall's landing: at my move's +0x1E (not frame 1), no launch hold (+0x148 -1), not
+        // homing (+0x181 2), hit (+0x173) not by side shortcut 5 (+0x158), my move of kind 14 or down: +0x263, dust at
+        // my hips (0x242458)
+        // shortcut: its gate 0x2167A0(0x40, side) (on for a plugged pad, 0x216248) is taken as on and the camera's
+        // shake 0x216E78 is left out
+        let kind = self.state() >> 11 & 0x1F;
+        if f != 1 && f == w >> 16 & 0xFF && self.hold == -1 && self.rooted != 2 && self.struck && self.shortcut != 5 && (kind == 14 || self.state() & 4 != 0) {
+            self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() });
+        }
         // (0x1B095C: +0x261 is set after the turn, 0x1AFBD0, which reads the frame before's; always with +0x15A)
         let counter = self.juggle != 0 || (w >> 8 & 0xFF..=w >> 16 & 0xFF).contains(&f);
         // 0x1B0B8C (+0x17F 0): a move of +0x28 bit 8 guards by the held direction, back (or neutral with +0x1A1)
@@ -1513,6 +1563,7 @@ impl Fighter {
             }
         }
         self.turn_body(l, to, off);
+        self.evade = self.evade.saturating_sub(1);
         self.counter = counter;
         // (0x1B0D5C) repeated side reactions end with my counter window or their frames
         self.sides.1 = if counter { 0 } else { (self.sides.1 - 1).max(0) };
@@ -1529,7 +1580,9 @@ impl Fighter {
     /// a total, then 7: every 5 frames of the active ones a turn to where it was seen over the next ones (0x1B014C); 8
     /// (a guarded reaction) toward it by the counter window's end; 9 (the stance's class 0xF) a share of the way to
     /// where it was seen; 11 (sidesteps, 0x1B0478) and 14-25 (sidewalks, 0x1B0534..) the facing too, re-rooted.
-    /// shortcut: the opponent's +0x2C6 cases, the CPU's mode 9 and the pivot on bone +0x160 are left out.
+    /// An attack before its motion's frame 9 against an opponent with +0x2C6 turns over the frames to its first active
+    /// one instead (mode 13), mode 4 not at all.
+    /// shortcut: the CPU's mode 9 and the pivot on bone +0x160 are left out.
     fn turn_body(&mut self, l: &MoveList, to: u16, off: i16) {
         let a = l.word(self.mv, 12).unwrap_or(0);
         let (first, last, f) = ((a & 0xFF) as i32, (a >> 8 & 0xFF) as i32, self.frame as i32);
@@ -1595,6 +1648,16 @@ impl Fighter {
                     self.turn = 7;
                 }
             }
+            // (0x1AFCA0) an attack (+0x17D) before its motion's frame 9 against an opponent with +0x2C6: the body turns
+            // to it over the frames to the first active one, 14 degrees a frame at most (+0x2BE / +0x2C0), mode 13
+            2 | 3 | 5 | 6 if self.opp_evade != 0 && !self.volumes(l).is_empty() && k < 9 => {
+                let target = if matches!(self.turn, 5 | 6) { to.wrapping_add(0x8000) } else { to };
+                self.turn_left = (first - f).max(1) as i16;
+                self.turn_step = (target.wrapping_sub(yaw) as i16 / self.turn_left).clamp(-0x9F4, 0x9F4);
+                self.turn = 13;
+            }
+            // (0x1B0034) mode 4 does not turn then
+            4 if self.opp_evade != 0 && !self.volumes(l).is_empty() => {}
             2..=6 if self.turn != 4 || self.turn_left == 0 => {
                 let target = if matches!(self.turn, 5 | 6) { to.wrapping_add(0x8000) } else { to };
                 let d = |near: i32, far: i32| {
@@ -1672,6 +1735,11 @@ impl Fighter {
         self.struck_now
     }
 
+    /// My hit level +0x154 (0x412 high, 0x217 mid, 0x10F low).
+    pub fn level(&self) -> u16 {
+        self.level
+    }
+
     /// My move on from frame `f` (its frame clocks +0xAC / +0x9A with it): a trace's first frame of the stance.
     pub fn at_frame(&mut self, f: u32) {
         self.frame = f;
@@ -1682,7 +1750,7 @@ impl Fighter {
     /// pending.
     pub fn play(&mut self, l: &MoveList, m: u32) {
         (self.pend, self.pend_end, self.by_end, self.react, self.borrowed) = (None, None, 0, None, false);
-        self.enter(l, m, 0, 1);
+        self.enter(l, l, m, 0, 1);
         self.pose(l);
     }
 
@@ -1709,9 +1777,11 @@ impl Fighter {
     /// 6-9 (0x1A3308, throws 0x240 / 0x2C0), the root by [`switch_root`] (a throw's by the opponent), a launch (class
     /// 0x2000), the root's height, the turn mode by its class (0x1A3A40), the class's pushback.
     /// shortcut: classes 0x1C0 / 0x200 (+0x78) and 0x280 (+0x290) are left out; upgrade with reversals and walls.
-    fn enter(&mut self, l: &MoveList, to: u32, opt: u32, frame: u32) {
+    /// `was`: the list my move is in (a lent reaction's leaving into my own reads the reaction's words there).
+    fn enter(&mut self, was: &MoveList, l: &MoveList, to: u32, opt: u32, frame: u32) {
         let (l, to) = self.home(l, to);
-        let old = self.mv;
+        let (old, old_motion) = (self.mv, self.motion_move());
+        self.motion = None;
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
         self.pend = None;
@@ -1741,9 +1811,9 @@ impl Fighter {
             (self.yaw, self.facing) = (self.yaw.wrapping_sub(0x8000), self.facing.wrapping_sub(0x8000));
             self.turn20 = wrap_pi(self.turn20 + std::f32::consts::PI);
         }
-        let back = matches!(by_end, 3 | 4) && l.word(old, 10).unwrap_or(0) & 0x4000_0000 != 0;
+        let back = matches!(by_end, 3 | 4) && was.word(old, 10).unwrap_or(0) & 0x4000_0000 != 0;
         if back && opt & 0x3C00 != 0x1C00 {
-            let t = (l.word(old, 4).unwrap_or(0) >> 16) as u16;
+            let t = (was.word(old, 4).unwrap_or(0) >> 16) as u16;
             self.yaw = self.yaw.wrapping_sub(t);
             self.facing = self.yaw;
             self.turn20 = wrap_pi(self.turn20 - wrap_pi(f32::from(t as i16) * std::f32::consts::TAU / 65535.0));
@@ -1755,7 +1825,7 @@ impl Fighter {
         if !matches!(opt & 0x3C0, 0x240 | 0x2C0) && !back && l.word(to, 10).unwrap_or(0) & 0x200 == 0 {
             // (wrapped into 0..2 pi, 65535 a turn)
             let tau = std::f32::consts::TAU;
-            let d = (Self::track2_yaw(l, old, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
+            let d = (Self::track2_yaw(was, old_motion, self.frame) - Self::track2_yaw(l, to, frame.saturating_sub(1))).rem_euclid(tau);
             self.yaw = self.yaw.wrapping_add((d * 65535.0 / tau) as i32 as u16);
         }
         // the facing by the option's bits 6-9 (0x1A3308), before the root
@@ -1785,7 +1855,7 @@ impl Fighter {
                 self.facing = self.yaw;
             }
             0x2C0 if flags & 0x40 != 0 => {
-                self.yaw = self.yaw.wrapping_sub((l.word(old, 4).unwrap_or(0) >> 16) as u16);
+                self.yaw = self.yaw.wrapping_sub((was.word(old, 4).unwrap_or(0) >> 16) as u16);
                 self.facing = self.yaw;
             }
             _ => {}
@@ -1796,7 +1866,7 @@ impl Fighter {
         if opt & 0x3C00 == 0x1C00 && !chain {
             self.drift.0 = 0;
         }
-        if !chain || flags & 0x40 != 0 || l.word(old, 10).unwrap_or(0) & 0x100 != 0 {
+        if !chain || flags & 0x40 != 0 || was.word(old, 10).unwrap_or(0) & 0x100 != 0 {
             self.root = switch_root(class0, self.root, self.anchor, hips, tracks, frame, self.facing);
         }
         // (0x1A3924) a throw's class 0x1800 entry, the first or one into a move of +0x28 bit 6: 0x1A1320 puts the root by
@@ -1815,7 +1885,7 @@ impl Fighter {
                 root
             };
         }
-        (self.mv, self.frame, self.done, self.opt, self.hold, self.came) = (to, frame, false, opt, 0, self.code);
+        (self.mv, self.frame, self.done, self.opt, self.hold, self.came) = (to, frame, false, opt, -1, self.code);
         (self.timed, self.time, self.ticks, self.switched, self.down) = (frame - 1, (0, 1), 1, true, false);
         self.level = l.word(to, 2).unwrap_or(0) as u16;
         (self.other, self.view, self.with_pair) = ((None, 1, 1), 0, (true, false));
@@ -1824,7 +1894,7 @@ impl Fighter {
         self.mark = [self.opp_hips[0] as i32, self.opp_hips[2] as i32];
         // (0x1A2CB0) +0x25F: another motion, or taken by a reaction (+0x178 = 1) or an early end (3); kept from the last
         // switch when no frame step came between (0x1A2878 clears it)
-        self.new_motion |= matches!(by_end, 1 | 3) || l.word(old, 0) != l.word(to, 0);
+        self.new_motion |= matches!(by_end, 1 | 3) || was.word(old, 0) != l.word(to, 0);
         self.clock[2] = if self.new_motion { 0x1000 } else { frame as i32 * 0x1000 };
         // (0x1A3880..0x1A390C) classes 0x400 (not taken by a move's early end) / 0xC00 / 0x1000 without bit 16 re-root at
         // the pose (+0x198)
@@ -1839,13 +1909,14 @@ impl Fighter {
         (self.rooted, self.guard_win) = (u8::from(opt & 0x3C00 == 0x2000), u8::from(opt & 0x3C00 == 0x1400));
         if opt & 0x3C00 == 0x2000 {
             self.juggle = self.juggle.wrapping_add(1);
-            self.launch(l, old);
+            self.stunned(was, l, old, to);
+            self.launch(was, l, old);
         }
         // (0x1A37A4, after the launch) facing class 0x300: where the opponent was seen (+0x8A), less the reaction
         // record's direction (+0x338 +0x1C) when the old move has +0x28 bit 2; the body keeps its turn
         if opt & 0x3C0 == 0x300 {
             let dir = self.rec.get(0x1C..0x1E).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-            let down = l.word(old, 10).unwrap_or(0) & 4 != 0;
+            let down = was.word(old, 10).unwrap_or(0) & 4 != 0;
             self.facing = self.seen.wrapping_sub(if down { dir } else { 0 });
         }
         // the root's height (0x1A3198): into a move of +0x28 bit 27 (in the air) it is the hips', out of one 0
@@ -1901,6 +1972,11 @@ impl Fighter {
             }
             // (0x1A40C8) the reactions: no turn of their own (+0x2BE / +0x2C0 = 0), the record's turned the facing and body
             0x18..=0x1E => {
+                self.stunned(was, l, old, to);
+                // (0x1A3FAC) class 0x19 then clears the stun
+                if opt & 0x3F == 0x19 {
+                    self.stun = 0;
+                }
                 self.side_reaction(l, opt, to);
                 12
             }
@@ -1914,6 +1990,17 @@ impl Fighter {
             }
             _ => 0,
         };
+        // (0x1A40FC) class 0x1F
+        if opt & 0x3F == 0x1F {
+            self.stunned(was, l, old, to);
+        }
+        // (0x1A4234) a throw partner's recovery (0x1A0E20): the thrower's taken move's +0x1F and my move's frames, or
+        // its frames, at most 300; the stun kept within 0x22..0x42
+        if opt & 0x3C00 == 0x1C00 {
+            let [hold, n] = self.opp_place.5;
+            let r = if hold != 0 { i16::from(hold) + i16::from(l.len(to) as u8) } else { i16::from(n) };
+            (self.recover, self.stun) = (r.min(300), self.stun.clamp(0x22, 0x42));
+        }
         // (0x1A41D4, after the turn) a throw's count
         self.pair = match opt & 0x3C00 {
             0x1800 => self.pair.max(0) + 1,
@@ -1936,7 +2023,7 @@ impl Fighter {
     /// 0x30B550 over the floor) in its frames (0x30B560) or later; airborne +0x26F; with the counter-hit record
     /// (+0x32C) the record's pushback and turn, else a float (+0x270) pushed straight away (table 0x30B540).
     /// shortcut: the floor's height under the hips taken as 0 (the fight's floor is the game's); upgrade with it.
-    fn launch(&mut self, l: &MoveList, old: u32) {
+    fn launch(&mut self, was: &MoveList, l: &MoveList, old: u32) {
         const HEIGHT: [i32; 6] = [440, 550, 436, 436, 436, 436];
         const FRAMES: i32 = 37;
         let n = f32::from(self.juggle as i16) - 1.0;
@@ -1959,7 +2046,7 @@ impl Fighter {
             f = (FRAMES - t + 1).max(1);
         }
         // the same motion: from the frame (1) on
-        if l.word(old, 0) == l.word(self.mv, 0) && (1 - f).abs() < 10 {
+        if was.word(old, 0) == l.word(self.mv, 0) && (1 - f).abs() < 10 {
             t += f - 1;
             f = 1;
         }
@@ -2273,7 +2360,7 @@ impl Fighter {
         (self.time, self.new_motion, self.switched) = ((self.time.1, (self.clock[1] >> 12).max(0) as u32), self.new_motion && due.is_some(), false);
         self.ticks += 1;
         match due {
-            Some((to, opt, _)) if given.is_some() => self.enter(given.map_or(l, |g| g.0), to, opt, 1),
+            Some((to, opt, _)) if given.is_some() => self.enter(l, given.map_or(l, |g| g.0), to, opt, 1),
             Some((to, opt, wait)) => self.take(l, to, opt, wait),
             None if self.hold > 0 && self.frame == l.word(self.mv, 7).unwrap_or(0) >> 24 => self.hold -= 1,
             None => {
@@ -2292,14 +2379,29 @@ impl Fighter {
                         self.effect(l, c & 0x7FFF, p);
                     }
                     self.code = to;
-                    let (l, to) = self.home(l, l.dest(to));
-                    let at = if opt & 0x3C00 == 0x800 { self.start_at(l, to, n) } else { 1 };
+                    let (h, to) = self.home(l, l.dest(to));
+                    let at = if opt & 0x3C00 == 0x800 { self.start_at(h, to, n) } else { 1 };
                     // (0x1A22CC: the end entry's bits 14-17 kept)
                     self.by_end = 4;
-                    self.enter(l, to, self.option(l, to, opt, n), at);
+                    self.enter(l, h, to, self.option(h, to, opt, n), at);
                 }
             }
         }
+    }
+
+    /// 0x1A0DC0 at a reaction's or a launch's switch: the stun +0x2C2 = half of it plus the hit's damage +0x286, 0x42 at
+    /// most (0 when the old move has +0x28 bit 2), the recovery +0x2C4 = the new move's frame count (a byte).
+    fn stunned(&mut self, was: &MoveList, l: &MoveList, old: u32, to: u32) {
+        let down = was.word(old, 10).unwrap_or(0) & 4 != 0;
+        self.stun = if down { 0 } else { (self.stun / 2).wrapping_add(self.struck_by).min(0x42) };
+        self.recover = i16::from(l.len(to) as u8);
+    }
+
+    /// The taken entry's move +0x334 (a due throw's, the pending entry's, else my move): its +0x1F and its frame count
+    /// +0x1C (a byte), for a throw partner's recovery (0x1A0E20).
+    fn taken(&self, l: &MoveList, due: Option<u32>) -> [u8; 2] {
+        let m = due.or(self.pend.map(|p| p.0)).unwrap_or(self.mv);
+        [(l.word(m, 7).unwrap_or(0) >> 24) as u8, l.len(m) as u8]
     }
 
     /// The move a class 0x1800 entry due at this step goes to: the pending entry's, or at the motion's end its end entry's
@@ -2320,8 +2422,9 @@ impl Fighter {
     /// The pending entry due (0x1A2740): option 0x400 (0x800 on the same motion) goes on from this move's frame, class
     /// 0x800 at its start frame (an early end's too), else frame 1.
     fn take(&mut self, l: &MoveList, to: u32, opt: u32, wait: u32) {
+        let was = l;
         let (l, to) = self.home(l, to);
-        let same = l.word(to, 0) == l.word(self.mv, 0);
+        let same = l.word(to, 0) == was.word(self.mv, 0);
         let keep = opt & 0x400 != 0 || opt & 0x800 != 0 && same;
         let end = self.pend_end.take().is_some();
         self.pend = None;
@@ -2341,7 +2444,7 @@ impl Fighter {
             1
         };
         let o = self.option(l, to, opt, wait);
-        self.enter(l, to, if end { o & !0x3FFF | o & 0x3FF | 0x800 } else { o }, at);
+        self.enter(was, l, to, if end { o & !0x3FFF | o & 0x3FF | 0x800 } else { o }, at);
     }
 
     /// The option +0x324 a taken entry leaves (0x1A0D00; `wait` +0x322, the frame the entry waits for): a class 0x400
@@ -2544,7 +2647,9 @@ impl Fighter {
         let v = |k: u16| self.var.get(usize::from(k)).copied().unwrap_or(0);
         let me = l.character;
         match c {
-            0 | 0x5D | 0x76 | 0xD2 | 0x51 | 0xBC..=0xC2 => true,
+            0 | 0x5D | 0x76 | 0xD2 | 0xBC..=0xC2 => true,
+            0x51 => self.stun == 0 && self.recover == 0,
+            0x52 => self.stun != 0 || self.recover != 0,
             // the early end's walk (0x1A20E0: gp-0x6AA4 = 1, gp-0x6AA0 = the end entry) or not; my frame from the end
             // entry's window start - p to its end, playing forward (0x1B7294; true outside that walk)
             0x6B => self.early.is_some(),
@@ -2663,10 +2768,12 @@ impl Fighter {
             0x70..=0x75 => self.contact.get(usize::from(c - 0x70)).is_some_and(|&b| if p == 0x10 { b != 0 } else { u16::from(b) & p != 0 }),
             // (0x1B65FC) my +0x40: p 7 also 0x12, p 0x13 also 8
             0x77 => me == p || p == 7 && me == 0x12 || p == 0x13 && me == 8,
-            // (0x1B6658..) the opponent's +0x40 == / != p; my +0x42 == p (+0x42 taken as +0x40: they differ for 0xB / 0x11 only)
-            0x79 => self.opp_char == p,
-            0x7A => self.opp_char != p,
+            // (0x1B6658..) the opponent's +0x40 == / != p; my / the opponent's +0x42 == / != p (+0x42 taken as +0x40: they
+            // differ for Miharu 0x12 / 7, Eddy 0x13 / 8 and Combot 0 / 0x12 only, none of them the lists' p 4 / 0xE)
+            0x79 | 0x7D => self.opp_char == p,
+            0x7A | 0x7E => self.opp_char != p,
             0x7B => me == p,
+            0x7C => me != p,
             0x7F => p == 0,
             0xC6 | 0xC7 => p == 0,
             0x8A..=0x90 => v(c - 0x8A) >= p,
@@ -2689,7 +2796,15 @@ impl Fighter {
             // the opponent's pushback: my last record (0x1C26E8, as it is now: a 0x73 after it changes mine only)
             0x7A => return self.gives_var.extend(self.push_rec.and_then(|r| u16::try_from(r).ok()).map(|r| (c, r))),
             0x49 => return self.nog = p,
+            0x4A => return self.evade = p,
+            // (0x1C23C8) the walls' heading +0x2B4 = my body turn +0x20 (as 0x1A568C reads it) + p: King's 1070 (0x8000)
+            // takes 1071 at the wall it is swung into
+            0x5B => {
+                let t = if self.turn20 < 0.0 { self.turn20 + std::f32::consts::TAU } else { self.turn20 };
+                return self.pushed_to = ((t * 10430.378) as i32 as u16).wrapping_add(p);
+            }
             0x54 => return self.level = p,
+            0xA8 => return self.sparks.push(Spark { kind: Spark::WALL_HIT, ..Spark::default() }),
             // the hands: 0xAD both, 0xAE the right, 0xAF the left to pose p >> 8 over p & 0xFF frames; 0xB0 both back
             0xAD..=0xB0 => {
                 for (k, to) in self.hand_to.iter_mut().enumerate() {
@@ -2733,6 +2848,7 @@ impl Fighter {
             // the motion to blend into (0x1C25C0..0x1C25E8); the motion speed +0xCC (0x1C25EC)
             0x6F => self.other.1 = p,
             0x70 => self.other.0 = Some((l.dest(u32::from(p)), self.frame)),
+            0x6E => self.motion = Some(l.dest(u32::from(p))),
             0x71 => self.other.2 = p,
             0x6A => self.speed = i32::from(p as i16),
             0x6B => self.speed = self.speed.wrapping_add(i32::from(p as i16)),
@@ -2754,7 +2870,7 @@ impl Fighter {
             // (0x1C267C: +0x2B2 only); airborne +0x26F = p with the juggle's speeds cleared (0x1C2770); the root p over
             // the floor under the hips, the hips with it (0x1C280C)
             // shortcut: the floor's height 0 (the fight's floor is the game's)
-            0x4B => self.hold = p,
+            0x4B => self.hold = p as i16,
             0x4D => self.with_pair.0 = p as u8 != 0,
             0x4E => self.with_pair.1 = p as u8 != 0,
             0x4F => self.no_parry = p as u8 != 0,
@@ -2766,9 +2882,9 @@ impl Fighter {
                 (self.hips[1], self.y) = (self.hips[1] + y - self.y, y);
             }
             // dust about my hips on the floor (0x1C1F60: 0x242458; the sound 0x221880 not yet)
-            0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] }),
+            0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() }),
             // a wall's dust across it about my hips (0x1C1FA0: 0x242628 by the touched wall's angle +0x290)
-            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0] }),
+            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0], ..Spark::default() }),
             // the effects at bone p (0x1C1770..0x1C18F0, table 0x30C970): 0x0E a hit's (kinds 0, 1), 0x0F kinds 7, 8,
             // 0x10 kind 9 (the dust), 0x11 kind 5 (a guard's); 0x1B kind p & 0xFF at bone p >> 8; no direction
             // shortcut: 0x10's floor test (0x186C28 by the bone 0x10 / 0x14), 0x1A's point (0x1A8B88) and 0x0C / 0x0D's
@@ -2784,7 +2900,7 @@ impl Fighter {
                 // (a move effect's bone: past the helper points none)
                 if bone < 0x6F {
                     let at = self.point(l, bone as u8, [0; 3]);
-                    self.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir: [0; 3] }));
+                    self.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, ..Spark::default() }));
                 }
             }
             _ => {}
@@ -2802,6 +2918,8 @@ pub struct Fight {
     count: u32,
     /// P2 is practice's dummy, its pad its own (0x19F704 -> 0x19E960): it gets up when down.
     pub dummy: bool,
+    /// The dummy's pad is its guard (STAND GUARD 0x19EBC4, GUARD ALL 0x19ECD0): held only over P1's attack.
+    pub dummy_guards: bool,
     /// The fight camera ([`Camera`], from practice's restart 62 frames before the start) and whether its screen side
     /// mirrors P1's pad (practice's rows: P1's side's pads, right is forward); else the caller gives each side's pad and
     /// screen side ([`Fighter::right`]) by its own camera.
@@ -2813,6 +2931,14 @@ pub struct Fight {
     pub cpu_sides: [bool; 2],
     pub cpu_control: bool,
     pub cpu_mode: i32,
+    /// The game's one rand() (0x2A3178): the CPU's and the event cameras' draws.
+    pub rand: cpu::Rand,
+    /// The event cameras' table and the one running ([`EventCamera`]).
+    pub camera_events: std::sync::Arc<CameraEvents>,
+    event: Option<EventCamera>,
+    /// Each side's damage taken this frame (+0x29A: the hits' dealt and the throws') and the same undiluted (+0x298:
+    /// the hits' slot damage +0x24), both cleared every frame (0x1A6E60): practice's DAMAGE line (0x1ACBA0).
+    pub taken: [[i32; 2]; 2],
 }
 
 impl Fight {
@@ -2843,12 +2969,27 @@ impl Fight {
             settle(&mut a, l[0], k, b.bone(3));
             settle(&mut b, l[1], k, a.bone(3));
             if k < 62 {
-                cam.step((&a, l[0]), (&b, l[1]), k == 61);
+                cam.step((&a, l[0]), (&b, l[1]), k == 61, None);
             }
         }
         // (where each sees the other from the start: the turn modes' +0x7C)
         (a.to, b.to) = (angle_to(a.hips, b.hips), angle_to(b.hips, a.hips));
-        Fight { p: [a, b], count: 0, dummy: false, cam, sides: false, cpu: None, cpu_sides: [false; 2], cpu_control: false, cpu_mode: 0 }
+        Fight {
+            p: [a, b],
+            count: 0,
+            dummy: false,
+            dummy_guards: false,
+            cam,
+            sides: false,
+            cpu: None,
+            cpu_sides: [false; 2],
+            cpu_control: false,
+            cpu_mode: 0,
+            rand: cpu::Rand::default(),
+            camera_events: Default::default(),
+            event: None,
+            taken: [[0; 2]; 2],
+        }
     }
 
     /// The arena's walls (fight space, mm) for both fighters.
@@ -2870,10 +3011,16 @@ impl Fight {
     pub fn restart_camera(&mut self, l: [&MoveList; 2], under: impl Fn([f32; 3], f32) -> f32) {
         let mut cam = Camera { w: 0.06, ..Camera::default() };
         for k in 0..62 {
-            cam.step((&self.p[0], l[0]), (&self.p[1], l[1]), k == 0);
+            cam.step((&self.p[0], l[0]), (&self.p[1], l[1]), k == 0, None);
             cam.eye_floor = under(cam.place, cam.eye_floor);
         }
         self.cam = cam;
+    }
+
+    /// The fight camera as a PCSX2 state has it (0x1CCC040: place, look-at, yaw +0x2C, pitch +0x28), past its first 60
+    /// frames (+0x48 = 120) at the weight 0.06.
+    pub fn set_camera(&mut self, place: [f32; 3], at: [f32; 3], yaw: u16, pitch: i32) {
+        self.cam = Camera { place, at, yaw, pitch, w: 0.06, frames: 120, ..std::mem::take(&mut self.cam) };
     }
 
     /// The floor under the fight camera's eye (+0x44, 0x218F10) its pitch looks over: `under` the floor's height under
@@ -2883,9 +3030,52 @@ impl Fight {
         self.cam.eye_floor = under(self.cam.place, self.cam.eye_floor);
     }
 
-    /// The fight camera's place and the point it looks at (mm, the fight's floor at 0).
+    /// The camera's place and the point it looks at (mm, the fight's floor at 0): the fight camera's under an event
+    /// camera's share.
     pub fn camera(&self) -> ([f32; 3], [f32; 3]) {
-        (self.cam.place, self.cam.at)
+        let (place, at, _) = self.view();
+        (place, at)
+    }
+
+    /// [`Fight::camera`] and its field of view (degrees across).
+    pub fn view(&self) -> ([f32; 3], [f32; 3], f32) {
+        let fight = (self.cam.place, self.cam.at, FIGHT_FOV);
+        self.event.as_ref().map_or(fight, |e| e.over(fight))
+    }
+
+    /// The camera manager's event slot a frame (0x21EFC0: the slot's mode, then the director 0x21F998 while none runs
+    /// or it ends).
+    /// shortcut: one slot (the PS2 keeps three, the older fading out under the newer)
+    fn events(&mut self, l: [&MoveList; 2]) {
+        let mut rand = std::mem::take(&mut self.rand);
+        let mut ev = self.event.take();
+        if let Some(e) = ev.as_mut() {
+            let on = e.step(self, l, self.cam.eye_floor, &mut rand);
+            self.cam.cut |= std::mem::take(&mut e.restart);
+            if !on {
+                ev = None;
+            }
+        }
+        if ev.as_ref().is_none_or(|e| e.ending != 0) {
+            if let Some(n) = EventCamera::pick(self, l, &mut rand) {
+                ev = Some(n);
+            }
+        }
+        // (a scripted camera running places the fight camera at once each frame, 0x217D58)
+        self.cam.cut |= ev.as_ref().is_some_and(|e| e.script.is_some());
+        (self.event, self.rand) = (ev, rand);
+    }
+
+    /// An event camera runs (the camera manager's slot mode not 0), shown or not (its share 0 at its end's last frames
+    /// while a fighter is still in the throw).
+    pub fn event_camera(&self) -> bool {
+        self.event.is_some()
+    }
+
+    /// The running event camera's id (+0x04: a shot under 30, from 30 scripted camera id - 30) and its share of the
+    /// picture (+0x88).
+    pub fn event_id(&self) -> Option<(u16, f32)> {
+        self.event.as_ref().map(|e| (e.id, e.w))
     }
 
     /// The frames run since the fight started.
@@ -2907,13 +3097,24 @@ impl Fight {
         for f in &mut self.p {
             f.sparks.clear();
         }
-        let places = self.p.each_ref().map(|f| (f.hips, (f.root, f.anchor, f.facing, f.pair, f.yaw)));
+        let l0 = lists(&self.p);
+        // the cameras (0x217268, before the move steps): the fight camera on the points of the frame before, then the
+        // event cameras
+        if self.sides {
+            // (a running scripted camera places it: its eye while it shows whole)
+            let shown = self.event.as_ref().filter(|e| e.w > 0.99).map(|_| self.camera().0);
+            self.cam.step((&self.p[0], l0[0]), (&self.p[1], l0[1]), false, shown);
+            self.events(l0);
+        }
+        let due = [0, 1].map(|i| self.p[i].throw_due(l0[i]));
+        let places = [0, 1].map(|i| {
+            let f = &self.p[i];
+            (f.hips, (f.root, f.anchor, f.facing, f.pair, f.yaw, f.taken(l0[i], due[i])))
+        });
         // the move steps at the frame's start (0x1A6B50 -> 0x1A2740); a throw: a due class 0x1800 entry first gives the
         // partner the reaction move (+0x34) of the throw move's hit record, by an entry of class 0x1ED6 at frame 1
         // (0x1A19B8), and the partner's move step runs before the thrower's
         // (a chain throw's: the motion's end entry, ok_tekken4_converter 34651b9)
-        let l0 = lists(&self.p);
-        let due = [0, 1].map(|i| self.p[i].throw_due(l0[i]));
         let thrower = due.iter().position(Option::is_some);
         for i in if thrower == Some(0) { [1, 0] } else { [0, 1] } {
             let l = lists(&self.p);
@@ -2922,7 +3123,7 @@ impl Fight {
             (f.opp_hips, f.opp_place) = places.get(1 - i).copied().unwrap_or_default();
             // (the thrower sees its partner as the partner's step left it)
             if thrower == Some(i) {
-                f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw);
+                f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw, o.taken(lo, None));
             }
             f.start_points(lf);
             // (the partner's given move, in its own step before its motion's end entry: King 133's dummy takes 1070, not
@@ -2954,9 +3155,9 @@ impl Fight {
             if k == 1 {
                 hips[1] = self.p[0].before;
             }
-            let head = self.p[1 - k].bone(3);
+            let (head, evade) = (self.p[1 - k].bone(3), self.p[1 - k].evade);
             let f = &mut self.p[k];
-            f.opp_head = head;
+            (f.opp_head, f.opp_evade) = (head, evade);
             // (0x1A58E0 clears +0x25E before the timed effects)
             f.no_push = false;
             f.timed_effects(l[k]);
@@ -3032,6 +3233,7 @@ impl Fight {
             (f.struck_now, f.strong, f.late, f.reversal) = (false, false, false, 0);
         }
         let mut dealt = [None; 2];
+        self.taken = [[0; 2]; 2];
         for i in [0, 1] {
             let [a, b] = &mut self.p;
             let (s, o, ls) = if i == 0 { (a, b, l[0]) } else { (b, a, l[1]) };
@@ -3039,7 +3241,7 @@ impl Fight {
             (s.hit, s.done) = (true, true);
             let (counter, state) = (o.counter, o.state());
             let pass = |c: u16, p: u16| if matches!(c, 0xE8 | 0xE9) { counter || state & 0x400 != 0 } else { s.test(ls, c, p) };
-            let Some((damage, rx, counter_record)) = ls.hit_record(s.mv, pass) else { continue };
+            let Some((damage, rx, counter_record, clean)) = ls.hit_record(s.mv, pass) else { continue };
             s.dmg = damage & 0x3FFF;
             let guarded = o.guards(u32::from(s.level));
             let at = [seg[3], seg[4], seg[5]];
@@ -3048,7 +3250,7 @@ impl Fight {
             // standing (guarding) defender takes them too
             if damage & 0x3FFF == 0 {
                 let (sn, cs) = angle(s.yaw).dsin_cos();
-                o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32] }));
+                o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32], hit: true }));
             }
             // (a grab, 0x4000: the throw's own moves and their damage effects follow)
             if damage == 0x4000 {
@@ -3057,8 +3259,8 @@ impl Fight {
             // (0x1A63B8 -> 0x1A1AE0, after the hit tests, before the reactions and the damage) the defender's parry or
             // reversal: the first entry of its move with a code 0xEB-0x7FFF at its frame (0x1A0888) waits as its entry
             // and cancels the hit (+0x254 .. and my +0x258, 0x1A4DD8)
-            // shortcut: each hit's defender walks at its hit, not both after all hit tests (P1 first on odd frames);
-            // upgrade with trades
+            // (each hit's defender walks at its hit, not both after all hit tests: the same, as no move of any list
+            // parries while it attacks, the converter's `no_parry_while_attacking`)
             let lo = l[1 - i];
             o.att = Some(Att { level: s.level, no_parry: s.no_parry, off: s.off, limbs: ls.word(s.mv, 11).unwrap_or(0), id: ls.word(s.mv, 5).unwrap_or(0) & 0xFFFF, dmg: s.dmg });
             let parry = o.walk_list(lo, o.mv, o.frame, false, false);
@@ -3072,8 +3274,8 @@ impl Fight {
             // the damage 0x1A4A18 (slot flags 0x1A48F8): the defender inside its counter window (+0x261) or with +0xC8 &
             // 0x400 takes 80 % (+0x2E), 40 % after a class 0x2000 entry (+0x15A); the 1.5 of +0x2D is never set by
             // 0x1A48F8; guarded: the chip only with +0x2A; the strong side (+0x2C -> +0x25A: the defender in its attack's
-            // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that by its
-            // frame / 10 without a +0x2C8
+            // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that x 3 / 10
+            // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64)
             // shortcut: chip (+0x2A) is left out
             let d = damage & 0x3FFF;
             let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
@@ -3082,7 +3284,7 @@ impl Fight {
             let d = if strong {
                 let fr = if act == 0 || act < o.frame { o.frame } else { act };
                 let b = own * 3 / 10;
-                d * 12 / 10 + if o.nog > 0 || s.nog > 0 { b } else { b * 3 / 10 * fr / 10 }
+                d * 12 / 10 + if o.nog > 0 || s.nog > 0 { b } else { b * 3 / 10 * o.frame / fr.max(1) }
             } else {
                 d
             };
@@ -3096,6 +3298,8 @@ impl Fight {
             };
             o.health -= d as i32;
             dealt[i] = Some((d, guarded));
+            self.taken[1 - i][0] += d as i32;
+            self.taken[1 - i][1] += (damage & 0x3FFF) as i32;
             // the effects (0x1A46D0): a hit kinds 0 and 1, then at 21 damage or more (the larger of the slot's +0x24,
             // the attacker's +0x152 (0x1A4A58), and its +0x26, the damage dealt (0x1A4C48, summed by 0x1A60D4): a strong
             // side's x 1.2 reaches it) the attacker's own (0x23C978) and 2; guarded 5 and 6; at the segment's end, along it
@@ -3109,7 +3313,7 @@ impl Fight {
                 &[]
             };
             let dir = [seg[3].wrapping_sub(seg[0]), seg[4].wrapping_sub(seg[1]), seg[5].wrapping_sub(seg[2])];
-            o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir }));
+            o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir, hit: true }));
             if o.down {
                 log::debug!(target: "t4hit", "P{}'s move {} hits P{} lying (move {}): {d}", i + 1, s.mv, 2 - i, o.mv);
             }
@@ -3119,7 +3323,7 @@ impl Fight {
             if !guarded && d != 0 {
                 (s.nog, o.nog) = (0, 0);
             }
-            o.strong = strong;
+            (o.strong, o.clean) = (strong, clean);
             // (each side's: the walk picks by its side then; the slot's damage +0x286, the attack's rise +0x690)
             let react = [0, 1, 2, 3].map(|side| reaction(&rec, guarded, strong, counter, state, side, counter_record).map(|(r, class)| (u32::from(r), u32::from(class))));
             o.struck_by = d as i16;
@@ -3146,13 +3350,14 @@ impl Fight {
             }
             thrown[i] = d;
         }
-        for (f, d) in self.p.iter_mut().zip(thrown) {
+        for ((f, d), t) in self.p.iter_mut().zip(thrown).zip(&mut self.taken) {
             f.health -= d;
+            t.iter_mut().for_each(|t| *t += d);
         }
         let mut pads = pads;
         if let Some(cpu) = self.cpu.as_mut() {
             for k in (0..2).filter(|&k| self.cpu_sides[k]) {
-                let pad = cpu.pad(k, [&self.p[0], &self.p[1]], l, self.count, self.cpu_mode);
+                let pad = cpu.pad(&mut self.rand, k, [&self.p[0], &self.p[1]], l, self.count, self.cpu_mode);
                 pads[k] = if self.cpu_control { pad } else { 0 };
             }
         }
@@ -3171,7 +3376,15 @@ impl Fight {
         let l = [0, 1].map(|i| if self.p[i].borrowed { lent[i] } else { own[i] });
         // the practice dummy's pad: down (+0xC8 & 4) it holds up, which gets it up; by default (behaviour 4) only in a
         // move it entered by its own end destination (+0x15C = move +0x10: it lies there)
-        // shortcut: STAND GUARD (behaviour 5: back while my attack is near) is left out; upgrade with Practice's options
+        // STAND GUARD / GUARD ALL hold their guard from P1's first active frame - 1 (- 2 for moves +0x14 0x250B, 0x2565,
+        // 0x61CC) to its last
+        // shortcut: GUARD ALL's frames 9 / 15 of a move without active frames (back off its side, forward past 2 m) are
+        // left out
+        let (a, act) = (&self.p[0], l[0].word(self.p[0].mv, 12).unwrap_or(0));
+        let early = u32::from(matches!(l[0].word(a.mv, 5).unwrap_or(0) & 0xFFFF, 0x250B | 0x2565 | 0x61CC));
+        if self.dummy && self.dummy_guards && !(act & 0xFF != 0 && a.frame + 1 + early >= act & 0xFF && a.frame <= act >> 8 & 0xFF) {
+            pads[1] = 0;
+        }
         let b = &self.p[1];
         if self.dummy && b.state() & 4 != 0 && (b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF) {
             pads[1] = 0x1000;
@@ -3182,14 +3395,12 @@ impl Fight {
         // which 0x19DBE0 reads the pad (table 0x30AF10 + 18: on the right, left is forward)
         // shortcut: the camera's own points (0x21E0B0) are taken as the pelvis, the screen x as along the yaw (no
         // perspective) and its other rules (+0x48 < 60 frames, +0x168 0x13 / 0x16) are left out
-        // P1's screen side by the camera of the frame before, then this frame's camera (0x217268: the points before the
-        // steps)
+        // P1's screen side by the camera the frame's start stepped (0x216E30 after 0x217268)
         // (each player's pad as given on its side of the start, P1 on the left; the CPU's its own)
         if self.sides {
             let [a, b] = &self.p;
-            let right = self.cam.right(a.bone(13), b.bone(13));
+            let right = Camera::right(self.camera(), a.bone(13), b.bone(13));
             let was = std::mem::replace(&mut self.cam.side, right);
-            self.cam.step((a, l[0]), (b, l[1]), false);
             let mirror = |p: u16| p & !0xA000 | (p & 0x2000) << 2 | (p & 0x8000) >> 2;
             for k in (0..2).filter(|&k| !self.cpu_sides[k]) {
                 if right {
@@ -3239,6 +3450,8 @@ pub struct Camera {
     w: f32,
     frames: u32,
     side: bool,
+    /// An event camera cut in or out (+0x3C, 0x2178E0): the next frame starts again (0x217C20's restart).
+    cut: bool,
 }
 
 /// The fight camera's distance (0x21EC50): both points pushed 500 mm out from the look-at `at` along the floor, seen
@@ -3305,8 +3518,11 @@ impl Camera {
     /// camera modes +0x168 (0x31A1F0; 0.06, 0x21E320).
     /// shortcut: the far camera (0x21EC50), the throws' and moves' camera events (0x21F1D8) and +0x168's 0x13 / 0x16 rules
     /// beyond the yaw are left out, as the converter's
-    fn step(&mut self, a: (&Fighter, &MoveList), b: (&Fighter, &MoveList), snap: bool) {
+    fn step(&mut self, a: (&Fighter, &MoveList), b: (&Fighter, &MoveList), snap: bool, event: Option<[f32; 3]>) {
         const U: f32 = std::f32::consts::TAU / 65536.0;
+        // (0x217C20's restart flag places the camera at once, 0x2182E0: a restart, a cut (+0x3C) or a scripted camera
+        // running (the slots' modes 2, 0x217D58); the yaw's rules do not read it)
+        let placed = snap || std::mem::take(&mut self.cut);
         let s16 = |v: u16| i32::from(v as i16);
         let ((a, la), (b, lb)) = (a, b);
         let (pa, pb) = (Self::point(a, la), Self::point(b, lb));
@@ -3336,15 +3552,17 @@ impl Camera {
         let k = if d < 800.0 { (1.0 - d / 800.0) * 2.6 + 1.0 } else { 1.0 };
         let zone = if snap || self.frames < 60 { 0 } else { (k * 25.0 * 65536.0 / 360.0) as i32 };
         let off = s16(line.wrapping_sub(old));
-        if snap || d >= 300.0 && a.view != 0x13 && b.view != 0x13 && off.abs() > zone {
+        if let Some(eye) = event {
+            self.yaw = Self::beside(pa, pb, eye, self.side);
+        } else if snap || d >= 300.0 && a.view != 0x13 && b.view != 0x13 && off.abs() > zone {
             self.yaw = line.wrapping_sub((zone * off.signum()) as u16);
         }
-        let (da, db) = if snap { (1.0, 1.0) } else { (dist3(pa, self.place), dist3(pb, self.place)) };
+        let (da, db) = if placed { (1.0, 1.0) } else { (dist3(pa, self.place), dist3(pb, self.place)) };
         let at = mix(pa, pb, da / (da + db));
         let (s, c) = (f32::from(self.yaw) * U).dsin_cos();
         // the distance (0x21EC50) seen from the place of the frame before; at the restart from one guessed along the
         // yaw, 4 m and 4.5 m more per 5.4 m the points stand past 2 m apart (0x2182E0..0x218410)
-        let from = if snap {
+        let from = if placed {
             let g = if d < 2000.0 { 4000.0 } else { (d - 2000.0) * 4500.0 / 5400.0 + 4000.0 };
             [at[0] + g * s, at[1], at[2] + g * c]
         } else {
@@ -3352,7 +3570,7 @@ impl Camera {
         };
         let f21 = far(pa, pb, at, from);
         let want = (-s16(((self.eye_floor + 1000.0 - at[1]).datan2(f21) * 10430.378) as i32 as u16)).min(0xAAA);
-        self.pitch = if snap { want } else { ((want - self.pitch) as f32 * 0.05 + self.pitch as f32) as i32 };
+        self.pitch = if placed { want } else { ((want - self.pitch) as f32 * 0.05 + self.pitch as f32) as i32 };
         let (ps, pc) = (-(self.pitch as f32) * U).dsin_cos();
         let mut eye = [at[0] + f21 * pc * s, at[1] + f21 * ps, at[2] + f21 * pc * c];
         let past = ((s16(line.wrapping_sub(old)).abs() - 0x11C7) as f32 * 1.5).max(0.0);
@@ -3382,7 +3600,7 @@ impl Camera {
             w = self.w - 0.002;
         }
         self.w = w;
-        if snap {
+        if placed {
             (self.place, self.at) = (eye, at);
         } else {
             let dd = f21 * w + dist3(self.place, self.at) * (1.0 - w);
@@ -3393,10 +3611,33 @@ impl Camera {
         self.frames = (self.frames + 1).min(120);
     }
 
+    /// The yaw while an event camera is shown (0x217D2C..0x217F70: a slot's +0x18, its share past 0.99): the points' line
+    /// P1 -> P2 turned by where the shown camera's `eye` stands against P1 seen flat from between the points: 25 degrees
+    /// (0x11C7) on P1's screen side `right` (+0x19F), or 90 degrees less that angle when it is 65 to 90 (0x4000 - a;
+    /// on the right 0x8000 + those, and past 90 degrees the other way, 0x8000 - 0x11C7).
+    fn beside(pa: [f32; 3], pb: [f32; 3], eye: [f32; 3], right: bool) -> u16 {
+        let mid = mix(pa, pb, 0.5);
+        let flat = |p: [f32; 3]| normalize([p[0] - mid[0], 0.0, p[2] - mid[2], 1.0]);
+        let c = dot3(flat(pa), flat(eye)).clamp(-1.0, 1.0);
+        // (acos by atan2: detmath has no acos)
+        let a = ((1.0 - c * c).max(0.0).sqrt().datan2(c) * 65536.0 * 0.5 / std::f32::consts::PI) as i32;
+        let near = 1.134_464_f32.dcos();
+        let off = match (right, c > 0.0) {
+            (false, true) if c <= near => 0x4000 - a,
+            (false, _) => 0x11C7,
+            (true, true) if c <= near => 0xC000 - a,
+            (true, true) => 0x91C7,
+            (true, false) => 0x6E39,
+        };
+        let line = 0u16.wrapping_sub(((pb[2] - pa[2]).datan2(pb[0] - pa[0]) * 10430.378) as i32 as u16);
+        line.wrapping_add(off as u16)
+    }
+
     /// P1's screen side (0x216E30: its pelvis b13's screen x +0xDA8 at least the opponent's, 0x182A80: the camera's
-    /// matrix, x / w), by which 0x19DBE0 reads the pad (table 0x30AF10 + 18: on the right, left is forward).
-    fn right(&self, a: [f32; 3], b: [f32; 3]) -> bool {
-        let ([cx, cy, cz], [lx, ly, lz]) = (self.place, self.at);
+    /// matrix, the picture's, x / w), by which 0x19DBE0 reads the pad (table 0x30AF10 + 18: on the right, left is
+    /// forward).
+    fn right((place, at): ([f32; 3], [f32; 3]), a: [f32; 3], b: [f32; 3]) -> bool {
+        let ([cx, cy, cz], [lx, ly, lz]) = (place, at);
         let (fx, fy, fz) = (lx - cx, ly - cy, lz - cz);
         let x = |[px, py, pz]: [f32; 3]| {
             let (qx, qy, qz) = (px - cx, py - cy, pz - cz);
@@ -3495,6 +3736,338 @@ impl ReplayCamera {
     /// The place and the point it looks at (mm, the fight's floor at 0).
     pub fn view(&self) -> ([f32; 3], [f32; 3]) {
         (self.place, self.at)
+    }
+}
+
+/// The event cameras' table (`t4/camera.json`, 0x31A4C0 as 0x21F6D0 reads it): by a fighter's camera code +0x168 its
+/// entries `[flags, weight, id with the thrower on the left, on the right]`; `scripts[k]` scripted camera k's (id k + 30)
+/// tracks per frame `[place x, y, z, look-at x, y, z, field of view, share]` (none in an older pack: its cameras do not
+/// run).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CameraEvents {
+    pub events: Vec<Vec<[u16; 4]>>,
+    #[serde(default)]
+    pub scripts: BTreeMap<u16, Vec<[i16; 8]>>,
+    /// The arena (0x35A45C) and its floor, for the entries' tests (flags 0x10 / 0x20).
+    #[serde(skip)]
+    pub stage: usize,
+    #[serde(skip)]
+    pub floor: Option<std::sync::Arc<crate::Floor>>,
+}
+
+/// A throw's event camera: the camera manager's slot in mode 3 (0x2CB280 + 0x270, set by 0x219B18, run a frame by
+/// 0x21A198): its shot id +0x04 and flags +0x28, the thrower +0x30 and its camera code then +0x34, both sides' throw
+/// counts then (+0x38 / +0x3C, 0x218E28), the frames to the shot +0x24, the frames shown +0x08, the end's frames
+/// +0x1C, the cut +0x20 (a scripted camera's ease-in), the turn +0x50, its place +0x60, look-at +0x70 and field of view +0x80 (as shown the frame
+/// before: +0x90 / +0xA0 / +0xB0), and its share of the picture +0x88.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventCamera {
+    id: u16,
+    flags: u16,
+    thrower: usize,
+    view: u16,
+    pairs: [i16; 2],
+    wait: u32,
+    frames: u32,
+    ending: u32,
+    cut: bool,
+    turn: i32,
+    place: [f32; 3],
+    at: [f32; 3],
+    fov: f32,
+    w: f32,
+    /// A scripted camera's motion (id - 30) and its share +0x88 the frame before (+0xB8); its base +0x40 (the partner's
+    /// root at its floor) its tracks turn about by `turn` (+0x50).
+    script: Option<(u16, f32)>,
+    base: [f32; 3],
+    /// This frame cut in or out (0x2178E0): the fight camera starts again next frame.
+    restart: bool,
+}
+
+/// The shots' kinds by id % 15 (0x31A268): the low nibble the eye's height rule, the next the side.
+/// The arenas (0x35A45C) whose events skip the entries of flag 0x10 (0x31ABB0 + 8 k, bit 0: Stage 0, 2 and 7).
+const ENTRY_STAGES: u32 = 1 | 1 << 2 | 1 << 7;
+
+const SHOTS: [u8; 15] = [0, 1, 0x10, 0x20, 0x21, 2, 3, 0x12, 0x22, 0x23, 4, 5, 0x14, 0x24, 0x25];
+
+/// The fight camera's field of view (degrees across; the replay's [`REPLAY_FOV`]).
+pub const FIGHT_FOV: f32 = 50.0;
+
+/// 0x21D5B0: `a` to `b` by `t` (0..1) on half a cosine.
+fn ease(t: f32, a: f32, b: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    (b - a) * 0.5 * (1.0 - (t * PI + FRAC_PI_2).dsin()) + a
+}
+
+/// 0x21E320 with its distance kept: `from` toward `to` by `k` (places, look-ats, fields of view), the place then put
+/// at the eased distance from the eased look-at.
+fn blend(from: ([f32; 3], [f32; 3], f32), to: ([f32; 3], [f32; 3], f32), k: f32) -> ([f32; 3], [f32; 3], f32) {
+    let (p, a) = (mix(from.0, to.0, k), mix(from.1, to.1, k));
+    let d = dist3(to.0, to.1) * k + dist3(from.0, from.1) * (1.0 - k);
+    let n = normalize([p[0] - a[0], p[1] - a[1], p[2] - a[2], 0.0]);
+    ([a[0] + n[0] * d, a[1] + n[1] * d, a[2] + n[2] * d], a, from.2 + (to.2 - from.2) * k)
+}
+
+/// 0x1C3000: no throw damage of my move (its timed commands 0x8022-0x8025) still to come by its frame +0x94, the way
+/// its motion plays (+0x14A); true out of a throw (+0x14C 0).
+fn damage_done(f: &Fighter, l: &MoveList) -> bool {
+    f.pair == 0 || !l.commands(f.mv).iter().any(|&[w, c, _]| (0x8022..=0x8025).contains(&c) && if f.dir >= 0 { f.frame < u32::from(w) } else { u32::from(w) < f.frame })
+}
+
+impl EventCamera {
+    /// The director's throw rule (0x21F998 from 0x21FBA4, each frame no event camera runs or the one running ends): the
+    /// thrower (+0x14C > 0) at a camera code of 1 or 4 and more (0x17 none), while either has a throw damage to come,
+    /// picks an entry of its code's by weight (0x21F6D0, rand() 0x2A3178; none: id 0) and the id by its own screen
+    /// side (0x21F924: the thrower's +0x19F; on the left flags 0x100 / 0x200 cleared); ids under 30 are this camera's shots (0x21F1D8
+    /// type 3 -> 0x219B18: 15 frames to the shot with flag 4), the others scripted cameras (type 2 -> 0x2192B8).
+    /// shortcut: the director's other events (types 4 and 5: codes 4-0xD, the near, far and wall cameras), Beach's
+    /// fixed shot (0x21D918) and the floor-mode word gp-0x5F30 (0x215ED8 / 0x215EE8, taken as 0) are left out; upgrade
+    /// with their banks.
+    fn pick(f: &Fight, l: [&MoveList; 2], rand: &mut cpu::Rand) -> Option<Self> {
+        if f.p.iter().any(|p| (0xA..=0xD).contains(&p.view)) {
+            return None;
+        }
+        let t = (0..2).rev().find(|&k| f.p[k].pair > 0)?;
+        let (s, o) = (&f.p[t], &f.p[1 - t]);
+        if matches!(s.view, 0 | 2 | 3 | 0x17) || s.view >= 0xD6 || damage_done(o, l[1 - t]) && damage_done(s, l[t]) {
+            return None;
+        }
+        let entries = f.camera_events.events.get(usize::from(s.view)).map_or(&[][..], Vec::as_slice);
+        let e = if entries.is_empty() {
+            [0; 4]
+        } else {
+            let r = rand.rand() as f32 * (1.0 / 2_147_483_648.0) * entries.iter().map(|e| f32::from(e[1])).sum::<f32>();
+            let mut acc = 0.0;
+            entries.iter().copied().find(|e| {
+                acc += f32::from(e[1]);
+                r < acc
+            })?
+        };
+        // (0x21F824: the first entry instead where the entry's tests fail: flag 0x10 off the arenas of 0x31ABB0's bit 0
+        // (0x218D88), then flag 0x20 unless the fight camera's place is over a floor of list 3 and neither it nor the
+        // points (0x21E0B0) over one of list 2 (0x18A228); an arena without a floor given is not tested)
+        let first = entries.first().copied().unwrap_or_default();
+        let e = if e[0] & 0x10 != 0 && ENTRY_STAGES >> f.camera_events.stage.min(31) & 1 != 0 { first } else { e };
+        let e = match &f.camera_events.floor {
+            Some(fl) if e[0] & 0x20 != 0 => {
+                let v = |p: [f32; 3]| crate::Vec3::from_array(p);
+                let pts = [f.cam.place, Camera::point(&f.p[0], l[0]), Camera::point(&f.p[1], l[1])];
+                if fl.over_cam(v(f.cam.place)) && !pts.iter().any(|&p| fl.over_rise(v(p))) {
+                    e
+                } else {
+                    first
+                }
+            }
+            _ => e,
+        };
+        let (flags, id) = if s.right { (e[0], e[3]) } else { (e[0] & 0xFCFF, e[2]) };
+        let script = (id >= 30).then_some((id - 30, 0.0));
+        if script.is_some_and(|(k, _)| !f.camera_events.scripts.contains_key(&k)) {
+            return None;
+        }
+        // (0x2192B8: the partner's root at its floor, its facing turned)
+        // shortcut: the floor's height taken as 0 (the fight's floor is the game's), as the players' points
+        let (base, turn) = ([o.root[0], o.y, o.root[1]], i32::from(0x4000u16.wrapping_sub(o.facing)));
+        Some(Self { id, flags, thrower: t, view: s.view, pairs: [f.p[0].pair, f.p[1].pair], wait: if flags & 4 != 0 { 15 } else { 0 }, script, base, turn, ..Self::default() })
+    }
+
+    /// The shot (0x219BB0) of thrower `s` with `o`: the look-at between their points (0x21EBC0), 3 m off it at the
+    /// line's turn (0x21EF00) turned by the shot's side and a random 28-69 degrees (20-30 with flag 8), the eye's height
+    /// by its kind, the field of view 41-44 (+5 with flag 8); a cut (id 15 on, +0x20) unless it looks within acos 0.705
+    /// of the camera `shown` or the thrower's count is past 1.
+    fn shot(&mut self, s: (&Fighter, &MoveList), o: (&Fighter, &MoveList), shown: ([f32; 3], [f32; 3]), rand: &mut cpu::Rand) {
+        const R: f32 = 1.0 / 2_147_483_648.0;
+        let (ps, po) = (Camera::point(s.0, s.1), Camera::point(o.0, o.1));
+        self.turn = i32::from(0u16.wrapping_sub(((po[2] - ps[2]).datan2(po[0] - ps[0]) * 10430.378) as i32 as u16));
+        self.cut = self.id >= 15;
+        let kind = SHOTS[usize::from(self.id % 15)];
+        self.fov = rand.rand() as f32 * R * -3.0 + 44.0 + if self.flags & 8 != 0 { 5.0 } else { 0.0 };
+        self.at = mix(ps, po, 0.5);
+        let (k, plus) = if self.flags & 8 != 0 { (10.0, 20.0) } else { (41.0, 28.0) };
+        let a = rand.rand() as f32 * R * k + plus;
+        let odd = (a as i32) & 1 != 0;
+        let deg = match (s.0.right, kind >> 4) {
+            (false, 0) => Some(90.0 - a),
+            (false, 1) => Some(if odd { a } else { -a }),
+            (false, 2) => Some(270.0 + a),
+            (true, 0) => Some(90.0 + a),
+            (true, 1) => Some(180.0 + if odd { a } else { -a }),
+            (true, 2) => Some(270.0 - a),
+            _ => None,
+        };
+        if let Some(d) = deg {
+            self.turn += (d * 65536.0 / 360.0) as i32;
+        }
+        let (sn, cs) = angle(self.turn as u16).dsin_cos();
+        self.place = [self.at[0] + sn * 3000.0, self.at[1], self.at[2] + cs * 3000.0];
+        let mut r = || rand.rand() as f32 * R;
+        self.place[1] += match kind & 0xF {
+            0 => r() * 400.0 - 200.0,
+            2 => -(r() * 1000.0 + 500.0),
+            3 => -(r() * 300.0 + 200.0),
+            4 => r() * 1800.0 + 1000.0,
+            5 => r() * 800.0 + 200.0,
+            _ => 0.0,
+        };
+        let dir = |p: [f32; 3], a: [f32; 3]| normalize([a[0] - p[0], a[1] - p[1], a[2] - p[2], 0.0]);
+        if self.cut && (dot3(dir(shown.0, shown.1), dir(self.place, self.at)) > 0.705 || s.0.pair >= 2) {
+            self.cut = false;
+        }
+    }
+
+    /// One frame of 0x21A198 (a shot, `floor` the floor under the fight camera's eye) or 0x219398 (a scripted camera);
+    /// false when it is over. A shot: 16 frames to the shot (at once when neither is in a throw, a camera code or a throw
+    /// damage to come), then each frame its share eased in over 45 frames (at once with a cut, 0x2178E0 starting the
+    /// fight camera again) and out over 50 once it ends; the look-at between the points by their distances from its
+    /// place before (0x21EAB0; the shot's first frame halfway), the eye at the fight camera's distance (0x21EC50) along
+    /// its view before seen flat, 200 over the floor (0x21E6E8), all eased 0.35 (0.7 drawing back) toward that
+    /// (0x21E320). A scripted camera: its share 1 - track 3's x / 8000 at its frame +0x08 (one a frame, over at its
+    /// motion's last), out over 60 once it ends; a share that jumps past 0.99 from under 0.01, or back, starts the fight
+    /// camera again (0x21986C -> 0x2178E0). Either ends (+0x1C) when the thrower's throw or camera code is over and the
+    /// points stand past 600 mm apart flat (shots), when the counts stepped on (0x218EC0) or the code changed; a shot at
+    /// once when the throw turned round (0x218E58), a scripted camera then ends too (0x219A38), or after its end with
+    /// neither in a throw.
+    /// A scripted camera on its first frame with the thrower's count past 1 that looks the fight camera's way eases
+    /// in over 60 frames (+0x20).
+    /// shortcut: the floor is the fight camera's eye's; a scripted camera's picture is left out; upgrade with tracks 0-2
+    fn step(&mut self, f: &Fight, l: [&MoveList; 2], floor: f32, rand: &mut cpu::Rand) -> bool {
+        let (a, b) = (&f.p[0], &f.p[1]);
+        let s7 = if self.pairs[1] > 0 {
+            Some(1)
+        } else if self.pairs[0] > 0 {
+            Some(0)
+        } else {
+            None
+        };
+        let turned = self.pairs[0] > 0 && a.pair < 0 && self.pairs[1] < 0 && b.pair > 0 || self.pairs[0] < 0 && a.pair > 0 && self.pairs[1] > 0 && b.pair < 0;
+        if let Some((k, before)) = self.script {
+            let track = f.camera_events.scripts.get(&k).map_or(&[][..], Vec::as_slice);
+            let v = track.get(self.frames as usize).or(track.last()).copied().unwrap_or_default();
+            // (0x219398: the partner's root and facing again while it is in the throw; tracks 0 / 1 x 2.5, x / z turned
+            // over by flags 0x100 / 0x200, about the base by +0x50; flag 0x80 without 0x40 looks between the points by
+            // their distances, the partner's code 1 halfway to there; the field of view track 2 x 0.95 / 100)
+            let ko = 1 - s7.unwrap_or(self.thrower);
+            let o = &f.p[ko];
+            if o.pair != 0 {
+                (self.base[0], self.base[2], self.turn) = (o.root[0], o.root[1], i32::from(0x4000u16.wrapping_sub(o.facing)));
+            }
+            let (sn, cs) = angle(self.turn as u16).dsin_cos();
+            let at_base = |t: &[i16]| {
+                let g = |i: usize| f32::from(t.get(i).copied().unwrap_or(0)) * 2.5;
+                let (x, z) = (if self.flags & 0x100 != 0 { -g(0) } else { g(0) }, if self.flags & 0x200 != 0 { -g(2) } else { g(2) });
+                [self.base[0] + x * cs - z * sn, self.base[1] + g(1), self.base[2] + x * sn + z * cs]
+            };
+            self.place = at_base(&v[0..3]);
+            let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
+            let between = || {
+                let (da, db) = (dist3(pa, self.place), dist3(pb, self.place));
+                mix(pa, pb, da / (da + db))
+            };
+            self.at = if self.flags & 0x80 != 0 && self.flags & 0x40 == 0 {
+                between()
+            } else if o.view == 1 {
+                mix(at_base(&v[3..6]), between(), 0.5)
+            } else {
+                at_base(&v[3..6])
+            };
+            self.fov = f32::from(v[6]) * 0.95 * 0.01;
+            let mut share = 1.0 - f32::from(v[7]) * 0.000_125;
+            // (0x219710: on its first frame with the thrower's count past 1, a camera looking the fight camera's way
+            // (+0x20) eases in over 60 frames)
+            if self.frames == 0 && s7.is_some_and(|t| f.p[t].pair >= 2) {
+                let dir = |p: [f32; 3], a: [f32; 3]| normalize([a[0] - p[0], a[1] - p[1], a[2] - p[2], 0.0]);
+                self.cut = dot3(dir(self.place, self.at), dir(f.cam.place, f.cam.at)) > 0.0;
+            }
+            if self.cut && self.frames < 60 {
+                share *= self.frames as f32 / 60.0;
+            }
+            if self.ending != 0 {
+                share *= 1.0 - self.ending as f32 / 60.0;
+            }
+            self.restart = share > 0.99 && before < 0.01 || share < 0.01 && before > 0.99;
+            (self.script, self.w) = (Some((k, share)), share);
+            self.frames += 1;
+            if self.ending != 0 {
+                self.ending += 1;
+                return self.ending < 0x3D;
+            }
+            let stepped = |d: i16| self.pairs[0] == a.pair + d && self.pairs[1] == b.pair - d;
+            if turned || s7.is_some_and(|t| (stepped(-1) || stepped(1)) && f.p[t].view != 2 || f.p[t].view != self.view && f.p[t].view >= 4) {
+                self.ending = 1;
+            }
+            return (self.frames as usize) < track.len();
+        }
+        if self.wait < 16 {
+            self.wait += 1;
+            if a.view == 0 && b.view == 0 && a.pair == 0 && b.pair == 0 && damage_done(a, l[0]) && damage_done(b, l[1]) {
+                self.wait = 16;
+            }
+            if turned {
+                return false;
+            }
+            if self.wait == 16 {
+                let t = s7.unwrap_or(self.thrower);
+                self.shot((&f.p[t], l[t]), (&f.p[1 - t], l[1 - t]), f.camera(), rand);
+                self.restart = self.cut;
+            }
+            return true;
+        }
+        let t = self.frames as f32;
+        let came = if self.cut || t >= 45.0 { 1.0 } else { ease(t / 45.0, 0.0, 1.0) };
+        self.w = if self.ending == 0 { came } else { (if t >= 45.0 { 1.0 } else { came }) * ease(self.ending as f32 / 50.0, 1.0, 0.0) };
+        if self.ending != 0 {
+            self.ending += 1;
+            if self.ending >= 50 {
+                if a.pair == 0 && b.pair == 0 {
+                    return false;
+                }
+                self.w = 0.0;
+            }
+        }
+        let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
+        let at = if self.frames != 0 {
+            let (da, db) = (dist3(pa, self.place), dist3(pb, self.place));
+            mix(pa, pb, da / (da + db))
+        } else {
+            mix(pa, pb, 0.5)
+        };
+        let d = far(pa, pb, at, self.place);
+        let v = [self.place[0] - self.at[0], self.place[2] - self.at[2]];
+        let n = (v[0] * v[0] + v[1] * v[1]).sqrt().max(f32::MIN_POSITIVE);
+        let mut place = [at[0] + v[0] / n * d, at[1] + self.place[1] - self.at[1], at[2] + v[1] / n * d];
+        place[1] = place[1].max(floor + 200.0);
+        let to = (place, at, self.fov);
+        let k = if dist3(self.place, self.at) < dist3(place, at) { 0.7 } else { 0.35 };
+        (self.place, self.at, self.fov) = if self.frames != 0 { blend((self.place, self.at, self.fov), to, k) } else { to };
+        self.frames += 1;
+        if self.ending == 0 {
+            let both = damage_done(a, l[0]) && damage_done(b, l[1]);
+            let over = match s7 {
+                Some(k) if f.p[k].pair == 0 => true,
+                Some(k) => matches!(f.p[k].view, 0 | 3) || both && f.p[k].view != 0x4E,
+                // (0x21A644 reads +0x168 of no fighter: taken as 0)
+                None => true,
+            };
+            // (+0x3C: the points apart flat, 0x21E210)
+            if over && (pa[0] - pb[0]).hypot(pa[2] - pb[2]) > 600.0 {
+                self.ending = 1;
+            }
+            let stepped = |d: i16| self.pairs[0] == a.pair + d && self.pairs[1] == b.pair - d;
+            let Some(k) = s7 else { return true };
+            let code = f.p[k].view;
+            if (stepped(-1) || stepped(1)) && code != 2 || code != self.view && code >= 4 {
+                self.ending = 1;
+            }
+        }
+        true
+    }
+
+    /// The picture over the fight camera's `under` (place, look-at, field of view): eased toward its own by its share.
+    fn over(&self, under: ([f32; 3], [f32; 3], f32)) -> ([f32; 3], [f32; 3], f32) {
+        if self.script.is_none() && (self.wait < 16 || self.frames == 0) {
+            return under;
+        }
+        blend(under, (self.place, self.at, self.fov), self.w)
     }
 }
 

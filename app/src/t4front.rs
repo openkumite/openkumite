@@ -326,6 +326,59 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
+/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line and WALL HIT.
+/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
+pub struct PracticeHud(Layout);
+
+impl PracticeHud {
+    pub fn load(root: &Path) -> Self {
+        Self(Layout::load(root, "t4/front/practice_hud.json"))
+    }
+
+    /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
+    /// a digit picture of the offscreen strip 290-299; a digit past the units only while what is left is not 0.
+    /// COUNTER, CLEAN and WALL HIT (nodes 170-172) while their `lines` run (0x24E4F4: +0x300, +0x304, +0x630).
+    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32), lines: [bool; 3]) {
+        let l = &self.0;
+        for (id, _) in (170..).zip(lines).filter(|l| l.1) {
+            sprite(painter, v, art, root, l, id, Look::default());
+        }
+        for id in [140, 141] {
+            sprite(painter, v, art, root, l, id, Look::default());
+        }
+        for (first, mut n) in [(160, damage), (150, percent)] {
+            for k in 0..3 {
+                if k == 0 || n != 0 {
+                    let image = l.nodes.get(&(290 + (n % 10) as i32)).map(|d| d.image);
+                    sprite(painter, v, art, root, l, first + k, Look { image, ..Look::default() });
+                }
+                n /= 10;
+            }
+        }
+    }
+
+    /// The levels at the hits (0x237A70): group `kind`'s ring (node 240 + 10 kind), burst (+1) and label (+2) about the
+    /// hit point on the screen (`project`: 640 x 448), each turned and scaled by [`Mark::look`], the ring's and burst's
+    /// alpha x 0.3 when guarded (gp-0x7334).
+    pub fn marks(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, marks: &[kumite_game::t4::Mark], project: impl Fn(glam::Vec3) -> Option<[f32; 2]>) {
+        let l = &self.0;
+        for m in marks {
+            let Some([x, y]) = project(m.at / kumite_game::UNITS) else { continue };
+            for (j, (scale, alpha, turn)) in m.look().into_iter().enumerate() {
+                let Some(n) = l.nodes.get(&(240 + 10 * m.kind as i32 + j as i32)) else { continue };
+                let Some(pic) = usize::try_from(n.image).ok().and_then(|k| l.pictures.get(k)) else { continue };
+                // (the corners' texels are not the node's: its first corner's place is its half size)
+                let (hw, hh, (s, c)) = (n.verts[0].x.abs() * scale, n.verts[0].y.abs() * scale, turn.sin_cos());
+                let q = [[-hw, hh], [hw, hh], [-hw, -hh], [hw, -hh]].map(|[a, b]| [x + a * c - b * s, y - (a * s + b * c)]);
+                let rgba = n.verts[0].rgba;
+                let dim = if m.guarded && j < 2 { 0.3 } else { 1.0 };
+                let alpha = rgba[3] * 256.0 / 128.0 * alpha * dim;
+                quad(painter, v, art, root, Some((&pic.file, pic.size)), q, [0.0, 0.0, pic.size[0], pic.size[1]], [rgba[0], rgba[1], rgba[2]].map(|c| c * 256.0), alpha, &n.blend);
+            }
+        }
+    }
+}
+
 /// The middle of node `id`'s rectangle on the 640 x 448 screen.
 fn centre(l: &Layout, id: i32) -> [f32; 2] {
     let Some(n) = l.nodes.get(&id) else { return [320.0, 224.0] };
@@ -390,15 +443,63 @@ pub enum Mode {
     TimeAttack,
     Vs,
     Practice,
+    /// SURVIVAL (0x2A9878 = 6): one round a fight against the CPU till P1 loses, its health carried over.
+    Survival,
     /// The attract demo: the CPU on both sides.
     Demo,
 }
 
 impl Mode {
-    /// ARCADE and TIME ATTACK: P1 alone up the ladder.
+    /// ARCADE, TIME ATTACK, STORY BATTLE and SURVIVAL: P1 alone against the CPU, fight after fight.
     pub fn ladder(self) -> bool {
-        matches!(self, Mode::Arcade | Mode::TimeAttack | Mode::Story)
+        matches!(self, Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival)
     }
+
+    /// Full health (0x1972D8: +0x6C0 = 165 x the mode's percent of 0x30AAB8 / 100; SURVIVAL 112).
+    /// shortcut: health is whole in the rules (SURVIVAL's 184.8 is 184); upgrade with 16.16 health in kumite_sim::t4
+    pub fn full_health(self) -> i32 {
+        let percent = if self == Mode::Survival { 112 } else { 100 };
+        kumite_sim::t4::HEALTH * percent / 100
+    }
+
+    /// The rounds to win a match (SURVIVAL: one, its FINAL ROUND).
+    pub fn rounds(self) -> u32 {
+        if self == Mode::Survival {
+            1
+        } else {
+            kumite_game::t4::ROUNDS_TO_WIN
+        }
+    }
+}
+
+/// SURVIVAL's CPU (0x1C30E8, mode 6: table 0x2B5918): the first row whose wins reach the run's, its difficulty (on an
+/// even draw at most 1) and its stage drawn from lo..=hi.
+const SURVIVAL_CPU: [(u32, usize, usize, usize); 15] = [
+    (4, 0, 0, 3),
+    (9, 1, 2, 4),
+    (14, 1, 3, 7),
+    (19, 2, 2, 4),
+    (29, 2, 3, 7),
+    (39, 3, 3, 7),
+    (49, 3, 4, 7),
+    (54, 3, 5, 7),
+    (59, 3, 6, 7),
+    (64, 3, 7, 7),
+    (74, 4, 3, 7),
+    (99, 4, 5, 7),
+    (763, 4, 7, 7),
+    (764, 0, 0, 0),
+    (9999, 4, 7, 7),
+];
+/// The winner's health carried into SURVIVAL's next fight (0x197428): its health + full / 256 x 0x30AB48's by the
+/// fight's frames (state +0x38: under 300, 600, .., 1800, 2100), at most full.
+pub fn survival_carry(health: i32, full: i32, frames: u32) -> i32 {
+    const B: [i32; 8] = [112, 72, 64, 55, 45, 36, 27, 27];
+    let k = if frames > 2099 { 7 } else { (frames / 300).min(6) as usize };
+    if health <= 0 {
+        return health;
+    }
+    (health + full * B[k] / 256).min(full)
 }
 
 /// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
@@ -479,6 +580,9 @@ struct Ladder {
     at: usize,
     /// The frames its won matches were fought (TIME ATTACK's total, +0x40).
     time: u32,
+    /// SURVIVAL: P1's health carried into the next fight (+0x6C4) and the CPU's parameters for it.
+    carry: Option<i32>,
+    level: Option<(usize, usize)>,
     /// STORY BATTLE: each fight's script (0x19 the next page set, 0x04 the VS screen and the fight, 0x1D the next movie),
     /// the page sets and movies still to come, the step of this fight's script next.
     story: Option<Story>,
@@ -710,9 +814,11 @@ impl Front {
             Mode::Story => 4,
             Mode::TimeAttack => 5,
             Mode::Practice => 7,
+            Mode::Survival => 6,
             Mode::Arcade | Mode::Vs => 2,
         };
-        kumite_sim::t4::cpu::Level { mode, difficulty: self.progress.difficulty, stage: self.ladder.as_ref().map_or(0, |l| l.at) }
+        let (difficulty, stage) = self.ladder.as_ref().map_or((self.progress.difficulty, 0), |l| l.level.unwrap_or((self.progress.difficulty, l.at)));
+        kumite_sim::t4::cpu::Level { mode, difficulty, stage }
     }
 
     /// The front end of the pack under the game root `root` (MODE SELECT first) with the save's progress; None without its
@@ -833,6 +939,27 @@ impl Front {
         }
         if mode == Mode::Story && winner == Some(0) {
             return self.story_next();
+        }
+        // SURVIVAL: won, the next fight; lost, MODE SELECT
+        // shortcut: PCSX2 shows RESULTS after a lost run (file 1409: the portrait, n WINS, a rating line such as YOU NEED
+        // MORE PRACTICE, TOTAL time, START EXIT) and keeps the records (1ST); left out, upgrade with file 1409's export
+        if mode == Mode::Survival {
+            match self.ladder.as_ref().map(|l| l.player).filter(|_| winner == Some(0)) {
+                Some(player) => {
+                    let next = self.survival_fight(player);
+                    if let Some(l) = self.ladder.as_mut() {
+                        l.fights.push(next);
+                        l.at += 1;
+                    }
+                    self.survival_level();
+                    self.arcade_vs();
+                }
+                None => {
+                    self.ladder = None;
+                    self.mode_select();
+                }
+            }
+            return;
         }
         if mode.ladder() {
             match self.ladder.as_mut() {
@@ -1072,10 +1199,42 @@ impl Front {
         matches!(self.screen, Screen::Continue { .. })
     }
 
-    /// A won ladder match's fought frames to its total.
-    pub fn add_time(&mut self, frames: u32) {
+    /// A won ladder match's fought frames to its total; SURVIVAL's P1 `health` (of `full`) carried over.
+    pub fn add_time(&mut self, frames: u32, health: i32, full: i32) {
         if let Some(l) = self.ladder.as_mut() {
             l.time += frames;
+            l.carry = (l.mode == Mode::Survival).then(|| survival_carry(health, full, frames));
+        }
+    }
+
+    /// P1's health at the fight's start, when carried over (SURVIVAL).
+    pub fn carry(&self) -> Option<i32> {
+        self.ladder.as_ref().and_then(|l| l.carry)
+    }
+
+    /// SURVIVAL's wins so far (its HUD's WINS: n), None in the other modes.
+    pub fn survival(&self) -> Option<usize> {
+        self.ladder.as_ref().filter(|l| l.mode == Mode::Survival).map(|l| l.at)
+    }
+
+    /// SURVIVAL's next opponent and stage.
+    /// shortcut: drawn from the open roster and the ten stages at random (PCSX2: stages 1 2 4 5 9 0 6 3 5 4 7 1 2 9 3
+    /// in a run); upgrade from the mode's own pick
+    fn survival_fight(&mut self, player: usize) -> (usize, usize) {
+        let open: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| self.open & 1 << r != 0 && self.fighters.get(r).copied().flatten().is_some()).collect();
+        let k = self.rand(open.len());
+        let st = STAGES[self.rand(STAGES.len())].0;
+        (open.get(k).copied().unwrap_or(player), st)
+    }
+
+    /// SURVIVAL's CPU for the fight now ([`SURVIVAL_CPU`] by the wins).
+    fn survival_level(&mut self) {
+        let wins = self.ladder.as_ref().map_or(0, |l| l.at as u32);
+        let &(_, d, lo, hi) = SURVIVAL_CPU.iter().find(|r| wins <= r.0).unwrap_or(&SURVIVAL_CPU[SURVIVAL_CPU.len() - 1]);
+        let d = if self.rand(2) == 1 { d } else { d.min(1) };
+        let st = lo + self.rand(hi + 1 - lo);
+        if let Some(l) = self.ladder.as_mut() {
+            l.level = Some((d, st));
         }
     }
 
@@ -1115,7 +1274,10 @@ impl Front {
         }
         let boss = if self.fighters.get(BOSS).copied().flatten().is_some() { BOSS } else { player };
         fights.push((boss, FINAL_STAGE));
-        Ladder { mode, player, button, fights, at: 0, time: 0, story: None }
+        if mode == Mode::Survival {
+            fights = vec![self.survival_fight(player)];
+        }
+        Ladder { mode, player, button, fights, at: 0, time: 0, carry: None, level: None, story: None }
     }
 
     /// The VS screen of the ladder's match now (STAGE n, FINAL STAGE).
@@ -1183,7 +1345,7 @@ impl Front {
             fights.push((opp.unwrap_or(player), stage));
         }
         let story = Story { scripts, pages: list("pages").iter().filter_map(num).collect(), movies: list("movies").iter().filter_map(num).collect(), step: 0 };
-        Ladder { mode: Mode::Story, player, button: 1, fights, at: 0, time: 0, story: Some(story) }
+        Ladder { mode: Mode::Story, player, button: 1, fights, at: 0, time: 0, carry: None, level: None, story: Some(story) }
     }
 
     /// STORY BATTLE's next step (0x1E5xxx's script): a page set, the VS screen and the fight, a movie; past this fight's
@@ -1494,6 +1656,7 @@ impl Front {
                             "ARCADE" => Mode::Arcade,
                             "TIME ATTACK" => Mode::TimeAttack,
                             "PRACTICE" => Mode::Practice,
+                            "SURVIVAL" => Mode::Survival,
                             _ => Mode::Vs,
                         };
                         self.select(mode, [9, 10]);
@@ -1550,7 +1713,7 @@ impl Front {
                         return;
                     }
                     let story = ITEMS[*cursor].0 == "STORY BATTLE" && !self.a.story["stories"].is_null();
-                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "PRACTICE") {
+                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "PRACTICE" | "SURVIVAL") {
                         se.push(10);
                         *leave = Some(0);
                     } else {
@@ -1571,7 +1734,12 @@ impl Front {
                                 self.ladder = Some(self.new_story(player));
                                 return self.story_next();
                             }
-                            None => self.ladder = Some(self.new_ladder(mode, player, 1)),
+                            None => {
+                                self.ladder = Some(self.new_ladder(mode, player, 1));
+                                if mode == Mode::Survival {
+                                    self.survival_level();
+                                }
+                            }
                         }
                         self.arcade_vs();
                         return;
@@ -2132,7 +2300,7 @@ impl Front {
         let a = &self.a;
         let l = match mode {
             Mode::Vs | Mode::Demo => &a.select,
-            Mode::Arcade | Mode::TimeAttack | Mode::Story => &a.arcade,
+            Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival => &a.arcade,
             Mode::Practice => &a.practice,
         };
         // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
@@ -2547,6 +2715,8 @@ impl Front {
         let line = |text: String, palette: usize, kind: u32, y: f32| kumite_game::t4::Banner { text, palette, kind, x: None, y, s0: 1.0, hold: 1000, age: 8 };
         match self.screen {
             Screen::Vs { .. } => match (self.picked.as_ref().map(|c| c.mode), self.ladder.as_ref()) {
+                // (PCSX2: SURVIVAL's FIGHT n where ARCADE has its stage)
+                (Some(Mode::Survival), Some(l)) => vec![line(format!("FIGHT {}", l.at + 1), 6, 2, 44.0)],
                 (Some(m), Some(l)) if m.ladder() && l.at + 1 == l.fights.len() => vec![line("FINAL STAGE".into(), 6, 2, 44.0)],
                 (Some(m), Some(l)) if m.ladder() => vec![line(format!("STAGE {}", l.at + 1), 6, 2, 44.0)],
                 _ => vec![line("VS BATTLE".into(), 6, 2, 44.0), line((self.wins.iter().sum::<u32>() + 1).to_string(), 6, 3, 70.0)],
@@ -2563,6 +2733,16 @@ impl Front {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survival_carries_health_by_the_fights_length() {
+        // (PCSX2 t4eng24 surv: 60 of 184 after a 4 s fight -> 140)
+        assert_eq!(survival_carry(60, Mode::Survival.full_health(), 240), 140);
+        assert_eq!(survival_carry(170, 184, 100), 184);
+        assert_eq!(survival_carry(60, 184, 2100), 60 + 184 * 27 / 256);
+        assert_eq!(survival_carry(60, 184, 1999), 60 + 184 * 27 / 256);
+        assert_eq!(survival_carry(60, 184, 1799), 60 + 184 * 36 / 256);
+    }
 
     #[test]
     fn a_first_clear_opens_the_next_reward() {

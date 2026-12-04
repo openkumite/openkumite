@@ -3149,7 +3149,7 @@ impl Walls {
 }
 
 /// A Tekken 4 arena's floor (game units, up positive): its polygons turned up, as triangles.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Floor {
     pub triangles: Vec<[Vec3; 3]>,
     /// Its polygons of group flag 0x2000 (the bands along the walls; any height): the fight camera rises while both
@@ -3158,6 +3158,8 @@ pub struct Floor {
     /// Its wet polygons (group flag 0x400) and the water's surface over them (flag 0x1000): drawing only.
     pub wet: Vec<[Vec3; 3]>,
     pub water: Vec<[Vec3; 3]>,
+    /// Its polygons of group flag 0x8000 (0x2148D8's list 3: where an event camera may stand, the entries' floor test).
+    pub cam: Vec<[Vec3; 3]>,
 }
 
 /// Triangle `t`'s height under `p` (x, z), if p is over it.
@@ -3180,12 +3182,12 @@ impl Floor {
 
     /// Whether `p` (x, z) lies over one of [`Floor::rise`]'s polygons.
     pub fn over_rise(&self, p: Vec3) -> bool {
-        self.rise.iter().any(|&[a, b, c]| {
-            let (ex, ez, fx, fz, gx, gz) = (b.x - a.x, b.z - a.z, c.x - a.x, c.z - a.z, p.x - a.x, p.z - a.z);
-            let d = ex * fz - ez * fx;
-            let (v, w) = ((gx * fz - gz * fx) / d, (ex * gz - ez * gx) / d);
-            d != 0.0 && v >= 0.0 && w >= 0.0 && v + w <= 1.0
-        })
+        self.rise.iter().any(|t| height_at(t, p).is_some())
+    }
+
+    /// Is `p` (x, z) over a polygon of group flag 0x8000 (0x18A228 on list 3 not -FLT_MAX)?
+    pub fn over_cam(&self, p: Vec3) -> bool {
+        self.cam.iter().any(|t| height_at(t, p).is_some())
     }
 
     /// The highest triangle's height under `p` (x, z) not over `was` + a step (0.6 m: a ledge higher is not climbed);
