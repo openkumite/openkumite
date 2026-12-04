@@ -700,9 +700,9 @@ pub struct Fighter {
     shortcut: u16,
     counter_rec: bool,
     /// The start frame +0x326 of a class 0x800 entry (effects 0x5D-0x62), the frames a launch holds my move at its
-    /// +0x1F (+0x148).
+    /// +0x1F (+0x148: -1 from a switch).
     start: u16,
-    hold: u16,
+    hold: i16,
     /// The break presses (0x19DBE0): 1 (+0x268), 2 (+0x269), 1 + 2 (+0x26A), kept while +0x179 (a list tested them,
     /// until the next switch) and one is set.
     breaks: [bool; 3],
@@ -924,7 +924,7 @@ impl Fighter {
     /// (0x183170), the look-at's body turn, the hips +0xE00 and +0x14 (the root plus track 0).
     /// The walls (0x1B8A10) hold the body off after the look-at ([`Fighter::hold_off`]).
     /// shortcut: the body on the floor (0x187808) is left out.
-    fn pose(&mut self, l: &MoveList) {
+    pub fn pose(&mut self, l: &MoveList) {
         let (fr, turns) = l.sample_at(self.motion_move(), self.frame_f(l) - 1.0);
         let s = l.scale / 100.0;
         let t1 = [fr[3], fr[4], fr[5]].map(|v| v * s);
@@ -1441,6 +1441,15 @@ impl Fighter {
         if self.recover < 31 && self.stun != 0 {
             self.stun = (self.stun - 1).max(0);
         }
+        // (0x1B0998 -> 0x1B0DB4) a fall's landing: at my move's +0x1E (not frame 1), no launch hold (+0x148 -1), not
+        // homing (+0x181 2), hit (+0x173) not by side shortcut 5 (+0x158), my move of kind 14 or down: +0x263, dust at
+        // my hips (0x242458)
+        // shortcut: its gate 0x2167A0(0x40, side) (on for a plugged pad, 0x216248) is taken as on and the camera's
+        // shake 0x216E78 is left out
+        let kind = self.state() >> 11 & 0x1F;
+        if f != 1 && f == w >> 16 & 0xFF && self.hold == -1 && self.rooted != 2 && self.struck && self.shortcut != 5 && (kind == 14 || self.state() & 4 != 0) {
+            self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] });
+        }
         // (0x1B095C: +0x261 is set after the turn, 0x1AFBD0, which reads the frame before's; always with +0x15A)
         let counter = self.juggle != 0 || (w >> 8 & 0xFF..=w >> 16 & 0xFF).contains(&f);
         // 0x1B0B8C (+0x17F 0): a move of +0x28 bit 8 guards by the held direction, back (or neutral with +0x1A1)
@@ -1871,7 +1880,7 @@ impl Fighter {
                 root
             };
         }
-        (self.mv, self.frame, self.done, self.opt, self.hold, self.came) = (to, frame, false, opt, 0, self.code);
+        (self.mv, self.frame, self.done, self.opt, self.hold, self.came) = (to, frame, false, opt, -1, self.code);
         (self.timed, self.time, self.ticks, self.switched, self.down) = (frame - 1, (0, 1), 1, true, false);
         self.level = l.word(to, 2).unwrap_or(0) as u16;
         (self.other, self.view, self.with_pair) = ((None, 1, 1), 0, (true, false));
@@ -2856,7 +2865,7 @@ impl Fighter {
             // (0x1C267C: +0x2B2 only); airborne +0x26F = p with the juggle's speeds cleared (0x1C2770); the root p over
             // the floor under the hips, the hips with it (0x1C280C)
             // shortcut: the floor's height 0 (the fight's floor is the game's)
-            0x4B => self.hold = p,
+            0x4B => self.hold = p as i16,
             0x4D => self.with_pair.0 = p as u8 != 0,
             0x4E => self.with_pair.1 = p as u8 != 0,
             0x4F => self.no_parry = p as u8 != 0,
@@ -2904,6 +2913,8 @@ pub struct Fight {
     count: u32,
     /// P2 is practice's dummy, its pad its own (0x19F704 -> 0x19E960): it gets up when down.
     pub dummy: bool,
+    /// The dummy's pad is its guard (STAND GUARD 0x19EBC4, GUARD ALL 0x19ECD0): held only over P1's attack.
+    pub dummy_guards: bool,
     /// The fight camera ([`Camera`], from practice's restart 62 frames before the start) and whether its screen side
     /// mirrors P1's pad (practice's rows: P1's side's pads, right is forward); else the caller gives each side's pad and
     /// screen side ([`Fighter::right`]) by its own camera.
@@ -2962,6 +2973,7 @@ impl Fight {
             p: [a, b],
             count: 0,
             dummy: false,
+            dummy_guards: false,
             cam,
             sides: false,
             cpu: None,
@@ -3081,6 +3093,14 @@ impl Fight {
             f.sparks.clear();
         }
         let l0 = lists(&self.p);
+        // the cameras (0x217268, before the move steps): the fight camera on the points of the frame before, then the
+        // event cameras
+        if self.sides {
+            // (a running scripted camera places it: its eye while it shows whole)
+            let shown = self.event.as_ref().filter(|e| e.w > 0.99).map(|_| self.camera().0);
+            self.cam.step((&self.p[0], l0[0]), (&self.p[1], l0[1]), false, shown);
+            self.events(l0);
+        }
         let due = [0, 1].map(|i| self.p[i].throw_due(l0[i]));
         let places = [0, 1].map(|i| {
             let f = &self.p[i];
@@ -3351,7 +3371,15 @@ impl Fight {
         let l = [0, 1].map(|i| if self.p[i].borrowed { lent[i] } else { own[i] });
         // the practice dummy's pad: down (+0xC8 & 4) it holds up, which gets it up; by default (behaviour 4) only in a
         // move it entered by its own end destination (+0x15C = move +0x10: it lies there)
-        // shortcut: STAND GUARD (behaviour 5: back while my attack is near) is left out; upgrade with Practice's options
+        // STAND GUARD / GUARD ALL hold their guard from P1's first active frame - 1 (- 2 for moves +0x14 0x250B, 0x2565,
+        // 0x61CC) to its last
+        // shortcut: GUARD ALL's frames 9 / 15 of a move without active frames (back off its side, forward past 2 m) are
+        // left out
+        let (a, act) = (&self.p[0], l[0].word(self.p[0].mv, 12).unwrap_or(0));
+        let early = u32::from(matches!(l[0].word(a.mv, 5).unwrap_or(0) & 0xFFFF, 0x250B | 0x2565 | 0x61CC));
+        if self.dummy && self.dummy_guards && !(act & 0xFF != 0 && a.frame + 1 + early >= act & 0xFF && a.frame <= act >> 8 & 0xFF) {
+            pads[1] = 0;
+        }
         let b = &self.p[1];
         if self.dummy && b.state() & 4 != 0 && (b.guard != 0 || b.came == l[1].word(b.mv, 4).unwrap_or(0) & 0xFFFF) {
             pads[1] = 0x1000;
@@ -3362,15 +3390,12 @@ impl Fight {
         // which 0x19DBE0 reads the pad (table 0x30AF10 + 18: on the right, left is forward)
         // shortcut: the camera's own points (0x21E0B0) are taken as the pelvis, the screen x as along the yaw (no
         // perspective) and its other rules (+0x48 < 60 frames, +0x168 0x13 / 0x16) are left out
-        // P1's screen side by the camera of the frame before, then this frame's camera (0x217268: the points before the
-        // steps)
+        // P1's screen side by the camera the frame's start stepped (0x216E30 after 0x217268)
         // (each player's pad as given on its side of the start, P1 on the left; the CPU's its own)
         if self.sides {
             let [a, b] = &self.p;
             let right = Camera::right(self.camera(), a.bone(13), b.bone(13));
             let was = std::mem::replace(&mut self.cam.side, right);
-            let shown = self.event.as_ref().filter(|e| e.w > 0.99).map(|_| self.camera().0);
-            self.cam.step((a, l[0]), (b, l[1]), false, shown);
             let mirror = |p: u16| p & !0xA000 | (p & 0x2000) << 2 | (p & 0x8000) >> 2;
             for k in (0..2).filter(|&k| !self.cpu_sides[k]) {
                 if right {
@@ -3382,7 +3407,6 @@ impl Fight {
                 }
             }
             (self.p[0].right, self.p[1].right) = (right, !right);
-            self.events(l);
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
         for i in order {

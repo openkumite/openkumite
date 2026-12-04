@@ -255,6 +255,8 @@ pub struct Start {
     pub frame: u32,
     pub hips: [f32; 2],
     pub camera: Option<([f32; 3], [f32; 3], u16, i32)>,
+    /// P2's stance frame (0: its first).
+    pub frame2: u32,
 }
 
 /// A level shown at a hit in PRACTICE (0x24ED58: a copy of the practice HUD's group 240 + 10 `kind`, its ring, burst
@@ -436,11 +438,15 @@ impl T4Fight {
             let l = [&*this.lists[0], &*this.lists[1]];
             match start {
                 // (a PCSX2 state: P1 at its root in its stance's frame, whose drift puts the hips a metre off on state
-                // 60; P2's hips where the state has them; its camera, else one restarted on them)
-                Some(Start { root, facing, frame, hips, camera }) => {
+                // 60; P2's hips where the state has them, in its stance's frame; its camera, else one restarted on them)
+                Some(Start { root, facing, frame, hips, camera, frame2 }) => {
                     let mut f = Fight::new(l, root, facing, START, false);
                     f.p[0].at_frame(frame);
                     let p = &mut f.p[1];
+                    if frame2 != 0 {
+                        p.at_frame(frame2);
+                        p.pose(l[1]);
+                    }
                     p.shift([hips[0] - p.hips[0], hips[1] - p.hips[2]]);
                     match camera {
                         Some((place, at, yaw, pitch)) => f.set_camera(place, at, yaw, pitch),
@@ -1760,6 +1766,44 @@ mod tests {
         assert_eq!(kinds, [5, 5]);
         // (the guarded jab's mark: HIGH, gone after 60 frames)
         assert!(f.marks.iter().all(|m| m.kind == 0 && m.guarded && m.age < Mark::LIFE), "{:?}", f.marks);
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's practice state 60 (t4fx11's sess11 runs, Shinjuku's fight frame) as
+    /// `--start` places it: the camera steps before the move steps (its jump as Lei leaves the stance is PCSX2's, a
+    /// frame after the switch), GUARD ALL holds back only over Lei's active frames (Steve's guard 692 runs its 29
+    /// frames, no walk back), and Steve's fall after Lei's d/f+2 lands with PCSX2's dust at its frame 48.
+    #[test]
+    fn state_60_plays_as_pcsx2() {
+        let Some(root) = pack() else { return };
+        let start =
+            Start { root: [-16348.85, 5907.54], facing: 50379, frame: 155, hips: [-17248.5, 5954.7], camera: Some(([-17283.5, 1000.4, 2009.5], [-17203.5, 1027.2, 6008.6], 32977, 70)), frame2: 19 };
+        let run = |button: u8, down: bool, guard: bool, frames: usize| {
+            let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
+            f.practice(Some(start));
+            f.fight.dummy_guards = guard;
+            let mut out = Vec::new();
+            for t in 0..frames {
+                let press = (10..13).contains(&t);
+                let p1 = Pad { buttons: if press { button } else { 0 }, down: press && down, right: press && down, ..Default::default() };
+                let back = Pad { left: f.on_left(1), right: !f.on_left(1), ..Default::default() };
+                let p2 = if guard && f.fight.p[0].level() & 0x10 != 0 { back } else { Pad::default() };
+                f.step([p1, p2]);
+                let (eye, _, _) = f.camera();
+                out.push((eye * 1000.0, f.fight.p[1].mv, f.fight.p[1].frame, f.fight.p[1].sparks.iter().filter(|s| s.kind == kumite_sim::t4::Spark::DUST).count()));
+            }
+            out
+        };
+        // (PCSX2's eye x / z at records 12 and 13, Lei's jab entered at 12)
+        let jab = run(1, false, true, 52);
+        for (k, x, z) in [(12, -17069.0, 1984.0), (13, -17178.0, 1951.0)] {
+            let e = jab[k - 1].0;
+            assert!((e.x - x).abs() < 5.0 && (e.z - z).abs() < 5.0, "record {k}: {e}");
+        }
+        assert_eq!((jab[47].1, jab[47].2), (692, 29), "the guard reaction runs to its frame 29");
+        assert_eq!(jab[50].1, 121, "then the stance, no walk back");
+        let launch = run(2, true, false, 80);
+        let dust: Vec<_> = launch.iter().enumerate().filter(|(_, r)| r.3 > 0).map(|(k, r)| (k + 1, r.2)).collect();
+        assert_eq!(dust, [(74, 48)], "the landing's dust at PCSX2's record 74, the fall's frame 48");
     }
 
     /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha
