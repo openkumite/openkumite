@@ -111,7 +111,7 @@ impl Scene {
         let stage = st
             .parts
             .iter()
-            .filter(|p| !p.indices.is_empty())
+            .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(&stage_code, g)))
             .map(|p| {
                 let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0; 4] }).collect();
                 let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
