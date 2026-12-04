@@ -667,6 +667,9 @@ struct App {
     /// camera, as a PCSX2 practice state has them in the fight's frame.
     t4_practice: bool,
     t4_start: Option<kumite_game::t4::Start>,
+    /// `--trace FILE` with `--practice`: a PCSX2 trace's start (t4eng14's ps/placed.py: the area's spots, each side's
+    /// stance frame); its pad script goes to `--p1`.
+    t4_trace: Option<([f32; 4], [u32; 2])>,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -5077,7 +5080,10 @@ impl App {
             }
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
-                fight.practice(self.t4_start);
+                match self.t4_trace {
+                    Some((spots, frames)) => fight.practice_trace(spots, frames),
+                    None => fight.practice(self.t4_start),
+                }
             }
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
             let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
@@ -10953,6 +10959,14 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
             }),
             _ => None,
         }),
+        t4_trace: arg("--trace").and_then(|p| {
+            let t: Option<serde_json::Value> = kumite_fs::read(Path::new(&p)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let spots = t.as_ref().map(|t| [0, 1, 2, 3].map(|k| t["spots"][k].as_f64().unwrap_or(f64::NAN) as f32)).filter(|s| s.iter().all(|v| v.is_finite()));
+            if spots.is_none() {
+                log::warn!("--trace {p}: no trace with spots");
+            }
+            Some((spots?, [0, 1].map(|k| t.as_ref().and_then(|t| t["frames"][k].as_u64()).unwrap_or(1) as u32)))
+        }),
         ttt_run: None,
         stage,
         intro: if flag("--no-intro") { None } else { Some(arg("--intro").and_then(|v| v.parse().ok()).unwrap_or(0)) },
@@ -10991,7 +11005,8 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         tapped: HashSet::new(),
         net_start: [false; 2],
         net_linger: None,
-        script: script("--p1")?,
+        // (a trace's pad is the PS2's a frame later, as kumite_game's a_ps2_trace_plays_as_pcsx2 plays it)
+        script: flag("--trace").then(Pad::default).into_iter().chain(script("--p1")?).collect(),
         p2_script: script("--p2")?,
         t4_cpu: arg("--cpu").and_then(|v| {
             let (d, s) = v.split_once(',')?;

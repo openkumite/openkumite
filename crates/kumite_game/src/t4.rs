@@ -460,6 +460,16 @@ impl T4Fight {
         (self.fight, self.phase, self.practice) = (fight, Phase::Fight, true);
     }
 
+    /// PRACTICE as a PCSX2 trace starts it (t4eng14's ps/placed.py): the area's `spots`, each side at its stance's
+    /// `frames` (Christie's sways).
+    pub fn practice_trace(&mut self, spots: [f32; 4], frames: [u32; 2]) {
+        self.set_area(spots);
+        self.practice(None);
+        for (p, f) in self.fight.p.iter_mut().zip(frames) {
+            p.at_frame(f);
+        }
+    }
+
     fn start_fight(&self) -> Fight {
         let mut f = self.start_at(self.start_root(), self.facing, START);
         self.on_spots(&mut f);
@@ -1718,12 +1728,7 @@ mod tests {
         let floor = kumite_sim::Floor { triangles: stage.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
         let mut f = T4Fight::load(&root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
-        f.set_area(std::array::from_fn(|k| t["spots"][k].as_f64().unwrap() as f32));
-        f.practice(None);
-        // (each in its stance at the trace's first frame: Christie's sways)
-        for (p, fr) in f.fight.p.iter_mut().zip(t["frames"].as_array().into_iter().flatten()) {
-            p.at_frame(fr.as_u64().unwrap_or(1) as u32);
-        }
+        f.practice_trace(std::array::from_fn(|k| t["spots"][k].as_f64().unwrap() as f32), [0, 1].map(|k| t["frames"][k].as_u64().unwrap_or(1) as u32));
         let pads = crate::parse_script(t["script"].as_str().unwrap()).unwrap();
         let rows = t["rows"].as_array().unwrap();
         let (mut moves, mut lent, mut far, mut health) = ([0; 2], [0; 2], [0; 2], [0; 2]);
