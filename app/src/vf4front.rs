@@ -91,7 +91,30 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
         .filter(|p| !p.indices.is_empty())
         .map(|p| {
             // (lit as VF4's GL-like El3D does: kumite_render's lighting 5, the ambient by the material's own share)
-            let v: Vec<SkinVertex> = p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0, 5.0, p.ambient, 0.0] }).collect();
+            // (a two-layer cloth, object flag 0x4000: Lau's apron, Pai's cloth, each layer and its `_u` underside on one
+            // plane, wound the other way; the PS2 shows each from its own side) shortcut: each layer 2 mm out to the side
+            // its triangles face, not culled (kumite_render draws both sides)
+            let mut out = vec![Vec3::ZERO; p.vertices.len()];
+            if p.display_flags & 0x4000 != 0 {
+                for t in p.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = t.map(|i| p.vertices.get(i as usize).map_or(Vec3::ZERO, |v| Vec3::from(v.pos)));
+                    let n = (b - a).cross(c - a);
+                    t.iter().for_each(|&i| out.get_mut(i as usize).into_iter().for_each(|o| *o += n));
+                }
+            }
+            let v: Vec<SkinVertex> = p
+                .vertices
+                .iter()
+                .zip(&out)
+                .map(|(v, o)| SkinVertex {
+                    pos: (Vec3::from(v.pos) + o.normalize_or_zero() * 0.002).to_array(),
+                    uv: v.uv,
+                    joints: v.joints,
+                    weights: v.weights,
+                    normal: v.normal,
+                    look: [0.0, 5.0, p.ambient, 0.0],
+                })
+                .collect();
             // (the blended parts drawn after the others)
             let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
             Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone() }
