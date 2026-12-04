@@ -706,7 +706,7 @@ impl TagRun {
             cloth.resize_with(i + 1, Default::default);
         }
         if let (Some(c), Some(body)) = (cloth.get_mut(i), self.game.bodies.get(i)) {
-            c.apply(&body.character, self.game.melee.fight.frame, place, pose);
+            c.apply(&body.character, self.game.melee.fight.frame, place, pose, &[]);
         }
     }
 

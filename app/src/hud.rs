@@ -956,6 +956,162 @@ pub fn name_plate(d: &HudData, painter: &egui::Painter, v: &View, art: &Art, mod
     Some(w)
 }
 
+/// Tekken 4's fight HUD as it stands this frame: each side's health (0..`max`), the clock's frames, the rounds each won.
+pub struct T4Hud {
+    pub health: [i32; 2],
+    pub max: i32,
+    pub clock: u32,
+    pub wins: [u32; 2],
+    pub rounds: u32,
+}
+
+/// Tekken 4's fight HUD (0x1F1628, drawn by 0x1F1EF0 after the world; t4conv's gallery `fightui.js`): the timer plate,
+/// the bars' frames, the timer's digits, the bars' backs, the round markers, the health strips, the name plates; the
+/// game's places in 1/16 px of its 640x448 screen. `doc` is the pack's `t4/ui/hud.json` (paths under `root`), `plates`
+/// each side's name plate.
+/// shortcut: no damage trail (the old fill fading over 45 frames) or the marker's flare; upgrade as the gallery does.
+pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, plates: [Option<usize>; 2], h: &T4Hud) {
+    use egui::{epaint::Vertex, Mesh, Pos2, Rect};
+    // (the PS2's 640x448 on the 368x480 the views map)
+    let at = |x16: f32, y16: f32| v.pos(x16 / 16.0 * crate::art::SCREEN_W / 640.0, y16 / 16.0 * crate::art::SCREEN_H / 448.0);
+    // (the wide HUD moves a picture whole by its centre: the timer's plate stays, unstretched)
+    let rect_at = |c16: f32, [x0, y0, x1, y1]: [f32; 4]| {
+        let s = v.side(c16 / 16.0 * crate::art::SCREEN_W / 640.0);
+        let at = |x16: f32, y16: f32| s.pos(x16 / 16.0 * crate::art::SCREEN_W / 640.0, y16 / 16.0 * crate::art::SCREEN_H / 448.0);
+        Rect::from_min_max(at(x0, y0), at(x1, y1))
+    };
+    let pic = |list: &str, k: usize| -> Option<(egui::TextureHandle, [f32; 2])> {
+        let e = doc.get(list)?.get(k)?;
+        let (tex, _) = art.pic(&root.join(e.get("file")?.as_str()?).to_string_lossy())?;
+        let size = e.get("size")?;
+        Some((tex, [n(size.get(0)?), n(size.get(1)?)]))
+    };
+    let tint = |flags: u32, alpha: f32| {
+        let c = Color32::from_white_alpha((alpha * 255.0) as u8);
+        if flags & 3 == 2 {
+            crate::art::additive(Color32::from_gray((alpha * 255.0) as u8))
+        } else {
+            c
+        }
+    };
+    // 0x24F450: the whole picture centred at (x, y), half extent (w * 16 - 8) / 32; flags 8 flip u
+    let sprite = |p: Option<(egui::TextureHandle, [f32; 2])>, flags: u32, x16: f32, y16: f32| {
+        let Some((tex, [w, ht])) = p else { return };
+        let (hx, hy) = ((w * 16.0 - 8.0) / 2.0, (ht * 16.0 - 8.0) / 2.0);
+        let uv = if flags & 8 != 0 { Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0)) } else { Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)) };
+        painter.image(tex.id(), rect_at(x16, [x16 - hx, y16 - hy, x16 + hx, y16 + hy]), uv, tint(flags, 1.0));
+    };
+    // 0x24FA88: cell `idx` of a cw x ch strip, centred
+    let cell = |p: Option<(egui::TextureHandle, [f32; 2])>, x16: f32, y16: f32, idx: f32, cw: f32, ch: f32| {
+        let Some((tex, [w, ht])) = p else { return };
+        let uv = Rect::from_min_max(Pos2::new(idx * cw / w, 0.0), Pos2::new((idx + 1.0) * cw / w, ch / ht));
+        painter.image(tex.id(), rect_at(x16, [x16 - cw * 8.0, y16 - ch * 8.0, x16 + cw * 8.0, y16 + ch * 8.0]), uv, Color32::WHITE);
+    };
+    // 0x250048: a 4-vertex strip (top left, top right, bottom left, bottom right), places and uv in 1/16
+    let strip = |p: Option<(egui::TextureHandle, [f32; 2])>, xy: [[f32; 2]; 4], uv: [[f32; 2]; 4]| {
+        let Some((tex, [w, ht])) = p else { return };
+        let mut m = Mesh::with_texture(tex.id());
+        for (q, t) in xy.iter().zip(uv) {
+            m.vertices.push(Vertex { pos: at(q[0], q[1]), uv: Pos2::new(t[0] / 16.0 / w, t[1] / 16.0 / ht), color: Color32::WHITE });
+        }
+        m.indices.extend([0, 1, 2, 1, 3, 2]);
+        painter.add(m);
+    };
+    let back = pic("atlas", 2);
+    let (bw, bh) = back.as_ref().map_or((256.0, 21.0), |b| (b.1[0], b.1[1]));
+    let full = bw * 16.0;
+    let fill = |hp: i32| match hp {
+        _ if hp >= h.max => full,
+        ..=0 => 0.0,
+        _ => (((hp * 3808) / h.max.max(1)) as f32 - 3808.0 + full).min(full),
+    };
+    let bar = |side: usize, a3: f32| -> ([[f32; 2]; 4], [[f32; 2]; 4]) {
+        let (h16, top) = (bh * 16.0, ((0x24 - (bh as i32 >> 1)) * 16) as f32);
+        let bot = top + h16 - 8.0;
+        if side == 0 {
+            let r = (((bw as i32 >> 1) + 0x9B) * 16) as f32;
+            let l = r - a3;
+            let (blx, blu) = ((l + 224.0).min(r), (full - a3 + 224.0).min(full));
+            ([[l, top], [r, top], [blx, bot], [r, bot]], [[full - a3, 0.0], [full, 0.0], [blu, h16], [full, h16]])
+        } else {
+            let l = ((0x1E2 - (bw as i32 >> 1)) * 16 - 8) as f32;
+            let r = l + a3;
+            let (brx, bru) = ((r - 224.0).max(l), (full - a3 + 224.0).min(full));
+            ([[l, top], [r, top], [l, bot], [brx, bot]], [[full, 0.0], [full - a3, 0.0], [full, h16], [bru, h16]])
+        }
+    };
+    sprite(pic("atlas", 5), 1, 5152.0, 544.0);
+    sprite(pic("atlas", 1), 2, 2736.0, 560.0);
+    sprite(pic("atlas", 1), 0xA, 7456.0, 560.0);
+    let secs = (h.clock / 60).min(99) as f32;
+    cell(pic("atlas", 0), 4864.0, 544.0, (secs / 10.0).floor(), 30.0, 32.0);
+    cell(pic("atlas", 0), 4864.0 + 464.0, 544.0, secs % 10.0, 30.0, 32.0);
+    sprite(back.clone(), 1, 2480.0, 576.0);
+    sprite(back, 9, 7712.0, 576.0);
+    // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
+    for p in 0..2 {
+        let (mut x, mut y) = ([255.0, 382.0][p], 59.0);
+        let (lit, add) = if p == 0 { (9, 0xA) } else { (1, 2) };
+        for i in 0..h.rounds {
+            if i < h.wins[p] {
+                sprite(pic("atlas", 7), lit, x * 16.0, y * 16.0);
+                sprite(pic("atlas", 9), add, x * 16.0, y * 16.0);
+            } else {
+                sprite(pic("atlas", 6), add, x * 16.0, y * 16.0);
+            }
+            x += [-23.0, 23.0][p];
+            y -= 1.0;
+        }
+    }
+    for (p, &hp) in h.health.iter().enumerate() {
+        let a3 = fill(hp);
+        if a3 > 0.0 {
+            let (xy, uv) = bar(p, a3);
+            strip(pic("atlas", 4), xy, uv);
+        }
+    }
+    for (p, x) in [(0, 1376.0), (1, 8912.0)] {
+        if let Some(k) = plates[p] {
+            sprite(pic("plates", k), 1, x, 912.0);
+        }
+    }
+}
+
+/// Tekken 4's banners (text objects 0x1EFFA8) in its big glyph font (`doc`'s `banners.glyphs`: a sheet per palette,
+/// cells of 60 x 61 six to a row from the space on, glyph type 2 drawn 30 x 30 a 27 apart, type 3 60 x 61 a 52
+/// apart), each glyph scaled about the middle of its pen step (x + adv / 2, y + cell_h / 2: t4conv `fightui.js`, PCSX2
+/// ref_vs FIGHT! within a pixel); places on the 640 x 448 screen. The wide HUD moves a text whole (a text across the
+/// middle stays), its letters as close as on the 4:3 screen.
+pub fn t4_banners(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, banners: &[kumite_game::t4::Banner]) {
+    use egui::{Pos2, Rect};
+    let g = &doc["banners"]["glyphs"];
+    let (cw, ch) = (n(&g["cell"][0]).max(1.0), n(&g["cell"][1]).max(1.0));
+    let cols = g["columns"].as_u64().unwrap_or(6).max(1) as u32;
+    for b in banners {
+        let Some((tex, [sw, sh])) = g["palettes"][b.palette].as_str().and_then(|f| art.pic(&root.join(f).to_string_lossy())) else { continue };
+        let t = &g["types"][b.kind.to_string()];
+        let (adv, gw, gh, cell_h) = (n(&t["adv"]), n(&t["gw"]), n(&t["gh"]), n(&t["cell_h"]));
+        let (scale, alpha) = b.look();
+        let count = b.text.chars().count() as f32;
+        let x0 = b.x.unwrap_or(((640.0 - count * adv) / 2.0).floor());
+        let end = x0 + count * adv;
+        let mid = if x0 < 320.0 && end > 320.0 { 320.0 } else { (x0 + end) / 2.0 };
+        let v = v.side(mid * crate::art::SCREEN_W / 640.0);
+        let at = |x: f32, y: f32| v.pos(x * crate::art::SCREEN_W / 640.0, y * crate::art::SCREEN_H / 448.0);
+        for (i, c) in b.text.chars().enumerate() {
+            let k = u32::from(c).saturating_sub(0x20);
+            if k == 0 {
+                continue;
+            }
+            let (u, w) = ((k % cols) as f32 * cw / sw as f32, (k / cols) as f32 * ch / sh as f32);
+            let uv = Rect::from_min_max(Pos2::new(u, w), Pos2::new(u + cw / sw as f32, w + ch / sh as f32));
+            let (mx, my) = (x0 + i as f32 * adv + adv / 2.0, b.y + cell_h / 2.0);
+            let (hx, hy) = (gw / 2.0 * scale, gh / 2.0 * scale);
+            painter.image(tex.id(), Rect::from_min_max(at(mx - hx, my - hy), at(mx + hx, my + hy)), uv, Color32::from_white_alpha((alpha * 255.0) as u8));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

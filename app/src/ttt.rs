@@ -63,6 +63,8 @@ const OPT_DISPLAY: usize = 3;
 const OPT_MEMORY_CARD: usize = 4;
 /// GAME OPTIONS' row of OpenKumite's ARCADE ARENAS (with the arcade pack), before DEFAULT.
 const ARCADE_ROW: usize = usize::MAX;
+/// GAME OPTIONS' row of OpenKumite's TEKKEN 4 ARENAS (with the Tekken 4 pack), after ARCADE ARENAS.
+const T4_ROW: usize = usize::MAX - 1;
 /// GAME OPTIONS' CHARACTER CHANGE AT CONTINUE row.
 const CHANGE_ROW: usize = 3;
 /// GAME OPTIONS' GUARD DAMAGE, HELP MESSAGES, SPEAKER OUT, BGM / SE VOLUME rows.
@@ -87,6 +89,9 @@ pub const VS_FRAMES: u32 = 240;
 /// hidden arena 199.
 const ARCADE_ARENA: usize = 100;
 const ARCADE_HIDDEN: usize = 199;
+/// The Tekken 4 pack's arenas (OpenKumite's ids): its t4/stage_NN.glb is 200 + NN (NN Tekken 4's arena number, 0-16).
+pub const T4_ARENA: usize = 200;
+const T4_ARENAS: usize = 17;
 /// The Tekken Tag arena whose camera row (camera.json `arena_projection`, which the simulation reads: condition 0x5C)
 /// and floor sounds an arcade arena takes, the same for every player: Paul's, the row most arenas share (H 615,
 /// 600..900, the dolly).
@@ -126,7 +131,8 @@ pub struct Data {
     /// The arenas to fight on and their names (stages/index.json): those of the stage select table 0x440770, 0-19
     /// (20 is Tekken Bowl's hall, 21 and 22 are in no list: FIGHT_DATA.md).
     pub arenas: Vec<(usize, String)>,
-    /// The arcade pack's arenas there are and their titles ([`arcade_arenas`]).
+    /// The arcade pack's arenas there are and their titles ([`arcade_arenas`]), then the Tekken 4 pack's
+    /// ([`t4_arenas`]).
     pub arcade: Vec<(usize, String)>,
     /// ROUND TIME's clocks in frames (rounds.json `round_time`; past them: untimed).
     pub round_frames: Vec<u32>,
@@ -212,9 +218,9 @@ impl Data {
         Some((diff, lo + crate::menu::lcg(&mut seed, hi.saturating_sub(lo) + 1)))
     }
 
-    /// The arenas a fight is drawn on: Tekken Tag's, and the arcade pack's once OPTIONS turned them on.
+    /// The arenas a fight is drawn on: Tekken Tag's, and the arcade and Tekken 4 packs' once OPTIONS turned them on.
     pub fn pool(&self, p: &Progress) -> Vec<usize> {
-        self.arenas.iter().chain(self.arcade.iter().filter(|_| p.arcade_on)).map(|a| a.0).collect()
+        self.arenas.iter().chain(self.arcade.iter().filter(|a| p.extra_on(a.0))).map(|a| a.0).collect()
     }
 
     /// Character `c` is selectable (kind 1) or in the CPU pool (kind 0) at unlock stage `stage` (0x3BFBB0).
@@ -298,6 +304,52 @@ pub fn arcade_bgm(stage: usize) -> Option<usize> {
     }
 }
 
+/// The Tekken 4 pack's file of arena `stage` (None: not one of its).
+pub fn t4_file(stage: usize) -> Option<String> {
+    (T4_ARENA..T4_ARENA + T4_ARENAS).contains(&stage).then(|| format!("t4/stage_{:02}.glb", stage - T4_ARENA))
+}
+
+/// The Tekken 4 pack's manifest.json (a browser's page puts it at `t4/manifest.json`; natively it is beside the pack's
+/// assets/: packs/t4/, the game root being packs/ttt/assets/).
+fn t4_manifest(root: &std::path::Path) -> Value {
+    let beside = root.parent().and_then(std::path::Path::parent).map(|p| p.join("t4/manifest.json"));
+    [Some(root.join("t4/manifest.json")), beside].iter().flatten().find_map(|f| kumite_fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The Tekken 4 pack's arenas over Tekken Tag's game root `root` (its layer: `t4/`), by their ids, with their names.
+pub fn t4_arenas(root: &std::path::Path) -> Vec<(usize, String)> {
+    let m = t4_manifest(root);
+    m["stages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let id = T4_ARENA + s["id"].as_u64().filter(|&n| (n as usize) < T4_ARENAS)? as usize;
+            kumite_fs::exists(&root.join(t4_file(id)?)).then(|| (id, s["name"].as_str().unwrap_or("TEKKEN 4").to_uppercase()))
+        })
+        .collect()
+}
+
+/// A Tekken 4 arena's entry of its pack's manifest (None: not one).
+pub fn t4_entry(root: &std::path::Path, stage: usize) -> Option<Value> {
+    t4_file(stage)?;
+    let mut m = t4_manifest(root);
+    let list = m["stages"].as_array_mut()?;
+    let k = list.iter().position(|s| s["id"].as_u64() == Some((stage - T4_ARENA) as u64))?;
+    Some(list.swap_remove(k))
+}
+
+/// A Tekken 4 arena's own music: its manifest entry's `music`, a file of the game root (None: not one, or no track).
+/// A Tekken 4 arena's fight area `area` (manifest `areas`: P1's spot x, z, P2's, mm).
+pub fn t4_area(root: &std::path::Path, stage: usize, area: usize) -> Option<[f32; 4]> {
+    let a = t4_entry(root, stage)?["areas"].get(area)?.as_array()?.iter().map(|v| v.as_f64().map(|v| v as f32)).collect::<Option<Vec<_>>>()?;
+    a.try_into().ok()
+}
+
+pub fn t4_music(root: &std::path::Path, stage: usize) -> Option<String> {
+    t4_entry(root, stage)?["music"].as_str().map(str::to_string)
+}
+
 /// The arcade pack's arenas over Tekken Tag's game root `root` (its layer: `arcade/`), by their ids, with the titles
 /// of the pack's manifest.json (a browser's page puts it at `arcade/manifest.json`; natively it is beside the pack's
 /// assets/: packs/t3arcade/, the game root being packs/ttt/assets/).
@@ -332,6 +384,8 @@ pub struct Progress {
     /// OPTIONS' ARCADE ARENAS (OpenKumite's: Tekken 3 arcade's stages) set ON; Tekken Tag's own alone until then (an
     /// older save's `arcade_off` is not read: they start off).
     pub arcade_on: bool,
+    /// OPTIONS' TEKKEN 4 ARENAS (OpenKumite's: the Tekken 4 pack's) set ON.
+    pub t4_on: bool,
     /// Tekken Bowl's TOP 5 BOWLERS (save block 0x46BC70; None: bowl.json's defaults), and its bonuses kept: a
     /// 200-point game (+0x202, JUKEBOX's), a 300 (+0x204).
     pub bowlers: Option<Vec<kumite_game::bowl::Record>>,
@@ -376,6 +430,7 @@ static PROGRESS: std::sync::Mutex<Progress> = std::sync::Mutex::new(Progress {
     seen: 0,
     options: None,
     arcade_on: false,
+    t4_on: false,
     bowlers: None,
     bowl_bonus: [false; 2],
     bowl_off: [false; 2],
@@ -406,6 +461,15 @@ impl Progress {
     /// (the arcade pack is outside the fingerprint: a peer may lack it).
     pub fn online() -> Self {
         Self { stage: LAST_STAGE, seen: u64::MAX, ..Self::default() }
+    }
+
+    /// An arcade (Tekken 3 arcade's) or Tekken 4 arena `id` is on: OPTIONS' row of its pack set ON.
+    fn extra_on(&self, id: usize) -> bool {
+        if id >= T4_ARENA {
+            self.t4_on
+        } else {
+            self.arcade_on
+        }
     }
 
     pub fn options(&self, d: &Data) -> [usize; 3] {
@@ -953,12 +1017,13 @@ pub enum Page {
     Options {
         cursor: usize,
     },
-    /// GAME OPTIONS: the cursor (on `game_rows`), every option's value, OpenKumite's ARCADE ARENAS on, DEFAULT's YES /
-    /// NO open (YES chosen).
+    /// GAME OPTIONS: the cursor (on `game_rows`), every option's value, OpenKumite's ARCADE ARENAS and TEKKEN 4 ARENAS
+    /// on, DEFAULT's YES / NO open (YES chosen).
     GameOptions {
         cursor: usize,
         values: Vec<usize>,
         arcade: bool,
+        t4: bool,
         reset: Option<bool>,
     },
     Select(Box<Select>),
@@ -1470,7 +1535,7 @@ impl Front {
                         OPT_GAME => {
                             sfx::play(sound(&d, "decide"));
                             let values = (0..option_count(&d)).map(|r| progress.setting(&d, r)).collect();
-                            Some(Page::GameOptions { cursor: 0, values, arcade: progress.arcade_on, reset: None })
+                            Some(Page::GameOptions { cursor: 0, values, arcade: progress.arcade_on, t4: progress.t4_on, reset: None })
                         }
                         // (OpenKumite's KEY CONFIGURATION and GRAPHICS stand for the PS2's pages)
                         OPT_CONTROLLER => {
@@ -1496,7 +1561,7 @@ impl Front {
                     _ => None,
                 }
             }
-            Page::GameOptions { cursor, values, arcade, reset } => {
+            Page::GameOptions { cursor, values, arcade, t4, reset } => {
                 let rows = game_rows(&d);
                 let row = rows.get(*cursor).copied().unwrap_or(ARCADE_ROW);
                 let o = &d.raw["options"][row];
@@ -1512,7 +1577,7 @@ impl Front {
                         if *yes && key != Key::Back {
                             sfx::play(sound(&d, "decide"));
                             *values = (0..values.len()).map(|r| d.option(r).0).collect();
-                            *arcade = false;
+                            (*arcade, *t4) = (false, false);
                         } else {
                             sfx::play(sound(&d, "cancel"));
                         }
@@ -1525,9 +1590,10 @@ impl Front {
                         *cursor = (*cursor + if key == Key::Up { n - 1 } else { 1 }) % n;
                         None
                     }
-                    (None, Key::Left | Key::Right) if row == ARCADE_ROW => {
+                    (None, Key::Left | Key::Right) if row == ARCADE_ROW || row == T4_ROW => {
                         sfx::play(sound(&d, "cursor"));
-                        *arcade = !*arcade;
+                        let on = if row == ARCADE_ROW { arcade } else { t4 };
+                        *on = !*on;
                         None
                     }
                     // (a list goes round; a number 0-10 stops at its ends)
@@ -1556,7 +1622,7 @@ impl Front {
                         sfx::play(sound(&d, "cancel"));
                         progress.options = Some(OPTION_ROWS.map(|r| values.get(r).copied().unwrap_or(0)));
                         progress.settings = values.iter().skip(OPTION_ROWS.len()).copied().collect();
-                        progress.arcade_on = *arcade;
+                        (progress.arcade_on, progress.t4_on) = (*arcade, *t4);
                         set_progress(progress.clone());
                         self.page = Page::Options { cursor: OPT_GAME };
                         return Outcome::TttSaved;
@@ -1945,15 +2011,26 @@ impl Front {
                 options_backdrop(painter, v, art, d, level);
                 draw_options(painter, v, art, d, progress, *cursor);
             }
-            Page::GameOptions { cursor, values, arcade, reset } => {
+            Page::GameOptions { cursor, values, arcade, t4, reset } => {
                 options_backdrop(painter, v, art, d, num(&d.raw["menu"]["dim"]));
-                draw_game_options(painter, v, art, d, *cursor, values, *arcade, *reset);
+                draw_game_options(painter, v, art, d, *cursor, values, [*arcade, *t4], *reset);
             }
             Page::Stage { cursor, .. } => {
                 backdrop(painter, v, art);
+                let list = stage_list(d, progress);
+                // (a Tekken 4 arena: its select picture behind the list, dimmed, its name under the list)
+                if let Some(n) = list.get(*cursor).and_then(|e| e.0).filter(|id| t4_file(*id).is_some()).map(|id| id - T4_ARENA) {
+                    if let Some((t, _)) = art.pic_linear(&format!("t4/select_{n:02}_0.png")) {
+                        let [x, y, w, h] = sv([0.0, 0.0, W, H]);
+                        Art::image(painter, v, &t, x, y, w, h, Color32::from_gray(110));
+                    }
+                    if let Some((t, [w, h])) = art.pic(&format!("t4/name_{n:02}.png")) {
+                        let [x, y, w, h] = sv([(W - 2.0 * w as f32) / 2.0, H - 2.0 * h as f32 - 2.0, 2.0 * w as f32, 2.0 * h as f32]);
+                        Art::image(painter, v, &t, x, y, w, h, Color32::WHITE);
+                    }
+                }
                 font(painter, v, art, d, "STAGE SELECT", W / 2.0, 30.0, 0.6, Color32::WHITE);
                 // a window of the list around the cursor
-                let list = stage_list(d, progress);
                 let first = cursor.saturating_sub(STAGE_ROWS / 2).min(list.len().saturating_sub(STAGE_ROWS));
                 for (k, (id, name)) in list.iter().enumerate().skip(first).take(STAGE_ROWS) {
                     let y = 90.0 + 28.0 * (k - first) as f32;
@@ -1964,6 +2041,8 @@ impl Front {
                     font(painter, v, art, d, name, 280.0, y, 0.32, c);
                     if id.is_some_and(|id| arcade_file(id).is_some()) {
                         small(painter, v, art, d, "TEKKEN 3 ARCADE", 545.0, y + 5.0, Color32::from_gray(170));
+                    } else if id.is_some_and(|id| t4_file(id).is_some()) {
+                        small(painter, v, art, d, "TEKKEN 4", 545.0, y + 5.0, Color32::from_gray(170));
                     }
                 }
             }
@@ -2272,10 +2351,10 @@ fn music(d: &Data) -> Vec<(usize, String)> {
 /// The stage select's rows shown at once.
 const STAGE_ROWS: usize = 11;
 
-/// The stage select's list: RANDOM, then Tekken Tag's arenas, then the arcade pack's once OPTIONS turned them on
-/// (their ids and names).
+/// The stage select's list: RANDOM, then Tekken Tag's arenas, then the arcade and Tekken 4 packs' once OPTIONS turned
+/// them on (their ids and names).
 fn stage_list(d: &Data, p: &Progress) -> Vec<(Option<usize>, String)> {
-    std::iter::once((None, "RANDOM".to_string())).chain(d.arenas.iter().chain(d.arcade.iter().filter(|_| p.arcade_on)).map(|(id, name)| (Some(*id), name.clone()))).collect()
+    std::iter::once((None, "RANDOM".to_string())).chain(d.arenas.iter().chain(d.arcade.iter().filter(|a| p.extra_on(a.0))).map(|(id, name)| (Some(*id), name.clone()))).collect()
 }
 
 /// OPTIONS' rows: the game's, then ARCADE ARENAS with the arcade pack.
@@ -2284,12 +2363,13 @@ fn option_count(d: &Data) -> usize {
     d.raw["options"].as_array().map_or(0, |o| o.iter().take_while(|o| int(&o["kind"]) != 2).count())
 }
 
-/// GAME OPTIONS' rows: the options by number, ARCADE ARENAS (OpenKumite's, with the arcade pack), then DEFAULT and
-/// EXIT.
+/// GAME OPTIONS' rows: the options by number, ARCADE ARENAS and TEKKEN 4 ARENAS (OpenKumite's, with the arcade and
+/// Tekken 4 packs), then DEFAULT and EXIT.
 fn game_rows(d: &Data) -> Vec<usize> {
     let n = d.raw["options"].as_array().map_or(0, Vec::len);
     let k = option_count(d);
-    (0..k).chain((!d.arcade.is_empty()).then_some(ARCADE_ROW)).chain(k..n).collect()
+    let (arcade, t4) = (d.arcade.iter().any(|a| a.0 < T4_ARENA), d.arcade.iter().any(|a| a.0 >= T4_ARENA));
+    (0..k).chain(arcade.then_some(ARCADE_ROW)).chain(t4.then_some(T4_ROW)).chain(k..n).collect()
 }
 
 /// A title of `options_menu` (`title`, `title_xy`, `title_size`, `title_colour`).
@@ -2560,10 +2640,11 @@ fn bar(painter: &egui::Painter, v: &View, d: &Data, [x0, x1, x2]: [f32; 3], y: f
 /// GAME OPTIONS (0x3B42A0, `options_menu.game`): the title; a row each `row_dy` apart, "LABEL:" then its value in
 /// `default`'s colour while at its default, else `value`'s (a number 0 as OFF); the cursor's label gold over its bar,
 /// the arrows towards the values it can go to (a list's both, a two-value list's right one only); DEFAULT's YES / NO
-/// once taken; the cursor row's help line with its value's alternative. OpenKumite's ARCADE ARENAS is a row of its
-/// own before DEFAULT.
+/// once taken; the cursor row's help line with its value's alternative. OpenKumite's ARCADE ARENAS and TEKKEN 4 ARENAS
+/// (`extra`: on) are rows of their own before DEFAULT.
 #[allow(clippy::too_many_arguments)]
-fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cursor: usize, values: &[usize], arcade: bool, reset: Option<bool>) {
+fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cursor: usize, values: &[usize], extra: [bool; 2], reset: Option<bool>) {
+    let ours = |row: usize| row == ARCADE_ROW || row == T4_ROW;
     let g = &d.raw["options_menu"]["game"];
     title(painter, v, art, d, g);
     let size = num(&d.raw["options_menu"]["size"]);
@@ -2576,7 +2657,7 @@ fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cur
     };
     // the cursor's option's modes (0x3B3F88): the main menu's ARCADE..TEKKEN BOWL (once open) right-aligned over their
     // box, in their colours where it applies, else `off`
-    if let Some(&row) = game_rows(d).get(cursor).filter(|&&r| r != ARCADE_ROW) {
+    if let Some(&row) = game_rows(d).get(cursor).filter(|&&r| !ours(r)) {
         let (m, mask) = (&g["modes"], int(&d.raw["options"][row]["modes"]));
         let open = d.bowl_open(d.unlock_stage(&progress()));
         let items: Vec<&Value> = d.raw["menu"]["items"].as_array().into_iter().flatten().filter(|i| int(&i["mode"]) < BOWL as usize || (int(&i["mode"]) == BOWL as usize && open)).collect();
@@ -2595,7 +2676,11 @@ fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cur
     for (k, &row) in game_rows(d).iter().enumerate() {
         let y = y0 + dy * k as f32;
         let o = &d.raw["options"][row];
-        let (label, kind) = if row == ARCADE_ROW { ("ARCADE ARENAS", 0) } else { (o["label"].as_str().unwrap_or_default(), int(&o["kind"])) };
+        let (label, kind) = match row {
+            ARCADE_ROW => ("ARCADE ARENAS", 0),
+            T4_ROW => ("TEKKEN 4 ARENAS", 0),
+            _ => (o["label"].as_str().unwrap_or_default(), int(&o["kind"])),
+        };
         let on = k == cursor;
         if kind == 2 {
             // (DEFAULT in the default's colour)
@@ -2619,14 +2704,14 @@ fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cur
             }
             continue;
         }
-        let (value, default) = if row == ARCADE_ROW {
-            (usize::from(arcade), 0)
+        let (value, default) = if ours(row) {
+            (usize::from(extra[usize::from(row == T4_ROW)]), 0)
         } else {
             let default = d.option(row).0;
             (values.get(row).copied().unwrap_or(default), default)
         };
         let text = match (row, kind) {
-            (ARCADE_ROW, _) => ["OFF", "ON"][value.min(1)].to_string(),
+            (ARCADE_ROW | T4_ROW, _) => ["OFF", "ON"][value.min(1)].to_string(),
             (_, 1) if value == 0 => " OFF".into(),
             (_, 1) => format!(" {value}"),
             _ => o["values"][value].as_str().unwrap_or_default().to_string(),
@@ -2640,7 +2725,7 @@ fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cur
         let value_end = chrome(painter, v, art, d, &text, end, y, if value == default { colour("default") } else { colour("value") }, size);
         if on {
             let [l, r] = [num(&o["arrows"][0]), num(&o["arrows"][1])];
-            let (l, r) = if row == ARCADE_ROW { (-1.0, value_end + 2.0) } else { (l, r) };
+            let (l, r) = if ours(row) { (-1.0, value_end + 2.0) } else { (l, r) };
             if l >= 0.0 && (kind == 0 || value > 0) {
                 arrow(false, l, y);
             }
@@ -2650,7 +2735,7 @@ fn draw_game_options(painter: &egui::Painter, v: &View, art: &Art, d: &Data, cur
         }
     }
     let row = game_rows(d).get(cursor).copied().unwrap_or(ARCADE_ROW);
-    if row != ARCADE_ROW && values.get(HELP_ROW).is_none_or(|&h| h != 0) {
+    if !ours(row) && values.get(HELP_ROW).is_none_or(|&h| h != 0) {
         help_line(painter, v, art, d, int(&g["help"]) + row, values.get(row).copied().unwrap_or(0));
     }
 }
@@ -6350,6 +6435,50 @@ mod tests {
         assert!(matches!(front.key(0, Key::Start, &r, &mut seed), Outcome::TttFight(run) if run.stage == 3));
     }
 
+    /// The Tekken 4 pack's arenas: found beside Tekken Tag's game root by its manifest, with their music; in the pool
+    /// and the stage select only once OPTIONS' TEKKEN 4 ARENAS is on (never online), its row after ARCADE ARENAS'.
+    #[test]
+    fn tekken4_arenas_join_the_pool_and_the_stage_select_once_turned_on() {
+        let root = std::env::temp_dir().join(format!("ok_t4_arenas_{}", std::process::id()));
+        let game = root.join("packs/ttt/assets");
+        std::fs::create_dir_all(game.join("t4")).unwrap();
+        std::fs::create_dir_all(root.join("packs/t4")).unwrap();
+        assert!(t4_arenas(&game).is_empty());
+        let stages = serde_json::json!({"stages": [{"id": 0, "name": "Airport", "music": "t4/music/stage_00.flac"}, {"id": 16, "name": "Hon-Maru"}, {"id": 99, "name": "?"}]});
+        std::fs::write(root.join("packs/t4/manifest.json"), stages.to_string()).unwrap();
+        std::fs::write(game.join("t4/stage_00.glb"), b"").unwrap();
+        std::fs::write(game.join("t4/stage_16.glb"), b"").unwrap();
+        // (an arena without its file, or of no Tekken 4 number, is none)
+        assert_eq!(t4_arenas(&game), vec![(200, "AIRPORT".to_string()), (216, "HON-MARU".to_string())]);
+        assert_eq!((t4_music(&game, 200).as_deref(), t4_music(&game, 216), t4_music(&game, 3)), (Some("t4/music/stage_00.flac"), None, None));
+        assert_eq!((t4_file(216).as_deref(), t4_file(217), t4_file(199)), (Some("t4/stage_16.glb"), None, None));
+        std::fs::remove_dir_all(&root).unwrap();
+        let mut d = Arc::try_unwrap(data()).unwrap();
+        d.arcade = (ARCADE_ARENA..ARCADE_ARENA + 2).map(|id| (id, format!("A{id}"))).chain([(200, "AIRPORT".into()), (216, "HON-MARU".into())]).collect();
+        let (mut p, mut seed) = (Progress::default(), 5);
+        // off (and online): Tekken Tag's alone; both rows there, TEKKEN 4 ARENAS after ARCADE ARENAS
+        for q in [&p, &Progress::online()] {
+            assert_eq!((d.pool(q).len(), stage_list(&d, q).len()), (20, 21));
+        }
+        let rows = game_rows(&d);
+        assert_eq!(rows.iter().position(|&r| r == T4_ROW), rows.iter().position(|&r| r == ARCADE_ROW).map(|k| k + 1));
+        // on: Tekken 4's join, apart from the arcade's
+        p.t4_on = true;
+        assert_eq!(d.pool(&p), (0..20).chain([200, 216]).collect::<Vec<_>>());
+        let list = stage_list(&d, &p);
+        assert_eq!((list.len(), list[21].0, list[22].0), (23, Some(200), Some(216)));
+        assert!((0..300).any(|_| Run::new(&d, &roster(), &p, SURVIVAL, [vec![(0, 0)], vec![]], &mut seed).stage >= T4_ARENA));
+        // GAME OPTIONS: left / right on its row turns it on (EXIT keeps it in the save, as ARCADE ARENAS)
+        let (r, d) = (roster(), Arc::new(d));
+        let mut r = r;
+        r.ttt = Some(d.clone());
+        let at = game_rows(&d).iter().position(|&x| x == T4_ROW).unwrap();
+        let values = (0..option_count(&d)).map(|k| d.option(k).0).collect();
+        let mut front = Front { page: Page::GameOptions { cursor: at, values, arcade: false, t4: false, reset: None }, frame: 0 };
+        front.key(0, Key::Right, &r, &mut seed);
+        assert!(matches!(front.page, Page::GameOptions { t4: true, arcade: false, .. }));
+    }
+
     #[test]
     fn every_character_selectable_by_default() {
         let (d, r, p) = (every(), roster(), Progress::default());
@@ -6796,6 +6925,29 @@ mod tests {
         assert_eq!((d.name(1), d.body(1, 40)), (None, 40), "no record: the character's");
         // (PCSX2, QUICK SELECT: Mokujin's slot shows TETSUJIN's face and name, his costume 1 MOKUJIN's)
         assert_eq!((first_body(&d, 15), body_name(&d, 15), d.name(549).as_deref(), d.body(549, 15)), (36, "TETSUJIN".to_string(), Some("MOKUJIN"), 15));
+    }
+
+    /// Arcade's fights 1-6 and VS's RANDOM change arenas, Tekken 4's arenas on and off (OK_T4_ROOT: a game folder with
+    /// the Tekken Tag and Tekken 4 packs).
+    #[test]
+    fn fights_change_arenas_with_t4() {
+        let Some(root) = std::env::var_os("OK_T4_ROOT").map(std::path::PathBuf::from).filter(|r| r.join("packs/t4/manifest.json").is_file()) else { return };
+        let roster = crate::menu::Roster::load(&root.join("packs/ttt/assets/gamedata"));
+        let d = roster.ttt.clone().unwrap();
+        assert_eq!(d.arenas.len(), 20);
+        for t4 in [false, true] {
+            let p = Progress { t4_on: t4, ..Progress::default() };
+            let mut seed = 7;
+            let mut firsts = std::collections::BTreeSet::new();
+            for _ in 0..4 {
+                let run = Run::new(&d, &roster, &p, ARCADE, [vec![(0, 0), (1, 0)], vec![]], &mut seed);
+                let six: std::collections::BTreeSet<usize> = run.ladder.iter().take(6).map(|f| f.1).collect();
+                assert_eq!(six.len(), 6, "t4 {t4}");
+                firsts.insert(run.ladder[0].1);
+            }
+            let vs: std::collections::BTreeSet<usize> = (0..4).map(|_| Run::new(&d, &roster, &p, VS, [vec![(0, 0), (1, 0)], vec![(2, 0), (3, 0)]], &mut seed).stage).collect();
+            assert!(firsts.len() > 1 && vs.len() > 1, "t4 {t4}: {firsts:?} {vs:?}");
+        }
     }
 
     /// The arenas are read by paths a browser's conversion has (no ".."; it found none, every fight on arena 0): the

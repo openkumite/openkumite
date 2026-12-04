@@ -11,6 +11,8 @@
 //! ROOT/packs/ttt/      the Tekken Tag Tournament pack (ok_tekken_tag_converter: its disc alone); not installed, a
 //!                      game of its own: its `assets/` the game root when it is the main game ([`game`])
 //! ROOT/packs/ttt/extras/ what the Tekken 3 pack brings to Tekken Tag Tournament ([`install_ttt`]), and manifest.json
+//! ROOT/packs/t4/       the Tekken 4 pack (ok_tekken4_converter: its disc alone); not installed, its `assets/` arenas
+//!                      and pictures read as they are by Tekken Tag Tournament
 //! ```
 //!
 //! The game reads the layers ([`activate`]: kumite_fs): a file of ROOT from `extras/`, else a pack's `assets/` (the
@@ -19,7 +21,7 @@
 //! from (`installed`: the Tekken 3 pack's fingerprint and the packs' sources); when that changes, the packs are
 //! installed again. The fingerprint covers characters/, stages/ and gamedata/ only, so packs/ and extras/ are no
 //! part of the Tekken 3 pack's own. With Tekken Tag Tournament the main game, its game root's layers are its extras,
-//! then the arcade pack's `assets/` ([`ttt_layers`]).
+//! then the arcade pack's and the Tekken 4 pack's `assets/` ([`ttt_layers`]).
 
 use anyhow::{bail, Context, Result};
 pub use kumite_packs::{Game, Part};
@@ -44,16 +46,16 @@ pub fn dir(part: Part, root: &Path) -> PathBuf {
 pub fn game_root(root: &Path, game: Game) -> PathBuf {
     match game {
         Game::T3 => root.to_path_buf(),
-        Game::Ttt => dir(Part::Ttt, root).join(kumite_packs::ASSETS),
+        Game::Ttt | Game::T4 => dir(Part::Ttt, root).join(kumite_packs::ASSETS),
     }
 }
 
 /// The main game, as the player chose it (the save's `openkumite_game`; none: Tekken 3).
 pub fn game() -> Game {
-    if crate::save::main_game().as_deref() == Some(Part::Ttt.kind()) {
-        Game::Ttt
-    } else {
-        Game::T3
+    match crate::save::main_game().as_deref() {
+        Some(k) if k == Part::Ttt.kind() => Game::Ttt,
+        Some(k) if k == Part::T4.kind() => Game::T4,
+        _ => Game::T3,
     }
 }
 
@@ -75,7 +77,7 @@ pub struct State {
 impl State {
     pub fn of(root: &Path, game: Game) -> Self {
         let m = |p: Part| p.manifest(&StdFs(dir(p, root)));
-        let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt) };
+        let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt), t4: m(Part::T4) };
         let installed = manifests.installed(&StdFs(root.join(EXTRAS)));
         let ttt_installed = kumite_packs::ttt_installed(&StdFs(game_root(root, Game::Ttt)), &StdFs(root.to_path_buf()), &StdFs(dir(Part::Ttt, root).join(EXTRAS)));
         Self { manifests, installed, game, ttt_assets: game_root(root, Game::Ttt).is_dir(), ttt_installed }
@@ -95,6 +97,8 @@ impl State {
         match self.game {
             Game::T3 => self.manifests.t3.is_some() && self.installed,
             Game::Ttt => self.manifests.ttt.is_some() && self.ttt_assets,
+            // (its fighters: a pack of format 6 on)
+            Game::T4 => self.manifests.ttt.is_some() && self.ttt_assets && self.manifests.t4.as_ref().is_some_and(|m| m["fighters"].as_array().is_some_and(|f| !f.is_empty())),
         }
     }
 
@@ -121,12 +125,11 @@ fn layers(root: &Path, state: &State) -> Vec<PathBuf> {
 }
 
 /// Tekken Tag Tournament's layers over its game root, the first first: its extras (installed on the games' data as
-/// they are now), then the arcade pack's own files.
+/// they are now), then the arcade pack's and the Tekken 4 pack's own files.
 fn ttt_layers(root: &Path, state: &State) -> Vec<PathBuf> {
     let extras = dir(Part::Ttt, root).join(EXTRAS);
-    let arcade = dir(Part::Arcade, root).join(kumite_packs::ASSETS);
-    let arcade_there = state.get(Part::Arcade).is_some() && arcade.is_dir();
-    [(extras, state.ttt_installed), (arcade, arcade_there)].into_iter().filter_map(|(p, there)| there.then_some(p)).collect()
+    let own = |p: Part| (dir(p, root).join(kumite_packs::ASSETS), state.get(p).is_some() && dir(p, root).join(kumite_packs::ASSETS).is_dir());
+    [(extras, state.ttt_installed), own(Part::Arcade), own(Part::T4)].into_iter().filter_map(|(p, there)| there.then_some(p)).collect()
 }
 
 /// The game reads the main game's layers from now on (Tekken 3: none while the packs are not installed).
@@ -135,7 +138,7 @@ pub fn activate(root: &Path) -> State {
     let layers = match state.game {
         Game::T3 if state.installed => layers(root, &state),
         Game::T3 => Vec::new(),
-        Game::Ttt => ttt_layers(root, &state),
+        Game::Ttt | Game::T4 => ttt_layers(root, &state),
     };
     kumite_fs::set_layers(&game_root(root, state.game), layers);
     state
@@ -252,6 +255,11 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                     log(&disc.summary());
                     ok_tekken_tag_converter::pack::convert(&ctx, disc.data()?, false, &skip).inspect_err(|_| drop(remove(&dir(Part::Ttt, root))))?;
                 }
+                Part::T4 => {
+                    let disc = Disc::open_path_in(from, root, log)?;
+                    log(&disc.summary());
+                    ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip).inspect_err(|_| drop(remove(&dir(Part::T4, root))))?;
+                }
             }
         }
         Job::Remove(Part::T3) => {
@@ -268,8 +276,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
     if matches!(job, Job::Convert(Part::T3 | Part::Ttt, ..) | Job::Remove(Part::T3 | Part::Ttt) | Job::Install) {
         install_ttt(root, log, cancel)?;
     }
-    // (the arcade and Tekken Tag Tournament packs are not installed: nothing of the extras changes with them)
-    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt, ..) | Job::Remove(Part::Arcade | Part::Ttt)) {
+    // (the arcade, Tekken Tag Tournament and Tekken 4 packs are not installed: nothing of the extras changes with them)
+    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt | Part::T4, ..) | Job::Remove(Part::Arcade | Part::Ttt | Part::T4)) {
         return Ok(());
     }
     install(root, log, cancel)
@@ -383,6 +391,54 @@ mod tests {
         crate::save::set_main_game(Part::T3.kind());
         assert_eq!((game(), crate::save::file()), (Game::T3, crate::save::FILE));
         assert!(!crate::save::save_dir().join("openkumite_game").exists());
+    }
+
+    /// The Tekken 4 pack converted into packs/t4/ with `T4_DISC` (its disc image): found, nothing installed with it,
+    /// its assets/ a layer of Tekken Tag's; every versus arena a stage with its walls round its start, its select
+    /// pictures and its music; a fight on one (Tekken 3's fighters, with `OPENKUMITE_ASSETS`) stays inside them.
+    #[test]
+    fn the_tekken4_pack_lands_in_its_folder_and_its_arenas_hold_a_fight() {
+        let Ok(disc) = std::env::var("T4_DISC") else {
+            eprintln!("T4_DISC is not set: skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("ok_packs_t4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        run(&root, &Job::Convert(Part::T4, disc.into(), Vec::new()), &|_| {}, &AtomicBool::new(false)).unwrap();
+        let state = State::of(&root, Game::Ttt);
+        assert!(state.get(Part::T4).is_some() && !root.join(EXTRAS).exists());
+        let assets = dir(Part::T4, &root).join(kumite_packs::ASSETS);
+        assert_eq!(ttt_layers(&root, &state), vec![assets.clone()]);
+        assert!(size_of(&dir(Part::T4, &root)) <= crate::dataui::needed(Part::T4, Path::new("t4.iso")));
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir(Part::T4, &root).join("manifest.json")).unwrap()).unwrap();
+        let stages = manifest["stages"].as_array().unwrap();
+        assert_eq!(stages.len(), 12);
+        let mut walls = vec![];
+        for s in stages {
+            let st = kumite_assets::Stage::load(&assets.join(s["file"].as_str().unwrap())).unwrap();
+            let w = st.walls.unwrap_or_else(|| panic!("{}: no walls", s["name"]));
+            assert!(!st.t4_walls.is_empty(), "{}: no Tekken 4 walls", s["name"]);
+            let w = kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows, segments: st.t4_walls };
+            // (the start free, 60 m off blocked)
+            assert!(!w.blocked(glam::Vec3::ZERO) && w.blocked(glam::Vec3::new(0.0, 0.0, 60_000.0)), "{}", s["name"]);
+            for f in s["pictures"].as_array().unwrap().iter().chain([&s["name_picture"], &s["music"]]) {
+                assert!(assets.join(f.as_str().unwrap()).is_file(), "{f}");
+            }
+            walls.push(w);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        // a fight there: P1 walks back for 20 s, the wall stops it on free floor
+        let Ok(a) = kumite_assets::Assets::new(crate::test_assets()) else { return };
+        for w in walls {
+            let mut g = kumite_game::Game::load(&a, [71, 79]).unwrap();
+            g.fight.walls = Some(std::sync::Arc::new(w.clone()));
+            let back = kumite_game::parse_script("b*1200").unwrap();
+            for pad in back {
+                g.step([pad, kumite_sim::input::Pad::default()]);
+            }
+            let p = g.fight.fighters[0].root();
+            assert!(!w.blocked(p) && p.x < -1500.0, "{p}");
+        }
     }
 
     /// The Tekken Tag Tournament pack converted into packs/ttt/ and found, nothing installed with it: with `TTT_DISC`

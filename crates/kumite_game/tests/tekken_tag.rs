@@ -1919,7 +1919,7 @@ fn pauls_belt_sways() {
         b.step([pad, Pad::default()]);
         let (mut pose, place) = b.game.pose(0);
         let rest = pose[belt];
-        cloth.apply(&b.game.bodies[0].character, b.game.fight.frame, place, &mut pose);
+        cloth.apply(&b.game.bodies[0].character, b.game.fight.frame, place, &mut pose, &[]);
         let tip = (place * pose[belt]).transform_point3(glam::Vec3::X * 0.12);
         assert!(pose[belt].is_finite() && tip.y > -0.001, "frame {k}: the tip {tip}");
         if (60..120).contains(&k) {
@@ -2486,7 +2486,7 @@ fn the_swaying_nodes_follow_the_ko_replay() {
         for (i, c) in cloth.iter_mut().enumerate() {
             let character = &b.game.bodies[i].character;
             let (mut pose, place) = b.game.pose(i);
-            c.apply(character, b.frames, place, &mut pose);
+            c.apply(character, b.frames, place, &mut pose, &[]);
             for n in &character.cloth {
                 let node = &character.nodes[n.node];
                 let at = (pose[node.parent.unwrap()] * glam::Mat4::from_translation(node.translation)).w_axis;
