@@ -12,8 +12,8 @@ anyhow.workspace = true
 glam.workspace = true
 serde_json.workspace = true
 libm = "0.2"
-# (local only: the Virtua Fighter 4 converter has no repository yet) its rig evaluator (rig.rs: 0x185718's passes)
-ok_vf4_converter = { path = "../../../vf4eng_conv" }
+# its rig evaluator (rig.rs: 0x185718's passes)
+ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", branch = "main" }
 
 [lints]
 workspace = true

@@ -66,13 +66,13 @@ fn a_jab_hits() {
     assert_eq!(run().1, h, "the same inputs, another fight");
 }
 
-/// The moves PCSX2 measured (ok_vf4_converter's tests/evo_ps2_moves.json: Free training, the dummy standing): each
+/// The moves PCSX2 measured (evo_ps2_moves.json, a copy of ok_vf4_converter's tests/: Free training, the dummy standing): each
 /// started at 0.9 m from a standing Lau hits first on the PS2's frame for the PS2's damage; the jab's lock (the
 /// victim's hit stun) is the PS2's 17.
 #[test]
 fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
-    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let ps2: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_moves.json")).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
     for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| k.len() == 3 && k.chars().all(|c| c.is_ascii_uppercase())) {
         for r in rows.as_array().unwrap() {
@@ -118,7 +118,7 @@ fn moves_hit_as_on_the_ps2() {
 #[test]
 fn locks_and_advantage_are_the_ps2s() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
-    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let ps2: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_moves.json")).unwrap();
     let (mut all, mut off) = (0, Vec::new());
     for (code, rows) in ps2["advantage"].as_object().unwrap() {
         for r in rows.as_array().unwrap() {
@@ -284,7 +284,7 @@ fn a_throw_follows_pcsx2() {
 #[test]
 fn every_throw_is_the_ps2s() {
     let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
-    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let ps2: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_moves.json")).unwrap();
     let m = kumite_vf4::manifest(std::path::Path::new(&root)).unwrap();
     let (n, g, pg) = (Buttons::default(), Buttons { g: true, ..Buttons::default() }, Buttons { p: true, g: true, ..Buttons::default() });
     let mut off = Vec::new();
@@ -334,7 +334,7 @@ fn every_throw_is_the_ps2s() {
 #[test]
 fn every_reversal_is_the_ps2s() {
     let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
-    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let ps2: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_moves.json")).unwrap();
     let m = kumite_vf4::manifest(std::path::Path::new(&root)).unwrap();
     let dir = |bank: &str| m["fighters"].as_array().unwrap().iter().find(|f| f["bank"] == bank).and_then(|f| f["dir"].as_str()).map(str::to_string);
     let mut off = Vec::new();
@@ -404,7 +404,7 @@ fn every_reversal_is_the_ps2s() {
 fn rome_fence_breaks_by_the_ps2s_flag() {
     let Some(s) = setup(["JDK", "SAR"], "ROM") else { return };
     assert!(s.stage.breakable, "stages.json: ROME's ring is a breakable fence");
-    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let ps2: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_moves.json")).unwrap();
     for row in ps2["fence_breaks"].as_array().unwrap() {
         let id = row[0].as_u64().unwrap() as u32;
         let name = &s.fighters[0].names[&id];

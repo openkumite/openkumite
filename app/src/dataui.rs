@@ -61,8 +61,8 @@ pub fn needed(part: Part, input: &Path) -> u64 {
         Part::Ttt => TTT_PACK + 100_000_000,
         // (3.8 GB: the movies 2.9 GB, the fighters 0.5 GB, the music 0.2 GB, the arenas and the rest)
         Part::T4 => 4_000_000_000,
-        // (fighters, stages, motions and gameplay tables 240 MB, the stages' music as FLAC 300 MB)
-        Part::Vf4 => 650_000_000,
+        // (2.5 GB: the movies 1.0 GB, music and sounds 0.75 GB, the fighters 0.33 GB, the stages 0.2 GB and the rest)
+        Part::Vf4 => 2_700_000_000,
     };
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (the arcade ROM set's .zip is read as it is)

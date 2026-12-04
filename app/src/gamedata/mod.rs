@@ -238,6 +238,8 @@ fn part_about(p: Part) -> &'static str {
         // (the page loads only Tekken 3's or Tekken Tag's data: web/index.html)
         Part::T4 if cfg!(target_arch = "wasm32") => "PlayStation 2, Europe (SCES-50878). Its arenas join Tekken Tag; as the main game not yet in the browser.",
         Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
+        // (kumite_convert_web refuses it: its converter reads a disc's path)
+        Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own; not in the browser yet: convert and play it in the desktop game.",
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
     }
 }
@@ -1487,10 +1489,11 @@ mod tests {
         shots.push(("10-main-game-t4", t4.clone(), vec![], false));
         shots.push(("10-t4-page", t4.clone(), vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go], false));
         let mut vf4 = t4;
-        vf4.parts[6] = PartView { converted: true, size: 240_000_000, note: None, outdated: false, ..Default::default() };
+        vf4.parts[6] = PartView { converted: true, size: 2_500_000_000, note: None, outdated: false, ..Default::default() };
         vf4.main = Part::Vf4;
         assert_eq!(part_title(vf4.main), "VIRTUA FIGHTER 4 EVOLUTION (ALPHA)");
-        shots.push(("10-main-game-vf4", vf4, vec![], false));
+        shots.push(("10-main-game-vf4", vf4.clone(), vec![], false));
+        shots.push(("10-vf4-page", vf4, vec![Nav::Down; 6].into_iter().chain([Nav::Go]).collect(), false));
         ttt.playable = false;
         shots.push(("10-ttt-incomplete", ttt, vec![], false));
         let mut old = st.clone();
