@@ -198,14 +198,21 @@ const GREEN: Color32 = Color32::from_rgb(127, 216, 143);
 const ORANGE: Color32 = Color32::from_rgb(255, 179, 107);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
 
+/// The games in beta: "(BETA)" on the Game data screen and in its messages, a BETA mark on their title and main menu
+/// (never in a fight, a replay or a video); the web page's names follow it (web/index.html). Leaving beta: drop it here.
+pub fn beta(p: Part) -> bool {
+    matches!(p, Part::Ttt | Part::T4)
+}
+
 pub fn part_title(p: Part) -> &'static str {
     match p {
         Part::T3 => "TEKKEN 3",
         Part::T2 => "TEKKEN 2",
         Part::Cs => "COUNTER-STRIKE",
         Part::Arcade => "TEKKEN 3 ARCADE",
+        Part::Ttt if beta(p) => "TEKKEN TAG TOURNAMENT (BETA)",
         Part::Ttt => "TEKKEN TAG TOURNAMENT",
-        Part::T4 if crate::t4front::BETA => "TEKKEN 4 (BETA)",
+        Part::T4 if beta(p) => "TEKKEN 4 (BETA)",
         Part::T4 => "TEKKEN 4",
     }
 }
@@ -219,7 +226,7 @@ fn part_about(p: Part) -> &'static str {
         Part::Ttt => "PlayStation 2, USA v2.00 (SLUS-20001). A game of its own: needed only as the main game.",
         // (the page loads only Tekken 3's or Tekken Tag's data: web/index.html)
         Part::T4 if cfg!(target_arch = "wasm32") => "PlayStation 2, Europe (SCES-50878). Its arenas join Tekken Tag; as the main game not yet in the browser.",
-        Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own (beta), and arenas for Tekken Tag. Optional.",
+        Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
     }
 }
 
