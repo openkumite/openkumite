@@ -7617,7 +7617,7 @@ impl App {
                     let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins: f.wins, rounds: f.rounds_to_win, practice: f.practice };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
-                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.wall_hit > 0))))
+                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0)))))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
@@ -7657,10 +7657,10 @@ impl App {
                         let v = art::Screen::fit(ctx.content_rect());
                         if *shown {
                             hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
-                            if let Some((p, damage, marks, wall_hit)) = practice {
+                            if let Some((p, damage, marks, lines)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
                                 p.marks(&painter, &v, art, t4_root, marks, project);
-                                p.draw(&painter, &v, art, t4_root, *damage, *wall_hit);
+                                p.draw(&painter, &v, art, t4_root, *damage, *lines);
                             }
                         }
                         let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };

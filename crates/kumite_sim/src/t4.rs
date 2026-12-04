@@ -257,11 +257,12 @@ impl MoveList {
     /// The hit record of move `m` that lands (0x1A4458): the first of its chain (block 2 from move +0x18:
     /// requirements, damage, reaction in block 0) whose requirements `pass`; whether its list tests the counter hit
     /// (0xE9, kept in the defender's +0x32C).
-    fn hit_record(&self, m: u32, pass: impl Fn(u16, u16) -> bool) -> Option<(u32, u32, bool)> {
+    fn hit_record(&self, m: u32, pass: impl Fn(u16, u16) -> bool) -> Option<(u32, u32, bool, bool)> {
         let first = self.word(m, 6).filter(|&h| h != 0)? as usize;
         self.moves.hits.iter().skip(first).take(16).find_map(|&[rq, damage, rx]| {
             let r = self.reqs(rq as usize);
-            r.iter().all(|&(c, p)| c & 0x8000 != 0 || pass(c, p)).then_some((damage, rx, r.iter().any(|r| r.0 == 0xE9)))
+            let has = |c| r.iter().any(|r| r.0 == c);
+            r.iter().all(|&(c, p)| c & 0x8000 != 0 || pass(c, p)).then_some((damage, rx, has(0xE9), has(0x18)))
         })
     }
 
@@ -445,6 +446,8 @@ pub struct Spark {
     pub kind: u8,
     pub at: [i32; 3],
     pub dir: [i32; 3],
+    /// The hit test's (0x1A46D0: practice's level mark 0x1AC2C0 follows), not a move's effect.
+    pub hit: bool,
 }
 
 impl Spark {
@@ -681,7 +684,9 @@ pub struct Fighter {
     /// Dance 525 / 526 give 9), and the opponent's as my update reads it.
     evade: u16,
     opp_evade: u16,
-    strong: bool,
+    pub strong: bool,
+    /// The record that hit me had a clean hit's requirement 0x18 (+0x32E, 0x1A4458).
+    pub clean: bool,
     opp_strong: bool,
     /// The move effect 0x69 gives the opponent (0x1A1D28) and the effects on its variables (0x29-0x2B, 0x3E-0x45).
     gives: Option<u16>,
@@ -1448,7 +1453,7 @@ impl Fighter {
         // shake 0x216E78 is left out
         let kind = self.state() >> 11 & 0x1F;
         if f != 1 && f == w >> 16 & 0xFF && self.hold == -1 && self.rooted != 2 && self.struck && self.shortcut != 5 && (kind == 14 || self.state() & 4 != 0) {
-            self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] });
+            self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() });
         }
         // (0x1B095C: +0x261 is set after the turn, 0x1AFBD0, which reads the frame before's; always with +0x15A)
         let counter = self.juggle != 0 || (w >> 8 & 0xFF..=w >> 16 & 0xFF).contains(&f);
@@ -2877,9 +2882,9 @@ impl Fighter {
                 (self.hips[1], self.y) = (self.hips[1] + y - self.y, y);
             }
             // dust about my hips on the floor (0x1C1F60: 0x242458; the sound 0x221880 not yet)
-            0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], dir: [0; 3] }),
+            0x09 => self.sparks.push(Spark { kind: Spark::DUST, at: [self.hips[0] as i32, 0, self.hips[2] as i32], ..Spark::default() }),
             // a wall's dust across it about my hips (0x1C1FA0: 0x242628 by the touched wall's angle +0x290)
-            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0] }),
+            0x0A => self.sparks.push(Spark { kind: Spark::WALL, at: self.hips.map(|v| v as i32), dir: [i32::from(self.wall), 0, 0], ..Spark::default() }),
             // the effects at bone p (0x1C1770..0x1C18F0, table 0x30C970): 0x0E a hit's (kinds 0, 1), 0x0F kinds 7, 8,
             // 0x10 kind 9 (the dust), 0x11 kind 5 (a guard's); 0x1B kind p & 0xFF at bone p >> 8; no direction
             // shortcut: 0x10's floor test (0x186C28 by the bone 0x10 / 0x14), 0x1A's point (0x1A8B88) and 0x0C / 0x0D's
@@ -2895,7 +2900,7 @@ impl Fighter {
                 // (a move effect's bone: past the helper points none)
                 if bone < 0x6F {
                     let at = self.point(l, bone as u8, [0; 3]);
-                    self.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir: [0; 3] }));
+                    self.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, ..Spark::default() }));
                 }
             }
             _ => {}
@@ -3236,7 +3241,7 @@ impl Fight {
             (s.hit, s.done) = (true, true);
             let (counter, state) = (o.counter, o.state());
             let pass = |c: u16, p: u16| if matches!(c, 0xE8 | 0xE9) { counter || state & 0x400 != 0 } else { s.test(ls, c, p) };
-            let Some((damage, rx, counter_record)) = ls.hit_record(s.mv, pass) else { continue };
+            let Some((damage, rx, counter_record, clean)) = ls.hit_record(s.mv, pass) else { continue };
             s.dmg = damage & 0x3FFF;
             let guarded = o.guards(u32::from(s.level));
             let at = [seg[3], seg[4], seg[5]];
@@ -3245,7 +3250,7 @@ impl Fight {
             // standing (guarding) defender takes them too
             if damage & 0x3FFF == 0 {
                 let (sn, cs) = angle(s.yaw).dsin_cos();
-                o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32] }));
+                o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32], hit: true }));
             }
             // (a grab, 0x4000: the throw's own moves and their damage effects follow)
             if damage == 0x4000 {
@@ -3308,7 +3313,7 @@ impl Fight {
                 &[]
             };
             let dir = [seg[3].wrapping_sub(seg[0]), seg[4].wrapping_sub(seg[1]), seg[5].wrapping_sub(seg[2])];
-            o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir }));
+            o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir, hit: true }));
             if o.down {
                 log::debug!(target: "t4hit", "P{}'s move {} hits P{} lying (move {}): {d}", i + 1, s.mv, 2 - i, o.mv);
             }
@@ -3318,7 +3323,7 @@ impl Fight {
             if !guarded && d != 0 {
                 (s.nog, o.nog) = (0, 0);
             }
-            o.strong = strong;
+            (o.strong, o.clean) = (strong, clean);
             // (each side's: the walk picks by its side then; the slot's damage +0x286, the attack's rise +0x690)
             let react = [0, 1, 2, 3].map(|side| reaction(&rec, guarded, strong, counter, state, side, counter_record).map(|(r, class)| (u32::from(r), u32::from(class))));
             o.struck_by = d as i16;

@@ -327,8 +327,7 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
 }
 
 /// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line and WALL HIT.
-/// shortcut: its other lines (+0x294's modes, COUNTER / CLEAN, the combo's hits, the command's) are left out; upgrade with
-/// 0x24E120's rest
+/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
 pub struct PracticeHud(Layout);
 
 impl PracticeHud {
@@ -338,11 +337,11 @@ impl PracticeHud {
 
     /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
     /// a digit picture of the offscreen strip 290-299; a digit past the units only while what is left is not 0.
-    /// WALL HIT (node 172) while `wall_hit` (0x24E52C: +0x630 > 0).
-    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32), wall_hit: bool) {
+    /// COUNTER, CLEAN and WALL HIT (nodes 170-172) while their `lines` run (0x24E4F4: +0x300, +0x304, +0x630).
+    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32), lines: [bool; 3]) {
         let l = &self.0;
-        if wall_hit {
-            sprite(painter, v, art, root, l, 172, Look::default());
+        for (id, _) in (170..).zip(lines).filter(|l| l.1) {
+            sprite(painter, v, art, root, l, id, Look::default());
         }
         for id in [140, 141] {
             sprite(painter, v, art, root, l, id, Look::default());
