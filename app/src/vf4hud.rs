@@ -61,6 +61,8 @@ pub struct Hud {
     root: PathBuf,
     ingame: serde_json::Value,
     message: serde_json::Value,
+    /// gameplay/hud.json (the converter's reading of the console and message code)
+    hud: serde_json::Value,
     training: Option<TrainingCount>,
     trail: [Trail; 2],
     /// each fighter's `face_ofs` 0x54fea0 frame (by character id)
@@ -82,11 +84,12 @@ impl Hud {
             log::warn!("no ui/dsp_ingame_1evo.json in the pack: no HUD");
         }
         let message = kumite_fs::read(&root.join("ui/dsp_message.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let hud = kumite_fs::read(&root.join("gameplay/hud.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let faces = char_ids.map(|c| FACE_OFS.get(c).copied().unwrap_or(0));
         let last = MAX_HP as f32;
         let trail = [Trail { last, ..Default::default() }; 2];
         let training = training.then(|| TrainingCount { last_hp: MAX_HP, ..Default::default() });
-        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, training, trail, faces, tex: HashMap::new() })
+        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, tex: HashMap::new() })
     }
 
     /// One frame of the trails (DrawEnergy's first loops; it runs once a frame).
@@ -214,33 +217,70 @@ impl Hud {
                 put(self, &file, uv, xy, 1.0);
             }
         }
-        // the round messages (DSP_MESSAGE) shortcut: Console_Message_Request's letter-by-letter fly-in not ported; the
-        // words shown whole, centred at (256, 184) as PCSX2's ROME stills show them (READY's layout frame 10: ROUND
-        // parts 0..4, READY 5..9; the round's digit, suji, after ROUND); K.O. (layout 7 frame 3) for the K.O.'s 2.7 s in
-        // the fight camera (sub mode 12)
-        let say = |hud: &mut Self, l: usize, f: usize, c: (f32, f32), keep: &dyn Fn(usize) -> bool| {
-            for (file, uv, xy) in hud.cels("dsp_message", l, f, c, 1.0, keep) {
-                put(hud, &file, uv, xy, 1.0);
-            }
-        };
-        match fight.phase {
+        // the round messages (gameplay/hud.json's `messages`: Console_Message_Request_TBL's letters on DSP_MESSAGE, each a
+        // layout frame centred at its place; console_round_disp: Round and the round's digit from the intro's timer 149,
+        // Ready from 60; the judge (K.O. 1, time over 3, draw 0) for the K.O.'s 2.7 s in the fight camera, sub mode 12)
+        // shortcut: the intro's timer from our Ready phase (100 frames for its 149); effect_1's rotation not drawn
+        let shown: Vec<(usize, i32)> = match fight.phase {
             Phase::Ready => {
-                say(self, 8, 10, (256.0, 184.0), &|p| p < 5 || fight.pt >= 50);
-                say(self, 11, (fight.round as usize).min(9), (381.0, 158.0), &|_| true);
+                let t = 149 - fight.pt * 149 / 100;
+                let mut v = vec![(17, 149 - t), (18 + (fight.round as usize) % 10, 149 - t)];
+                if t < 60 {
+                    v.push((33, 60 - t));
+                }
+                v
             }
-            Phase::Ko if fight.pt < 162 => {
-                let ko = fight.f.iter().any(|f| f.hp == 0);
-                let (l, n) = if ko {
-                    (7, 3)
+            Phase::Ko if fight.pt < 162 => vec![(
+                if fight.f.iter().any(|f| f.hp == 0) {
+                    1
                 } else if fight.winner.is_none() {
-                    (2, 4)
+                    0
                 } else {
-                    (12, 6)
+                    3
+                },
+                fight.pt,
+            )],
+            _ => vec![],
+        };
+        for (id, since) in shown {
+            for (i, (c, cels)) in self.message_letters(id).into_iter().enumerate() {
+                // effect_1: 3 steps of 4 frames every letter at 0.6 + 0.2 (1 - t / 4), then letter i from t = since - 12 - 4 i:
+                // 0.6 for 3 frames, then 0.6 + 1.4 (t - 3) / 9 for 9, then 1
+                let t = since - 12 - 4 * i as i32;
+                let k = match (since, t) {
+                    (..12, _) => 0.6 + 0.2 * (1.0 - (since % 4) as f32 / 4.0),
+                    (_, ..3) => 0.6,
+                    (_, ..12) => 0.6 + 1.4 * (t - 3) as f32 / 9.0,
+                    _ => 1.0,
                 };
-                say(self, l, n, (256.0, 224.0), &|_| true);
+                for (file, uv, r) in cels {
+                    let r = [c.0 + (r[0] - c.0) * k, c.1 + (r[1] - c.1) * k, c.0 + (r[2] - c.0) * k, c.1 + (r[3] - c.1) * k];
+                    put(self, &file, uv, r, 1.0);
+                }
             }
-            _ => {}
         }
+    }
+
+    /// Message `id`'s letters (hud.json `messages.list`): each its place and its layout frame's cels there; the digits
+    /// (layout 11, frames 3665..: ids 5..14 moved by (-88, -4), 18..28 by (-72, -4)).
+    fn message_letters(&self, id: usize) -> Vec<((f32, f32), Vec<(String, [f32; 4], [f32; 4])>)> {
+        let m = &self.hud["messages"]["list"][id];
+        let Some(l) = m["layout"].as_u64().map(|l| l as usize) else { return Vec::new() };
+        let shift = match id {
+            5..=14 => (-88.0, -4.0),
+            18..=28 => (-72.0, -4.0),
+            _ => (0.0, 0.0),
+        };
+        m["letters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let (x, y, f) = (e[0].as_f64()? as f32 + shift.0, e[1].as_f64()? as f32 + shift.1, e[2].as_f64()? as usize);
+                let f = if f >= 3665 { f - 3665 } else { f };
+                Some(((x, y), self.cels("dsp_message", l, f, (x, y), 1.0, |_| true)))
+            })
+            .collect()
     }
 
     /// A face frame's face: the hidden first cel (the pack keeps shown cels only), the part named as the frame's name cel
