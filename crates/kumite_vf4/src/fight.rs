@@ -123,6 +123,10 @@ struct Blend {
     frames: f32,
     /// the motion's root at its frame 0: where the blended root starts
     root0: [f32; 3],
+    /// whether the root blends too: a motion with flag 0x4000 or 8 (PCSX2 trace2: Akira's K and jab (0x4001) and walk
+    /// (0xc) blend it, Brad's hit reaction K_UFYARA1 (0x201) moves at once; the flag read by the PS2 not found: a guess
+    /// from those cases)
+    root: bool,
     /// the nodes shown before the change, moved onto the new motion's anchor
     from: Box<[Mat4; 47]>,
 }
@@ -391,7 +395,9 @@ impl Setup {
         let mut posed = rig::pose_sampled(d.skeleton, &v);
         let mut root = m.root(lag, f.mot.mirror);
         if let Some(b) = &f.mot.blend {
-            root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
+            if b.root {
+                root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
+            }
             // (each node smoothed in its parent's frame, then made on its parent's blended matrix: mot_recalc_rot_loop
             // 0x2a78f0; PCSX2, Akira's feet swap over the walk's blend into his stance along the arc the legs turn)
             let cur = posed.nodes.map(|n| Mat4::from_cols_array(&n));
@@ -564,7 +570,7 @@ impl Fight {
         // his stance, anchor = hips + its root's 0.069 back; the pose shown moved onto it)
         let blend = self.f[i].shown.as_ref().map(|sh| {
             let step = Mat4::from_translation(Vec3::new(root0[0] - sh.1[0], 0.0, root0[2] - sh.1[2]));
-            Blend { w: 0.0, frames, root0, from: Box::new(sh.0.map(|n| step * n)) }
+            Blend { w: 0.0, frames, root0, root: s.info(i, name).is_some_and(|m| m.flags & 0x4008 != 0), from: Box::new(sh.0.map(|n| step * n)) }
         });
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
@@ -1104,7 +1110,7 @@ impl Fight {
             f.mot.blend = None;
         }
         let mut now = m.root((t - 1.0).max(0.0), f.mot.mirror);
-        let mut d = if let Some(b) = &mut f.mot.blend {
+        let mut d = if let Some(b) = f.mot.blend.as_mut().filter(|b| b.root) {
             // (a loop wrapping inside the blend: its start where its end was)
             if wrapped {
                 let (end, st) = (m.root(last, f.mot.mirror), m.root(0.0, f.mot.mirror));

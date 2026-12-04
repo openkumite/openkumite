@@ -197,9 +197,8 @@ fn brad_stands_mirrored_as_on_the_ps2() {
 /// Brad is pushed, Akira within 5 mm of the PS2's place (vf4eng4's trace3: 1.2 cm off when both were). (Akira's
 /// anchor then is up to 9 cm behind the PS2's during the K: his hips lean back against the planted foot more than
 /// the PS2's, a pose difference; open, not checked.) With Brad's arms solved on table 0 (vf4eng10: his hands
-/// within 0.3 cm of the PS2's) the jab's place holds. Open: Brad's reaction (K_UFYARA1) is pushed 2.1 cm more at 68
-/// and its root blended from root(0) over 7 frames where the PS2 moves it at once (unblended, ours follows the PS2's
-/// at that 2.1 cm from 69 on): 7.1 cm off at 72; which motion changes blend their root is not found yet.
+/// within 0.3 cm of the PS2's) the jab's place holds; Brad's reaction (K_UFYARA1) moves its root at once as the PS2's
+/// (Blend::root), 2.1 cm further out from frame 68 on (open: the push at 68).
 #[test]
 fn the_traced_fight_follows_pcsx2() {
     let Some(s) = setup(["AKI", "MUE"], "TRA1") else { return };
