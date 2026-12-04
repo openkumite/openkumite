@@ -11,6 +11,15 @@ fn setup(dirs: [&str; 2], stage: &str) -> Option<kumite_vf4::fight::Setup> {
     Some(kumite_vf4::setup(std::path::Path::new(&root), dirs, stage).unwrap())
 }
 
+/// The bank code of a fixture row: the shared bank's (CMN) rows are the fighter's in their label (WN_JEF_6K).
+fn row_code<'a>(code: &'a str, label: Option<&'a str>) -> &'a str {
+    if code == "CMN" {
+        label.and_then(|l| l.split('_').nth(1)).unwrap_or(code)
+    } else {
+        code
+    }
+}
+
 /// The pack's fighter folder of a motion bank's code (the PS2 measurements name the banks).
 fn dir_of(code: &str) -> &str {
     match code {
@@ -66,11 +75,11 @@ fn moves_hit_as_on_the_ps2() {
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
     for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage" && *k != "throws") {
-        let dir = dir_of(code);
-        let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
         for r in rows.as_array().unwrap() {
+            let dir = dir_of(row_code(code, r[3].as_str()));
+            let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
             let (id, frame, damage) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_i64().unwrap() as i32);
-            let name = s.fighters[0].names.get(&id).cloned().unwrap();
+            let name = s.fighters[0].names.get(&id).or_else(|| s.common.names.get(&id)).cloned().unwrap();
             let mut got = None;
             for gap in [0.9f32, 0.7, 1.1] {
                 let mut f = Fight::new(&s);
@@ -112,13 +121,13 @@ fn locks_and_advantage_are_the_ps2s() {
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut all, mut off) = (0, Vec::new());
     for (code, rows) in ps2["advantage"].as_object().unwrap() {
-        let dir = dir_of(code);
-        let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
         for r in rows.as_array().unwrap() {
+            let dir = dir_of(row_code(code, r[5].as_str()));
+            let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
             // (the advantage where it was measured, else the lock alone)
             let (Some(c), Some(lock)) = (r[2].as_i64(), r[3].as_i64()) else { continue };
             let (id, mode, c, lock, adv) = (r[0].as_u64().unwrap() as u32, r[1].as_str().unwrap(), c as i32, lock as i32, r[4].as_i64().map(|a| a as i32));
-            let name = s.fighters[0].names.get(&id).cloned().unwrap();
+            let name = s.fighters[0].names.get(&id).or_else(|| s.common.names.get(&id)).cloned().unwrap();
             let first = s.fighters[0].moves.get(&name).and_then(|m| m.hit_start);
             if mode == "counter" || first != Some(c) {
                 continue;

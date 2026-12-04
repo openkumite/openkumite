@@ -347,7 +347,8 @@ impl Setup {
     fn nodes(&self, i: usize, f: &Fighter) -> Option<(rig::Posed, [f32; 3])> {
         let d = self.fighters.get(i)?;
         let (m, _) = self.motion(i, &f.mot.name)?;
-        let frame = f.mot.f.min((m.frames.max(1) - 1) as f32);
+        let last = (m.frames.max(1) - 1) as f32;
+        let frame = f.mot.f.min(last);
         // shortcut: the rig's trig is the host's (std sinf / atan2f), not detmath: VF4 has no online play yet; port
         // rig.rs onto libm before it does
         let mut v = m.ch.sample(frame);
@@ -355,7 +356,9 @@ impl Setup {
             rig::mirror(&mut v);
         }
         let mut posed = rig::pose_sampled(d.skeleton, &v);
-        let mut root = m.root(frame, f.mot.mirror);
+        // (the hips F+0x98, our place, follow the root one frame behind the pose: PCSX2, the hips less the anchor at
+        // the jab's frame n equal its root curve at n - 1)
+        let mut root = m.root((f.mot.f - 1.0).clamp(0.0, last), f.mot.mirror);
         if let Some(b) = &f.mot.blend {
             root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
             // (the final pass, mot_recalc_rot_loop 0x2a78f0, makes each node on its parent's blended matrix)
@@ -490,7 +493,17 @@ impl Fight {
         let Some((m, _)) = s.motion(i, name) else { return false };
         let len = m.frames.max(1) as i32;
         let mirror = self.f[i].stance;
+        // where the blended root starts, F+0x98 less the anchor F+0x80 (F+0x20's low half is the motion's flags):
+        // without flag 8 `trans_pos_ctrl` 0x1fea10 puts the anchor at the hips less the new root(0); with it the anchor
+        // stays when the old motion had 0x10 (standing), else `set_motion_main` 0x2002b0 puts it on the hips (PCSX2:
+        // the stance's walk keeps -1.0, the K's anchor jumps to hips + 0.069, the walk's stance starts on the hips)
+        let flags = |n: &str| s.info(i, n).map(|m| m.flags);
         let root = m.root(0.0, mirror);
+        let root0 = match (flags(name), flags(&self.f[i].mot.name)) {
+            (Some(new), Some(old)) if new & 8 != 0 && old & 0x10 != 0 => self.f[i].mot.root_prev,
+            (Some(new), _) if new & 8 != 0 => [0.0, root[1], 0.0],
+            _ => root,
+        };
         // the blend's frames (smooth_before_init): 4 into the stance, 5 for a motion with flags 0x4000, else 7
         let frames = if s.basic(i, 0) == Some(name) {
             4.0
@@ -502,14 +515,14 @@ impl Fight {
         // (the anchor F+0x80 moves so that the new motion's first root is where the hips are: PCSX2, Akira's kick after
         // his stance, anchor = hips + its root's 0.069 back; the pose shown moved onto it)
         let blend = self.f[i].shown.as_ref().map(|sh| {
-            let step = Mat4::from_translation(Vec3::new(root[0] - sh.1[0], 0.0, root[2] - sh.1[2]));
-            Blend { w: 0.0, frames, root0: root, from: Box::new(sh.0.map(|n| step * n)) }
+            let step = Mat4::from_translation(Vec3::new(root0[0] - sh.1[0], 0.0, root0[2] - sh.1[2]));
+            Blend { w: 0.0, frames, root0, from: Box::new(sh.0.map(|n| step * n)) }
         });
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
         f.damage = damage;
         f.recovery = None;
-        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: root, mirror, blend };
+        f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: if blend.is_some() { root0 } else { root }, mirror, blend };
         if !f.air {
             f.gmul = 1.0;
         }
@@ -752,9 +765,10 @@ impl Fight {
             // the lock counts down to 0 and the frame after, the victim acts again (c + lock + 1, charlogic.md
             // 2.1.0); its reaction plays on to its end unless it does (PCSX2: Lau's K_UFYARA1 under Akira's jab, lock
             // 17 of its 29 frames)
-            if f.stun > 0 {
+            // (a knockdown's lock stays while the victim flies and lies, and is 0 when it rises: PCSX2, Akira's K 28)
+            if f.stun > 0 && !matches!(f.state, State::Falling | State::Landed | State::Down) {
                 f.stun -= 1;
-            } else if matches!(f.state, State::Hitstun | State::Blockstun) {
+            } else if f.stun == 0 && matches!(f.state, State::Hitstun | State::Blockstun) {
                 if f.state == State::Blockstun && f.pad & pad::G != 0 {
                     f.state = State::Guard;
                 } else {
@@ -965,7 +979,7 @@ impl Fight {
         if f.mot.blend.as_ref().is_some_and(|b| b.w >= 1.0) {
             f.mot.blend = None;
         }
-        let mut now = m.root(t, f.mot.mirror);
+        let mut now = m.root((t - 1.0).max(0.0), f.mot.mirror);
         let mut d = if let Some(b) = &mut f.mot.blend {
             // (a loop wrapping inside the blend: its start where its end was)
             if wrapped {
@@ -1024,7 +1038,7 @@ impl Fight {
             if f.state == State::Falling {
                 f.state = State::Landed;
             }
-            f.mot.root_prev = m.root(air.map_or(f.mot.f, |a| f.mot.f.max(a.land_frame as f32)).min(last), f.mot.mirror);
+            f.mot.root_prev = m.root((air.map_or(f.mot.f, |a| f.mot.f.max(a.land_frame as f32)) - 1.0).clamp(0.0, last), f.mot.mirror);
             if let Some(from) = f.down_after_landing.take() {
                 self.down(s, i, &from);
                 return;
@@ -1275,6 +1289,7 @@ impl Fight {
         let Some(atk) = info.attack else { return };
         let (lvl, fl) = (atk.hit_level, atk.flags);
         let mut dmg = self.f[a].damage.unwrap_or(atk.damage);
+        let base_dmg = dmg;
         self.f[a].hit_done = true;
         // high attacks whiff over a crouching fighter
         if (lvl == 0 || lvl == 1) && self.f[v].crouch {
@@ -1349,6 +1364,12 @@ impl Fight {
             }
         }
         let down = kd || ko;
+        // (a stagger, rcc_attack_hit_sub 0x1f9e10 -> rcc_yoroke, takes set_dc_GUARD's lock: PCSX2, Shun's 4K 0x1c0802d
+        // locks 24 on hit and counter hit)
+        let crush = (fl & 0x80_0000 != 0 && !crouch) || (fl & 0x100_0000 != 0 && crouch);
+        if !down && (crush || staggers) {
+            stun = self.guard_lock(a, &info, lvl, base_dmg);
+        }
         if name.as_deref().is_none_or(|n| s.motion(v, n).is_none()) {
             let list: &[&str] = if down { &TD_SET } else { &["K_UFYARA1", "VFX_TA_CM_YARARE"] };
             name = list.iter().find(|n| s.motion(v, n).is_some()).map(|n| n.to_string());
@@ -1436,6 +1457,22 @@ impl Fight {
         }
     }
 
+    /// The guard lock (`set_dc_GUARD` 0x146fc0): type 4's, else by damage or the recovery left, in 10..=26.
+    fn guard_lock(&self, a: usize, info: &Move, lvl: i32, dmg: i32) -> i32 {
+        let atk = info.attack.unwrap_or_default();
+        let stun = info.windows.map_or(0, |w| w.guard);
+        if stun != 0 {
+            return stun;
+        }
+        let stun = if atk.opt & 8 == 0 {
+            (if dmg >= 15 { 10 } else { 6 }) + dmg * 2 / 3
+        } else {
+            let gt = GT.get(lvl as usize).copied().unwrap_or([0, 0]);
+            (info.recovery_end.unwrap_or(0) - self.f[a].mot.f as i32) - gt[if atk.opt & 4 != 0 { 0 } else { 1 }]
+        };
+        stun.clamp(10, 26)
+    }
+
     /// The guard decision (0x1460b0 / 0x146160 / 0x146348); true when the attack was blocked.
     fn guard(&mut self, s: &Setup, a: usize, info: &Move, lvl: i32, fl: u32, dmg: i32) -> bool {
         let v = 1 - a;
@@ -1450,18 +1487,7 @@ impl Fight {
         if !blocked {
             return false;
         }
-        // guard stun (0x146fc0)
-        let atk = info.attack.unwrap_or_default();
-        let mut stun = info.windows.map_or(0, |w| w.guard);
-        if stun == 0 {
-            stun = if atk.opt & 8 == 0 {
-                (if dmg >= 15 { 10 } else { 6 }) + dmg * 2 / 3
-            } else {
-                let gt = GT.get(lvl as usize).copied().unwrap_or([0, 0]);
-                (info.recovery_end.unwrap_or(0) - self.f[a].mot.f as i32) - gt[if atk.opt & 4 != 0 { 0 } else { 1 }]
-            };
-            stun = stun.clamp(10, 26);
-        }
+        let stun = self.guard_lock(a, info, lvl, dmg);
         self.result_recovery(a, info, 0);
         if (lvl == 2 || lvl == 4) && crouch && fl & 0x2_0000 != 0 {
             self.f[v].hp = (self.f[v].hp - dmg / 2).max(1);
@@ -1534,6 +1560,7 @@ impl Fight {
             self.f[i].down_after_landing = Some(from.to_string());
             return;
         }
+        let thrown = self.f[i].state == State::Thrown;
         let face_down = from.contains("UTU") || from.ends_with("_UT");
         // (PCSX2, training: Brad lies in VFX_DD_KAMAE after VFX_TD_NORMAL, 20 frames, then VFX_DT_SONOBA rises in
         // place: a fighter that presses nothing)
@@ -1549,7 +1576,7 @@ impl Fight {
         let stun = self.f[i].stun;
         self.f[i].down_t = if self.f[i].hp <= 0 {
             0
-        } else if stun > 0 {
+        } else if thrown && stun > 0 {
             stun + 2
         } else {
             20
@@ -1565,6 +1592,7 @@ impl Fight {
         if f.down_t > 0 || self.phase != Phase::Fight {
             return;
         }
+        f.stun = 0;
         let face_down = f.mot.name.ends_with("_R");
         let rise = if face_down { ["VFX_DT_SONOBA_R", "VFX_DS_UTUBUSE_RISEF"] } else { ["VFX_DT_SONOBA", "VFX_DS_AOMUKE_RISEF"] };
         // (it rises facing the way it lies: PCSX2, Lau thrown by Akira rises backing away from him)
