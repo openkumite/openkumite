@@ -3984,7 +3984,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
+ "filmcraft-mpeg2v",
  "flate2",
+ "image",
  "ok_converter_common",
  "png",
  "serde_json",
