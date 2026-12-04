@@ -35,6 +35,23 @@ pub struct Scene {
     shadow_vec: Vec3,
     /// `--cpu`: P2 the CPU (kumite_vf4::cpu)
     cpu: Option<kumite_vf4::cpu::Cpu>,
+    /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
+    pub music: Option<kumite_game::sound::Track>,
+}
+
+/// Stage `code`'s music: its stages.json bgm (`current_stgsnd` +2), the training rooms' by P1's character
+/// (`chara_to_stage_bgm`; Goh's and Brad's none: the PS2 picks one of the first 13 at random, here the first), as
+/// audio/music.json converted it.
+fn music(root: &Path, code: &str, char_id: usize) -> Option<kumite_game::sound::Track> {
+    let json = |f: &str| kumite_fs::read(&root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let (stages, tracks) = (json("gameplay/stages.json")?, json("audio/music.json")?);
+    let stage = stages["stages"].as_array()?.iter().find(|s| s["code"] == code)?;
+    let training = &stages["training_bgm_by_character"];
+    let bgm = if stage["bgm"].is_null() && code.starts_with("TRA") { training.get(char_id).filter(|b| !b.is_null()).or(training.get(0))? } else { &stage["bgm"] };
+    let t = &tracks["tracks"][bgm["disc"].as_str()?];
+    let mut track = kumite_game::sound::Track::plain(&root.join(t["file"].as_str()?), true);
+    track.loop_at = t["loop_seconds"].as_f64().unwrap_or(0.0);
+    Some(track)
 }
 
 /// The `arg` value of a command line option.
@@ -142,7 +159,8 @@ impl Scene {
         } else {
             None
         };
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu };
+        let music = music(root, &stage_code, setup.fighters[0].char_id);
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music };
         scene.aim(true);
         Ok(scene)
     }
@@ -227,7 +245,8 @@ fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLi
     };
     let ambient = vals("GLOBAL_AMBIENT").next().filter(|a| a.len() >= 3).map(|a| 2.0 * Vec3::new(a[0], a[1], a[2]))?;
     let lights: Vec<(Vec3, Vec3)> = vals("LIGHT_INFINITE").filter(|l| l.len() >= 6).map(|l| (Vec3::new(l[3], l[4], l[5]), -Vec3::new(l[0], l[1], l[2]).normalize_or_zero())).collect();
-    let (key, toward) = *lights.first()?;
+    // (NYC's block has its ambient alone: no light)
+    let (key, toward) = lights.first().copied().unwrap_or((Vec3::ZERO, Vec3::Y));
     let second = lights.get(1).copied().unwrap_or((Vec3::ZERO, Vec3::Y));
     Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, (Vec3::ZERO, Vec3::Y)]) })
 }
@@ -235,6 +254,26 @@ fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLi
 /// The PS2's picture: its textures filtered (the GS's bilinear).
 fn settings() -> kumite_render::RenderSettings {
     kumite_render::RenderSettings { smooth_textures: true, ..Default::default() }
+}
+
+/// 48 kHz stereo float samples as a 16-bit WAV.
+fn wav(samples: &[f32]) -> Vec<u8> {
+    let data = (samples.len() * 2) as u32;
+    let mut w = Vec::with_capacity(44 + data as usize);
+    for (tag, v) in [(&b"RIFF"[..], 36 + data), (b"WAVEfmt ", 16)] {
+        w.extend_from_slice(tag);
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&[1, 0, 2, 0]);
+    w.extend_from_slice(&48_000u32.to_le_bytes());
+    w.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+    w.extend_from_slice(&[4, 0, 16, 0]);
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        w.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    w
 }
 
 /// `r*30,p,n*40`: per token the buttons held (l r u d g p k; n none) for so many frames.
@@ -264,7 +303,13 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         scene.fight.place(&scene.setup, kumite_vf4::fight::START_GAP);
     }
     let mut trace = String::new();
+    // (`--audio FILE.wav`: what the fight plays, mixed as a video's sound: 48 kHz stereo)
+    let mut audio = crate::audio::Audio::capture();
+    audio.music(scene.music.as_ref());
     for t in 0..frames {
+        if let Some(c) = audio.capture.as_mut() {
+            c.step = t as u64;
+        }
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
         // (each rig joint's world place too, by name: the PS2's joint matrices beside them)
@@ -286,6 +331,10 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     }
     for l in &scene.fight.log {
         log::info!("{l}");
+    }
+    if let (Some(path), Some(c)) = (arg(args, "--audio"), audio.capture.as_ref()) {
+        let mixed = crate::video::mix(&c.events, frames as u64, audio.music_volume);
+        std::fs::write(&path, wav(&mixed)).with_context(|| format!("writing {path}"))?;
     }
     if let Some(path) = arg(args, "--trace") {
         std::fs::write(&path, trace).with_context(|| format!("writing {path}"))?;
@@ -313,6 +362,7 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         script: Vec<Buttons>,
         clock: std::time::Instant,
         steps: u64,
+        audio: Option<crate::audio::Audio>,
         error: Option<anyhow::Error>,
     }
 
@@ -353,7 +403,11 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 let size = window.inner_size();
                 let mut r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
                 r.set_settings(settings());
-                self.scene = Some(Scene::load(&r, &self.root, &self.args)?);
+                let scene = Scene::load(&r, &self.root, &self.args)?;
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(scene.music.as_ref());
+                }
+                self.scene = Some(scene);
                 (self.window, self.renderer) = (Some(window), Some(r));
                 Ok(())
             })();
@@ -412,8 +466,19 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
     }
 
     let script = arg(args, "--p2").map(|s| script(&s)).unwrap_or_default();
-    let mut app =
-        Play { root: root.to_path_buf(), args: args.to_vec(), window: None, renderer: None, scene: None, held: Default::default(), script, clock: std::time::Instant::now(), steps: 0, error: None };
+    let mut app = Play {
+        root: root.to_path_buf(),
+        args: args.to_vec(),
+        window: None,
+        renderer: None,
+        scene: None,
+        held: Default::default(),
+        script,
+        clock: std::time::Instant::now(),
+        steps: 0,
+        audio: crate::audio::Audio::new(),
+        error: None,
+    };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
@@ -430,11 +495,14 @@ mod tests {
             {"block": "ROB_LIGHT", "args": ["SN_TRA1"], "rows": [
                 row("GLOBAL_AMBIENT", &[0.6, 0.6, 0.6]),
                 row("LIGHT_INFINITE", &[0.5, -1.0, -0.5, 0.9, 0.9, 0.9, 0.8, 0.8, 0.8, 1.0]),
-                row("LIGHT_INFINITE", &[-0.5, 1.0, 0.5, 0.58, 0.85, 1.0, 0.15, 0.25, 0.25, 1.0])]}]});
+                row("LIGHT_INFINITE", &[-0.5, 1.0, 0.5, 0.58, 0.85, 1.0, 0.15, 0.25, 0.25, 1.0])]},
+            {"block": "ROB_LIGHT", "args": ["SN_NYC"], "rows": [row("GLOBAL_AMBIENT", &[0.4, 0.5, 0.45])]}]});
         let l = super::rob_light(&v, "TRA1").unwrap();
         assert_eq!((l.ambient, l.key), (glam::Vec3::splat(1.2), glam::Vec3::splat(0.9)));
         assert!((l.toward - glam::Vec3::new(-0.5, 1.0, 0.5).normalize()).length() < 1e-6);
         assert_eq!(l.more.unwrap()[0].0, glam::Vec3::new(0.58, 0.85, 1.0));
         assert!(super::rob_light(&v, "ARE").is_none());
+        // (an ambient alone: no light)
+        assert_eq!(super::rob_light(&v, "NYC").unwrap().key, glam::Vec3::ZERO);
     }
 }
