@@ -239,8 +239,9 @@ impl Fighter {
                 let drawn = pass == 0 && held.is_some_and(|(p, m)| (p * 1000.0 - a).length() < 1.0 && m == n);
                 moved += n * if drawn { into.max(-DRAW) } else { into.max(0.0) };
             }
-            // (a person: each node within its round pushes the fighter away from it, along the way to that node)
-            for q in people {
+            // (a person: each node within its round pushes the fighter away from it, along the way to that node; one
+            // behind a wall, the crowds lining Tekken 4's walls, is kept off by that wall)
+            for q in people.iter().filter(|q| !walled_off(walls, root, Vec2::new(q.x, q.z))) {
                 let near = bones
                     .iter()
                     .filter(|p| (p.y - q.y).abs() < 1900.0)
@@ -265,6 +266,21 @@ impl Fighter {
             h.anchor += m;
         }
     }
+}
+
+/// A wall stands between `a` and `b` (x, z, game units): the line between them crosses one of its segments.
+fn walled_off(walls: &Walls, a: Vec2, b: Vec2) -> bool {
+    let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
+    walls.segments.iter().any(|s| {
+        let (c, d) = (Vec2::new(s[0], s[1]) * 1000.0, Vec2::new(s[2], s[3]) * 1000.0);
+        let (ab, cd) = (b - a, d - c);
+        let den = cross(ab, cd);
+        if den == 0.0 {
+            return false;
+        }
+        let (t, u) = (cross(c - a, cd) / den, cross(c - a, ab) / den);
+        (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)
+    })
 }
 
 /// A node's flesh: how far off a wall the nodes are kept (game units; the skin over the fingers' and toes' ends).
@@ -296,6 +312,14 @@ mod tests {
         assert!(touching(&walls, Vec3::new(0.0, 0.0, 500.0)).is_none(), "0.8 m off: not touching");
         assert!(touching(&walls, Vec3::new(0.0, 0.0, 350.0)).is_some(), "0.65 m off: touching");
         assert!(touching(&walls, Vec3::new(0.0, 0.0, -400.0)).is_none(), "behind the wall: not its free side");
+    }
+
+    /// A person behind a wall pushes no one before it (the crowd behind Tekken 4's walls); one before it still does.
+    #[test]
+    fn a_person_behind_a_wall_does_not_push() {
+        let walls = Walls { origin: [0.0; 2], cell: 1.0, size: [0, 0], rows: vec![], segments: vec![[-5.0, -0.3, 5.0, -0.3, 0.0, 1.0]] };
+        assert!(walled_off(&walls, Vec2::new(0.0, 200.0), Vec2::new(0.0, -500.0)));
+        assert!(!walled_off(&walls, Vec2::new(0.0, 200.0), Vec2::new(300.0, 100.0)));
     }
 
     /// The windows PCSX2 and the move lists show: Steve's jab into a wall behind (reaction 722) became the wall hit
