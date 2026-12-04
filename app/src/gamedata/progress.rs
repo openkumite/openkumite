@@ -154,6 +154,14 @@ impl Progress {
                     self.mark(at, if self.count == 1 { 0.85 } else { (at + 0.04).min(0.99) }, t);
                 }
             }
+            Kind::Convert(Part::T4) => {
+                // (12 arenas, then the music)
+                if l.starts_with("[t4] ") {
+                    self.count += 1;
+                    let at = (self.count as f32 / 14.0).min(1.0) * 0.97;
+                    self.mark(at, (at + 0.07).min(0.99), t);
+                }
+            }
             Kind::Convert(Part::Vf4) => {
                 // (its 23 lines: the disc, the banks, 16 fighters, the stages, the motions, the gameplay)
                 if l.starts_with("[vf4] ") {

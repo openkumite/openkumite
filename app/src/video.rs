@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 /// The game's frames a second, the video's.
 pub const FPS: u64 = 60;
+/// A long video's part (frames): 10 minutes, under 4 GB at 4K's rate.
+pub const PART: u64 = 36_000;
 /// The audio's sample rate (Opus: always 48 kHz) and its frame (20 ms).
 const RATE: usize = 48_000;
 const OPUS_FRAME: usize = RATE / 50;
@@ -180,11 +182,6 @@ impl Writer {
         Ok(())
     }
 
-    /// What counts the frames encoded (read from another thread: the progress).
-    pub fn encoded(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        self.encoded.clone()
-    }
-
     /// The last frames, then the audio (48 kHz stereo, interleaved), and the file finished.
     pub fn finish(mut self, audio: &[f32]) -> Result<()> {
         #[cfg(target_os = "macos")]
@@ -316,6 +313,11 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
     Ok(out)
 }
 
+/// The first sample (interleaved stereo, 48 kHz) of game step `step`.
+pub fn sample_of(step: u64) -> usize {
+    (step as usize * RATE / FPS as usize) * 2
+}
+
 /// The sounds noted (by game step) mixed to `steps` steps of 48 kHz stereo: the music at `music_volume` and its
 /// level (from its start, looped from its loop point as asked, quieter while ducked), each sound once at its volume
 /// (one on a voice to its voice's next sound or key off, a looping one looped till then).
@@ -323,7 +325,6 @@ fn decode(path: &Path) -> Result<Vec<f32>> {
 pub fn mix(events: &[(u64, Event)], steps: u64, music_volume: f32) -> Vec<f32> {
     let len = (steps as usize * RATE / FPS as usize) * 2;
     let mut out = vec![0f32; len];
-    let sample_of = |step: u64| (step as usize * RATE / FPS as usize) * 2;
     let mut cache: HashMap<PathBuf, Vec<f32>> = HashMap::new();
     let mut clip = |p: &Path| -> Option<Vec<f32>> {
         if !cache.contains_key(p) {

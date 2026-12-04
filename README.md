@@ -6,7 +6,8 @@ A 3D fighting game engine in Rust that plays converted game data 1:1, as the ori
 The repository contains **no game data**. Everything game-specific is converted once, in the game, from your own copy
 of the game, into standard formats: glTF 2.0, PNG, JSON, WAV/FLAC and AVI. The converters are separate crates the game
 links: ok_tekken3_converter (the game, required), ok_tekken2_converter, ok_hl_cs_converter and
-ok_tekken3_arcade_converter (optional packs beside it), on ok_converter_common.
+ok_tekken3_arcade_converter (optional packs beside it), ok_tekken_tag_converter and ok_tekken4_converter (games of
+their own), on ok_converter_common.
 
 ## Repository layout
 
@@ -42,11 +43,20 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken 2 (PlayStation, USA v1.1) | its disc image | its fighters in the roster (optional) |
 | Counter-Strike (Half-Life) | the Half-Life folder, with `cstrike/` and `valve/` | its levels as arenas, two more Tekken Force stages (optional) |
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
-| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
+| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
+| Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
 
-With both Tekken 3 and Tekken Tag Tournament converted, the screen's MAIN GAME row chooses which one the game plays
-(kept as `openkumite_game` beside the save; none is Tekken 3). Each keeps its own records: Tekken Tag Tournament's in
-`openkumite_save_ttt.json`.
+With both Tekken 3 and Tekken Tag Tournament converted, the screen's MAIN GAME row chooses which one the game plays,
+and Tekken 4 once it is converted (kept as `openkumite_game` beside the save; none is Tekken 3). Each keeps its own
+records: Tekken Tag Tournament's in `openkumite_save_ttt.json`, Tekken 4's in `openkumite_save_t4.json`.
+
+Tekken Tag Tournament and Tekken 4 are **betas**: the Game data screen names them TEKKEN TAG TOURNAMENT (BETA) and
+TEKKEN 4 (BETA), and their title and main menu (MODE SELECT) carry a BETA mark; fights, replays and videos do not.
+
+Tekken 4 plays from its own move data and menus: STORY BATTLE, ARCADE, TIME ATTACK, VS BATTLE and PRACTICE, on its own
+arenas with their walls and uneven floors. Not there yet: Tekken Force, Survival and Team Battle, more than two
+players, online play, the title's opening movie and the select's background movie. Fights can still differ from the
+PS2 game's in places.
 
 With the arcade stages converted, OPTION, GRAPHICS, STAGES chooses ARCADE or PLAYSTATION (`--stages arcade|ps`). They
 only change what is drawn: the fingerprint, online play and replays are the same with them or without. Each has the
@@ -81,6 +91,7 @@ manifest.json, characters/, stages/, ...   the Tekken 3 pack (as kumite_converte
 packs/t2/, packs/cs/                       the Tekken 2 and Counter-Strike packs (each from its own copy alone)
 packs/t3arcade/                            the arcade stages (read as they are: `assets/arcade/`, not installed)
 packs/ttt/                                 Tekken Tag Tournament (a game of its own: its `assets/` its game data)
+packs/t4/                                  Tekken 4 (a game of its own over Tekken Tag's data; its arenas for Tekken Tag)
 extras/                                    the packs installed: what they add to or change in Tekken 3's
 ```
 

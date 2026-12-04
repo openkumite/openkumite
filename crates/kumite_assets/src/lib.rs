@@ -232,6 +232,8 @@ pub struct Character {
     clip_index: HashMap<String, usize>,
     /// Tekken Tag's swaying nodes (none elsewhere).
     pub cloth: Vec<ClothNode>,
+    /// Tekken 4's cloth vertices (its primitives' extras `ps2_cloth`): each vertex and the particle it is.
+    pub particles: Vec<(usize, usize)>,
     /// Tekken Tag's Unknown's wolf (the skin's extras `follow`): each wolf node and the body node whose turn it takes
     /// (0x34CC38), parents first.
     pub follow: Vec<[usize; 2]>,
@@ -265,6 +267,104 @@ impl Character {
         Ok(())
     }
 
+    /// Tekken 4's costumes (the pack's `t4/fighters/NN_K.glb`, a model alone): `donor`'s clips (its fighter's first
+    /// costume), every track on the node of its name as it is (the bones' names and the tracks' mm are the same).
+    pub fn take_clips(&mut self, donor: &Character) {
+        let from: Vec<Option<usize>> = self.nodes.iter().map(|n| donor.nodes.iter().position(|o| o.name == n.name)).collect();
+        fn pick<T: Clone>(from: &[Option<usize>], v: &[Option<T>]) -> Vec<Option<T>> {
+            from.iter().map(|j| j.and_then(|j| v.get(j)?.clone())).collect()
+        }
+        self.clips = (donor.clips.iter())
+            .map(|c| Clip {
+                name: c.name.clone(),
+                frames: c.frames,
+                rotations: pick(&from, &c.rotations),
+                translations: pick(&from, &c.translations),
+                scales: pick(&from, &c.scales),
+                angles: c.angles.clone(),
+                channels: c.channels.clone(),
+            })
+            .collect();
+        self.clip_index = donor.clip_index.clone();
+    }
+
+    /// Tekken 4's wall reactions (the Tekken 4 pack's `t4/walls.glb`: clips `t4wall_M` on a Tekken 4 fighter's
+    /// skeleton, mm) turned onto this skeleton: Tekken Tag's 18 slots take their Tekken 4 bones' turns from the rest
+    /// (both rests stand alike: a T facing +z, the same axes on each bone), the root the pelvis's place at this body's
+    /// leg length. The clips keep their names.
+    pub fn add_t4_clips(&mut self, bytes: &[u8]) -> Result<()> {
+        const SLOTS: [(&str, &str); 18] = [
+            ("root", "bone_012"),
+            ("chest", "bone_002"),
+            ("head", "bone_003"),
+            ("clavicle_A", "bone_004"),
+            ("upperarm_A", "bone_005"),
+            ("forearm_A", "bone_006"),
+            ("hand_A", "bone_007"),
+            ("clavicle_B", "bone_008"),
+            ("upperarm_B", "bone_009"),
+            ("forearm_B", "bone_010"),
+            ("hand_B", "bone_011"),
+            ("pelvis", "bone_012"),
+            ("thigh_A", "bone_013"),
+            ("shin_A", "bone_014"),
+            ("foot_A", "bone_015"),
+            ("thigh_B", "bone_017"),
+            ("shin_B", "bone_018"),
+            ("foot_B", "bone_019"),
+        ];
+        let src = unpanic(|| Self::parse_glb(bytes, true))?;
+        let find = |c: &Character, name: &str| c.nodes.iter().position(|n| n.name == name);
+        let pairs: Vec<(usize, usize)> = SLOTS.iter().filter_map(|(t, s)| Some((find(self, t)?, find(&src, s)?))).collect();
+        let (Some(root), Some(pelvis)) = (find(self, "root"), find(&src, "bone_012")) else { bail!("not a Tekken Tag skeleton, or no Tekken 4 pelvis") };
+        let leg = |c: &Character, a: &str, b: &str| [a, b].iter().filter_map(|n| Some(c.nodes.get(find(c, n)?)?.translation.length())).sum::<f32>();
+        let size = leg(self, "shin_A", "foot_A") / leg(&src, "bone_014", "bone_015").max(1.0);
+        // world turns, parents first (each node list is the glb's: a parent may come after its child)
+        let world = |c: &Character, local: &dyn Fn(usize) -> Quat| {
+            let mut w: Vec<Option<Quat>> = vec![None; c.nodes.len()];
+            for _ in 0..c.nodes.len() {
+                for i in 0..c.nodes.len() {
+                    if w[i].is_none() {
+                        w[i] = match c.nodes[i].parent {
+                            None => Some(local(i)),
+                            Some(p) => w.get(p).copied().flatten().map(|pw| pw * local(i)),
+                        };
+                    }
+                }
+            }
+            w.into_iter().map(|q| q.unwrap_or(Quat::IDENTITY)).collect::<Vec<_>>()
+        };
+        let rest_src = world(&src, &|i| src.nodes[i].rotation);
+        let rest_own = world(self, &|i| self.nodes[i].rotation);
+        for c in &src.clips {
+            let mut rotations: Vec<Option<Vec<Quat>>> = vec![None; self.nodes.len()];
+            for f in 0..c.frames {
+                let at = |i: usize| c.rotations.get(i).and_then(Option::as_ref).and_then(|v| v.get(f.min(v.len().saturating_sub(1)))).copied().unwrap_or(src.nodes[i].rotation);
+                let w4 = world(&src, &at);
+                // (a slot's world turn: its bone's from the rest on the slot's rest; the others keep their local rest)
+                let mut target: Vec<Option<Quat>> = vec![None; self.nodes.len()];
+                for &(t, s) in &pairs {
+                    target[t] = Some(w4[s] * rest_src[s].inverse() * rest_own[t]);
+                }
+                let mut own = vec![Quat::IDENTITY; self.nodes.len()];
+                for &i in &self.order {
+                    let parent = self.nodes[i].parent.map_or(Quat::IDENTITY, |p| own[p]);
+                    own[i] = target[i].unwrap_or(parent * self.nodes[i].rotation);
+                    if target[i].is_some() {
+                        rotations[i].get_or_insert_with(Vec::new).push((parent.inverse() * own[i]).normalize());
+                    }
+                }
+            }
+            let mut translations: Vec<Option<Vec<Vec3>>> = vec![None; self.nodes.len()];
+            if let Some(t) = c.translations.get(pelvis).and_then(Option::as_ref) {
+                translations[root] = Some(t.iter().map(|p| *p / 1000.0 * size).collect());
+            }
+            self.clip_index.insert(c.name.clone(), self.clips.len());
+            self.clips.push(Clip { name: c.name.clone(), frames: c.frames, rotations, translations, scales: vec![None; self.nodes.len()], angles: Vec::new(), channels: Vec::new() });
+        }
+        Ok(())
+    }
+
     /// `motions_only`: a motion file, its nodes and clips without a skin, mesh or texture.
     fn parse_glb(bytes: &[u8], motions_only: bool) -> Result<Self> {
         let (doc, buffers, images) = import_glb(bytes)?;
@@ -291,7 +391,7 @@ impl Character {
         if inverse_bind.len() != joints.len() {
             bail!("a skin's inverse bind matrices are not one a joint");
         }
-        let mut vertices = Vec::new();
+        let (mut vertices, mut particles) = (Vec::new(), Vec::new());
         // the opaque primitives, and the blended ones by kind: multiplying (`shade`), `additive`, ordinary
         let (mut indices, mut blended) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
         let mesh = if motions_only { None } else { Some(doc.meshes().next().context("no mesh")?) };
@@ -312,6 +412,10 @@ impl Character {
                 let ([a, b], [c, d]) = (l1.get(i).copied().unwrap_or_default(), l2.get(i).copied().unwrap_or_default());
                 vertices.push(SkinVertex { pos, uv, joints, weights, normal: nm.get(i).copied().unwrap_or_default(), look: [a, b, c, d] });
             }
+            let of = prim.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok());
+            let of: Vec<u32> = of.and_then(|e| serde_json::from_value(e["ps2_cloth"].clone()).ok()).unwrap_or_default();
+            // (u32::MAX: a vertex the converter found no particle for)
+            particles.extend(of.iter().enumerate().take(pos.len()).filter(|p| *p.1 != u32::MAX).map(|(i, &p)| (base as usize + i, p as usize)));
             let prim_indices: Vec<u32> = r.read_indices().context("indices")?.into_u32().collect();
             if prim_indices.iter().any(|&i| i as usize >= pos.len()) {
                 bail!("an index past the vertices");
@@ -406,7 +510,7 @@ impl Character {
         let slots: Vec<[i32; 3]> = extras.as_ref().and_then(|e| serde_json::from_value(e["slots"].clone()).ok()).filter(|s: &Vec<[i32; 3]>| s.len() == 18).unwrap_or_default();
         let cloth: Vec<ClothNode> = extras.and_then(|e| serde_json::from_value(e["cloth"].clone()).ok()).unwrap_or_default();
         let cloth = cloth.into_iter().filter(|c| nodes.get(c.node).is_some_and(|n| n.parent.is_some())).collect();
-        Ok(Self { name, nodes, order, joints, inverse_bind, vertices, indices, blend_from, layers, texture, filtered, mark, wings, clips, clip_index, cloth, follow, blades, slots })
+        Ok(Self { name, nodes, order, joints, inverse_bind, vertices, indices, blend_from, layers, texture, filtered, mark, wings, clips, clip_index, cloth, particles, follow, blades, slots })
     }
 
     /// The wings at their track's `frame` (clamped to its end): each wing node turned and scaled so in its parent, its
@@ -556,6 +660,7 @@ impl Character {
             clips: self.clips_of(donor),
             clip_index: donor.clip_index.clone(),
             cloth: self.cloth.clone(),
+            particles: self.particles.clone(),
             follow: self.follow.clone(),
             blades: self.blades.clone(),
             slots: self.slots.clone(),
@@ -623,8 +728,23 @@ pub struct Mesh {
     /// lights and gloss, its painted shadows), 3 blended over it by the texel's and the vertex's alpha; 0 drawn over
     /// it; 4 its texels of full alpha drawn over it, the others blended (Tekken Tag's floor cells); 5 the frame before
     /// in place of its texture, its texture coordinates across that frame's 4:3 picture (its material named
-    /// `previous_frame`: Tekken 2's Devil stage's window).
+    /// `previous_frame`: Tekken 2's Devil stage's window); 7 drawn first, without depth (a Tekken 4
+    /// underlay); 10 only its alpha written to the frame's (a Tekken 4 mask, `ps2_alpha_only`), 11 added by that
+    /// alpha (`ps2_dst_alpha`: Cs x Ad + Cd), 13 blended over it by that alpha (an `alpha` pass's: Cs x Ad + Cd x (1 -
+    /// Ad)), all after the other strips; 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer).
     pub blend: u8,
+    /// A still Tekken 4 node's fades (its `ps2_fx`, [`Fade::at`]) and this layer's part in them: 0 a blended layer,
+    /// its colours times the fade; 1 an opaque layer, drawn while the node shows whole; 2 that layer's blended copy,
+    /// drawn while it fades, its alpha the fade.
+    pub fade: Option<(Fade, u8)>,
+    /// Its texture coordinates' slide a frame (a Tekken 4 arena's water and lights: material extras `ps2_scroll`).
+    pub scroll: [f32; 2],
+    /// Its picture's tiles a page unit (material extras `ps2_uvscale`): an effect node's own slide in its own units.
+    pub scale: [f32; 2],
+    /// Its texture and the frames after it shown in turn, each for frames of 1/60 s (a Tekken 4 arena's flames:
+    /// material extras `ps2_frames`, `ps2_fps`; the game uploads one picture at a time over the texture), whatever
+    /// moves it.
+    pub frames: Option<(usize, u32)>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -702,6 +822,99 @@ pub struct Joint {
     pub face: bool,
     /// Its node's name (`object_K`: what the engine moves itself, `kumite_game::arena_motion`).
     pub name: String,
+    /// A Tekken 4 effect node's fades (its alpha times [`Fade::at`]).
+    pub fade: Option<Fade>,
+}
+
+/// A Tekken 4 effect node's fades as the model draw routine 0x181108 gives them (t4conv's node extras `ps2_fx`; its
+/// stage.rs `Fx`): `flags` 0x100 by the view's angle to the node's z `axis` (0x1814f4: d the cosine in the xz plane,
+/// all negated when a <= b, (d - b) / (a - b)), 0x200, when that gave 1, by the eye's distance from its `centre`
+/// (0x181cbc: out from `near` to `far`, or in when near >= far). Metres, in the arena's place. 0x20, when the angle
+/// gave 1, the ghost (0x1816EC): see [`Fade::ghost`] (its span `half` along `side` from `origin`, at least `low`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fade {
+    pub flags: u32,
+    pub a: f32,
+    pub b: f32,
+    pub near: f32,
+    pub far: f32,
+    pub axis: Vec3,
+    pub centre: Vec3,
+    pub half: f32,
+    pub low: f32,
+    pub side: Vec3,
+    pub origin: Vec3,
+}
+
+impl Fade {
+    /// The factor (0..1) for the eye at `eye` looking along `forward` through `view_proj`, the fighters' hips at
+    /// `hips`, and whether the node takes it at once (the distance fade's, 0x181CB8) or eases to it 0.1 a frame.
+    pub fn at(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> (f32, bool) {
+        let mut f = 1.0;
+        let mut instant = false;
+        if self.flags & 0x100 != 0 {
+            let (view, axis) = (Vec3::new(-forward.x, 0.0, -forward.z).normalize_or_zero(), Vec3::new(self.axis.x, 0.0, self.axis.z).normalize_or_zero());
+            let (mut d, mut a, mut b) = (view.dot(axis), self.a, self.b);
+            if a <= b {
+                (d, a, b) = (-d, -a, -b);
+            }
+            f = if d - b <= a - b { ((d - b) / (a - b)).clamp(0.0, 1.0) } else { 1.0 };
+        }
+        if self.flags & 0x20 != 0 && f >= 1.0 {
+            f = self.ghost(eye, forward, view_proj, hips);
+        }
+        if self.flags & 0x200 != 0 && f >= 1.0 {
+            instant = true;
+            let dist = eye.distance(self.centre);
+            let (near, far) = (self.near, self.far);
+            f = if near < far {
+                if dist <= near {
+                    1.0
+                } else {
+                    (far - dist) / (far - near)
+                }
+            } else if dist >= near {
+                1.0
+            } else {
+                (dist - far) / (near - far)
+            };
+        }
+        let f = f.clamp(0.0, 1.0);
+        (if f < 1.0 / 255.0 { 0.0 } else { f }, instant)
+    }
+
+    /// 0x1816EC: for each fighter whose hips stand beyond the node's plane (its `axis` through `origin`, in xz) from
+    /// the eye, and on screen (x) within the node's span (`origin` -/+ `half` x `side`; an end behind the eye opens it
+    /// to that side), the node fades to 1 - (how far in from either end the hips are) / (500 mm at their depth), the
+    /// least of them (a span wider than a metre there is gone), at least `low`.
+    fn ghost(&self, eye: Vec3, forward: Vec3, view_proj: Mat4, hips: &[Vec3]) -> f32 {
+        let beyond = |p: Vec3| (p - self.origin).x * self.axis.x + (p - self.origin).z * self.axis.z < 0.0;
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let clip = |p: Vec3| view_proj * p.extend(1.0);
+        let (l, r) = (clip(self.origin - self.side * self.half), clip(self.origin + self.side * self.half));
+        let mut f = 1.0f32;
+        for &h in hips.iter().filter(|&&h| beyond(h) != beyond(eye)) {
+            let c = clip(h);
+            let x = c.x / c.w;
+            let span = match (l.w > 0.0, r.w > 0.0) {
+                (false, _) if r.x / r.w < x => (r.x / r.w, f32::INFINITY),
+                (false, _) => (f32::NEG_INFINITY, r.x / r.w),
+                (true, false) if l.x / l.w < x => (l.x / l.w, f32::INFINITY),
+                (true, false) => (f32::NEG_INFINITY, l.x / l.w),
+                _ => ((l.x / l.w).min(r.x / r.w), (l.x / l.w).max(r.x / r.w)),
+            };
+            if !(span.0 < x && x < span.1) {
+                continue;
+            }
+            // (500 mm at the hips' depth, on screen)
+            let ramp = (clip(h + right * 0.5).x / clip(h + right * 0.5).w - x).abs();
+            let (in_l, in_r) = (x - span.0, span.1 - x);
+            let a = if in_l > 0.0 { (ramp - in_l) / ramp } else { 1.0 };
+            let b = if in_r > 0.0 { (ramp - in_r) / ramp } else { 1.0 };
+            f = f.min(a).min(b);
+        }
+        f.max(self.low)
+    }
 }
 
 impl Joint {
@@ -810,6 +1023,131 @@ pub struct Stage {
     pub walls: Option<StageWalls>,
     /// The free floor the camera may stand over (scene extras `camera_walls`; the fighters' grid when absent).
     pub camera_walls: Option<StageWalls>,
+    /// A Tekken 4 arena's fighter light (scene extras `fighter_light`, the Tekken 4 pack's): `ambient` and up to three
+    /// `lights` (`dir` towards the light, `rgb`), 0..255 (128 = 1).
+    pub fighter_light: Option<serde_json::Value>,
+    /// A Tekken 4 arena's steam (scene extras `ps2_steam`, Lab's): its picture and each vent's place and way out.
+    pub steam: Option<(usize, Vec<(Vec3, Vec3)>)>,
+    /// A Tekken 4 arena's ground: its still opaque, blended (Lab's see-through floor) or underlaid (Arena's) faces turned
+    /// up (to 37 degrees) within 3 m of the fight's floor, but those of nodes fading by the view's angle (Hon-Maru's
+    /// rails and the boards beyond them), metres (t4conv's README: every drawn floor lies at its collision floor's
+    /// height): what the feet stand on and the fighters' shadows fall on.
+    pub ground: Vec<[Vec3; 3]>,
+    /// A Tekken 4 arena's turn about y in its place (radians; the pack's placing root): its reflections are of its own
+    /// axes.
+    pub env_turn: f32,
+    /// How many of [`Self::ground`]'s faces, first, are solid (the others blended: Lab's see-through floor, Jungle's
+    /// water).
+    pub ground_solid: usize,
+    /// A Tekken 4 arena's collision floor (scene extras `t4_floor`, its UNDNEW polygons): those of group flag 1 turned
+    /// up, as triangles (m).
+    pub floor: Vec<[Vec3; 3]>,
+    /// Its floor polygons of group flag 0x2000 (the bands along its walls), as triangles (m): over them both, the
+    /// fight camera rises ([`kumite_sim::Floor::rise`]).
+    pub t4_rise: Vec<[Vec3; 3]>,
+    /// Its floor polygons of group flag 0x400 (the wet ones: Beach's sea, Jungle's stream) and of flag 0x1000 (the
+    /// water's surface over them, 0x18A228), as triangles (m): the floor effects' splashes and rings.
+    pub t4_wet: Vec<[Vec3; 3]>,
+    pub t4_water: Vec<[Vec3; 3]>,
+    /// A Tekken 4 arena's walls at the fighters' height (scene extras `t4_walls`, its MHO quads' feet): each one's ends
+    /// x, z to x, z and its outward normal x, z (m).
+    pub t4_walls: Vec<[f32; 6]>,
+    /// ... and all its wall quads whole for Tekken 4's own rules (scene extras `t4_quads`, mm): the four corners x, y, z
+    /// in order, then the outward normal x, y, z.
+    pub t4_quads: Vec<[f32; 15]>,
+}
+
+/// A Tekken 4 arena's still solid meshes' free-standing pieces, a metre tall or more on a footprint of 2 m or less
+/// (Statue's pillars, merged by the converter into its world mesh), moved into meshes of their own after the others:
+/// what stands between the eye and a fighter shows as a ghost, as PCSX2 shows Tekken 4 drawing them (`app`'s
+/// `Scene::ghosts`). Pieces: triangles sharing corners (to the mm). Their count.
+fn split_pieces(sky: &mut Vec<Mesh>) -> usize {
+    let mut pieces = vec![];
+    for m in sky.iter_mut().filter(|m| m.blend == 0 && m.motion.is_none() && m.fade.is_none() && m.frames.is_none()) {
+        let tris: Vec<[u32; 3]> = m.indices.as_chunks::<3>().0.iter().copied().filter(|t| t.iter().all(|&i| (i as usize) < m.vertices.len())).collect();
+        // (each corner's place, mm, its piece by union-find)
+        let mut ids: HashMap<[i32; 3], usize> = HashMap::new();
+        let corner: Vec<usize> = (m.vertices.iter())
+            .map(|v| {
+                let n = ids.len();
+                *ids.entry(v.pos.map(|c| (c * 1000.0).round() as i32)).or_insert(n)
+            })
+            .collect();
+        let mut up: Vec<usize> = (0..ids.len()).collect();
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        for t in &tris {
+            let (a, b, c) = (root(&mut up, corner[t[0] as usize]), root(&mut up, corner[t[1] as usize]), root(&mut up, corner[t[2] as usize]));
+            up[b] = a;
+            let c2 = root(&mut up, c);
+            up[c2] = a;
+        }
+        let mut groups: std::collections::BTreeMap<usize, Vec<[u32; 3]>> = std::collections::BTreeMap::new();
+        for t in &tris {
+            let r = root(&mut up, corner[t[0] as usize]);
+            groups.entry(r).or_default().push(*t);
+        }
+        if groups.len() < 2 {
+            continue;
+        }
+        let mut kept = vec![];
+        for g in groups.into_values() {
+            let ps = g.iter().flatten().map(|&i| Vec3::from(m.vertices[i as usize].pos));
+            let [lo, hi] = ps.fold([Vec3::MAX, Vec3::MIN], |[lo, hi], p| [lo.min(p), hi.max(p)]);
+            if hi.y - lo.y < 1.0 || hi.x - lo.x > 2.0 || hi.z - lo.z > 2.0 {
+                kept.extend(g);
+                continue;
+            }
+            let mut at: HashMap<u32, u32> = HashMap::new();
+            let mut vertices = vec![];
+            let indices = (g.iter().flatten())
+                .map(|&i| {
+                    *at.entry(i).or_insert_with(|| {
+                        vertices.push(m.vertices[i as usize]);
+                        vertices.len() as u32 - 1
+                    })
+                })
+                .collect();
+            pieces.push(Mesh { vertices, indices, ..m.clone() });
+        }
+        m.indices = kept.into_iter().flatten().collect();
+    }
+    // (a mesh all of whose pieces moved: gone)
+    sky.retain(|m| !m.indices.is_empty());
+    let n = pieces.len();
+    sky.extend(pieces);
+    n
+}
+
+/// A Tekken 4 arena's ground's height under `x`, `z` (metres, [`Stage::ground`]): its highest face there not over
+/// `up`; None: no face.
+pub fn ground_at(ground: &[[Vec3; 3]], x: f32, z: f32, up: f32) -> Option<f32> {
+    ground_face(ground, x, z, up).map(|g| g.0)
+}
+
+/// [`ground_at`] and that face's normal (turned up).
+pub fn ground_face(ground: &[[Vec3; 3]], x: f32, z: f32, up: f32) -> Option<(f32, Vec3)> {
+    let p = glam::Vec2::new(x, z);
+    let flat = |v: Vec3| glam::Vec2::new(v.x, v.z);
+    (ground.iter())
+        .filter_map(|&[a, b, c]| {
+            // (its barycentric weights at p, the height they give)
+            let (e, f, g) = (flat(b) - flat(a), flat(c) - flat(a), p - flat(a));
+            let d = e.perp_dot(f);
+            if d.abs() < 1e-9 {
+                return None;
+            }
+            let (v, w) = (g.perp_dot(f) / d, e.perp_dot(g) / d);
+            let n = (b - a).cross(c - a).normalize_or_zero();
+            (v >= 0.0 && w >= 0.0 && v + w <= 1.0).then_some((a.y + v * (b.y - a.y) + w * (c.y - a.y), n * n.y.signum()))
+        })
+        .filter(|g| g.0 <= up)
+        .reduce(|a, b| if b.0 > a.0 { b } else { a })
 }
 
 #[derive(Clone, Debug)]
@@ -836,6 +1174,8 @@ impl Stage {
         let get = |b: gltf::Buffer| Some(&buffers.get(b.index())?.0[..]);
         let textures = images.iter().map(to_image).collect::<Result<Vec<_>>>()?;
         let see_through: Vec<bool> = textures.iter().map(translucent).collect();
+        // a Tekken 4 arena (scene extras `t4`: the Tekken 4 pack's, t4conv's glb as its gallery draws it)
+        let t4 = doc.scenes().next().and_then(|s| s.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok())).is_some_and(|v| v["t4"].is_u64());
         let mesh_data = |m: gltf::Mesh, xf: Mat4| -> Result<Vec<Mesh>> {
             let mut out = Vec::new();
             for prim in m.primitives() {
@@ -867,26 +1207,42 @@ impl Stage {
                 }
                 // Tekken Tag's arena: the normals of a material whose texture coordinates are made from them (extras `env`)
                 let extras = prim.material().extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
-                let env = extras["env"].as_f64().unwrap_or(0.0) as f32;
+                // (Tekken 4's `ps2_envmode`, its reflection's u, v from the normal (t4conv's gallery): 7 the cylinder, 7;
+                // 1 the plane, 6 (kumite_render's env_uv). Their `ps2_envmap` scale and offset are all 1, 0)
+                let env = if t4 { [(7, 7.0), (1, 6.0)].into_iter().find(|m| extras["ps2_envmode"].as_u64() == Some(m.0)).map_or(0.0, |m| m.1) } else { extras["env"].as_f64().unwrap_or(0.0) as f32 };
                 // (and its fogged strips: 16 more)
                 let w = env + if extras["fog"].as_f64().is_some_and(|f| f > 0.0) { 16.0 } else { 0.0 };
                 // (a shade whose picture's alpha is the GS's, 128 = 1 (extras `gs_alpha`): the blend's As up to ~2,
                 // arena 4's sky glow)
-                let gs_alpha = if extras["gs_alpha"].as_f64().is_some_and(|f| f > 0.0) { 255.0 / 128.0 } else { 1.0 };
+                // (Tekken 4's, `ps2_alpha_raw`: the same)
+                let gs_alpha = if extras["gs_alpha"].as_f64().is_some_and(|f| f > 0.0) || extras["ps2_alpha_raw"] == true { 255.0 / 128.0 } else { 1.0 };
+                // (Tekken 4's fogged materials, `ps2_fog`)
+                let w = if t4 && extras["ps2_fog"] == true { env + 16.0 } else { w };
+                // (Tekken 4's vertex colours are (v / 128)^2.2, three.js multiplying linear texels: the arena is drawn on
+                // the frame's sRGB bytes (`sky_floor_depth`, Camera::gamma), the GS's v / 128)
+                let gamma = |c: f32| if t4 { c.max(0.0).powf(1.0 / 2.2) } else { c };
                 let normals: Vec<[f32; 4]> = match r.read_normals().filter(|_| env > 0.0) {
+                    // (Tekken 4's turned with their node)
+                    Some(n) if t4 => n.map(|n| xf.transform_vector3(Vec3::from(n)).normalize_or_zero().extend(w).to_array()).collect(),
                     Some(n) => n.map(|n| [n[0], n[1], n[2], w]).collect(),
                     None => vec![[0.0, 0.0, 0.0, w]; pos.len()],
                 };
                 if normals.len() < pos.len() {
                     bail!("a primitive's attributes disagree");
                 }
-                let vertices = pos
+                let vertices: Vec<Vertex> = pos
                     .iter()
                     .zip(&uv)
                     .zip(&col)
                     .zip(&cells)
                     .zip(&normals)
-                    .map(|((((&p, &uv), &[r, g, b, a]), &cell), &normal)| Vertex { pos: xf.transform_point3(Vec3::from(p)).to_array(), uv, color: [r, g, b, a * gs_alpha], cell, normal })
+                    .map(|((((&p, &uv), &[r, g, b, a]), &cell), &normal)| Vertex {
+                        pos: xf.transform_point3(Vec3::from(p)).to_array(),
+                        uv,
+                        color: [gamma(r), gamma(g), gamma(b), a * gs_alpha],
+                        cell,
+                        normal,
+                    })
                     .collect();
                 let indices: Vec<u32> = r.read_indices().context("indices")?.into_u32().collect();
                 if indices.iter().any(|&i| i as usize >= pos.len()) {
@@ -911,23 +1267,55 @@ impl Stage {
                     }
                     None => None,
                 };
-                let blend = match prim.material().name() {
-                    Some("additive") => 1,
-                    Some("shade") => 2,
-                    Some("previous_frame") => 5,
+                let blend = match (t4, extras["ps2_blend"].as_str(), prim.material().name()) {
+                    // Tekken 4's passes (t4conv's `ps2_blend`): Cs + Cd, Cd x As, Cs over Cd by As; the rest drawn over.
+                    // A mask writing only the frame's alpha (10), the pass weighted by it (11: Cs x Ad + Cd)
+                    (true, _, _) if extras["ps2_alpha_only"] == true => 10,
+                    (true, Some("alpha"), _) if extras["ps2_dst_alpha"] == true => 13,
+                    (true, _, _) if extras["ps2_dst_alpha"] == true => 11,
+                    (true, Some("additive"), _) => 1,
+                    (true, Some("multiply"), _) => 2,
+                    (true, Some(_), _) => 3,
+                    (true, None, _) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend => 3,
+                    // (opaque: its picture's alpha unread, as three.js draws an OPAQUE material; 5 until `t4_nodes`
+                    // gives it an opaque copy of its picture)
+                    (true, None, _) if prim.material().alpha_mode() == gltf::material::AlphaMode::Opaque => 5,
+                    (true, None, _) => 0,
+                    (_, _, Some("additive")) => 1,
+                    (_, _, Some("shade")) => 2,
+                    (_, _, Some("previous_frame")) => 5,
                     // Tekken Tag's ordinary blend (ALPHA 0x44, unnamed) faded by its vertices' alpha: the hall's
                     // floor's dark edge, a mist
-                    None if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && col.iter().any(|c| c[3] < 1.0) => 3,
+                    (_, _, None) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && col.iter().any(|c| c[3] < 1.0) => 3,
                     // ... or by its picture's own: scenery mostly see-through (King's waterfall, Eddy's clouds) is
                     // blended, as the GS blends every 0x44 strip; a cut-out at half would leave its shape solid
                     // shortcut: the rest of the scenery is cut at half; upgrade: as the floor's cells below
-                    None if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && see_through.get(texture) == Some(&true) && cells.iter().all(|c| c[3] == 0.0) => 3,
+                    (_, _, None) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && see_through.get(texture) == Some(&true) && cells.iter().all(|c| c[3] == 0.0) => 3,
                     // ... a floor cell's (Eddy's grass): its texels of full alpha drawn with their depth, the others
                     // blended over them (TEST 0x5180B: AFAIL FB_ONLY)
-                    None if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && cells.iter().any(|c| c[3] > 0.0) => 4,
+                    (_, _, None) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && cells.iter().any(|c| c[3] > 0.0) => 4,
                     _ => 0,
                 };
-                out.push(Mesh { texture, vertices, indices, motion, blend });
+                // (a Tekken 4 material of both sides: its triangles again the other way round, the arena's model being
+                // drawn one side only)
+                let mut indices = indices;
+                if t4 && prim.material().double_sided() {
+                    let back: Vec<u32> = indices.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| [a, c, b]).collect();
+                    indices.extend(back);
+                }
+                // (Tekken 4's slide: t4conv's estimate a second, `ps2_scroll`, in its picture's tiles (`ps2_uvscale`))
+                let pair = |k: &str| [0, 1].map(|i| extras[k][i].as_f64().unwrap_or(0.0) as f32);
+                let scroll = if t4 { pair("ps2_scroll").map(|v| v / 60.0) } else { [0.0; 2] };
+                // (an effect node's own a frame is in its page's units: its picture's `ps2_uvscale` turns them to its own)
+                let scale = if t4 { pair("ps2_uvscale") } else { [0.0; 2] };
+                // (Tekken 4's flipbook: its frames' images in a row, the first shown at the start)
+                let flip: Vec<usize> = extras["ps2_frames"].as_array().into_iter().flatten().filter_map(|t| doc.textures().nth(t.as_u64()? as usize).map(|t| t.source().index())).collect();
+                let in_row = flip.len() > 1 && flip.windows(2).all(|w| w[1] == w[0] + 1) && flip.last().is_some_and(|&l| l < images.len());
+                let (texture, frames) = match flip.first() {
+                    Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
+                    _ => (texture, None),
+                };
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames });
             }
             Ok(out)
         };
@@ -962,6 +1350,17 @@ impl Stage {
             extra_level: None,
             walls: None,
             camera_walls: None,
+            fighter_light: None,
+            steam: None,
+            ground: vec![],
+            env_turn: 0.0,
+            ground_solid: 0,
+            floor: vec![],
+            t4_rise: vec![],
+            t4_wet: vec![],
+            t4_water: vec![],
+            t4_walls: vec![],
+            t4_quads: vec![],
         };
         for t in doc.textures() {
             let s = t.sampler();
@@ -977,6 +1376,14 @@ impl Stage {
             } else if s.wrap_t() == gltf::texture::WrappingMode::Repeat {
                 if let Some(f) = st.tiled.get_mut(t.source().index()) {
                     *f = true;
+                }
+            }
+        }
+        // (Tekken 4's pictures are shared by textures of both wraps: one that any tiles tiles, its reflections' v past 0)
+        if t4 {
+            for t in doc.textures().filter(|t| t.sampler().wrap_s() == gltf::texture::WrappingMode::Repeat || t.sampler().wrap_t() == gltf::texture::WrappingMode::Repeat) {
+                if let Some(c) = st.clamped.get_mut(t.source().index()) {
+                    *c = false;
                 }
             }
         }
@@ -1045,6 +1452,27 @@ impl Stage {
                 })
             };
             st.walls = grid(&v["walls"]);
+            let f = |x: &serde_json::Value| x.as_f64().unwrap_or(0.0) as f32;
+            for p in v["t4_floor"].as_array().into_iter().flatten() {
+                let c: Vec<Vec3> = p["v"].as_array().into_iter().flatten().map(|c| Vec3::new(f(&c[0]), f(&c[1]), f(&c[2]))).collect();
+                let tris = (2..c.len()).filter_map(|k| Some([*c.first()?, *c.get(k - 1)?, *c.get(k)?]));
+                let flags = p["f"].as_u64().unwrap_or(0);
+                if flags & 0x2000 != 0 {
+                    st.t4_rise.extend(tris.clone());
+                }
+                if flags & 0x400 != 0 {
+                    st.t4_wet.extend(tris.clone());
+                }
+                if flags & 0x1000 != 0 {
+                    st.t4_water.extend(tris.clone());
+                }
+                // (the floor is group flag 1's, 0x18AC68 with mask 1: not the water's surface over Beach's sea, Jungle's stream)
+                if flags & 1 != 0 && f(&p["n"][1]) > 0.05 {
+                    st.floor.extend(tris);
+                }
+            }
+            st.t4_walls = (v["t4_walls"].as_array().into_iter().flatten()).filter_map(|w| w.as_array().filter(|a| a.len() == 6).map(|a| std::array::from_fn(|k| a.get(k).map_or(0.0, f)))).collect();
+            st.t4_quads = (v["t4_quads"].as_array().into_iter().flatten()).filter_map(|w| w.as_array().filter(|a| a.len() == 15).map(|a| std::array::from_fn(|k| a.get(k).map_or(0.0, f)))).collect();
             st.camera_walls = grid(&v["camera_walls"]).or_else(|| st.walls.clone());
             st.floor_shading =
                 serde_json::from_value::<FloorShading>(v["floor_shading"].clone()).ok().filter(|l| l.fade.len() == 1024 && (1..=0xFFFF).contains(&l.tile) && l.fade_depth.iter().all(|d| *d > 0));
@@ -1053,6 +1481,53 @@ impl Stage {
             if st.sky_model && st.floor_patch.is_none() {
                 st.floor_patch = st.floor_shading.as_ref().map(|l| [l.tile as f32 / 1000.0, 10.0]);
             }
+        }
+        if t4 {
+            Self::t4_nodes(&mut st, &doc, &scene, &buffers, &mesh_data)?;
+            // (an opaque mesh's picture: a copy of full alpha, made once, where the picture has any less)
+            let mut copies: HashMap<usize, usize> = HashMap::new();
+            for m in &mut st.sky {
+                if !matches!(m.blend, 5 | 8 | 12) && m.fade.is_none_or(|f| f.1 != 2) {
+                    continue;
+                }
+                m.blend = match m.blend {
+                    8 => 7,
+                    12 => 12,
+                    3 => 3,
+                    _ => 0,
+                };
+                if let Some(&k) = copies.get(&m.texture) {
+                    m.texture = k;
+                    continue;
+                }
+                let Some(t) = st.textures.get(m.texture).filter(|t| t.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255)) else {
+                    copies.insert(m.texture, m.texture);
+                    continue;
+                };
+                let copy = Image { width: t.width, height: t.height, rgba: t.rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [r, g, b, 255]).collect() };
+                for v in [&mut st.filtered, &mut st.smooth, &mut st.clamped, &mut st.tiled] {
+                    let f = v.get(m.texture).copied().unwrap_or(false);
+                    v.push(f);
+                }
+                st.textures.push(copy);
+                copies.insert(m.texture, st.textures.len() - 1);
+                m.texture = st.textures.len() - 1;
+            }
+            // (the pieces not ground: shown as ghosts, a shadow's depth on them would hide the fighters)
+            let pieces = split_pieces(&mut st.sky);
+            let whole = st.sky.len() - pieces;
+            let pos = |m: &Mesh, i: u32| m.vertices.get(i as usize).map(|v| Vec3::from(v.pos));
+            // (the solid faces first, then the blended ones)
+            let faces = |solid: bool| {
+                (st.sky[..whole].iter())
+                    .filter(move |m| m.motion.is_none() && matches!(m.blend, 0 | 3 | 7 | 12) && (m.blend != 3) == solid && m.fade.is_none_or(|(f, part)| part != 2 && f.flags & 0x100 == 0))
+                    .flat_map(|m| m.indices.as_chunks::<3>().0.iter().filter_map(|t| Some([pos(m, t[0])?, pos(m, t[1])?, pos(m, t[2])?])))
+                    .filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y.abs() > 0.8 && [a, b, c].iter().all(|v| v.y.abs() < 3.0))
+            };
+            st.ground = faces(true).collect();
+            st.ground_solid = st.ground.len();
+            st.ground.extend(faces(false).collect::<Vec<_>>());
+            return Ok(st);
         }
         // the objects' animations: each node's keys
         let mut keys: HashMap<usize, (Vec<Vec3>, Vec<Quat>)> = HashMap::new();
@@ -1073,7 +1548,7 @@ impl Stage {
                 let (t, r, s) = n.transform().decomposed();
                 let (translations, rotations) = keys.remove(&n.index()).unwrap_or_default();
                 let face = n.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).is_some_and(|x| x["face"] == "camera");
-                chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: name.to_string() });
+                chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: name.to_string(), fade: None });
                 if let Some(m) = n.mesh() {
                     st.sky.extend(mesh_data(m, Mat4::IDENTITY)?.into_iter().map(|mesh| Mesh { motion: Some(Motion::Track(chain.clone())), ..mesh }));
                 }
@@ -1107,6 +1582,205 @@ impl Stage {
             stack.extend(n.children().map(|c| (c, xf, None)));
         }
         Ok(st)
+    }
+
+    /// A Tekken 4 arena's nodes (t4conv's glb, under the pack's placing root): everything is its model (`sky`, drawn as
+    /// the arcade stages' model); a node that moves (its animation: helicopters' flights and rotors), faces the eye
+    /// (`ps2_billboard`: light glows, turned about y) or follows it (`camera_locked`: the far scenery) is a chain of
+    /// joints. Its underlay floors (`ps2_underlay`) are drawn first without depth, as the PS2 draws them (blended ones 50 cm lower). Its fog
+    /// (`ps2_fog`: colour, near and far in m) is the GS's line, full at near, none at far; its fighter light is kept.
+    fn t4_nodes<'a>(st: &mut Stage, doc: &'a gltf::Document, scene: &gltf::Scene<'a>, buffers: &[gltf::buffer::Data], mesh_data: &impl Fn(gltf::Mesh<'a>, Mat4) -> Result<Vec<Mesh>>) -> Result<()> {
+        let get = |b: gltf::Buffer| Some(&buffers.get(b.index())?.0[..]);
+        let extras = |x: Option<&Box<serde_json::value::RawValue>>| x.and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
+        let v = extras(scene.extras().as_ref());
+        (st.sky_model, st.sky_cull, st.sky_floor_depth) = (true, true, true);
+        let fog = &v["ps2_fog"];
+        let near = fog["near"].as_f64().unwrap_or(0.0);
+        if let Some(far) = fog["far"].as_f64().filter(|f| *f > near) {
+            let k = 255.0 / ((far - near) * 1000.0);
+            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(255.0 + k * near * 1000.0) as f32, -k as f32]));
+            st.background = [0, 1, 2].map(|c| (fog["color"][c].as_f64().unwrap_or(0.0) * 255.0).clamp(0.0, 255.0) as u8);
+        }
+        st.fighter_light = v.get("fighter_light").cloned();
+        // (the steam's vents, t4conv's POS placements: the way out the vent's z turned by its YXZ angles, in the arena's
+        // place)
+        let root = scene.nodes().next().map_or(Mat4::IDENTITY, |n| Mat4::from_cols_array_2d(&n.transform().matrix()));
+        st.env_turn = (-root.x_axis.z).atan2(root.x_axis.x);
+        let picture = doc.materials().nth(v["ps2_steam"]["material"].as_u64().unwrap_or(u64::MAX) as usize);
+        let picture = picture.and_then(|m| Some(m.pbr_metallic_roughness().base_color_texture()?.texture().source().index()));
+        let num = |a: &serde_json::Value, k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
+        let vents = v["ps2_steam"]["vents"].as_array().into_iter().flatten();
+        let vents = vents.map(|w| {
+            let (p, r) = (&w["p"], &w["r"]);
+            let out = Quat::from_euler(glam::EulerRot::YXZ, num(r, 1), num(r, 0), num(r, 2)) * Vec3::Z;
+            (root.transform_point3(Vec3::new(num(p, 0), num(p, 1), num(p, 2))), root.transform_vector3(out).normalize_or_zero())
+        });
+        st.steam = picture.map(|t| (t, vents.collect()));
+        // the animations' keys, one a frame (60 Hz), the last the first again
+        let mut keys: HashMap<usize, (Vec<Vec3>, Vec<Quat>)> = HashMap::new();
+        for ch in doc.animations().flat_map(|a| a.channels()) {
+            let r = ch.reader(get);
+            let times: Vec<f32> = r.read_inputs().context("animation inputs")?.collect();
+            let end = times.last().copied().filter(|t| t.is_finite() && *t > 0.0 && *t < 600.0);
+            let (Some(end), true) = (end, times.windows(2).all(|w| w[0] <= w[1])) else { continue };
+            let frames = (end * 60.0).round().max(1.0) as usize;
+            // (the keys around time t and the share of the next)
+            let at = |t: f32| {
+                let k = times.partition_point(|x| *x <= t).clamp(1, times.len().max(1)) - 1;
+                let (a, b) = (times.get(k).copied().unwrap_or(0.0), times.get(k + 1).copied());
+                (k, b.filter(|b| *b > a).map_or(0.0, |b| ((t - a) / (b - a)).clamp(0.0, 1.0)))
+            };
+            let k = keys.entry(ch.target().node().index()).or_default();
+            match r.read_outputs().context("animation outputs")? {
+                gltf::animation::util::ReadOutputs::Translations(t) => {
+                    let t: Vec<Vec3> = t.map(Vec3::from).collect();
+                    k.0 = (0..=frames)
+                        .filter_map(|f| {
+                            let (i, u) = at(f as f32 / 60.0);
+                            Some(t.get(i)?.lerp(*t.get(i + 1).or(t.get(i))?, u))
+                        })
+                        .collect();
+                }
+                gltf::animation::util::ReadOutputs::Rotations(q) => {
+                    let q: Vec<Quat> = q.into_f32().map(|q| Quat::from_array(q).normalize()).collect();
+                    k.1 = (0..=frames)
+                        .filter_map(|f| {
+                            let (i, u) = at(f as f32 / 60.0);
+                            Some(q.get(i)?.slerp(*q.get(i + 1).or(q.get(i))?, u))
+                        })
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        let mut masked = vec![];
+        let mut stack: Vec<(gltf::Node, Vec<Joint>, bool, bool)> = scene.nodes().map(|n| (n, vec![], false, false)).collect();
+        while let Some((n, mut chain, moving, under)) = stack.pop() {
+            let ex = extras(n.extras().as_ref());
+            let (t, r, s) = n.transform().decomposed();
+            let (translations, rotations) = keys.remove(&n.index()).unwrap_or_default();
+            let face = ex["ps2_billboard"] == true;
+            let moving = moving || face || !translations.is_empty() || !rotations.is_empty();
+            let under = under || ex["ps2_underlay"] == true;
+            // (its fades, `ps2_fx`, in the arena's place: the placing root's turn and shift)
+            let fx = &ex["ps2_fx"];
+            let place = chain.first().map_or(Mat4::IDENTITY, |j| j.at(0));
+            let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
+            let num = |k: &str| fx[k].as_f64().unwrap_or(0.0) as f32;
+            let fade = fx["flags"].as_u64().map(|f| f as u32).filter(|f| f & 0x320 != 0).map(|flags| Fade {
+                flags,
+                a: num("a"),
+                b: num("b"),
+                near: num("near"),
+                far: num("far"),
+                axis: place.transform_vector3(v3(&fx["axis"])),
+                centre: place.transform_point3(v3(&ex["centre"])),
+                half: num("half"),
+                low: num("low"),
+                side: place.transform_vector3(v3(&fx["side"])),
+                origin: place.transform_point3(v3(&fx["origin"])),
+            });
+            chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: n.name().unwrap_or_default().to_string(), fade });
+            if let Some(m) = n.mesh() {
+                let xf = Joint::chain(&chain, 0, Mat4::IDENTITY, Vec3::ZERO);
+                let mut meshes = mesh_data(m.clone(), if moving { Mat4::IDENTITY } else { xf })?;
+                // (an effect node, all its passes blended, fades as the eye moves: it moves, its joint fading it; the
+                // gallery's, which leaves the solid ones' fades (the game's culling) out; PCSX2: Hon-Maru's walls with
+                // fades stay drawn where the camera looks at them)
+                let fading = !moving && fade.is_some() && meshes.iter().all(|m| matches!(m.blend, 1..=4 | 10 | 11));
+                if fading {
+                    meshes = mesh_data(m, Mat4::IDENTITY)?;
+                } else if let (false, Some(f)) = (moving, fade) {
+                    // (a still node with solid layers fades too, 0x1814f4 on every node: its blended layers by their
+                    // colours, its opaque ones swapped for a blended copy while under 1; the converter's axis is the
+                    // runtime node's +0x20, PCSX2 RAM, Hon-Maru: the railing gone with the eye beyond it)
+                    // [our rule] a node of floors only keeps no angle fade: Tekken 4's camera, turning to the side it
+                    // is nearest (0x2180E4), stays over the arena's floor (PCSX2), Tekken Tag's stands beyond the
+                    // railing over Hon-Maru's outer boards, which would leave the void under it
+                    let flat = meshes.iter().all(|m| {
+                        m.indices.as_chunks::<3>().0.iter().all(|t| {
+                            let p = t.map(|i| m.vertices.get(i as usize).map_or(Vec3::ZERO, |v| Vec3::from(v.pos)));
+                            (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero().y.abs() > 0.8
+                        })
+                    });
+                    let f = Fade { flags: if flat { f.flags & !0x100 } else { f.flags }, ..f };
+                    let copies: Vec<Mesh> = (meshes.iter_mut())
+                        .filter_map(|m| {
+                            m.fade = match m.blend {
+                                5 => Some((f, 1)),
+                                1..=4 => Some((f, 0)),
+                                _ => None,
+                            };
+                            (m.blend == 5).then(|| Mesh { blend: 3, fade: Some((f, 2)), ..m.clone() })
+                        })
+                        .collect();
+                    meshes.extend(copies);
+                }
+                let moving = moving || fading;
+                for mesh in &mut meshes {
+                    // (an underlay: an opaque one drawn first without depth (8, 7 once its picture is made opaque), a
+                    // blended one 50 cm lower, under the floors it fills in for)
+                    if under && mesh.blend == 5 {
+                        mesh.blend = 8;
+                    } else if under {
+                        mesh.vertices.iter_mut().for_each(|v| v.pos[1] -= 0.5);
+                    }
+                    // (an effect node's sliding opaque picture (12): over the wall at its depth, as the PS2 draws the nodes
+                    // after the arena's world (Mall's screens over their dark walls))
+                    // shortcut: only the sliding ones (the others fight the floors laid over them); upgrade: the PS2's
+                    // node draw order and ZTEST for every effect node
+                    if mesh.blend == 5 && fx.is_object() && mesh.scroll != [0.0; 2] {
+                        mesh.blend = 12;
+                    }
+                    // (an effect node's slide is its own, 0x181170: du, dv a frame in its picture's tiles)
+                    if mesh.scroll != [0.0; 2] && fx["flags"].as_u64().is_some_and(|f| f & 0x400 != 0) {
+                        mesh.scroll = [fx["du"].as_f64().unwrap_or(0.0) as f32 * mesh.scale[0], fx["dv"].as_f64().unwrap_or(0.0) as f32 * mesh.scale[1]];
+                    }
+                    if moving {
+                        mesh.motion = Some(Motion::Track(chain.clone()));
+                    } else if mesh.scroll != [0.0; 2] {
+                        // (a still one sliding: moved each frame as it lies)
+                        mesh.motion = Some(Motion::Track(vec![]));
+                    }
+                }
+                // (the PS2's runtime shadow quad, not drawn: Hon-Maru's floor-sized one, its picture stale VRAM)
+                if ex["ps2_shadow_only"] == true {
+                    meshes.clear();
+                }
+                // (the masks and the passes reading them in the gallery's order: an effect node's by its number, the
+                // others' masks before them, their passes after)
+                let number = n.name().and_then(|s| s.rsplit("node").next()?.parse::<u32>().ok()).unwrap_or(0);
+                let (late, meshes): (Vec<Mesh>, Vec<Mesh>) = meshes.into_iter().partition(|m| m.blend >= 10);
+                masked.extend(late.into_iter().map(|m| {
+                    (
+                        if fx.is_object() {
+                            100 + number
+                        } else if m.blend == 10 {
+                            98
+                        } else {
+                            u32::MAX
+                        },
+                        m,
+                    )
+                }));
+                st.sky.extend(meshes);
+            }
+            stack.extend(n.children().map(|c| (c, chain.clone(), moving, under)));
+        }
+        masked.sort_by_key(|(k, _)| *k);
+        st.sky.extend(masked.into_iter().map(|(_, m)| m));
+        // (OpenKumite draws to 400 m: the still scenery past 150 m (Beach's 1 km sky) drawn in along its line from the
+        // arena's middle, the farthest at 380 m)
+        let most = st.sky.iter().filter(|m| m.motion.is_none()).flat_map(|m| &m.vertices).map(|v| Vec3::from(v.pos).length()).fold(0.0, f32::max);
+        if most > 380.0 {
+            for v in st.sky.iter_mut().filter(|m| m.motion.is_none()).flat_map(|m| m.vertices.iter_mut()) {
+                let d = Vec3::from(v.pos).length();
+                if d > 150.0 {
+                    v.pos = (Vec3::from(v.pos) * ((150.0 + (d - 150.0) * 230.0 / (most - 150.0)) / d)).to_array();
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1309,11 +1983,53 @@ fn to_image(d: &gltf::image::Data) -> Result<Image> {
 mod tests {
     use super::channel_frame;
 
+    /// 0x1816EC: a rail 6 m wide across the view, 5 m out, is hidden by a fighter beyond it, not by one on the eye's
+    /// side; a post 0.4 m wide fades by how far in from its ends the fighter is (1 - the farther / 500 mm).
+    #[test]
+    fn a_node_before_a_fighter_ghosts() {
+        use glam::{Mat4, Vec3};
+        let rail = super::Fade { flags: 0x20, axis: Vec3::Z, origin: Vec3::new(0.0, 1.0, 5.0), side: Vec3::X, half: 3.0, ..Default::default() };
+        let (eye, forward) = (Vec3::new(0.0, 1.0, 0.0), Vec3::Z);
+        // (screen x = x / z, w the depth)
+        let vp = Mat4::from_cols(glam::Vec4::X, glam::Vec4::Y, glam::Vec4::W, -glam::Vec4::Y);
+        let at = |p: Vec3| rail.at(eye, forward, vp, &[p]).0;
+        assert_eq!(at(Vec3::new(0.0, 1.0, 10.0)), 0.0);
+        assert_eq!(at(Vec3::new(0.0, 1.0, 3.0)), 1.0);
+        // (a post 0.4 m wide there spans 0.8 m at the fighter's 10 m: 0.4 m of the 0.5 m ramp in from either end)
+        let post = super::Fade { half: 0.2, ..rail };
+        let k = post.at(eye, forward, vp, &[Vec3::new(0.0, 1.0, 10.0)]).0;
+        assert!((0.15..0.25).contains(&k), "{k}");
+    }
+
+    /// A floor quad and a pillar's two faces in one mesh: the pillar moved into a mesh of its own, the floor left.
+    #[test]
+    fn a_world_meshs_pillar_is_its_own_piece() {
+        let v = |x: f32, y: f32, z: f32| super::Vertex { pos: [x, y, z], ..Default::default() };
+        let vertices = vec![v(-5.0, 0.0, -5.0), v(5.0, 0.0, -5.0), v(5.0, 0.0, 5.0), v(0.0, 0.0, 0.0), v(0.5, 0.0, 0.0), v(0.5, 3.0, 0.0), v(0.0, 3.0, 0.0)];
+        let mut sky = vec![super::Mesh { vertices, indices: vec![0, 1, 2, 3, 4, 5, 3, 5, 6], ..Default::default() }];
+        assert_eq!(super::split_pieces(&mut sky), 1);
+        assert_eq!(sky.len(), 2);
+        assert_eq!(sky[0].indices, [0, 1, 2]);
+        assert_eq!((sky[1].vertices.len(), sky[1].indices.len()), (4, 6));
+    }
+
     #[test]
     fn a_texture_channel_loops_from_its_start() {
         // 4 pictures at 0.75 a frame from picture 2: 2, 2, 3, then from 0 (the fraction dropped): 0, 0, 1, 2, 3, 3
         let shown: Vec<usize> = (0..9).map(|t| channel_frame(4, 0xC0, 2, t)).collect();
         assert_eq!(shown, [2, 2, 3, 0, 0, 1, 2, 3, 3]);
         assert_eq!((0..5).map(|t| channel_frame(2, 0x100, 0, t)).collect::<Vec<_>>(), [0, 1, 0, 1, 0]);
+    }
+
+    /// Hon-Maru's four flame materials play their 32 pictures at 30 a second (OK_T4_ROOT: a game folder with the
+    /// Tekken 4 pack; skipped without it).
+    #[test]
+    fn hon_marus_flames_are_flipbooks() {
+        let Some(file) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4/assets/t4/stage_16.glb")).filter(|f| f.is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let st = super::Stage::load(&file).unwrap();
+        let flames: Vec<_> = st.sky.iter().filter_map(|m| m.frames).collect();
+        assert!(flames.len() >= 4 && flames.iter().all(|&f| f == (32, 2)), "{flames:?}");
     }
 }

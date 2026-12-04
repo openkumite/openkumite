@@ -93,10 +93,10 @@ pub struct Abilities {
 /// The game data as the host knows it.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament, Virtua Fighter 4 (`Part::ALL`'s order).
-    pub parts: [PartView; 6],
+    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 (`Part::ALL`'s order).
+    pub parts: [PartView; 7],
     pub playable: bool,
-    /// The main game (Tekken 3 or Tekken Tag Tournament).
+    /// The main game (Tekken 3, Tekken Tag Tournament or Tekken 4).
     pub main: Part,
     /// Not known yet (the browser asks its worker).
     pub loading: bool,
@@ -198,15 +198,33 @@ const GREEN: Color32 = Color32::from_rgb(127, 216, 143);
 const ORANGE: Color32 = Color32::from_rgb(255, 179, 107);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
 
-pub fn part_title(p: Part) -> &'static str {
+/// The games not finished yet, "ALPHA" or "BETA": "(BETA)" on the Game data screen and in its messages, the mark on
+/// their title and main menu (never in a fight, a replay or a video); the web page's names follow it (web/index.html).
+/// Leaving it: drop the game here.
+pub fn release_stage(p: Part) -> Option<&'static str> {
     match p {
+        Part::Vf4 => Some("ALPHA"),
+        Part::Ttt | Part::T4 => Some("BETA"),
+        _ => None,
+    }
+}
+
+/// " (beta)" / " (alpha)" after a game's name in a sentence, else nothing.
+pub fn stage_note(p: Part) -> String {
+    release_stage(p).map(|s| format!(" ({})", s.to_lowercase())).unwrap_or_default()
+}
+
+pub fn part_title(p: Part) -> String {
+    let t = match p {
         Part::T3 => "TEKKEN 3",
         Part::T2 => "TEKKEN 2",
         Part::Cs => "COUNTER-STRIKE",
         Part::Arcade => "TEKKEN 3 ARCADE",
         Part::Ttt => "TEKKEN TAG TOURNAMENT",
+        Part::T4 => "TEKKEN 4",
         Part::Vf4 => "VIRTUA FIGHTER 4 EVOLUTION",
-    }
+    };
+    release_stage(p).map_or(t.into(), |s| format!("{t} ({s})"))
 }
 
 fn part_about(p: Part) -> &'static str {
@@ -216,6 +234,9 @@ fn part_about(p: Part) -> &'static str {
         Part::Cs => "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
         Part::Arcade => "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
         Part::Ttt => "PlayStation 2, USA v2.00 (SLUS-20001). A game of its own: needed only as the main game.",
+        // (the page loads only Tekken 3's or Tekken Tag's data: web/index.html)
+        Part::T4 if cfg!(target_arch = "wasm32") => "PlayStation 2, Europe (SCES-50878). Its arenas join Tekken Tag; as the main game not yet in the browser.",
+        Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
     }
 }
@@ -225,7 +246,7 @@ fn part_input(p: Part, folders: bool) -> &'static str {
         (Part::Cs, _) => "Choose the Half-Life folder (with cstrike/ and valve/).",
         (Part::Arcade, true) => "Choose the folder that holds its ROM set, MAME's tekken3.zip: a folder of its own, not Download itself.",
         (Part::Arcade, false) => "Choose its ROM set: MAME's tekken3.zip.",
-        (Part::Ttt | Part::Vf4, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
+        (Part::Ttt | Part::T4 | Part::Vf4, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         (_, true) => "Choose the folder that holds its disc image (a folder of its own, not Download itself): .cue with its .bin files, .chd, .iso, .pbp, or a .zip or .7z of them.",
         _ => "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
     }
@@ -248,6 +269,7 @@ pub fn optional(p: Part) -> &'static [(&'static str, &'static str, u64)] {
         Part::T3 => &[("endings", "ENDING MOVIES", 250_000_000), ("opening", "OPENING MOVIE", 34_000_000), ("movies", "PROLOGUE MOVIE", 7_000_000), ("music", "MUSIC", 731_000_000)],
         Part::T2 => &[("endings", "ENDING MOVIES", 267_000_000), ("music", "MUSIC", 668_000_000)],
         Part::Ttt => &[("endings", "ENDINGS", 178_000_000), ("opening", "OPENING MOVIE", 89_000_000), ("movies", "ARCADE MOVIE", 30_000_000), ("music", "MUSIC", 209_000_000)],
+        Part::T4 => &[("music", "MUSIC", 230_000_000), ("movies", "MOVIES", 2_000_000_000)],
         Part::Cs | Part::Arcade | Part::Vf4 => &[],
     }
 }
@@ -261,7 +283,7 @@ pub fn skipped(manifest: &serde_json::Value) -> Vec<String> {
 pub const OUTDATED: &str = "Converted by an older OpenKumite: it plays as before, without what this version adds until it is converted again (CONVERT AGAIN).";
 
 /// Tekken Tag Tournament the main game, converted, but not playable (a pack without its assets/): what the game says.
-pub const NOT_YET: &str = "Tekken Tag Tournament is converted; it is not playable in this version yet";
+pub const NOT_YET: &str = "Tekken Tag Tournament's game data is incomplete; convert it again";
 
 pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
@@ -710,10 +732,11 @@ impl Screen {
                 }
                 self.commands.push(Command::Skip(p, skip));
             }
-            // (Tekken 3, Tekken Tag, then Virtua Fighter 4 once its pack is converted)
+            // (Tekken 3, Tekken Tag, then Tekken 4 and Virtua Fighter 4 once their packs are converted)
             Act::MainGame => self.commands.push(Command::MainGame(match status.main {
                 Part::T3 => Part::Ttt,
-                Part::Ttt if status.parts[part_index(Part::Vf4)].converted => Part::Vf4,
+                Part::Ttt if status.parts[part_index(Part::T4)].converted && cfg!(not(target_arch = "wasm32")) => Part::T4,
+                Part::Ttt | Part::T4 if status.parts[part_index(Part::Vf4)].converted => Part::Vf4,
                 _ => Part::T3,
             })),
             Act::Seen => {
@@ -776,7 +799,7 @@ impl Screen {
                         } else {
                             ("OPTIONAL".into(), GREY)
                         };
-                        Row { text: part_title(p).into(), on: !status.loading, act: Act::Part(p), right: Some(right) }
+                        Row { text: part_title(p), on: !status.loading, act: Act::Part(p), right: Some(right) }
                     })
                     .collect();
                 // (a choice once Tekken Tag is converted: its owner may have no Tekken 3)
@@ -835,25 +858,26 @@ impl Screen {
         let left = cx - col / 2.0;
         let mut y = screen.top() + 26.0 * u;
         // the heading
-        let head = if self.log {
-            "DETAILS"
+        let head: String = if self.log {
+            "DETAILS".into()
         } else if status.job.is_some() {
-            "CONVERTING"
+            "CONVERTING".into()
         } else if status.copy.is_some() {
-            "COPYING"
+            "COPYING".into()
         } else if status.pending.is_some() {
-            "NOT ENOUGH SPACE?"
+            "NOT ENOUGH SPACE?".into()
         } else if let Some(o) = &status.outcome {
             match (o.ok, o.cancelled) {
                 (true, _) => "DONE",
                 (_, true) => "CANCELLED",
                 _ => "IT DID NOT WORK",
             }
+            .into()
         } else {
             match self.page {
-                Page::Home => "GAME DATA",
+                Page::Home => "GAME DATA".into(),
                 Page::Game(p) => part_title(p),
-                Page::Remove(..) => "REMOVE?",
+                Page::Remove(..) => "REMOVE?".into(),
             }
         };
         let r = painter.text(pos2(cx, y), Align2::CENTER_TOP, head, display(46.0 * u), GOLD);
@@ -876,7 +900,7 @@ impl Screen {
             y = bottom.max(y + 60.0) + 12.0 * u;
         } else if let Some(j) = &status.job {
             let what = match j.kind {
-                Kind::Convert(p) => part_title(p).to_string(),
+                Kind::Convert(p) => part_title(p),
                 Kind::Install => "INSTALLING THE PACKS".into(),
                 Kind::Remove => "REMOVING".into(),
             };
@@ -918,7 +942,7 @@ impl Screen {
             let place = if cfg!(target_arch = "wasm32") { "this browser lets the game use" } else { "this device has" };
             let need = p.needed.div_ceil(100_000_000) * 100_000_000;
             let free = p.free / 100_000_000 * 100_000_000;
-            say(&painter, &mut y, &format!("Converting {} needs about {} free; {place} {}.", title_case(part_title(p.part)), gb(need), gb(free)), small + 2.0, WHITE);
+            say(&painter, &mut y, &format!("Converting {} needs about {} free; {place} {}.", title_case(&part_title(p.part)), gb(need), gb(free)), small + 2.0, WHITE);
             say(&painter, &mut y, &format!("Image: {}", p.image), small, GREY);
             say(&painter, &mut y, "Free some space and choose the image again, or try anyway: it stops cleanly if the space runs out.", small, GREY);
         } else if let Some(o) = &status.outcome {
@@ -979,7 +1003,7 @@ impl Screen {
                         &mut y,
                         &format!(
                             "Removes {}'s {} (about {} MB) from this device. The game plays on without; to add back, CONVERT AGAIN from the disc image.",
-                            title_case(part_title(p)),
+                            title_case(&part_title(p)),
                             label.to_lowercase(),
                             size / 1_000_000
                         ),
@@ -989,7 +1013,7 @@ impl Screen {
                 }
                 Page::Remove(p, None) => {
                     let pv = &status.parts[part_index(p)];
-                    say(&painter, &mut y, &format!("{} ({}) is deleted from this device. You can convert it again from your copy later.", title_case(part_title(p)), gb(pv.size)), small + 2.0, WHITE);
+                    say(&painter, &mut y, &format!("{} ({}) is deleted from this device. You can convert it again from your copy later.", title_case(&part_title(p)), gb(pv.size)), small + 2.0, WHITE);
                     if p == Part::T3 {
                         say(&painter, &mut y, "Without Tekken 3 the game cannot start until it is converted again.", small, ORANGE);
                     }
@@ -1308,6 +1332,14 @@ mod tests {
         s.focus = k;
         s.key(&PhysicalKey::Code(KeyCode::Enter));
         assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::Ttt)]);
+        // (with Tekken 4 converted, Tekken Tag's next is Tekken 4)
+        st.parts[5].converted = true;
+        st.main = Part::Ttt;
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T4)]);
+        st.main = Part::T4;
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T3)]);
         st.parts[0].converted = false;
         assert!(s.rows(&st).iter().any(|r| r.act == Act::MainGame), "Tekken Tag alone: the row");
     }
@@ -1447,8 +1479,19 @@ mod tests {
         let mut ttt = st.clone();
         ttt.parts[4] = PartView { converted: true, size: 1_700_000_000, note: None, outdated: false, ..Default::default() };
         ttt.main = Part::Ttt;
+        shots.push(("10-main-game", ttt.clone(), vec![], false));
+        let mut t4 = ttt.clone();
+        t4.parts[5] = PartView { converted: true, size: 3_800_000_000, note: None, outdated: false, ..Default::default() };
+        t4.main = Part::T4;
+        shots.push(("10-main-game-t4", t4.clone(), vec![], false));
+        shots.push(("10-t4-page", t4.clone(), vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go], false));
+        let mut vf4 = t4;
+        vf4.parts[6] = PartView { converted: true, size: 240_000_000, note: None, outdated: false, ..Default::default() };
+        vf4.main = Part::Vf4;
+        assert_eq!(part_title(vf4.main), "VIRTUA FIGHTER 4 EVOLUTION (ALPHA)");
+        shots.push(("10-main-game-vf4", vf4, vec![], false));
         ttt.playable = false;
-        shots.push(("10-main-game", ttt, vec![], false));
+        shots.push(("10-ttt-incomplete", ttt, vec![], false));
         let mut old = st.clone();
         old.parts[0].outdated = true;
         shots.push(("11-outdated", old.clone(), vec![], false));

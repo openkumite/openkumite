@@ -36,6 +36,8 @@ pub enum Blend {
     Half,
     /// Over the picture at the texture's alpha (Tekken Tag's dust, 0x345A00: ALPHA (Cs - Cd) x As + Cd).
     Alpha,
+    /// Taken off the picture (Tekken 4's blend 2, 0x23BA30: Cd - Cs x FIX).
+    Sub,
 }
 
 /// One animation of the atlas: its cells, one per frame.
@@ -333,6 +335,8 @@ pub struct Sprite {
     pub nearer: f32,
     /// Its picture sheet: 0 the atlas, k a character's sheet k - 1 ([`EffectsData::sheets`]).
     pub sheet: usize,
+    /// Lying flat (on the x-z plane), turned about y by this angle (radians); None: facing the camera.
+    pub flat: Option<f32>,
 }
 
 pub struct Vfx {
@@ -769,7 +773,7 @@ impl Vfx {
         }
         let Some(l) = self.lasers[i].as_mut() else { return };
         if let Some(&cell) = flare.get(l.flare as usize) {
-            self.flares.push(Sprite { pos: head, size: 2.0 * 5_529_600.0 * GS_W, cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: set.sheet });
+            self.flares.push(Sprite { pos: head, size: 2.0 * 5_529_600.0 * GS_W, cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: set.sheet, flat: None });
         }
         l.flare += 1;
         // an end on the floor throws the dust there, its first frame and every 8th (0x378500 -> 0x379090)
@@ -809,7 +813,7 @@ impl Vfx {
             let cells = c.special.get(a.slot).map_or(&[][..], |s| s.as_slice());
             let (Some(&cell), false) = (cells.get((*n / a.every) as usize % cells.len().max(1)), points.is_empty()) else { continue };
             let pos = points.iter().sum::<Vec3>() / points.len() as f32;
-            self.auras.push(Sprite { pos, size: a.size, cell, color: [a.level, a.level, a.level, 1.0], blend: Blend::Add, mirror: false, nearer: a.nearer, sheet });
+            self.auras.push(Sprite { pos, size: a.size, cell, color: [a.level, a.level, a.level, 1.0], blend: Blend::Add, mirror: false, nearer: a.nearer, sheet, flat: None });
         }
     }
 
@@ -956,13 +960,13 @@ impl Vfx {
         let sprite = |strip: &Strip, k: i32, pos: Vec3, size: f32, blend: Blend, mirror: bool| {
             let cell = *strip.cells.get(usize::try_from(k).ok()?)?;
             let a = if blend == Blend::Half { 0.5 } else { 1.0 };
-            Some(Sprite { pos, size, cell, color: [1.0, 1.0, 1.0, a], blend, mirror, nearer: 0.0, sheet: d.objects_sheet })
+            Some(Sprite { pos, size, cell, color: [1.0, 1.0, 1.0, a], blend, mirror, nearer: 0.0, sheet: d.objects_sheet, flat: None })
         };
         // (the PS1's integers and axes, y down and z negated)
         let ps1 = |at: [i32; 3]| Vec3::new(at[0] as f32, -at[1] as f32, -at[2] as f32) / UNITS;
         let step = |cells: &Arc<Vec<u32>>, k: i32, pos: Vec3, size: f32| {
             let cell = *cells.get(usize::try_from(k).ok()?)?;
-            Some(Sprite { pos, size, cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: 0 })
+            Some(Sprite { pos, size, cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: 0, flat: None })
         };
         // (the glows: 0x80025310's 280 quad, a palette step every 2 frames of 8)
         for &(at, _, count) in objects.glows.iter().filter(|g| g.1) {
@@ -996,6 +1000,7 @@ impl Vfx {
                         mirror: false,
                         nearer: 0.0,
                         sheet: set.sheet,
+                        flat: None,
                     })
                 }
                 // (Tekken Tag's mist (0x3A55E0): texture 2's (the dust's) at quad 0x400 x +0x54 0.35, colour 0x80, 0,
@@ -1009,6 +1014,7 @@ impl Vfx {
                     mirror: false,
                     nearer: 0.0,
                     sheet: set.sheet,
+                    flat: None,
                 }),
                 // (Tekken Tag's sparks added at FIX 192, its floor fires at 128 as they fade, its burns at 128 fading their
                 // last 16 frames (0x345C10): the attacker's special parts 0 and 1, the flame's quad 0x400 x +0x54)
@@ -1020,14 +1026,24 @@ impl Vfx {
                     };
                     let c = models.get(o.owner).and_then(|m| d.characters.get(m));
                     let cell = c.and_then(|c| c.special.get(part)).and_then(|s| s.get(usize::try_from(o.frames).ok()?)).copied();
-                    c.and_then(|c| c.burst.as_ref()).zip(cell).map(|(set, cell)| Sprite { pos, size, cell, color: [k, k, k, 1.0], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: set.sheet })
+                    c.and_then(|c| c.burst.as_ref()).zip(cell).map(|(set, cell)| Sprite {
+                        pos,
+                        size,
+                        cell,
+                        color: [k, k, k, 1.0],
+                        blend: Blend::Add,
+                        mirror: false,
+                        nearer: 0.0,
+                        sheet: set.sheet,
+                        flat: None,
+                    })
                 }
                 // (Tekken Tag's heavy hit's fireballs: file 8's frames on by 10 over their life, their size down to half,
                 // 0x3A35C8's +0xE4, +0xE0)
                 (Kind::TagShard { ki, .. }, 1..) => {
                     let (ramp, t) = (&d.heavy[usize::from(ki)], o.count as f32 / o.left.max(1) as f32);
                     let cell = ramp.get((o.count * 10 / o.left.max(1)) as usize).or(ramp.last()).copied();
-                    cell.map(|cell| Sprite { pos, size: TAG_HEAVY * (1.0 - 0.5 * t), cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: 0 })
+                    cell.map(|cell| Sprite { pos, size: TAG_HEAVY * (1.0 - 0.5 * t), cell, color: [1.0; 4], blend: Blend::Add, mirror: false, nearer: 0.0, sheet: 0, flat: None })
                 }
                 // (Tekken Tag's dust: its path's frame, at its texture's alpha times 1 - the fade, the arena's size and
                 // colour, a high one's its set's, as [`Vfx::effect`]'s)
@@ -1044,6 +1060,7 @@ impl Vfx {
                         mirror: false,
                         nearer: 0.0,
                         sheet: set.sheet,
+                        flat: None,
                     })
                 }),
                 (Kind::Gas, _) => sprite(&d.gas, o.count >> 1, pos, GAS_SIZE, Blend::Half, o.mirror),
@@ -1162,7 +1179,7 @@ impl Vfx {
             let k = fx.age as i32 - fx.strip.life as i32 + 10;
             let level = if fx.fade && k > 0 { (128.0 - (k as f32 * 9.6).floor()) / 128.0 } else { 1.0 };
             let alpha = if fx.blend == Blend::Half { 0.5 } else { 1.0 };
-            Sprite { pos: fx.pos, size: SPRITE, cell, color: [level, level, level, alpha], blend: fx.blend, mirror: fx.mirror, nearer: SORT_NEARER, sheet: fx.sheet }
+            Sprite { pos: fx.pos, size: SPRITE, cell, color: [level, level, level, alpha], blend: fx.blend, mirror: fx.mirror, nearer: SORT_NEARER, sheet: fx.sheet, flat: None }
         };
         out.extend(self.slots.iter().flatten().map(sprite));
         for g in self.grounds.iter().flatten() {
@@ -1183,7 +1200,7 @@ impl Vfx {
                     [a.dsin(), a.dcos()]
                 };
                 let at = Vec3::new(f[0] * c + f[2] * s, f[1], f[2] * c - f[0] * s);
-                out.push(Sprite { pos: b.origin + at, size: b.set.size * f[3], cell: f[5] as u32, color, blend: b.blend, mirror: false, nearer: 0.0, sheet: b.set.sheet });
+                out.push(Sprite { pos: b.origin + at, size: b.set.size * f[3], cell: f[5] as u32, color, blend: b.blend, mirror: false, nearer: 0.0, sheet: b.set.sheet, flat: None });
             }
         }
         if self.data.is_some() {

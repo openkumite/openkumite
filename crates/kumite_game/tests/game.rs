@@ -2510,7 +2510,7 @@ fn arena_walls_stop_the_fighters() {
     // a 40 x 40 m grid, cells of 0.5 m, blocked for x < -3 m
     let (cell, n) = (0.5f32, 80usize);
     let row: Vec<u8> = (0..n.div_ceil(8)).map(|b| (0..8).fold(0u8, |acc, k| acc | (u8::from(-20.0 + (b * 8 + k) as f32 * cell < -3.0) << k))).collect();
-    g.fight.walls = Some(std::sync::Arc::new(kumite_sim::Walls { origin: [-20.0, -20.0], cell, size: [n, n], rows: vec![row; n] }));
+    g.fight.walls = Some(std::sync::Arc::new(kumite_sim::Walls { origin: [-20.0, -20.0], cell, size: [n, n], rows: vec![row; n], segments: vec![] }));
     for pad in parse_script("b*600").unwrap() {
         g.step([pad, Pad::default()]);
     }
@@ -2522,7 +2522,7 @@ fn arena_walls_stop_the_fighters() {
     // the installed level: its grid frees the fight spot and the start marks
     if let Ok(st) = kumite_assets::Stage::load(&a.root.join("stages/stage_40.glb")) {
         let w = st.walls.expect("walk grid");
-        let w = kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows };
+        let w = kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows, segments: vec![] };
         for x in [-1000.0, 0.0, 1000.0] {
             assert!(!w.blocked(glam::Vec3::new(x, 0.0, 0.0)), "{x}");
         }

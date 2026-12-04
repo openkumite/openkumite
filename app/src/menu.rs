@@ -768,7 +768,7 @@ impl Roster {
                 &read("rounds.json"),
                 kumite_fs::exists(&gamedata.join("endings.json")).then(|| kumite_game::ending::EndingData::load(gamedata).map_err(|e| log::warn!("endings.json: {e:#}")).ok()).flatten(),
                 match gamedata.parent() {
-                    Some(root) if roster["front_end"].is_object() => crate::ttt::arcade_arenas(root),
+                    Some(root) if roster["front_end"].is_object() => crate::ttt::arcade_arenas(root).into_iter().chain(crate::ttt::t4_arenas(root)).collect(),
                     _ => Vec::new(),
                 },
                 ball_court,
@@ -1154,6 +1154,8 @@ pub enum AfterMovie {
     Ttt(Box<crate::ttt::Page>),
     /// Tekken Tag: Unknown's ending (a movie): the staff roll, then a page of its front end.
     TttRoll(Box<crate::ttt::Page>),
+    /// Tekken 4: back to its front end.
+    T4,
 }
 
 /// What the attract loop shows after the PRESENTS screen.
@@ -1229,6 +1231,8 @@ pub enum Outcome {
     TttMovie(usize, Box<crate::ttt::Page>),
     /// Tekken Tag: the staff roll alone (after Unknown's ending), then a page of its front end.
     TttRoll(Box<crate::ttt::Page>),
+    /// Tekken 4: a movie is over (or skipped): its front end again.
+    T4Front,
     /// Tekken Tag's Theater: the EMBU with a cast, then the Theater at this cell again.
     TttEmbu(usize, [usize; 2]),
     /// Tekken Tag's TAG BRAWL: Tekken 3's list of its modes (the menu opens it).
@@ -1712,6 +1716,9 @@ impl Screen {
                     if let AfterMovie::TttRoll(p) = next {
                         return Outcome::TttRoll(p.clone());
                     }
+                    if let AfterMovie::T4 = next {
+                        return Outcome::T4Front;
+                    }
                     *self = after_movie(next.clone(), roster);
                 }
             }
@@ -1821,6 +1828,9 @@ impl Screen {
                     if let AfterMovie::TttRoll(p) = next {
                         return Outcome::TttRoll(p.clone());
                     }
+                    if let AfterMovie::T4 = next {
+                        return Outcome::T4Front;
+                    }
                     *self = after_movie(next.clone(), roster);
                 }
             }
@@ -1902,6 +1912,8 @@ fn after_movie(next: AfterMovie, roster: &Roster) -> Screen {
         },
         AfterMovie::Theater(t) => Screen::Theater(t),
         AfterMovie::Ttt(page) | AfterMovie::TttRoll(page) => Screen::Ttt(Box::new(crate::ttt::Front { page: *page, frame: 0 })),
+        // (the app leaves for Tekken 4's front end first: [`Outcome::T4Front`])
+        AfterMovie::T4 => Screen::title(),
     }
 }
 

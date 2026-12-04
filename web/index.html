@@ -621,6 +621,13 @@
       // (its manifest's arena titles: app/src/ttt.rs arcade_arenas)
       if (arcade?.files.has('manifest.json')) files.set('arcade/manifest.json', arcade.files.get('manifest.json'));
       size += arcade?.size ?? 0;
+      // (the Tekken 4 pack's arenas as they are, and its manifest: app/src/ttt.rs t4_manifest)
+      const t4 = await pack('t4');
+      if (t4?.files.has('manifest.json')) {
+        for (const [p, b] of under(t4, 'assets/')) files.set(p, b);
+        files.set('t4/manifest.json', t4.files.get('manifest.json'));
+        size += t4.size;
+      }
       const json = async (b) => { try { return JSON.parse(await b.text()); } catch { return null; } };
       const extras = new Map(under(ttt, 'extras/'));
       const installed = extras.has('manifest.json') && (await json(extras.get('manifest.json')))?.installed;
@@ -811,11 +818,11 @@
   const DISC_FILES = ['.cue', '.bin', '.iso', '.chd', '.ccd', '.img', '.mds', '.mdf', '.ecm', '.pbp', '.wav',
     '.zip', '.7z', '.tar', '.gz', '.tgz', '.xz', '.txz', '.zst', '.tzst'];
   const ARCHIVE = /\.(zip|7z|tar|gz|tgz|xz|txz|zst|tzst)$/i;
-  const NAMES = { t3: 'Tekken 3', t2: 'Tekken 2', cs: 'Counter-Strike', t3arcade: 'Tekken 3 arcade', ttt: 'Tekken Tag Tournament' };
-  const PARTS = ['t3', 't2', 'cs', 't3arcade', 'ttt'];
+  const NAMES = { t3: 'Tekken 3', t2: 'Tekken 2', cs: 'Counter-Strike', t3arcade: 'Tekken 3 arcade', ttt: 'Tekken Tag Tournament (beta)', t4: 'Tekken 4 (beta)' }; // (beta: as app/src/gamedata/mod.rs beta)
+  const PARTS = ['t3', 't2', 'cs', 't3arcade', 'ttt', 't4'];
   // what a conversion writes (its pack and the extras it installs), and an archive's image unpacked
-  const NEEDED = { t3: 1.5e9, t2: 1.8e9, cs: 0.2e9, t3arcade: 0.03e9, ttt: 0.75e9 };
-  const STORES = { t3: ['assets.pack', 'assets.idx'], t2: ['t2.pack', 't2.idx'], cs: ['cs.pack', 'cs.idx'], t3arcade: ['arcade.pack', 'arcade.idx'], ttt: ['ttt.pack', 'ttt.idx'] };
+  const NEEDED = { t3: 1.5e9, t2: 1.8e9, cs: 0.2e9, t3arcade: 0.03e9, ttt: 0.75e9, t4: 4.0e9 };
+  const STORES = { t3: ['assets.pack', 'assets.idx'], t2: ['t2.pack', 't2.idx'], cs: ['cs.pack', 'cs.idx'], t3arcade: ['arcade.pack', 'arcade.idx'], ttt: ['ttt.pack', 'ttt.idx'], t4: ['t4.pack', 't4.idx'] };
   const fileSize = async (name) => { try { return (await (await (await root()).getFileHandle(name)).getFile()).size; } catch { return 0; } };
   // the files picked or dropped for a part as [name, File]: a disc image's (the converter finds the image among
   // them), or the Half-Life folder's levels and textures by path below the folder
@@ -829,7 +836,7 @@
     ? all.filter(([p]) => /\.(bsp|wad)$/i.test(p)).map(([p, f]) => [p.split('/').slice(1).join('/') || p, f])
     : all.filter(([p]) => DISC_FILES.some((e) => p.toLowerCase().endsWith(e))).map(([p, f]) => [p.split('/').pop(), f]);
   const okData = window.okData = {
-    loading: true, state: null, sizes: { t3: 0, t2: 0, cs: 0, t3arcade: 0, ttt: 0 },
+    loading: true, state: null, sizes: { t3: 0, t2: 0, cs: 0, t3arcade: 0, ttt: 0, t4: 0 },
     job: null, outcome: null, pending: null, picking: null, message: null,
     dropped: null, hovering: false, changed: false, open: false, worker: null,
     // what each part's next conversion leaves out, as the player chose it (none: what its pack left out)
@@ -949,7 +956,8 @@
       const ok = !d.error;
       if (!(ok && j.kind !== 'convert')) {
         const done = { t3: 'Tekken 3 is converted: the game can start.', t2: 'Tekken 2 is converted: its fighters are in the roster.', cs: 'Counter-Strike is converted: its levels are arenas now.',
-          t3arcade: 'The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).', ttt: 'Tekken Tag Tournament is converted.' };
+          t3arcade: 'The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).', ttt: 'Tekken Tag Tournament (beta) is converted.',
+          t4: 'Tekken 4 (beta) is converted: its arenas join Tekken Tag (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS).' };
         const message = ok ? done[j.part] : d.cancelled ? (j.kind === 'convert' ? `${NAMES[j.part]} was not converted. Convert it again whenever you like.` : 'Stopped.')
           : d.quota ? 'Not enough space in this browser for that. Free some disk space, then try again.' : d.error;
         this.outcome = { kind: j.kind, part: j.part, ok, cancelled: !!d.cancelled, message, log: j.log };

@@ -5,8 +5,9 @@
 //! not installed: its stages are files of its own (`assets/arcade/`), outside what the fingerprint covers, so the
 //! game data is the same for online play with it or without. The Tekken Tag Tournament pack is a game of its own
 //! (its `assets/` its game root, [`Game::Ttt`]), never installed over Tekken 3; what Tekken 3 brings to it is
-//! installed into its own extras ([`install_ttt`]). The Virtua Fighter 4 pack is a game of its own too ([`Game::Vf4`]:
-//! its `assets/`), with nothing installed into or over it.
+//! installed into its own extras ([`install_ttt`]). The Tekken 4 pack is, as the arcade pack, read as it is: its arenas
+//! (`assets/t4/`) are Tekken Tag Tournament's once its OPTIONS turns them on. The Virtua Fighter 4 pack is a game of its
+//! own ([`Game::Vf4`]: its `assets/`), with nothing installed into or over it.
 
 use anyhow::{Context, Result};
 use ok_converter_common::io::{Ctx, Layered, Sub, Vfs};
@@ -26,13 +27,16 @@ pub enum Part {
     Arcade,
     /// Tekken Tag Tournament (PlayStation 2): a game of its own (needed when it is the main game), a pack.
     Ttt,
+    /// Tekken 4 (PlayStation 2): its arenas for Tekken Tag Tournament (optional), a pack read as it is; its fighters
+    /// for Tekken 4 as the main game.
+    T4,
     /// Virtua Fighter 4 Evolution (PlayStation 2): a game of its own (needed when it is the main game), a pack.
     Vf4,
 }
 
 impl Part {
     /// (the games of their own last: the parts' indices before them hold)
-    pub const ALL: [Part; 6] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::Vf4];
+    pub const ALL: [Part; 7] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4];
     /// The packs with an `assets/` folder the game reads as it is, the first first.
     pub const LAYERED: [Part; 3] = [Part::T2, Part::Cs, Part::Arcade];
     /// The packs, in their install order (kumite_converter's: Counter-Strike's then Tekken 2's).
@@ -45,6 +49,7 @@ impl Part {
             Part::Cs => "Counter-Strike",
             Part::Arcade => "Tekken 3 arcade",
             Part::Ttt => "Tekken Tag Tournament",
+            Part::T4 => "Tekken 4",
             Part::Vf4 => "Virtua Fighter 4 Evolution",
         }
     }
@@ -57,6 +62,7 @@ impl Part {
             Part::Cs => ok_hl_cs_converter::pack::KIND,
             Part::Arcade => ok_tekken3_arcade_converter::pack::KIND,
             Part::Ttt => ok_tekken_tag_converter::pack::KIND,
+            Part::T4 => ok_tekken4_converter::pack::KIND,
             Part::Vf4 => ok_vf4_converter::pack::KIND,
         }
     }
@@ -77,6 +83,7 @@ impl Part {
             Part::Cs => ok_hl_cs_converter::pack::FORMAT,
             Part::Arcade => ok_tekken3_arcade_converter::pack::FORMAT,
             Part::Ttt => ok_tekken_tag_converter::pack::FORMAT,
+            Part::T4 => ok_tekken4_converter::pack::FORMAT,
             Part::Vf4 => ok_vf4_converter::pack::FORMAT,
         }
     }
@@ -105,6 +112,7 @@ impl Part {
             Part::T3 => &ok_tekken3_converter::convert_all::OPTIONAL,
             Part::T2 => &ok_tekken2_converter::pack::OPTIONAL,
             Part::Ttt => &ok_tekken_tag_converter::pack::OPTIONAL,
+            Part::T4 => &ok_tekken4_converter::pack::OPTIONAL,
             Part::Cs | Part::Arcade | Part::Vf4 => &[],
         }
     }
@@ -115,6 +123,7 @@ impl Part {
             Part::T3 => ok_tekken3_converter::convert_all::optional(path),
             Part::T2 => ok_tekken2_converter::pack::optional(path),
             Part::Ttt => path.strip_prefix("assets/").and_then(ok_tekken_tag_converter::pack::optional),
+            Part::T4 => path.strip_prefix("assets/").and_then(ok_tekken4_converter::pack::optional),
             Part::Cs | Part::Arcade | Part::Vf4 => None,
         }
     }
@@ -124,8 +133,8 @@ impl Part {
     /// takes converting the disc again.
     pub fn strip(self, pack: &dyn Vfs, what: &str) -> Result<()> {
         let mut m = self.manifest(pack).context("no pack")?;
-        // (where the optional files are: the movies, the music, Tekken Tag's endings)
-        for dir in ["video", "audio/music", "assets/video", "assets/audio/music", "assets/endings"] {
+        // (where the optional files are: the movies, the music, Tekken Tag's endings, Tekken 4's songs)
+        for dir in ["video", "audio/music", "assets/video", "assets/audio/music", "assets/endings", "assets/t4/music"] {
             for e in pack.list(dir).unwrap_or_default() {
                 let path = format!("{dir}/{}", e.name);
                 if !e.is_dir && self.optional_of(&path) == Some(what) {
@@ -148,6 +157,10 @@ pub enum Game {
     #[default]
     T3,
     Ttt,
+    /// Tekken 4: its fighters by its own rules (kumite_sim::t4) on its arenas.
+    /// shortcut: played over Tekken Tag Tournament's game root (its front end, HUD, sounds), the Tekken 4 pack a layer
+    /// of it; upgrade: Tekken 4's own front end from its pack (the Tekken 4 work's PLAN.md phases 8-9).
+    T4,
     Vf4,
 }
 
@@ -157,6 +170,7 @@ impl Game {
         match self {
             Game::T3 => Part::T3,
             Game::Ttt => Part::Ttt,
+            Game::T4 => Part::T4,
             Game::Vf4 => Part::Vf4,
         }
     }
@@ -173,6 +187,7 @@ pub struct Manifests {
     pub cs: Option<Value>,
     pub arcade: Option<Value>,
     pub ttt: Option<Value>,
+    pub t4: Option<Value>,
     pub vf4: Option<Value>,
 }
 
@@ -184,6 +199,7 @@ impl Manifests {
             Part::Cs => self.cs.as_ref(),
             Part::Arcade => self.arcade.as_ref(),
             Part::Ttt => self.ttt.as_ref(),
+            Part::T4 => self.t4.as_ref(),
             Part::Vf4 => self.vf4.as_ref(),
         }
     }
@@ -225,7 +241,7 @@ pub fn install(base: &dyn Vfs, packs: &[(Part, &dyn Vfs)], extras: &dyn Vfs, log
         match part {
             Part::T2 => m.t2 = man,
             Part::Cs => m.cs = man,
-            Part::T3 | Part::Arcade | Part::Ttt | Part::Vf4 => {}
+            Part::T3 | Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 => {}
         }
     }
     let Some(t3) = m.t3.clone() else { return Ok(()) };
@@ -257,7 +273,7 @@ pub fn install(base: &dyn Vfs, packs: &[(Part, &dyn Vfs)], extras: &dyn Vfs, log
                 ok_tekken2_converter::pack::install(&ctx, p).context("Tekken 2")?;
                 installed.insert("t2".into(), man["source"].clone());
             }
-            Part::T3 | Part::Arcade | Part::Ttt | Part::Vf4 => {}
+            Part::T3 | Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 => {}
         }
     }
     // the base's manifest with the packs (as kumite_converter wrote it with extras) and what they were installed from;
@@ -327,7 +343,7 @@ mod tests {
         assert_eq!(found(Part::T3, json!({"format": Part::T3.full_from()})), Some(false));
         assert_eq!(found(Part::T3, json!({"format": Part::T3.format()})), Some(false));
         assert_eq!(found(Part::T3, json!({})), None);
-        for part in [Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::Vf4] {
+        for part in [Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4] {
             assert_eq!(found(part, json!({"pack": part.kind(), "format": part.format() - 1})), Some(true), "{part:?}");
             assert_eq!(found(part, json!({"pack": part.kind(), "format": part.format()})), Some(false), "{part:?}");
             assert_eq!(found(part, json!({"pack": "other", "format": part.format()})), None, "{part:?}");

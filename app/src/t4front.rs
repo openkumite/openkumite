@@ -1,0 +1,2596 @@
+//! Tekken 4's front end as the main game (Europe's, the pack's `t4/front/front.json`): MODE SELECT (scene 2: the 2DL
+//! sprite engine's layouts as t4conv's gallery `menu.js` draws them from 0x24CC60 / 0x24CDE8 / 0x27D310 / 0x27C550, its
+//! help box in font 6), the VS select (its layout; the stage picker in it) and the VS screen (0x1DF620, the gallery's
+//! `vsscreen.js`), then the fight; after the match the select again.
+//!
+//! A fresh save (no `t4` in it) opens with SET GAME DIFFICULTY (0x27D8B0) and the roster of a new memory card.
+//!
+//! shortcut: the title (the opening movie and its logo loop), the select's
+//! background movie (an IPU stream: the frame's smoke stands in), its entrance animations and the stage's area are left
+//! out; the select's tints and timings are by eye on PCSX2 (t4eng7's VS session). Upgrade from scene 6's code.
+
+use crate::art::{self, Art};
+use egui::{epaint::Vertex, Color32, Mesh, Pos2};
+use kumite_game::sound::{Sound, Track};
+use kumite_sim::input::Pad;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// A node of a 2DL layout (menu.rs): its matrix (rows; translation in row 3), its corners (x, y, u, v in texels, the
+/// colour 0.5 = 1.0), its picture and blend.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Node {
+    id: i32,
+    m: [[f32; 4]; 4],
+    verts: [Corner; 2],
+    image: i32,
+    blend: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+struct Corner {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    rgba: [f32; 4],
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Pic {
+    file: String,
+    size: [f32; 2],
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct LayoutFile {
+    nodes: Vec<Node>,
+    pictures: Vec<Pic>,
+}
+
+/// A 2DL layout: its nodes by id, its pictures.
+#[derive(Default)]
+struct Layout {
+    nodes: HashMap<i32, Node>,
+    pictures: Vec<Pic>,
+}
+
+/// How a sprite is drawn this frame: its matrix's translation moved, its picture, colour (0.5 = 1.0) and alpha.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    dx: f32,
+    dy: f32,
+    sy: Option<f32>,
+    image: Option<i32>,
+    color: Option<[f32; 4]>,
+    alpha: Option<f32>,
+    /// The share of its width kept from the left (negative: from the right), the texels with it.
+    cut: Option<f32>,
+}
+
+/// The pictures of the front end and what it draws with.
+struct Assets {
+    root: PathBuf,
+    frame: Layout,
+    mode: Layout,
+    select: Layout,
+    /// ARCADE's select (Europe's file 1392) and PRACTICE's (1396): VS BATTLE's nodes, a picture more before the cells.
+    /// shortcut: PCSX2 (t4eng8) shows ARCADE's select as scene 6's 3D one (CHOOSE YOUR FIGHTER, the 30 s timer, the
+    /// portrait and name bar, the IPU background), not this layout; upgrade by porting t4conv's `select.js`.
+    arcade: Layout,
+    practice: Layout,
+    /// THEATER (Europe's file 1402, NTSC 1113).
+    theater: Layout,
+    /// PRACTICE's pause menu (Europe's file 1401, FREESTYLE) and its help lines (file 11).
+    freestyle: Layout,
+    practice_messages: Vec<String>,
+    /// The COMMAND LIST page's help lines (file 12).
+    command_messages: Vec<String>,
+    font: Value,
+    messages: Vec<String>,
+    vs: Value,
+    music: Value,
+    se: HashMap<String, (String, f32)>,
+    /// The title's pictures (file 1388, masks).
+    title: Vec<String>,
+    /// STORY BATTLE's tables and page sets (`t4/story/story.json`; Null in a pack without it).
+    story: Value,
+    /// The movies' subtitles (`t4/video/movies.json`).
+    movies: Value,
+}
+
+impl Layout {
+    fn load(root: &Path, file: &str) -> Layout {
+        let f: LayoutFile = kumite_sim::data::load(&root.join(file)).map_err(|e| log::warn!("Tekken 4's front end {file}: {e:#}")).unwrap_or_default();
+        Layout { nodes: f.nodes.into_iter().map(|n| (n.id, n)).collect(), pictures: f.pictures }
+    }
+}
+
+/// The 640 x 448 screen's point on the window.
+fn at(v: &art::Screen, x: f32, y: f32) -> Pos2 {
+    v.pos(x * art::SCREEN_W / 640.0, y * art::SCREEN_H / 448.0)
+}
+
+/// A quad of picture `file` (`size` texels) at the corners `q` (top left, top right, bottom left, bottom right, 640 x 448),
+/// texels `uv`, the GS's colour (128 = 1.0), alpha and blend.
+#[allow(clippy::too_many_arguments)]
+fn quad(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, file: Option<(&str, [f32; 2])>, q: [[f32; 2]; 4], uv: [f32; 4], rgb: [f32; 3], alpha: f32, blend: &str) {
+    let (tex, size) = match file {
+        Some((f, size)) => match art.pic_linear(&root.join(f).to_string_lossy()) {
+            Some((t, _)) => (Some(t), size),
+            None => return,
+        },
+        None => (None, [1.0; 2]),
+    };
+    let c = |k: f32| (k / 128.0 * 255.0).clamp(0.0, 255.0) as u8;
+    let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+    let color = match blend {
+        // (the GS: the texel times the colour clamped to 255 first, then times the alpha: PCSX2's difficulty pips)
+        "additive" => {
+            let [r, g, b] = rgb.map(|k| (c(k) as f32 * alpha.clamp(0.0, 1.0)) as u8);
+            art::additive(Color32::from_rgb(r, g, b))
+        }
+        "opaque" => Color32::from_rgb(c(rgb[0]), c(rgb[1]), c(rgb[2])),
+        _ => Color32::from_rgba_unmultiplied(c(rgb[0]), c(rgb[1]), c(rgb[2]), a),
+    };
+    let mut m = tex.as_ref().map_or_else(Mesh::default, |t| Mesh::with_texture(t.id()));
+    let uvs = [[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]];
+    for (p, t) in q.iter().zip(uvs) {
+        let uv = if tex.is_some() { Pos2::new(t[0] / size[0].max(1.0), t[1] / size[1].max(1.0)) } else { egui::epaint::WHITE_UV };
+        m.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv, color });
+    }
+    m.indices.extend([0, 1, 2, 1, 3, 2]);
+    painter.add(m);
+}
+
+/// A rectangle of the screen in one colour (fades).
+/// A line of the glyph font (hud.json's `banners.glyphs`: type 2's 30 x 30 glyphs 27 apart, at `scale`) in palette
+/// `palette` times `tint`, its middle at (`x`, `y`) (`x` None: the screen's).
+#[allow(clippy::too_many_arguments)]
+pub fn glyphs(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, palette: usize, (x, y): (Option<f32>, f32), scale: f32, tint: Color32) {
+    let g = &hud["banners"]["glyphs"];
+    let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+    let (cw, ch, cols) = (num(&g["cell"][0]).max(1.0), num(&g["cell"][1]).max(1.0), g["columns"].as_u64().unwrap_or(6).max(1) as u32);
+    let Some((tex, [sw, sh])) = g["palettes"][palette].as_str().and_then(|f| art.pic(&root.join(f).to_string_lossy())) else { return };
+    let (adv, gw, gh) = (27.0 * scale, 30.0 * scale, 30.0 * scale);
+    let x0 = x.unwrap_or(320.0) - text.chars().count() as f32 * adv / 2.0;
+    for (i, c) in text.chars().enumerate() {
+        let k = u32::from(c).saturating_sub(0x20);
+        if k == 0 {
+            continue;
+        }
+        let (u, w) = ((k % cols) as f32 * cw / sw as f32, (k / cols) as f32 * ch / sh as f32);
+        let uv = egui::Rect::from_min_max(Pos2::new(u, w), Pos2::new(u + cw / sw as f32, w + ch / sh as f32));
+        let mx = x0 + i as f32 * adv + adv / 2.0;
+        painter.image(tex.id(), egui::Rect::from_min_max(at(v, mx - gw / 2.0, y - gh / 2.0), at(v, mx + gw / 2.0, y + gh / 2.0)), uv, tint);
+    }
+}
+
+/// Scene 6's 3D: the projection 0x1D5EE0 (sx = 320 + 686.2423 X / Z, sy = 224 + 640.4928 Y / Z), row-vector matrices
+/// (0x1D5A20 Rz Ry Rx T, the name bars' Rx Ry Rz) and the engine's sincos 0x1D4C60, whose sine has the wrong sign past pi
+/// (P2's portrait turned -3.534 is so the mirror of P1's).
+const FOC: f32 = 686.242_3;
+const ASP: f32 = 0.933_333_3;
+type M4 = [[f32; 4]; 4];
+fn sincos(a: f32) -> (f32, f32) {
+    const CO: [f32; 4] = [2.601_887e-6, -1.980_741_3e-4, 8.333_025_5e-3, -0.166_666_57];
+    let half = std::f32::consts::FRAC_PI_2;
+    let t = if a < 0.0 { a + half } else { half - a };
+    let t2 = t * t;
+    let c = t * (1.0 + t2 * (CO[3] + t2 * (CO[2] + t2 * (CO[1] + t2 * CO[0]))));
+    let s = (1.0 - c * c).max(0.0).sqrt();
+    (if a < 0.0 { -s } else { s }, c)
+}
+fn mul4(a: &M4, b: &M4) -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..4).map(|k| a[i][k] * b[k][j]).sum()))
+}
+fn translate(p: [f32; 3]) -> M4 {
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [p[0], p[1], p[2], 1.0]]
+}
+fn rot(axis: usize, a: f32) -> M4 {
+    let (s, c) = sincos(a);
+    let mut m = translate([0.0; 3]);
+    let (i, j) = match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    (m[i][i], m[i][j], m[j][i], m[j][j]) = (c, s, -s, c);
+    m
+}
+fn obj_zyx(r: [f32; 3], p: [f32; 3]) -> M4 {
+    mul4(&mul4(&mul4(&rot(2, r[2]), &rot(1, r[1])), &rot(0, r[0])), &translate(p))
+}
+fn obj_xyz(r: [f32; 3], p: [f32; 3]) -> M4 {
+    mul4(&mul4(&mul4(&rot(0, r[0]), &rot(1, r[1])), &rot(2, r[2])), &translate(p))
+}
+fn xf(m: &M4, v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|j| v[0] * m[0][j] + v[1] * m[1][j] + v[2] * m[2][j] + m[3][j])
+}
+fn project(v: [f32; 3]) -> [f32; 2] {
+    let z = v[2].max(1.0);
+    [320.0 + FOC * v[0] / z, 224.0 + FOC * ASP * v[1] / z]
+}
+/// A w x h quad (TL, TR, BL, BR; 0x1F22C8): w x h pixels at z = FOC.
+fn quad3(w: f32, h: f32) -> [[f32; 3]; 4] {
+    let (hw, hh) = (w / 2.0, h / ASP / 2.0);
+    [[-hw, -hh, 0.0], [hw, -hh, 0.0], [-hw, hh, 0.0], [hw, hh, 0.0]]
+}
+/// The grid's plane, its cells 55 x 60 apart (0x30F078).
+fn grid() -> M4 {
+    obj_zyx([-0.327_24, 0.0, 0.0], [0.0, -13.0, 742.0])
+}
+fn cell_pos(c: usize) -> [f32; 2] {
+    [(c % 4) as f32 * 55.0 - 82.5, (c / 4) as f32 * 60.0 - 120.0]
+}
+fn tile(c: usize, w: f32, h: f32) -> [[f32; 2]; 4] {
+    let [x, y] = cell_pos(c);
+    let m = mul4(&translate([x, y, 0.0]), &grid());
+    quad3(w, h).map(|p| project(xf(&m, p)))
+}
+/// (the game's 0.39269: pi / 8 to five places)
+const BAR_YAW: f32 = std::f32::consts::FRAC_PI_8;
+const RANDOM_CELL: usize = 8;
+const RING_COL: [[f32; 3]; 2] = [[192.0, 64.0, 64.0], [64.0, 64.0, 192.0]];
+/// Each roster index's picture (0x329F30) and each picture's tint (0x32A0C0).
+const ROSTER_IMG: [usize; 24] = [16, 17, 12, 8, 6, 13, 9, 10, 14, 3, 11, 19, 1, 15, 2, 18, 18, 5, 0, 7, 4, 20, 21, 22];
+const SELECT_TINT: [[f32; 3]; 28] = [
+    [150.0, 20.0, 16.0],
+    [154.0, 154.0, 0.0],
+    [26.0, 103.0, 171.0],
+    [10.0, 142.0, 101.0],
+    [0.0, 112.0, 30.0],
+    [130.0, 15.0, 129.0],
+    [18.0, 10.0, 240.0],
+    [200.0, 22.0, 130.0],
+    [121.0, 91.0, 0.0],
+    [164.0, 19.0, 26.0],
+    [172.0, 54.0, 6.0],
+    [146.0, 146.0, 21.0],
+    [114.0, 145.0, 192.0],
+    [128.0, 128.0, 128.0],
+    [225.0, 30.0, 24.0],
+    [90.0, 0.0, 220.0],
+    [15.0, 30.0, 175.0],
+    [39.0, 97.0, 13.0],
+    [57.0, 120.0, 0.0],
+    [146.0, 146.0, 21.0],
+    [90.0, 0.0, 220.0],
+    [121.0, 91.0, 0.0],
+    [200.0, 22.0, 130.0],
+    [128.0, 128.0, 128.0],
+    [225.0, 30.0, 24.0],
+    [57.0, 120.0, 0.0],
+    [114.0, 145.0, 192.0],
+    [128.0, 128.0, 128.0],
+];
+/// The name bar's box (304 x 30 x 30), its faces, the plate on its front, its gloss and shadow.
+const BOX: [[f32; 3]; 8] =
+    [[-152.0, -15.0, 15.0], [152.0, -15.0, 15.0], [-152.0, -15.0, -15.0], [152.0, -15.0, -15.0], [-152.0, 15.0, 15.0], [152.0, 15.0, 15.0], [-152.0, 15.0, -15.0], [152.0, 15.0, -15.0]];
+const FACES: [[usize; 4]; 6] = [[0, 1, 4, 5], [4, 5, 6, 7], [0, 1, 2, 3], [0, 2, 4, 6], [3, 1, 7, 5], [2, 3, 6, 7]];
+const PLATE: [[f32; 3]; 4] = [[-92.0, -11.5, -15.0], [92.0, -11.5, -15.0], [-92.0, 11.5, -15.0], [92.0, 11.5, -15.0]];
+const SHADOW: [[f32; 3]; 4] = [[-228.0, 46.0, 22.5], [228.0, 46.0, 22.5], [-228.0, 46.0, -22.5], [228.0, 46.0, -22.5]];
+const GLOSS: [[f32; 3]; 4] = [[-152.0, 46.0, 22.5], [152.0, 46.0, 22.5], [-152.0, 46.0, -22.5], [152.0, 46.0, -22.5]];
+
+fn fill(painter: &egui::Painter, v: &art::Screen, rgb: [u8; 3], alpha: f32) {
+    if alpha > 0.0 {
+        painter.rect_filled(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)), 0.0, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (alpha.clamp(0.0, 1.0) * 255.0) as u8));
+    }
+}
+
+/// Node `id` of `l` as the sprite engine draws it (0x235A50: orthographic 1:1, px = 320 + X, py = 224 - Y; menu.js
+/// `sprite`): the two corners through the matrix, the picture's texels between theirs, the corners' colour.
+/// Picture `k` of `l` over the rectangle `r` (x0, y0, x1, y1) as it is.
+fn sprite_picture(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &Layout, k: i32, r: [f32; 4]) {
+    let Some(p) = usize::try_from(k).ok().and_then(|k| l.pictures.get(k)) else { return };
+    let [x0, y0, x1, y1] = r;
+    quad(painter, v, art, root, Some((&p.file, p.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, p.size[0], p.size[1]], [128.0; 3], 1.0, "alpha");
+}
+
+fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &Layout, id: i32, look: Look) {
+    let Some(n) = l.nodes.get(&id) else { return };
+    let mut m = n.m;
+    m[3][0] += look.dx;
+    m[3][1] -= look.dy;
+    if let Some(s) = look.sy {
+        m[1][1] *= s;
+    }
+    let p = n.verts.map(|c| [320.0 + c.x * m[0][0] + c.y * m[1][0] + m[3][0], 224.0 - (c.x * m[0][1] + c.y * m[1][1] + m[3][1])]);
+    let (x0, x1, y0, y1) = (p[0][0].min(p[1][0]), p[0][0].max(p[1][0]), p[0][1].min(p[1][1]), p[0][1].max(p[1][1]));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let [a, b] = n.verts;
+    // (each corner keeps its texel: a node whose corners run the other way is drawn mirrored)
+    let (left, top) = (if p[0][0] <= p[1][0] { [a, b] } else { [b, a] }, if p[0][1] <= p[1][1] { [a, b] } else { [b, a] });
+    let mut uv = [left[0].u, top[0].v, left[1].u, top[1].v];
+    let (mut x0, mut x1) = (x0, x1);
+    match look.cut {
+        Some(k) if k >= 0.0 => {
+            x1 = x0 + (x1 - x0) * k;
+            uv[2] = uv[0] + (uv[2] - uv[0]) * k;
+        }
+        Some(k) => {
+            x0 = x1 - (x1 - x0) * -k;
+            uv[0] = uv[2] - (uv[2] - uv[0]) * -k;
+        }
+        None => {}
+    }
+    let c = look.color.unwrap_or(a.rgba);
+    let rgb = [c[0], c[1], c[2]].map(|x| (x * 256.0).trunc().min(255.0));
+    let alpha = (c[3] * 256.0 * look.alpha.unwrap_or(1.0)).trunc().clamp(0.0, 255.0) / 128.0;
+    let image = look.image.unwrap_or(n.image);
+    let Some(pic) = usize::try_from(image).ok().and_then(|k| l.pictures.get(k)) else { return };
+    quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
+}
+
+/// The middle of node `id`'s rectangle on the 640 x 448 screen.
+fn centre(l: &Layout, id: i32) -> [f32; 2] {
+    let Some(n) = l.nodes.get(&id) else { return [320.0, 224.0] };
+    let m = n.m;
+    let p = n.verts.map(|c| [320.0 + c.x * m[0][0] + c.y * m[1][0] + m[3][0], 224.0 - (c.x * m[0][1] + c.y * m[1][1] + m[3][1])]);
+    [(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0]
+}
+
+/// The roster index cell `cell` shows (RANDOM: the pack's open fighters in turn, by the frame).
+fn roster_of(fighters: &[Option<usize>], open: u32, cell: usize, frame: u32) -> usize {
+    CELL_ROSTER.get(cell).copied().flatten().unwrap_or_else(|| {
+        let all: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| open & 1 << r != 0 && fighters.get(r).copied().flatten().is_some()).collect();
+        all.get(frame as usize / 3 % all.len().max(1)).copied().unwrap_or(0)
+    })
+}
+
+/// Is cell `cell` a fighter not open yet?
+fn locked(open: u32, cell: usize) -> bool {
+    CELL_ROSTER.get(cell).copied().flatten().is_some_and(|r| open & 1 << r == 0)
+}
+
+/// The stage picker's entry `i` as it shows on `frame` (RANDOM: one of the stages, a frame each in turn).
+fn shown_stage(i: usize, frame: u32) -> usize {
+    if i == RANDOM_STAGE {
+        frame as usize % STAGES.len()
+    } else {
+        i.min(STAGES.len() - 1)
+    }
+}
+
+/// MODE SELECT's items (table 0x30D4C8): name, needs two pads, help text, separator / label / bullet / picture nodes.
+const ITEMS: [(&str, bool, usize, [i32; 4]); 10] = [
+    ("STORY BATTLE", false, 0, [100, 200, 400, 500]),
+    ("ARCADE", false, 1, [101, 201, 401, 501]),
+    ("VS BATTLE", true, 3, [102, 202, 402, 502]),
+    ("TEAM BATTLE", false, 4, [103, 203, 403, 503]),
+    ("SURVIVAL", false, 5, [104, 204, 404, 504]),
+    ("PRACTICE", false, 6, [105, 205, 405, 505]),
+    ("TRAINING", false, 7, [106, 206, 406, 506]),
+    ("TEKKEN FORCE", false, 8, [107, 207, 407, 507]),
+    ("OPTIONS", false, 9, [108, 208, 408, 508]),
+    // (reached with right on ARCADE)
+    ("TIME ATTACK", false, 2, [-1, 211, -1, 511]),
+];
+/// The cursor's colour 0x32D8F0, the others' 0x32D900, the smoke's and the bar's of scene 2 (0x329C70 set 0).
+const SEL: [f32; 4] = [0.784, 0.376, 0.0, 0.5];
+const NORM: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
+const SMOKE: [f32; 4] = [0.359375, 0.359375, 0.4375, 0.5];
+const BAR: [f32; 4] = [0.3125, 0.3125, 0.3125, 0.5];
+/// The select's (by eye on PCSX2: its bars and smoke red).
+const SELECT_SMOKE: [f32; 4] = [0.42, 0.3, 0.3, 0.5];
+const SELECT_BAR: [f32; 4] = [0.5, 0.25, 0.25, 0.5];
+
+/// The modes this front end plays (the others are listed, not entered yet: PLAN.md phase 8).
+/// shortcut: TIME ATTACK plays ARCADE's ladder without its clock and records (file 1409's RESULTS); upgrade from
+/// 0x1E7240's timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// STORY BATTLE: ARCADE's ladder by the character's story (pages, fights, its ending movie).
+    Story,
+    Arcade,
+    TimeAttack,
+    Vs,
+    Practice,
+    /// The attract demo: the CPU on both sides.
+    Demo,
+}
+
+impl Mode {
+    /// ARCADE and TIME ATTACK: P1 alone up the ladder.
+    pub fn ladder(self) -> bool {
+        matches!(self, Mode::Arcade | Mode::TimeAttack | Mode::Story)
+    }
+}
+
+/// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
+const CELL_ROSTER: [Option<usize>; 20] =
+    [Some(10), Some(4), Some(20), Some(7), Some(13), Some(19), Some(1), Some(14), None, Some(8), Some(18), Some(6), Some(17), Some(0), Some(3), Some(2), Some(5), Some(9), Some(12), Some(15)];
+/// The roster open on a fresh save (PCSX2, a new memory card: Steve, Marduk, Christie, Hwoarang, Kazuya, King, Law, Paul,
+/// Xiaoyu, Yoshimitsu; the other nine cells show the grey "?", picture 23).
+const START: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 8 | 1 << 9 | 1 << 12 | 1 << 18 | 1 << 19 | 1 << 20;
+/// The VS select's picture of a locked cell.
+const LOCKED_PICTURE: i32 = 23;
+/// The roster's names (t4conv's select.js) as the pack's fighters are named.
+const ROSTER: [&str; 24] = [
+    "Steve Fox",
+    "Craig Marduk",
+    "Bryan Fury",
+    "Christie Monteiro",
+    "Hwoarang",
+    "Heihachi Mishima",
+    "Jin Kazama",
+    "Julia Chang",
+    "Kazuya Mishima",
+    "King",
+    "Kuma",
+    "Panda",
+    "Marshall Law",
+    "Lee Chaolan",
+    "Lei Wulong",
+    "Combot",
+    "Combot",
+    "Nina Williams",
+    "Paul Phoenix",
+    "Ling Xiaoyu",
+    "Yoshimitsu",
+    "Violet",
+    "Eddy Gordo",
+    "Miharu Hirano",
+];
+/// The stage picker's list (the arenas' numbers, their name pictures 63, 65..73, their areas' letter), then RANDOM, where
+/// it starts: the names in turn till picked (PCSX2, VS: PARKING AREA, later MALL; STATUE and HON-MARU locked there).
+const STAGES: [(usize, i32, bool); 10] = [(0, 63, true), (1, 65, true), (2, 66, true), (3, 67, false), (4, 68, true), (5, 69, true), (6, 70, false), (7, 71, false), (8, 72, false), (9, 73, false)];
+const RANDOM_STAGE: usize = STAGES.len();
+/// Each stage's fight areas (0x2BD090, 12 bytes a stage: the count first): a fight not started from VS's picker takes
+/// record below the count at random (0x1E5480 -> 0x20E888; 0x1A7760 reads record +0x34 + 0xD0 k), VS its picker's.
+const AREAS: [usize; 17] = [3, 3, 3, 1, 3, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1];
+/// ARCADE's ladder (PAL 0x310250, NTSC 0x30F2D0; 0x1E7240): for match m < 7 a stage not played yet from its list, the
+/// eighth against the boss (block 13, Heihachi) on stage 11.
+/// shortcut: stage 11 (Stage L) is not in the pack: its Hon-Maru (16) stands in; upgrade when the converter writes it.
+const LADDER: [&[usize]; 7] = [&[0, 2, 5], &[3, 4], &[3, 4, 8], &[0, 2, 5], &[1, 6], &[3, 8, 7], &[1, 6]];
+const FINAL_STAGE: usize = 16;
+const BOSS: usize = 5;
+/// The continue's count (0x1E0220 / 0x1E8878): 990 down, the digit counter / 110 + 1; GAME OVER for 180 frames.
+const CONTINUE: u32 = 990;
+/// The title as PCSX2 shows it (Europe, PAL60): MODE SELECT left alone this long fades out over [`IDLE_FADE`]; the
+/// title fades in over [`TITLE_IN`], holds, fades out over [`TITLE_OUT`] and the attract demo plays [`DEMO`] frames.
+/// shortcut: timed from a PCSX2 recording (t4eng7's), not traced in the code; upgrade from the scene's counters
+const IDLE: u32 = 580;
+const IDLE_FADE: u32 = 72;
+const TITLE: u32 = 507;
+const TITLE_IN: u32 = 150;
+const TITLE_OUT: u32 = 70;
+pub const DEMO: u32 = 1200;
+/// The title's IPU movie (file 235: the logo in its lightning).
+const TITLE_MOVIE: usize = 235;
+/// The 3D select's sky (file 246).
+const SKY_MOVIE: usize = 246;
+/// The boot's namco logo (PCSX2: after the display mode's prompt, about 2.5 s, then the opening; by eye).
+const BOOT: u32 = 150;
+/// The opening the game plays at boot (0x1E17BC: movie 1, 60 frames into the boot scene).
+const OPENING: usize = 1;
+const GAME_OVER: u32 = 180;
+
+/// An ARCADE run: the player's roster and button, the ladder's (opponent roster, arena id) and the match on now.
+struct Ladder {
+    mode: Mode,
+    player: usize,
+    button: u8,
+    fights: Vec<(usize, usize)>,
+    at: usize,
+    /// The frames its won matches were fought (TIME ATTACK's total, +0x40).
+    time: u32,
+    /// STORY BATTLE: each fight's script (0x19 the next page set, 0x04 the VS screen and the fight, 0x1D the next movie),
+    /// the page sets and movies still to come, the step of this fight's script next.
+    story: Option<Story>,
+}
+
+struct Story {
+    scripts: Vec<Vec<u8>>,
+    pages: std::collections::VecDeque<usize>,
+    movies: std::collections::VecDeque<usize>,
+    step: usize,
+}
+
+/// A side of the VS select: its cell, its phase (0 choosing, 1 its handicap, 2 done) and the frames since it chose.
+#[derive(Clone, Copy, Default)]
+struct Side {
+    cell: usize,
+    phase: u8,
+    since: u32,
+}
+
+enum Screen {
+    /// MODE SELECT; `diff`: a fresh save's SET GAME DIFFICULTY prompt over it first (its row).
+    Mode {
+        cursor: usize,
+        frame: u32,
+        open: u32,
+        phase: f32,
+        idle: u32,
+        leave: Option<u32>,
+        pics: Vec<(usize, u8, u32)>,
+        diff: Option<usize>,
+    },
+    Select {
+        mode: Mode,
+        sides: [Side; 2],
+        stage: Option<(usize, bool)>,
+        frame: u32,
+        exit: Option<u32>,
+    },
+    Vs {
+        rosters: [usize; 2],
+        frame: u32,
+        leave: Option<u32>,
+    },
+    /// The title (file 235's IPU movie, PRESS P1 START BUTTON, namco, the copyright), then the attract demo.
+    Title {
+        frame: u32,
+    },
+    /// STORY BATTLE's page set `set` (0..20 prologues, 21..39 epilogues): its sub-page and frames.
+    Pages {
+        set: usize,
+        sub: usize,
+        frame: u32,
+    },
+    /// STORY BATTLE between its steps (after a movie): the next step of the script.
+    StoryStep,
+    /// THEATER (OPTIONS; scene 0xD, update 0x213518, draw 0x213930): the left menu's row (MOVIE, MUSIC, REPLAY, EXIT),
+    /// the grid's cell when it has the cursor, the open counter (6 down to 0) and the frames since.
+    Theater {
+        row: usize,
+        cell: Option<usize>,
+        open: u32,
+        frame: u32,
+    },
+    /// ARCADE lost: CONTINUE? counting down (START goes on), then GAME OVER (`over`: its frames).
+    Continue {
+        count: u32,
+        over: Option<u32>,
+    },
+}
+
+/// What the front end chose: the mode, each side's fighter (the pack's number) and costume button, the arena's id.
+pub struct Choice {
+    pub mode: Mode,
+    pub rosters: [usize; 2],
+    pub fighters: [usize; 2],
+    pub buttons: [u8; 2],
+    pub stage: usize,
+    /// The stage's fight area (its POS record, [`AREAS`]); None: the one VS's picker takes (the pack's start).
+    pub area: Option<usize>,
+}
+
+/// Tekken 4's save (its own save file's `t4`; absent on a fresh one): the GAME DIFFICULTY set at the first boot and the
+/// fighters earned since (roster bits beside [`START`]'s).
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    pub difficulty: usize,
+    pub earned: u32,
+    /// The characters (blocks, 0x1E3330) that cleared ARCADE or TIME ATTACK (the save's +0x40) and the rewards of
+    /// [`REWARDS`] given (+0x50).
+    pub cleared: u32,
+    pub given: u32,
+    /// TIME ATTACK's records (0x1EA520: the fastest 20 of each character block, frames), fastest first.
+    pub records: Vec<(u32, u32)>,
+    /// The movies a STORY BATTLE played (bits by movie number), THEATER's to replay.
+    pub movies: u32,
+}
+
+/// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
+/// 0x310720, each a list of (block, costumes) opened in the save's +0x60): Jin, Violet, Nina, Lei, Bryan, Julia, Kuma and
+/// Panda, Heihachi and Lee, Combot (roster bits).
+const REWARDS: [u32; 9] = [1 << 6, 1 << 21, 1 << 17, 1 << 14, 1 << 2, 1 << 7, 1 << 10 | 1 << 11, 1 << 5 | 1 << 13, 1 << 15 | 1 << 16];
+/// Each roster index's character block (the slot table PAL 0x30F080: word 0, slot / 4).
+const BLOCK: [u32; 24] = [16, 17, 12, 8, 6, 13, 9, 10, 14, 3, 11, 11, 1, 15, 2, 18, 18, 5, 0, 7, 4, 15, 8, 7];
+
+impl Progress {
+    /// A TIME ATTACK clear by `roster` in `frames`: its place among its character's 20 fastest (0x1EA520), if one.
+    pub fn record(&mut self, roster: usize, frames: u32) -> Option<usize> {
+        let b = *BLOCK.get(roster)?;
+        let place = self.records.iter().filter(|r| r.0 == b && r.1 <= frames).count();
+        (place < 20).then(|| {
+            let at = self.records.iter().position(|r| r.0 == b && r.1 > frames).unwrap_or(self.records.len());
+            self.records.insert(at, (b, frames));
+            if let Some(last) = self.records.iter().enumerate().filter(|r| r.1 .0 == b).nth(20).map(|r| r.0) {
+                self.records.remove(last);
+            }
+            place
+        })
+    }
+
+    /// `roster` cleared ARCADE or TIME ATTACK: its character's first clear opens the next reward (0x1EC530).
+    pub fn clear(&mut self, roster: usize) -> bool {
+        let Some(&b) = BLOCK.get(roster) else { return false };
+        if self.cleared & 1 << b != 0 {
+            return false;
+        }
+        self.cleared |= 1 << b;
+        if let Some(k) = (0..REWARDS.len()).find(|&k| self.given & 1 << k == 0) {
+            self.given |= 1 << k;
+            self.earned |= REWARDS[k];
+        }
+        true
+    }
+}
+
+/// Tekken 4's front end.
+pub struct Front {
+    a: Assets,
+    screen: Screen,
+    prev: [Pad; 2],
+    /// The pack's fighters by roster index.
+    fighters: Vec<Option<usize>>,
+    /// The roster open to pick (bits by roster index).
+    open: u32,
+    /// The pick, waiting for the VS screen's end; then taken by the app.
+    picked: Option<Choice>,
+    pub done: Option<Choice>,
+    /// This frame's sounds and the music wanted (None: silence).
+    pub sounds: Vec<Sound>,
+    pub music: Option<Track>,
+    music_new: bool,
+    /// The save's progress, and a copy to keep once changed (taken by the app).
+    progress: Progress,
+    pub saved: Option<Progress>,
+    /// The ARCADE run under way.
+    ladder: Option<Ladder>,
+    /// The front end's own random numbers (the ladder's picks), moved each step.
+    seed: u32,
+    /// The wins of the VS session (P1, P2, draws).
+    wins: [u32; 3],
+    /// The fight UI's document (`t4/ui/hud.json`: the banners' font for the VS screen's title).
+    pub hud: Value,
+    /// A movie to play now (`t4/video/NN`; taken by the app), then this front end again.
+    pub movie: Option<usize>,
+    /// The title's moving background.
+    bg: Option<crate::movie::Movie>,
+    /// The boot's namco logo (frames shown), before the opening.
+    boot: u32,
+    /// PRACTICE's pause menu while open, and its settings (they stay for the session).
+    pub pause: Option<Pause>,
+    pub practice: [usize; 5],
+    /// THEATER's command list under way (0x210000: a page set, a movie) and its cell to come back to.
+    theater: Option<(usize, std::collections::VecDeque<Show>)>,
+}
+
+/// What THEATER's command list shows next: a page set (0 / 1), a movie (2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Show {
+    Pages(usize),
+    Movie(usize),
+}
+
+/// PRACTICE's pause menu (FREESTYLE, PCSX2): its row, and the COMMAND LIST page (the rows' names and commands, the top
+/// row shown) when open.
+pub struct Pause {
+    cursor: usize,
+    frame: u32,
+    /// The COMMAND LIST's rows (name, command as drawn: 0xF0 xx its pictures) and P1's roster index (its face and name).
+    rows: Vec<(String, String)>,
+    roster: Option<usize>,
+    list: Option<usize>,
+}
+
+/// What the pause menu chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseAction {
+    Resume,
+    CharacterSelect,
+    ModeSelect,
+}
+
+/// FREESTYLE's rows' separators (nodes 100 + k) and the settings' rows (TRAINING DUMMY, COUNTER ATTACK, COMMAND
+/// CAPTURE, ATTACK DATA, HIT ANALYSIS: their value nodes 500 + k), each value's picture and help line (file 11).
+const PAUSE_ROWS: usize = 10;
+const SETTING_ROWS: [usize; 5] = [3, 4, 5, 6, 7];
+const VALUES: [&[(i32, usize)]; 5] = [
+    &[(18, 3), (20, 4), (21, 5), (22, 6), (23, 7), (24, 8), (25, 9), (26, 10), (27, 11), (28, 12), (29, 13)],
+    &[(19, 14), (30, 50)],
+    &[(19, 15), (30, 51)],
+    &[(19, 16), (31, 17), (32, 18)],
+    &[(19, 19), (30, 52)],
+];
+/// The other rows' help lines: MODE SELECT, CANCEL, COMMAND LIST, CHARACTER SELECT, RETURN TO MODE SELECT.
+const ROW_HELP: [(usize, usize); 5] = [(0, 0), (1, 1), (2, 2), (8, 20), (9, 21)];
+/// The values' green (PCSX2, by eye) and the COMMAND LIST page's rows on it.
+const VALUE: [f32; 4] = [0.08, 0.75, 0.08, 0.5];
+const LIST_ROWS: usize = 4;
+
+impl Front {
+    /// Where the CPU's parameters are read from (0x1C30E8): the game's mode (0x2A9878: the attract demo 1, STORY BATTLE
+    /// 4 by its fight +0x44, TIME ATTACK 5 at one level, PRACTICE 7, else 2), the GAME DIFFICULTY and the match up the
+    /// ladder (+0x30).
+    /// shortcut: the mode numbers of STORY BATTLE and TIME ATTACK are read from 0x1C30E8's cases, not seen in RAM;
+    /// upgrade with a PCSX2 check of 0x35A51C in each mode
+    pub fn cpu_level(&self, mode: Mode) -> kumite_sim::t4::cpu::Level {
+        let mode = match mode {
+            Mode::Demo => 1,
+            Mode::Story => 4,
+            Mode::TimeAttack => 5,
+            Mode::Practice => 7,
+            Mode::Arcade | Mode::Vs => 2,
+        };
+        kumite_sim::t4::cpu::Level { mode, difficulty: self.progress.difficulty, stage: self.ladder.as_ref().map_or(0, |l| l.at) }
+    }
+
+    /// The front end of the pack under the game root `root` (MODE SELECT first) with the save's progress; None without its
+    /// front.json.
+    pub fn load(root: &Path, progress: Option<&Progress>) -> Option<Front> {
+        let doc: Value = kumite_sim::data::load(&root.join("t4/front/front.json")).map_err(|e| log::warn!("Tekken 4's front end: {e:#}")).ok()?;
+        let s = |k: &str| doc[k].as_str().unwrap_or_default().to_string();
+        let manifest: Value = ["t4/manifest.json", "../../t4/manifest.json"].iter().find_map(|f| kumite_sim::data::load(&root.join(f)).ok()).unwrap_or_default();
+        let fighters = ROSTER.iter().map(|name| manifest["fighters"].as_array()?.iter().find(|f| f["name"].as_str() == Some(name))?["id"].as_u64().map(|i| i as usize)).collect::<Vec<_>>();
+        let fighters = if fighters.iter().all(Option::is_none) { Self::fighters_on_disk(root) } else { fighters };
+        let a = Assets {
+            root: root.to_path_buf(),
+            frame: Layout::load(root, &s("frame")),
+            mode: Layout::load(root, &s("mode_select")),
+            select: Layout::load(root, &s("vs_select")),
+            arcade: Layout::load(root, &s("arcade_select")),
+            practice: Layout::load(root, &s("practice_select")),
+            freestyle: Layout::load(root, &s("freestyle")),
+            theater: Layout::load(root, &s("theater")),
+            practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            font: doc["font"].clone(),
+            messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            vs: doc["vs"].clone(),
+            music: doc["music"].clone(),
+            se: kumite_sim::data::load(&root.join("t4/sound/se.json")).unwrap_or_default(),
+            title: doc["title"].as_array().map(|t| t.iter().filter_map(|p| p["file"].as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            story: kumite_sim::data::load(&root.join("t4/story/story.json")).map_err(|e| log::warn!("Tekken 4's STORY BATTLE: {e:#}")).unwrap_or_default(),
+            movies: kumite_sim::data::load(&root.join("t4/video/movies.json")).unwrap_or_default(),
+        };
+        let mut f = Front {
+            a,
+            screen: Screen::Mode { cursor: 0, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(0, 2, 0)], diff: None },
+            prev: [Pad::default(); 2],
+            fighters,
+            open: START | progress.map_or(0, |p| p.earned),
+            progress: progress.cloned().unwrap_or_default(),
+            saved: None,
+            ladder: None,
+            seed: 0x1234_5678,
+            picked: None,
+            done: None,
+            sounds: Vec::new(),
+            music: None,
+            music_new: false,
+            wins: [0; 3],
+            hud: kumite_sim::data::load(&root.join("t4/ui/hud.json")).unwrap_or_default(),
+            movie: None,
+            bg: None,
+            boot: 0,
+            pause: None,
+            practice: [0, 0, 0, 1, 0],
+            theater: None,
+        };
+        f.mode_select();
+        if progress.is_none() {
+            if let Screen::Mode { diff, .. } = &mut f.screen {
+                *diff = Some(1);
+            }
+        }
+        Some(f)
+    }
+
+    /// The fighters by their files when the manifest is not beside the root: the roster's own order of the move lists'
+    /// names (`t4/fighters/NN.json` `name`).
+    fn fighters_on_disk(root: &Path) -> Vec<Option<usize>> {
+        let names: Vec<(usize, String)> = (0..32)
+            .filter_map(|i| {
+                let v: Value = kumite_sim::data::load(&root.join(format!("t4/fighters/{i:02}.json"))).ok()?;
+                Some((i, v["name"].as_str()?.to_string()))
+            })
+            .collect();
+        ROSTER.iter().map(|n| names.iter().find(|(_, m)| m == n).map(|(i, _)| *i)).collect()
+    }
+
+    /// Back to MODE SELECT (STORY BATTLE under the cursor).
+    pub fn mode_select(&mut self) {
+        self.screen = Screen::Mode { cursor: 0, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(0, 2, 0)], diff: None };
+        (self.music, self.music_new, self.bg) = (None, true, None);
+    }
+
+    /// The title, its movie looping (none where the pack has no IPU movies: the pictures on black).
+    fn title(&mut self) {
+        self.screen = Screen::Title { frame: 0 };
+        self.bg = crate::movie::Movie::load(&self.a.root.join("t4/front"), TITLE_MOVIE).map_err(|e| log::warn!("Tekken 4's title: {e:#}")).ok();
+        if let Some(m) = self.bg.as_mut() {
+            m.looped = true;
+        }
+        (self.music, self.music_new) = (None, true);
+    }
+
+    /// The attract demo (PCSX2: its VS screen, then the CPU on both sides, two fighters and an arena drawn at random from the
+    /// open ones).
+    fn demo(&mut self) {
+        let open: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| self.open & 1 << r != 0 && self.fighters.get(r).copied().flatten().is_some()).collect();
+        let (a, b) = (self.rand(open.len()), self.rand(open.len()));
+        let rosters = [open.get(a).copied().unwrap_or(0), open.get(b).copied().unwrap_or(0)];
+        let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
+        let st = STAGES[self.rand(STAGES.len())].0;
+        // (its VS screen first: PCSX2, Get Ready for the Next Battle)
+        let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
+        self.picked = Some(Choice { mode: Mode::Demo, rosters, fighters, buttons: [1, 2], stage: 200 + st, area });
+        self.screen = Screen::Vs { rosters, frame: 0, leave: None };
+        self.bg = None;
+    }
+
+    /// Did the last step change the music?
+    pub fn music_changed(&self) -> bool {
+        self.music_new
+    }
+
+    /// After a match: VS and PRACTICE the select again (`winner` its side, None a draw); ARCADE won the ladder's next
+    /// match, lost CONTINUE?.
+    pub fn after_match(&mut self, mode: Mode, winner: Option<usize>, last: [usize; 2]) {
+        // (the demo over: the title again; a button pressed in it: MODE SELECT, by the app)
+        if mode == Mode::Demo {
+            return self.title();
+        }
+        if mode == Mode::Story && winner == Some(0) {
+            return self.story_next();
+        }
+        if mode.ladder() {
+            match self.ladder.as_mut() {
+                Some(l) if winner == Some(0) && l.at + 1 < l.fights.len() => {
+                    l.at += 1;
+                    self.arcade_vs();
+                }
+                // the ladder cleared (0x1E8E98 / 0x1E8FC8): the character's first clear opens the next fighter
+                // shortcut: what follows the clear (scene 9) is MODE SELECT here; upgrade from a PCSX2 clear
+                Some(l) if winner == Some(0) => {
+                    let (player, time, timed) = (l.player, l.time, l.mode == Mode::TimeAttack);
+                    self.ladder = None;
+                    // shortcut: the record's name entry and the RESULTS screen (file 1409) are left out; upgrade from 0x1FC230
+                    let record = timed && self.progress.record(player, time).is_some();
+                    if self.progress.clear(player) || record {
+                        self.open = START | self.progress.earned;
+                        self.saved = Some(self.progress.clone());
+                    }
+                    self.mode_select();
+                }
+                _ => self.screen = Screen::Continue { count: CONTINUE, over: None },
+            }
+            return;
+        }
+        if mode == Mode::Vs {
+            self.wins[winner.unwrap_or(2)] += 1;
+        }
+        let cell = |r: usize| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9);
+        self.select(mode, [cell(last[0]), cell(last[1])]);
+    }
+
+    /// PRACTICE's START: the pause menu over the frozen fight, on MODE SELECT; `rows`: P1's COMMAND LIST (name, command).
+    pub fn open_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>) {
+        self.pause = Some(Pause { cursor: 0, frame: 0, rows, roster, list: None });
+        // (the START that opened it is held)
+        self.prev = [Pad { start: true, ..Pad::default() }, Pad::default()];
+        self.se(10);
+    }
+
+    /// The pause menu's step: up / down the rows, left / right the settings, a button the row's own, START back.
+    pub fn step_pause(&mut self, pads: [Pad; 2]) -> Option<PauseAction> {
+        let hit = |f: fn(&Pad) -> bool| f(&pads[0]) && !f(&self.prev[0]);
+        let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
+        let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
+        self.prev = pads;
+        self.sounds.clear();
+        let mut se = None;
+        let mut out = None;
+        if let Some(p) = self.pause.as_mut() {
+            p.frame += 1;
+            match p.list.as_mut() {
+                // the COMMAND LIST page: up / down a row, left / right four, a button or START back to the menu
+                Some(top) => {
+                    let last = p.rows.len().saturating_sub(1);
+                    // (left / right a page of four)
+                    if up || down || left || right {
+                        *top = if up {
+                            top.saturating_sub(1)
+                        } else if down {
+                            (*top + 1).min(last)
+                        } else if left {
+                            top.saturating_sub(LIST_ROWS)
+                        } else {
+                            (*top + LIST_ROWS).min(last)
+                        };
+                        se = Some(11);
+                    } else if ok || back || start {
+                        p.list = None;
+                        se = Some(8);
+                    }
+                }
+                None => {
+                    if up || down {
+                        p.cursor = (p.cursor + if up { PAUSE_ROWS - 1 } else { 1 }) % PAUSE_ROWS;
+                        se = Some(11);
+                    } else if left || right {
+                        if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor) {
+                            let n = VALUES[k].len();
+                            self.practice[k] = (self.practice[k] + if left { n - 1 } else { 1 }) % n;
+                            se = Some(11);
+                        }
+                    } else if start || back {
+                        out = Some(PauseAction::Resume);
+                    } else if ok {
+                        out = match p.cursor {
+                            1 => Some(PauseAction::Resume),
+                            2 => {
+                                p.list = Some(0);
+                                None
+                            }
+                            8 => Some(PauseAction::CharacterSelect),
+                            9 => Some(PauseAction::ModeSelect),
+                            _ => None,
+                        };
+                        se = Some(10);
+                    }
+                }
+            }
+        }
+        if let Some(id) = se {
+            self.se(id);
+        }
+        if out.is_some() {
+            self.pause = None;
+        }
+        out
+    }
+
+    /// The pause menu over the frozen fight (PCSX2: the arena dimmed, the frame's bars and logo, FREESTYLE's rows with
+    /// the cursor's arrow and pulsing bar, the settings' values in green, the row's help line).
+    /// shortcut: the menu's 17-frame intro, the COMMAND LIST page's button pictures and portrait are left out (the
+    /// commands as text); upgrade from 0x1A9B60 / 0x24BAA8
+    pub fn draw_pause(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Some(p) = &self.pause else { return };
+        let a = &self.a;
+        let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        fill(painter, v, [0, 0, 0], 76.0 / 128.0);
+        for id in [2, 3, 4, 6] {
+            s(&a.frame, id, Look { color: (id == 3).then_some(BAR), ..Look::default() });
+        }
+        let l = &a.freestyle;
+        if let Some(cursor) = p.list {
+            return self.draw_command_list(painter, v, art, p, cursor);
+        }
+        s(l, 5, Look::default());
+        s(l, 7, Look::default());
+        let pulse = ((p.frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
+        let sep_y = |r: usize| l.nodes.get(&(100 + r as i32)).map_or(0.0, |n| n.m[3][1]);
+        if let Some(hl) = l.nodes.get(&110) {
+            s(l, 110, Look { dy: -(sep_y(p.cursor) + 3.0) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
+        }
+        for r in 0..PAUSE_ROWS {
+            s(l, 100 + r as i32, Look::default());
+            s(l, 200 + r as i32, Look { color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
+        }
+        for (k, b) in [1, 2, 8, 9].iter().enumerate() {
+            s(l, 400 + k as i32, Look { alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
+        }
+        if let Some(arrow) = l.nodes.get(&300) {
+            s(l, 300, Look { dy: -(sep_y(p.cursor) + 11.0) + arrow.m[3][1], ..Look::default() });
+        }
+        for (k, &row) in SETTING_ROWS.iter().enumerate() {
+            let (pic, _) = VALUES[k][self.practice[k].min(VALUES[k].len() - 1)];
+            s(l, 500 + k as i32, Look { image: Some(pic), color: Some(if row == p.cursor { SEL } else { VALUE }), ..Look::default() });
+        }
+        let help = match SETTING_ROWS.iter().position(|&r| r == p.cursor) {
+            Some(k) => VALUES[k][self.practice[k].min(VALUES[k].len() - 1)].1,
+            None => ROW_HELP.iter().find(|h| h.0 == p.cursor).map_or(0, |h| h.1),
+        };
+        // (its box 24 lower than MODE SELECT's: PCSX2)
+        self.text(painter, v, art, a.practice_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
+    }
+
+    /// The COMMAND LIST page (0x1AB240 / 0x24BAA8 / 0x24C6F0, entry 18's nodes): its title, the counter (the cursor's row
+    /// in orange, the count in white: the frame's digit pictures), P1's face in its frame and name, four rows 78 apart
+    /// from y 80 (the name from (196, y + 2), the command's pictures ending at (596, y + 75)), the cursor's row brighter,
+    /// the cursor riding the third row with one row more below, the help line.
+    /// shortcut: the panel's colours and the separators are by eye on PCSX2 (t4eng10's), the name plate is the HUD's;
+    /// upgrade from 0x24C6F0's draw
+    fn draw_command_list(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, p: &Pause, cursor: usize) {
+        let a = &self.a;
+        let f = &a.frame;
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, f, id, look);
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| painter.rect_filled(egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), 0.0, c);
+        // (its title bar gold, PCSX2)
+        s(3, Look { color: Some([0.47, 0.43, 0.16, 0.5]), ..Look::default() });
+        s(6, Look::default());
+        s(5, Look::default());
+        // (the panel, red as P1's)
+        rect(23.0, 77.0, 617.0, 391.0, Color32::from_rgba_unmultiplied(150, 30, 30, 110));
+        let n = p.rows.len();
+        let top = cursor.saturating_sub(2).min(n.saturating_sub(LIST_ROWS));
+        for (k, (name, cmd)) in p.rows.iter().enumerate().skip(top).take(LIST_ROWS) {
+            let y = 80.0 + 78.0 * (k - top) as f32;
+            if k == cursor {
+                rect(23.0, y - 3.0, 617.0, y + 75.0, Color32::from_rgba_unmultiplied(200, 50, 50, 90));
+            }
+            rect(184.0, y + 74.0, 617.0, y + 75.5, Color32::from_rgba_unmultiplied(230, 230, 230, 150));
+            self.text(painter, v, art, name, 196.0, y + 2.0);
+            let w = self.command_width(cmd);
+            self.text(painter, v, art, cmd, 596.0 - w, y + 50.0);
+        }
+        // the counter: the cursor's row and the count, three digits each
+        s(330, Look::default());
+        let digit = |d: usize| if d == 0 { 12 } else { 13 + d as i32 };
+        for (k, id) in [333, 332, 331].into_iter().enumerate() {
+            s(id, Look { image: Some(digit((cursor + 1) / 10usize.pow(2 - k as u32) % 10)), ..Look::default() });
+        }
+        s(337, Look::default());
+        for (k, id) in [336, 335, 334].into_iter().enumerate() {
+            s(id, Look { image: Some(digit(n / 10usize.pow(2 - k as u32) % 10)), ..Look::default() });
+        }
+        // P1's face (the VS select's cell picture) in its frame, its name plate under it
+        if let Some(cell) = p.roster.and_then(|r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
+            s(200, Look::default());
+            if let Some(n) = f.nodes.get(&201) {
+                let (x, y) = (320.0 + n.m[3][0], 224.0 - n.m[3][1]);
+                sprite_picture(painter, v, art, &a.root, &a.select, 3 + cell as i32, [x - 28.0, y - 25.5, x + 28.0, y + 25.5]);
+            }
+        }
+        if let Some(plate) = p.roster.and_then(|r| self.hud["plate_of_roster"][r].as_u64()).and_then(|k| self.hud["plates"][k as usize]["file"].as_str()) {
+            quad(painter, v, art, &a.root, Some((plate, [128.0, 18.0])), [[40.0, 195.0], [168.0, 195.0], [40.0, 213.0], [168.0, 213.0]], [0.0, 0.0, 128.0, 18.0], [128.0; 3], 1.0, "alpha");
+        }
+        s(7, Look::default());
+        let help = a.command_messages.first().map_or("", String::as_str);
+        self.text(painter, v, art, help, 320.0 - self.command_width(help) / 2.0, 403.0);
+    }
+
+    /// A command's width: its pictures' advances (0xF0 xx) and its glyphs'.
+    fn command_width(&self, cmd: &str) -> f32 {
+        let f = &self.a.font;
+        let mut w = 0.0;
+        let mut it = cmd.chars();
+        while let Some(c) = it.next() {
+            w += if u32::from(c) == 0xF0 {
+                let code = it.next().map_or(0, u32::from);
+                let t = match code {
+                    0x54..=0x63 => 0,
+                    0x40..=0x4F | 0x74 | 0x75 => 1,
+                    0x64..=0x67 => 2,
+                    0x76 => 3,
+                    0x77 => 4,
+                    _ => continue,
+                };
+                f["icon_sizes"][t][0].as_f64().unwrap_or(0.0) as f32
+            } else if c == ' ' {
+                8.0
+            } else {
+                f["advance"][u32::from(c) as usize].as_f64().unwrap_or(0.0) as f32
+            };
+        }
+        w
+    }
+
+    /// Is this screen drawn over the lost match (CONTINUE?, GAME OVER: PCSX2, the loser in its lose move)?
+    pub fn over_fight(&self) -> bool {
+        matches!(self.screen, Screen::Continue { .. })
+    }
+
+    /// A won ladder match's fought frames to its total.
+    pub fn add_time(&mut self, frames: u32) {
+        if let Some(l) = self.ladder.as_mut() {
+            l.time += frames;
+        }
+    }
+
+    /// TIME ATTACK's line over the fight (PCSX2): the stage and the total so far.
+    /// STORY BATTLE's too (PCSX2 t4eng11: its stage, the total and STORY BATTLE).
+    pub fn time_attack(&self) -> Option<(usize, u32, &'static str)> {
+        let label = |m: Mode| match m {
+            Mode::TimeAttack => Some("TIME ATTACK"),
+            Mode::Story => Some("STORY BATTLE"),
+            _ => None,
+        };
+        self.ladder.as_ref().and_then(|l| Some((l.at + 1, l.time, label(l.mode)?)))
+    }
+
+    /// The line over P2's side during CONTINUE? (PCSX2: PLEASE WAIT in ARCADE, the mode's name in STORY BATTLE).
+    pub fn continue_label(&self) -> Option<&'static str> {
+        self.over_fight().then(|| if self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Story) { "STORY BATTLE" } else { "PLEASE WAIT" })
+    }
+
+    /// A number below `n` from the front end's seed (a 32-bit LCG).
+    fn rand(&mut self, n: usize) -> usize {
+        self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (self.seed >> 16) as usize % n.max(1)
+    }
+
+    /// A new ARCADE ladder for `player` (0x1E7240): seven opponents drawn from the roster the pack has (not the player,
+    /// not the boss), each match's stage from its list not played yet, the boss last.
+    fn new_ladder(&mut self, mode: Mode, player: usize, button: u8) -> Ladder {
+        let mut pool: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| r != player && r != BOSS && self.fighters.get(r).copied().flatten().is_some()).collect();
+        let mut fights = Vec::new();
+        for list in LADDER {
+            let open: Vec<usize> = list.iter().copied().filter(|st| !fights.iter().any(|f: &(usize, usize)| f.1 == *st)).collect();
+            let st = open.get(self.rand(open.len())).copied().unwrap_or(list[0]);
+            let k = self.rand(pool.len());
+            let opp = if pool.is_empty() { player } else { pool.remove(k) };
+            fights.push((opp, st));
+        }
+        let boss = if self.fighters.get(BOSS).copied().flatten().is_some() { BOSS } else { player };
+        fights.push((boss, FINAL_STAGE));
+        Ladder { mode, player, button, fights, at: 0, time: 0, story: None }
+    }
+
+    /// The VS screen of the ladder's match now (STAGE n, FINAL STAGE).
+    fn arcade_vs(&mut self) {
+        let Some(l) = self.ladder.as_ref() else { return self.mode_select() };
+        let Some(&(opp, st)) = l.fights.get(l.at) else { return self.mode_select() };
+        let rosters = [l.player, opp];
+        let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
+        let (mode, button) = (l.mode, l.button);
+        let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
+        self.picked = Some(Choice { mode, rosters, fighters, buttons: [button, 1], stage: 200 + st, area });
+        self.screen = Screen::Vs { rosters, frame: 0, leave: None };
+        (self.music, self.music_new) = (None, true);
+        self.se(0xD4);
+        self.se(0xD5);
+    }
+
+    /// A STORY BATTLE for `player` (0x2B8E60 by the slot's story index, 0x30E100 + 0x14): each fight's opponent its
+    /// record's (block, costume mask) or a block drawn at random from the ones not met yet (not the player's, the boss's
+    /// or the record's excluded ones), its stage the record's or ARCADE's ladder's; the last fight the boss on the final
+    /// stage unless the record says otherwise.
+    /// shortcut: the record's costumes (the player's and the opponents' masks) are left out: the first costume each
+    fn new_story(&mut self, player: usize) -> Ladder {
+        let st = self.a.story.clone();
+        let num = |v: &Value| v.as_u64().map(|n| n as usize);
+        let me = self.fighters.get(player).copied().flatten().unwrap_or(0);
+        let index = num(&st["story_of_slot"][4 * me]).unwrap_or(0);
+        let rec = &st["stories"][index];
+        let list = |k: &str| rec[k].as_array().cloned().unwrap_or_default();
+        let scripts: Vec<Vec<u8>> = list("scripts").iter().map(|s| s.as_array().map(|b| b.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect()).unwrap_or_default()).collect();
+        // (a block's character: its first slot / 4, then its roster index)
+        let fighters = self.fighters.clone();
+        let roster_of_block = |b: usize| -> Option<usize> {
+            let c = num(&st["blocks"][b][0])? / 4;
+            fighters.iter().position(|f| *f == Some(c))
+        };
+        let boss_block = num(&st["boss_block"]).unwrap_or(13);
+        let fixed = |k: &str, fight: usize| list(k).iter().find(|e| num(&e[0]) == Some(fight)).cloned();
+        let excluded: Vec<usize> = list("excluded").iter().filter_map(num).collect();
+        let mut pool: Vec<usize> = (0..19).filter(|&b| b != boss_block && !excluded.contains(&b) && roster_of_block(b).is_some_and(|r| r != player)).collect();
+        pool.retain(|&b| roster_of_block(b) != Some(player));
+        let n = scripts.len().max(1);
+        let mut fights = Vec::new();
+        for f in 0..n {
+            let last = f + 1 == n;
+            let opp = match fixed("opponents", f) {
+                Some(e) => num(&e[1]).and_then(roster_of_block),
+                None if last => roster_of_block(boss_block),
+                None => {
+                    let k = self.rand(pool.len());
+                    (!pool.is_empty()).then(|| pool.remove(k)).and_then(roster_of_block)
+                }
+            };
+            let stage = match fixed("stages", f) {
+                Some(e) => num(&e[1]).unwrap_or(FINAL_STAGE),
+                None if last => FINAL_STAGE,
+                None => {
+                    let list = LADDER.get(f % LADDER.len()).copied().unwrap_or(&[0]);
+                    let open: Vec<usize> = list.iter().copied().filter(|st| !fights.iter().any(|x: &(usize, usize)| x.1 == *st)).collect();
+                    open.get(self.rand(open.len())).copied().unwrap_or(list[0])
+                }
+            };
+            // (Stage L, 11, is not in the pack: Hon-Maru stands in as for ARCADE)
+            let stage = if stage == 11 { FINAL_STAGE } else { stage };
+            fights.push((opp.unwrap_or(player), stage));
+        }
+        let story = Story { scripts, pages: list("pages").iter().filter_map(num).collect(), movies: list("movies").iter().filter_map(num).collect(), step: 0 };
+        Ladder { mode: Mode::Story, player, button: 1, fights, at: 0, time: 0, story: Some(story) }
+    }
+
+    /// STORY BATTLE's next step (0x1E5xxx's script): a page set, the VS screen and the fight, a movie; past this fight's
+    /// script the next fight's; past the last the story is over (a clear as ARCADE's), MODE SELECT.
+    fn story_next(&mut self) {
+        if self.theater.is_some() {
+            return self.theater_next();
+        }
+        let Some(l) = self.ladder.as_mut() else { return self.mode_select() };
+        let Some(st) = l.story.as_mut() else { return self.mode_select() };
+        loop {
+            let Some(script) = st.scripts.get(l.at) else {
+                let player = l.player;
+                self.ladder = None;
+                if self.progress.clear(player) {
+                    self.open = START | self.progress.earned;
+                    self.saved = Some(self.progress.clone());
+                }
+                return self.mode_select();
+            };
+            let Some(&op) = script.get(st.step) else {
+                (l.at, st.step) = (l.at + 1, 0);
+                continue;
+            };
+            st.step += 1;
+            match op {
+                0x19 => {
+                    let Some(set) = st.pages.pop_front() else { continue };
+                    self.screen = Screen::Pages { set, sub: 0, frame: 0 };
+                    let bgm = self.a.story["pages"][set]["bgm"].as_u64().unwrap_or(40);
+                    self.music = self.a.story["music"][bgm.to_string()].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
+                    self.music_new = true;
+                    self.page_voice(set, 0);
+                    return;
+                }
+                0x04 => return self.arcade_vs(),
+                0x1D => {
+                    let Some(m) = st.movies.pop_front() else { continue };
+                    self.movie = Some(m);
+                    if self.progress.movies & 1 << m == 0 {
+                        self.progress.movies |= 1 << m;
+                        self.saved = Some(self.progress.clone());
+                    }
+                    self.screen = Screen::StoryStep;
+                    (self.music, self.music_new) = (None, true);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Page set `set`'s narration of sub-page `sub`, if it has one.
+    fn page_voice(&mut self, set: usize, sub: usize) {
+        if let Some(f) = self.a.story["pages"][set]["voice"][sub].as_str() {
+            self.sounds.push(Sound { file: self.a.root.join(f), volume: 1.0, speed: 1.0, voice: None, loop_at: None });
+        }
+    }
+
+    /// A page's frames: each line in its 150-frame slot (fading in over 50), the first blank line 75 more, then 30 frames
+    /// after its narration (300 without), then its fade out (0x249B50..).
+    fn page_frames(&self, set: usize, sub: usize) -> (Vec<u32>, u32) {
+        let t = &self.a.story["timing"];
+        let n = |k: &str, d: u64| t[k].as_u64().unwrap_or(d) as u32;
+        let (fade, line, blank) = (n("fade", 90), n("line", 150), n("blank", 75));
+        let text = self.a.story["pages"][set]["text"][sub].as_str().unwrap_or("");
+        let mut at = fade;
+        let mut starts = Vec::new();
+        let mut blanked = false;
+        for l in text.split('\n') {
+            starts.push(at);
+            if l.trim().is_empty() {
+                if !blanked && !starts.is_empty() {
+                    at += blank;
+                    blanked = true;
+                }
+            } else {
+                at += line;
+                blanked = false;
+            }
+        }
+        // (the narration's length from its FLAC's STREAMINFO: samples / rate)
+        let voice = self.a.story["pages"][set]["voice"][sub].as_str().and_then(|f| kumite_fs::read(&self.a.root.join(f)).ok()).and_then(|b| {
+            let si = b.get(18..26)?;
+            let rate = (u32::from(si[0]) << 12) | (u32::from(si[1]) << 4) | (u32::from(si[2]) >> 4);
+            let samples = (u64::from(si[3] & 0xF) << 32) | u64::from(u32::from_be_bytes([si[4], si[5], si[6], si[7]]));
+            (rate > 0).then(|| (samples * 60 / u64::from(rate)) as u32)
+        });
+        let end = match voice {
+            Some(v) => at.max(fade + v) + n("after_voice", 30),
+            None => at + n("no_voice", 300),
+        };
+        (starts, end)
+    }
+
+    /// THEATER's cell `c` (the select's grid: cell 8 the openings, else a fighter's story): its rows by button, each its
+    /// kind (0 prologue, 1 epilogue, 2 movie) and what it shows; a story's once one of its movies was seen.
+    /// shortcut: the cells' lists by the stories' (`story.json`), not Europe's table (NTSC 0x312AC0 not located), and a
+    /// story's rows open by its movies seen; upgrade from the PAL table.
+    fn theater_rows(&self, c: usize) -> Vec<(u8, Vec<Show>)> {
+        if c == RANDOM_CELL {
+            return (0..2).map(|m| (2, vec![Show::Movie(m)])).collect();
+        }
+        let num = |v: &Value| v.as_u64().map(|n| n as usize);
+        let Some(slot) = CELL_ROSTER.get(c).copied().flatten().and_then(|r| self.fighters.get(r).copied().flatten()) else { return Vec::new() };
+        let st = &self.a.story;
+        let Some(rec) = num(&st["story_of_slot"][4 * slot]).map(|i| &st["stories"][i]) else { return Vec::new() };
+        let list = |k: &str| rec[k].as_array().map(|a| a.iter().filter_map(num).collect::<Vec<_>>()).unwrap_or_default();
+        let (pages, movies) = (list("pages"), list("movies"));
+        if !movies.iter().any(|&m| self.progress.movies & 1 << m != 0) {
+            return Vec::new();
+        }
+        let mut rows: Vec<(u8, Vec<Show>)> = pages.first().map(|&p| (0, vec![Show::Pages(p)])).into_iter().collect();
+        if pages.len() > 1 {
+            rows.push((1, pages[1..].iter().map(|&p| Show::Pages(p)).collect()));
+        }
+        rows.extend(movies.iter().map(|&m| (2, vec![Show::Movie(m)])));
+        rows.truncate(4);
+        rows
+    }
+
+    /// THEATER's next show of its command list (0x210000), else THEATER again at its cell.
+    fn theater_next(&mut self) {
+        let Some((cell, q)) = self.theater.as_mut() else { return self.mode_select() };
+        match q.pop_front() {
+            Some(Show::Pages(set)) => {
+                self.screen = Screen::Pages { set, sub: 0, frame: 0 };
+                let bgm = self.a.story["pages"][set]["bgm"].as_u64().unwrap_or(40);
+                self.music = self.a.story["music"][bgm.to_string()].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
+                self.music_new = true;
+                self.page_voice(set, 0);
+            }
+            Some(Show::Movie(m)) => {
+                self.movie = Some(m);
+                self.screen = Screen::StoryStep;
+                (self.music, self.music_new) = (None, true);
+            }
+            None => {
+                self.screen = Screen::Theater { row: 0, cell: Some(*cell), open: 0, frame: 0 };
+                self.theater = None;
+                (self.music, self.music_new) = (None, true);
+            }
+        }
+    }
+
+    /// The subtitles of movie `m` (`t4/video/movies.json`): (first picture, one past the last, layout flags, text).
+    pub fn subtitles(&self, m: usize) -> Vec<(u32, u32, u16, String)> {
+        let Some(doc) = self.a.movies.as_array().and_then(|d| d.iter().find(|x| x["movie"].as_u64() == Some(m as u64))) else { return Vec::new() };
+        let n = |v: &Value| v.as_u64().unwrap_or(0);
+        doc["subtitles"].as_array().into_iter().flatten().map(|c| (n(&c["start"]) as u32, n(&c["end"]) as u32, n(&c["flags"]) as u16, c["text"].as_str().unwrap_or("").to_string())).collect()
+    }
+
+    fn select(&mut self, mode: Mode, cells: [usize; 2]) {
+        self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, phase: 0, since: 0 }), stage: None, frame: 0, exit: None };
+        // (the 3D select's sky: file 246's IPU movie)
+        self.bg = (mode != Mode::Vs).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
+        if let Some(m) = self.bg.as_mut() {
+            m.looped = true;
+        }
+        self.music = self.a.music["select_2p"]["file"].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
+        self.music_new = true;
+    }
+
+    fn se(&mut self, id: u16) {
+        if let Some((f, v)) = self.a.se.get(&id.to_string()) {
+            self.sounds.push(Sound { file: self.a.root.join(f), volume: *v, speed: 1.0, voice: None, loop_at: None });
+        }
+    }
+
+    /// One frame with the two pads; `cpu`: no one at P2's (it takes P1's choice's steps with P1).
+    pub fn step(&mut self, pads: [Pad; 2], cpu: bool) {
+        self.sounds.clear();
+        self.music_new = false;
+        let hit = |k: usize, f: fn(&Pad) -> bool| f(&pads[k]) && !f(&self.prev[k]);
+        let ok = [0, 1].map(|k| hit(k, |p| p.buttons & 1 != 0 || p.start));
+        let alt = [0, 1].map(|k| hit(k, |p| p.buttons & 2 != 0));
+        let up = [0, 1].map(|k| hit(k, |p| p.up));
+        let down = [0, 1].map(|k| hit(k, |p| p.down));
+        let left = [0, 1].map(|k| hit(k, |p| p.left));
+        let right = [0, 1].map(|k| hit(k, |p| p.right));
+        let back = [0, 1].map(|k| hit(k, |p| p.buttons & 4 != 0));
+        let start = hit(0, |p| p.start);
+        let face = hit(0, |p| p.buttons & 0xF != 0);
+        // (THEATER's rows by button as its panel draws them: circle, cross, square, triangle)
+        let pressed = [8u8, 4, 1, 2].iter().position(|&b| pads[0].buttons & b != 0 && self.prev[0].buttons & b == 0);
+        self.seed = self.seed.wrapping_add(1);
+        let ok = if cpu { [ok[0], ok[0]] } else { ok };
+        self.prev = pads;
+        // (the boot's namco logo, then the opening)
+        if self.boot < BOOT {
+            self.boot += 1;
+            if self.boot == BOOT {
+                self.movie = Some(OPENING);
+            }
+            return;
+        }
+        let mut se = vec![];
+        if let Some(m) = self.bg.as_mut() {
+            m.tick();
+        }
+        // (the attract demo's VS screen: START or a button to MODE SELECT)
+        if matches!(self.screen, Screen::Vs { .. }) && self.picked.as_ref().is_some_and(|c| c.mode == Mode::Demo) && (ok[0] || start) {
+            self.picked = None;
+            return self.mode_select();
+        }
+        // STORY BATTLE's pages (0x249B50..): circle held twenty times as fast, START skips the set
+        if let Screen::Pages { set, sub, frame, .. } = self.screen {
+            let fast = pads[0].buttons & 1 != 0;
+            let fade = self.a.story["timing"]["fade"].as_u64().unwrap_or(90) as u32;
+            let (_, end) = self.page_frames(set, sub);
+            let count = self.a.story["pages"][set]["count"].as_u64().unwrap_or(1) as usize;
+            let frame = frame + if fast { 20 } else { 1 };
+            if start {
+                return self.story_next();
+            }
+            if frame >= end + fade {
+                if sub + 1 < count {
+                    self.screen = Screen::Pages { set, sub: sub + 1, frame: 0 };
+                    self.page_voice(set, sub + 1);
+                    return;
+                }
+                return self.story_next();
+            }
+            self.screen = Screen::Pages { set, sub, frame };
+            return;
+        }
+        if matches!(self.screen, Screen::StoryStep) {
+            return self.story_next();
+        }
+        // THEATER (theater.js's 0x213518): the left menu's rows up / down; MOVIE opens the grid, EXIT or cross back to
+        // MODE SELECT; in the grid the cursor moves over the 4 x 5 cells (left of the first column back to the menu), a
+        // button plays its row's command list
+        // shortcut: MUSIC and REPLAY only sound (not modelled, as t4conv's); EMBU rows are not offered
+        if let Screen::Theater { row, cell, open, frame } = self.screen {
+            let (open, frame) = (open.saturating_sub(1), frame + 1);
+            let (row, cell) = match cell {
+                None if up[0] || down[0] => {
+                    self.se(11);
+                    ((row + if up[0] { 3 } else { 1 }) % 4, None)
+                }
+                None if (ok[0] || right[0]) && row == 0 => {
+                    self.se(8);
+                    (row, Some(RANDOM_CELL))
+                }
+                None if back[0] || ok[0] && row == 3 => {
+                    self.se(8);
+                    return self.mode_select();
+                }
+                None if ok[0] => {
+                    self.se(8);
+                    (row, None)
+                }
+                Some(c) if left[0] && c % 4 == 0 || start => {
+                    self.se(8);
+                    (row, None)
+                }
+                Some(c) if up[0] || down[0] || left[0] || right[0] => {
+                    let to = if up[0] {
+                        (c + 16) % 20
+                    } else if down[0] {
+                        (c + 4) % 20
+                    } else if left[0] {
+                        c - 1
+                    } else {
+                        c - c % 4 + (c % 4 + 1).min(3)
+                    };
+                    if to != c {
+                        self.se(11);
+                    }
+                    (row, Some(to))
+                }
+                Some(c) => {
+                    if let Some(shows) = pressed.and_then(|k| self.theater_rows(c).into_iter().nth(k)) {
+                        self.se(9);
+                        self.theater = Some((c, shows.1.into()));
+                        return self.theater_next();
+                    }
+                    (row, Some(c))
+                }
+                None => (row, None),
+            };
+            self.screen = Screen::Theater { row, cell, open, frame };
+            return;
+        }
+        match &mut self.screen {
+            Screen::Mode { cursor, frame, open, phase, idle, leave, pics, diff } => {
+                // (0x24CF44 / 0x27D6FC: the open counter and the rows' delays; the pulse pi / 40 a frame)
+                *frame += 1;
+                *open = open.saturating_sub(1);
+                *phase += std::f32::consts::PI / 40.0;
+                if *phase > std::f32::consts::PI {
+                    *phase -= std::f32::consts::TAU;
+                }
+                *idle += 1;
+                for p in pics.iter_mut() {
+                    p.2 += 1;
+                }
+                pics.retain(|p| p.1 != 0 || p.2 <= 8);
+                for p in pics.iter_mut().filter(|p| p.1 == 1 && p.2 >= 10) {
+                    p.1 = 2;
+                }
+                if let Some(n) = leave {
+                    *n += 1;
+                    if *n >= 30 {
+                        self.ladder = None;
+                        let mode = match ITEMS[*cursor].0 {
+                            "STORY BATTLE" => Mode::Story,
+                            "ARCADE" => Mode::Arcade,
+                            "TIME ATTACK" => Mode::TimeAttack,
+                            "PRACTICE" => Mode::Practice,
+                            _ => Mode::Vs,
+                        };
+                        self.select(mode, [9, 10]);
+                    }
+                    return;
+                }
+                // the first boot's prompt (0x27D8B0): up / down the row, a button sets it, then the list opens
+                if let Some(d) = diff {
+                    if (up[0] || down[0]) && *frame > 15 {
+                        *d = (*d + if down[0] { 1 } else { 4 }) % 5;
+                        *phase = 0.0;
+                        se.push(11);
+                    } else if ok[0] && *frame > 15 {
+                        self.progress.difficulty = *d;
+                        self.saved = Some(self.progress.clone());
+                        (*diff, *frame, *open, *phase, *idle) = (None, 0, 6, 0.0, 0);
+                        se.push(8);
+                    }
+                    se.into_iter().for_each(|id| self.se(id));
+                    return;
+                }
+                if *idle >= IDLE + IDLE_FADE {
+                    return self.title();
+                }
+                let n = ITEMS.len();
+                let mv = |c: usize, d: isize| -> usize {
+                    let row = if c == n - 1 { 1 } else { c };
+                    (row as isize + d).rem_euclid(n as isize - 1) as usize
+                };
+                let to = if up[0] {
+                    Some(mv(*cursor, -1))
+                } else if down[0] {
+                    Some(mv(*cursor, 1))
+                } else if right[0] && *cursor == 1 {
+                    Some(n - 1)
+                } else if left[0] && *cursor == n - 1 {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(c) = to.filter(|&c| c != *cursor) {
+                    pics.iter_mut().for_each(|p| (p.1, p.2) = (0, 0));
+                    pics.push((c, 1, 0));
+                    (*cursor, *phase, *idle) = (c, 0.0, 0);
+                    se.push(11);
+                } else if ok[0] && *frame > 15 {
+                    // (the modes this front end plays; the others stay)
+                    // shortcut: OPTIONS opens THEATER alone (the movies a story played: the openings always), as a plain list, not
+                    // the PS2's (entry 1113's grid, its pages and EMBU); upgrade from 0x213518 / 0x213930
+                    if ITEMS[*cursor].0 == "OPTIONS" {
+                        se.push(10);
+                        self.screen = Screen::Theater { row: 0, cell: None, open: 6, frame: 0 };
+                        se.into_iter().for_each(|id| self.se(id));
+                        return;
+                    }
+                    let story = ITEMS[*cursor].0 == "STORY BATTLE" && !self.a.story["stories"].is_null();
+                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "PRACTICE") {
+                        se.push(10);
+                        *leave = Some(0);
+                    } else {
+                        se.push(8);
+                    }
+                }
+            }
+            Screen::Select { mode, sides, stage, frame, exit } => {
+                *frame += 1;
+                if let Some(n) = exit {
+                    *n += 1;
+                    if *n >= 47 && mode.ladder() {
+                        // (a continue keeps the ladder's place with the new pick)
+                        let (mode, player) = (*mode, roster_of(&self.fighters, self.open, sides[0].cell, *frame));
+                        match self.ladder.as_mut() {
+                            Some(l) => l.player = player,
+                            None if mode == Mode::Story => {
+                                self.ladder = Some(self.new_story(player));
+                                return self.story_next();
+                            }
+                            None => self.ladder = Some(self.new_ladder(mode, player, 1)),
+                        }
+                        self.arcade_vs();
+                        return;
+                    }
+                    if *n >= 47 {
+                        let rosters = sides.map(|s| roster_of(&self.fighters, self.open, s.cell, *frame));
+                        let st = STAGES[stage.map_or(0, |s| shown_stage(s.0, *frame))].0;
+                        let buttons = [1, 1];
+                        let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
+                        // shortcut: the picker has no areas (its first, the pack's start); upgrade with its up / down
+                        self.picked = Some(Choice { mode: *mode, rosters, fighters, buttons, stage: 200 + st, area: None });
+                        self.screen = Screen::Vs { rosters, frame: 0, leave: None };
+                        (self.music, self.music_new) = (None, true);
+                        se.extend([0xD4, 0xD5]);
+                    }
+                    return;
+                }
+                // (ARCADE: P1's side alone; ARCADE and PRACTICE: no handicap, no session's wins)
+                let sides_on = if mode.ladder() { 1 } else { 2 };
+                let after_pick = if *mode == Mode::Vs { 1 } else { 2 };
+                for k in 0..sides_on {
+                    let s = &mut sides[k];
+                    s.since += 1;
+                    match s.phase {
+                        0 if *frame > 36 => {
+                            // (one step on the 4 x 5 grid, wrapping; a locked cell is passed over in the same direction)
+                            let step = |cell: usize| {
+                                let (c, r) = (cell % 4, cell / 4);
+                                if up[k] {
+                                    c + (r + 4) % 5 * 4
+                                } else if down[k] {
+                                    c + (r + 1) % 5 * 4
+                                } else if left[k] {
+                                    (c + 3) % 4 + r * 4
+                                } else {
+                                    (c + 1) % 4 + r * 4
+                                }
+                            };
+                            let to = (up[k] || down[k] || left[k] || right[k]).then(|| {
+                                let mut t = step(s.cell);
+                                while locked(self.open, t) && t != s.cell {
+                                    t = step(t);
+                                }
+                                t
+                            });
+                            if let Some(t) = to.filter(|&t| t != s.cell) {
+                                s.cell = t;
+                                se.push(8);
+                            } else if ok[k] || alt[k] {
+                                (s.phase, s.since) = (after_pick, 0);
+                                se.push(9);
+                            }
+                        }
+                        1 if ok[k] => {
+                            (s.phase, s.since) = (2, 0);
+                            se.push(9);
+                        }
+                        1 | 2 if back[k] && stage.is_none() => {
+                            (s.phase, s.since) = (s.phase - 1, 0);
+                            se.push(9);
+                        }
+                        _ => {}
+                    }
+                }
+                if mode.ladder() && sides[0].phase == 2 && exit.is_none() {
+                    *exit = Some(0);
+                }
+                // both done: P1 picks the stage (left / right), then the screen fades out
+                if !mode.ladder() && sides.iter().all(|s| s.phase == 2) {
+                    match stage {
+                        None => *stage = Some((RANDOM_STAGE, false)),
+                        Some((i, false)) => {
+                            if left[0] || right[0] {
+                                *i = (*i + if right[0] { 1 } else { RANDOM_STAGE }) % (RANDOM_STAGE + 1);
+                                se.push(8);
+                            } else if ok[0] {
+                                // (RANDOM: the name it shows)
+                                *stage = Some((shown_stage(*i, *frame), true));
+                                se.push(9);
+                            }
+                        }
+                        Some((_, true)) => {
+                            if sides[0].since > 60 || exit.is_none() {
+                                *exit = Some(0);
+                            }
+                        }
+                    }
+                }
+            }
+            Screen::Title { frame } => {
+                *frame += 1;
+                if ok[0] || start {
+                    se.push(10);
+                    self.mode_select();
+                } else if *frame >= TITLE {
+                    self.demo();
+                }
+            }
+            // (handled above)
+            Screen::Pages { .. } | Screen::StoryStep => {}
+            Screen::Theater { .. } => {}
+            Screen::Continue { count, over } => match over {
+                Some(n) => {
+                    *n += 1;
+                    if *n >= GAME_OVER {
+                        self.ladder = None;
+                        self.mode_select();
+                    }
+                }
+                None if start => {
+                    se.push(10);
+                    let cell = |r: usize| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9);
+                    let (mode, player) = self.ladder.as_ref().map_or((Mode::Arcade, 0), |l| (l.mode, l.player));
+                    self.select(mode, [cell(player), 10]);
+                }
+                None => {
+                    // (a face button skips a second once at or below 769)
+                    if face && *count <= 769 {
+                        *count = *count / 110 * 110;
+                    }
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        *over = Some(0);
+                    }
+                }
+            },
+            Screen::Vs { frame, leave, .. } => {
+                // (scene 4: the animation's 106 frames, at least 180 (START after the animation), black over 16 and 15)
+                *frame += 1;
+                if leave.is_none() && *frame >= 106 && (*frame >= 180 || ok[0]) {
+                    *leave = Some(0);
+                }
+                if let Some(n) = leave {
+                    *n += 1;
+                    if *n > 31 {
+                        self.done = self.picked.take();
+                    }
+                }
+            }
+        }
+        se.into_iter().for_each(|id| self.se(id));
+    }
+
+    /// Is a fight wanted (the VS screen's end)?
+    pub fn take(&mut self) -> Option<Choice> {
+        self.done.take()
+    }
+
+    /// This frame's picture.
+    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        // (the PS2's 4:3 screen: what lies past it, the 3D select's turned portraits, is not shown)
+        let painter = &painter.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)));
+        // (CONTINUE? and GAME OVER over the lost match's scene)
+        if !self.over_fight() {
+            fill(painter, v, [0, 0, 0], 1.0);
+        }
+        // (the boot's namco in red at its own size where PCSX2 shows it, fading in and out over 20 frames)
+        if self.boot < BOOT {
+            let k = (self.boot.min(BOOT - self.boot) as f32 / 20.0).min(1.0);
+            if let Some((tex, _)) = self.a.title.get(1).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) {
+                let r = egui::Rect::from_min_max(at(v, 232.0, 210.0), at(v, 448.0, 239.0));
+                let c = |x: f32| (x * k) as u8;
+                painter.image(tex.id(), r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_rgba_unmultiplied(c(181.0), c(34.0), c(37.0), c(255.0)));
+            }
+            return;
+        }
+        match &self.screen {
+            Screen::Mode { .. } => self.draw_mode(painter, v, art),
+            Screen::Select { .. } => self.draw_select(painter, v, art),
+            Screen::Vs { .. } => self.draw_vs(painter, v, art),
+            Screen::Continue { .. } | Screen::StoryStep => {}
+            Screen::Title { .. } => self.draw_title(painter, v, art),
+            Screen::Pages { .. } => self.draw_pages(painter, v, art),
+            Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
+        }
+        if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
+            glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
+        }
+        // (MODE SELECT left alone fades out to the title)
+        if let Screen::Mode { idle, diff: None, leave: None, .. } = &self.screen {
+            fill(painter, v, [0, 0, 0], idle.saturating_sub(IDLE) as f32 / IDLE_FADE as f32);
+        }
+    }
+
+    /// THEATER (theater.js's 0x213930, grid module 0x27F9A8): the frame (smoke, bars, logo, the title sliding in), the left
+    /// menu (separators, labels, the cursor's bar pulsing pi / 40 a frame and its arrow), the grid's 20 cells (dim while the
+    /// menu has the cursor), the cursor's ring (80 x 80, additive, turning pi / 32 and breathing 4 px), and the right
+    /// panel: the cell's picture and its rows' labels.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_theater(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, row: usize, cell: Option<usize>, open: u32, frame: u32) {
+        const SEL_DIM: [f32; 4] = [0.39, 0.1875, 0.0, 0.5];
+        const DIM: [f32; 4] = [0.25, 0.25, 0.25, 0.5];
+        const ROW_Y: [f32; 4] = [96.0, 120.0, 144.0, 168.0];
+        let a = &self.a;
+        let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        let t = |id: i32, look: Look| s(&a.theater, id, look);
+        let k = 1.0 - open as f32 / 6.0;
+        s(&a.frame, 0, Look { color: Some(SMOKE), ..Look::default() });
+        s(&a.frame, 1, Look { color: Some(SMOKE), ..Look::default() });
+        for id in [2, 3, 4] {
+            s(&a.frame, id, Look { sy: Some(k), color: (id == 3).then_some(BAR), ..Look::default() });
+        }
+        if open == 0 {
+            s(&a.frame, 6, Look::default());
+        }
+        let title_x = a.theater.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
+        t(5, Look { dx: title_x * k - 204.0 * (1.0 - k) - title_x, ..Look::default() });
+        // the left menu
+        let menu = cell.is_none();
+        let pulse = ((frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
+        for r in 0..4 {
+            t(1010 + r as i32, Look::default());
+            let c = match (r == row, menu) {
+                (true, true) => SEL,
+                (true, false) => SEL_DIM,
+                (false, true) => NORM,
+                (false, false) => DIM,
+            };
+            t(1020 + r as i32, Look { color: Some(c), ..Look::default() });
+        }
+        if let (true, Some(sep)) = (menu, a.theater.nodes.get(&(1010 + row as i32))) {
+            let y = sep.m[3][1];
+            if let Some(hl) = a.theater.nodes.get(&1000) {
+                t(1000, Look { dy: hl.m[3][1] - (y + 5.0), alpha: Some(0.3 + 0.7 * pulse), ..Look::default() });
+            }
+            if let (Some(ar), true) = (a.theater.nodes.get(&1001), row != 3) {
+                t(1001, Look { dy: ar.m[3][1] - (y + 10.0), ..Look::default() });
+            }
+        }
+        t(2051, Look { alpha: Some(if row == 3 { 2.0 } else { 1.0 }), ..Look::default() });
+        if row != 0 {
+            return;
+        }
+        // the grid
+        let dim = if menu { 0.5 } else { 1.0 };
+        for c in 0..20 {
+            t(100 + c, Look { alpha: Some(dim), ..Look::default() });
+            let col = if menu {
+                DIM
+            } else if Some(c as usize) == cell && c as usize != RANDOM_CELL {
+                [0.656, 0.656, 0.656, 0.5]
+            } else {
+                NORM
+            };
+            t(120 + c, Look { color: Some(col), ..Look::default() });
+        }
+        t(1060, Look::default());
+        t(1061, Look { color: Some(NORM), ..Look::default() });
+        let Some(c) = cell else { return };
+        if let Some(ring) = a.theater.nodes.get(&160).and_then(|n| usize::try_from(n.image).ok()).and_then(|i| a.theater.pictures.get(i)) {
+            let f = frame as f32;
+            let (cx, cy, r) = (236.0 + 56.0 * (c % 4) as f32, 118.0 + 57.0 * (c / 4) as f32, 40.0 + 4.0 * (f * std::f32::consts::PI / 24.0).sin());
+            let (sn, cs) = (f * std::f32::consts::PI / 32.0).sin_cos();
+            let pt = |x: f32, y: f32| [cx + x * cs - y * sn, cy + x * sn + y * cs];
+            quad(painter, v, art, &a.root, Some((&ring.file, ring.size)), [pt(-r, -r), pt(r, -r), pt(-r, r), pt(r, r)], [0.0, 0.0, 80.0, 80.0], [128.0, 64.0, 64.0], 1.0, "additive");
+        }
+        // the right panel: the cell's picture on node 203, then its rows
+        t(202, Look { alpha: Some(dim), ..Look::default() });
+        if let (Some(pic), Some(panel)) = (a.theater.nodes.get(&(120 + c as i32)), a.theater.nodes.get(&203)) {
+            let mut n = panel.clone();
+            n.image = pic.image;
+            for (q, p) in n.verts.iter_mut().zip(pic.verts) {
+                (q.u, q.v) = (p.u, p.v);
+            }
+            let l = Layout { nodes: std::iter::once((n.id, n)).collect(), pictures: a.theater.pictures.clone() };
+            sprite(painter, v, art, &a.root, &l, 203, Look { alpha: Some(dim), ..Look::default() });
+        }
+        let top = |id: i32| a.theater.nodes.get(&id).map_or(0.0, |n| n.verts.iter().map(|c| 224.0 - (c.x * n.m[0][1] + c.y * n.m[1][1] + n.m[3][1])).fold(f32::MAX, f32::min));
+        let (mut pro, mut epi) = (0, 0);
+        for (r, (kind, _)) in self.theater_rows(c).iter().enumerate() {
+            let at = |id: i32| t(id, Look { dy: ROW_Y[r] - top(id), alpha: Some(dim), ..Look::default() });
+            at(1030 + r as i32);
+            if c == RANDOM_CELL {
+                at(1040 + r as i32);
+                continue;
+            }
+            match kind {
+                0 => {
+                    at(if pro > 0 { 2034 } else { 2030 });
+                    at(1054 + pro);
+                    pro += 1;
+                }
+                1 => {
+                    at(if epi > 0 { 2035 } else { 2031 });
+                    at(1056 + epi);
+                    epi += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// STORY BATTLE's page (0x249B50..): its picture over the whole screen fading in and out over 90 frames, its lines
+    /// centred on x 320 from y 32, 30 apart, each fading in over 50 frames of its slot.
+    /// shortcut: the lines in the help font 6 (font 7, the game's 24-pixel one, is not in the pack); upgrade with font 7
+    fn draw_pages(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Screen::Pages { set, sub, frame, .. } = self.screen else { return };
+        let t = &self.a.story["timing"];
+        let n = |k: &str, d: u64| t[k].as_u64().unwrap_or(d) as f32;
+        let (fade, line_fade) = (n("fade", 90), n("line_fade", 50));
+        let (starts, end) = self.page_frames(set, sub);
+        let f = frame as f32;
+        let shown = (f / fade).min(1.0).min(1.0 - (f - end as f32) / fade).clamp(0.0, 1.0);
+        let page = &self.a.story["pages"][set];
+        if let Some(file) = page["pictures"][sub].as_str() {
+            quad(painter, v, art, &self.a.root, Some((file, [640.0, 448.0])), [[0.0, 0.0], [640.0, 0.0], [0.0, 448.0], [640.0, 448.0]], [0.0, 0.0, 640.0, 448.0], [128.0; 3], shown, "alpha");
+        }
+        // the bar (its pictures after the sub-pages'): circle NEXT, brighter over 20 frames once the page's lines are in,
+        // START SKIP (PCSX2 t4eng11, by eye: a dark band over the bottom)
+        let pic = |k: usize, x: f32, w: f32, a: f32| {
+            let f = format!("t4/story/bar_{k:02}.png");
+            quad(painter, v, art, &self.a.root, Some((&f, [w, 24.0])), [[x, 401.0], [x + w, 401.0], [x, 425.0], [x + w, 425.0]], [0.0, 0.0, w, 24.0], [128.0; 3], a * shown, "alpha");
+        };
+        painter.rect_filled(egui::Rect::from_min_max(at(v, 0.0, 400.0), at(v, 640.0, 426.0)), 0.0, Color32::from_black_alpha((110.0 * shown) as u8));
+        let last = starts.last().copied().unwrap_or(0) as f32 + n("line", 150);
+        let next = 0.45 + 0.55 * ((f - last) / n("next", 20)).clamp(0.0, 1.0);
+        pic(0, 400.0, 24.0, next);
+        pic(1, 426.0, 64.0, next);
+        self.text_at(painter, v, art, "START", 559.0 - self.text_width("START") - 4.0, 405.0, shown);
+        pic(3, 559.0, 64.0, 1.0);
+        let text = page["text"][sub].as_str().unwrap_or("");
+        for (i, (l, &at)) in text.split('\n').zip(&starts).enumerate() {
+            let a = ((f - at as f32) / line_fade).clamp(0.0, 1.0) * shown;
+            if a <= 0.0 || l.trim().is_empty() {
+                continue;
+            }
+            let w = self.text_width(l);
+            self.text_at(painter, v, art, l, 320.0 - w / 2.0, n("y", 32) + n("pitch", 30) * i as f32, a);
+        }
+    }
+
+    /// The title (PCSX2): the IPU movie over the whole screen, PRESS P1 START BUTTON (the glyph font at about half its type
+    /// 2, its grey tinted yellow), namco in red and the copyright in white (file 1388's 4-bit pictures as masks, their colours by eye), all
+    /// fading in and out.
+    fn draw_title(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Screen::Title { frame } = self.screen else { return };
+        if let Some(m) = &self.bg {
+            m.draw(painter.ctx(), painter, v.rect);
+        }
+        glyphs(painter, v, art, &self.a.root, &self.hud, "PRESS P1 START BUTTON", 23, (None, 327.0), 0.52, Color32::from_rgb(222, 214, 96));
+        // (namco's 216 x 29 and the copyright's 544 x 13 where PCSX2 shows their letters)
+        for (k, rgb, q) in [(1, [181, 34, 37], [240.0, 355.6, 416.7, 375.9]), (4, [255, 255, 255], [48.0, 400.0, 592.0, 413.0])] {
+            let Some((tex, _)) = self.a.title.get(k).and_then(|f| art.pic_linear(&self.a.root.join(f).to_string_lossy())) else { continue };
+            let r = egui::Rect::from_min_max(at(v, q[0], q[1]), at(v, q[2], q[3]));
+            painter.image(tex.id(), r, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+        }
+        let shade = if frame < TITLE_IN { 1.0 - frame as f32 / TITLE_IN as f32 } else { (frame + TITLE_OUT).saturating_sub(TITLE) as f32 / TITLE_OUT as f32 };
+        fill(painter, v, [0, 0, 0], shade);
+    }
+
+    fn draw_mode(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Screen::Mode { cursor, frame, open, phase, leave, pics, diff, .. } = &self.screen else { return };
+        let a = &self.a;
+        let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        // 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter scales the bars and the help box and
+        // slides the title in
+        let f22 = *open as f32 / 6.0;
+        let f21 = 1.0 - f22;
+        s(&a.frame, 0, Look { color: Some(SMOKE), ..Look::default() });
+        s(&a.frame, 1, Look { color: Some(SMOKE), ..Look::default() });
+        for id in [2, 3, 4] {
+            s(&a.frame, id, Look { sy: Some(f21), color: (id == 3).then_some(BAR), ..Look::default() });
+        }
+        if *open == 0 {
+            s(&a.frame, 6, Look::default());
+        }
+        s(&a.mode, 7, Look { sy: Some(f21), ..Look::default() });
+        let title_x = a.mode.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
+        s(&a.mode, 5, Look { dx: title_x * f21 - 204.0 * f22 - title_x, ..Look::default() });
+        let pulse = (phase.cos() + 1.0) / 2.0;
+        if let Some(d) = diff {
+            self.draw_difficulty(painter, v, art, *d, *frame, pulse);
+            return;
+        }
+        // 0x27D310 the list: each row after its delay (2 i frames), the cursor's bar pulsing
+        let row = if *cursor == ITEMS.len() - 1 { 1 } else { *cursor };
+        let cnt = |i: isize| 2 * i as i32 - *frame as i32;
+        let n = ITEMS.len() as isize;
+        if let Some(hl) = a.mode.nodes.get(&110) {
+            s(&a.mode, 110, Look { dy: -(124.0 - 24.0 * row as f32) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
+        }
+        for (i, it) in ITEMS.iter().enumerate() {
+            let [sep, label, bullet, _] = it.3;
+            if sep >= 0 && cnt(n - (i as isize + 2)) <= 0 {
+                s(&a.mode, sep, Look::default());
+            }
+            if bullet >= 0 && cnt(n - 2) <= 0 {
+                s(&a.mode, bullet, Look { alpha: Some(if i == row { 1.0 } else { 0.6 }), ..Look::default() });
+            }
+            if label >= 0 && cnt(if label == 211 { 1 } else { 0 }) <= 0 {
+                s(&a.mode, label, Look { color: Some(if i == *cursor { SEL } else { NORM }), ..Look::default() });
+            }
+            if label == 201 && cnt(1) <= 0 {
+                s(&a.mode, 210, Look::default());
+                s(&a.mode, 410, Look { color: Some(if i == row { SEL } else { NORM }), ..Look::default() });
+            }
+        }
+        // 0x27C550 the pictures: the old one dims out, the new one slides in (its edges and texels together)
+        s(&a.mode, 512, Look::default());
+        for &(i, st, k) in pics.iter().filter(|p| p.1 == 0).chain(pics.iter().filter(|p| p.1 != 0)) {
+            let Some(node) = a.mode.nodes.get(&ITEMS[i].3[3]) else { continue };
+            let alpha = if st == 0 {
+                if k <= 1 {
+                    1.0
+                } else {
+                    1.0 - (k - 1) as f32 / 16.0
+                }
+            } else {
+                1.0
+            };
+            if st == 1 && k == 0 {
+                continue;
+            }
+            let ease = |k: f32| (1.0 - (std::f32::consts::PI * k / 8.0).cos()) / 2.0;
+            let off = if st == 1 && k > 2 {
+                142.0 * (1.0 - ease((k - 2).min(8) as f32))
+            } else if st == 1 {
+                142.0
+            } else {
+                0.0
+            };
+            let mut n2 = node.clone();
+            // (down: the picture comes up from below)
+            n2.verts[1].y -= off;
+            n2.verts[0].v -= off;
+            let l = Layout { nodes: std::iter::once((n2.id, n2)).collect(), pictures: a.mode.pictures.clone() };
+            sprite(painter, v, art, &a.root, &l, node.id, Look { alpha: Some(alpha), ..Look::default() });
+        }
+        s(&a.mode, 510, Look::default());
+        if (0..11).all(|i| cnt(i) <= 0) {
+            self.text(painter, v, art, a.messages.get(ITEMS[*cursor].2).map_or("", String::as_str), 36.0, 338.0);
+        }
+        if let Some(n) = leave {
+            fill(painter, v, [0, 0, 0], *n as f32 / 30.0);
+        }
+    }
+
+    /// The first boot's SET GAME DIFFICULTY (0x27D8B0, menu.js): the layout's rows 0x32D910 (separator, 3 pips, label)
+    /// drawn 448 lower in the view, the cursor's bar pulsing, each part after its delay, then the row's help text.
+    fn draw_difficulty(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, d: usize, frame: u32, pulse: f32) {
+        const ROWS: [[i32; 5]; 5] = [[1010, 1020, 1021, 1022, 1001], [1011, 1023, 1024, 1025, 1002], [1012, 1026, 1027, 1028, 1003], [1013, 1029, 1030, 1031, 1004], [1014, 1032, 1033, 1034, 1005]];
+        let a = &self.a;
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.mode, id, Look { dy: look.dy - 448.0, ..look });
+        let cnt = |i: i32| 2 * i - frame as i32;
+        if let Some(hl) = a.mode.nodes.get(&1015) {
+            s(1015, Look { dy: hl.m[3][1] + 396.0 + 24.0 * d as f32, alpha: Some(pulse), ..Look::default() });
+        }
+        s(1000, Look::default());
+        for (i, r) in ROWS.iter().enumerate() {
+            if cnt(4 - i as i32) <= 0 {
+                s(r[0], Look::default());
+            }
+            if cnt(4) <= 0 {
+                for &pip in &r[1..4] {
+                    s(pip, Look { alpha: Some(if i == d { 1.0 } else { 0.6 }), ..Look::default() });
+                }
+            }
+            if cnt(i as i32) <= 0 {
+                s(r[4], Look { color: Some(if i == d { SEL } else { NORM }), ..Look::default() });
+            }
+        }
+        if (0..11).all(|i| cnt(i) <= 0) {
+            self.text(painter, v, art, a.messages.get(11 + d).map_or("", String::as_str), 36.0, 338.0);
+        }
+    }
+
+    /// Help text `msg` in font 6 (0x234CA8 / 0x2350E0's pen: colour 7, 20-pixel lines, icons 0xF0 xx from file 7).
+    fn text(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32) {
+        self.text_at(painter, v, art, msg, x0, y0, 1.0);
+    }
+
+    /// The width of a line of the help font's text (its glyphs' advances, a space 8).
+    fn text_width(&self, line: &str) -> f32 {
+        let f = &self.a.font;
+        line.chars().map(|c| if c == ' ' { 8.0 } else { f["advance"][u32::from(c) as usize].as_f64().unwrap_or(0.0) as f32 }).sum()
+    }
+
+    /// [`Self::text`] at `alpha`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_at(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32, alpha: f32) {
+        let f = &self.a.font;
+        let Some(image) = f["image"].as_str() else { return };
+        let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
+        let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
+        let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+        let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
+        let mut y = y0;
+        for line in msg.split('\n') {
+            let mut x = x0;
+            let cs: Vec<u32> = line.chars().map(u32::from).collect();
+            let mut i = 0;
+            while i < cs.len() {
+                let c = cs[i];
+                i += 1;
+                if c == 0xF0 {
+                    let code = cs.get(i).copied().unwrap_or(0);
+                    i += 1;
+                    x += self.icon(painter, v, art, code, x, y);
+                    continue;
+                }
+                if c == 0x20 || c == 0x03 {
+                    x += 8.0;
+                    continue;
+                }
+                let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
+                let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
+                let yo = num(&f["yoff"][c as usize]);
+                let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
+                quad(painter, v, art, &self.a.root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
+                x += num(&f["advance"][c as usize]);
+            }
+            y += num(&f["line_pitch"]).max(20.0);
+        }
+    }
+
+    /// Icon `code` (0xF0 xx: a pad's buttons and directions, 0x1DC7E8) at the pen (x, y) from file 7's pictures by the
+    /// size tables 0x30DE30 (advance, height, u / v size, u / v offset in 1/16); its advance.
+    fn icon(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, code: u32, x: f32, y: f32) -> f32 {
+        let f = &self.a.font;
+        let t = match code {
+            0x54..=0x63 => 0,
+            0x40..=0x4F | 0x74 | 0x75 => 1,
+            0x64..=0x67 => 2,
+            0x76 => 3,
+            0x77 => 4,
+            _ => return 0.0,
+        };
+        let sz: Vec<f32> = (0..6).map(|k| f["icon_sizes"][t][k].as_f64().unwrap_or(0.0) as f32).collect();
+        let [adv, h, uw, vh, uo, vo] = [sz[0], sz[1], sz[2], sz[3], sz[4], sz[5]];
+        let cut = |pic: usize, sub: u32| (pic, if uo != 0.0 { uo / 16.0 } else { (sub & 3) as f32 * uw }, if vo != 0.0 { vo / 16.0 } else { (sub >> 2) as f32 * vh });
+        let layers = match code {
+            0x40..=0x4F => vec![cut(0, code - 0x40)],
+            0x54 => vec![cut(1, 0)],
+            0x55..=0x63 => vec![cut(1, 0), cut(2, code - 0x55)],
+            0x64..=0x67 => vec![cut(3, code - 0x64)],
+            _ => vec![cut(4, code.saturating_sub(0x74))],
+        };
+        let (dx, dy) = (1.0 - ((uw - adv) as i32 >> 1) as f32, -2.0 + ((vh - h) as i32 >> 1) as f32);
+        for (pic, u, w) in layers {
+            let p = &f["icons"][pic];
+            let (Some(file), Some(pw), Some(ph)) = (p["file"].as_str(), p["size"][0].as_f64(), p["size"][1].as_f64()) else { continue };
+            let (x0, y0) = (x + dx, y + dy);
+            quad(painter, v, art, &self.a.root, Some((file, [pw as f32, ph as f32])), [[x0, y0], [x0 + uw, y0], [x0, y0 + vh], [x0 + uw, y0 + vh]], [u, w, u + uw, w + vh], [128.0; 3], 1.0, "alpha");
+        }
+        adv
+    }
+
+    fn draw_select(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Screen::Select { mode, sides, stage, frame, exit } = &self.screen else { return };
+        // (ARCADE, TIME ATTACK and PRACTICE: scene 6's 3D select on PCSX2)
+        if *mode != Mode::Vs {
+            self.draw_select3d(painter, v, art, *mode, sides, *frame, *exit);
+            if let Some(st) = stage {
+                self.draw_stage_panel(painter, v, art, *st, *frame, exit.map_or(1.0, |e| (1.0 - e as f32 / 30.0).max(0.0)));
+            }
+            return;
+        }
+        let a = &self.a;
+        let l = match mode {
+            Mode::Vs | Mode::Demo => &a.select,
+            Mode::Arcade | Mode::TimeAttack | Mode::Story => &a.arcade,
+            Mode::Practice => &a.practice,
+        };
+        // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
+        let o = l.nodes.get(&120).map_or(3, |n| n.image) - 3;
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { image: look.image.map(|i| i + o), ..look });
+        let sides = &sides[..if mode.ladder() { 1 } else { 2 }];
+        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
+        fr(0, Look { color: Some(SELECT_SMOKE), ..Look::default() });
+        fr(1, Look { color: Some(SELECT_SMOKE), ..Look::default() });
+        for id in [2, 3, 4] {
+            fr(id, Look { color: (id == 3).then_some(SELECT_BAR), ..Look::default() });
+        }
+        fr(6, Look::default());
+        // (the title; TIME ATTACK's picture is node 9's, a node the code places, at ARCADE's)
+        let title = (*mode == Mode::TimeAttack).then(|| l.nodes.get(&9).map(|n| n.image)).flatten();
+        sprite(painter, v, art, &a.root, l, 5, Look { image: title, ..Look::default() });
+        // the grid: frames (additive) and pictures, a cell under a choosing cursor lighter
+        for k in 0..20 {
+            s(100 + k, Look::default());
+            let lit = sides.iter().any(|sd| sd.cell == k as usize && sd.phase == 0);
+            let c = if lit { 0.66 } else { 0.5 };
+            let image = locked(self.open, k as usize).then_some(LOCKED_PICTURE);
+            s(120 + k, Look { image, color: Some([c, c, c, 0.5]), ..Look::default() });
+        }
+        let cell_at = |id: i32| l.nodes.get(&id).map(|n| [n.m[3][0], n.m[3][1]]).unwrap_or_default();
+        for (k, sd) in sides.iter().enumerate() {
+            let image = 3 + sd.cell as i32;
+            // the side's picture and name (its cell's picture; the names 30.. in the roster's cell order)
+            s([200, 202][k], Look::default());
+            s([201, 203][k], Look { image: Some(image), ..Look::default() });
+            let name = CELL_ROSTER.get(sd.cell).copied().flatten().map(|_| 30 + if sd.cell > 8 { sd.cell - 1 } else { sd.cell } as i32);
+            if let Some(n) = name {
+                s([260, 261][k], Look { image: Some(n), ..Look::default() });
+            }
+            // the cursor's ring over its cell and its 1P / 2P, while choosing
+            if sd.phase == 0 && *frame > 36 {
+                let [cx, cy] = cell_at(120 + sd.cell as i32);
+                let spin = *frame as f32 * 5.625_f32.to_radians() + k as f32;
+                self.ring(painter, v, art, centre(l, 120 + sd.cell as i32), spin, k);
+                // (1P's label over the first cell, 2P's under the second: moved with the cursor's cell)
+                let [ox, oy] = cell_at(120 + k as i32);
+                s([161, 163][k], Look { dx: cx - ox, dy: -(cy - oy), ..Look::default() });
+            }
+            // the side's line: SELECT YOUR CHARACTER (blinking), SET HANDICAP, then the stage's
+            let blink = ((*frame as f32 * std::f32::consts::TAU / 64.0).cos() + 1.0) / 2.0 * 0.6 + 0.4;
+            let (dx, base) = (if k == 0 { 0.0 } else { 432.0 }, 300);
+            match (sd.phase, *stage) {
+                (0, _) => {
+                    s(base + 20 * k as i32, Look { alpha: Some(blink), ..Look::default() });
+                    s(base + 1 + 20 * k as i32, Look { alpha: Some(blink), ..Look::default() });
+                }
+                (1, _) => s(300, Look { dx, image: Some(58), ..Look::default() }),
+                (_, Some((_, false))) => s(300, Look { dx, image: Some(if k == 0 { 56 } else { 57 }), ..Look::default() }),
+                _ => s(300, Look { dx, image: Some(if k == 0 { 59 } else { 57 }), ..Look::default() }),
+            }
+            // the handicap's bar and its 100 %: the frame, the cyan bar (picture 81) whole, over it the red one (80, its
+            // texel 0 at the inner end, the green end outer) for 2 / 3 from the inner end (PCSX2: red to the cyan's
+            // edge, no green; the nodes' depths -99, -98, -97 in turn)
+            if sd.phase >= 1 && *mode == Mode::Vs {
+                let o = 20 * k as i32;
+                s(1000 + o, Look::default());
+                s(1002 + o, Look::default());
+                s(1001 + o, Look { cut: Some(if k == 0 { -2.0 / 3.0 } else { 2.0 / 3.0 }), ..Look::default() });
+                for (id, image) in [(1003, 82), (1004, 82), (1005, 86), (1006, 83)] {
+                    s(id + o, Look { image: Some(image), ..Look::default() });
+                }
+            }
+        }
+        // the stage's name, its arrow and line, P1's side
+        if let Some((i, _)) = stage {
+            let st = STAGES[shown_stage(*i, *frame)];
+            s(400, Look::default());
+            s(401, Look::default());
+            s(403, Look { image: Some(st.1), ..Look::default() });
+            if st.2 && *i != RANDOM_STAGE {
+                s(404, Look::default());
+            }
+            s(402, Look::default());
+        }
+        if let Some(n) = exit.filter(|_| *mode != Mode::Vs) {
+            fill(painter, v, [0, 0, 0], n as f32 / 47.0);
+        }
+        if *mode != Mode::Vs {
+            return;
+        }
+        // the session's wins: P1's (red) and P2's (blue) big digits, DRAW and its small ones
+        let digit = |n: u32, big: bool| {
+            if n == 0 {
+                if big {
+                    84
+                } else {
+                    82
+                }
+            } else if big {
+                94 + n as i32
+            } else {
+                85 + n as i32
+            }
+        };
+        let w = self.wins.map(|w| w.min(99));
+        for (id, n) in [(1041, w[0] / 10), (1040, w[0] % 10), (1043, w[1] / 10), (1042, w[1] % 10)] {
+            s(id, Look { image: Some(digit(n, true)), ..Look::default() });
+        }
+        s(1044, Look::default());
+        for (id, n) in [(1046, w[2] / 10), (1045, w[2] % 10)] {
+            s(id, Look { image: Some(digit(n, false)), ..Look::default() });
+        }
+        if let Some(n) = exit {
+            fill(painter, v, [0, 0, 0], *n as f32 / 47.0);
+        }
+    }
+
+    /// A cursor's ring (picture 0, 80 x 80, additive) about the cell's centre, turning.
+    /// Scene 6's 3D select (t4conv's select.js from 0x1F7288 / 0x1E4A68, checked against PCSX2: ARCADE, PRACTICE): file
+    /// 246's IPU sky, the floor band, the sides' portraits on their turned planes (file 247), the grid's tiles on its tilted
+    /// plane (file 241), the cursor's ring, the name bars (3D boxes of file 239's 10 / 11, the plates of file 240), CHOOSE
+    /// YOUR FIGHTER and the timer, all through the projection 0x1D5EE0.
+    /// shortcut: the portraits' and bars' crossfades and turns, the confirm flash and the stage panel (PRACTICE) are left
+    /// out; upgrade from select.js
+    #[allow(clippy::too_many_arguments)]
+    fn draw_select3d(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, mode: Mode, sides: &[Side; 2], f: u32, exit: Option<u32>) {
+        let root = &self.a.root;
+        let ease = |k: f32, n: f32| (1.0 - (std::f32::consts::PI * k.clamp(0.0, n) / n).cos()) / 2.0;
+        let fe = f as f32;
+        let ex = exit.map(|e| ease(e as f32, 30.0));
+        let fade_out = 1.0 - ex.unwrap_or(0.0);
+        // a textured quad of four 640 x 448 points (TL, TR, BL, BR), its texels [u0, v0, u1, v1] (select.js's; None:
+        // the whole picture), the GS's colour (128 = 1) and blend
+        let draw = |file: String, q: [[f32; 2]; 4], uv: Option<[f32; 4]>, rgb: [f32; 3], alpha: f32, add: bool| {
+            let Some((tex, [w, h])) = art.pic_linear(&root.join(&file).to_string_lossy()) else { return };
+            let uv = uv.map_or([0.0, 0.0, 1.0, 1.0], |t| [t[0] / w as f32, t[1] / h as f32, t[2] / w as f32, t[3] / h as f32]);
+            let c = |k: f32| (k / 128.0 * 255.0).clamp(0.0, 255.0) as u8;
+            let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+            let color = if add {
+                let k = alpha.clamp(0.0, 1.0);
+                art::additive(Color32::from_rgb((c(rgb[0]) as f32 * k) as u8, (c(rgb[1]) as f32 * k) as u8, (c(rgb[2]) as f32 * k) as u8))
+            } else {
+                Color32::from_rgba_unmultiplied(c(rgb[0]), c(rgb[1]), c(rgb[2]), a)
+            };
+            let mut m = Mesh::with_texture(tex.id());
+            for (p, t) in q.iter().zip([[uv[0], uv[1]], [uv[2], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]]) {
+                m.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv: Pos2::new(t[0], t[1]), color });
+            }
+            m.indices.extend([0, 1, 2, 1, 3, 2]);
+            painter.add(m);
+        };
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
+        let grey = [128.0; 3];
+        // the sky: 240 x 176 scaled 2.664 about the middle, brightening over 30 frames, nearing on the exit
+        if let Some(m) = &self.bg {
+            let k = 2.664 + 0.125 * exit.unwrap_or(0) as f32;
+            let (hw, hh) = (120.0 * k, 88.0 * k);
+            let sub = painter.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)));
+            m.draw(painter.ctx(), &sub, egui::Rect::from_min_max(at(v, 320.0 - hw, 224.0 - hh), at(v, 320.0 + hw, 224.0 + hh)));
+            fill(painter, v, [0, 0, 0], 1.0 - ease(fe, 30.0));
+        }
+        let drop = 160.0 * ex.unwrap_or(0.0);
+        // the gradient strip (clear to black) and the floor band 110:5
+        let mut g = Mesh::default();
+        for (p, a) in rect(0.0, 263.0 + drop, 640.0, 327.0 + drop).iter().zip([0, 0, 255, 255]) {
+            g.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv: egui::epaint::WHITE_UV, color: Color32::from_rgba_unmultiplied(0, 0, 0, a) });
+        }
+        g.indices.extend([0, 1, 2, 1, 3, 2]);
+        painter.add(g);
+        draw("t4/front/f239_05.png".into(), rect(0.0, 294.0 + drop, 640.0, 448.0 + drop), None, grey, 1.0, false);
+        let shown = |sd: &Side| roster_of(&self.fighters, self.open, sd.cell, f);
+        let n_sides = if mode.ladder() { 1 } else { 2 };
+        // the portraits (244 x 306 at z 750, turned): sliding in over the first 30 frames, out on the exit; ARCADE's
+        // other side its frame alone (PCSX2)
+        for (k, sd) in sides.iter().enumerate() {
+            let side = if k == 1 { 1.0 } else { -1.0 };
+            let (mut x, mut z) = (207.0 * side, 750.0);
+            if f < 30 {
+                let e = ease(fe, 30.0);
+                (x, z) = (207.0 * side * e, 1250.0 - 500.0 * e);
+            }
+            if let Some(e) = ex {
+                x = side * (207.0 + 320.0 * e);
+            }
+            let m = obj_zyx([0.0, if k == 1 { -3.534_282_7 } else { -BAR_YAW }, 0.0], [x, -43.0, z]);
+            let q = quad3(244.0, 306.0).map(|p| project(xf(&m, p)));
+            let img = ROSTER_IMG.get(shown(sd)).copied().unwrap_or(0);
+            // (P2's own pictures of three, drawn mirrored)
+            let (img, flip) = match (k, img) {
+                (1, 14) => (24, true),
+                (1, 18) => (25, true),
+                (1, 12) => (26, true),
+                _ => (img, false),
+            };
+            if f >= 30 && k < n_sides {
+                let uv = if flip { [244.0, 0.5, 0.5, 306.0] } else { [0.5, 0.5, 244.0, 306.0] };
+                draw(format!("t4/front/portraits_{img:02}.png"), q, Some(uv), grey, 1.0, false);
+            }
+            let tint = SELECT_TINT.get(img).filter(|_| f >= 30 && k < n_sides).copied().unwrap_or([128.0; 3]);
+            draw("t4/front/portraits_27.png".into(), q, Some([0.5, 0.5, 244.0, 306.0]), tint, ease(fe + 1.0, 30.0), true);
+        }
+        // the grid's tiles (the frame 112:26 additive, the picture), scaled in from twice their size from frame 20
+        let tk = fe - 20.0;
+        if tk >= 0.0 {
+            let (scale, alpha) = (2.0 - ease(tk, 16.0), ease(tk, 16.0) * fade_out);
+            for c in 0..20 {
+                draw("t4/front/f241_26.png".into(), tile(c, 54.0 * scale, 56.0 * scale), Some([0.5, 0.5, 54.0, 56.0]), grey, alpha, true);
+                let img = match CELL_ROSTER.get(c).copied().flatten() {
+                    None => 25,
+                    Some(r) if self.open & 1 << r == 0 => 24,
+                    Some(r) => ROSTER_IMG.get(r).copied().unwrap_or(24),
+                };
+                let lit = sides.iter().take(n_sides).any(|sd| sd.cell == c && sd.phase == 0);
+                let col = if lit { 168.0 } else { 128.0 };
+                draw(format!("t4/front/f241_{img:02}.png"), tile(c, 48.0 * scale, 50.0 * scale), Some([0.5, 0.5, 48.0, 50.0]), [col; 3], alpha, false);
+            }
+        }
+        // the cursors' rings (72 breathing by 4, turning 5.625 degrees a frame) and their 1P / CPU marks
+        let rings = f >= 36 && exit.is_none();
+        for (k, sd) in sides.iter().take(n_sides).enumerate().filter(|(_, sd)| rings && sd.phase == 0) {
+            let size = 72.0 + 4.0 * ((fe * 7.5).to_radians().sin() - 1.0);
+            let spin = (fe * 5.625 + 60.0 * k as f32).to_radians();
+            let [cx, cy] = cell_pos(sd.cell);
+            let m = mul4(&obj_zyx([0.0, 0.0, spin], [cx, cy, 0.0]), &grid());
+            draw("t4/front/f239_00.png".into(), quad3(size, size).map(|p| project(xf(&m, p))), Some([0.5, 0.5, 72.0, 72.0]), RING_COL[k], 1.0, true);
+            let c = project(xf(&mul4(&translate([cx, cy, 0.0]), &grid()), [0.0; 3]));
+            let (mark, dy) = if k == 0 { (8, -22.0) } else { (14, 22.0) };
+            draw(format!("t4/front/f239_{mark:02}.png"), rect(c[0] - 20.0, c[1] + dy - 9.5, c[0] + 20.0, c[1] + dy + 9.5), Some([0.0, 0.0, 40.0, 19.0]), grey, 1.0, false);
+        }
+        // the name bars: 3D boxes turned 22.5 degrees, their gloss and shadow, then the name plates (file 240)
+        if f >= 24 {
+            for (k, sd) in sides.iter().take(n_sides).enumerate() {
+                let r = shown(sd);
+                if sd.cell == RANDOM_CELL && sd.phase == 0 {
+                    continue;
+                }
+                let Some(&img) = ROSTER_IMG.get(r) else { continue };
+                let side = if k == 1 { -1.0 } else { 1.0 };
+                let m = mul4(&translate([228.0 * side, 0.0, 0.0]), &obj_xyz([0.049_087, BAR_YAW * side, 0.0], [-432.0 * side, 172.0, 800.0]));
+                let tint = SELECT_TINT.get(img).copied().unwrap_or(grey);
+                let a = fade_out;
+                for (n, fc) in FACES.iter().enumerate() {
+                    let q = fc.map(|i| project(xf(&m, BOX[i])));
+                    draw(format!("t4/front/f239_{}.png", if n == 0 || n == 5 { 10 } else { 11 }), q, Some([0.5, 0.5, 303.0, 38.0]), tint, a, false);
+                }
+                draw("t4/front/f239_12.png".into(), GLOSS.map(|p| project(xf(&m, p))), Some([0.5, 0.5, 303.0, 38.0]), tint, 0.3 * a, false);
+                draw("t4/front/f239_13.png".into(), SHADOW.map(|p| project(xf(&m, p))), Some([0.5, 0.5, 166.0, 44.0]), grey, 0.75 * a, false);
+                draw(format!("t4/front/f240_{img:02}.png"), PLATE.map(|p| project(xf(&m, p))), Some([0.5, 0.5, 183.0, 22.0]), grey, a, false);
+            }
+        }
+        // the HUD: the flare, CHOOSE YOUR FIGHTER and its bar fading in from frame 14
+        let hud = if f >= 14 { ease(fe - 14.0, 30.0) * fade_out } else { 0.0 };
+        if hud > 0.0 {
+            draw("t4/front/f239_04.png".into(), rect(0.0, 0.0, 640.0, 151.0), None, grey, 0.7 * hud, true);
+            draw("t4/front/f239_07.png".into(), rect(116.0, 0.5, 524.0, 55.5), None, grey, hud, true);
+            draw("t4/front/f239_06.png".into(), rect(0.0, 0.0, 640.0, 56.0), None, grey, hud, true);
+        }
+        // the timer: its shadow growing in, the seconds in the glyph font, mirrored faintly under
+        // shortcut: the 30 s count is shown, not acted on (the cursor's cell is not taken at 0); upgrade from 0x1E4A68
+        let ps = ease(fe, 30.0);
+        if ps > 0.0 {
+            draw("t4/front/f239_13.png".into(), rect(320.0 - 84.0 * ps, 416.0 - 22.5 * ps, 320.0 + 84.0 * ps, 416.0 + 22.5 * ps), Some([0.0, 0.0, 168.0, 45.0]), grey, fade_out, false);
+        }
+        let g = &self.hud["banners"]["glyphs"];
+        if let (true, Some(sheet)) = (f >= 30, g["palettes"][24].as_str()) {
+            let secs = (1800u32.saturating_sub(f.saturating_sub(36)) / 60).min(99);
+            for (k, d) in [secs / 10, secs % 10].into_iter().enumerate() {
+                let i = 0x30 + d - 0x20;
+                let (u, w) = ((i % 6) as f32 * 60.0, (i / 6) as f32 * 61.0);
+                let x = 268.0 + 52.0 * k as f32;
+                draw(sheet.to_string(), rect(x, 356.0, x + 60.0, 417.0), Some([u, w, u + 60.0, w + 61.0]), grey, fade_out, false);
+                // (its reflection upside down, cut at the screen's foot)
+                draw(sheet.to_string(), rect(x, 416.0, x + 60.0, 448.0), Some([u, w + 61.0, u + 60.0, w + 29.0]), grey, 0.35 * fade_out, false);
+            }
+        }
+        if let Some(n) = exit {
+            fill(painter, v, [0, 0, 0], n as f32 / 47.0);
+        }
+    }
+
+    /// Scene 6's stage panel (PRACTICE; select.js's from file 113: P1 the picker) on its screen quads (the 3D panel
+    /// projected): the glow, the stage's first area's preview, its name and area letter A, the left / right arrows pulsing
+    /// over 32 frames (held once picked); RANDOM the stages in turn, a frame each.
+    /// shortcut: the areas' up / down and the previews' 12-frame wipe are left out (the picker has no areas); upgrade
+    /// from select.js
+    fn draw_stage_panel(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (i, picked): (usize, bool), frame: u32, alpha: f32) {
+        type Q = [[f32; 2]; 4];
+        const GLOW: Q = [[39.3, 277.2], [229.1, 298.7], [2.7, 403.7], [198.9, 442.0]];
+        const PREVIEW: Q = [[41.9, 280.0], [226.1, 301.2], [6.8, 401.7], [197.0, 438.5]];
+        const NAME: Q = [[44.5, 384.4], [165.2, 405.9], [39.0, 404.1], [160.4, 427.3]];
+        const LETTER: Q = [[146.7, 399.6], [172.4, 404.2], [140.4, 426.5], [166.3, 431.5]];
+        const LEFT: Q = [[14.3, 311.5], [46.2, 315.8], [-0.7, 362.4], [31.6, 367.9]];
+        const RIGHT: Q = [[200.8, 336.9], [240.7, 342.4], [188.2, 394.4], [228.7, 401.3]];
+        let st = STAGES[shown_stage(i, frame)].0;
+        let pic = |file: String, q: Q, w: f32, h: f32, a: f32, blend: &str| quad(painter, v, art, &self.a.root, Some((&file, [w, h])), q, [0.0, 0.0, w, h], [128.0; 3], a * alpha, blend);
+        pic("pictures/t4/select_panel_00.png".into(), GLOW, 256.0, 150.0, 1.0, "additive");
+        pic(format!("pictures/t4/select_{st:02}_0.png"), PREVIEW, 250.0, 144.0, 1.0, "alpha");
+        pic(format!("pictures/t4/name_{st:02}.png"), NAME, 160.0, 22.0, 1.0, "alpha");
+        if STAGES.get(shown_stage(i, frame)).is_some_and(|s| s.2) {
+            pic("pictures/t4/select_panel_35.png".into(), LETTER, 32.0, 28.0, 1.0, "alpha");
+        }
+        let t = if picked { 0.0 } else { 2.0 * std::f32::consts::PI * frame as f32 / 32.0 };
+        let a = ((1.0 + t.sin()) / 2.0 + 0.25).min(1.0);
+        pic("pictures/t4/select_panel_38.png".into(), LEFT, 48.0, 61.0, a, "additive");
+        // (the right arrow: the left one mirrored)
+        quad(painter, v, art, &self.a.root, Some(("pictures/t4/select_panel_38.png", [48.0, 61.0])), RIGHT, [48.0, 0.0, 0.0, 61.0], [128.0; 3], a * alpha, "additive");
+    }
+
+    fn ring(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cell: [f32; 2], spin: f32, k: usize) {
+        let Some(pic) = self.a.select.pictures.first() else { return };
+        let c = cell;
+        let (s, co) = spin.sin_cos();
+        let q = [[-40.0f32, -40.0f32], [40.0, -40.0], [-40.0, 40.0], [40.0, 40.0]].map(|[x, y]| [c[0] + x * co - y * s, c[1] + x * s + y * co]);
+        let rgb = if k == 0 { [192.0, 64.0, 64.0] } else { [64.0, 64.0, 192.0] };
+        quad(painter, v, art, &self.a.root, Some((&pic.file, pic.size)), q, [0.0, 0.0, 80.0, 80.0], rgb, 1.0, "additive");
+    }
+
+    fn draw_vs(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        let Screen::Vs { rosters, frame, leave } = &self.screen else { return };
+        let f = *frame as f32;
+        let d = &self.a.vs;
+        let ease = |a: f32, n: f32| {
+            if f <= a {
+                0.0
+            } else if f >= a + n {
+                1.0
+            } else {
+                (1.0 - (std::f32::consts::PI * (f - a) / n).cos()) / 2.0
+            }
+        };
+        let lin = |a: f32, n: f32| ((f - a) / n).clamp(0.0, 1.0);
+        let pic = |k: usize| -> Option<(String, [f32; 2])> {
+            let p = &d["pictures"][k];
+            Some((p["file"].as_str()?.to_string(), [p["size"][0].as_f64()? as f32, p["size"][1].as_f64()? as f32]))
+        };
+        // 0x24F450: a picture centred at (x, y), scaled, blended
+        let spr = |k: usize, x: f32, y: f32, sx: f32, a: f32, blend: &str, flip_v: bool| {
+            let Some((file, [w, h])) = pic(k) else { return };
+            let (hw, hh) = (w * sx / 2.0, h / 2.0);
+            let uv = if flip_v { [0.0, h, w, 0.0] } else { [0.0, 0.0, w, h] };
+            quad(painter, v, art, &self.a.root, Some((&file, [w, h])), [[x - hw, y - hh], [x + hw, y - hh], [x - hw, y + hh], [x + hw, y + hh]], uv, [128.0; 3], a, blend);
+        };
+        let kc = ease(0.0, 40.0);
+        spr(1, 320.0, -80.0 + 160.0 * kc, 1.0, kc, "alpha", false);
+        spr(2, 320.0, 525.0 - 160.0 * kc, 1.0, kc, "alpha", false);
+        if f >= 70.0 {
+            let a = if f < 86.0 { lin(70.0, 16.0) } else { 0.75 + 0.25 * (std::f32::consts::TAU * (f - 86.0) / 128.0).cos() };
+            spr(11, 320.0, 247.0, 1.0, a, "additive", false);
+        }
+        // the portraits (the select's projection: sx = 320 + 686.24 X / Z, sy = 224 + 640.49 Y / Z), turned and faded in
+        for (i, &r) in rosters.iter().enumerate() {
+            let p = d["pic_of_roster"][r].as_i64().unwrap_or(0).max(0) as usize;
+            let alt = (i == 1).then(|| [(14, 24), (18, 25), (12, 26)].iter().find(|x| x.0 == p).map(|x| x.1)).flatten();
+            let Some(file) = d["portraits"][alt.unwrap_or(p)]["file"].as_str() else { continue };
+            let s = if i == 0 { -1.0 } else { 1.0 };
+            let x = -s * 522.0 + s * (522.0 + 178.0) * ease(31.0, 30.0);
+            let k2 = ease(57.0, 20.0);
+            let z = 783.0 + (683.0 - 783.0) * k2;
+            // (0.3927: 0x1DF620's turn, pi / 8)
+            let yaw = -s * std::f32::consts::FRAC_PI_8 * k2;
+            let a = lin(57.0, 20.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let (c, sn) = (yaw.cos(), yaw.sin());
+            let q = [[-122.0f32, -153.0f32], [122.0, -153.0], [-122.0, 153.0], [122.0, 153.0]].map(|[lx, ly]| {
+                let (vx, vy, vz) = (x + lx * c, -8.0 + ly, z + lx * sn);
+                [320.0 + 686.24 * vx / vz, 224.0 + 640.49 * vy / vz]
+            });
+            // (P2's portrait and frame show mirrored, PCSX2: Paul faces left, the frame's cut corner top left; its own
+            // pictures for 12 / 14 / 18, U-flipped by their flag, so show unmirrored)
+            let uv = if (i == 1) != alt.is_some() { [248.0, 0.0, 0.0, 307.0] } else { [0.0, 0.0, 248.0, 307.0] };
+            quad(painter, v, art, &self.a.root, Some((file, [248.0, 307.0])), q, uv, [128.0; 3], a, "alpha");
+            if let Some(glow) = d["portraits"][27]["file"].as_str() {
+                let t = d["tint"][p].as_array().map_or([128.0; 3], |t| [0, 1, 2].map(|k| t.get(k).and_then(Value::as_f64).unwrap_or(128.0) as f32));
+                quad(painter, v, art, &self.a.root, Some((glow, [248.0, 307.0])), q, uv, t, a, "additive");
+            }
+        }
+        // the lightning, then the bars and text strips, V / S and the logo over it (PCSX2: the strip's words and the
+        // logo stay unlit by it)
+        if f >= 86.0 {
+            spr(3, 320.0, 408.0, 1.0, 1.0, "additive", false);
+        }
+        let kb = ease(1.0, 40.0);
+        if f >= 1.0 {
+            spr(0, -320.0 + 640.0 * kb, 26.0, 40.0, 1.0, "additive", true);
+            spr(0, 960.0 - 640.0 * kb, 406.0, 40.0, 1.0, "additive", false);
+            spr(5, -256.0 + 576.0 * kb, 26.0, 1.0, 1.0, "alpha", false);
+            spr(6, 852.0 - 620.0 * kb, 406.0, 1.0, 1.0, "alpha", false);
+        }
+        let kv = lin(61.0, 25.0);
+        if kv > 0.0 {
+            spr(9, 277.0, 224.0, 1.0, kv, "additive", false);
+            spr(10, 277.0, 224.0, 1.0, kv, "alpha", false);
+            spr(7, 380.0, 224.0, 1.0, kv, "additive", false);
+            spr(8, 380.0, 224.0, 1.0, kv, "alpha", false);
+            spr(4, 545.0, 406.0, 1.0, kv, "alpha", false);
+        }
+        // the white flash, then black
+        let white = if f < 81.0 {
+            0.0
+        } else if f < 86.0 {
+            lin(81.0, 5.0)
+        } else {
+            1.0 - lin(86.0, 20.0)
+        };
+        fill(painter, v, [255, 255, 255], white);
+        if let Some(n) = leave {
+            fill(painter, v, [0, 0, 0], *n as f32 / 16.0);
+        }
+    }
+
+    /// The texts in the fight UI's banner font (0x22BAF8's printf): the VS screen's title (VS BATTLE and the session's
+    /// match, PCSX2: "1" under it; ARCADE's STAGE n, FINAL STAGE), CONTINUE? with its count, GAME OVER (palettes 18 /
+    /// 20).
+    pub fn banners(&self) -> Vec<kumite_game::t4::Banner> {
+        let line = |text: String, palette: usize, kind: u32, y: f32| kumite_game::t4::Banner { text, palette, kind, x: None, y, s0: 1.0, hold: 1000, age: 8 };
+        match self.screen {
+            Screen::Vs { .. } => match (self.picked.as_ref().map(|c| c.mode), self.ladder.as_ref()) {
+                (Some(m), Some(l)) if m.ladder() && l.at + 1 == l.fights.len() => vec![line("FINAL STAGE".into(), 6, 2, 44.0)],
+                (Some(m), Some(l)) if m.ladder() => vec![line(format!("STAGE {}", l.at + 1), 6, 2, 44.0)],
+                _ => vec![line("VS BATTLE".into(), 6, 2, 44.0), line((self.wins.iter().sum::<u32>() + 1).to_string(), 6, 3, 70.0)],
+            },
+            // (PCSX2: one big line in gold, GAME OVER in red and gold, over the stage with the loser down)
+            // shortcut: PRESS P1 START / PLEASE WAIT left out
+            Screen::Continue { count, over: None } => vec![line(format!("CONTINUE? {}", (count / 110 + 1).min(9)), 18, 3, 190.0)],
+            Screen::Continue { .. } => vec![line("GAME OVER".into(), 20, 3, 190.0)],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_clear_opens_the_next_reward() {
+        let mut p = Progress::default();
+        // Paul (roster 18) clears: Jin; again: nothing; King (9): Violet; Miharu (23) is Xiaoyu's block (7): Nina
+        assert!(p.clear(18) && p.earned == 1 << 6);
+        assert!(!p.clear(18) && p.earned == 1 << 6);
+        assert!(p.clear(9) && p.earned == 1 << 6 | 1 << 21);
+        assert!(p.clear(23) && !p.clear(19) && p.earned & 1 << 17 != 0);
+        // nine clears give all nine; a tenth character, nothing more
+        for r in [0, 1, 3, 4, 8, 12, 20] {
+            p.clear(r);
+        }
+        assert_eq!(p.given, 0x1FF);
+        assert_eq!(START | p.earned, (1 << 24) - 1 - (1 << 22) - (1 << 23));
+    }
+
+    #[test]
+    fn time_attack_keeps_each_characters_fastest_20() {
+        let mut p = Progress::default();
+        assert_eq!(p.record(18, 5000), Some(0));
+        assert_eq!(p.record(18, 4000), Some(0));
+        assert_eq!(p.record(9, 9000), Some(0));
+        for k in 0..30 {
+            p.record(18, 6000 + k);
+        }
+        assert_eq!(p.records.iter().filter(|r| r.0 == 0).count(), 20);
+        assert_eq!(p.record(18, 7000), None);
+        assert_eq!(p.records.first(), Some(&(0, 4000)));
+    }
+}
