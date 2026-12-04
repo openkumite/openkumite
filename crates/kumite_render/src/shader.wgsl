@@ -375,10 +375,11 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
 }
 
 // Tekken Tag's arena: a fogged strip's (normal.w 16 or more; its PRIM's FGE) share of the fog colour, the GS's
-// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped
+// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped (Virtua Fighter 4's at its floor: STAGE_FOG's
+// density)
 fn fog_of(normal: vec4<f32>, w: f32) -> f32 {
     if (g.fog_line.w < 0.5 || normal.w < 15.5) { return 0.0; }
-    return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, 0.0, 255.0) / 255.0;
+    return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, g.fog_line.z, 255.0) / 255.0;
 }
 
 // Tekken Tag's floor cell's level of detail (0x340408): the mean depth of its square's corners in front of the camera

@@ -183,7 +183,7 @@ struct Scene {
     floor_patch: Option<[f32; 2]>,
     floor_shading: Option<kumite_assets::FloorShading>,
     floor_levels: Option<kumite_assets::FloorLevels>,
-    fog: Option<([f32; 3], [f32; 2])>,
+    fog: Option<([f32; 3], [f32; 3])>,
     statics: Vec<StaticMesh>,
     models: Vec<SkinnedModel>,
     /// Force: the actors' GPU models by (actor, model record), made as bodies come in.

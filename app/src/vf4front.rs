@@ -161,7 +161,7 @@ impl Scene {
             // the pass that gives them their run-time picture
             .filter(|p| !(p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
             .map(|p| {
-                let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0; 4] }).collect();
+                let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0, 0.0, 0.0, 16.0] }).collect();
                 let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
                 match p.blend {
                     Blend::Add => mesh.blended(1),
@@ -174,7 +174,9 @@ impl Scene {
         let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
         // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
         camera.clip = Some((0.1, 1000.0));
-        camera.light = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| rob_light(&v, &stage_code));
+        let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        camera.light = light.as_ref().and_then(|v| rob_light(v, &stage_code));
+        camera.fog = light.as_ref().and_then(|v| stage_fog(v, &stage_code));
         if camera.light.is_none() {
             log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
         }
@@ -282,6 +284,18 @@ fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLi
     let (key, toward) = lights.first().copied().unwrap_or((Vec3::ZERO, Vec3::Y));
     let second = lights.get(1).copied().unwrap_or((Vec3::ZERO, Vec3::Y));
     Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, (Vec3::ZERO, Vec3::Y)]) })
+}
+
+/// The stage's fog (STAGE_FOG: colour, start, end, density) as the VU1 microcode fogs the stage (PCSX2 state 16,
+/// TRA1's 0.8 0.8 0.6 / 0 / 80 / 0.3: VU1 qwords 630..631 = 255 - 0.9563 x depth, clamped to 178.5..255 for the GS's
+/// FOG; FOGCOL the colour).
+fn stage_fog(v: &serde_json::Value, code: &str) -> Option<([f32; 3], [f32; 3])> {
+    let name = format!("SN_{}", code.replace("VF1_", "VF"));
+    let block = v["items"].as_array()?.iter().find(|b| b["block"] == "STAGE_FOG" && b["args"][0] == name.as_str())?;
+    let f: Vec<f32> = block["rows"][0]["values"].as_array()?.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+    let [r, g, b, start, end, density] = f[..] else { return None };
+    let slope = 255.0 * density / (end - start).max(0.001);
+    (density > 0.0).then_some(([r, g, b], [255.0 + slope * start, -slope / 1000.0, 255.0 * (1.0 - density)]))
 }
 
 /// The title screen: the pack's ui/title.png (DSP_LOGO's title layout on its 640 x 448 screen) 4:3 on black, the
