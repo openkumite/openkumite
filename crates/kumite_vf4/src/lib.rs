@@ -18,15 +18,18 @@ pub fn manifest(root: &Path) -> Result<serde_json::Value> {
 }
 
 /// A fight's setup: fighters `dirs` (AKI, LAU, ...; the second in its 2P costume when both are the same) on stage
-/// `stage` (ARE, NYC, ...), from the pack's game root `root`.
-pub fn setup(root: &Path, dirs: [&str; 2], stage: &str) -> Result<fight::Setup> {
+/// `code` (ARE, NYC, ...), from the pack's game root `root`.
+pub fn setup(root: &Path, dirs: [&str; 2], code: &str) -> Result<fight::Setup> {
     let m = manifest(root)?;
     let common = data::Common::load(root)?;
     let a = data::Fighter::load(root, &m, &common, dirs[0], 0)?;
     let b = data::Fighter::load(root, &m, &common, dirs[1], usize::from(dirs[0] == dirs[1]))?;
-    let floor_y = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(stage)).and_then(|s| s["floor_y"].as_f64()).context("no such stage in the pack")? as f32;
+    let floor_y = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(code)).and_then(|s| s["floor_y"].as_f64()).context("no such stage in the pack")? as f32;
     let scripts = [ctrl::Script::new(&a.ctrl), ctrl::Script::new(&b.ctrl)];
-    let stage = fight::Stage::new(&common, stage, floor_y);
+    let mut stage = fight::Stage::new(&common, code, floor_y);
+    // (stages.json's ring kind: a pack without it has no breakable fences)
+    let stages: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    stage.breakable = stages.as_ref().and_then(|v| v["stages"].as_array()?.iter().find(|x| x["code"].as_str() == Some(code)).map(|x| x["ring"]["kind"] == "breakable_fence")).unwrap_or(false);
     Ok(fight::Setup { common, fighters: [a, b], scripts, stage })
 }
 

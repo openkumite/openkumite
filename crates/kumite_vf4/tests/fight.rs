@@ -74,7 +74,7 @@ fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
-    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && !["advantage", "throws", "distance", "sabaki", "walls", "walls_air", "ringouts"].contains(&k.as_str())) {
+    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| k.len() == 3 && k.chars().all(|c| c.is_ascii_uppercase())) {
         for r in rows.as_array().unwrap() {
             let dir = dir_of(row_code(code, r[3].as_str()));
             let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
@@ -395,4 +395,21 @@ fn every_reversal_is_the_ps2s() {
         }
     }
     assert!(n > 0 && off.is_empty(), "{off:#?}");
+}
+
+/// ROME's fence breaks (ok_vf4_converter's tests/evo_ps2_moves.json "fence_breaks", PCSX2 vf4conv10: [Goh's attack,
+/// the fence broke]): the knockdowns whose type 3 flags have 0x2000_0000 break it (the toe kick has the flag and no
+/// knockdown).
+#[test]
+fn rome_fence_breaks_by_the_ps2s_flag() {
+    let Some(s) = setup(["JDK", "SAR"], "ROM") else { return };
+    assert!(s.stage.breakable, "stages.json: ROME's ring is a breakable fence");
+    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    for row in ps2["fence_breaks"].as_array().unwrap() {
+        let id = row[0].as_u64().unwrap() as u32;
+        let name = &s.fighters[0].names[&id];
+        let flags = s.fighters[0].moves[name].attack.as_ref().unwrap().flags;
+        // (the standing victim's knockdown: 0x400 or 0x800, rcc_attack_hit_sub)
+        assert_eq!(flags & 0x2000_0000 != 0 && flags & 0xc00 != 0, row[1].as_bool().unwrap(), "{name} flags {flags:#x}");
+    }
 }

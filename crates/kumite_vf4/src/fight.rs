@@ -114,6 +114,15 @@ pub struct Mot {
     blend: Option<Blend>,
 }
 
+/// The fence side a place is toward (+x, -x, +z, -z), the ring centred on the origin.
+fn fence_side(p: Vec3) -> usize {
+    if p.x.abs() >= p.z.abs() {
+        usize::from(p.x < 0.0)
+    } else {
+        2 + usize::from(p.z < 0.0)
+    }
+}
+
 /// The ring-out table's entry (PCSX2 vf4conv9 on NOH: Aoi standing, facing away from the edge, plays entry 1; knocked
 /// down facing away, entry 5): standing 0 / 1 facing the edge / away; down 4 / 5 face up with the feet / the head to the
 /// edge, 6 / 7 face down head / feet (the face-down pair by the tables' names).
@@ -200,6 +209,8 @@ pub struct Fighter {
     target: Option<f32>,
     knock: i32,
     wall_hit: bool,
+    /// knocked down by an attack whose type 3 flags have 0x2000_0000: breaks a fence it meets
+    breaks: bool,
     last_dmg: i32,
     pub out: bool,
     recent: Vec<String>,
@@ -252,6 +263,8 @@ pub struct Stage {
     pub ring: Option<[f32; 4]>,
     pub walled: bool,
     pub wall: f32,
+    /// its fence breaks (stages.json ring kind `breakable_fence`: ROME)
+    pub breakable: bool,
     /// ring-out motions: front, back, ..., down (ringout_motion_tables' main)
     pub ringout: Vec<String>,
 }
@@ -275,7 +288,7 @@ impl Stage {
             .and_then(|l| l.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with(alias))))
             .and_then(|st| c["ringout_motion_tables"].as_array()?.iter().find(|t| t["va"] == st["ringout_table"]));
         let ringout = table.and_then(|t| t["main"].as_array()).map(|m| m.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        Self { floor_y, ring, walled: s["walls"]["enabled"].as_u64().is_some_and(|n| n > 0), wall: s["walls"]["plane_offset_max"].as_f64().unwrap_or(99.0) as f32, ringout }
+        Self { floor_y, ring, walled: s["walls"]["enabled"].as_u64().is_some_and(|n| n > 0), wall: s["walls"]["plane_offset_max"].as_f64().unwrap_or(99.0) as f32, breakable: false, ringout }
     }
 }
 
@@ -307,6 +320,8 @@ pub struct Fight {
     dist: f32,
     /// what happened (hits, guards, K.O.s), the last ones
     pub log: Vec<String>,
+    /// the breakable fence's broken sides this round (+x, -x, +z, -z)
+    broken: [bool; 4],
 }
 
 /// Setup type 11, damage by distance (Evolution `smd_dist_damage` 0x1ff580; charlogic.md 2.1.1): the attack's
@@ -485,6 +500,7 @@ impl Fighter {
             target: None,
             knock: 0,
             wall_hit: false,
+            breaks: false,
             last_dmg: 0,
             out: false,
             recent: Vec::new(),
@@ -531,6 +547,7 @@ impl Fight {
             dir_push: Vec3::Z,
             dist: START_GAP,
             log: Vec::new(),
+            broken: [false; 4],
         };
         fight.reset_round(s);
         fight
@@ -610,6 +627,7 @@ impl Fight {
     }
 
     fn reset_round(&mut self, s: &Setup) {
+        self.broken = [false; 4];
         // (PCSX2, training: 1P at x -1, 2P at +1, z 0)
         let gap = START_GAP / 2.0;
         let y = s.stage.floor_y;
@@ -1602,6 +1620,7 @@ impl Fight {
         let vf = &mut self.f[v];
         vf.knock = 20;
         vf.wall_hit = false;
+        vf.breaks = down && fl & 0x2000_0000 != 0;
         vf.last_dmg = dmg;
         let stun_now = vf.stun;
         let ch = if counter == 2 { "COUNTER " } else { "" };
@@ -1909,6 +1928,19 @@ impl Fight {
         if px == 0.0 && pz == 0.0 {
             return;
         }
+        // (a broken side lets the body through: the ring-out takes it)
+        let side = fence_side(Vec3::new(-px, 0.0, -pz));
+        if self.broken[side] {
+            return;
+        }
+        // (ROME: a knockdown of type 3 flag 0x2000_0000 breaks the fence it meets; the body bounces back as off a wall,
+        // the gap stays for the round: PCSX2 vf4conv10, collision.md 9) shortcut: a whole side breaks, not the one
+        // segment (rom_fence_motobj_tbl's pieces are not in the pack)
+        if s.stage.breakable && f.breaks && f.knock > 0 && !f.wall_hit {
+            self.broken[side] = true;
+            self.say(format!("{} breaks the fence", s.fighters[i].dir));
+        }
+        let f = &mut self.f[i];
         f.pos.x += px;
         f.pos.z += pz;
         for c in &mut f.cur {
@@ -1954,7 +1986,7 @@ impl Fight {
         const PROBE_SET: [usize; 14] = [0, 1, 2, 3, 6, 8, 11, 13, 15, 18, 19, 21, 24, 25];
         let Some([x0, x1, z0, z1]) = s.stage.ring else { return false };
         let f = &self.f[i];
-        if s.stage.walled || f.out {
+        if (s.stage.walled && !self.broken[fence_side(f.pos)]) || f.out {
             return false;
         }
         let hanging = PROBE_SET.iter().any(|&k| {
