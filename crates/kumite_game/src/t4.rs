@@ -207,12 +207,14 @@ pub struct T4Fight {
     pub practice: bool,
     /// PRACTICE's DAMAGE line (0x1ACBA0, 0x2AFC78 +0x308 / +0x314): the dummy's damage of the last frame it took any
     /// and that as a percent of the undiluted (truncated).
-    /// shortcut: +0x310's percent and 0x1AD1B8's (2 / 3 of the undiluted, 150 %) are left out; upgrade with their callers
+    /// shortcut: +0x310's percent is left out; upgrade with its callers
     pub damage: (u32, u32),
-    /// PRACTICE's attack levels at the hits and guards ([`Mark`]), and its WALL HIT line's frames (0x2AFC78 +0x630: 120
-    /// at a move's effect 0xA8, one less a frame, 0x1ADE3C).
+    /// PRACTICE's attack levels at the hits and guards ([`Mark`]), and the frames of its COUNTER, CLEAN and WALL HIT
+    /// lines (0x2AFC78 +0x300 / +0x304 / +0x630: 120, one less a frame): COUNTER when the dummy takes damage on its
+    /// strong side (+0x25A), CLEAN by a clean hit's record (+0x32E) of a move without +0x28 bit 21 (0x1AD148), WALL HIT
+    /// at a move's effect 0xA8 (0x1AC720, 0x1ADE3C).
     pub marks: Vec<Mark>,
-    pub wall_hit: u32,
+    pub lines: [u32; 3],
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
@@ -411,7 +413,7 @@ impl T4Fight {
             practice: false,
             damage: (0, 0),
             marks: Vec::new(),
-            wall_hit: 0,
+            lines: [0; 3],
             show_loser: false,
             solo: false,
             walls: Arc::new([]),
@@ -738,7 +740,23 @@ impl T4Fight {
             self.fight = fight;
             let [d, base] = self.fight.taken[1].map(|v| v.unsigned_abs() as f32);
             if d != 0.0 {
-                self.damage = (d as u32, if base != 0.0 { (d * 100.0 / base) as u32 } else { 0 });
+                let mut percent = if base != 0.0 { d * 100.0 / base } else { 0.0 };
+                if self.fight.p[1].strong {
+                    self.lines[0] = 120;
+                }
+                // (a clean hit counts against 2 / 3 of the undiluted damage: 150 % for one that dealt it all)
+                if self.fight.p[1].clean && self.lists[0].word(self.fight.p[0].mv, 10).unwrap_or(0) & 0x20_0000 == 0 {
+                    (self.lines[1], self.fight.p[1].clean) = (120, false);
+                    let base = (base as i32 * 2 / 3) as f32;
+                    percent = if percent == 100.0 {
+                        150.0
+                    } else if base != 0.0 {
+                        d * 100.0 / base
+                    } else {
+                        0.0
+                    };
+                }
+                self.damage = (d as u32, percent as u32);
             }
             self.move_sounds();
             self.hit_sounds(hits);
@@ -771,7 +789,7 @@ impl T4Fight {
     /// The effects a frame: the shown frame's new ones (the replay's again as it shows them), then each particle.
     fn step_effects(&mut self) {
         // (a new mark shows its first look this frame)
-        self.wall_hit = self.wall_hit.saturating_sub(1);
+        self.lines = self.lines.map(|n| n.saturating_sub(1));
         self.marks.retain_mut(|m| {
             m.age += 1;
             m.age < Mark::LIFE
@@ -784,7 +802,7 @@ impl T4Fight {
                 // PRACTICE's level at a hit, a guard or a grab's touch (0x1A4780 / 0x1A485C -> 0x1AC2C0) by the attacker's
                 // +0x154, the guarded one's ring and burst dim
                 // shortcut: the PS2 asks +0x294 (ATTACK DATA, on by default) too; upgrade when the menu's settings reach it
-                if let Some(s) = sparks.iter().find(|s| matches!(s.kind, 0 | 5 | 7)).filter(|_| self.practice) {
+                if let Some(s) = sparks.iter().find(|s| s.hit && matches!(s.kind, 0 | 5 | 7)).filter(|_| self.practice) {
                     let at = Vec3::new(s.at[0] as f32, s.at[1] as f32 + y, s.at[2] as f32);
                     self.marks.push(Mark { kind: Mark::kind(self.shown().p[1 - k].level()), at, guarded: s.kind == 5, age: 0 });
                 }
@@ -793,7 +811,7 @@ impl T4Fight {
                     if s.kind == kumite_sim::t4::Spark::DUST {
                         self.effects.dust(at, self.stage);
                     } else if s.kind == kumite_sim::t4::Spark::WALL_HIT {
-                        self.wall_hit = 120;
+                        self.lines[2] = 120;
                     } else if s.kind == kumite_sim::t4::Spark::WALL {
                         self.effects.wall(at, s.dir[0] as u16, self.lists[k].scale / 100.0);
                     } else if s.kind == kumite_sim::t4::Spark::ATTACK {
@@ -1804,6 +1822,25 @@ mod tests {
         let launch = run(2, true, false, 80);
         let dust: Vec<_> = launch.iter().enumerate().filter(|(_, r)| r.3 > 0).map(|(k, r)| (k + 1, r.2)).collect();
         assert_eq!(dust, [(74, 48)], "the landing's dust at PCSX2's record 74, the fall's frame 48");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's Laboratory state 61 (t4fx13's sess13 lab_counter: Hwoarang's jab into Jin's
+    /// d/f+1): the counter hit's 6 (120 %) and COUNTER from record 24 (119 frames left), as PCSX2's HUD.
+    #[test]
+    fn a_counter_hit_shows_counter() {
+        let Some(root) = pack() else { return };
+        let start = Start { root: [-2107.9, 1.2], facing: 16381, frame: 42, hips: [-1081.8, 7.5], camera: Some(([-1602.3, 1000.3, 4000.5], [-1601.9, 1047.5, 0.8], 65535, 123)), frame2: 102 };
+        let mut f = T4Fight::load(&root, [6, 9], [3, 1], None, Arc::default()).unwrap();
+        f.practice(Some(start));
+        let mut seen = Vec::new();
+        for t in 0..30 {
+            // (the tables' pad k at step k + 1, as `--p1` / `--p2` give them)
+            let p1 = Pad { buttons: u8::from((13..16).contains(&t)), ..Default::default() };
+            let p2 = Pad { down: (9..13).contains(&t), left: (9..13).contains(&t), buttons: u8::from((11..13).contains(&t)), ..Default::default() };
+            f.step([p1, p2]);
+            seen.push((f.damage, f.lines[0]));
+        }
+        assert_eq!(seen[23], ((6, 120), 119), "record 24: {:?}", &seen[20..]);
     }
 
     /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha
