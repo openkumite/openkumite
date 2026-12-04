@@ -114,6 +114,20 @@ pub struct Mot {
     blend: Option<Blend>,
 }
 
+/// The ring-out table's entry (PCSX2 vf4conv9 on NOH: Aoi standing, facing away from the edge, plays entry 1; knocked
+/// down facing away, entry 5): standing 0 / 1 facing the edge / away; down 4 / 5 face up with the feet / the head to the
+/// edge, 6 / 7 face down head / feet (the face-down pair by the tables' names).
+fn ringout_entry(down: bool, face_down: bool, facing: bool) -> usize {
+    match (down, face_down, facing) {
+        (false, _, true) => 0,
+        (false, _, false) => 1,
+        (true, false, true) => 4,
+        (true, false, false) => 5,
+        (true, true, false) => 6,
+        (true, true, true) => 7,
+    }
+}
+
 /// Evolution's frame smoothing at a motion change (`smooth_before_init` 0x2aac10: F+0x392 | 5, F+0x3bc = 0,
 /// F+0x3c4 = the frames): every node's matrix moves from the pose shown before the change to the motion's own by `w`,
 /// which `mot_calc_ctrl` 0x2ac330 raises by 1 / frames each frame before the pose is made.
@@ -1954,17 +1968,7 @@ impl Fight {
         // facing the edge: the front entry, facing away: the back one
         let out = if f.pos.x.abs() > f.pos.z.abs() { Vec3::new(f.pos.x.signum(), 0.0, 0.0) } else { Vec3::new(0.0, 0.0, f.pos.z.signum()) };
         let facing = forward(f.yaw).dot(out) > 0.0;
-        let name = s
-            .stage
-            .ringout
-            .get(if down {
-                4
-            } else if facing {
-                0
-            } else {
-                1
-            })
-            .cloned();
+        let name = s.stage.ringout.get(ringout_entry(down, f.mot.name.contains("UTU"), facing)).cloned();
         self.f[i].out = true;
         if let Some(n) = name.filter(|n| s.motion(i, n).is_some()) {
             self.f[i].yaw = atan2f(-out.x, -out.z) + if facing { 0.0 } else { PI };
@@ -1996,6 +2000,13 @@ impl Fight {
 
 #[cfg(test)]
 mod tests {
+    /// tests/evo_ps2_moves.json "ringouts": on NOH Aoi, facing away from the edge, standing -> entry 1, down -> entry 5.
+    #[test]
+    fn ringout_entries_are_the_ps2s() {
+        assert_eq!(super::ringout_entry(false, false, false), 1);
+        assert_eq!(super::ringout_entry(true, false, false), 5);
+    }
+
     /// Akira's AKI_SY_PU_MOUKO (damage 35; 22 at 1.55 m, 30 at 0.9, 35 at 0.85) as PCSX2 dealt it by distance.
     #[test]
     fn damage_by_distance_is_the_ps2s() {

@@ -74,7 +74,7 @@ fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
-    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && !["advantage", "throws", "distance", "sabaki", "walls", "walls_air"].contains(&k.as_str())) {
+    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && !["advantage", "throws", "distance", "sabaki", "walls", "walls_air", "ringouts"].contains(&k.as_str())) {
         for r in rows.as_array().unwrap() {
             let dir = dir_of(row_code(code, r[3].as_str()));
             let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
