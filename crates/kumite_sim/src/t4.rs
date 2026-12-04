@@ -597,7 +597,7 @@ pub struct Fighter {
     /// A throw's count (+0x14C: 1, 2.. the thrower's moves, -1, -2.. the partner's), the opponent's root, anchor,
     /// facing, count and body's turn at the frame's start, and a thrower's drift (+0x2BC frames of x, z: 0x1AF820).
     pair: i16,
-    opp_place: ([f32; 2], [f32; 2], u16, i16, u16),
+    opp_place: ([f32; 2], [f32; 2], u16, i16, u16, [u8; 2]),
     drift: (u16, [f32; 2]),
     /// The push-out moved me this frame (+0x6B0 not 0), and none this frame (+0x25E: the timed effect 0x56 with 0).
     pushed: bool,
@@ -684,6 +684,10 @@ pub struct Fighter {
     was_y: f32,
     swing: i32,
     struck_by: i16,
+    /// The stun +0x2C2 and the recovery +0x2C4 (requirements 0x51 / 0x52: both 0 / not): set by the reactions' and the
+    /// launch's switch (0x1A0DC0) and a throw partner's (0x1A0E20), counted down by the update (0x1B0A18).
+    stun: i16,
+    recover: i16,
     shortcut: u16,
     counter_rec: bool,
     /// The start frame +0x326 of a class 0x800 entry (effects 0x5D-0x62), the frames a launch holds my move at its
@@ -1405,6 +1409,13 @@ impl Fighter {
         let dealing = l.hit_record(self.mv, |c, p| self.test(l, c, p)).is_some_and(|h| h.0 & 0x3FFF != 0 && h.0 >> 14 != 1);
         self.landing = dealing && (if first >= 3 { first - 3 } else { 1 }..=first).contains(&(f as i32));
         self.live = if a & 0xFF != 0 && (a & 0xFF..=a >> 8 & 0xFF).contains(&f) { self.volumes(l).len() } else { 0 };
+        // (0x1B0A18) the recovery counts down (0 on a hit), then the stun while the recovery is under 31
+        if self.recover != 0 {
+            self.recover = if self.struck_now { 0 } else { (self.recover - 1).max(0) };
+        }
+        if self.recover < 31 && self.stun != 0 {
+            self.stun = (self.stun - 1).max(0);
+        }
         // (0x1B095C: +0x261 is set after the turn, 0x1AFBD0, which reads the frame before's; always with +0x15A)
         let counter = self.juggle != 0 || (w >> 8 & 0xFF..=w >> 16 & 0xFF).contains(&f);
         // 0x1B0B8C (+0x17F 0): a move of +0x28 bit 8 guards by the held direction, back (or neutral with +0x1A1)
@@ -1839,6 +1850,7 @@ impl Fighter {
         (self.rooted, self.guard_win) = (u8::from(opt & 0x3C00 == 0x2000), u8::from(opt & 0x3C00 == 0x1400));
         if opt & 0x3C00 == 0x2000 {
             self.juggle = self.juggle.wrapping_add(1);
+            self.stunned(l, old, to);
             self.launch(l, old);
         }
         // (0x1A37A4, after the launch) facing class 0x300: where the opponent was seen (+0x8A), less the reaction
@@ -1901,6 +1913,11 @@ impl Fighter {
             }
             // (0x1A40C8) the reactions: no turn of their own (+0x2BE / +0x2C0 = 0), the record's turned the facing and body
             0x18..=0x1E => {
+                self.stunned(l, old, to);
+                // (0x1A3FAC) class 0x19 then clears the stun
+                if opt & 0x3F == 0x19 {
+                    self.stun = 0;
+                }
                 self.side_reaction(l, opt, to);
                 12
             }
@@ -1914,6 +1931,17 @@ impl Fighter {
             }
             _ => 0,
         };
+        // (0x1A40FC) class 0x1F
+        if opt & 0x3F == 0x1F {
+            self.stunned(l, old, to);
+        }
+        // (0x1A4234) a throw partner's recovery (0x1A0E20): the thrower's taken move's +0x1F and my move's frames, or
+        // its frames, at most 300; the stun kept within 0x22..0x42
+        if opt & 0x3C00 == 0x1C00 {
+            let [hold, n] = self.opp_place.5;
+            let r = if hold != 0 { i16::from(hold) + i16::from(l.len(to) as u8) } else { i16::from(n) };
+            (self.recover, self.stun) = (r.min(300), self.stun.clamp(0x22, 0x42));
+        }
         // (0x1A41D4, after the turn) a throw's count
         self.pair = match opt & 0x3C00 {
             0x1800 => self.pair.max(0) + 1,
@@ -2302,6 +2330,21 @@ impl Fighter {
         }
     }
 
+    /// 0x1A0DC0 at a reaction's or a launch's switch: the stun +0x2C2 = half of it plus the hit's damage +0x286, 0x42 at
+    /// most (0 when the old move has +0x28 bit 2), the recovery +0x2C4 = the new move's frame count (a byte).
+    fn stunned(&mut self, l: &MoveList, old: u32, to: u32) {
+        let down = l.word(old, 10).unwrap_or(0) & 4 != 0;
+        self.stun = if down { 0 } else { (self.stun / 2).wrapping_add(self.struck_by).min(0x42) };
+        self.recover = i16::from(l.len(to) as u8);
+    }
+
+    /// The taken entry's move +0x334 (a due throw's, the pending entry's, else my move): its +0x1F and its frame count
+    /// +0x1C (a byte), for a throw partner's recovery (0x1A0E20).
+    fn taken(&self, l: &MoveList, due: Option<u32>) -> [u8; 2] {
+        let m = due.or(self.pend.map(|p| p.0)).unwrap_or(self.mv);
+        [(l.word(m, 7).unwrap_or(0) >> 24) as u8, l.len(m) as u8]
+    }
+
     /// The move a class 0x1800 entry due at this step goes to: the pending entry's, or at the motion's end its end entry's
     /// (as [`Self::advance`] takes them).
     fn throw_due(&self, l: &MoveList) -> Option<u32> {
@@ -2544,7 +2587,9 @@ impl Fighter {
         let v = |k: u16| self.var.get(usize::from(k)).copied().unwrap_or(0);
         let me = l.character;
         match c {
-            0 | 0x5D | 0x76 | 0xD2 | 0x51 | 0xBC..=0xC2 => true,
+            0 | 0x5D | 0x76 | 0xD2 | 0xBC..=0xC2 => true,
+            0x51 => self.stun == 0 && self.recover == 0,
+            0x52 => self.stun != 0 || self.recover != 0,
             // the early end's walk (0x1A20E0: gp-0x6AA4 = 1, gp-0x6AA0 = the end entry) or not; my frame from the end
             // entry's window start - p to its end, playing forward (0x1B7294; true outside that walk)
             0x6B => self.early.is_some(),
@@ -2912,13 +2957,16 @@ impl Fight {
         for f in &mut self.p {
             f.sparks.clear();
         }
-        let places = self.p.each_ref().map(|f| (f.hips, (f.root, f.anchor, f.facing, f.pair, f.yaw)));
+        let l0 = lists(&self.p);
+        let due = [0, 1].map(|i| self.p[i].throw_due(l0[i]));
+        let places = [0, 1].map(|i| {
+            let f = &self.p[i];
+            (f.hips, (f.root, f.anchor, f.facing, f.pair, f.yaw, f.taken(l0[i], due[i])))
+        });
         // the move steps at the frame's start (0x1A6B50 -> 0x1A2740); a throw: a due class 0x1800 entry first gives the
         // partner the reaction move (+0x34) of the throw move's hit record, by an entry of class 0x1ED6 at frame 1
         // (0x1A19B8), and the partner's move step runs before the thrower's
         // (a chain throw's: the motion's end entry, ok_tekken4_converter 34651b9)
-        let l0 = lists(&self.p);
-        let due = [0, 1].map(|i| self.p[i].throw_due(l0[i]));
         let thrower = due.iter().position(Option::is_some);
         for i in if thrower == Some(0) { [1, 0] } else { [0, 1] } {
             let l = lists(&self.p);
@@ -2927,7 +2975,7 @@ impl Fight {
             (f.opp_hips, f.opp_place) = places.get(1 - i).copied().unwrap_or_default();
             // (the thrower sees its partner as the partner's step left it)
             if thrower == Some(i) {
-                f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw);
+                f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw, o.taken(lo, None));
             }
             f.start_points(lf);
             // (the partner's given move, in its own step before its motion's end entry: King 133's dummy takes 1070, not
