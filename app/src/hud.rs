@@ -963,6 +963,8 @@ pub struct T4Hud {
     pub clock: u32,
     pub wins: [u32; 2],
     pub rounds: u32,
+    /// Practice: the timer's infinity, no round markers.
+    pub practice: bool,
 }
 
 /// Tekken 4's fight HUD (0x1F1628, drawn by 0x1F1EF0 after the world; t4conv's gallery `fightui.js`): the timer plate,
@@ -1043,16 +1045,23 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     sprite(pic("atlas", 5), 1, 5152.0, 544.0);
     sprite(pic("atlas", 1), 2, 2736.0, 560.0);
     sprite(pic("atlas", 1), 0xA, 7456.0, 560.0);
-    let secs = (h.clock / 60).min(99) as f32;
-    cell(pic("atlas", 0), 4864.0, 544.0, (secs / 10.0).floor(), 30.0, 32.0);
-    cell(pic("atlas", 0), 4864.0 + 464.0, 544.0, secs % 10.0, 30.0, 32.0);
+    // (0x1F0B30: in practice, mode 7, cells 10 and 11, the infinity, 16 right of the digits and 448 apart)
+    if h.practice {
+        cell(pic("atlas", 0), 4880.0, 544.0, 10.0, 30.0, 32.0);
+        cell(pic("atlas", 0), 4880.0 + 448.0, 544.0, 11.0, 30.0, 32.0);
+    } else {
+        let secs = (h.clock / 60).min(99) as f32;
+        cell(pic("atlas", 0), 4864.0, 544.0, (secs / 10.0).floor(), 30.0, 32.0);
+        cell(pic("atlas", 0), 4864.0 + 464.0, 544.0, secs % 10.0, 30.0, 32.0);
+    }
     sprite(back.clone(), 1, 2480.0, 576.0);
     sprite(back, 9, 7712.0, 576.0);
     // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
     for p in 0..2 {
         let (mut x, mut y) = ([255.0, 382.0][p], 59.0);
         let (lit, add) = if p == 0 { (9, 0xA) } else { (1, 2) };
-        for i in 0..h.rounds {
+        // (practice: none, PCSX2)
+        for i in 0..if h.practice { 0 } else { h.rounds } {
             if i < h.wins[p] {
                 sprite(pic("atlas", 7), lit, x * 16.0, y * 16.0);
                 sprite(pic("atlas", 9), add, x * 16.0, y * 16.0);

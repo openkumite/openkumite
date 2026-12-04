@@ -169,14 +169,14 @@ impl State {
     }
 }
 
-/// Both sides' CPUs and what they share: the candidates (0x3683E0), the last pick (gp-0x69fc) and rand().
+/// Both sides' CPUs and what they share: the candidates (0x3683E0) and the last pick (gp-0x69fc); rand() is the
+/// fight's ([`crate::t4::Fight::rand`]: the camera draws from it too).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cpu {
     pub data: std::sync::Arc<Data>,
     pub side: [State; 2],
     pub cand: Vec<Cand>,
     pub pick: i32,
-    pub rand: Rand,
     /// A PCSX2 trace's requirement results (0x1A4620 from the CPU's code) to replay instead, oldest first, and the walls
     /// it sensed (+0x3CC..+0x40C, +0x414) (tests).
     pub reqs: std::collections::VecDeque<bool>,
@@ -367,7 +367,7 @@ impl Run<'_> {
 impl Cpu {
     /// A round's start for both sides (0x1C3800, from the round's restart 0x198F68): the state, the difficulty's
     /// parameters (0x1C30E8), the bodies' reach, the first timers.
-    pub fn start(&mut self, f: [&Fighter; 2], l: [&MoveList; 2], at: Level) {
+    pub fn start(&mut self, rand: &mut Rand, f: [&Fighter; 2], l: [&MoveList; 2], at: Level) {
         self.cand = vec![Cand { flag: -1, ..Cand::default() }; CANDIDATES];
         for k in 0..2 {
             let mut s = State::default();
@@ -395,10 +395,10 @@ impl Cpu {
             // (+0xAC / +0xB0: every character's hooks 0x1D4160 / 0x1D4168, set and returning -1)
             s.set(0xAC, 1);
             s.set(0xB0, 1);
-            let r = (self.rand.rand() as u32).wrapping_add(self.rand.g2) & 0x7FFF;
-            self.rand.g2 = self.rand.g2.wrapping_mul(5).wrapping_add(3);
+            let r = (rand.rand() as u32).wrapping_add(rand.g2) & 0x7FFF;
+            rand.g2 = rand.g2.wrapping_mul(5).wrapping_add(3);
             s.set(0x8C, i32::from(s.h(0x33E)) * ((r << 7) as i32 >> 15) / 256 + 0x3C);
-            s.set(0x54, self.rand.below(0x30) + 0x32);
+            s.set(0x54, rand.below(0x30) + 0x32);
             for o in (0x430..0x480).step_by(4) {
                 s.set(o, -1);
             }
@@ -407,7 +407,7 @@ impl Cpu {
     }
 
     /// Side `k`'s pad this frame (0x1C3D90): the PS2's bits, right forward (0x19DBE0 with side 0).
-    pub fn pad(&mut self, k: usize, f: [&Fighter; 2], l: [&MoveList; 2], frame: u32, mode: i32) -> u16 {
+    pub fn pad(&mut self, rand: &mut Rand, k: usize, f: [&Fighter; 2], l: [&MoveList; 2], frame: u32, mode: i32) -> u16 {
         let [a, b] = &mut self.side;
         let s = if k == 0 { a } else { b };
         let mut run = Run {
@@ -415,7 +415,7 @@ impl Cpu {
             s,
             cand: &mut self.cand,
             pick: &mut self.pick,
-            r: &mut self.rand,
+            r: rand,
             reqs: &mut self.reqs,
             sensed: self.sensed.as_deref(),
             me: f[k],
@@ -3744,13 +3744,13 @@ mod tests {
                 cpu.pick = g(0) as i32;
                 let after = Ps2::hex(f["ai"].as_str().unwrap());
                 cpu.sensed = Some((0x3CC..0x40C).step_by(4).chain([0x414]).map(|o| after.u32(o) as i32).collect());
-                cpu.rand.replay = f["rand"].as_array().unwrap().iter().map(|r| (r[1].as_u64().unwrap() as u32, r[3].as_u64().unwrap() as u32)).collect();
+                let mut rand = Rand { replay: f["rand"].as_array().unwrap().iter().map(|r| (r[1].as_u64().unwrap() as u32, r[3].as_u64().unwrap() as u32)).collect(), ..Rand::default() };
                 // (OK_T4_CPU_EVAL: the rules' own requirement test instead of the trace's results, a measure only)
                 if std::env::var_os("OK_T4_CPU_EVAL").is_none() {
                     cpu.reqs = f["req"].as_array().unwrap().iter().map(|r| r[1].as_u64() != Some(0)).collect::<VecDeque<_>>();
                 }
-                let (n_rand, n_req) = (cpu.rand.replay.len(), cpu.reqs.len());
-                let pad = cpu.pad(1, [&of, &mf], [&ol, &ml], g(1), 7);
+                let (n_rand, n_req) = (rand.replay.len(), cpu.reqs.len());
+                let pad = cpu.pad(&mut rand, 1, [&of, &mf], [&ol, &ml], g(1), 7);
                 let want = norm(&tags.state(&after.0));
                 let got = norm(&cpu.side[1]);
                 frames += 1;
@@ -3768,7 +3768,7 @@ mod tests {
                         g(7),
                         pad,
                         want.pad(),
-                        cpu.rand.replay.len(),
+                        rand.replay.len(),
                         cpu.reqs.len(),
                         diff.iter().take(8).map(|&o| format!("{o:#x}: {:#x} / {:#x}", got.w(o), want.w(o))).collect::<Vec<_>>()
                     );

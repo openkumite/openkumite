@@ -357,6 +357,8 @@ struct T4Run {
     /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
     /// the sprites' sheet; filtered as the GS draws them.
     effects: [Option<Arc<kumite_render::Texture>>; 3],
+    /// PRACTICE's own HUD layout (its DAMAGE line).
+    practice_hud: Option<t4front::PracticeHud>,
 }
 
 /// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
@@ -5073,7 +5075,8 @@ impl App {
             let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(&r, &self.assets.root.join(p), true));
             let e = &fight.effects;
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
-            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, fought: 0, effects });
+            let practice_hud = fight.practice.then(|| t4front::PracticeHud::load(&self.assets.root));
+            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, fought: 0, effects, practice_hud });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
             if let Some(a) = self.audio.as_mut() {
@@ -7582,10 +7585,17 @@ impl App {
                 // Tekken 4's fight HUD
                 let t4_hud = self.t4.as_ref().and_then(|r| {
                     let f = &r.fight;
-                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: kumite_sim::t4::HEALTH, clock: f.clock, wins: f.wins, rounds: kumite_game::t4::ROUNDS_TO_WIN };
+                    let h = hud::T4Hud {
+                        health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
+                        max: kumite_sim::t4::HEALTH,
+                        clock: f.clock,
+                        wins: f.wins,
+                        rounds: kumite_game::t4::ROUNDS_TO_WIN,
+                        practice: f.practice,
+                    };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
-                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners))
+                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage))))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
@@ -7610,13 +7620,16 @@ impl App {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("t4_pause")));
                         f.draw_pause(&painter, &art::Screen::fit(ctx.content_rect()), art);
                     }
-                    if let Some((doc, plates, h, shown, banners)) = &t4_hud {
+                    if let Some((doc, plates, h, shown, banners, practice)) = &t4_hud {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
                         // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
                         // close around the timer)
                         let v = art::Screen::fit(ctx.content_rect());
                         if *shown {
                             hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
+                            if let Some((p, damage)) = practice {
+                                p.draw(&painter, &v, art, t4_root, *damage);
+                            }
                         }
                         let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
                         hud::t4_banners(&painter, &v, art, t4_root, doc, banners);
