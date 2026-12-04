@@ -192,9 +192,13 @@ pub struct Fighter {
     landed: bool,
     vm: Vm,
     request: Option<(String, bool)>,
+    /// a branch record's request held to its frame (op 16 in list mode): the motion it belongs to, the word, the frame
+    branch: Option<(String, u32, i32)>,
     /// the body spheres' centres (this frame, last frame) and radii; the live attack's sphere mask, the contacts
     cur: [Vec3; 26],
     prev: [Vec3; 26],
+    /// the live attack's spheres at the counter's pose: they sweep from `cur` to these
+    acur: [Vec3; 26],
     r: [f32; 26],
     atk: u32,
     contact: u32,
@@ -305,6 +309,23 @@ fn dist_damage(d0: i32, (da, db, xa, xb, xc): (i32, i32, f32, f32, f32), d: f32)
     (dn as f32 + (df - dn) as f32 * (d - n) / (f - n)) as i32
 }
 
+/// The swept test of two spheres moving from `.0` to `.1` (0x11a8f0): their start offset, its dot with the relative
+/// motion and that motion's square when they touch on the way.
+fn sweep(a: (Vec3, Vec3), b: (Vec3, Vec3), rr: f32) -> Option<(Vec3, f32, f32)> {
+    let d0 = a.0 - b.0;
+    let dv = a.1 - b.1 - d0;
+    let aa = dv.dot(dv);
+    if aa == 0.0 {
+        return None;
+    }
+    let bb = d0.dot(dv);
+    let cc = d0.dot(d0) - rr * rr;
+    if bb * bb - aa * cc < 0.0 || (cc > 0.0 && cc + 2.0 * bb + aa > 0.0 && (bb >= 0.0 || aa <= -bb)) {
+        return None;
+    }
+    Some((d0, bb, aa))
+}
+
 fn wrap(mut a: f32) -> f32 {
     while a > PI {
         a -= TAU;
@@ -343,12 +364,21 @@ impl Setup {
         self.fighters.get(i)?.basic.get(row)?.as_deref().filter(|n| self.motion(i, n).is_some())
     }
 
-    /// The motion nodes of fighter `f` this frame (character space, blended after a motion change) and its root.
-    fn nodes(&self, i: usize, f: &Fighter) -> Option<(rig::Posed, [f32; 3])> {
+    /// The motion nodes of fighter `f` this frame (character space, blended after a motion change) and its root; `ahead`:
+    /// the pose at the motion's counter, where its attack spheres strike.
+    fn nodes(&self, i: usize, f: &Fighter, ahead: bool) -> Option<(rig::Posed, [f32; 3])> {
         let d = self.fighters.get(i)?;
         let (m, _) = self.motion(i, &f.mot.name)?;
         let last = (m.frames.max(1) - 1) as f32;
-        let frame = f.mot.f.min(last);
+        // (the pose, its body spheres and the hips F+0x98, our place, show the motion one frame behind its counter:
+        // PCSX2, the hips less the anchor at the jab's frame n equal its root curve at n - 1, the joint matrices its
+        // pose at n - 1, and the walk and jab push on the PS2's frames only so); the attack spheres strike from the
+        // counter's own pose (PCSX2: Jeffry's TA_CMB_UP1, Kage's SHIJI_WARE, Goh's EL_ROKUORI hit on their first active
+        // frame, which the pose at n - 1 misses by 4-7 cm) shortcut: read off the hits, not the code; find where
+        // rcc_attack_hit_check's contacts (+0x34) take the attack spheres from
+        let frame = (f.mot.f - 1.0).clamp(0.0, last);
+        let lag = frame;
+        let frame = if ahead { f.mot.f.clamp(0.0, last) } else { frame };
         // shortcut: the rig's trig is the host's (std sinf / atan2f), not detmath: VF4 has no online play yet; port
         // rig.rs onto libm before it does
         let mut v = m.ch.sample(frame);
@@ -356,19 +386,17 @@ impl Setup {
             rig::mirror(&mut v);
         }
         let mut posed = rig::pose_sampled(d.skeleton, &v);
-        // (the hips F+0x98, our place, follow the root one frame behind the pose: PCSX2, the hips less the anchor at
-        // the jab's frame n equal its root curve at n - 1)
-        let mut root = m.root((f.mot.f - 1.0).clamp(0.0, last), f.mot.mirror);
+        let mut root = m.root(lag, f.mot.mirror);
         if let Some(b) = &f.mot.blend {
             root = [0, 1, 2].map(|k| b.root0[k] * (1.0 - b.w) + root[k] * b.w);
-            // (the final pass, mot_recalc_rot_loop 0x2a78f0, makes each node on its parent's blended matrix)
+            // (each node smoothed in its parent's frame, then made on its parent's blended matrix: mot_recalc_rot_loop
+            // 0x2a78f0; PCSX2, Akira's feet swap over the walk's blend into his stance along the arc the legs turn)
             let cur = posed.nodes.map(|n| Mat4::from_cols_array(&n));
             let mut out = cur;
             out[0] = smooth_node(&b.from[0], &cur[0], b.w);
             for (p, children) in rig::LINKS {
-                let back = out[p] * cur[p].inverse();
                 for &c in children {
-                    out[c] = smooth_node(&b.from[c], &(back * cur[c]), b.w);
+                    out[c] = out[p] * smooth_node(&(b.from[p].inverse() * b.from[c]), &(cur[p].inverse() * cur[c]), b.w);
                 }
             }
             // the wrists' twist frames ride on their forearms (nodes 11, 19)
@@ -382,8 +410,12 @@ impl Setup {
 
     /// The joints' world matrices of fighter `f` (its placement on the stage) this frame, in the rig's joint order.
     pub fn pose(&self, i: usize, f: &Fighter) -> Vec<Mat4> {
+        self.pose_at(i, f, false)
+    }
+
+    fn pose_at(&self, i: usize, f: &Fighter, ahead: bool) -> Vec<Mat4> {
         let Some(d) = self.fighters.get(i) else { return Vec::new() };
-        let Some((posed, root)) = self.nodes(i, f) else { return Vec::new() };
+        let Some((posed, root)) = self.nodes(i, f, ahead) else { return Vec::new() };
         let joints: Vec<rig::JointIn> = d.joints.iter().map(|j| rig::JointIn { name: &j.name, inv_bind: j.inv_bind, parent: j.parent }).collect();
         let worlds = rig::joint_worlds(&joints, &posed);
         // on the ground the anchor follows the root over the floor; in the air the root is the anchor
@@ -432,8 +464,10 @@ impl Fighter {
             landed: false,
             vm: Vm::default(),
             request: None,
+            branch: None,
             cur: [Vec3::ZERO; 26],
             prev: [Vec3::ZERO; 26],
+            acur: [Vec3::ZERO; 26],
             r: [0.0; 26],
             atk: 0,
             contact: 0,
@@ -504,11 +538,15 @@ impl Fight {
             (Some(new), _) if new & 8 != 0 => [0.0, root[1], 0.0],
             _ => root,
         };
-        // the blend's frames (smooth_before_init): 4 into the stance, 5 for a motion with flags 0x4000, else 7
-        let frames = if s.basic(i, 0) == Some(name) {
-            4.0
+        // the blend's frames (smooth_before_init 0x2aac10): 10 for a launched body (F+0x18 & 0x100), 5 for a motion with
+        // flags 0x4000, 4 when it is the motion `rob_mk_old` (a task, every frame) kept last frame (F+0x570 +4), else 7
+        // (PCSX2: Akira's walk into his stance moves the feet over 7 frames)
+        let frames = if self.f[i].state == State::Falling {
+            10.0
         } else if s.info(i, name).is_some_and(|m| m.flags & 0x4000 != 0) {
             5.0
+        } else if self.f[i].mot.name == name {
+            4.0
         } else {
             7.0
         };
@@ -658,6 +696,11 @@ impl Fight {
                 if let Some(n) = name {
                     self.f[i].request = Some(n);
                 }
+            }
+        }
+        if fighting {
+            for i in 0..2 {
+                self.branch(s, i);
             }
         }
         for i in 0..2 {
@@ -856,6 +899,54 @@ impl Fight {
         }
         if state == State::Walk {
             self.stance(s, i);
+        }
+    }
+
+    /// The motion's branch list (F+0x384, run every frame before the commands: docs/move_input.md 3.1): the first record
+    /// whose window holds the frame and whose inputs pass runs its pc-list; a wait (op 16, `v << 16 | 0x210` on F+field)
+    /// holds the request to its frame, which then plays at once in the motion's state. Another motion drops it.
+    /// (PCSX2: Kage's 6P, P let go by its frame 15, goes on to KAG_NEW_HIJI_N after hit_end + 1)
+    /// shortcut: records with a hold condition and fragments with other ops (throw escapes' 0x3f + pad checks) do not
+    /// fire; port them with the escapes
+    fn branch(&mut self, s: &Setup, i: usize) {
+        let f = &self.f[i];
+        if !matches!(f.state, State::Attack | State::Move | State::Throw) || f.branch.as_ref().is_some_and(|b| b.0 != f.mot.name) {
+            self.f[i].branch = None;
+            return;
+        }
+        let fr = f.mot.f as i32 + 1;
+        if f.branch.is_none() {
+            let me = self.view(s, i);
+            let fire = |b: &crate::data::Branch| {
+                let mut at = 0;
+                for &[w, a] in &b.ins {
+                    match w & 0xffff {
+                        0x210 => at = at.max(me.field(a, 0) as i32 + (w >> 16) as u16 as i16 as i32),
+                        0x3f => {}
+                        2 => return Some((a, at)),
+                        0x2d => return Some((0x1200_0000u32.wrapping_add(a), at)),
+                        _ => return None,
+                    }
+                }
+                None
+            };
+            let found =
+                s.info(i, &f.mot.name).into_iter().flat_map(|m| &m.branches).filter(|b| b.hold == 0 && (b.window.0..=b.window.1).contains(&fr) && b.cond.iter().all(|&c| f.vm.input(c))).find_map(fire);
+            self.f[i].branch = found.map(|(w, at)| (f.mot.name.clone(), w, at));
+        }
+        let Some((_, word, at)) = self.f[i].branch.clone() else { return };
+        if fr < at {
+            return;
+        }
+        self.f[i].branch = None;
+        let name = match ctrl::resolve(word) {
+            Some(Request::Motion(id)) => s.name_of(i, id).filter(|n| s.motion(i, n).is_some()).map(str::to_string),
+            Some(Request::Basic(row)) => s.basic(i, row).map(str::to_string),
+            None => None,
+        };
+        if let Some(n) = name {
+            let st = self.f[i].state;
+            self.play(s, i, &n, false, End::Recover, Some(st));
         }
     }
 
@@ -1085,7 +1176,7 @@ impl Fight {
     /// the live attack's mask.
     fn build(&mut self, s: &Setup, i: usize) {
         let joints = s.pose(i, &self.f[i]);
-        self.f[i].shown = s.nodes(i, &self.f[i]).map(|(p, r)| Box::new((p.nodes.map(|n| Mat4::from_cols_array(&n)), r)));
+        self.f[i].shown = s.nodes(i, &self.f[i], false).map(|(p, r)| Box::new((p.nodes.map(|n| Mat4::from_cols_array(&n)), r)));
         let d = &s.fighters[i];
         let info = s.info(i, &self.f[i].mot.name);
         let f = &mut self.f[i];
@@ -1098,14 +1189,19 @@ impl Fight {
         f.atk = if live { atk.map_or(0, |a| limb(a.reaction)) } else { 0 };
         let grow = info.and_then(|m| m.windows).map_or(1.2, |w| if w.grow != 0.0 { w.grow } else { 1.2 });
         let launched = f.state == State::Falling;
+        let ahead = if f.atk != 0 { s.pose_at(i, f, true) } else { Vec::new() };
         f.prev = f.cur;
         for (k, sp) in d.spheres.iter().take(26).enumerate() {
-            let at = d.joints.iter().position(|j| j.name == sp.joint).and_then(|j| joints.get(j)).copied().unwrap_or(Mat4::from_translation(f.pos));
-            let mut c = at.transform_point3(Vec3::from(sp.offset));
-            if c.y < s.stage.floor_y {
-                c.y = s.stage.floor_y + 0.0001;
-            }
-            f.cur[k] = c;
+            let centre = |joints: &[Mat4]| {
+                let at = d.joints.iter().position(|j| j.name == sp.joint).and_then(|j| joints.get(j)).copied().unwrap_or(Mat4::from_translation(f.pos));
+                let mut c = at.transform_point3(Vec3::from(sp.offset));
+                if c.y < s.stage.floor_y {
+                    c.y = s.stage.floor_y + 0.0001;
+                }
+                c
+            };
+            f.cur[k] = centre(&joints);
+            f.acur[k] = if f.atk & (1 << k) != 0 { centre(&ahead) } else { f.cur[k] };
             let mut r = sp.radius * if launched { 1.3 } else { 1.0 };
             if f.atk & (1 << k) != 0 && f.mot.f as i32 >= hit_start {
                 r *= grow;
@@ -1134,23 +1230,18 @@ impl Fight {
         for i in 0..26 {
             for j in 0..26 {
                 let (a, b) = (&self.f[0], &self.f[1]);
-                let d0 = a.prev[i] - b.prev[j];
-                let dv = a.cur[i] - b.cur[j] - d0;
-                let aa = dv.dot(dv);
-                if aa == 0.0 {
-                    continue;
-                }
-                let bb = d0.dot(dv);
                 let rr = a.r[i] + b.r[j];
-                let cc = d0.dot(d0) - rr * rr;
-                if bb * bb - aa * cc < 0.0 || (cc > 0.0 && cc + 2.0 * bb + aa > 0.0 && (bb >= 0.0 || aa <= -bb)) {
-                    continue;
-                }
-                n += 1;
-                // attack spheres never push
+                // attack spheres never push; they strike sweeping on to the counter's pose
                 let atk = (a.atk >> i) & 1 != 0 || (b.atk >> j) & 1 != 0;
-                self.f[0].contact |= 1 << i;
-                self.f[1].contact |= 1 << j;
+                let ahead = |f: &Fighter, k: usize| if (f.atk >> k) & 1 != 0 { (f.cur[k], f.acur[k]) } else { (f.prev[k], f.cur[k]) };
+                let struck = atk && sweep(ahead(a, i), ahead(b, j), rr).is_some();
+                let touch = sweep((a.prev[i], a.cur[i]), (b.prev[j], b.cur[j]), rr);
+                if struck {
+                    self.f[0].contact |= 1 << i;
+                    self.f[1].contact |= 1 << j;
+                }
+                let Some((d0, bb, aa)) = touch else { continue };
+                n += 1;
                 if atk {
                     continue;
                 }
@@ -1170,8 +1261,7 @@ impl Fight {
         for (f, h) in self.f.iter_mut().zip(hit) {
             f.struck = if h { 2 } else { (f.struck - 1).max(0) };
         }
-        let dist = Vec3::new(self.f[0].pos.x - self.f[1].pos.x, 0.0, self.f[0].pos.z - self.f[1].pos.z).length();
-        self.push(s, n, dmax, dist);
+        self.push(s, n, dmax, self.dist);
         self.leash(s);
         for i in 0..2 {
             self.walls(s, i);

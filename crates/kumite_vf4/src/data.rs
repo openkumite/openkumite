@@ -147,6 +147,18 @@ pub struct Move {
     /// setup type 11: damage by distance (damage_a, damage_b, dist_a, dist_b, dist_c)
     pub by_distance: Option<(i32, i32, f32, f32, f32)>,
     pub timeline: Vec<Event>,
+    pub branches: Vec<Branch>,
+}
+
+/// A MOTHEAD branch record (VF4's 16 bytes, docs/move_input.md 3.2; the pack's `cond`, `mask`, `value` words): the
+/// input conditions (table 0x5161e8 indices), the hold condition, the frame window, and its pc-list's instructions,
+/// one from each entry (list mode moves to the next entry after each).
+#[derive(Clone, Debug, Default)]
+pub struct Branch {
+    pub cond: [u8; 2],
+    pub hold: u8,
+    pub window: (i32, i32),
+    pub ins: Vec<[u32; 2]>,
 }
 
 /// Move records by motion name, and names by global id (`gameplay/moves_<bank>.json`).
@@ -193,6 +205,12 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
             // (ex_damage: its damage; b12, pp_set_down_cnt: the lock)
             let id = num(&e["sound_id"]).or_else(|| num(&e["id"])).or_else(|| num(&e["damage"])).or_else(|| num(&e["u16_2"])).unwrap_or(-1) as i32;
             rec.timeline.push(Event { frame: int(e, "frame"), kind: e["kind"].as_str().unwrap_or_default().into(), id });
+        }
+        for b in m["branches"].as_array().into_iter().flatten() {
+            let (cond, mask) = (num(&b["cond"]).unwrap_or(0) as u32, num(&b["mask"]).unwrap_or(0) as u32);
+            let ins = b["refs"].as_array().into_iter().flatten().map(|r| [0, 1].map(|k| num(&r["words"][k]).unwrap_or(0) as u32)).collect();
+            let window = ((mask >> 16) as u16 as i16 as i32, num(&b["value"]).unwrap_or(0) as u16 as i16 as i32);
+            rec.branches.push(Branch { cond: [(cond >> 8) as u8, (cond >> 16) as u8], hold: (cond >> 24) as u8, window, ins });
         }
         names.entry(id).or_insert_with(|| name.clone());
         moves.entry(name).or_insert(rec);

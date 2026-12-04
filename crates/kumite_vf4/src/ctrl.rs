@@ -119,7 +119,7 @@ pub struct View {
 }
 
 impl View {
-    fn field(&self, off: u32, c197: u32) -> u32 {
+    pub fn field(&self, off: u32, c197: u32) -> u32 {
         match off {
             8 => self.motion_id,
             10 => self.frame as u32,
@@ -135,7 +135,10 @@ impl View {
             0x10c => u32::from(self.throw_hit),
             0x197 => c197,
             0x1ec => u32::from(self.back_turned),
-            0x2ea => self.hit_start as u32,
+            // (Evolution's motion fields: F+0x2d4 hit_start, 0x2d6 hit_end, 0x2d8 recovery_end)
+            0x2ea | 0x2d4 => self.hit_start as u32,
+            0x2d6 => self.hit_end as u32,
+            0x2d8 => self.recovery_end as u32,
             0x2ec => self.hit_end as u32,
             0x2ee => self.recovery_end as u32,
             _ => 0,
@@ -222,6 +225,22 @@ impl Vm {
         self.ring[self.head] = e;
         self.head = (self.head + 1) % RING;
         e
+    }
+
+    /// A branch record's input condition `idx` on the newest frame (table 0x5161e8: 1..9 not holding a button set,
+    /// 10..17 pressing one, 32..39 holding one; 0 none). shortcut: the direction conditions (18..31, 40..53) never
+    /// pass; port them with the table's direction values
+    pub fn input(&self, idx: u8) -> bool {
+        const SETS: [u32; 9] = [7, 0x30, 2, 4, 1, 6, 3, 5, 7];
+        const PRESS: [u32; 8] = [2, 4, 1, 6, 3, 5, 7, 8];
+        let e = self.ring[self.newest()];
+        match idx {
+            0 => true,
+            1..=9 => e.raw & SETS[usize::from(idx - 1)] == 0,
+            10..=17 => e.newp & 0xf == PRESS[usize::from(idx - 10)],
+            32..=39 => e.raw & 0xf == PRESS[usize::from(idx - 32)],
+            _ => false,
+        }
     }
 
     /// One frame (0x1998b0 / 0x199a18): `pad` side-relative; `busy` in a motion only a follow-up may cancel,
