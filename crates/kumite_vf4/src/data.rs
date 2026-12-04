@@ -170,7 +170,8 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
         let mut rec = Move { id, flags: num(&m["flags"]).unwrap_or(0) as u32, ..Move::default() };
         for s in m["setup"].as_array().into_iter().flatten() {
             match s["type"].as_u64() {
-                Some(1) => (rec.hit_start, rec.hit_end, rec.recovery_end) = (Some(int(s, "hit_start")), Some(int(s, "hit_end")), Some(int(s, "recovery_end"))),
+                // (recovery_end -1: none, the motion runs to its end; LAU_TIG_CMB_PU_01 goes on to its next motion)
+                Some(1) => (rec.hit_start, rec.hit_end, rec.recovery_end) = (Some(int(s, "hit_start")), Some(int(s, "hit_end")), Some(int(s, "recovery_end")).filter(|&r| r >= 0)),
                 Some(2) if rec.air.is_none() => {
                     rec.air = Some(Air {
                         takeoff: num(&s["u16_2"]).map_or(-1, |t| if t == 0xffff { -1 } else { t as i32 }),

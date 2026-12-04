@@ -620,6 +620,8 @@ impl Fight {
             self.f[i].fresh = true;
         }
         self.dir = (self.f[1].pos - self.f[0].pos).normalize_or(Vec3::X);
+        // (F+0x1e0 as rob_info would leave it: type 11's damage by distance reads it)
+        self.dist = gap;
         self.phase = Phase::Fight;
         self.pt = 0;
     }
@@ -1391,6 +1393,10 @@ impl Fight {
             self.throw_connect(s, a);
             return;
         }
+        // (a standing guard the attack's 0x20_0000 goes through staggers: rcc_check_guard_ta 0x1f7740 -> rcc_yoroke, the
+        // guard's lock; PCSX2, Kage's GA_HAPA on the guarding dummy locks 23)
+        let vf = &self.f[v];
+        let broke = fl & 0x20_0000 != 0 && !vf.crouch && !vf.back_turned && (matches!(vf.state, State::Guard | State::Blockstun) || (vf.state.free() && vf.guarding));
         if self.guard(s, a, &info, lvl, fl, dmg) {
             return;
         }
@@ -1457,7 +1463,7 @@ impl Fight {
         // (a stagger, rcc_attack_hit_sub 0x1f9e10 -> rcc_yoroke, takes set_dc_GUARD's lock: PCSX2, Shun's 4K 0x1c0802d
         // locks 24 on hit and counter hit)
         let crush = (fl & 0x80_0000 != 0 && !crouch) || (fl & 0x100_0000 != 0 && crouch);
-        if !down && (crush || staggers) {
+        if !down && (crush || staggers || broke) {
             stun = self.guard_lock(a, &info, lvl, base_dmg);
         }
         if name.as_deref().is_none_or(|n| s.motion(v, n).is_none()) {
