@@ -3055,6 +3055,12 @@ impl Fight {
         self.event.is_some()
     }
 
+    /// The running event camera's id (+0x04: a shot under 30, from 30 scripted camera id - 30) and its share of the
+    /// picture (+0x88).
+    pub fn event_id(&self) -> Option<(u16, f32)> {
+        self.event.as_ref().map(|e| (e.id, e.w))
+    }
+
     /// The frames run since the fight started.
     pub fn frames(&self) -> u32 {
         self.count
@@ -3708,17 +3714,22 @@ impl ReplayCamera {
 /// entries `[flags, weight, id with the thrower on the left, on the right]`; `scripts[k]` scripted camera k's (id k + 30)
 /// tracks per frame `[place x, y, z, look-at x, y, z, field of view, share]` (none in an older pack: its cameras do not
 /// run).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct CameraEvents {
     pub events: Vec<Vec<[u16; 4]>>,
     #[serde(default)]
     pub scripts: BTreeMap<u16, Vec<[i16; 8]>>,
+    /// The arena (0x35A45C) and its floor, for the entries' tests (flags 0x10 / 0x20).
+    #[serde(skip)]
+    pub stage: usize,
+    #[serde(skip)]
+    pub floor: Option<std::sync::Arc<crate::Floor>>,
 }
 
 /// A throw's event camera: the camera manager's slot in mode 3 (0x2CB280 + 0x270, set by 0x219B18, run a frame by
 /// 0x21A198): its shot id +0x04 and flags +0x28, the thrower +0x30 and its camera code then +0x34, both sides' throw
 /// counts then (+0x38 / +0x3C, 0x218E28), the frames to the shot +0x24, the frames shown +0x08, the end's frames
-/// +0x1C, the cut +0x20, the turn +0x50, its place +0x60, look-at +0x70 and field of view +0x80 (as shown the frame
+/// +0x1C, the cut +0x20 (a scripted camera's ease-in), the turn +0x50, its place +0x60, look-at +0x70 and field of view +0x80 (as shown the frame
 /// before: +0x90 / +0xA0 / +0xB0), and its share of the picture +0x88.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventCamera {
@@ -3745,6 +3756,9 @@ pub struct EventCamera {
 }
 
 /// The shots' kinds by id % 15 (0x31A268): the low nibble the eye's height rule, the next the side.
+/// The arenas (0x35A45C) whose events skip the entries of flag 0x10 (0x31ABB0 + 8 k, bit 0: Stage 0, 2 and 7).
+const ENTRY_STAGES: u32 = 1 | 1 << 2 | 1 << 7;
+
 const SHOTS: [u8; 15] = [0, 1, 0x10, 0x20, 0x21, 2, 3, 0x12, 0x22, 0x23, 4, 5, 0x14, 0x24, 0x25];
 
 /// The fight camera's field of view (degrees across; the replay's [`REPLAY_FOV`]).
@@ -3778,8 +3792,8 @@ impl EventCamera {
     /// side (0x21F924: the thrower's +0x19F; on the left flags 0x100 / 0x200 cleared); ids under 30 are this camera's shots (0x21F1D8
     /// type 3 -> 0x219B18: 15 frames to the shot with flag 4), the others scripted cameras (type 2 -> 0x2192B8).
     /// shortcut: the director's other events (types 4 and 5: codes 4-0xD, the near, far and wall cameras), Beach's
-    /// fixed shot (0x21D918) and the entries' floor tests (flags 0x10 / 0x20, 0x18A228) are left out; upgrade with their
-    /// banks and the floors.
+    /// fixed shot (0x21D918) and the floor-mode word gp-0x5F30 (0x215ED8 / 0x215EE8, taken as 0) are left out; upgrade
+    /// with their banks.
     fn pick(f: &Fight, l: [&MoveList; 2], rand: &mut cpu::Rand) -> Option<Self> {
         if f.p.iter().any(|p| (0xA..=0xD).contains(&p.view)) {
             return None;
@@ -3799,6 +3813,23 @@ impl EventCamera {
                 acc += f32::from(e[1]);
                 r < acc
             })?
+        };
+        // (0x21F824: the first entry instead where the entry's tests fail: flag 0x10 off the arenas of 0x31ABB0's bit 0
+        // (0x218D88), then flag 0x20 unless the fight camera's place is over a floor of list 3 and neither it nor the
+        // points (0x21E0B0) over one of list 2 (0x18A228); an arena without a floor given is not tested)
+        let first = entries.first().copied().unwrap_or_default();
+        let e = if e[0] & 0x10 != 0 && ENTRY_STAGES >> f.camera_events.stage.min(31) & 1 != 0 { first } else { e };
+        let e = match &f.camera_events.floor {
+            Some(fl) if e[0] & 0x20 != 0 => {
+                let v = |p: [f32; 3]| crate::Vec3::from_array(p);
+                let pts = [f.cam.place, Camera::point(&f.p[0], l[0]), Camera::point(&f.p[1], l[1])];
+                if fl.over_cam(v(f.cam.place)) && !pts.iter().any(|&p| fl.over_rise(v(p))) {
+                    e
+                } else {
+                    first
+                }
+            }
+            _ => e,
         };
         let (flags, id) = if s.right { (e[0], e[3]) } else { (e[0] & 0xFCFF, e[2]) };
         let script = (id >= 30).then_some((id - 30, 0.0));
@@ -3867,8 +3898,9 @@ impl EventCamera {
     /// points stand past 600 mm apart flat (shots), when the counts stepped on (0x218EC0) or the code changed; a shot at
     /// once when the throw turned round (0x218E58), a scripted camera then ends too (0x219A38), or after its end with
     /// neither in a throw.
-    /// shortcut: the floor is the fight camera's eye's; a scripted camera's ease-in (+0x20: a thrower's count past 1
-    /// seeing it as the fight camera does, by its place) and its picture are left out; upgrade with tracks 0-2
+    /// A scripted camera on its first frame with the thrower's count past 1 that looks the fight camera's way eases
+    /// in over 60 frames (+0x20).
+    /// shortcut: the floor is the fight camera's eye's; a scripted camera's picture is left out; upgrade with tracks 0-2
     fn step(&mut self, f: &Fight, l: [&MoveList; 2], floor: f32, rand: &mut cpu::Rand) -> bool {
         let (a, b) = (&f.p[0], &f.p[1]);
         let s7 = if self.pairs[1] > 0 {
@@ -3911,6 +3943,15 @@ impl EventCamera {
             };
             self.fov = f32::from(v[6]) * 0.95 * 0.01;
             let mut share = 1.0 - f32::from(v[7]) * 0.000_125;
+            // (0x219710: on its first frame with the thrower's count past 1, a camera looking the fight camera's way
+            // (+0x20) eases in over 60 frames)
+            if self.frames == 0 && s7.is_some_and(|t| f.p[t].pair >= 2) {
+                let dir = |p: [f32; 3], a: [f32; 3]| normalize([a[0] - p[0], a[1] - p[1], a[2] - p[2], 0.0]);
+                self.cut = dot3(dir(self.place, self.at), dir(f.cam.place, f.cam.at)) > 0.0;
+            }
+            if self.cut && self.frames < 60 {
+                share *= self.frames as f32 / 60.0;
+            }
             if self.ending != 0 {
                 share *= 1.0 - self.ending as f32 / 60.0;
             }
