@@ -204,7 +204,11 @@ pub struct T4Fight {
     /// where it stands (the fighter's root on the floor, m, and its facing then) and the frames since.
     shot: Option<(usize, usize, Vec3, u16, u32)>,
     /// PRACTICE: P2 the dummy (0x19F704), no rounds nor clock, health back once a side stands in its stance again.
-    practice: bool,
+    pub practice: bool,
+    /// PRACTICE's DAMAGE line (0x1ACBA0, 0x2AFC78 +0x308 / +0x314): the dummy's damage of the last frame it took any
+    /// and that as a percent of the undiluted (truncated).
+    /// shortcut: +0x310's percent and 0x1AD1B8's (2 / 3 of the undiluted, 150 %) are left out; upgrade with their callers
+    pub damage: (u32, u32),
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
@@ -333,6 +337,7 @@ impl T4Fight {
             seed: 0,
             shot: None,
             practice: false,
+            damage: (0, 0),
             show_loser: false,
             solo: false,
             walls: Arc::new([]),
@@ -424,17 +429,22 @@ impl T4Fight {
         let mut f = Fight::new(l, at, facing, dist, true);
         f.set_walls(self.walls.clone());
         f.practice_camera();
+        // (rand() runs on through the rounds; a new CPU's from the outcomes' seed)
+        f.rand = if self.cpu.is_some() && self.fight.cpu.is_none() { self.new_rand() } else { self.fight.rand.clone() };
         if let Some((sides, level)) = self.cpu {
-            // (rand() runs on through the rounds)
             let mut cpu = self.fight.cpu.as_deref().cloned().unwrap_or_else(|| self.new_cpu());
-            cpu.start([&f.p[0], &f.p[1]], l, level);
+            cpu.start(&mut f.rand, [&f.p[0], &f.p[1]], l, level);
             (f.cpu, f.cpu_sides, f.cpu_mode) = (Some(Box::new(cpu)), sides, level.mode);
         }
         f
     }
 
     fn new_cpu(&self) -> Cpu {
-        Cpu { data: self.cpu_data.clone(), rand: kumite_sim::t4::cpu::Rand { seed: self.seed, ..Default::default() }, ..Default::default() }
+        Cpu { data: self.cpu_data.clone(), ..Default::default() }
+    }
+
+    fn new_rand(&self) -> kumite_sim::t4::cpu::Rand {
+        kumite_sim::t4::cpu::Rand { seed: self.seed, ..Default::default() }
     }
 
     /// The CPU plays `sides` (none: players only) with the game at `level` (its mode, difficulty and stage): from
@@ -447,7 +457,8 @@ impl T4Fight {
         if self.fight.cpu.is_none() && self.cpu.is_some() {
             let l = [&*self.lists[0], &*self.lists[1]];
             let mut cpu = self.new_cpu();
-            cpu.start([&self.fight.p[0], &self.fight.p[1]], l, level);
+            self.fight.rand = self.new_rand();
+            cpu.start(&mut self.fight.rand, [&self.fight.p[0], &self.fight.p[1]], l, level);
             self.fight.cpu = Some(Box::new(cpu));
         }
         (self.fight.cpu_sides, self.fight.cpu_mode) = (sides, level.mode);
@@ -601,6 +612,10 @@ impl T4Fight {
                 hits = fight.step_lent(l, [&*this.lent[0], &*this.lent[1]], bits);
             }
             self.fight = fight;
+            let [d, base] = self.fight.taken[1].map(|v| v.unsigned_abs() as f32);
+            if d != 0.0 {
+                self.damage = (d as u32, if base != 0.0 { (d * 100.0 / base) as u32 } else { 0 });
+            }
             self.move_sounds();
             self.hit_sounds(hits);
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
@@ -1473,7 +1488,7 @@ mod tests {
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Steve's jab from 900 mm, a high (+0x154 0x412): Paul standing still guards it
     /// (his stance's +0xC8 0x1952 keeps 0x10 as a player's, PCSX2 VS: no damage), Paul holding forward (his walk, no
-    /// guard) takes its damage.
+    /// guard) takes its damage, which practice's DAMAGE line shows at 100 %.
     #[test]
     fn steves_jab_hits_and_is_guarded() {
         let Some(root) = pack() else { return };
@@ -1486,11 +1501,12 @@ mod tests {
             for t in 0..60 {
                 f.step([if t > 10 && t < 13 { jab } else { Pad::default() }, p2]);
             }
-            HEALTH - f.fight.p[1].health
+            (HEALTH - f.fight.p[1].health, f.damage)
         };
-        assert_eq!(dealt(Pad::default()), 0, "Paul standing still guards the high");
+        assert_eq!(dealt(Pad::default()), (0, (0, 0)), "Paul standing still guards the high");
         // (Paul on the right: forward is left)
-        assert!(dealt(Pad { left: true, ..Default::default() }) > 0, "Paul walking in takes it");
+        let (d, line) = dealt(Pad { left: true, ..Default::default() });
+        assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`, `T4_PS2_TRACE=<a PCSX2 practice trace>` (t4eng14's ps/session.py, placed in the

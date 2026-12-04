@@ -326,6 +326,34 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
+/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line.
+/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
+pub struct PracticeHud(Layout);
+
+impl PracticeHud {
+    pub fn load(root: &Path) -> Self {
+        Self(Layout::load(root, "t4/front/practice_hud.json"))
+    }
+
+    /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
+    /// a digit picture of the offscreen strip 290-299; a digit past the units only while what is left is not 0.
+    pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, (damage, percent): (u32, u32)) {
+        let l = &self.0;
+        for id in [140, 141] {
+            sprite(painter, v, art, root, l, id, Look::default());
+        }
+        for (first, mut n) in [(160, damage), (150, percent)] {
+            for k in 0..3 {
+                if k == 0 || n != 0 {
+                    let image = l.nodes.get(&(290 + (n % 10) as i32)).map(|d| d.image);
+                    sprite(painter, v, art, root, l, first + k, Look { image, ..Look::default() });
+                }
+                n /= 10;
+            }
+        }
+    }
+}
+
 /// The middle of node `id`'s rectangle on the 640 x 448 screen.
 fn centre(l: &Layout, id: i32) -> [f32; 2] {
     let Some(n) = l.nodes.get(&id) else { return [320.0, 224.0] };

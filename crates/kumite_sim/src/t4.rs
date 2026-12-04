@@ -2813,6 +2813,11 @@ pub struct Fight {
     pub cpu_sides: [bool; 2],
     pub cpu_control: bool,
     pub cpu_mode: i32,
+    /// The game's one rand() (0x2A3178): the CPU's and the event cameras' draws.
+    pub rand: cpu::Rand,
+    /// Each side's damage taken this frame (+0x29A: the hits' dealt and the throws') and the same undiluted (+0x298:
+    /// the hits' slot damage +0x24), both cleared every frame (0x1A6E60): practice's DAMAGE line (0x1ACBA0).
+    pub taken: [[i32; 2]; 2],
 }
 
 impl Fight {
@@ -2848,7 +2853,7 @@ impl Fight {
         }
         // (where each sees the other from the start: the turn modes' +0x7C)
         (a.to, b.to) = (angle_to(a.hips, b.hips), angle_to(b.hips, a.hips));
-        Fight { p: [a, b], count: 0, dummy: false, cam, sides: false, cpu: None, cpu_sides: [false; 2], cpu_control: false, cpu_mode: 0 }
+        Fight { p: [a, b], count: 0, dummy: false, cam, sides: false, cpu: None, cpu_sides: [false; 2], cpu_control: false, cpu_mode: 0, rand: cpu::Rand::default(), taken: [[0; 2]; 2] }
     }
 
     /// The arena's walls (fight space, mm) for both fighters.
@@ -3032,6 +3037,7 @@ impl Fight {
             (f.struck_now, f.strong, f.late, f.reversal) = (false, false, false, 0);
         }
         let mut dealt = [None; 2];
+        self.taken = [[0; 2]; 2];
         for i in [0, 1] {
             let [a, b] = &mut self.p;
             let (s, o, ls) = if i == 0 { (a, b, l[0]) } else { (b, a, l[1]) };
@@ -3096,6 +3102,8 @@ impl Fight {
             };
             o.health -= d as i32;
             dealt[i] = Some((d, guarded));
+            self.taken[1 - i][0] += d as i32;
+            self.taken[1 - i][1] += (damage & 0x3FFF) as i32;
             // the effects (0x1A46D0): a hit kinds 0 and 1, then at 21 damage or more (the larger of the slot's +0x24,
             // the attacker's +0x152 (0x1A4A58), and its +0x26, the damage dealt (0x1A4C48, summed by 0x1A60D4): a strong
             // side's x 1.2 reaches it) the attacker's own (0x23C978) and 2; guarded 5 and 6; at the segment's end, along it
@@ -3146,13 +3154,14 @@ impl Fight {
             }
             thrown[i] = d;
         }
-        for (f, d) in self.p.iter_mut().zip(thrown) {
+        for ((f, d), t) in self.p.iter_mut().zip(thrown).zip(&mut self.taken) {
             f.health -= d;
+            t.iter_mut().for_each(|t| *t += d);
         }
         let mut pads = pads;
         if let Some(cpu) = self.cpu.as_mut() {
             for k in (0..2).filter(|&k| self.cpu_sides[k]) {
-                let pad = cpu.pad(k, [&self.p[0], &self.p[1]], l, self.count, self.cpu_mode);
+                let pad = cpu.pad(&mut self.rand, k, [&self.p[0], &self.p[1]], l, self.count, self.cpu_mode);
                 pads[k] = if self.cpu_control { pad } else { 0 };
             }
         }
