@@ -206,6 +206,8 @@ pub struct Fighter {
     recovery: Option<i32>,
     /// the attack's damage as set at its start (setup type 11's, by distance; else the type 3 record's)
     damage: Option<i32>,
+    /// a throw's anchor slide a frame and its last frame (`act_rc_nage_main` 0x209090's F+0xbc)
+    slide: Option<(Vec3, i32)>,
 }
 
 /// The phase of the round.
@@ -323,13 +325,14 @@ fn turn(v: Vec3, a: f32) -> Vec3 {
 }
 
 impl Setup {
-    /// A motion of fighter `i` by name: its own bank first, then COMMON.
+    /// A motion of fighter `i` by name: its own bank first, then COMMON, then the opponent's (a throw's victim plays
+    /// the thrower's *_YA motion).
     pub fn motion(&self, i: usize, name: &str) -> Option<(&Motion, bool)> {
-        self.fighters.get(i)?.bank.get(name).map(|m| (m, true)).or_else(|| self.common.bank.get(name).map(|m| (m, false)))
+        self.fighters.get(i)?.bank.get(name).map(|m| (m, true)).or_else(|| self.common.bank.get(name).map(|m| (m, false))).or_else(|| self.fighters.get(1 - i)?.bank.get(name).map(|m| (m, true)))
     }
 
     fn info(&self, i: usize, name: &str) -> Option<&Move> {
-        self.fighters.get(i)?.moves.get(name).or_else(|| self.common.moves.get(name))
+        self.fighters.get(i)?.moves.get(name).or_else(|| self.common.moves.get(name)).or_else(|| self.fighters.get(1 - i)?.moves.get(name))
     }
 
     fn name_of(&self, i: usize, id: u32) -> Option<&str> {
@@ -436,6 +439,7 @@ impl Fighter {
             hp_trail: MAX_HP as f32,
             damage: None,
             recovery: None,
+            slide: None,
         }
     }
 
@@ -985,6 +989,13 @@ impl Fight {
         if !f.air {
             f.pos += dv;
         }
+        if let Some((v, last)) = f.slide {
+            if f.mot.f as i32 > last {
+                f.slide = None;
+            } else if f.mot.f >= 2.0 {
+                f.pos += v;
+            }
+        }
         // a launch takes off on the reaction's take-off frame (0x195978 state 1)
         if let (Some(launch), false, Some(a)) = (f.launch, f.air, air) {
             if a.takeoff >= 0 && f.mot.f >= a.takeoff as f32 {
@@ -1035,6 +1046,10 @@ impl Fight {
             if info.timeline.iter().any(|e| e.kind == "set_flags_c00" && e.frame > a && e.frame <= b) && f.state == State::Falling {
                 f.state = State::Landed;
             }
+            // (type 12, pp_set_down_cnt 0x1fe1d0: the lock F+0x12, how long the body lies: a throw's victim motion's 10)
+            if let Some(e) = info.timeline.iter().find(|e| e.kind == "b12" && e.frame > a && e.frame <= b) {
+                f.stun = e.id.max(0);
+            }
             // (type 6, pp_mirror 0x1fe510: the stance turns over)
             if info.timeline.iter().filter(|e| e.kind == "toggle_side" && e.frame > a && e.frame <= b).count() % 2 == 1 {
                 f.stance = !f.stance;
@@ -1043,8 +1058,7 @@ impl Fight {
         // (type 15, pp_ex_damage 0x1fdf50: the one playing it takes the damage, a throw's hits in its victim motion, the
         // thrower's record) shortcut: the opponent's damage percent (x (100 + it) / 100) is taken as 0 until the pack has it
         let (a, b) = (f0 as i32, f.mot.f as i32);
-        let ex: i32 =
-            s.info(i, &f.mot.name).or_else(|| s.info(1 - i, &f.mot.name)).map_or(0, |m| m.timeline.iter().filter(|e| e.kind == "ex_damage" && e.frame > a && e.frame <= b).map(|e| e.id.max(0)).sum());
+        let ex: i32 = s.info(i, &f.mot.name).map_or(0, |m| m.timeline.iter().filter(|e| e.kind == "ex_damage" && e.frame > a && e.frame <= b).map(|e| e.id.max(0)).sum());
         if ex > 0 {
             f.hp = (f.hp - ex).max(0);
             if f.hp == 0 {
@@ -1269,7 +1283,7 @@ impl Fight {
         }
         if (8..=10).contains(&lvl) {
             self.f[a].throw_hit = true;
-            self.throw_connect(s, a, &info);
+            self.throw_connect(s, a);
             return;
         }
         if self.guard(s, a, &info, lvl, fl, dmg) {
@@ -1464,30 +1478,50 @@ impl Fight {
         true
     }
 
-    /// A throw connected: the type 6 record names the victim's motion and the damage [V data, G flow].
-    fn throw_connect(&mut self, s: &Setup, a: usize, info: &Move) {
+    /// A grab connected (`rcc_attack_hit_sub_nage` 0x1f9100): the thrower plays the throw its `rctc_nage_set` kept
+    /// (F+0x1fc), the victim that throw's type 6 motion, both from the next frame on and from where their hips are
+    /// (PCSX2 trace3: Akira's PG_NG_MIS_00 hits on its frame 8, then AKI_ASIBR_VF3_NA / AKI_ASIBR_VF2_YA frame 1 on
+    /// both, each root where it was). The damage: type 6's now, the victim motion's ex_damage records as it plays.
+    fn throw_connect(&mut self, s: &Setup, a: usize) {
         let v = 1 - a;
-        let Some((victim, damage)) = info.throw else {
+        let throw = match ctrl::resolve(std::mem::take(&mut self.f[a].vm.nage)) {
+            Some(Request::Motion(id)) => s.name_of(a, id).filter(|n| s.motion(a, n).is_some()).map(str::to_string),
+            _ => None,
+        };
+        let Some((throw, (victim, damage))) = throw.and_then(|n| Some((n.clone(), s.info(a, &n)?.throw?))) else {
             self.f[a].hit_done = false;
             return;
         };
-        let name = s.name_of(a, victim).or_else(|| s.name_of(v, victim)).map(str::to_string);
-        self.f[v].hp = (self.f[v].hp - damage).max(0);
+        let Some(name) = s.name_of(a, victim).or_else(|| s.name_of(v, victim)).filter(|n| s.motion(v, n).is_some()).map(str::to_string) else {
+            self.f[a].hit_done = false;
+            return;
+        };
+        // (both motions are made about one anchor in the thrower's facing: the victim turns to it, its anchor where
+        // its hips stay; the thrower's anchor slides there on frames 2 to the throw's hit_start, F+0x2d4, evenly:
+        // PCSX2, Akira's from 0.180 to Lau's -0.228 by 0.0215 a frame, frames 2..20)
+        // (the thrower's motion mirrored when the two stand in different stances: PCSX2, Akira's throw on the dummy
+        // (in the other stance here) kneels left knee forward and drifts to the camera's side as ours then does)
+        // shortcut: the rule is read off one trace, not the code; check a same-stance throw (Brad) in PCSX2
+        let st = self.f[a].stance;
+        self.f[a].stance = st != self.f[v].stance;
+        self.play(s, a, &throw, false, End::Recover, Some(State::Throw));
+        self.f[a].stance = st;
+        self.f[a].hit_done = true;
         self.f[v].crouch = false;
-        // the victim plays the thrower's *_YA motion
-        match name.filter(|n| s.motion(v, n).is_some()) {
-            Some(n) => {
-                self.f[v].pos = self.f[a].pos;
-                self.f[v].yaw = self.f[a].yaw;
-                self.play(s, v, &n, false, End::Fall, Some(State::Thrown));
-            }
-            None => {
-                if let Some(n) = TD_SET.iter().find(|n| s.motion(v, n).is_some()) {
-                    self.play(s, v, n, false, End::Fall, Some(State::Falling));
-                }
-            }
+        let turned = self.f[v].yaw - self.f[a].yaw;
+        self.f[v].yaw = self.f[a].yaw;
+        self.play(s, v, &name, false, End::Fall, Some(State::Thrown));
+        // (the pose it blends from keeps its old facing: turned about its hips)
+        if let Some(b) = &mut self.f[v].mot.blend {
+            let r0 = Vec3::new(b.root0[0], 0.0, b.root0[2]);
+            let about = Mat4::from_translation(r0) * Mat4::from_rotation_y(turned) * Mat4::from_translation(-r0);
+            *b.from = b.from.map(|n| about * n);
         }
-        let line = format!("{} throw {} -> {} {damage}", s.fighters[a].dir, self.f[a].mot.name, s.fighters[v].dir);
+        let anchor = |i: usize| self.f[i].pos - turn(Vec3::from(self.f[i].mot.root_prev) * Vec3::new(1.0, 0.0, 1.0), self.f[a].yaw);
+        let to = s.info(a, &throw).and_then(|m| m.hit_start).unwrap_or(2);
+        self.f[a].slide = (to > 1).then(|| ((anchor(v) - anchor(a)) / (to - 1) as f32, to));
+        self.f[v].hp = (self.f[v].hp - damage).max(0);
+        let line = format!("{} throw {throw} -> {} {name} {damage}", s.fighters[a].dir, s.fighters[v].dir);
         self.say(line);
         if self.f[v].hp <= 0 {
             self.end_round(Some(a), "K.O.");
@@ -1509,7 +1543,17 @@ impl Fight {
         if let Some(n) = lie.iter().find(|n| s.motion(i, n).is_some()) {
             self.play(s, i, n, true, End::None, Some(State::Down));
         }
-        self.f[i].down_t = if self.f[i].hp <= 0 { 0 } else { 20 };
+        // (it rises when the lock runs out, shown the frame after it acts: PCSX2, Akira's P+G throw sets 10 on
+        // AKI_ASIBR_VF2_YA's frame 70, Lau lies 8 frames from its end) shortcut: no lock left, the 20 frames PCSX2's
+        // dummy lies after VFX_TD_NORMAL; where the original sets that lock is not found yet
+        let stun = self.f[i].stun;
+        self.f[i].down_t = if self.f[i].hp <= 0 {
+            0
+        } else if stun > 0 {
+            stun + 2
+        } else {
+            20
+        };
     }
 
     fn down_tick(&mut self, s: &Setup, i: usize) {
@@ -1523,8 +1567,7 @@ impl Fight {
         }
         let face_down = f.mot.name.ends_with("_R");
         let rise = if face_down { ["VFX_DT_SONOBA_R", "VFX_DS_UTUBUSE_RISEF"] } else { ["VFX_DT_SONOBA", "VFX_DS_AOMUKE_RISEF"] };
-        let o = self.f[1 - i].pos;
-        self.f[i].yaw = self.f[i].facing_to(o);
+        // (it rises facing the way it lies: PCSX2, Lau thrown by Akira rises backing away from him)
         match rise.iter().find(|n| s.motion(i, n).is_some()) {
             Some(n) => {
                 self.play(s, i, n, false, End::Stance, Some(State::Rising));

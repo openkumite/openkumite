@@ -65,7 +65,7 @@ fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
-    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage") {
+    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage" && *k != "throws") {
         let dir = dir_of(code);
         let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
         for r in rows.as_array().unwrap() {
@@ -222,6 +222,92 @@ fn the_traced_fight_follows_pcsx2() {
                     off.push(format!("{at} {i}: ours {} at {:.3}, the PS2's {m} at {x}", f.f[i].mot.name, f.f[i].pos.x));
                 }
             }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Akira's P+G on the training dummy as PCSX2's trace3 (vf4eng4's `ps2_trace3_throw.json`): the grab PG_NG_MIS_00
+/// (8 frames), then AKI_ASIBR_VF3_NA / AKI_ASIBR_VF2_YA on both from the same frame, the victim carried about the
+/// thrower's anchor (x and the side it lands on), its lie after the throw (pp_set_down_cnt) and its rise on the PS2's
+/// frames; 10 + 25 damage (type 6, the victim motion's ex_damage). (Places within 8 cm: the walk before ends 4-6 cm
+/// off the PS2's; the thrower's drift after the release, frames 74.., is not checked: ours goes 0.3 m further.)
+#[test]
+fn a_throw_follows_pcsx2() {
+    let Some(s) = setup(["AKI", "MUE"], "TRA1") else { return };
+    // (PCSX2 frame, fighter, motion, hips x, z)
+    let ps2 = [
+        (54, 0, "PG_NG_MIS_00", -0.046, -0.014),
+        (62, 0, "AKI_ASIBR_VF3_NA", 0.183, 0.044),
+        (62, 1, "AKI_ASIBR_VF2_YA", 1.170, -0.001),
+        (96, 1, "AKI_ASIBR_VF2_YA", 0.621, 0.247),
+        (104, 0, "AKI_ASIBR_VF3_NA", 0.101, 0.196),
+        (135, 1, "VFX_DD_KAMAE", 0.621, 0.248),
+        (143, 1, "VFX_DT_SONOBA", 0.623, 0.248),
+        (184, 1, "MUE_TA_IDOL", f32::NAN, f32::NAN),
+        (187, 0, "AKIRA_TA_KAMAE_VFX", f32::NAN, f32::NAN),
+    ];
+    let (n, r, g, pg) = (Buttons::default(), Buttons { right: true, ..Buttons::default() }, Buttons { g: true, ..Buttons::default() }, Buttons { p: true, g: true, ..Buttons::default() });
+    let script: Vec<Buttons> = [(n, 20), (r, 30), (n, 2), (g, 1), (pg, 3), (n, 150)].iter().flat_map(|&(b, c)| std::iter::repeat_n(b, c)).collect();
+    let mut f = Fight::new(&s);
+    f.place(&s, kumite_vf4::fight::START_GAP);
+    let mut off = Vec::new();
+    for (t, pad) in script.iter().enumerate() {
+        f.step(&s, [*pad, n]);
+        for &(at, i, m, x, z) in ps2.iter().filter(|e| e.0 == t + 1) {
+            let p = f.f[i].pos;
+            if f.f[i].mot.name != m || (!x.is_nan() && ((p.x - x).abs() > 0.08 || (p.z - z).abs() > 0.08)) {
+                off.push(format!("{at} {i}: ours {} at {:.3} {:.3}, the PS2's {m} at {x} {z}", f.f[i].mot.name, p.x, p.z));
+            }
+        }
+    }
+    assert_eq!(f.f[1].hp, kumite_vf4::fight::MAX_HP - 35);
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Every fighter's P+G as PCSX2 measured it (the fixture's "throws": the throw motion, the victim's whole damage),
+/// pressed through the CTRL script on a standing Lau 0.9 m away: the grab connects, the throw is the PS2's and deals
+/// type 6's damage plus its victim motion's ex_damage.
+#[test]
+fn every_throw_is_the_ps2s() {
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let m = kumite_vf4::manifest(std::path::Path::new(&root)).unwrap();
+    let (n, g, pg) = (Buttons::default(), Buttons { g: true, ..Buttons::default() }, Buttons { p: true, g: true, ..Buttons::default() });
+    let mut off = Vec::new();
+    for r in ps2["throws"].as_array().unwrap() {
+        let (id, damage, label) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_str().unwrap());
+        // (the labels' JAC is the bank JAK; a pack without Brad or Goh skips theirs)
+        let bank = label.split('_').nth(1).map(|b| if b == "JAC" { "JAK" } else { b }).unwrap();
+        let Some(dir) = m["fighters"].as_array().unwrap().iter().find(|f| f["bank"] == bank).and_then(|f| f["dir"].as_str()) else {
+            eprintln!("{label}: no {bank} in the pack, skipped");
+            continue;
+        };
+        let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
+        let mut f = Fight::new(&s);
+        f.place(&s, 0.9);
+        let mut thrown = String::new();
+        for t in 0..300 {
+            f.step(
+                &s,
+                [
+                    if t == 0 {
+                        g
+                    } else if t < 4 {
+                        pg
+                    } else {
+                        n
+                    },
+                    n,
+                ],
+            );
+            if f.f[0].state == State::Throw && s.fighters[0].names.get(&id).is_some_and(|x| *x == f.f[0].mot.name) {
+                thrown.clone_from(&f.f[0].mot.name);
+            }
+        }
+        let got = kumite_vf4::fight::MAX_HP - f.f[1].hp;
+        if thrown.is_empty() || got != damage {
+            off.push(format!("{label}: ours {:?} {got}, PS2 {id} {damage}", thrown));
         }
     }
     assert!(off.is_empty(), "{off:#?}");

@@ -155,11 +155,14 @@ pub struct Vm {
     stored_at: usize,
     span: usize,
     c197: u32,
+    /// the throw a grab makes when it connects (F+0x1fc, `rctc_nage_set` 0x1ef970; `rcc_attack_hit_sub_nage`
+    /// 0x1f9100 requests it)
+    pub nage: u32,
 }
 
 impl Default for Vm {
     fn default() -> Self {
-        Self { ring: [Entry::default(); RING], head: 0, follow: None, resume_at: 0, prev_held: 0, stored: 0, stored_at: 0, span: 0, c197: 0 }
+        Self { ring: [Entry::default(); RING], head: 0, follow: None, resume_at: 0, prev_held: 0, stored: 0, stored_at: 0, span: 0, c197: 0, nage: 0 }
     }
 }
 
@@ -636,8 +639,11 @@ impl Vm {
                         r = fail!();
                     }
                 }
+                // rctc_nage_set: the grab (+4) is requested, the throw (+8) kept for its hit (the direct throw when
+                // F+0x1d4 has the slot's bit is skipped under 0x747f90 & 0x100, set in every saved state)
                 59 => {
-                    req = Some(a(1));
+                    req = Some(a(0));
+                    self.nage = a(1);
                     self.follow = (a(2) != 0).then_some(a(2));
                     self.resume_at = 0;
                     r = 1;

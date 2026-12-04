@@ -190,8 +190,8 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
             }
         }
         for e in m["timeline"].as_array().into_iter().flatten() {
-            // (ex_damage: its damage)
-            let id = num(&e["sound_id"]).or_else(|| num(&e["id"])).or_else(|| num(&e["damage"])).unwrap_or(-1) as i32;
+            // (ex_damage: its damage; b12, pp_set_down_cnt: the lock)
+            let id = num(&e["sound_id"]).or_else(|| num(&e["id"])).or_else(|| num(&e["damage"])).or_else(|| num(&e["u16_2"])).unwrap_or(-1) as i32;
             rec.timeline.push(Event { frame: int(e, "frame"), kind: e["kind"].as_str().unwrap_or_default().into(), id });
         }
         names.entry(id).or_insert_with(|| name.clone());
