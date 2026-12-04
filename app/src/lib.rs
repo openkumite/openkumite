@@ -2757,7 +2757,7 @@ impl App {
                     if let Some(c) = &run.choice {
                         // (0x1E8FC8: a won match's time to the total)
                         if winner == Some(0) {
-                            f.add_time(run.fought);
+                            f.add_time(run.fought, run.fight.ended[0], run.fight.max_health);
                         }
                         f.after_match(c.mode, winner, c.rosters);
                     }
@@ -5087,6 +5087,12 @@ impl App {
                 }
             }
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
+            // (the mode's rounds and full health, P1's carried health: SURVIVAL)
+            if let Some(c) = &choice {
+                (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
+                let carry = self.t4front.as_ref().and_then(|f| f.carry());
+                fight.start_health = [carry.unwrap_or(fight.max_health), fight.max_health];
+            }
             let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
             log::info!("Tekken 4: {} vs {} on stage {stage}", fight.lists[0].name, fight.lists[1].name);
             self.scene = Some(scene);
@@ -7608,14 +7614,7 @@ impl App {
                 // Tekken 4's fight HUD
                 let t4_hud = self.t4.as_ref().and_then(|r| {
                     let f = &r.fight;
-                    let h = hud::T4Hud {
-                        health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
-                        max: kumite_sim::t4::HEALTH,
-                        clock: f.clock,
-                        wins: f.wins,
-                        rounds: kumite_game::t4::ROUNDS_TO_WIN,
-                        practice: f.practice,
-                    };
+                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins: f.wins, rounds: f.rounds_to_win, practice: f.practice };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
                     Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.wall_hit > 0))))
@@ -7625,6 +7624,14 @@ impl App {
                 let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.fought, label));
                 let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
+                // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
+                let t4_survival = self.t4front.as_ref().and_then(|f| f.survival()).zip(self.t4.as_ref()).map(|(n, r)| {
+                    use kumite_game::t4::Phase;
+                    let after = matches!(r.fight.phase, Phase::Over(..) | Phase::Result(..) | Phase::Won(_)) || (n > 0 && matches!(r.fight.phase, Phase::Start(_)));
+                    // (PCSX2: the count goes up at the result, YOU WIN; the K.O. still shows the old one)
+                    let won = matches!(r.fight.phase, Phase::Result(..) | Phase::Won(_));
+                    (n + if won { r.fight.wins[0] as usize } else { 0 }, after, matches!(r.fight.phase, Phase::Replay(..)))
+                });
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
@@ -7669,6 +7676,21 @@ impl App {
                             for (text, x, rgb) in [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210]), (label.into(), 405.0, [255, 255, 255])] {
                                 let mid = x + text.chars().count() as f32 * adv / 2.0;
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                            }
+                        }
+                        // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result too, and
+                        // the count big bottom left from the K.O. to the next fight's start; none in the replay)
+                        if let Some((n, after, replay)) = t4_survival.filter(|s| *shown || s.1) {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            let wins = if n == 1 { "WIN:1".to_string() } else { format!("WINS:{n}") };
+                            if !replay {
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
+                            }
+                            if after && !replay {
+                                let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
+                                let mid = 34.0 + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
                             }
                         }
                         // (PCSX2: CONTINUE? and GAME OVER with PLEASE WAIT, or STORY BATTLE, on P2's side)
