@@ -521,7 +521,7 @@ impl T4Fight {
         let f = &self.shown().p[k];
         let ch = &self.characters[k];
         // (sample frame - 1 shows move frame f, 0x1833D0)
-        let (w, s) = (self.list(k).motion_of(f.mv), f.frame.saturating_sub(1));
+        let (w, s) = (self.list(k).motion_of(f.motion_move()), f.frame.saturating_sub(1));
         // (a move of the opponent's list: its motion on my bones)
         let lent = (self.cross && f.borrowed).then(|| self.clips[1 - k].get(&w)).flatten();
         let mut pose = match lent {
@@ -1612,13 +1612,13 @@ mod tests {
                 let ps = |j: usize| r[i * 5 + j].as_f64().unwrap();
                 let p = &f.fight.p[i];
                 let d = ((p.hips[0] - ps(2) as f32).powi(2) + (p.hips[2] - ps(3) as f32).powi(2)).sqrt();
-                // (a mirror match's lists are one: no side plays the other's)
-                let wrong = [p.mv != ps(0) as u32, ids[0] != ids[1] && p.borrowed != (ps(1) != 0.0), d > 50.0, p.health != ps(4) as i32];
+                // (a mirror match's lists are one: no side plays the other's; the move as +0xC0 points, effect 0x6E's)
+                let wrong = [p.motion_move() != ps(0) as u32, ids[0] != ids[1] && p.borrowed != (ps(1) != 0.0), d > 50.0, p.health != ps(4) as i32];
                 if wrong.iter().take(2).chain(wrong.get(3)).any(|&w| w) && moves.iter().chain(&health).sum::<u32>() < 40 {
                     eprintln!(
                         "frame {k} P{}: move {} / {}, lent {} / {}, hips {:?} / [{}, {}] ({d:.0} mm), health {} / {}",
                         i + 1,
-                        p.mv,
+                        p.motion_move(),
                         ps(0),
                         p.borrowed,
                         ps(1),
