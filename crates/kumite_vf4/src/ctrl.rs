@@ -74,6 +74,8 @@ struct Ins {
 pub struct Script {
     code: BTreeMap<u32, Ins>,
     entry: u32,
+    /// the script a caught attack runs (`rct_main` 0x1f4af8: the stance's entry +8, the catch's bits in the acc)
+    reversal: Option<u32>,
 }
 
 impl Script {
@@ -89,7 +91,7 @@ impl Script {
                 Some((i["off"].as_u64()? as u32, Ins { op: i["op"].as_i64()? as i32, imm, args: i["args"].as_array().into_iter().flatten().map(arg).collect() }))
             })
             .collect();
-        Self { code, entry: sec["entries"][0].as_u64().unwrap_or(0) as u32 }
+        Self { code, entry: sec["entries"][0].as_u64().unwrap_or(0) as u32, reversal: sec["entries"][2].as_u64().map(|e| e as u32) }
     }
 }
 
@@ -161,11 +163,13 @@ pub struct Vm {
     /// the throw a grab makes when it connects (F+0x1fc, `rctc_nage_set` 0x1ef970; `rcc_attack_hit_sub_nage`
     /// 0x1f9100 requests it)
     pub nage: u32,
+    /// the reversal a catch keeps (`rctc_kaeshi_set` 0x1efee0: F+0x324)
+    pub kaeshi: u32,
 }
 
 impl Default for Vm {
     fn default() -> Self {
-        Self { ring: [Entry::default(); RING], head: 0, follow: None, resume_at: 0, prev_held: 0, stored: 0, stored_at: 0, span: 0, c197: 0, nage: 0 }
+        Self { ring: [Entry::default(); RING], head: 0, follow: None, resume_at: 0, prev_held: 0, stored: 0, stored_at: 0, span: 0, c197: 0, nage: 0, kaeshi: 0 }
     }
 }
 
@@ -306,6 +310,12 @@ impl Vm {
             return self.run(s, scr, 0, me, opp);
         }
         None
+    }
+
+    /// A caught attack's reversal (`rct_main` 0x1f4ac8): the request the stance's reversal script makes of the
+    /// catch's bits (`rcc_kaeshi_check`'s F+0x280).
+    pub fn reversal(&mut self, s: &Script, bits: u32, me: &View, opp: &View) -> Option<u32> {
+        self.run(s, s.reversal?, bits, me, opp)
     }
 
     /// One run of the interpreter (0x19b168) from `pc` with the accumulator `acc`.
@@ -621,7 +631,11 @@ impl Vm {
                         r = fail!();
                     }
                 }
-                49 => r = 4,
+                // Evolution's rctc_kaeshi_set (VF4's 49 set F+0x330)
+                49 => {
+                    self.kaeshi = a(0);
+                    r = 1;
+                }
                 50 => {
                     if self.ring[v.cur].cnt[0] < me.frame {
                         r = fail!();

@@ -86,6 +86,8 @@ impl Bank {
 /// MOTHEAD setup type 3: the attack.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Attack {
+    /// byte 0 (F+0x30): 4 a catch, no strike (the reversals' DMY_*_MISS)
+    pub attr: u8,
     pub reaction: u8,
     pub hit_level: i32,
     /// knockback class (u8 3)
@@ -146,6 +148,10 @@ pub struct Move {
     pub launch: Option<(i32, f32)>,
     /// setup type 11: damage by distance (damage_a, damage_b, dist_a, dist_b, dist_c)
     pub by_distance: Option<(i32, i32, f32, f32, f32)>,
+    /// setup type 13, `smd_kaesare`: the attack's class (F+0x31c) and the reversal it forces (F+0x324)
+    pub kaesare: Option<(u32, u32)>,
+    /// setup type 14, `smd_kaeseru`: what a catch motion reverses (F+0x320)
+    pub kaeseru: Option<u32>,
     pub timeline: Vec<Event>,
     pub branches: Vec<Branch>,
 }
@@ -184,6 +190,7 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
                 }
                 Some(3) if rec.attack.is_none() => {
                     rec.attack = Some(Attack {
+                        attr: int(s, "attr") as u8,
                         reaction: int(s, "reaction") as u8,
                         hit_level: int(s, "hit_level"),
                         class: int(s, "u8_3") as usize,
@@ -197,6 +204,8 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
                     let w = |k: &str| s[k].as_i64().unwrap_or(-1) as i32;
                     rec.windows = Some(Windows { guard: int(s, "u16_0"), hit: int(s, "u16_2"), counter: int(s, "u16_4"), grow: f(s, "f32_8"), recovery: [w("w16"), w("w18"), w("w20")] })
                 }
+                Some(13) => rec.kaesare = Some((num(&s["flags_a"]).unwrap_or(0) as u32, num(&s["flags_b"]).unwrap_or(0) as u32)),
+                Some(14) => rec.kaeseru = Some(num(&s["flags"]).unwrap_or(0) as u32),
                 Some(11) => rec.by_distance = Some((int(s, "damage_a"), int(s, "damage_b"), f(s, "dist_a"), f(s, "dist_b"), f(s, "dist_c"))),
                 Some(6) if rec.throw.is_none() => rec.throw = Some((s["victim_motion"]["id"].as_u64().unwrap_or(0) as u32, int(s, "damage"))),
                 _ => {}

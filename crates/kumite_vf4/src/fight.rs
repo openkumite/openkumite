@@ -212,6 +212,9 @@ pub struct Fighter {
     damage: Option<i32>,
     /// a throw's anchor slide a frame and its last frame (`act_rc_nage_main` 0x209090's F+0xbc)
     slide: Option<(Vec3, i32)>,
+    /// an attack caught (`rcc_kaeshi_check` 0x1f72e0): the catch's bits (F+0x280), the reversal the attack forces
+    /// (F+0x284), half its damage (`decide_en_command` 0x20c314's F+0x170)
+    caught: Option<(u32, u32, i32)>,
 }
 
 /// The phase of the round.
@@ -413,6 +416,12 @@ impl Setup {
         self.pose_at(i, f, false)
     }
 
+    /// Fighter `f`'s hips in the world this frame (F+0x8c, the motion's node 46: its k_kosi joint).
+    pub fn hips(&self, i: usize, f: &Fighter) -> Vec3 {
+        let k = self.fighters.get(i).and_then(|d| d.joints.iter().position(|j| j.name == "k_kosi"));
+        k.and_then(|k| self.pose(i, f).get(k).map(|m| m.w_axis.truncate())).unwrap_or(f.pos)
+    }
+
     fn pose_at(&self, i: usize, f: &Fighter, ahead: bool) -> Vec<Mat4> {
         let Some(d) = self.fighters.get(i) else { return Vec::new() };
         let Some((posed, root)) = self.nodes(i, f, ahead) else { return Vec::new() };
@@ -477,6 +486,7 @@ impl Fighter {
             damage: None,
             recovery: None,
             slide: None,
+            caught: None,
         }
     }
 
@@ -682,6 +692,17 @@ impl Fight {
         // command recognition (CTRL bytecode): a request starts on this frame
         for i in 0..2 {
             let (me, opp) = (self.view(s, i), self.view(s, 1 - i));
+            // (the frame after the catch, `rct_main` 0x1f4ac8: the forced reversal, else the stance's reversal script
+            // on the catch's bits; its throw starts at once, `decide_en_command`)
+            if let Some((bits, forced, half)) = self.f[i].caught.take() {
+                let word = if forced != 0 { Some(forced) } else { self.f[i].vm.reversal(&s.scripts[i], bits, &me, &opp) };
+                if let Some(w) = word {
+                    self.f[i].vm.nage = w;
+                    // (request flags 0x20: half the caught attack's damage to the throw)
+                    self.throw_connect(s, i, if w & 0x20_0000 != 0 { half } else { 0 });
+                }
+                continue;
+            }
             let f = &self.f[i];
             let locked = !fighting || !matches!(f.state, State::Stand | State::Crouch | State::Walk | State::Guard | State::Move | State::Attack | State::Throw);
             let busy = !f.state.free();
@@ -1305,6 +1326,10 @@ impl Fight {
         }
         let Some(info) = s.info(i, &a.mot.name) else { return false };
         let Some(atk) = info.attack else { return false };
+        // (a catch motion's "attack", attr 4, only catches: `kaeshi`)
+        if atk.attr & 4 != 0 {
+            return false;
+        }
         let hs = info.hit_start.unwrap_or(1);
         let he = info.hit_end.unwrap_or(hs + 1);
         let fr = a.mot.f as i32;
@@ -1390,7 +1415,10 @@ impl Fight {
         }
         if (8..=10).contains(&lvl) {
             self.f[a].throw_hit = true;
-            self.throw_connect(s, a);
+            self.throw_connect(s, a, 0);
+            return;
+        }
+        if self.kaeshi(s, a, &info, dmg) {
             return;
         }
         // (a standing guard the attack's 0x20_0000 goes through staggers: rcc_check_guard_ta 0x1f7740 -> rcc_yoroke, the
@@ -1553,6 +1581,54 @@ impl Fight {
         }
     }
 
+    /// A catch motion (attack attr & 4, its window) taking the attack (`rcc_check_guard_ta` 0x1f7514 ->
+    /// `rcc_kaeshi_check` 0x1f72e0): the catch's mask (type 14, F+0x320) against the attack's level and class (type 13,
+    /// F+0x31c): it keeps the bits for its reversal next frame; true when caught (no hit).
+    fn kaeshi(&mut self, s: &Setup, a: usize, info: &Move, dmg: i32) -> bool {
+        let v = 1 - a;
+        let vf = &self.f[v];
+        let Some(c) = s.info(v, &vf.mot.name).filter(|m| m.attack.is_some_and(|k| k.attr & 4 != 0)) else { return false };
+        let fr = vf.mot.f as i32;
+        if vf.state != State::Attack || fr < c.hit_start.unwrap_or(1) || fr >= c.hit_end.unwrap_or(0) {
+            return false;
+        }
+        let mask = c.kaeseru.unwrap_or(0);
+        let (class, forced) = info.kaesare.unwrap_or((0, 0));
+        let lvl = info.attack.map_or(0, |k| k.hit_level);
+        // (the facing against the line to the attacker, in the game's 0x10000 a turn)
+        let off = (wrap(vf.yaw - vf.facing_to(self.f[a].pos)) / TAU * 65536.0) as i32;
+        let bits = if mask == 0x4000_0000 {
+            Some((mask, vf.vm.kaeshi))
+        } else {
+            let level = match lvl {
+                3 | 5 | 6 | 11 | 12 => 0x0400_0000,
+                2 | 4 | 13 => 0x0200_0000,
+                _ => 0x0100_0000,
+            };
+            let mut m = level | (mask & class);
+            let ok = mask & level != 0
+                && mask & class != 0
+                && !(s.fighters[v].char_id == 9 && class & 4 != 0 && vf.hp < 21)
+                && if mask & 0x0800_0000 != 0 {
+                    m |= 0x0800_0000;
+                    vf.crouch && (mask & 0xc00 == 0 || !(-0x57ff..0x5800).contains(&off))
+                } else {
+                    !vf.crouch && (mask & 0xc00 == 0 || (-0x2800..=0x2800).contains(&off))
+                };
+            // (the attack's side bit, class bit 31, against the attacker's stance F+0x306 & 0x10: PCSX2, Akira takes
+            // Brad's punches with the _MIR reversals)
+            if (class & 0x8000_0000 != 0) != self.f[a].stance {
+                m |= 0x8000_0000;
+            }
+            ok.then_some((m, forced))
+        };
+        let Some((bits, forced)) = bits else { return false };
+        self.f[v].caught = Some((bits, forced, dmg >> 1));
+        let line = format!("{} {} caught by {} {}", s.fighters[a].dir, self.f[a].mot.name, s.fighters[v].dir, self.f[v].mot.name);
+        self.say(line);
+        true
+    }
+
     /// The guard lock (`set_dc_GUARD` 0x146fc0): type 4's, else by damage or the recovery left, in 10..=26.
     fn guard_lock(&self, a: usize, info: &Move, lvl: i32, dmg: i32) -> i32 {
         let atk = info.attack.unwrap_or_default();
@@ -1604,13 +1680,13 @@ impl Fight {
     /// (F+0x1fc), the victim that throw's type 6 motion, both from the next frame on and from where their hips are
     /// (PCSX2 trace3: Akira's PG_NG_MIS_00 hits on its frame 8, then AKI_ASIBR_VF3_NA / AKI_ASIBR_VF2_YA frame 1 on
     /// both, each root where it was). The damage: type 6's now, the victim motion's ex_damage records as it plays.
-    fn throw_connect(&mut self, s: &Setup, a: usize) {
+    fn throw_connect(&mut self, s: &Setup, a: usize, extra: i32) {
         let v = 1 - a;
         let throw = match ctrl::resolve(std::mem::take(&mut self.f[a].vm.nage)) {
             Some(Request::Motion(id)) => s.name_of(a, id).filter(|n| s.motion(a, n).is_some()).map(str::to_string),
             _ => None,
         };
-        let Some((throw, (victim, damage))) = throw.and_then(|n| Some((n.clone(), s.info(a, &n)?.throw?))) else {
+        let Some((throw, (victim, mut damage))) = throw.and_then(|n| Some((n.clone(), s.info(a, &n)?.throw?))) else {
             self.f[a].hit_done = false;
             return;
         };
@@ -1642,6 +1718,9 @@ impl Fight {
         let anchor = |i: usize| self.f[i].pos - turn(Vec3::from(self.f[i].mot.root_prev) * Vec3::new(1.0, 0.0, 1.0), self.f[a].yaw);
         let to = s.info(a, &throw).and_then(|m| m.hit_start).unwrap_or(2);
         self.f[a].slide = (to > 1).then(|| ((anchor(v) - anchor(a)) / (to - 1) as f32, to));
+        if damage != 0 {
+            damage += extra;
+        }
         self.f[v].hp = (self.f[v].hp - damage).max(0);
         let line = format!("{} throw {throw} -> {} {name} {damage}", s.fighters[a].dir, s.fighters[v].dir);
         self.say(line);

@@ -74,7 +74,7 @@ fn moves_hit_as_on_the_ps2() {
     let Some(_) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
     let (mut ok, mut all, mut off) = (0, 0, Vec::new());
-    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && *k != "advantage" && *k != "throws") {
+    for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_') && !["advantage", "throws", "distance", "sabaki", "walls", "walls_air"].contains(&k.as_str())) {
         for r in rows.as_array().unwrap() {
             let dir = dir_of(row_code(code, r[3].as_str()));
             let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
@@ -284,7 +284,8 @@ fn every_throw_is_the_ps2s() {
     let m = kumite_vf4::manifest(std::path::Path::new(&root)).unwrap();
     let (n, g, pg) = (Buttons::default(), Buttons { g: true, ..Buttons::default() }, Buttons { p: true, g: true, ..Buttons::default() });
     let mut off = Vec::new();
-    for r in ps2["throws"].as_array().unwrap() {
+    // (the rows with a caught attack are the reversals': every_reversal_is_the_ps2s)
+    for r in ps2["throws"].as_array().unwrap().iter().filter(|r| r.get(3).is_none()) {
         let (id, damage, label) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_str().unwrap());
         // (the labels' JAC is the bank JAK; a pack without Brad or Goh skips theirs)
         let bank = label.split('_').nth(1).map(|b| if b == "JAC" { "JAK" } else { b }).unwrap();
@@ -320,4 +321,74 @@ fn every_throw_is_the_ps2s() {
         }
     }
     assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Every reversal PCSX2 measured (the fixture's "throws" rows with the attack caught): the attacker (Sarah, Brad for
+/// Akira, Goh for Brad) starts the caught attack 0.9 m away, the reverser inputs the row's command (4P+K, 1P+K, ...)
+/// a few frames before it lands: its catch takes it, the reversal is the PS2's and deals type 6's damage, its victim
+/// motion's ex_damage and half the caught attack's.
+#[test]
+fn every_reversal_is_the_ps2s() {
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let ps2: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vf4eng_conv/tests/evo_ps2_moves.json")).unwrap()).unwrap();
+    let m = kumite_vf4::manifest(std::path::Path::new(&root)).unwrap();
+    let dir = |bank: &str| m["fighters"].as_array().unwrap().iter().find(|f| f["bank"] == bank).and_then(|f| f["dir"].as_str()).map(str::to_string);
+    let mut off = Vec::new();
+    let mut n = 0;
+    for r in ps2["throws"].as_array().unwrap().iter().filter(|r| r.get(3).is_some()) {
+        let (id, damage, label, caught) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_str().unwrap(), r[3].as_u64().unwrap() as u32);
+        let code = label.split('_').nth(1).unwrap();
+        let bank = match code {
+            "BRD" => "MUE",
+            "GOH" => "JDK",
+            c => c,
+        };
+        let by = match code {
+            "AKI" => "MUE",
+            "BRD" => "JDK",
+            _ => "SAR",
+        };
+        let (Some(me), Some(them)) = (dir(bank), dir(by)) else {
+            eprintln!("{label}: not in the pack, skipped");
+            continue;
+        };
+        let s = setup([&me, &them], "ARE").unwrap();
+        let Some(attack) = s.fighters[1].names.get(&caught).cloned() else {
+            off.push(format!("{label}: no attack {caught}"));
+            continue;
+        };
+        let hs = s.fighters[1].moves.get(&attack).and_then(|m| m.hit_start).unwrap_or(10);
+        // the command: its direction from the label (1P on the left: 4 is left), then P+K
+        let cmd = label.split("_KA_").nth(1).and_then(|c| c.chars().next()).unwrap();
+        let d = Buttons { left: matches!(cmd, '1' | '4'), right: matches!(cmd, '3' | '6'), down: matches!(cmd, '1' | '2' | '3'), ..Buttons::default() };
+        let pk = Buttons { p: true, k: true, ..d };
+        let mut f = Fight::new(&s);
+        f.place(&s, 0.9);
+        let mut got = String::new();
+        let press = hs - 6;
+        for t in -4..200 {
+            if t == 0 {
+                f.start(&s, 1, &attack);
+            }
+            let p1 = if t < press - 2 {
+                Buttons::default()
+            } else if t < press {
+                d
+            } else if t < press + 3 {
+                pk
+            } else {
+                Buttons::default()
+            };
+            f.step(&s, [p1, Buttons::default()]);
+            if f.f[0].state == State::Throw && s.fighters[0].names.get(&id).is_some_and(|x| *x == f.f[0].mot.name) {
+                got.clone_from(&f.f[0].mot.name);
+            }
+        }
+        n += 1;
+        let dealt = kumite_vf4::fight::MAX_HP - f.f[1].hp;
+        if got.is_empty() || dealt != damage {
+            off.push(format!("{label} on {attack}: ours {got:?} {dealt}, PS2 {id} {damage}; {:?}", f.log));
+        }
+    }
+    assert!(n > 0 && off.is_empty(), "{off:#?}");
 }
