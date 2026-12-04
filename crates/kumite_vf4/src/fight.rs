@@ -395,7 +395,7 @@ impl Setup {
         self.fighters.get(i)?.bank.get(name).map(|m| (m, true)).or_else(|| self.common.bank.get(name).map(|m| (m, false))).or_else(|| self.fighters.get(1 - i)?.bank.get(name).map(|m| (m, true)))
     }
 
-    pub(crate) fn info(&self, i: usize, name: &str) -> Option<&Move> {
+    pub fn info(&self, i: usize, name: &str) -> Option<&Move> {
         self.fighters.get(i)?.moves.get(name).or_else(|| self.common.moves.get(name)).or_else(|| self.fighters.get(1 - i)?.moves.get(name))
     }
 

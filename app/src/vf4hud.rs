@@ -321,7 +321,7 @@ impl Hud {
     /// dummy's gauge at 264..496, y 24 (frtrDamageGaugeDisp: _TRA_COM_BAR's caps 0 / 4, middle 5 x 25, the health left
     /// green 1, the red 2 after it).
     fn draw_training(&mut self, put: &mut dyn FnMut(&mut Self, &str, [f32; 4], [f32; 4], f32), fight: &Fight, c: TrainingCount) {
-        let free = "ui/training/tra_free.png";
+        let free = "ui/scroll/_tra_free.png";
         let sprite = |hud: &mut Self, put: &mut dyn FnMut(&mut Self, &str, [f32; 4], [f32; 4], f32), (u, v, w, h): (f32, f32, f32, f32), x: f32, y: f32, sx: f32| {
             put(hud, free, [u, v, u + w, v + h], [x, y, x + w * sx, y + h], 1.0);
         };
@@ -350,7 +350,7 @@ impl Hud {
             sprite(self, put, label, x + 14.0, y + 5.0, 1.0);
             digits(self, put, &format!("{:03}/{:03}", now.min(999), best.min(999)), x + number, y + 5.0);
         }
-        let bar = "ui/training/tra_com_bar.png";
+        let bar = "ui/scroll/_tra_com_bar.png";
         let red = c.red.clamp(0, 255) as f32;
         let left = (200.0 - red).max(0.0);
         put(self, bar, [0.0, 0.0, 24.0, 24.0], [264.0, 24.0, 288.0, 48.0], 1.0);

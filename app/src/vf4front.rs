@@ -37,6 +37,12 @@ pub struct Scene {
     cpu: Option<kumite_vf4::cpu::Cpu>,
     /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
     pub music: Option<kumite_game::sound::Track>,
+    /// the sound effects this step asked for (Scene::sounds; the caller plays them)
+    pub sounds: Vec<std::path::PathBuf>,
+    /// gameplay/sounds.json and audio/se.json, and the pack's root
+    sound_ids: serde_json::Value,
+    se: serde_json::Value,
+    root: std::path::PathBuf,
     /// the fight's HUD (crate::vf4hud) and the egui layer it is drawn on
     hud: Option<(crate::vf4hud::Hud, crate::debug::EguiLayer)>,
 }
@@ -199,7 +205,12 @@ impl Scene {
         let music = music(root, &stage_code, setup.fighters[0].char_id);
         let training = args.iter().any(|a| a == "--training");
         let hud = crate::vf4hud::Hud::load(root, [0, 1].map(|i| setup.fighters[i].char_id), training).map(|h| (h, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None)));
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music, hud };
+        let json = |f: &str| kumite_fs::read(&root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
+        let (sound_ids, se) = (json("gameplay/sounds.json"), json("audio/se.json"));
+        if se.is_null() {
+            log::warn!("no audio/se.json in the pack: no sound effects");
+        }
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music, sounds: Vec::new(), sound_ids, se, root: root.to_path_buf(), hud };
         scene.aim(true);
         Ok(scene)
     }
@@ -213,12 +224,63 @@ impl Scene {
             pads[1] = Buttons { left: if right { bk } else { fw }, right: if right { fw } else { bk }, up: p & 0x80 != 0, down: p & 0x40 != 0, g: p & G != 0, p: p & 2 != 0, k: p & 4 != 0 };
         }
         let round = self.fight.round;
+        let (phase, pt) = (self.fight.phase, self.fight.pt);
+        let before = [0, 1].map(|i| (self.fight.f[i].mot.name.clone(), self.fight.f[i].mot.f));
         self.fight.step(&self.setup, pads);
+        self.sounds.clear();
+        self.sound_requests(phase, pt, &before);
         if let Some((h, _)) = &mut self.hud {
             h.step(&self.fight);
         }
         // (a new round: the camera set again)
         self.aim(self.fight.round != round || self.fight.pt == 0 && self.fight.phase == kumite_vf4::fight::Phase::Ready);
+    }
+
+    /// The sound file of bank `bank`'s Sesq set / sequence (audio/se.json).
+    fn se_file(&self, bank: &str, set: i64, seq: i64) -> Option<std::path::PathBuf> {
+        self.se["banks"][bank]["sequences"][format!("{set}_{seq}")].as_str().map(|f| self.root.join(f))
+    }
+
+    /// This step's sounds (gameplay/sounds.json, PCSX2-measured by vf4conv12): the announcer on se_system (port 0) at
+    /// the round's intro (set 1 sequences 1, 1 + the round, 11, 12) and the K.O. (sequence 16, the second K.O. 15); each
+    /// motion's timeline `sound` events (snd_req_rob_act's port 1, se_fd: sounds.json `ids`) as its frame passes them.
+    /// shortcut: the intro's four calls spread over our 100-frame Ready (the PS2's ~0.5 / 1.5 / 2.5 s apart); hit /
+    /// guard sounds by hit kind (the attacker's sounds_1p / _2p) and voices not yet
+    fn sound_requests(&mut self, phase: kumite_vf4::fight::Phase, pt: i32, before: &[(String, f32); 2]) {
+        use kumite_vf4::fight::Phase;
+        let f = &self.fight;
+        let mut want: Vec<(String, i64, i64)> = Vec::new();
+        let sys = |seq: i64| ("SE_SYSTEM".to_string(), 1, seq);
+        if f.phase == Phase::Ready {
+            for (at, seq) in [(1, 1), (30, 1 + i64::from(f.round)), (60, 11)] {
+                if pt < at && f.pt >= at {
+                    want.push(sys(seq));
+                }
+            }
+        }
+        if phase == Phase::Ready && f.phase == Phase::Fight {
+            want.push(sys(12));
+        }
+        if phase == Phase::Fight && f.phase == Phase::Ko && f.f.iter().any(|x| x.hp == 0) {
+            want.push(sys(if f.f.iter().map(|x| x.wins).sum::<u32>() > 1 { 15 } else { 16 }));
+        }
+        let ids = &self.sound_ids;
+        let resolve = |id: i64| -> Option<(i64, i64)> {
+            let e = if id < 3201 { &ids["ids"][id as usize] } else { &ids["added"][(id - 3201) as usize] };
+            let (a, b) = (e[0].as_i64()?, e[1].as_i64()?);
+            (0..0x7ffd).contains(&a).then_some((a, b))
+        };
+        for i in 0..2 {
+            let m = &f.f[i].mot;
+            let from = if m.name == before[i].0 { before[i].1 } else { -1.0 };
+            let Some(info) = self.setup.info(i, &m.name) else { continue };
+            for e in info.timeline.iter().filter(|e| e.kind == "sound" && e.id >= 0 && (e.frame as f32) > from && e.frame as f32 <= m.f) {
+                if let Some((set, seq)) = resolve(i64::from(e.id)) {
+                    want.push(("SE_FD".into(), set, seq));
+                }
+            }
+        }
+        self.sounds = want.into_iter().filter_map(|(b, set, seq)| self.se_file(&b, set, seq)).collect();
     }
 
     /// The fight camera (kumite_vf4::camera, calc_rob_camera's normal case) onto the renderer's.
@@ -397,6 +459,9 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         }
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
+        for p in &scene.sounds {
+            audio.sfx(p, 1.0, 1.0);
+        }
         // (each rig joint's world place too, by name: the PS2's joint matrices beside them)
         let f = |i: usize| {
             let joints: serde_json::Map<String, serde_json::Value> =
@@ -551,6 +616,11 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                         let pads = self.pads();
                         if let Some(s) = &mut self.scene {
                             s.step(pads);
+                            if let Some(a) = self.audio.as_mut() {
+                                for p in &s.sounds {
+                                    a.sfx(p, 1.0, 1.0);
+                                }
+                            }
                         }
                         self.steps += 1;
                     }
