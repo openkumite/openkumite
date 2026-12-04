@@ -139,10 +139,10 @@ struct Scene {
     /// The `sky` meshes that move (an arcade stage's carousel, helicopter and flames), and the 60 Hz steps
     /// since the stage was loaded.
     moving: Vec<Moving>,
-    /// A Tekken 4 arena's solid nodes that show as a faint ghost while they stand between the eye and a fighter
-    /// ([`Ghost`]).
+    /// A Tekken 4 arena's solid meshes of no node that show as a faint ghost while they stand between the eye and a
+    /// fighter ([`Ghost`]).
     ghosts: Vec<Ghost>,
-    /// The fighters' feet as they were last drawn (m, in the arena's axes: what a ghost stands before).
+    /// The fighters' hips as they were last drawn (m, in the arena's axes: what a node's ghost fade, 0x1816EC, sees).
     fighters: Vec<glam::Vec3>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
@@ -658,8 +658,10 @@ struct App {
     t4_models: Option<[usize; 2]>,
     /// `--buttons A,B` with `--screen t4`: the select screen's button (1-4) each side picked its costume with.
     t4_buttons: Option<[u8; 2]>,
-    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy).
+    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,DIST`: P1's
+    /// root (mm), facing (65536 a turn) and P2 that far, as a PCSX2 practice state has them.
     t4_practice: bool,
+    t4_start: Option<([f32; 2], u16, f32)>,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -888,9 +890,11 @@ struct App {
 /// Fight states kept for rewinding (20 s).
 const REWIND_FRAMES: usize = 1200;
 
-/// A Tekken 4 arena's solid mesh (`opaque`, a `sky` mesh) and its ghost (`faint`, the same blended at [`GHOST`]),
-/// one of them shown: the ghost while the mesh's box stands between the eye and a fighter, as Tekken 4 draws its
-/// scenery that would hide them (PCSX2, Statue: the statue before the camera faint, its low plinth solid).
+/// A Tekken 4 arena's solid mesh of no node (`opaque`, a `sky` mesh) and its ghost (`faint`, the same blended at
+/// [`GHOST`]), one of them shown: the ghost while the mesh's box stands between the eye and a fighter (PCSX2, Statue:
+/// its pillars, which the converter leaves in the world mesh, faint before the camera).
+/// shortcut: our rule for what has no node (a node's is its flag 0x20, `kumite_assets::Fade::ghost`); upgrade when
+/// the converter places Statue's world streams in their nodes
 struct Ghost {
     opaque: usize,
     faint: usize,
@@ -904,7 +908,7 @@ struct Ghost {
 /// How much of a ghost shows (estimated from PCSX2 shots of Statue: the walls behind show through about 3/4).
 const GHOST: f32 = 0.25;
 
-/// Whether a Tekken 4 arena's mesh of box `[lo, hi]` and `triangles` shows as a ghost: a line from the eye to either
+/// Whether a Tekken 4 arena's mesh of box `[lo, hi]` and `triangles` stands before a fighter: a line from the eye to either
 /// fighter's shins, hips or head meets one of its faces turned to the eye (not just its box: PCSX2, Statue's alcove walls
 /// beside the fighters stay solid; the room's shells, seen from behind, are not drawn anyway; Underground's crates
 /// between the eye and the fighters, in one mesh with the crates round the ring, are).
@@ -954,10 +958,11 @@ enum MovingKind {
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
     /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
     Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2] },
-    /// A still Tekken 4 node's layer faded by the eye (`kumite_assets::Mesh::fade`: its part, 0 blended, 1 opaque,
-    /// 2 the opaque one's blended copy), its vertices sent again only when its fade changes (`shown`); also faded to
-    /// [`GHOST`] while it stands before a fighter (`ghost`: its box and faces, [`ghosted`]).
-    Fade { vertices: Vec<StaticVertex>, fade: kumite_assets::Fade, part: u8, shown: Option<f32>, ghost: ([glam::Vec3; 2], Vec<[glam::Vec3; 3]>) },
+    /// A still Tekken 4 node's layer faded by the eye and the fighters (`kumite_assets::Mesh::fade`: its part, 0
+    /// blended, 1 opaque, 2 the opaque one's blended copy), its vertices sent again only when its fade changes
+    /// (`shown`); `eased`: the node's +0x74 as of the last step before this one and as of this one, with their steps
+    /// (none yet: taken at once, as the round's first camera cut does).
+    Fade { vertices: Vec<StaticVertex>, fade: kumite_assets::Fade, part: u8, shown: Option<f32>, eased: (Option<(f32, u64)>, Option<(f32, u64)>) },
 }
 
 impl Scene {
@@ -1024,7 +1029,7 @@ impl Scene {
                     let k = k * chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
                         let moved = m * kumite_assets::Joint::chain_with(chain, 0, *place, self.eye, &|name| over.get(name).copied()).inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
-                        kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to)
+                        kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
                     });
                     // (a swaying lantern: sheared in its own axes by its height)
                     let shear = chain.last().and_then(|j| shears.get(&j.name)).copied().unwrap_or(glam::Vec3::ZERO);
@@ -1036,8 +1041,19 @@ impl Scene {
                         .collect();
                     r.move_mesh(mesh, &moved);
                 }
-                MovingKind::Fade { vertices, fade, part, shown, ghost } => {
-                    let k = fade.at(self.eye, to) * if ghosted(ghost.0, &ghost.1, self.eye, &self.fighters) { GHOST } else { 1.0 };
+                MovingKind::Fade { vertices, fade, part, shown, eased } => {
+                    // (0x181D6C: +0x74 eased 0.1 a step toward the factor, unless the distance fade gave it)
+                    // shortcut: a camera cut (0x2C73E0 + 0x1E0) does not take it at once; upgrade with the cameras' cuts
+                    let (target, instant) = fade.at(self.eye, to, self.view_proj, &self.fighters);
+                    let (base, now) = eased;
+                    if let Some(n) = now.filter(|n| n.1 != frame) {
+                        *base = Some(n);
+                    }
+                    let k = match *base {
+                        Some((was, at)) if !instant => was + (target - was).clamp(-0.1 * frame.saturating_sub(at) as f32, 0.1 * frame.saturating_sub(at) as f32),
+                        _ => target,
+                    };
+                    *now = Some((k, frame));
                     if *shown == Some(k) {
                         continue;
                     }
@@ -1920,8 +1936,8 @@ impl App {
                         scene.sky.push(r.static_mesh(&vertices, &indices, t.clone()).blended(blend).shadowed(true));
                     }
                 }
-                // (a Tekken 4 arena's solid still meshes standing up (their box 0.3 m tall or more), each with its ghost,
-                // hidden: the room's shells around the fighters are left out where they show (`Scene::ghosts`))
+                // (a Tekken 4 arena's solid still meshes of no node standing up (their box 0.3 m tall or more), each with
+                // its ghost, hidden: the room's shells around the fighters are left out where they show (`Scene::ghosts`))
                 if ttt::t4_file(stage).is_some() {
                     for (k, m) in st.sky.iter().enumerate().filter(|(_, m)| m.blend == 0 && m.motion.is_none() && m.fade.is_none()) {
                         let used = m.indices.iter().filter_map(|&i| m.vertices.get(i as usize)).map(|v| glam::Vec3::from(v.pos));
@@ -1942,13 +1958,7 @@ impl App {
                 }
                 let moving = |(mesh, m): (usize, &kumite_assets::Mesh)| {
                     if let (None, Some((fade, part))) = (&m.motion, m.fade) {
-                        // (a ghost's mesh, floors too: Building's plinth tops, their angle fade dropped (`kumite_assets`),
-                        // hide the fighters from an eye just over them)
-                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
-                        let triangles: Vec<[glam::Vec3; 3]> = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
-                        let bounds = triangles.iter().flatten().fold([glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)], |[lo, hi], &p| [lo.min(p), hi.max(p)]);
-                        let ghost = (bounds, triangles);
-                        return Some(Moving { mesh, kind: MovingKind::Fade { vertices: conv(m), fade, part, shown: None, ghost } });
+                        return Some(Moving { mesh, kind: MovingKind::Fade { vertices: conv(m), fade, part, shown: None, eased: (None, None) } });
                     }
                     let kind = match m.motion.clone()? {
                         kumite_assets::Motion::Spin { pivot, axis, rate, period } => {
@@ -5049,7 +5059,7 @@ impl App {
             }
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
-                fight.practice();
+                fight.practice(self.t4_start);
             }
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
             let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
@@ -7246,15 +7256,16 @@ impl App {
             s.eye = cam.eye - s.arena;
             s.view_proj = cam.projection(r.aspect()) * cam.view() * glam::Mat4::from_translation(s.arena);
             s.place_people(r, s.arena, hud, people_cut);
-            // (a Tekken 4 arena's ghosts)
+            // (what a Tekken 4 node's ghost fade sees: the hips, 0x2C75D0; another game's fighters' 1 m over the root)
             s.fighters = match (self.fight.as_ref(), self.t4.as_ref()) {
-                (Some(f), _) => (0..2).map(|i| f.bout.game.display.map_or(f.bout.game.fight.fighters[i].root(), |d| d[i].root) / kumite_game::UNITS - s.arena).collect(),
-                (None, Some(run)) => run.fight.grounds().into_iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, p)| p - s.arena).collect(),
+                (Some(f), _) => (0..2).map(|i| f.bout.game.display.map_or(f.bout.game.fight.fighters[i].root(), |d| d[i].root) / kumite_game::UNITS + glam::Vec3::Y - s.arena).collect(),
+                (None, Some(run)) => run.fight.hips().into_iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, p)| p - s.arena).collect(),
                 _ => vec![],
             };
-            let eye = s.eye;
+            // (our ghosts look from the feet: `ghosted` lifts them)
+            let (eye, feet): (_, Vec<glam::Vec3>) = (s.eye, s.fighters.iter().map(|h| glam::Vec3::new(h.x, h.y - 1.0, h.z)).collect());
             for g in &mut s.ghosts {
-                let on = ghosted(g.bounds, &g.triangles, eye, &s.fighters);
+                let on = ghosted(g.bounds, &g.triangles, eye, &feet);
                 if on != g.on {
                     g.on = on;
                     let gone = |v: &[StaticVertex]| v.iter().map(|x| StaticVertex { pos: [0.0; 3], ..*x }).collect::<Vec<_>>();
@@ -8664,7 +8675,7 @@ fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_cam: 
     }
     // (not a Tekken 4 arena's: its game cuts nothing away, the camera standing where it will (PCSX2: side-on, 4 m
     // out and more as the fighters part, through its walls), its walls seen from behind not drawn, what stands before
-    // the fighters a ghost (`Scene::ghosts`))
+    // the fighters faded by its nodes' ghost fade, 0x1816EC, or a ghost (`Scene::ghosts`))
     if (scene.walls.is_some() && scene.ground.is_empty()) || scene.cutaway {
         let at = |i: usize| glam::Vec3::new(pair[i].x, 0.0, pair[i].z);
         cam.cutaway = Some(([at(0), at(1)], 0.5));
@@ -10896,6 +10907,10 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
             [v.first().copied().unwrap_or(1), v.get(1).copied().unwrap_or(1)]
         }),
         t4_practice: flag("--practice"),
+        t4_start: arg("--start").and_then(|v| match v.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>().ok()?[..] {
+            [x, z, f, d] => Some(([x, z], f as u16, d)),
+            _ => None,
+        }),
         ttt_run: None,
         stage,
         intro: if flag("--no-intro") { None } else { Some(arg("--intro").and_then(|v| v.parse().ok()).unwrap_or(0)) },

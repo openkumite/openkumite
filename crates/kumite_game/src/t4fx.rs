@@ -296,18 +296,38 @@ impl Effects {
         }
     }
 
-    /// 0x242458(at): six puffs on the floor under `at`, each along its sixth of a turn (at random within it), of the
-    /// arena's kind (0x197B98): Laboratory's (6) 40 within 3 m of the middle, else 41; Arena's (9) 41; the others' 39.
+    /// 0x242458(at): six puffs on the floor under `at`, each along its sixth of a turn (at random within it: x its
+    /// cosf, z its sinf), of the arena's kind (0x197B98): Laboratory's (6) 40 within 3 m of the middle, else 41; Arena's
+    /// (9) 41; the others' 39.
     pub fn dust(&mut self, at: Vec3, stage: usize) {
         for k in 0..6 {
-            let a = (self.rand_int() % 0x2AAA) as i32 - 0x8000 + k * 0x2AAA;
-            let (s, c) = (f32::from(a as u16 as i16) * TAU / 65536.0).sin_cos();
+            let (s, c) = self.sixth(k);
             let kind = match stage {
                 6 if at.x * at.x + at.z * at.z < 9e6 => 40,
                 6 | 9 => 41,
                 _ => 39,
             };
-            self.spawn(kind, at, [(s * 10000.0) as i32, 0, (c * 10000.0) as i32], 0.0);
+            self.spawn(kind, at, [(c * 10000.0) as i32, 0, (s * 10000.0) as i32], 0.0);
+        }
+    }
+
+    /// Sixth `k` of a turn, at random within it (0x2A3178 % 0x2AAA - 0x8000 + k x 0x2AAA): its sine and cosine.
+    fn sixth(&mut self, k: i32) -> (f32, f32) {
+        let a = (self.rand_int() % 0x2AAA) as i32 - 0x8000 + k * 0x2AAA;
+        (f32::from(a as u16 as i16) * TAU / 65536.0).sin_cos()
+    }
+
+    /// 0x242628(at, angle): a wall hit's six puffs (kind 0x35) across the touched wall (its angle, 65536 a turn from +z
+    /// toward +x), each along its sixth of a turn in the wall's plane (up, and along the wall (cos, 0, -sin)), 460 mm
+    /// out from 230 mm (x the fighter's scale) under the hips `at`.
+    pub fn wall(&mut self, at: Vec3, angle: u16, scale: f32) {
+        let (sw, cw) = (f32::from(angle as i16) * TAU / 65536.0).sin_cos();
+        for k in 0..6 {
+            let (s, c) = self.sixth(k);
+            let dir = Vec3::new(cw * c, s, -sw * c);
+            let p = at + Vec3::new(0.0, -230.0 * scale, 0.0) + dir * 0.4 * 1150.0;
+            let d = dir * 10000.0;
+            self.spawn(0x35, p, [d.x as i32, d.y as i32, d.z as i32], 0.0);
         }
     }
 
@@ -316,7 +336,7 @@ impl Effects {
     /// In the water a foot's travel (its squared step a frame) past 7000 rings the surface (kind 11) and, on a fast step
     /// (over 6400), sprays three frames (0x241DC8: kind 29 along its way); a foot standing in water at least 30 mm deep
     /// (Beach: any) rings it every tenth frame (kinds 10). On Beach's dry sand (count over 3) a foot puffs sand on the
-    /// wind (kind 47, by chance as it moves) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
+    /// wind (kind 47, by chance as it moves: 0x241FC0's rand x 50 < its x / z step squared + 1) and prints the sand 190 mm on from its last print (kind 46, 0x241FC0).
     /// shortcut: the feet are the posed toes, not 0x187808's points (the toe node, 110 mm up standing: within 140 mm of the floor stands for its 28 of the
     /// sole, 150 over the water for its point's reach); the hands, the hips and the head (0x2418B0's splash as a body
     /// falls in, 0x241BF8's as a limb leaves), kind 27, Underground's dust, the splash sound and the rings' wobble
@@ -338,21 +358,24 @@ impl Effects {
             } else {
                 f.count
             };
-            let step = f.was.map_or(Vec3::ZERO, |w| at - w);
+            // (the IK point 0x186C88 is the foot's bone a frame ago: 0x187808 keeps it there)
+            let ik = f.was.unwrap_or(at);
+            let step = at - ik;
             f.was = Some(at);
             let moved = step.length_squared();
             if stage == 5 && f.count > 3 {
-                // (the beach handler: sand on the wind, a print 190 mm on)
-                if self.rand() * 50.0 < moved + 1.0 {
+                // (the beach handler: sand on the wind by chance as the IK point trails its bone (x, z), a print 190 mm
+                // on, both at the IK point)
+                if self.rand() * 50.0 < step.with_y(0.0).length_squared() + 1.0 {
                     let jitter = |e: &mut Self| (e.rand_int() & 0xFF) as f32 - 128.0;
-                    let (x, z) = (at.x + jitter(self), at.z + jitter(self));
+                    let (x, z) = (ik.x + jitter(self), ik.z + jitter(self));
                     let w = Vec3::new(wind.x, 0.0, wind.z).normalize_or_zero() * 10000.0;
                     self.spawn(47, Vec3::new(x, floor + 40.0, z), [w.x as i32, 0, w.z as i32], 0.0);
                 }
-                if f.print.is_none() || near && f.print.is_some_and(|q| (at - q).with_y(0.0).length_squared() > 36100.0) {
-                    f.print = Some(at);
+                if f.print.is_none() || near && f.print.is_some_and(|q| (ik - q).with_y(0.0).length_squared() > 36100.0) {
+                    f.print = Some(ik);
                     let turn = self.rand() * PI;
-                    self.spawn(46, Vec3::new(at.x, floor + 30.0, at.z), [0; 3], turn);
+                    self.spawn(46, Vec3::new(ik.x, floor + 30.0, ik.z), [0; 3], turn);
                 }
             } else if wet.is_some() {
                 f.print = None;
@@ -666,6 +689,21 @@ mod tests {
             e.dust(at, stage);
             assert_eq!(e.live.len(), 12);
             assert!(e.live.iter().all(|p| p.kind == kind), "stage {stage}");
+        }
+    }
+
+    /// A wall hit's puffs (0x242628) start 460 mm about a point 230 mm under the hips in the wall's plane: a wall facing
+    /// +z (angle 0) leaves their z alone.
+    #[test]
+    fn a_wall_hits_puffs_fan_across_the_wall() {
+        let row = Kind { kind: 4, slot: 0, flags: 6, scale: [1000, 500, 1000], alpha: 70, depth: 200, size: 205, count: 2, life: 15, ..Kind::default() };
+        let data = Data { picture: String::new(), columns: 1, rows: 1, slots: vec![Slot { cell: 0, frames: 1 }], kinds: [vec![Kind::default(); 0x35], vec![row]].concat(), ..Data::default() };
+        let mut e = Effects::new(Some(data));
+        e.wall(Vec3::new(0.0, 1000.0, 0.0), 0, 1.0);
+        assert_eq!(e.live.len(), 12);
+        for p in &e.live {
+            assert!((p.at - Vec3::new(0.0, 770.0, 0.0)).length() > 459.0 && (p.at - Vec3::new(0.0, 770.0, 0.0)).length() < 461.0, "{}", p.at);
+            assert!(p.at.z.abs() < 1e-3, "{}", p.at);
         }
     }
 }
