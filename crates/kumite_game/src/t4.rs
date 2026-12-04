@@ -224,6 +224,8 @@ pub struct T4Fight {
     /// (the pack's `t4/cpu.json`).
     cpu: Option<([bool; 2], Level)>,
     cpu_data: Arc<kumite_sim::t4::cpu::Data>,
+    /// The event cameras' table (`t4/camera.json`).
+    camera_events: Arc<kumite_sim::t4::CameraEvents>,
     /// The particle effects ([`crate::t4fx`]) and the frame count whose effects they took.
     pub effects: crate::t4fx::Effects,
     sparked: u32,
@@ -289,6 +291,8 @@ impl T4Fight {
         f.se = kumite_sim::data::load(&root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default();
         // (without it the CPU plays with no parameters: never by chance)
         f.cpu_data = Arc::new(kumite_sim::t4::cpu::Data::load(&root.join("t4/cpu.json")).map_err(|e| log::warn!("Tekken 4's CPU: {e:#}")).unwrap_or_default());
+        f.camera_events = Arc::new(kumite_sim::data::load(&root.join("t4/camera.json")).map_err(|e| log::warn!("Tekken 4's event cameras: {e:#}")).unwrap_or_default());
+        f.fight.camera_events = f.camera_events.clone();
         f.root = root.to_path_buf();
         f.effects = crate::t4fx::Effects::new(crate::t4fx::Data::load(root));
         for (k, c) in [(0, a.2), (1, b.2)] {
@@ -346,6 +350,7 @@ impl T4Fight {
             swung: 0,
             cpu: None,
             cpu_data: Arc::default(),
+            camera_events: Arc::default(),
             effects: Default::default(),
             sparked: 0,
             stage: 0,
@@ -375,6 +380,7 @@ impl T4Fight {
             self.on_spots(&mut fight);
         }
         fight.dummy = true;
+        fight.camera_events = self.camera_events.clone();
         fight.practice_camera();
         fight.set_walls(self.walls.clone());
         (self.fight, self.phase, self.practice) = (fight, Phase::Fight, true);
@@ -429,6 +435,7 @@ impl T4Fight {
         let mut f = Fight::new(l, at, facing, dist, true);
         f.set_walls(self.walls.clone());
         f.practice_camera();
+        f.camera_events = self.camera_events.clone();
         // (rand() runs on through the rounds; a new CPU's from the outcomes' seed)
         f.rand = if self.cpu.is_some() && self.fight.cpu.is_none() { self.new_rand() } else { self.fight.rand.clone() };
         if let Some((sides, level)) = self.cpu {
@@ -1118,7 +1125,13 @@ impl T4Fight {
                 let fov = 2.0 * (224.0 / 640.4927 * half(kumite_sim::t4::REPLAY_FOV) / half(50.0)).atan();
                 (Vec3::from(place) / crate::UNITS + Vec3::Y * ground, Vec3::from(at) / crate::UNITS + Vec3::Y * ground, Some(fov))
             }
-            _ => (aim + (eye - aim).normalize_or_zero() * dist, aim, None),
+            // (an event camera's own field of view against the fight's 50 degrees across)
+            _ => {
+                let fov = self.shown().view().2;
+                let half = |deg: f32| (deg.to_radians() / 2.0).tan();
+                let fov = (fov != kumite_sim::t4::FIGHT_FOV).then(|| 2.0 * (224.0 / 640.4927 * half(fov) / half(kumite_sim::t4::FIGHT_FOV)).atan());
+                (aim + (eye - aim).normalize_or_zero() * dist, aim, fov)
+            }
         }
     }
 
@@ -1249,6 +1262,36 @@ mod tests {
             }
             assert!(wrong.is_empty(), "{}: {wrong:#?}", l.name);
         }
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Marduk's throw in his Sample Combo 4 (row 77, camera code 0x1B) cuts to the
+    /// throw's event camera as PCSX2 (t4eng17/ps/m8_marduk.json: mode 3 id 20 from row frame 27, its shot shown from frame
+    /// 44: 4 m flat from the look-at, field of view 41-44, for 164 frames).
+    #[test]
+    fn marduks_throw_cuts_to_its_event_camera() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [17, 17], [1, 1], None, Arc::default()).unwrap();
+        let l = &*f.lists[0];
+        let row = &l.rows[77];
+        let mut fight = Fight::new([l, l], [0.0; 2], 0, 900.0, false);
+        (fight.dummy, fight.camera_events) = (true, f.camera_events.clone());
+        fight.practice_camera();
+        fight.walks([l, l], [row.demo.first().copied().unwrap_or(0), 0]);
+        let (mut code, mut shown) = (None, vec![]);
+        for k in 1..=row.demo.len() + 200 {
+            fight.step([l, l], [row.demo.get(k).copied().unwrap_or(0), 0]);
+            if code.is_none() && fight.p[0].camera_code() == 0x1B {
+                code = Some(k);
+            }
+            let (place, at, fov) = fight.view();
+            if fov != kumite_sim::t4::FIGHT_FOV {
+                shown.push((k, ((place[0] - at[0]).hypot(place[2] - at[2]), fov)));
+            }
+        }
+        let (Some(code), Some(&(first, (d, fov)))) = (code, shown.first()) else { panic!("no code 0x1B or no event camera: {shown:?}") };
+        eprintln!("code 0x1B at {code}, shown {first}..{:?} ({} frames), {d:.0} mm flat, fov {fov:.2}", shown.last().map(|s| s.0), shown.len());
+        assert!((16..=18).contains(&(first - code)) && (3990.0..4100.0).contains(&d) && (41.0..=44.0).contains(&fov), "{shown:?}");
+        assert!((140..=190).contains(&shown.len()), "{} frames", shown.len());
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the replay camera (0x21B760) stands behind the winner, 40 degrees off its back

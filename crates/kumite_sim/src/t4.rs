@@ -850,6 +850,11 @@ fn in_quad(q: &[[f32; 3]; 4], n: [f32; 3], p: [f32; 3]) -> bool {
 pub const HEALTH: i32 = 165;
 
 impl Fighter {
+    /// The camera's mode +0x168 (its event cameras' code).
+    pub fn camera_code(&self) -> u16 {
+        self.view
+    }
+
     /// In the stance at its first frame, its root at `root` facing `facing`; `auto_guard` +0x1A1.
     pub fn new(l: &MoveList, root: [f32; 2], facing: u16, auto_guard: bool) -> Self {
         let c8 = l.word(l.stance(), 1).unwrap_or(0);
@@ -2860,6 +2865,9 @@ pub struct Fight {
     pub cpu_mode: i32,
     /// The game's one rand() (0x2A3178): the CPU's and the event cameras' draws.
     pub rand: cpu::Rand,
+    /// The event cameras' table and the one running ([`EventCamera`]).
+    pub camera_events: std::sync::Arc<CameraEvents>,
+    event: Option<EventCamera>,
     /// Each side's damage taken this frame (+0x29A: the hits' dealt and the throws') and the same undiluted (+0x298:
     /// the hits' slot damage +0x24), both cleared every frame (0x1A6E60): practice's DAMAGE line (0x1ACBA0).
     pub taken: [[i32; 2]; 2],
@@ -2898,7 +2906,21 @@ impl Fight {
         }
         // (where each sees the other from the start: the turn modes' +0x7C)
         (a.to, b.to) = (angle_to(a.hips, b.hips), angle_to(b.hips, a.hips));
-        Fight { p: [a, b], count: 0, dummy: false, cam, sides: false, cpu: None, cpu_sides: [false; 2], cpu_control: false, cpu_mode: 0, rand: cpu::Rand::default(), taken: [[0; 2]; 2] }
+        Fight {
+            p: [a, b],
+            count: 0,
+            dummy: false,
+            cam,
+            sides: false,
+            cpu: None,
+            cpu_sides: [false; 2],
+            cpu_control: false,
+            cpu_mode: 0,
+            rand: cpu::Rand::default(),
+            camera_events: Default::default(),
+            event: None,
+            taken: [[0; 2]; 2],
+        }
     }
 
     /// The arena's walls (fight space, mm) for both fighters.
@@ -2933,9 +2955,34 @@ impl Fight {
         self.cam.eye_floor = under(self.cam.place, self.cam.eye_floor);
     }
 
-    /// The fight camera's place and the point it looks at (mm, the fight's floor at 0).
+    /// The camera's place and the point it looks at (mm, the fight's floor at 0): the fight camera's under an event
+    /// camera's share.
     pub fn camera(&self) -> ([f32; 3], [f32; 3]) {
-        (self.cam.place, self.cam.at)
+        let (place, at, _) = self.view();
+        (place, at)
+    }
+
+    /// [`Fight::camera`] and its field of view (degrees across).
+    pub fn view(&self) -> ([f32; 3], [f32; 3], f32) {
+        let fight = (self.cam.place, self.cam.at, FIGHT_FOV);
+        self.event.as_ref().map_or(fight, |e| e.over(fight))
+    }
+
+    /// The camera manager's event slot a frame (0x21EFC0: the slot's mode, then the director 0x21F998 while none runs
+    /// or it ends).
+    /// shortcut: one slot (the PS2 keeps three, the older fading out under the newer)
+    fn events(&mut self, l: [&MoveList; 2]) {
+        let mut rand = std::mem::take(&mut self.rand);
+        let mut ev = self.event.take();
+        if ev.as_mut().is_some_and(|e| !e.step(self, l, self.cam.eye_floor, &mut rand)) {
+            ev = None;
+        }
+        if ev.as_ref().is_none_or(|e| e.ending != 0) {
+            if let Some(n) = EventCamera::pick(self, l, &mut rand) {
+                ev = Some(n);
+            }
+        }
+        (self.event, self.rand) = (ev, rand);
     }
 
     /// The frames run since the fight started.
@@ -3258,6 +3305,7 @@ impl Fight {
                 }
             }
             (self.p[0].right, self.p[1].right) = (right, !right);
+            self.events(l);
         }
         let order = if self.count & 1 == 1 { [0, 1] } else { [1, 0] };
         for i in order {
@@ -3552,6 +3600,231 @@ impl ReplayCamera {
     /// The place and the point it looks at (mm, the fight's floor at 0).
     pub fn view(&self) -> ([f32; 3], [f32; 3]) {
         (self.place, self.at)
+    }
+}
+
+/// The event cameras' table (`t4/camera.json`, 0x31A4C0 as 0x21F6D0 reads it): by a fighter's camera code +0x168 its
+/// entries `[flags, weight, id with P1's opponent on the left, on the right]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct CameraEvents {
+    pub events: Vec<Vec<[u16; 4]>>,
+}
+
+/// A throw's event camera: the camera manager's slot in mode 3 (0x2CB280 + 0x270, set by 0x219B18, run a frame by
+/// 0x21A198): its shot id +0x04 and flags +0x28, the thrower +0x30 and its camera code then +0x34, both sides' throw
+/// counts then (+0x38 / +0x3C, 0x218E28), the frames to the shot +0x24, the frames shown +0x08, the end's frames
+/// +0x1C, the cut +0x20, the turn +0x50, its place +0x60, look-at +0x70 and field of view +0x80 (as shown the frame
+/// before: +0x90 / +0xA0 / +0xB0), and its share of the picture +0x88.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventCamera {
+    id: u16,
+    flags: u16,
+    thrower: usize,
+    view: u16,
+    pairs: [i16; 2],
+    wait: u32,
+    frames: u32,
+    ending: u32,
+    cut: bool,
+    turn: i32,
+    place: [f32; 3],
+    at: [f32; 3],
+    fov: f32,
+    w: f32,
+}
+
+/// The shots' kinds by id % 15 (0x31A268): the low nibble the eye's height rule, the next the side.
+const SHOTS: [u8; 15] = [0, 1, 0x10, 0x20, 0x21, 2, 3, 0x12, 0x22, 0x23, 4, 5, 0x14, 0x24, 0x25];
+
+/// The fight camera's field of view (degrees across; the replay's [`REPLAY_FOV`]).
+pub const FIGHT_FOV: f32 = 50.0;
+
+/// 0x21D5B0: `a` to `b` by `t` (0..1) on half a cosine.
+fn ease(t: f32, a: f32, b: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    (b - a) * 0.5 * (1.0 - (t * PI + FRAC_PI_2).dsin()) + a
+}
+
+/// 0x21E320 with its distance kept: `from` toward `to` by `k` (places, look-ats, fields of view), the place then put
+/// at the eased distance from the eased look-at.
+fn blend(from: ([f32; 3], [f32; 3], f32), to: ([f32; 3], [f32; 3], f32), k: f32) -> ([f32; 3], [f32; 3], f32) {
+    let (p, a) = (mix(from.0, to.0, k), mix(from.1, to.1, k));
+    let d = dist3(to.0, to.1) * k + dist3(from.0, from.1) * (1.0 - k);
+    let n = normalize([p[0] - a[0], p[1] - a[1], p[2] - a[2], 0.0]);
+    ([a[0] + n[0] * d, a[1] + n[1] * d, a[2] + n[2] * d], a, from.2 + (to.2 - from.2) * k)
+}
+
+/// 0x1C3000: no throw damage of my move (its timed commands 0x8022-0x8025) still to come by its frame +0x94, the way
+/// its motion plays (+0x14A); true out of a throw (+0x14C 0).
+fn damage_done(f: &Fighter, l: &MoveList) -> bool {
+    f.pair == 0 || !l.commands(f.mv).iter().any(|&[w, c, _]| (0x8022..=0x8025).contains(&c) && if f.dir >= 0 { f.frame < u32::from(w) } else { u32::from(w) < f.frame })
+}
+
+impl EventCamera {
+    /// The director's throw rule (0x21F998 from 0x21FBA4, each frame no event camera runs or the one running ends): the
+    /// thrower (+0x14C > 0) at a camera code of 1 or 4 and more (0x17 none), while either has a throw damage to come,
+    /// picks an entry of its code's by weight (0x21F6D0, rand() 0x2A3178; none: id 0) and the id by the opponent's
+    /// screen side (+0x19F; on the left flags 0x100 / 0x200 cleared); ids under 30 are this camera's shots (0x21F1D8
+    /// type 3 -> 0x219B18: 15 frames to the shot with flag 4).
+    /// shortcut: the director's other events (types 4 and 5: codes 4-0xD, the near, far and wall cameras), the
+    /// scripted cameras (ids 30 on: 0x2192B8, bank 0x5D2240), Beach's fixed shot (0x21D918) and the entries' floor
+    /// tests (flags 0x10 / 0x20, 0x18A228) are left out; upgrade with their banks and the floors.
+    fn pick(f: &Fight, l: [&MoveList; 2], rand: &mut cpu::Rand) -> Option<Self> {
+        if f.p.iter().any(|p| (0xA..=0xD).contains(&p.view)) {
+            return None;
+        }
+        let t = (0..2).rev().find(|&k| f.p[k].pair > 0)?;
+        let (s, o) = (&f.p[t], &f.p[1 - t]);
+        if matches!(s.view, 0 | 2 | 3 | 0x17) || s.view >= 0xD6 || damage_done(o, l[1 - t]) && damage_done(s, l[t]) {
+            return None;
+        }
+        let entries = f.camera_events.events.get(usize::from(s.view)).map_or(&[][..], Vec::as_slice);
+        let e = if entries.is_empty() {
+            [0; 4]
+        } else {
+            let r = rand.rand() as f32 * (1.0 / 2_147_483_648.0) * entries.iter().map(|e| f32::from(e[1])).sum::<f32>();
+            let mut acc = 0.0;
+            entries.iter().copied().find(|e| {
+                acc += f32::from(e[1]);
+                r < acc
+            })?
+        };
+        let (flags, id) = if o.right { (e[0], e[3]) } else { (e[0] & 0xFCFF, e[2]) };
+        (id < 30).then(|| Self { id, flags, thrower: t, view: s.view, pairs: [f.p[0].pair, f.p[1].pair], wait: if flags & 4 != 0 { 15 } else { 0 }, ..Self::default() })
+    }
+
+    /// The shot (0x219BB0) of thrower `s` with `o`: the look-at between their points (0x21EBC0), 3 m off it at the
+    /// line's turn (0x21EF00) turned by the shot's side and a random 28-69 degrees (20-30 with flag 8), the eye's height
+    /// by its kind, the field of view 41-44 (+5 with flag 8); a cut (id 15 on, +0x20) unless it looks within acos 0.705
+    /// of the camera `shown` or the thrower's count is past 1.
+    fn shot(&mut self, s: (&Fighter, &MoveList), o: (&Fighter, &MoveList), shown: ([f32; 3], [f32; 3]), rand: &mut cpu::Rand) {
+        const R: f32 = 1.0 / 2_147_483_648.0;
+        let (ps, po) = (Camera::point(s.0, s.1), Camera::point(o.0, o.1));
+        self.turn = i32::from(0u16.wrapping_sub(((po[2] - ps[2]).datan2(po[0] - ps[0]) * 10430.378) as i32 as u16));
+        self.cut = self.id >= 15;
+        let kind = SHOTS[usize::from(self.id % 15)];
+        self.fov = rand.rand() as f32 * R * -3.0 + 44.0 + if self.flags & 8 != 0 { 5.0 } else { 0.0 };
+        self.at = mix(ps, po, 0.5);
+        let (k, plus) = if self.flags & 8 != 0 { (10.0, 20.0) } else { (41.0, 28.0) };
+        let a = rand.rand() as f32 * R * k + plus;
+        let odd = (a as i32) & 1 != 0;
+        let deg = match (s.0.right, kind >> 4) {
+            (false, 0) => Some(90.0 - a),
+            (false, 1) => Some(if odd { a } else { -a }),
+            (false, 2) => Some(270.0 + a),
+            (true, 0) => Some(90.0 + a),
+            (true, 1) => Some(180.0 + if odd { a } else { -a }),
+            (true, 2) => Some(270.0 - a),
+            _ => None,
+        };
+        if let Some(d) = deg {
+            self.turn += (d * 65536.0 / 360.0) as i32;
+        }
+        let (sn, cs) = angle(self.turn as u16).dsin_cos();
+        self.place = [self.at[0] + sn * 3000.0, self.at[1], self.at[2] + cs * 3000.0];
+        let mut r = || rand.rand() as f32 * R;
+        self.place[1] += match kind & 0xF {
+            0 => r() * 400.0 - 200.0,
+            2 => -(r() * 1000.0 + 500.0),
+            3 => -(r() * 300.0 + 200.0),
+            4 => r() * 1800.0 + 1000.0,
+            5 => r() * 800.0 + 200.0,
+            _ => 0.0,
+        };
+        let dir = |p: [f32; 3], a: [f32; 3]| normalize([a[0] - p[0], a[1] - p[1], a[2] - p[2], 0.0]);
+        if self.cut && (dot3(dir(shown.0, shown.1), dir(self.place, self.at)) > 0.705 || s.0.pair >= 2) {
+            self.cut = false;
+        }
+    }
+
+    /// One frame of 0x21A198 (`floor` the floor under the fight camera's eye): 16 frames to the shot (at once when
+    /// neither is in a throw, a camera code or a throw damage to come), then each frame its share eased in over 45 frames
+    /// (at once with a cut) and out over 50 once it ends; the look-at between the points by their distances from its place
+    /// before (0x21EAB0; the shot's first frame halfway), the eye at the fight camera's distance (0x21EC50) along its view
+    /// before seen flat, 200 over the floor (0x21E6E8), all eased 0.35 (0.7 drawing back) toward that (0x21E320). It ends
+    /// (+0x1C) when the thrower's throw or camera code is over and the points stand past 600 mm apart flat, when the counts
+    /// stepped on (0x218EC0) or the code changed; at once when the throw turned round (0x218E58) or after its end with
+    /// neither in a throw. False when it is over.
+    /// shortcut: the floor is the fight camera's eye's, and the scenery's camera cut (0x2178E0) is left out
+    fn step(&mut self, f: &Fight, l: [&MoveList; 2], floor: f32, rand: &mut cpu::Rand) -> bool {
+        let (a, b) = (&f.p[0], &f.p[1]);
+        let s7 = if self.pairs[1] > 0 {
+            Some(1)
+        } else if self.pairs[0] > 0 {
+            Some(0)
+        } else {
+            None
+        };
+        if self.wait < 16 {
+            self.wait += 1;
+            if a.view == 0 && b.view == 0 && a.pair == 0 && b.pair == 0 && damage_done(a, l[0]) && damage_done(b, l[1]) {
+                self.wait = 16;
+            }
+            if self.pairs[0] > 0 && a.pair < 0 && self.pairs[1] < 0 && b.pair > 0 || self.pairs[0] < 0 && a.pair > 0 && self.pairs[1] > 0 && b.pair < 0 {
+                return false;
+            }
+            if self.wait == 16 {
+                let t = s7.unwrap_or(self.thrower);
+                self.shot((&f.p[t], l[t]), (&f.p[1 - t], l[1 - t]), f.camera(), rand);
+            }
+            return true;
+        }
+        let t = self.frames as f32;
+        let came = if self.cut || t >= 45.0 { 1.0 } else { ease(t / 45.0, 0.0, 1.0) };
+        self.w = if self.ending == 0 { came } else { (if t >= 45.0 { 1.0 } else { came }) * ease(self.ending as f32 / 50.0, 1.0, 0.0) };
+        if self.ending != 0 {
+            self.ending += 1;
+            if self.ending >= 50 {
+                if a.pair == 0 && b.pair == 0 {
+                    return false;
+                }
+                self.w = 0.0;
+            }
+        }
+        let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
+        let at = if self.frames != 0 {
+            let (da, db) = (dist3(pa, self.place), dist3(pb, self.place));
+            mix(pa, pb, da / (da + db))
+        } else {
+            mix(pa, pb, 0.5)
+        };
+        let d = far(pa, pb, at, self.place);
+        let v = [self.place[0] - self.at[0], self.place[2] - self.at[2]];
+        let n = (v[0] * v[0] + v[1] * v[1]).sqrt().max(f32::MIN_POSITIVE);
+        let mut place = [at[0] + v[0] / n * d, at[1] + self.place[1] - self.at[1], at[2] + v[1] / n * d];
+        place[1] = place[1].max(floor + 200.0);
+        let to = (place, at, self.fov);
+        let k = if dist3(self.place, self.at) < dist3(place, at) { 0.7 } else { 0.35 };
+        (self.place, self.at, self.fov) = if self.frames != 0 { blend((self.place, self.at, self.fov), to, k) } else { to };
+        self.frames += 1;
+        if self.ending == 0 {
+            let both = damage_done(a, l[0]) && damage_done(b, l[1]);
+            let over = match s7 {
+                Some(k) if f.p[k].pair == 0 => true,
+                Some(k) => matches!(f.p[k].view, 0 | 3) || both && f.p[k].view != 0x4E,
+                // (0x21A644 reads +0x168 of no fighter: taken as 0)
+                None => true,
+            };
+            // (+0x3C: the points apart flat, 0x21E210)
+            if over && (pa[0] - pb[0]).hypot(pa[2] - pb[2]) > 600.0 {
+                self.ending = 1;
+            }
+            let stepped = |d: i16| self.pairs[0] == a.pair + d && self.pairs[1] == b.pair - d;
+            let Some(k) = s7 else { return true };
+            let code = f.p[k].view;
+            if (stepped(-1) || stepped(1)) && code != 2 || code != self.view && code >= 4 {
+                self.ending = 1;
+            }
+        }
+        true
+    }
+
+    /// The picture over the fight camera's `under` (place, look-at, field of view): eased toward its own by its share.
+    fn over(&self, under: ([f32; 3], [f32; 3], f32)) -> ([f32; 3], [f32; 3], f32) {
+        if self.wait < 16 || self.frames == 0 {
+            return under;
+        }
+        blend(under, (self.place, self.at, self.fov), self.w)
     }
 }
 
