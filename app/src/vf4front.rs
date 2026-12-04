@@ -31,6 +31,8 @@ pub struct Scene {
     stage: Vec<StaticMesh>,
     camera: Camera,
     vf4cam: Option<kumite_vf4::camera::Camera>,
+    /// the way the fighters' shadows fall on this stage (its record's +0x3c, `set_shadow_vec` 0x2b4200)
+    shadow_vec: Vec3,
 }
 
 /// The `arg` value of a command line option.
@@ -64,7 +66,7 @@ fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Tex
 
 fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
     let joints = model.joints.iter().zip(&model.inverse_bind).map(|(name, ib)| (rig.iter().position(|j| &j.name == name).unwrap_or(0), *ib)).collect();
-    let pieces = model
+    let mut pieces = model
         .parts
         .iter()
         .filter(|p| !p.indices.is_empty())
@@ -75,7 +77,18 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
             let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
             Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone() }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // the drop shadow (make_shadow_mesh 0x2b4d20): the body's own triangles flattened on the floor, one mesh a fighter
+    // on its first piece (the renderer's shadow picture takes four models)
+    let (mut sv, mut si) = (Vec::new(), Vec::new());
+    for p in model.parts.iter().filter(|p| p.group.as_deref().is_none_or(|g| g.ends_with("_0"))) {
+        let base = sv.len() as u32;
+        sv.extend(p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0; 4] }));
+        si.extend(p.indices.iter().map(|i| i + base));
+    }
+    if let Some(first) = pieces.iter_mut().find(|p| p.group.is_none()) {
+        r.set_shadow(&mut first.model, &sv, &si);
+    }
     Body { pieces, joints }
 }
 
@@ -113,7 +126,15 @@ impl Scene {
         if camera.light.is_none() {
             log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
         }
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None };
+        // (collision.json's stage records name the stage "TRA1 STAGE", the pack's code TRA1)
+        let shadow_vec = setup.common.collision["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code.as_str()))
+            .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
+            .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec };
         scene.aim(true);
         Ok(scene)
     }
@@ -129,9 +150,10 @@ impl Scene {
     fn aim(&mut self, snap: bool) {
         let [a, b] = [self.fight.f[0].pos, self.fight.f[1].pos];
         let floor = self.setup.stage.floor_y;
+        let hips = [0, 1].map(|i| self.setup.hips(i, &self.fight.f[i]).y);
         match &mut self.vf4cam {
-            Some(c) if !snap => c.step(a, b, floor, 0.1),
-            c => *c = Some(kumite_vf4::camera::Camera::new(a, b, floor)),
+            Some(c) if !snap => c.step(a, b, hips, floor, 0.1),
+            c => *c = Some(kumite_vf4::camera::Camera::new(a, b, hips, floor)),
         }
         if let Some(c) = &self.vf4cam {
             // nlPerspective (0x1c74f0) at 45 degrees: 534.64 pixels a unit across, 579.41 (= 240 / tan 22.5) up (PCSX2
@@ -141,6 +163,10 @@ impl Scene {
             let t = 1.0 / (c.fov.to_radians() / 2.0).tan();
             let (across, up) = (534.64 / 579.41 * t * 240.0 / 256.0 / 0.75, t * 240.0 / 224.0);
             (self.camera.eye, self.camera.target) = (c.eye, c.target);
+            // (the shadows' darkening read off PCSX2's TRA1, the floor 0.8 of its lit colour under them) shortcut: the
+            // colour disp_shadow_mesh 0x2b4b60 draws with is not read; take it from El3D's packets
+            let around = [a, b].map(|p| Vec3::new(p.x, floor, p.z));
+            self.camera.shadow = Some(kumite_render::Shadow { toward: -self.shadow_vec.normalize_or(Vec3::NEG_Y), floor, colour: Vec3::ZERO, alpha: Some(0.2), around: Some(around) });
             (self.camera.fov_y, self.camera.y_stretch, self.camera.y_shift) = (2.0 * (1.0 / across).atan(), up / across, -16.0 / 224.0);
         }
     }
@@ -302,7 +328,13 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 return;
             }
             let made = (|| -> Result<()> {
-                let window = Arc::new(el.create_window(Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720)))?);
+                let window = Arc::new(
+                    el.create_window(
+                        Window::default_attributes()
+                            .with_title(format!("OpenKumite: Virtua Fighter 4 Evolution{}", crate::gamedata::stage_note(crate::gamedata::Part::Vf4)))
+                            .with_inner_size(winit::dpi::LogicalSize::new(960, 720)),
+                    )?,
+                );
                 let size = window.inner_size();
                 let mut r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
                 r.set_settings(settings());

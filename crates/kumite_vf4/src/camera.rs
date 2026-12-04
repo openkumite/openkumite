@@ -46,22 +46,23 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// At the round's start, on the fighters `a`, `b` over the floor at `floor`: eased at once (flag 0x40: k = 1).
-    pub fn new(a: Vec3, b: Vec3, floor: f32) -> Self {
+    /// At the round's start, on the fighters `a`, `b` (hips heights `hips`) over the floor at `floor`: eased at once
+    /// (flag 0x40: k = 1).
+    pub fn new(a: Vec3, b: Vec3, hips: [f32; 2], floor: f32) -> Self {
         let mut c = Self { eye: Vec3::ZERO, target: (a + b) * 0.5, yaw: 0, history: vec![[a, b]; DELAY + 1], sep: (a - b).length(), fov: 45.0 };
         // (init_rob_camera's own place: the side of the fighters' line, as the step would turn to)
         let d = b - a;
         c.yaw = 0x8000 - (atan2(d.x, -d.z) + 0x4000);
         c.target.y = floor + 1.0;
         c.eye = c.target + Vec3::new(0.0, 0.0, 1.0);
-        c.step(a, b, floor, 1.0);
-        c.step(a, b, floor, 1.0);
+        c.step(a, b, hips, floor, 1.0);
+        c.step(a, b, hips, floor, 1.0);
         c
     }
 
-    /// One frame with the fighters at `a`, `b` (their anchors) and the floor at `floor`; `k` the ease (0.1 in a
-    /// fight).
-    pub fn step(&mut self, a: Vec3, b: Vec3, floor: f32, k: f32) {
+    /// One frame with the fighters at `a`, `b` (F+0x98: the hips over the floor, in the air the root), their hips'
+    /// heights now `hips` (F+0x90) and the floor at `floor`; `k` the ease (0.1 in a fight).
+    pub fn step(&mut self, a: Vec3, b: Vec3, hips: [f32; 2], floor: f32, k: f32) {
         // (the first the one further left on the screen: +0xc8, its projected x)
         let right = (self.target - self.eye).cross(Vec3::Y);
         let (a, b) = if (a - b).dot(right) <= 0.0 { (a, b) } else { (b, a) };
@@ -84,7 +85,9 @@ impl Camera {
         if fabsf(sep - self.sep) >= 0.05 {
             self.sep = sep;
         }
-        let dh = fabsf(pb.y.max(floor) - pa.y.max(floor));
+        // (the heights apart: the fighters' hips now, F+0x90, not the places kept: PCSX2, a launched Brad's 0x98 is 1.25 m
+        // up, the camera stays at 3.45)
+        let dh = fabsf(hips[1].max(floor) - hips[0].max(floor));
         let dist = (HEIGHT_BASE + dh * HEIGHT_MUL).max(self.sep) * DIST_MUL;
         let dist = dist.max(MIN_DIST);
         let s4 = (0x8000 - self.yaw) as i16 as i32;
@@ -117,7 +120,7 @@ mod tests {
     /// the look-at (0, 5, 0), the field of view 45.
     #[test]
     fn the_round_starts_as_on_the_ps2() {
-        let c = Camera::new(Vec3::new(-0.99, 4.0, 0.0), Vec3::new(1.006, 4.0, 0.0), 4.0);
+        let c = Camera::new(Vec3::new(-0.99, 4.0, 0.0), Vec3::new(1.006, 4.0, 0.0), [5.0, 5.03], 4.0);
         assert!((c.eye - Vec3::new(0.0, 5.0, 3.45)).length() < 0.01, "{}", c.eye);
         assert!((c.target - Vec3::new(0.0, 5.0, 0.0)).length() < 0.01, "{}", c.target);
         assert_eq!(c.fov, 45.0);
