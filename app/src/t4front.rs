@@ -401,10 +401,6 @@ impl Mode {
     }
 }
 
-/// Tekken 4 is in beta: "(BETA)" on the Game data screen and a BETA mark on its title and MODE SELECT (never in a fight).
-/// Set to false when it leaves beta.
-pub const BETA: bool = true;
-
 /// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
 const CELL_ROSTER: [Option<usize>; 20] =
     [Some(10), Some(4), Some(20), Some(7), Some(13), Some(19), Some(1), Some(14), None, Some(8), Some(18), Some(6), Some(17), Some(0), Some(3), Some(2), Some(5), Some(9), Some(12), Some(15)];
@@ -1751,7 +1747,7 @@ impl Front {
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
         }
-        if BETA && matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. }) {
+        if crate::gamedata::beta(crate::gamedata::Part::T4) && matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. }) {
             glyphs(painter, v, art, &self.a.root, &self.hud, "BETA", 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
         }
         // (MODE SELECT left alone fades out to the title)

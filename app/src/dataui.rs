@@ -196,8 +196,11 @@ impl Jobs {
                         Part::T2 => "Tekken 2 is converted: its fighters are in the roster.",
                         Part::Cs => "Counter-Strike is converted: its levels are arenas now.",
                         Part::Arcade => "The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).",
+                        Part::Ttt if crate::gamedata::beta(*p) => "Tekken Tag Tournament (beta) is converted.",
                         Part::Ttt => "Tekken Tag Tournament is converted.",
-                        Part::T4 if crate::t4front::BETA => "Tekken 4 (beta) is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON.",
+                        Part::T4 if crate::gamedata::beta(*p) => {
+                            "Tekken 4 (beta) is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON."
+                        }
                         Part::T4 => "Tekken 4 is converted: MAIN GAME plays it, and its arenas join Tekken Tag's once OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS is ON.",
                     };
                     (true, false, note(*p).map_or(done.to_string(), |n| format!("{done} {n}")))
@@ -207,7 +210,7 @@ impl Jobs {
                 false,
                 true,
                 match &job {
-                    Job::Convert(p, ..) => format!("{} was not converted. Convert it again whenever you like.", p.name()),
+                    Job::Convert(p, ..) => format!("{}{} was not converted. Convert it again whenever you like.", p.name(), if crate::gamedata::beta(*p) { " (beta)" } else { "" }),
                     _ => "Stopped. The game data is installed again the next time OpenKumite starts.".into(),
                 },
             ),

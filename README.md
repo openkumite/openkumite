@@ -43,15 +43,17 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken 2 (PlayStation, USA v1.1) | its disc image | its fighters in the roster (optional) |
 | Counter-Strike (Half-Life) | the Half-Life folder, with `cstrike/` and `valve/` | its levels as arenas, two more Tekken Force stages (optional) |
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
-| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
+| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
 
 With both Tekken 3 and Tekken Tag Tournament converted, the screen's MAIN GAME row chooses which one the game plays,
 and Tekken 4 once it is converted (kept as `openkumite_game` beside the save; none is Tekken 3). Each keeps its own
 records: Tekken Tag Tournament's in `openkumite_save_ttt.json`, Tekken 4's in `openkumite_save_t4.json`.
 
-Tekken 4 is a **beta**: the Game data screen names it TEKKEN 4 (BETA), and its title and MODE SELECT carry a BETA mark.
-It plays from its own move data and menus: STORY BATTLE, ARCADE, TIME ATTACK, VS BATTLE and PRACTICE, on its own
+Tekken Tag Tournament and Tekken 4 are **betas**: the Game data screen names them TEKKEN TAG TOURNAMENT (BETA) and
+TEKKEN 4 (BETA), and their title and main menu (MODE SELECT) carry a BETA mark; fights, replays and videos do not.
+
+Tekken 4 plays from its own move data and menus: STORY BATTLE, ARCADE, TIME ATTACK, VS BATTLE and PRACTICE, on its own
 arenas with their walls and uneven floors. Not there yet: Tekken Force, Survival and Team Battle, more than two
 players, online play, the title's opening movie and the select's background movie. Fights can still differ from the
 PS2 game's in places.
