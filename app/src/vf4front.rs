@@ -284,6 +284,27 @@ fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLi
     Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, (Vec3::ZERO, Vec3::Y)]) })
 }
 
+/// The title screen: the pack's ui/title.png (DSP_LOGO's title layout on its 640 x 448 screen) 4:3 on black, the
+/// release stage's mark ("ALPHA") at its lower right as Tekken 4's title has its mark; never in a fight.
+fn draw_title(ctx: &egui::Context, pic: &mut Option<egui::TextureHandle>, root: &Path) {
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::BLACK);
+    let v = crate::art::Screen::fit(ctx.content_rect()).rect;
+    if pic.is_none() {
+        match crate::art::load_png(&root.join("ui/title.png")) {
+            Ok(img) => *pic = Some(ctx.load_texture("vf4_title", img, egui::TextureOptions::LINEAR)),
+            Err(e) => log::warn!("ui/title.png: {e:#}"),
+        }
+    }
+    if let Some(t) = pic {
+        painter.image(t.id(), v, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    if let Some(mark) = crate::gamedata::release_stage(crate::gamedata::Part::Vf4) {
+        let at = egui::pos2(v.left() + v.width() * 598.0 / 640.0, v.top() + v.height() * 436.0 / 448.0);
+        painter.text(at, egui::Align2::RIGHT_BOTTOM, mark, egui::FontId::proportional(v.height() * 18.0 / 448.0), egui::Color32::from_rgb(222, 214, 96));
+    }
+}
+
 /// The PS2's picture: its textures filtered (the GS's bilinear).
 fn settings() -> kumite_render::RenderSettings {
     kumite_render::RenderSettings { smooth_textures: true, ..Default::default() }
@@ -326,6 +347,13 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 720));
     let mut r = Renderer::headless(size.0, size.1)?;
     r.set_settings(settings());
+    if args.iter().any(|a| a == "--title") {
+        let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
+        let mut pic = None;
+        let mut frame = egui.run(None, [size.0, size.1], |ctx| draw_title(ctx, &mut pic, root));
+        r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame))?;
+        return crate::write_png(out, &r.capture()?);
+    }
     let mut scene = Scene::load(&r, root, args)?;
     let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
@@ -401,6 +429,8 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         clock: std::time::Instant,
         steps: u64,
         audio: Option<crate::audio::Audio>,
+        /// the title screen until a button: its egui layer and picture
+        title: Option<(crate::debug::EguiLayer, Option<egui::TextureHandle>)>,
         error: Option<anyhow::Error>,
     }
 
@@ -441,11 +471,8 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 let size = window.inner_size();
                 let mut r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
                 r.set_settings(settings());
-                let scene = Scene::load(&r, &self.root, &self.args)?;
-                if let Some(a) = self.audio.as_mut() {
-                    a.music(scene.music.as_ref());
-                }
-                self.scene = Some(scene);
+                self.scene = Some(Scene::load(&r, &self.root, &self.args)?);
+                self.title = Some((crate::debug::EguiLayer::new(r.device(), r.overlay_format(), Some(&window)), None));
                 (self.window, self.renderer) = (Some(window), Some(r));
                 Ok(())
             })();
@@ -468,10 +495,28 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                         if c == KeyCode::Escape {
                             el.exit();
                         }
+                        // (the title: Enter, Space or a fight button starts the fight, its clock and its music)
+                        let start = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyJ | KeyCode::KeyK | KeyCode::KeyL);
+                        if event.state == ElementState::Pressed && start && self.title.take().is_some() {
+                            (self.clock, self.steps) = (std::time::Instant::now(), 0);
+                            if let (Some(a), Some(s)) = (self.audio.as_mut(), &self.scene) {
+                                a.music(s.music.as_ref());
+                            }
+                            return;
+                        }
                         if event.state == ElementState::Pressed {
                             self.held.insert(c);
                         } else {
                             self.held.remove(&c);
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested if self.title.is_some() => {
+                    if let (Some((egui, pic)), Some(r), Some(w)) = (self.title.as_mut(), self.renderer.as_mut(), self.window.as_deref()) {
+                        let size = r.size();
+                        let mut frame = egui.run(Some(w), size, |ctx| draw_title(ctx, pic, &self.root));
+                        if let Err(e) = r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame)) {
+                            log::error!("{e:#}");
                         }
                     }
                 }
@@ -515,6 +560,7 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         clock: std::time::Instant::now(),
         steps: 0,
         audio: crate::audio::Audio::new(),
+        title: None,
         error: None,
     };
     EventLoop::new()?.run_app(&mut app)?;
