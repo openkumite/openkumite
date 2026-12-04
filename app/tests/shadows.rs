@@ -138,3 +138,15 @@ fn every_tekken_tag_arena_shows_both_shadows() {
     }
     assert!(few.is_empty(), "(arena, fighter, pixels darkened): {few:?}");
 }
+
+#[test]
+fn every_tekken_4_arena_shows_both_shadows() {
+    let Some(root) = std::env::var_os("OK_T4_ROOT").map(PathBuf::from).filter(|r| r.join("packs/t4/manifest.json").is_file()) else {
+        return eprintln!("skipping: no OK_T4_ROOT");
+    };
+    let stages: Vec<String> = (200..=210).chain([216]).map(|s: u32| s.to_string()).collect();
+    // (the debug orbit camera, 6 m off and 29 degrees up: Tekken 4's fight camera, 4 m off at 1 m high, has the
+    // fighters' feet on the picture's foot at the round's start)
+    let few = shadows_on("ttt", &root, &stages, &[PAUL, KING, &["--free-cam", "0,0.5,6"]].concat());
+    assert!(few.is_empty(), "(arena, fighter, pixels darkened): {few:?}");
+}

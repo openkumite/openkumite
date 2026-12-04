@@ -15,6 +15,7 @@ pub mod crowd;
 pub mod embu;
 pub mod ending;
 pub mod face;
+pub mod feet;
 pub mod floor;
 pub mod force;
 pub mod hands;
@@ -23,6 +24,13 @@ pub mod rumble;
 pub mod scene;
 pub mod sound;
 mod t3pose;
+pub mod t4;
+mod t4cloth;
+mod t4ee;
+pub mod t4fx;
+mod t4rig;
+mod t4swing;
+pub mod t4wind;
 pub mod tag;
 pub mod tagface;
 pub mod vfx;
@@ -173,7 +181,7 @@ impl Animations for FighterAnims<'_> {
         if self.own.bones.is_empty() && t3.is_none() {
             return None;
         }
-        let shown = Snapshot { clip: clip.map(|c| (c, frame as usize)), partner, thrown: f.chain < 0, root: f.root(), yaw: f.yaw, ease: f.eased() };
+        let shown = Snapshot { clip: clip.map(|c| (c, frame as usize)), partner, thrown: f.chain < 0, root: f.root(), floor: f.floor, yaw: f.yaw, ease: f.eased() };
         let (mut pose, place) = shown_pose(self.own, other, &shown);
         step_flap(self.own, other, &shown, &mut pose, self.flap.next());
         step_springs(self.own, &mut pose, place, self.springs);
@@ -235,6 +243,8 @@ pub struct Snapshot {
     /// A throw's victim (+0x74 < 0): Tekken 3 plays its clip's root at the opponent's size (0x8003890C).
     pub thrown: bool,
     pub root: Vec3,
+    /// A Tekken 4 arena's floor under it (game units, in `root`'s height).
+    pub floor: f32,
     pub yaw: f32,
     /// The pose ease: the joint slots' turns and the root's lift (game units) eased.
     pub ease: Option<(Turns, f32)>,
@@ -312,8 +322,9 @@ pub struct Cloth {
 
 impl Cloth {
     /// `pose`: the character's node matrices (character space) for game frame `frame`, `place` its world matrix;
-    /// the swaying nodes changed in place. A frame shown again keeps its matrices (a pause holds them).
-    pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4]) {
+    /// the swaying nodes changed in place. A frame shown again keeps its matrices (a pause holds them). `walls`: a
+    /// Tekken 4 arena's ([`kumite_sim::Walls::segments`]), a tip behind one laid on it.
+    pub fn apply(&mut self, character: &Character, frame: u64, place: Mat4, pose: &mut [Mat4], walls: &[[f32; 6]]) {
         let cloth = &character.cloth;
         let to_char = place.inverse();
         if cloth.is_empty() || !to_char.is_finite() {
@@ -354,6 +365,28 @@ impl Cloth {
                     let out = (c.length * c.length - pivot.y * pivot.y).max(0.0).sqrt();
                     world = rest * cloth_turn(c, back * Vec3::new(flat.x * out, -pivot.y, flat.z * out), false);
                 }
+            }
+            // its tip (or the nodes it carries) behind a wall it hangs before: turned about its pivot onto the wall's face
+            // (4 cm off, as the bodies are kept; twice, a corner)
+            let pivot = rest.w_axis.truncate();
+            let mut ends: Vec<Vec3> = nodes.iter().filter(|m| m.parent == Some(c.node)).map(|m| m.translation).collect();
+            if ends.is_empty() {
+                ends.push(tip);
+            }
+            for _ in 0..2 {
+                let into = (walls.iter())
+                    .flat_map(|w| ends.iter().map(move |e| (w, *e)))
+                    .filter_map(|(w, e)| {
+                        let end = world.transform_point3(e);
+                        let (a, ab, n) = (glam::Vec2::new(w[0], w[1]), glam::Vec2::new(w[2] - w[0], w[3] - w[1]), glam::Vec2::new(w[4], w[5]));
+                        let (q, p) = (glam::Vec2::new(end.x, end.z) - a, glam::Vec2::new(pivot.x, pivot.z) - a);
+                        let t = q.dot(ab) / ab.length_squared().max(1e-9);
+                        ((0.0..=1.0).contains(&t) && p.dot(n) >= 0.0 && q.dot(n) < 0.04).then(|| (end + Vec3::new(n.x, 0.0, n.y) * (0.04 - q.dot(n)), end))
+                    })
+                    .reduce(|a, b| if (b.0 - b.1).length() > (a.0 - a.1).length() { b } else { a });
+                let Some((to, end)) = into else { break };
+                let turn = Quat::from_rotation_arc((end - pivot).normalize_or_zero(), (to - pivot).normalize_or_zero());
+                world = Mat4::from_translation(pivot) * Mat4::from_quat(turn) * Mat4::from_translation(-pivot) * world;
             }
             last.1 = world;
             if let Some(p) = pose.get_mut(c.node) {
@@ -403,6 +436,9 @@ pub struct Game {
     /// The versus fight camera, stepped with the fight (round-start fly-in first).
     pub camera: FightCamera,
     pub camera_mode: CameraMode,
+    /// A Tekken 4 arena: its fight camera's rise, 0 to 60 frames (0x2188E4, camera state +0x34): one up each frame
+    /// both fighters stand over the floor's 0x2000 bands ([`kumite_sim::Floor::rise`]), one down otherwise.
+    pub t4_rise: u8,
     /// Fly-in settings for [`Game::reset_round`]: (variant, first round).
     intro: Option<(usize, bool)>,
     /// The last frames as shown (the replay ring, 300 frames), newest last.
@@ -411,6 +447,8 @@ pub struct Game {
     pub recorded_total: u64,
     /// Shown instead of the live fighters (the replay).
     pub display: Option<[Snapshot; 2]>,
+    /// A Tekken 4 arena's ground (kumite_assets::Stage::ground, m): the fighters drawn standing on it ([`feet`]).
+    pub ground: Arc<Vec<Vec3>>,
     /// Which fighters are drawn (the win pose shows only the winner, the loser shot only the loser).
     pub visible: [bool; 2],
     /// Full health per fighter in percent (the VS LIFE handicap, 70..140), applied at every round start.
@@ -562,6 +600,12 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
     // its face poses likewise (none: the face stays as bound)
     if let Some(bytes) = entry.face.as_ref().and_then(|f| kumite_fs::read(&assets.root.join("characters").join(&f.file)).ok()) {
         character.add_motions(&bytes).with_context(|| format!("the face of model {record}"))?;
+    }
+    // Tekken 4's wall reactions, with the Tekken 4 pack (its arenas' walls play them; a bad file: none)
+    if let Some(bytes) = kumite_fs::read(&assets.root.join("t4/walls.glb")).ok().filter(|_| tag) {
+        if let Err(e) = character.add_t4_clips(&bytes) {
+            log::warn!("the Tekken 4 wall motions on model {record}: {e:#}");
+        }
     }
     let hands = entry.hands.as_ref().and_then(|h| hands::Poses::new(&character, h));
     let face = entry.face.as_ref().and_then(|f| tagface::Poses::new(&character, f));
@@ -954,10 +998,12 @@ impl Game {
             bodies: [Arc::new(b0), Arc::new(b1)],
             camera: FightCamera::new(camera_data, false, 0, true),
             camera_mode: CameraMode::Fight,
+            t4_rise: 0,
             intro: None,
             recorded: VecDeque::new(),
             recorded_total: 0,
             display: None,
+            ground: Arc::default(),
             visible: [true; 2],
             handicap: [100; 2],
             max_health: [None; 2],
@@ -1368,6 +1414,7 @@ impl Game {
     }
 
     fn restart(&mut self, intro_setting: Option<(usize, bool)>) {
+        self.t4_rise = 0;
         // Ball: the loser of the round serves the next (0x8003CE14)
         if let (Some(ball), kumite_sim::RoundState::Ko { winner }) = (self.ball.as_mut(), self.fight.state) {
             ball.server = 1 - winner;
@@ -1388,14 +1435,14 @@ impl Game {
         let [a, b] = &self.fight.fighters;
         let (ma, mb) = (a.moveset.clone(), b.moveset.clone());
         let guard_input = [a.guard_input, b.guard_input];
-        let walls = self.fight.walls.take();
+        let (walls, floor) = (self.fight.walls.take(), self.fight.floor.take());
         // (the one rand() and Tekken 3's blinks run on from round to round, Tekken Tag's with its main loop's counts)
         let (seed, blinks) = (self.fight.objects.seed, self.fight.blinks);
         let o = &self.fight.objects;
         let counts = (o.vblanks, o.reseed, o.loops);
         self.fight = Fight::new(self.fight.data.clone(), ma, mb);
         (self.fight.ko_collapse, self.fight.guard_damage) = (self.ko_collapse, self.guard_damage);
-        self.fight.walls = walls;
+        (self.fight.walls, self.fight.floor) = (walls, floor);
         if !self.fight.data.tag_moves {
             (self.fight.objects.seed, self.fight.blinks) = (seed, blinks);
         } else {
@@ -1555,7 +1602,7 @@ impl Game {
     /// What fighter `i` shows now (for the replay record).
     pub fn snapshot(&self, i: usize) -> Snapshot {
         let f = &self.fight.fighters[i];
-        Snapshot { clip: self.clip(i), partner: !std::ptr::eq(self.clip_owner(i), &*self.bodies[i]), thrown: f.chain < 0, root: f.root(), yaw: f.yaw, ease: f.eased() }
+        Snapshot { clip: self.clip(i), partner: !std::ptr::eq(self.clip_owner(i), &*self.bodies[i]), thrown: f.chain < 0, root: f.root(), floor: f.floor, yaw: f.yaw, ease: f.eased() }
     }
 
     /// The camera's frame, then each fighter's side for the next one: where its pelvis falls on the screen
@@ -1729,6 +1776,21 @@ impl Game {
             self.step_hands();
         }
         self.step_springs();
+        // a Tekken 4 arena: the bodies off its walls, as drawn (the hands', the head's and the looks' turns too) and as
+        // the K.O. replay will show this frame (no head turns)
+        if let Some(w) = self.fight.walls.clone().filter(|w| !w.segments.is_empty()) {
+            for i in 0..2 {
+                let nodes: Vec<Vec3> = [true, false]
+                    .into_iter()
+                    .flat_map(|t| {
+                        let (pose, place) = self.drawn_pose(i, t);
+                        pose.into_iter().map(move |m| place.transform_point3(m.w_axis.truncate()) * UNITS)
+                    })
+                    .collect();
+                let people: Vec<Vec3> = self.people.iter().filter_map(|p| p.now()).map(|p| p.2 * UNITS).collect();
+                self.fight.fighters[i].t4_keep_out(&w, &nodes, &people);
+            }
+        }
         // (the arena's tasks come first in the task list, started as it loads: person 71's draw before the dust's)
         if tag {
             self.step_arena_tasks();
@@ -1751,6 +1813,10 @@ impl Game {
         self.recorded_total += 1;
         if !tag {
             self.step_sound();
+        }
+        if let Some(fl) = self.fight.floor.as_ref().filter(|f| !f.rise.is_empty()) {
+            let over = (0..2).all(|i| fl.over_rise(self.fight.fighters[i].root()));
+            self.t4_rise = if over { (self.t4_rise + 1).min(60) } else { self.t4_rise.saturating_sub(1) };
         }
         self.step_camera();
     }
@@ -1984,7 +2050,7 @@ impl Game {
         let borrowed = self.fight.data.tag_moves && body.character.clip(anim).is_none();
         let partner = f.shown_move().0.bank == kumite_sim::data::Bank::Partner || borrowed;
         let other = if partner { opponent } else { body };
-        let shown = Snapshot { clip: other.character.clip(anim).map(|c| (c, frame as usize)), partner, thrown: f.chain < 0, root: f.root(), yaw: f.yaw, ease: f.eased() };
+        let shown = Snapshot { clip: other.character.clip(anim).map(|c| (c, frame as usize)), partner, thrown: f.chain < 0, root: f.root(), floor: f.floor, yaw: f.yaw, ease: f.eased() };
         Some(shown_pose(body, other, &shown))
     }
 
@@ -2073,6 +2139,10 @@ impl Game {
             eat(x.current.index as u64 | (x.current.bank as u64) << 32);
             eat(x.frame as u64);
             eat(x.stun as u64 | (x.juggle as u64) << 32);
+            if f.floor.is_some() {
+                eat(x.floor.to_bits() as u64);
+                eat(x.t4wall.hit.map_or(0, |h| u64::from(h.motion) | u64::from(h.frame) << 16));
+            }
         }
         if let Some(b) = &f.ball {
             for v in b.pos.iter().chain(&b.vel) {
@@ -2195,6 +2265,11 @@ impl Game {
     /// Node world matrices (metres) and the placement transform for fighter `i` (as shown: the replay's
     /// frame while one plays), the head turned to the opponent when it follows.
     pub fn pose(&self, i: usize) -> (Vec<Mat4>, Mat4) {
+        self.pose_turned(i, self.display.is_none())
+    }
+
+    /// [`Game::pose`], the head's and the looks' turns on it or not (the replay draws none).
+    fn pose_turned(&self, i: usize, turned: bool) -> (Vec<Mat4>, Mat4) {
         let (mut pose, place) = self.pose_animated(i);
         let nodes = &self.bodies[i].character.nodes;
         if !self.bodies[i].bones.is_empty() && head::TagLook::fits(|n| nodes.get(n)?.parent) {
@@ -2204,7 +2279,7 @@ impl Game {
             let at = place.inverse().transform_point3(at).extend(1.0);
             self.bodies[i].character.pose_follow(&mut pose, Mat4::from_cols(root.x_axis, root.y_axis, root.z_axis, at));
         }
-        if let (None, Some(local)) = (self.display, self.heads[i].local) {
+        if let (true, Some(local)) = (turned, self.heads[i].local) {
             turn_head(&self.bodies[i], &mut pose, local);
         }
         if let Some(p) = &self.bodies[i].face {
@@ -2214,12 +2289,28 @@ impl Game {
             self.hands[i].apply(p, &self.bodies[i].character, &mut pose);
         }
         self.bodies[i].character.pose_wings(&mut pose, self.wings[i].frame);
-        if let (None, Some(locals)) = (self.display, self.looks[i].locals) {
+        if let (true, Some(locals)) = (turned, self.looks[i].locals) {
             for (n, rot) in head::TAG_LOOK_NODES.into_iter().zip(locals) {
                 head::set_local(&self.bodies[i].character.nodes, &mut pose, n, rot);
             }
         }
         (pose, place)
+    }
+
+    /// Fighter `i`'s pose as drawn: [`Game::pose`] (`turned`: live, its head turned; or as its replay shows it), on a
+    /// Tekken 4 arena with its feet on the ground ([`feet::plant`]).
+    pub fn drawn_pose(&self, i: usize, turned: bool) -> (Vec<Mat4>, Mat4) {
+        let (mut pose, place) = self.pose_turned(i, turned);
+        if self.ground.is_empty() {
+            return (pose, place);
+        }
+        let place = feet::plant(&self.bodies[i], &mut pose, place, self.ground.as_chunks::<3>().0, self.shown_floor(i));
+        (pose, place)
+    }
+
+    /// A Tekken 4 arena's floor under fighter `i` as shown (metres): the height its motion stands on.
+    pub fn shown_floor(&self, i: usize) -> f32 {
+        self.display.map_or_else(|| self.snapshot(i), |d| d[i]).floor / UNITS
     }
 
     /// The clip fighter `i` shows (clip index, borrowed from the opponent), for [`SecondaryBlend`].
@@ -2683,6 +2774,9 @@ pub fn format_pad(p: &Pad) -> String {
     } else if p.left {
         dir.push("b");
     }
+    if p.start {
+        dir.push("s");
+    }
     let buttons: Vec<String> = (0..6).filter(|b| p.buttons & (1 << b) != 0).map(|b| (b + 1).to_string()).collect();
     match (dir.is_empty(), buttons.is_empty()) {
         (true, true) => "n".into(),
@@ -2710,7 +2804,7 @@ pub fn format_script(pads: &[Pad]) -> String {
 pub const MAX_SCRIPT_FRAMES: usize = 10 * 60 * 60 * 60;
 
 /// Parse an input script like "f*30,n*5,1,d/f+1,n*40" into one pad per frame (the player on the left; buttons 1-4, 5
-/// tag, 6 target).
+/// tag, 6 target; "s" START).
 pub fn parse_script(s: &str) -> Result<Vec<Pad>> {
     let mut out = Vec::new();
     for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
@@ -2724,6 +2818,8 @@ pub fn parse_script(s: &str) -> Result<Vec<Pad>> {
                 "b" => p.left = true,
                 "u" => p.up = true,
                 "d" => p.down = true,
+                // (START, for the menus a script walks through)
+                "s" => p.start = true,
                 "n" | "" => {}
                 other => anyhow::bail!("unknown direction {other:?} in {tok:?}"),
             }

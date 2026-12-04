@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "openkumite_save.json";
 /// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
-/// Tournament; absent, Tekken 3.
+/// Tournament, "t4" for Tekken 4; absent, Tekken 3.
 const GAME: &str = "openkumite_game";
 
 /// The main game's kind, as kept (None: Tekken 3).
@@ -28,10 +28,10 @@ pub fn main_game() -> Option<String> {
 
 /// The save's file: the main game's own (Tekken 3's [`FILE`]).
 pub fn file() -> &'static str {
-    if main_game().as_deref() == Some("ttt") {
-        "openkumite_save_ttt.json"
-    } else {
-        FILE
+    match main_game().as_deref() {
+        Some("ttt") => "openkumite_save_ttt.json",
+        Some("t4") => "openkumite_save_t4.json",
+        _ => FILE,
     }
 }
 
@@ -106,6 +106,9 @@ pub struct Records {
     /// Tekken Tag: its unlock stage, play points, endings seen and options.
     #[serde(default)]
     pub ttt: crate::ttt::Progress,
+    /// Tekken 4: its difficulty and unlocks (None: a fresh save, the first boot's SET GAME DIFFICULTY to come).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t4: Option<crate::t4front::Progress>,
     #[serde(skip)]
     pub new: Vec<NewRecord>,
 }

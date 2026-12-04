@@ -93,10 +93,10 @@ pub struct Abilities {
 /// The game data as the host knows it.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament (`Part::ALL`'s order).
-    pub parts: [PartView; 5],
+    /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament, Tekken 4 (`Part::ALL`'s order).
+    pub parts: [PartView; 6],
     pub playable: bool,
-    /// The main game (Tekken 3 or Tekken Tag Tournament).
+    /// The main game (Tekken 3, Tekken Tag Tournament or Tekken 4).
     pub main: Part,
     /// Not known yet (the browser asks its worker).
     pub loading: bool,
@@ -205,6 +205,8 @@ pub fn part_title(p: Part) -> &'static str {
         Part::Cs => "COUNTER-STRIKE",
         Part::Arcade => "TEKKEN 3 ARCADE",
         Part::Ttt => "TEKKEN TAG TOURNAMENT",
+        Part::T4 if crate::t4front::BETA => "TEKKEN 4 (BETA)",
+        Part::T4 => "TEKKEN 4",
     }
 }
 
@@ -215,6 +217,9 @@ fn part_about(p: Part) -> &'static str {
         Part::Cs => "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
         Part::Arcade => "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
         Part::Ttt => "PlayStation 2, USA v2.00 (SLUS-20001). A game of its own: needed only as the main game.",
+        // (the page loads only Tekken 3's or Tekken Tag's data: web/index.html)
+        Part::T4 if cfg!(target_arch = "wasm32") => "PlayStation 2, Europe (SCES-50878). Its arenas join Tekken Tag; as the main game not yet in the browser.",
+        Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own (beta), and arenas for Tekken Tag. Optional.",
     }
 }
 
@@ -223,7 +228,7 @@ fn part_input(p: Part, folders: bool) -> &'static str {
         (Part::Cs, _) => "Choose the Half-Life folder (with cstrike/ and valve/).",
         (Part::Arcade, true) => "Choose the folder that holds its ROM set, MAME's tekken3.zip: a folder of its own, not Download itself.",
         (Part::Arcade, false) => "Choose its ROM set: MAME's tekken3.zip.",
-        (Part::Ttt, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
+        (Part::Ttt | Part::T4, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         (_, true) => "Choose the folder that holds its disc image (a folder of its own, not Download itself): .cue with its .bin files, .chd, .iso, .pbp, or a .zip or .7z of them.",
         _ => "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
     }
@@ -246,6 +251,7 @@ pub fn optional(p: Part) -> &'static [(&'static str, &'static str, u64)] {
         Part::T3 => &[("endings", "ENDING MOVIES", 250_000_000), ("opening", "OPENING MOVIE", 34_000_000), ("movies", "PROLOGUE MOVIE", 7_000_000), ("music", "MUSIC", 731_000_000)],
         Part::T2 => &[("endings", "ENDING MOVIES", 267_000_000), ("music", "MUSIC", 668_000_000)],
         Part::Ttt => &[("endings", "ENDINGS", 178_000_000), ("opening", "OPENING MOVIE", 89_000_000), ("movies", "ARCADE MOVIE", 30_000_000), ("music", "MUSIC", 209_000_000)],
+        Part::T4 => &[("music", "MUSIC", 230_000_000), ("movies", "MOVIES", 2_000_000_000)],
         Part::Cs | Part::Arcade => &[],
     }
 }
@@ -259,7 +265,7 @@ pub fn skipped(manifest: &serde_json::Value) -> Vec<String> {
 pub const OUTDATED: &str = "Converted by an older OpenKumite: it plays as before, without what this version adds until it is converted again (CONVERT AGAIN).";
 
 /// Tekken Tag Tournament the main game, converted, but not playable (a pack without its assets/): what the game says.
-pub const NOT_YET: &str = "Tekken Tag Tournament is converted; it is not playable in this version yet";
+pub const NOT_YET: &str = "Tekken Tag Tournament's game data is incomplete; convert it again";
 
 pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
@@ -708,7 +714,12 @@ impl Screen {
                 }
                 self.commands.push(Command::Skip(p, skip));
             }
-            Act::MainGame => self.commands.push(Command::MainGame(if status.main == Part::T3 { Part::Ttt } else { Part::T3 })),
+            // (Tekken 3, Tekken Tag, then Tekken 4 once its pack is converted)
+            Act::MainGame => self.commands.push(Command::MainGame(match status.main {
+                Part::T3 => Part::Ttt,
+                Part::Ttt if status.parts[part_index(Part::T4)].converted && cfg!(not(target_arch = "wasm32")) => Part::T4,
+                _ => Part::T3,
+            })),
             Act::Seen => {
                 self.log = false;
                 self.commands.push(Command::Seen);
@@ -1301,6 +1312,14 @@ mod tests {
         s.focus = k;
         s.key(&PhysicalKey::Code(KeyCode::Enter));
         assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::Ttt)]);
+        // (with Tekken 4 converted, Tekken Tag's next is Tekken 4)
+        st.parts[5].converted = true;
+        st.main = Part::Ttt;
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T4)]);
+        st.main = Part::T4;
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T3)]);
         st.parts[0].converted = false;
         assert!(s.rows(&st).iter().any(|r| r.act == Act::MainGame), "Tekken Tag alone: the row");
     }
@@ -1440,8 +1459,14 @@ mod tests {
         let mut ttt = st.clone();
         ttt.parts[4] = PartView { converted: true, size: 1_700_000_000, note: None, outdated: false, ..Default::default() };
         ttt.main = Part::Ttt;
+        shots.push(("10-main-game", ttt.clone(), vec![], false));
+        let mut t4 = ttt.clone();
+        t4.parts[5] = PartView { converted: true, size: 3_800_000_000, note: None, outdated: false, ..Default::default() };
+        t4.main = Part::T4;
+        shots.push(("10-main-game-t4", t4.clone(), vec![], false));
+        shots.push(("10-t4-page", t4, vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go], false));
         ttt.playable = false;
-        shots.push(("10-main-game", ttt, vec![], false));
+        shots.push(("10-ttt-incomplete", ttt, vec![], false));
         let mut old = st.clone();
         old.parts[0].outdated = true;
         shots.push(("11-outdated", old.clone(), vec![], false));

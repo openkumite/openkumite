@@ -56,6 +56,8 @@ pub struct Movie {
     /// Black steps before it starts.
     pub wait: u32,
     captions: Vec<Caption>,
+    /// Subtitles the game draws over it (Tekken 4's: first picture, one past the last, layout flags, text).
+    pub subtitles: Vec<(u32, u32, u16, String)>,
     pictures: PathBuf,
     caption_tex: RefCell<std::collections::HashMap<String, egui::TextureHandle>>,
 }
@@ -81,6 +83,7 @@ impl Movie {
             size: None,
             wait: 0,
             captions: Vec::new(),
+            subtitles: Vec::new(),
             pictures: assets.join("pictures"),
             caption_tex: RefCell::new(Default::default()),
         };
@@ -223,6 +226,28 @@ impl Movie {
         if let Some((_, tex)) = shown.as_ref() {
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
+        }
+        // Tekken 4's subtitles (0x229710: flags & 0xF the layout, 0 bottom, 1 centre, 2 / 3 top; 0x400 black; the first
+        // line's y in the 448-line picture by the lines' count)
+        // shortcut: the game's own subtitle font and its fades (0x100 / 0x200) are left out; upgrade from 0x229710
+        let now = self.current() as u32;
+        for (_, _, flags, text) in self.subtitles.iter().filter(|s| (s.0..s.1).contains(&now)) {
+            let lines = text.lines().count().max(1);
+            let y = match (flags & 0xF, lines) {
+                (1, 1) => 196.0,
+                (1, _) => 182.0,
+                (2 | 3, 1..=2) => 100.0,
+                (2 | 3, _) => 90.0,
+                (_, 1) => 366.0,
+                (_, 2) => 352.0,
+                _ => 342.0,
+            };
+            let font = egui::FontId::proportional(rect.height() * 22.0 / 448.0);
+            let colour = if flags & 0x400 != 0 { egui::Color32::BLACK } else { egui::Color32::WHITE };
+            let at = egui::pos2(rect.center().x, rect.min.y + rect.height() * y / 448.0);
+            let shadow = if flags & 0x400 != 0 { egui::Color32::from_white_alpha(160) } else { egui::Color32::from_black_alpha(200) };
+            painter.text(at + egui::vec2(2.0, 2.0), egui::Align2::CENTER_TOP, text, font.clone(), shadow);
+            painter.text(at, egui::Align2::CENTER_TOP, text, font, colour);
         }
         // the captions, inside the picture only (some lie below a short picture's lines and never show)
         let Some((_, sx, sy)) = picture else { return };

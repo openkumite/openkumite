@@ -91,6 +91,7 @@ mod room;
 #[cfg(target_os = "macos")]
 mod rumble_mac;
 mod save;
+mod t4front;
 mod tagrun;
 mod theater;
 mod ttt;
@@ -138,6 +139,11 @@ struct Scene {
     /// The `sky` meshes that move (an arcade stage's carousel, helicopter and flames), and the 60 Hz steps
     /// since the stage was loaded.
     moving: Vec<Moving>,
+    /// A Tekken 4 arena's solid nodes that show as a faint ghost while they stand between the eye and a fighter
+    /// ([`Ghost`]).
+    ghosts: Vec<Ghost>,
+    /// The fighters' feet as they were last drawn (m, in the arena's axes: what a ghost stands before).
+    fighters: Vec<glam::Vec3>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -162,6 +168,8 @@ struct Scene {
     sky_floor_depth: bool,
     /// ... and its scenery is cut before the fighters in a fight (0x341E0C: every arena but 12).
     z_guard: bool,
+    /// A Tekken 4 arena's turn in its place (Camera::env_turn).
+    env_turn: f32,
     sky_picture: Option<(kumite_assets::SkyPicture, Arc<kumite_render::Texture>, [f32; 2], Arc<kumite_render::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     background: [u8; 3],
@@ -189,11 +197,19 @@ struct Scene {
     faces_shown: [(usize, kumite_game::face::Face); 2],
     /// An extra level's walk grid (the fight keeps its fighters on it).
     walls: Option<Arc<kumite_sim::Walls>>,
+    /// A Tekken 4 arena's collision floor (game units).
+    floor: Option<Arc<kumite_sim::Floor>>,
+    /// A Tekken 4 arena's wall quads for Tekken 4's own rules (fight space, mm).
+    t4_quads: Arc<[kumite_sim::t4::Wall]>,
     /// And the free floor its camera stays over.
     camera_walls: Option<Arc<kumite_sim::Walls>>,
     /// Cut away what stands between the camera and the fighters (a level without its walk grid: Force's
     /// extra stages).
     cutaway: bool,
+    /// A Tekken 4 arena's ground (kumite_assets::Stage::ground): the fighters drawn standing on it.
+    ground: Arc<Vec<glam::Vec3>>,
+    /// A Tekken 4 arena's steam: its puffs' picture and each vent's place and way out.
+    steam: Option<(Arc<kumite_render::Texture>, Vec<(glam::Vec3, glam::Vec3)>)>,
     /// A level laid along a route: its surfaces above the floor beyond this z (the camera's side) are not drawn.
     near_cut: Option<f32>,
     /// The stage's light for the fighters (the original's table; None: the plain light).
@@ -321,6 +337,30 @@ struct EmbuRun {
     scene: kumite_game::embu::EmbuScene,
     models: [HashMap<usize, SkinnedModel>; 2],
 }
+
+/// Tekken 4 as the main game: its fight (Steve and Paul by their own moves, [`kumite_game::t4`]) and their GPU models.
+struct T4Run {
+    fight: kumite_game::t4::T4Fight,
+    models: Vec<SkinnedModel>,
+    /// The HUD's pictures (`t4/ui/hud.json`) and each side's name plate in them.
+    hud: Option<serde_json::Value>,
+    plates: [Option<usize>; 2],
+    /// Its steps so far (where `--p1` / `--p2`'s scripts are), and since the match was won.
+    frame: usize,
+    won: u32,
+    /// The front end's pick it plays (None: started by itself, `--screen t4`).
+    choice: Option<t4front::Choice>,
+    /// P1's START held on the last step (PRACTICE leaves on a new press).
+    start_held: bool,
+    /// The frames its rounds were fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
+    fought: u32,
+    /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
+    /// the sprites' sheet; filtered as the GS draws them.
+    effects: [Option<Arc<kumite_render::Texture>>; 3],
+}
+
+/// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
+const T4_FIGHTERS: [usize; 2] = [16, 0];
 
 /// Tekken Tag's ending playing: the staff roll (an arcade clear's: alone, then over the scene), the scene with a GPU
 /// model per cast member (none: Unknown's, a movie), then the front end's page.
@@ -561,7 +601,8 @@ impl Fight {
             s.apply(&body.character, game.shown_clip(i), frame, pose);
         }
         if let (Some(c), Some(body)) = (cloth.get_mut(i), game.bodies.get(i)) {
-            c.apply(&body.character, frame, place, pose);
+            let walls = game.fight.walls.as_ref().map_or(&[][..], |w| &w.segments[..]);
+            c.apply(&body.character, frame, place, pose, walls);
         }
     }
 
@@ -613,6 +654,12 @@ struct App {
     models: [usize; 2],
     /// The sandbox's tag partners (`--models A,B,C,D`: a tag battle, Tekken Tag's).
     tag_models: Option<[usize; 2]>,
+    /// `--models A,B` with `--screen t4`: the Tekken 4 fighters (the pack's numbers) instead of [`T4_FIGHTERS`].
+    t4_models: Option<[usize; 2]>,
+    /// `--buttons A,B` with `--screen t4`: the select screen's button (1-4) each side picked its costume with.
+    t4_buttons: Option<[u8; 2]>,
+    /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy).
+    t4_practice: bool,
     /// Tekken Tag's front end: the run whose fight this is.
     ttt_run: Option<ttt::Run>,
     stage: usize,
@@ -682,6 +729,8 @@ struct App {
     net_linger: Option<Linger>,
     script: Vec<Pad>,
     p2_script: Vec<Pad>,
+    /// `--cpu D,S`: Tekken 4's fight the CPU on both sides at difficulty D (0..4) and stage S (0..7) of its parameters.
+    t4_cpu: Option<kumite_sim::t4::cpu::Level>,
     debug: Debug,
     egui: Option<EguiLayer>,
     catalog: Catalog,
@@ -708,6 +757,9 @@ struct App {
     ending_hold: u32,
     embu_data: Option<Arc<kumite_game::embu::EmbuData>>,
     embu: Option<EmbuRun>,
+    t4: Option<T4Run>,
+    /// Tekken 4's front end (the main game's menus between its matches).
+    t4front: Option<t4front::Front>,
     /// Tekken Tag's ending playing.
     ttt_ending: Option<EndingRun>,
     /// Tekken Bowl, while it plays.
@@ -737,6 +789,8 @@ struct App {
     hash_every: Option<u64>,
     /// Each stage's light for the fighters (stages.json `light`: the original's table 0x80096C78).
     stage_lights: std::collections::HashMap<usize, (Option<kumite_render::StageLight>, Option<kumite_render::Shadow>, Option<[u8; 3]>)>,
+    /// A Tekken 4 arena's K.O. shot: the quarter turn about the fighters it is drawn from (kept while it sees them).
+    ko_turn: std::cell::Cell<u8>,
     /// Tekken Tag's scenes' lights by arena and the characters' greys ([`scene_lights`]).
     scene_lights: (std::collections::HashMap<usize, kumite_render::StageLight>, Vec<f32>),
     /// Testing: the round's clock (seconds) and the rounds to win, for every fight.
@@ -834,6 +888,58 @@ struct App {
 /// Fight states kept for rewinding (20 s).
 const REWIND_FRAMES: usize = 1200;
 
+/// A Tekken 4 arena's solid mesh (`opaque`, a `sky` mesh) and its ghost (`faint`, the same blended at [`GHOST`]),
+/// one of them shown: the ghost while the mesh's box stands between the eye and a fighter, as Tekken 4 draws its
+/// scenery that would hide them (PCSX2, Statue: the statue before the camera faint, its low plinth solid).
+struct Ghost {
+    opaque: usize,
+    faint: usize,
+    vertices: Vec<StaticVertex>,
+    faded: Vec<StaticVertex>,
+    bounds: [glam::Vec3; 2],
+    triangles: Vec<[glam::Vec3; 3]>,
+    on: bool,
+}
+
+/// How much of a ghost shows (estimated from PCSX2 shots of Statue: the walls behind show through about 3/4).
+const GHOST: f32 = 0.25;
+
+/// Whether a Tekken 4 arena's mesh of box `[lo, hi]` and `triangles` shows as a ghost: a line from the eye to either
+/// fighter's shins, hips or head meets one of its faces turned to the eye (not just its box: PCSX2, Statue's alcove walls
+/// beside the fighters stay solid; the room's shells, seen from behind, are not drawn anyway; Underground's crates
+/// between the eye and the fighters, in one mesh with the crates round the ring, are).
+fn ghosted([lo, hi]: [glam::Vec3; 2], triangles: &[[glam::Vec3; 3]], eye: glam::Vec3, fighters: &[glam::Vec3]) -> bool {
+    let crosses = |a: glam::Vec3, b: glam::Vec3| {
+        let d = b - a;
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        for k in 0..3 {
+            if d[k].abs() < 1e-6 {
+                if a[k] < lo[k] || a[k] > hi[k] {
+                    return false;
+                }
+                continue;
+            }
+            let (u, v) = ((lo[k] - a[k]) / d[k], (hi[k] - a[k]) / d[k]);
+            (t0, t1) = (t0.max(u.min(v)), t1.min(u.max(v)));
+        }
+        t0 <= t1
+    };
+    // (Möller-Trumbore: whether the segment from a to b meets the triangle)
+    let meets = |a: glam::Vec3, b: glam::Vec3, [p, q, r]: [glam::Vec3; 3]| {
+        let (d, e1, e2) = (b - a, q - p, r - p);
+        let h = d.cross(e2);
+        let det = e1.dot(h);
+        if det.abs() < 1e-9 {
+            return false;
+        }
+        let s = (a - p) / det;
+        let (u, qv) = (s.dot(h), s.cross(e1));
+        let (v, t) = (d.dot(qv), e2.dot(qv));
+        u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&t) && e1.cross(e2).dot(a - p) > 0.0
+    };
+    fighters.iter().any(|&f| [0.2, 0.6, 1.5].iter().map(|&h| f + glam::Vec3::Y * h).any(|t| crosses(eye, t) && triangles.iter().any(|&tri| meets(eye, t, tri))))
+}
+
 /// A mesh of a stage that moves: its place in the scene's `sky`.
 struct Moving {
     mesh: usize,
@@ -846,7 +952,12 @@ enum MovingKind {
     /// Its pictures, each shown for `step` frames.
     Frames { textures: Vec<Arc<kumite_render::Texture>>, step: u32 },
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
-    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4 },
+    /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
+    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2] },
+    /// A still Tekken 4 node's layer faded by the eye (`kumite_assets::Mesh::fade`: its part, 0 blended, 1 opaque,
+    /// 2 the opaque one's blended copy), its vertices sent again only when its fade changes (`shown`); also faded to
+    /// [`GHOST`] while it stands before a fighter (`ghost`: its box and faces, [`ghosted`]).
+    Fade { vertices: Vec<StaticVertex>, fade: kumite_assets::Fade, part: u8, shown: Option<f32>, ghost: ([glam::Vec3; 2], Vec<[glam::Vec3; 3]>) },
 }
 
 impl Scene {
@@ -874,9 +985,9 @@ impl Scene {
                 *shown = Some(k);
             }
         }
-        for m in &self.moving {
+        for m in &mut self.moving {
             let Some(mesh) = self.sky.get_mut(m.mesh) else { continue };
-            match &m.kind {
+            match &mut m.kind {
                 MovingKind::Spin { vertices, pivot, axis, rate, period } => {
                     let frame = period.map_or(frame, |p| frame % u64::from(p));
                     // (the angle kept small: a turn's remainder)
@@ -889,7 +1000,7 @@ impl Scene {
                         mesh.set_texture(t.clone());
                     }
                 }
-                MovingKind::Track { vertices, chain, place } => {
+                MovingKind::Track { vertices, chain, place, scroll } => {
                     // (an arcade stage's helicopter, `ko_flight_K`: neither drawn nor moved until the round is over
                     // (0x801E2A2C), then the way K picked when the round started, from its first key, held on its last)
                     let way = chain.first().and_then(|j| j.name.strip_prefix("ko_flight_")).and_then(|k| k.parse::<u64>().ok());
@@ -901,15 +1012,43 @@ impl Scene {
                             continue;
                         }
                     };
+                    // (the slide so far, its whole tiles dropped)
+                    let slid = scroll.map(|s| (f64::from(s) * frame as f64).fract() as f32);
                     let m = kumite_assets::Joint::chain_with(chain, frame, *place, self.eye, &|name| over.get(name).copied());
                     // (a fading object: its colours times its brightness)
                     let k = chain.last().and_then(|j| fades.get(&j.name)).copied().unwrap_or(1.0);
+                    // (a Tekken 4 effect node's: by the view's angle and the eye's distance, from where it is now
+                    // (Jungle's flowing stream tiles); a flying one's (Building's helicopters' beams) by its z now, as
+                    // 0x181108 takes it from the node's matrix)
+                    let flying = chain.iter().any(|j| !j.translations.is_empty() || !j.rotations.is_empty());
+                    let k = k * chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
+                        let moved = m * kumite_assets::Joint::chain_with(chain, 0, *place, self.eye, &|name| over.get(name).copied()).inverse();
+                        let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
+                        kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to)
+                    });
                     // (a swaying lantern: sheared in its own axes by its height)
                     let shear = chain.last().and_then(|j| shears.get(&j.name)).copied().unwrap_or(glam::Vec3::ZERO);
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| {
                             let p = glam::Vec3::from(v.pos);
-                            StaticVertex { pos: m.transform_point3(p + shear * p.y).to_array(), color: v.color.map(|c| c * k), ..*v }
+                            StaticVertex { pos: m.transform_point3(p + shear * p.y).to_array(), color: v.color.map(|c| c * k), uv: [v.uv[0] + slid[0], v.uv[1] + slid[1]], ..*v }
+                        })
+                        .collect();
+                    r.move_mesh(mesh, &moved);
+                }
+                MovingKind::Fade { vertices, fade, part, shown, ghost } => {
+                    let k = fade.at(self.eye, to) * if ghosted(ghost.0, &ghost.1, self.eye, &self.fighters) { GHOST } else { 1.0 };
+                    if *shown == Some(k) {
+                        continue;
+                    }
+                    *shown = Some(k);
+                    // (the opaque layer while the node shows whole, its blended copy while it fades)
+                    let gone = matches!((*part, k < 1.0), (1, true) | (2, false));
+                    let moved: Vec<StaticVertex> = (vertices.iter())
+                        .map(|v| match *part {
+                            _ if gone => StaticVertex { pos: [0.0; 3], ..*v },
+                            2 => StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * k], ..*v },
+                            _ => StaticVertex { color: v.color.map(|c| c * k), ..*v },
                         })
                         .collect();
                     r.move_mesh(mesh, &moved);
@@ -932,7 +1071,10 @@ impl Scene {
             let Some(&clip) = clips.get(&motion) else { continue };
             let place = glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(heading.to_radians()), at + arena);
             let corners = (0..8).map(|k| glam::Vec3::select(glam::BVec3::new(k & 1 != 0, k & 2 != 0, k & 4 != 0), *hi, *lo));
-            p.hidden.set(cut.is_some_and(|(eye, forward, d)| corners.map(|c| place.transform_point3(c)).all(|c| (c - eye).dot(forward) < d)));
+            // (a Tekken 4 arena, whose eye may stand among its crowd: a person any of whose box stands nearer, our rule)
+            let t4 = self.walls.as_ref().is_some_and(|w| !w.segments.is_empty());
+            let mut near = corners.map(|c| place.transform_point3(c)).map(|c| cut.is_some_and(|(eye, forward, d)| (c - eye).dot(forward) < d));
+            p.hidden.set(if t4 { near.any(|n| n) } else { near.all(|n| n) });
             // (0x3D9AA8: the root's motion times the model's scale)
             let mut pose = ch.pose(clip, f, false);
             let root = ch.nodes.iter().position(|n| n.parent.is_none()).and_then(|k| pose.get(k)).map_or(glam::Vec3::ZERO, |m| m.w_axis.truncate());
@@ -1015,6 +1157,8 @@ impl App {
         let practice = self.roster.ttt.is_some() && setup.as_ref().is_some_and(|s| s.mode == Mode::Practice);
         let mut scene = self.stage_scene_with(r, stage, hidden, practice, &|p| p);
         game.fight.walls = scene.walls.clone();
+        game.fight.floor = scene.floor.clone();
+        game.ground = scene.ground.clone();
         scene.models = skinned_models(r, &game);
         scene.bench = game.tag_bench.iter().flatten().map(|a| skinned_body(r, &a.body)).collect();
         // Ball 2 ON 2: the four drawn as Force's actors (a GPU model per actor's body)
@@ -1226,7 +1370,9 @@ impl App {
             // (Tekken Ball's court in Tekken Tag: Tekken 3 plays the opponent's theme, which Tekken Tag's fighters have
             // none of; the theme of the arena it stands in)
             // shortcut: Tekken Tag's music, not Tekken 3's; upgrade: the install brings Tekken 3's themes (440 MB)
-            let track = sound.arena_music(stage).or(arcade).or_else(|| bgm.and_then(|b| sound.music(b))).or_else(|| sound.music_for(&names[k])).or_else(|| sound.arena_music(arena));
+            // (a Tekken 4 arena: its own track)
+            let t4 = self.roster.ttt.as_ref().and_then(|_| ttt::t4_music(&self.assets.root, stage)).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
+            let track = sound.arena_music(stage).or(arcade).or(t4.as_ref()).or_else(|| bgm.and_then(|b| sound.music(b))).or_else(|| sound.music_for(&names[k])).or_else(|| sound.arena_music(arena));
             audio.music(track);
         }
         if watch {
@@ -1582,9 +1728,10 @@ impl App {
         }
     }
 
-    /// Tekken Tag's arcade arena `stage`: the arcade pack's file of it (Tekken 3's stage ids are its own).
+    /// Tekken Tag's arcade or Tekken 4 arena `stage`: the arcade or Tekken 4 pack's file of it (Tekken 3's stage ids
+    /// are its own).
     fn ttt_arcade(&self, stage: usize) -> Option<String> {
-        self.roster.ttt.as_ref().and_then(|_| ttt::arcade_file(stage))
+        self.roster.ttt.as_ref().and_then(|_| ttt::arcade_file(stage).or_else(|| ttt::t4_file(stage)))
     }
 
     /// A stage's meshes and the effect atlas (no fighters yet).
@@ -1612,6 +1759,8 @@ impl App {
         let mut scene = Scene {
             sky: vec![],
             moving: vec![],
+            ghosts: vec![],
+            fighters: vec![],
             channels: vec![],
             frame: 0,
             ko: None,
@@ -1624,6 +1773,7 @@ impl App {
             sky_cull: false,
             sky_floor_depth: false,
             z_guard: false,
+            env_turn: 0.0,
             sky_picture: None,
             background: [0; 3],
             strip: None,
@@ -1642,8 +1792,12 @@ impl App {
             effects: effect_atlas(r, &self.assets.root.join("pictures/effects/atlas.png"), false),
             faces_shown: Default::default(),
             walls: None,
+            floor: None,
+            t4_quads: Arc::new([]),
             camera_walls: None,
             cutaway: false,
+            ground: Arc::default(),
+            steam: None,
             near_cut: None,
             light,
             shadow: Some(shadow),
@@ -1662,8 +1816,8 @@ impl App {
         let arcade = (self.graphics.arcade_stages && self.roster.ttt.is_none()).then(|| hidden.or_else(|| self.assets.arcade_stage(stage))).flatten();
         let arcade = self.ttt_arcade(stage).map(|f| kumite_assets::Stage::load(&self.assets.root.join(f))).or(arcade);
         let arcade_none = arcade.is_none();
-        // (the arena's own model: its background characters stand in it)
-        if arcade.is_none() {
+        // (the arena's own model: its background characters stand in it; a Tekken 4 arena's too)
+        if arcade.is_none() || ttt::t4_file(stage).is_some() {
             scene.people = self.people(r, stage, None);
             scene.flare = self.flare(stage);
             scene.weather = self.stage_json(stage).and_then(|s| kumite_game::weather::Weather::new(&s["weather"]));
@@ -1681,7 +1835,10 @@ impl App {
                             log::warn!("stage {stage}: a {} x {} texture is more than this GPU takes ({}): left out", t.width, t.height, r.max_texture());
                             return r.texture(1, 1, &[255; 4]);
                         }
-                        if st.filtered.get(i).copied().unwrap_or(false) {
+                        // (a Tekken 4 arena's tiling pictures mipmapped: without, its fine detail (railings, grilles,
+                        // signs' text) blinks as the fight camera sways, which the PS2's flicker filter smooths)
+                        let t4 = ttt::t4_file(stage).is_some() && !st.clamped.get(i).copied().unwrap_or(false);
+                        if t4 || st.filtered.get(i).copied().unwrap_or(false) {
                             r.texture_filtered(t.width, t.height, &t.rgba)
                         } else if st.clamped.get(i).copied().unwrap_or(false) {
                             r.texture_smooth_clamped(t.width, t.height, &t.rgba)
@@ -1694,8 +1851,50 @@ impl App {
                         }
                     })
                     .collect();
-                let walls = |w: &kumite_assets::StageWalls| Arc::new(kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone() });
-                (scene.walls, scene.camera_walls) = (st.walls.as_ref().map(walls), st.camera_walls.as_ref().map(walls));
+                // a Tekken 4 arena's fighter light (its pack's: the PS2's records blended at the start, 0x207b80), lit as
+                // Tekken Tag's: the ambient and three lights, 128 = 1
+                if let Some(l) = &st.fighter_light {
+                    let v = |a: &serde_json::Value| glam::Vec3::new(art::num(&a[0]), art::num(&a[1]), art::num(&a[2]));
+                    let lit = |k: usize| (v(&l["lights"][k]["rgb"]) / 128.0, v(&l["lights"][k]["dir"]));
+                    scene.light = Some(kumite_render::StageLight {
+                        ambient: v(&l["ambient"]) / 128.0,
+                        key: lit(0).0,
+                        toward: lit(0).1,
+                        material: glam::Vec3::ONE,
+                        fill: glam::Vec3::ZERO,
+                        pulse: None,
+                        more: Some([lit(1), lit(2)]),
+                    });
+                    // (the shadows fall from `shadow_dir`, towards the light, the floor darkened by `shadow_alpha`)
+                    let toward = v(&l["shadow_dir"]).normalize_or_zero();
+                    scene.shadow =
+                        (toward.y > 0.0).then(|| kumite_render::Shadow { toward, floor: 0.0, colour: glam::Vec3::ZERO, alpha: Some(art::num(&l["shadow_alpha"]).clamp(0.0, 1.0)), around: None });
+                }
+                scene.ground = Arc::new(st.ground.iter().flatten().copied().collect());
+                // (its steam's picture as the gallery draws a puff: soft at the edge, its alpha in its colour)
+                scene.steam = st.steam.as_ref().and_then(|(t, vents)| {
+                    let t = st.textures.get(*t)?;
+                    let rgba: Vec<u8> = (t.rgba.as_chunks::<4>().0.iter().enumerate())
+                        .flat_map(|(i, p)| {
+                            let (x, y) = ((i as u32 % t.width) as f32 + 0.5, (i as u32 / t.width) as f32 + 0.5);
+                            let d = ((x / t.width as f32 - 0.5).hypot(y / t.height as f32 - 0.5) * 2.0).min(1.0);
+                            // (its radial gradient: white, #888 halfway, black at the edge)
+                            let soft = if d < 0.5 { 1.0 - d * 0.934 } else { (1.0 - d) * 1.067 };
+                            let k = f32::from(p[3]) / 255.0 * soft;
+                            [p[0], p[1], p[2]].map(|c| (f32::from(c) * k.clamp(0.0, 1.0)) as u8).into_iter().chain([255])
+                        })
+                        .collect();
+                    Some((r.texture(t.width, t.height, &rgba), vents.clone()))
+                });
+                let walls = |w: &kumite_assets::StageWalls, segments: &[[f32; 6]]| {
+                    Arc::new(kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone(), segments: segments.to_vec() })
+                };
+                (scene.walls, scene.camera_walls) = (st.walls.as_ref().map(|w| walls(w, &st.t4_walls)), st.camera_walls.as_ref().map(|w| walls(w, &[])));
+                scene.t4_quads = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
+                scene.floor = (!st.floor.is_empty()).then(|| {
+                    let units = |t: &Vec<[glam::Vec3; 3]>| t.iter().map(|t| t.map(|v| v * kumite_game::UNITS)).collect();
+                    Arc::new(kumite_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water) })
+                });
                 let conv = |m: &kumite_assets::Mesh| -> Vec<StaticVertex> {
                     m.vertices.iter().map(|v| StaticVertex { pos: place(glam::Vec3::from(v.pos)).to_array(), uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect()
                 };
@@ -1706,8 +1905,51 @@ impl App {
                 let blank = |m: &kumite_assets::Mesh| practice && stage == 8 && m.blend > 0 && st.textures.get(m.texture).is_some_and(|t| (t.width, t.height) == (1024, 256));
                 // (an arcade stage's helicopter, `ko_flight_K`, behind the floor and the stage)
                 let heli = |m: &kumite_assets::Mesh| matches!(&m.motion, Some(kumite_assets::Motion::Track(c)) if c.first().is_some_and(|j| j.name.starts_with("ko_flight_")));
-                scene.sky = (st.sky.iter()).map(|m| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone()).blended(m.blend).first(heli(m))).collect();
+                let mesh = |m: &kumite_assets::Mesh| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone());
+                scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).t4(ttt::t4_file(stage).is_some())).collect();
+                // (a Tekken 4 arena's floors as drawn (`Stage::ground`, what the feet stand on) take the fighters' shadows,
+                // on every arena alike, drawn again only as the shadows' darkening: the solid ones (6) first, their depth
+                // written (a layer over them darkened once), the blended ones (9) after, theirs not (what is drawn
+                // after under them still shows))
+                let (solid, blended) = st.ground.split_at(st.ground_solid.min(st.ground.len()));
+                for (faces, blend) in [(solid, 6), (blended, 9)] {
+                    let vertices: Vec<StaticVertex> =
+                        (faces.iter().flatten()).map(|p| StaticVertex { pos: place(*p).to_array(), uv: [0.0; 2], color: [1.0; 4], cell: [0.0; 4], normal: [0.0; 4] }).collect();
+                    if let (false, Some(t)) = (vertices.is_empty(), tex.first()) {
+                        let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+                        scene.sky.push(r.static_mesh(&vertices, &indices, t.clone()).blended(blend).shadowed(true));
+                    }
+                }
+                // (a Tekken 4 arena's solid still meshes standing up (their box 0.3 m tall or more), each with its ghost,
+                // hidden: the room's shells around the fighters are left out where they show (`Scene::ghosts`))
+                if ttt::t4_file(stage).is_some() {
+                    for (k, m) in st.sky.iter().enumerate().filter(|(_, m)| m.blend == 0 && m.motion.is_none() && m.fade.is_none()) {
+                        let used = m.indices.iter().filter_map(|&i| m.vertices.get(i as usize)).map(|v| glam::Vec3::from(v.pos));
+                        let bounds = used.fold([glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)], |[lo, hi], p| [lo.min(p), hi.max(p)]);
+                        if bounds[1].y - bounds[0].y < 0.3 {
+                            continue;
+                        }
+                        let vertices = conv(m);
+                        let faded: Vec<StaticVertex> = vertices.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * GHOST], ..*v }).collect();
+                        let gone = vec![StaticVertex { pos: [0.0; 3], ..vertices[0] }; vertices.len()];
+                        let mut faint = r.sorted_mesh(&faded, &m.indices, tex[m.texture].clone()).blended(3).t4(true);
+                        r.move_mesh(&mut faint, &gone);
+                        scene.sky.push(faint);
+                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
+                        let triangles = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
+                        scene.ghosts.push(Ghost { opaque: k, faint: scene.sky.len() - 1, vertices, faded, bounds, triangles, on: false });
+                    }
+                }
                 let moving = |(mesh, m): (usize, &kumite_assets::Mesh)| {
+                    if let (None, Some((fade, part))) = (&m.motion, m.fade) {
+                        // (a ghost's mesh, floors too: Building's plinth tops, their angle fade dropped (`kumite_assets`),
+                        // hide the fighters from an eye just over them)
+                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
+                        let triangles: Vec<[glam::Vec3; 3]> = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
+                        let bounds = triangles.iter().flatten().fold([glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)], |[lo, hi], &p| [lo.min(p), hi.max(p)]);
+                        let ghost = (bounds, triangles);
+                        return Some(Moving { mesh, kind: MovingKind::Fade { vertices: conv(m), fade, part, shown: None, ghost } });
+                    }
                     let kind = match m.motion.clone()? {
                         kumite_assets::Motion::Spin { pivot, axis, rate, period } => {
                             MovingKind::Spin { vertices: conv(m), pivot: place(pivot), axis: (place(pivot + axis) - place(pivot)).normalize_or_zero(), rate, period }
@@ -1718,12 +1960,18 @@ impl App {
                             let o = place(glam::Vec3::ZERO);
                             let place = glam::Mat4::from_cols((place(glam::Vec3::X) - o).extend(0.0), (place(glam::Vec3::Y) - o).extend(0.0), (place(glam::Vec3::Z) - o).extend(0.0), o.extend(1.0));
                             let vertices = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-                            MovingKind::Track { vertices, chain, place }
+                            MovingKind::Track { vertices, chain, place, scroll: m.scroll }
                         }
                     };
                     Some(Moving { mesh, kind })
                 };
                 scene.moving = st.sky.iter().enumerate().filter_map(moving).collect();
+                // (a Tekken 4 flipbook, however it moves: its pictures in turn)
+                let flips = st.sky.iter().enumerate().filter_map(|(mesh, m)| {
+                    let (frames, step) = m.frames?;
+                    Some(Moving { mesh, kind: MovingKind::Frames { textures: tex.get(m.texture..m.texture + frames)?.to_vec(), step } })
+                });
+                scene.moving.extend(flips.collect::<Vec<_>>());
                 scene.channels = (st.channels.iter()).filter_map(|c| Some((c.clone(), tex.get(c.image)?.clone(), st.textures.get(c.first..c.first + c.frames)?.to_vec(), None))).collect();
                 if let Some(w) = scene.weather.as_mut() {
                     for c in &st.channels {
@@ -1736,12 +1984,13 @@ impl App {
                     let chain = chains.find(|c| c.last().is_some_and(|j| j.name == name))?;
                     Some(kumite_assets::Joint::chain(chain, 0, glam::Mat4::IDENTITY, glam::Vec3::ZERO))
                 };
-                scene.objects = arcade_none.then(|| self.stage_json(stage)).flatten().and_then(|j| kumite_game::arena_motion::ArenaMotion::new(&j, rest));
+                scene.objects = (arcade_none && ttt::t4_file(stage).is_none()).then(|| self.stage_json(stage)).flatten().and_then(|j| kumite_game::arena_motion::ArenaMotion::new(&j, rest));
                 (scene.sky_base_y, scene.sky_y_scale, scene.sky_first, scene.floor_period) = (st.sky_base_y, st.sky_y_scale, st.sky_first, st.floor_period);
                 // (a mesh carries the glb's whole vertex list: its own are the ones its indices name)
                 scene.wall_z = st.sky.first().and_then(|m| m.vertices.get(*m.indices.first()? as usize)).filter(|_| st.backdrop_wall).map(|v| place(glam::Vec3::from(v.pos)).z);
-                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth) = (st.sky_model, st.sky_cull, st.sky_floor_depth);
-                scene.z_guard = st.sky_floor_depth && stage != 12;
+                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth, scene.env_turn) = (st.sky_model, st.sky_cull, st.sky_floor_depth, st.env_turn);
+                // (a Tekken 4 arena's floor is of its model: no z guard, which would cut the floor before the fighters)
+                scene.z_guard = st.sky_floor_depth && stage != 12 && st.walls.is_none();
                 scene.sky_picture = st
                     .sky_picture
                     .filter(|p| st.textures.get(p.image).is_some_and(|t| t.width.max(t.height) <= r.max_texture()))
@@ -1817,6 +2066,16 @@ impl App {
                     let mut ch = ch.map_err(|e| log::warn!("stage {stage}'s person {k}: {e:#}")).ok()?;
                     let used: std::collections::BTreeSet<u64> =
                         (list.iter().filter(|q| wears(q).contains(&k))).flat_map(|q| q["motions"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_u64)).collect();
+                    // (a Tekken 4 arena's people: their motion sets, `stage_SSS_motions_K.glb`, each clip named as one
+                    // motion's file names its own)
+                    for k in 0..4 {
+                        if let Ok(b) = kumite_fs::read(&self.assets.root.join(format!("stages/stage_{stage:02}_motions_{k}.glb"))) {
+                            if let Err(e) = ch.add_motions(&b) {
+                                log::warn!("stage {stage}'s motion set {k}: {e:#}");
+                            }
+                        }
+                    }
+                    let used: Vec<u64> = used.into_iter().filter(|m| ch.clip(&format!("stage_{stage:02}_m{m}")).is_none()).collect();
                     for m in used {
                         let file = self.assets.root.join(format!("stages/stage_{stage:02}_m{m}.glb"));
                         if let Err(e) = kumite_fs::read(&file).map_err(anyhow::Error::from).and_then(|b| ch.add_motions(&b)) {
@@ -1851,6 +2110,10 @@ impl App {
 
     /// Stage `stage`'s entry of stages.json, when it has one.
     fn stage_json(&self, stage: usize) -> Option<serde_json::Value> {
+        // (a Tekken 4 arena's: its pack's manifest entry, its `people` as stages.json's)
+        if ttt::t4_file(stage).is_some() {
+            return ttt::t4_entry(&self.assets.root, stage);
+        }
         let mut json: serde_json::Value = kumite_fs::read(&self.assets.root.join("gamedata/stages.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())?;
         let list = json["stages"].as_array_mut()?;
         let k = list.iter().position(|s| s["id"].as_u64() == Some(stage as u64))?;
@@ -2059,7 +2322,8 @@ impl App {
                 _ => None,
             };
             if let Some(mid) = arena {
-                s.arena = glam::Vec3::new(mid.x, 0.0, mid.z) / kumite_game::UNITS;
+                // (a Tekken 4 arena stands still, `stage_view`: its fades see the eye in its own axes)
+                s.arena = if s.sky_model && s.walls.is_some() { glam::Vec3::ZERO } else { glam::Vec3::new(mid.x, 0.0, mid.z) / kumite_game::UNITS };
             }
             if let Some((eye, forward, fov)) = view {
                 let look = glam::camera::rh::view::look_at_mat4(eye, eye + forward, glam::Vec3::Y);
@@ -2224,6 +2488,10 @@ impl App {
             if let Some(Screen::Grid(g)) = &mut self.screen {
                 g.hold([dir(p[0]), dir(p[1])], &self.roster);
             }
+        }
+        // a Tekken 4 movie: its script's START skips it (the fights' buttons in a story's script leave its endings be)
+        if matches!(self.screen, Some(Screen::Movie(_, menu::AfterMovie::T4))) && !self.script.is_empty() && self.script.remove(0).start {
+            return self.outcome(Outcome::T4Front);
         }
         if let Some(screen) = &mut self.screen {
             // the continue countdown is spoken: "continue?", the seconds, then the end
@@ -2397,6 +2665,212 @@ impl App {
         if self.embu.is_some() {
             self.tapped.clear();
             self.step_embu();
+            return;
+        }
+        // Tekken 4's front end (no fight): its pads from the scripts, else the players'
+        if self.t4front.is_some() && self.t4.as_ref().is_none_or(|r| r.fight.show_loser) {
+            let pads = self.pads();
+            self.tapped.clear();
+            let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
+            let p1 = if self.script.is_empty() { pads[0] } else { self.script.remove(0) };
+            let p2 = if self.p2_script.is_empty() {
+                if human {
+                    pads[1]
+                } else {
+                    Pad::default()
+                }
+            } else {
+                self.p2_script.remove(0)
+            };
+            let cpu = !human && self.p2_script.is_empty();
+            let pick = self.t4front.as_mut().and_then(|f| {
+                f.step([p1, p2], cpu);
+                f.take()
+            });
+            // the lost match behind CONTINUE? goes on, and goes once the screen does
+            match self.t4.as_mut() {
+                Some(r) if self.t4front.as_ref().is_some_and(|f| f.over_fight()) => r.fight.step([Pad::default(); 2]),
+                Some(_) => (self.t4, self.scene) = (None, None),
+                None => {}
+            }
+            // a movie (the opening, an ending), then the front end again; where it does not load, the front end goes on
+            if let Some(n) = self.t4front.as_mut().and_then(|f| f.movie.take()) {
+                match movie::Movie::load(&self.assets.root.join("t4"), n) {
+                    Ok(mut m) => {
+                        m.subtitles = self.t4front.as_ref().map(|f| f.subtitles(n)).unwrap_or_default();
+                        self.screen = Some(Screen::Movie(Box::new(m), menu::AfterMovie::T4));
+                        return;
+                    }
+                    Err(e) => log::warn!("Tekken 4 movie {n}: {e:#}"),
+                }
+            }
+            if let Some(p) = self.t4front.as_mut().and_then(|f| f.saved.take()) {
+                self.records.t4 = Some(p);
+                self.records.save();
+            }
+            if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
+                f.sounds.iter().for_each(|s| a.sound(s));
+                if f.music_changed() {
+                    a.music(f.music.as_ref());
+                }
+            }
+            if let Some(c) = pick {
+                if let Err(e) = self.start_t4_with(Some(c)) {
+                    log::error!("Tekken 4: {e:#}");
+                    self.debug.say(format!("Tekken 4: {e:#}"));
+                }
+            }
+            return;
+        }
+        if self.t4.is_some() {
+            let pads = self.pads();
+            self.tapped.clear();
+            // (the scripts run on through the fights as through the front end: a pad a step)
+            let sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
+            let sp2 = (!self.p2_script.is_empty()).then(|| self.p2_script.remove(0));
+            // the match won: after its pose, back to the front end's select (PCSX2: VS, 5 s after the WINS)
+            let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| r.won > 300);
+            if over {
+                if let (Some(mut run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
+                    let winner = match run.fight.phase {
+                        kumite_game::t4::Phase::Won(w) => Some(w),
+                        _ => None,
+                    };
+                    if let Some(c) = &run.choice {
+                        // (0x1E8FC8: a won match's time to the total)
+                        if winner == Some(0) {
+                            f.add_time(run.fought);
+                        }
+                        f.after_match(c.mode, winner, c.rosters);
+                    }
+                    // (CONTINUE? over the lost match: its loser kept on the screen)
+                    if f.over_fight() {
+                        run.fight.show_loser = true;
+                        self.t4 = Some(run);
+                    }
+                }
+                if self.t4.is_none() {
+                    self.scene = None;
+                }
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                }
+                return;
+            }
+            // the attract demo: over after its time or its match, a button or START to MODE SELECT (PCSX2)
+            let demo = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Demo);
+            if demo {
+                let p = sp1.unwrap_or(pads[0]);
+                let pressed = p.start || p.buttons != 0;
+                if pressed || self.t4.as_ref().is_some_and(|r| r.frame >= t4front::DEMO as usize) {
+                    self.t4 = None;
+                    self.scene = None;
+                    if let Some(f) = self.t4front.as_mut() {
+                        if pressed {
+                            f.mode_select();
+                        } else {
+                            f.after_match(t4front::Mode::Demo, None, [0, 0]);
+                        }
+                    }
+                    if let Some(a) = self.audio.as_mut() {
+                        a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                    }
+                    return;
+                }
+            }
+            // PRACTICE: START opens its pause menu (FREESTYLE) over the frozen fight; its CHARACTER SELECT leaves for the
+            // select, RETURN TO MODE SELECT for MODE SELECT
+            let practice = self.t4.as_ref().and_then(|r| r.choice.as_ref()).is_some_and(|c| c.mode == t4front::Mode::Practice);
+            let p1 = sp1.unwrap_or(pads[0]);
+            if practice && self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
+                let action = self.t4front.as_mut().and_then(|f| f.step_pause([p1, pads[1]]));
+                if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
+                    f.sounds.iter().for_each(|s| a.sound(s));
+                }
+                if let Some(run) = self.t4.as_mut() {
+                    run.frame += 1;
+                    run.start_held = p1.start;
+                }
+                if matches!(action, Some(t4front::PauseAction::CharacterSelect | t4front::PauseAction::ModeSelect)) {
+                    if let (Some(run), Some(f)) = (self.t4.take(), self.t4front.as_mut()) {
+                        match (action, &run.choice) {
+                            (Some(t4front::PauseAction::CharacterSelect), Some(c)) => f.after_match(c.mode, None, c.rosters),
+                            _ => f.mode_select(),
+                        }
+                    }
+                    self.scene = None;
+                    if let Some(a) = self.audio.as_mut() {
+                        a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                    }
+                }
+                return;
+            }
+            if practice && p1.start && !self.t4.as_ref().is_some_and(|r| r.start_held) {
+                // (the rows the page shows: not the dummy's (type 10) nor the sample combos (8): PCSX2, Kazuya's 065; their
+                // commands as pictures where the pack has them)
+                let list = |r: &T4Run| {
+                    r.fight.lists[0]
+                        .rows
+                        .iter()
+                        .filter(|w| w.name != "Dummy" && !matches!(w.kind, 8 | 10))
+                        .map(|w| (w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() }))
+                        .collect()
+                };
+                let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (list(r), r.fight.lists[0].roster));
+                if let Some(f) = self.t4front.as_mut() {
+                    f.open_pause(rows, roster);
+                    if let Some(a) = self.audio.as_mut() {
+                        f.sounds.iter().for_each(|s| a.sound(s));
+                    }
+                }
+                if let Some(run) = self.t4.as_mut() {
+                    (run.start_held, run.frame) = (true, run.frame + 1);
+                }
+                return;
+            }
+            if let Some(run) = self.t4.as_mut() {
+                run.start_held = pads[0].start;
+                if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
+                    run.won += 1;
+                }
+                // (P2: its script, else a second pad's player, else the CPU)
+                let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
+                // (ARCADE, TIME ATTACK: P2 the CPU)
+                let human = human && run.choice.as_ref().is_none_or(|c| !c.mode.ladder());
+                let cpu = if demo || self.t4_cpu.is_some() { [true; 2] } else { [false, sp2.is_none() && !practice && !human] };
+                let mode = run.choice.as_ref().map_or(t4front::Mode::Vs, |c| c.mode);
+                let level = self.t4front.as_ref().map(|f| f.cpu_level(mode)).or(self.t4_cpu).unwrap_or(kumite_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 0 });
+                run.fight.set_cpu(cpu, level);
+                let p2 = sp2.unwrap_or_else(|| {
+                    if practice {
+                        // the TRAINING DUMMY setting: STAND GUARD holds back, CROUCH down, CROUCH GUARD both, CONTROLLER
+                        // P2's pad
+                        // shortcut: GUARD ALL and AUTO GUARD stand guarding, the rolls and SPRING FORWARD stand; upgrade
+                        // from the dummy's own rule (0x19F704)
+                        let back = Pad { left: !run.fight.on_left(1), right: run.fight.on_left(1), ..Pad::default() };
+                        match self.t4front.as_ref().map_or(0, |f| f.practice[0]) {
+                            1 | 4 | 5 => back,
+                            2 => Pad { down: true, ..Pad::default() },
+                            3 => Pad { down: true, ..back },
+                            10 => pads[1],
+                            _ => Pad::default(),
+                        }
+                    } else if human {
+                        pads[1]
+                    } else {
+                        Pad::default()
+                    }
+                });
+                let p1 = if demo { Pad::default() } else { sp1.unwrap_or(pads[0]) };
+                run.fight.step([p1, p2]);
+                if run.fight.phase == kumite_game::t4::Phase::Fight {
+                    run.fought += 1;
+                }
+                run.frame += 1;
+                if let Some(a) = self.audio.as_mut() {
+                    run.fight.sounds.iter().for_each(|s| a.sound(s));
+                }
+            }
             return;
         }
         if self.ttt_ending.is_some() {
@@ -4347,6 +4821,12 @@ impl App {
             Outcome::TttEnding(e, costume, cursor) => self.start_ttt_ending(e, costume, false, ttt::Page::Theater { cursor }),
             Outcome::TttMovie(file, back) => self.start_ttt_movie(file, menu::AfterMovie::Ttt(back)),
             Outcome::TttRoll(back) => self.start_ttt_roll(*back),
+            Outcome::T4Front => {
+                self.screen = None;
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                }
+            }
             Outcome::TttEmbu(cast, cursor) => self.start_ttt_embu(cast, ttt::Page::Theater { cursor }),
             Outcome::TttSaved => {
                 self.records.ttt = ttt::progress();
@@ -4525,6 +5005,71 @@ impl App {
             self.embu = Some(EmbuRun { scene, models });
             self.screen = None;
             self.fight = None;
+            Ok(())
+        })();
+        self.renderer = Some(r);
+        result
+    }
+
+    /// Tekken 4 as the main game: [`T4_FIGHTERS`] on its arena (`--stage` when a Tekken 4 one, else Airport).
+    fn start_t4(&mut self) -> Result<()> {
+        self.start_t4_with(None)
+    }
+
+    /// Tekken 4's front end as the main game starts (MODE SELECT), or its fight at once when the pack has none.
+    fn start_t4_front(&mut self) -> Result<()> {
+        match t4front::Front::load(&self.assets.root, self.records.t4.as_ref()) {
+            Some(f) => {
+                (self.t4front, self.t4, self.scene, self.screen, self.fight) = (Some(f), None, None, None, None);
+                Ok(())
+            }
+            None => self.start_t4(),
+        }
+    }
+
+    /// Tekken 4's fight: the front end's pick, else [`T4_FIGHTERS`] on `--stage` (a Tekken 4 one, else Airport).
+    fn start_t4_with(&mut self, choice: Option<t4front::Choice>) -> Result<()> {
+        let r = self.renderer.take().context("no renderer")?;
+        let result = (|| -> Result<()> {
+            let stage = choice.as_ref().map_or(self.stage, |c| c.stage);
+            let stage = if ttt::t4_file(stage).is_some() { stage } else { ttt::T4_ARENA };
+            let scene = self.stage_scene(&r, stage);
+            // (the sandbox: `--fighters A,B` Tekken 4's character ids, else [`T4_FIGHTERS`])
+            let arg: Option<Vec<usize>> = std::env::args().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+            let sandbox = arg.and_then(|v| Some([*v.first()?, *v.get(1)?])).or(self.t4_models).unwrap_or(T4_FIGHTERS);
+            let (ids, buttons) = choice.as_ref().map_or((sandbox, self.t4_buttons.unwrap_or([1, 1])), |c| (c.fighters, c.buttons));
+            let mut fight = kumite_game::t4::T4Fight::load(&self.assets.root, ids, buttons, scene.floor.clone(), scene.ground.clone())?;
+            fight.set_walls(scene.t4_quads.clone());
+            fight.set_stage(stage - ttt::T4_ARENA);
+            // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
+            let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
+            let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));
+            if let Some(spots) = area.and_then(|k| ttt::t4_area(&self.assets.root, stage, k)) {
+                fight.set_area(spots);
+            }
+            // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
+            if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
+                fight.practice();
+            }
+            fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
+            let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
+            log::info!("Tekken 4: {} vs {} on stage {stage}", fight.lists[0].name, fight.lists[1].name);
+            self.scene = Some(scene);
+            let hud: Option<serde_json::Value> = kumite_sim::data::load(&self.assets.root.join("t4/ui/hud.json")).map_err(|e| log::warn!("Tekken 4 HUD: {e:#}")).ok();
+            let plates = [0, 1].map(|k| {
+                let r = fight.lists[k].roster?;
+                hud.as_ref()?.get("plate_of_roster")?.get(r)?.as_u64().map(|p| p as usize)
+            });
+            let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(&r, &self.assets.root.join(p), true));
+            let e = &fight.effects;
+            let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
+            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, fought: 0, effects });
+            // the arena's music from the intros on
+            let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
+            if let Some(a) = self.audio.as_mut() {
+                a.music(track.as_ref());
+            }
+            (self.screen, self.fight) = (None, None);
             Ok(())
         })();
         self.renderer = Some(r);
@@ -6359,6 +6904,9 @@ impl App {
                 for (i, model) in gpu_models.iter().enumerate() {
                     let (mut pose, mut place) = game.pose(i);
                     fight.sway(i, &mut pose, place);
+                    if !scene.ground.is_empty() {
+                        place = kumite_game::feet::plant(&game.bodies[i], &mut pose, place, scene.ground.as_chunks::<3>().0, game.shown_floor(i));
+                    }
                     if !game.visible[i] || ranking.is_some() {
                         // not drawn (the win pose shows the winner only, the loser shot the loser)
                         place = glam::Mat4::from_scale(glam::Vec3::ZERO);
@@ -6417,6 +6965,62 @@ impl App {
                         None => Camera { roll: view.roll as f32 * std::f32::consts::TAU / 4096.0, ..Camera::new(eye, eye + forward, fov_y) },
                     },
                 };
+                // a Tekken 4 arena's fight camera: the eye at Tekken 4's distance from the aim (0x218310: 4 m, and
+                // 4.5 m more per 5.4 m the fighters stand more than 2 m apart; Tekken Tag's framing stands it 0.4-0.6 m
+                // further, behind walls Tekken 4's stays before), and its rise (0x2189A8): of r = rise / 60 the eye
+                // 1.2 r m up, the aim 9 r mm down, the eye then put back at that distance (0x218B8C); the aim on the
+                // line of sight abreast the fighters' midpoint chest high. (Tekken Tag's own shots, the fly-in and
+                // the moves' cameras, as Tekken Tag's: Tekken 4 frames those by other cameras of its own)
+                if game.fight.floor.is_some()
+                    && matches!(game.camera_mode, kumite_game::CameraMode::Fight)
+                    && game.camera.special() == 1
+                    && !game.camera.in_intro()
+                    && self.debug.free_cam.is_none()
+                    && cutscene.is_none()
+                    && ranking.is_none()
+                {
+                    let r = f32::from(game.t4_rise) / 60.0;
+                    let f = &game.fight.fighters;
+                    let mid = (f[0].root() + f[1].root()) / (2.0 * kumite_game::UNITS);
+                    let sep = f[0].root().distance(f[1].root()) / kumite_game::UNITS;
+                    let dist = 4.0 + (sep - 2.0).max(0.0) * 4.5 / 5.4;
+                    let aim = eye + forward * (mid + glam::Vec3::Y - eye).dot(forward);
+                    cam = Camera { roll: cam.roll, ..Camera::new(aim + (eye + glam::Vec3::Y * 1.2 * r - aim).normalize_or_zero() * dist, aim - glam::Vec3::Y * 0.009 * r, fov_y) };
+                }
+                // ... and its K.O. shots and replay: Tekken 4's replay camera stands 3.7-4.5 m off what it looks at,
+                // -8 to 36 degrees above it, the fighters whole (PCSX2, every 0.1 s of replays: Statue 20-35, Parking
+                // 23-36, Beach -8-4; its shots are per move, 0x21F6D0's table 0x31A4C0): Tekken Tag's shots there turned
+                // to that, from their side onto the fighters' (shown) midpoint chest high, 4 m off at most. 0x21F6D0
+                // swaps a shot whose eye stands by a wall for the move's first; ours turns it by quarter turns about the
+                // fighters until no solid scenery stands before them (`ghosted`)
+                // shortcut: the turn is ours (0x21F6D0's floor-flag test and its first shots are Tekken 4 moves'); upgrade:
+                // Tekken 4's replay shots mapped onto Tekken Tag's moves
+                if game.fight.floor.is_some()
+                    && matches!(fight.bout.phase, Phase::RoundOver { .. } | Phase::Replay { .. })
+                    && !matches!(game.camera_mode, kumite_game::CameraMode::Fight)
+                    && self.debug.free_cam.is_none()
+                    && cutscene.is_none()
+                    && ranking.is_none()
+                {
+                    let root = |i: usize| game.display.map_or(game.fight.fighters[i].root(), |d| d[i].root);
+                    let mid = (root(0) + root(1)) / (2.0 * kumite_game::UNITS);
+                    let aim = mid + glam::Vec3::Y;
+                    let to = eye - aim;
+                    let (d, flat) = (to.length().min(4.0), glam::Vec3::new(to.x, 0.0, to.z).normalize_or_zero());
+                    let up = (to.y / to.length().max(1e-3)).clamp(-1.0, 1.0).asin().clamp(-8f32.to_radians(), 36f32.to_radians());
+                    let at = |k: u8| aim + glam::Quat::from_rotation_y(f32::from(k) * std::f32::consts::FRAC_PI_2) * flat * d * up.cos() + glam::Vec3::Y * d * up.sin();
+                    // (looked at 0.15 and 1.05 m up, not `ghosted`'s 0.2, 0.6 and 1.5: a loser lying on the floor seen too)
+                    let fighters = [root(0), root(1)].map(|p| p / kumite_game::UNITS - glam::Vec3::Y * 0.45);
+                    let seen = |k: &u8| !scene.ghosts.iter().any(|g| ghosted(g.bounds, &g.triangles, at(*k), &fighters));
+                    let was = self.ko_turn.get();
+                    let turn = [was, 0, 1, 3, 2].iter().copied().find(seen).unwrap_or(0);
+                    self.ko_turn.set(turn);
+                    // (our framing: 2.6 m tall at the aim, a fighter whole as Tekken 4's replay shows them)
+                    let fov = 2.0 * (1.3 / d.max(1e-3)).atan();
+                    cam = Camera { roll: cam.roll, ..Camera::new(at(turn), aim, fov) };
+                } else {
+                    self.ko_turn.set(0);
+                }
                 // Tekken 3's PS1 projects about x 192 (OFX, read in PCSX-Redux) of the 368 it shows: 8 pixels right
                 if game.camera.data().director.is_none() {
                     cam.x_shift = 8.0 / 184.0;
@@ -6529,6 +7133,31 @@ impl App {
                 cam.hit_light = self.vfx.as_ref().and_then(|v| v.hit_light()).map(|(c, k, p)| (c.map(|x| x * k), p));
                 (cam, Vec::new())
             }
+            // Tekken 4's fight: its two fighters, side-on
+            (None, Some(scene)) if self.t4.is_some() => {
+                let Some(run) = self.t4.as_ref() else { return };
+                for (k, model) in run.models.iter().enumerate() {
+                    let (pose, place) = run.fight.pose(k);
+                    let skin = run.fight.characters[k].skin_matrices(&pose, place);
+                    r.update_bones(model, &skin);
+                    if let Some((first, v)) = run.fight.cloth_vertices(k, &skin) {
+                        let v: Vec<SkinVertex> = v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
+                        r.update_vertices(model, first, &v);
+                    }
+                }
+                // (the camera 0x1CCBF00's projection +0xC4: 640.49 for the 224 rows over the picture's middle, PCSX2;
+                // +0xC0 686.24 for its 320 columns, 50 degrees across the 4:3 picture)
+                let (e, t, fov) = run.fight.camera();
+                let fov_y = fov.unwrap_or(2.0 * (224.0f32 / 640.4927).atan());
+                let mut cam = Camera::new(e, t, fov_y);
+                stage_view(&mut cam, scene, run.fight.hips(), false);
+                // ... nor of its people stand before the fighters (its eye may stand among the crowd)
+                let forward = (cam.target - cam.eye).normalize_or_zero();
+                people_cut = Some((cam.eye, forward, kumite_game::people_cut(cam.eye, forward, run.fight.grounds())));
+                // (the arena's fighter light: the ambient and three lights per vertex, VU1)
+                scene_lighting(&mut cam, scene);
+                (cam, Vec::new())
+            }
             // the attract embu: its two slots on the scripted camera
             (None, Some(scene)) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
@@ -6602,7 +7231,8 @@ impl App {
         // Tekken Tag's 3D: square pixels on the PS2's 640 x 448 (0x38DA28: x and y both H x 1.25), shown 4:3 (fitted to
         // two EMBU shots in PCSX2)
         let mut cam = cam;
-        if self.roster.ttt.is_some() {
+        // (Tekken 4's projection has its own: 686.24 across, 640.49 down, already 4:3)
+        if self.roster.ttt.is_some() && self.t4.is_none() {
             cam.y_stretch = 480.0 / 448.0;
         }
         // the HUD's depth: 1 m behind the farther fighter (0x3C0098)
@@ -6616,6 +7246,28 @@ impl App {
             s.eye = cam.eye - s.arena;
             s.view_proj = cam.projection(r.aspect()) * cam.view() * glam::Mat4::from_translation(s.arena);
             s.place_people(r, s.arena, hud, people_cut);
+            // (a Tekken 4 arena's ghosts)
+            s.fighters = match (self.fight.as_ref(), self.t4.as_ref()) {
+                (Some(f), _) => (0..2).map(|i| f.bout.game.display.map_or(f.bout.game.fight.fighters[i].root(), |d| d[i].root) / kumite_game::UNITS - s.arena).collect(),
+                (None, Some(run)) => run.fight.grounds().into_iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, p)| p - s.arena).collect(),
+                _ => vec![],
+            };
+            let eye = s.eye;
+            for g in &mut s.ghosts {
+                let on = ghosted(g.bounds, &g.triangles, eye, &s.fighters);
+                if on != g.on {
+                    g.on = on;
+                    let gone = |v: &[StaticVertex]| v.iter().map(|x| StaticVertex { pos: [0.0; 3], ..*x }).collect::<Vec<_>>();
+                    let (show, hide) = if on { (g.faint, g.opaque) } else { (g.opaque, g.faint) };
+                    let (shown, hidden) = if on { (g.faded.clone(), gone(&g.vertices)) } else { (g.vertices.clone(), gone(&g.faded)) };
+                    if let Some(m) = s.sky.get_mut(show) {
+                        r.move_mesh(m, &shown);
+                    }
+                    if let Some(m) = s.sky.get_mut(hide) {
+                        r.move_mesh(m, &hidden);
+                    }
+                }
+            }
         }
         let (sky, statics, models): (Vec<_>, Vec<_>, Vec<_>) = match (&self.scene, &self.fight) {
             (None, None) => (vec![], vec![], self.posers.shown.iter().filter_map(|p| self.poser_models.get(&p.record)).collect()),
@@ -6631,6 +7283,10 @@ impl App {
                 let k = run.scene.bowl.current;
                 let mate = run.scene.partner_pose().and(run.partners.get(k)).and_then(Option::as_ref);
                 (s.sky.iter().collect(), s.statics.iter().collect(), run.models.get(k).into_iter().chain(mate).collect())
+            }
+            (Some(s), None) if self.t4.is_some() => {
+                let Some(run) = self.t4.as_ref() else { return };
+                (s.sky.iter().collect(), s.statics.iter().collect(), run.models.iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, m)| m).collect())
             }
             (Some(s), None) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
@@ -6652,7 +7308,8 @@ impl App {
         };
         // the arena's background characters wherever it is drawn
         let mut models = models;
-        if let (Some(s), false) = (self.scene.as_ref(), statics.is_empty()) {
+        // (a Tekken 4 arena's all model: no floor copies)
+        if let (Some(s), false) = (self.scene.as_ref(), statics.is_empty() && sky.is_empty()) {
             models.extend(s.people.iter().filter(|p| p.walker.now().is_some() && !p.hidden.get()).filter_map(|p| p.body().map(|b| &b.2)));
         }
         // ... and its lens flare, dimmed by the fighters before the sun
@@ -6725,7 +7382,7 @@ impl App {
                 effect_quads(&group, (*cols, *rows), &cam, &mut half, &mut b, &mut a);
                 a.extend(half);
                 ribbon_quads(v.ribbons.iter().filter(|b| b.sheet == id), (*cols, *rows), &cam, &mut b);
-                sheets.push((t, a, b));
+                sheets.push((t, a, b, Vec::new()));
             }
             // (the arena's weather where its stage is drawn)
             // (0x346830 / 0x345A00: none nearer the eye than the farther fighter, player +0x620)
@@ -6746,6 +7403,42 @@ impl App {
                 // (the snow: its own VU1 program, in front of the fighters too)
                 behind.extend(w.snow(cam.eye, forward));
                 effect_quads(&behind, v.atlas(), &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
+            }
+        }
+        // (a Tekken 4 arena's steam, as t4conv's gallery estimates it: 14 puffs a vent, each 4.5 s out of it, slowing,
+        // sinking to 35 cm, growing; added)
+        if let Some(((texture, vents), frame)) = self.scene.as_ref().and_then(|s| Some((s.steam.as_ref()?, s.frame))) {
+            let sprites: Vec<kumite_game::vfx::Sprite> = (vents.iter())
+                .flat_map(|&(p, out)| {
+                    (0..14).map(move |i| {
+                        let a = ((frame as f32 / 60.0 + i as f32 * 4.5 / 14.0) % 4.5) / 4.5;
+                        let mut pos = p + out * (0.3 + 2.2 * (1.0 - (1.0 - a) * (1.0 - a)));
+                        pos.y = p.y + (0.35 - p.y) * (a * 1.6).min(1.0);
+                        let k = (std::f32::consts::PI * (a * 1.15).min(1.0)).sin() * 0.38;
+                        let color = [0.55 * k, 0.6 * k, 0.75 * k, 1.0];
+                        kumite_game::vfx::Sprite { pos, size: 0.5 + 4.0 * a, cell: 0, color, blend: kumite_game::vfx::Blend::Add, mirror: false, nearer: 0.0, sheet: 0, flat: None }
+                    })
+                })
+                .collect();
+            let mut add = Vec::new();
+            effect_quads(&sprites, (1, 1), &cam, &mut Vec::new(), &mut add, &mut Vec::new());
+            sheets.push((texture.clone(), Vec::new(), add, Vec::new()));
+        }
+        // Tekken 4's hits, guards and the moves' sparks ([`kumite_game::t4fx`])
+        if let Some((t, data, sprites)) = self.t4.as_ref().and_then(|t| Some((t, t.fight.effects.data.as_ref()?, t.fight.effects.sprites(cam.eye, (cam.fov_y * 0.5).tan() / cam.y_stretch)))) {
+            let e = &t.fight.effects;
+            for (sheet, texture) in t.effects.iter().enumerate() {
+                let Some(texture) = texture else { continue };
+                let grid = match sheet {
+                    0 => (data.columns, data.rows),
+                    k => e.attacks.get(k - 1).and_then(Option::as_ref).map_or((1, 1), |a| (a.columns, a.rows)),
+                };
+                let (mut alpha, mut add) = (Vec::new(), Vec::new());
+                let (taken, sprites): (Vec<_>, Vec<_>) = sprites.iter().filter(|s| s.sheet == sheet).copied().partition(|s| s.blend == kumite_game::vfx::Blend::Sub);
+                effect_quads(&sprites, grid, &cam, &mut Vec::new(), &mut add, &mut alpha);
+                let mut sub = Vec::new();
+                effect_quads(&taken, grid, &cam, &mut Vec::new(), &mut sub, &mut Vec::new());
+                sheets.push((texture.clone(), alpha, add, sub));
             }
         }
         // the projection the renderer uses, for texts at 3D positions
@@ -6872,7 +7565,88 @@ impl App {
                     }
                 });
                 let wide_hud = self.graphics.enhance.wide_hud;
+                // (a Tekken 4 arena with the HUD in its 4:3 place: the picture 4:3 too, as Tekken 4 has no wide
+                // picture (its model ends past the 4:3 view, Statue); the view's height kept, the sides barred)
+                let bars = !wide_hud && self.scene.as_ref().is_some_and(|s| !s.ground.is_empty());
+                // Tekken 4's fight HUD
+                let t4_hud = self.t4.as_ref().and_then(|r| {
+                    let f = &r.fight;
+                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: kumite_sim::t4::HEALTH, clock: f.clock, wins: f.wins, rounds: kumite_game::t4::ROUNDS_TO_WIN };
+                    let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
+                    let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
+                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners))
+                });
+                // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
+                // TIME ATTACK's stage and total so far (this match's fought frames on it)
+                let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.fought, label));
+                let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
+                let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
+                let t4_root = &self.assets.root;
+                let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
+                let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
                 let mut frame = egui.run(self.window.as_deref(), size, |ctx| {
+                    if let Some(f) = t4front {
+                        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_front")));
+                        // (the 4:3 screen on black, as the fight's barred sides; CONTINUE? over the lost match)
+                        if !f.over_fight() {
+                            painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::BLACK);
+                        }
+                        let v = art::Screen::fit(ctx.content_rect());
+                        f.draw(&painter, &v, art);
+                        hud::t4_banners(&painter, &v, art, t4_root, &f.hud, &f.banners());
+                    }
+                    if let Some(f) = t4pause {
+                        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("t4_pause")));
+                        f.draw_pause(&painter, &art::Screen::fit(ctx.content_rect()), art);
+                    }
+                    if let Some((doc, plates, h, shown, banners)) = &t4_hud {
+                        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
+                        // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
+                        // close around the timer)
+                        let v = art::Screen::fit(ctx.content_rect());
+                        if *shown {
+                            hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
+                        }
+                        let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
+                        hud::t4_banners(&painter, &v, art, t4_root, doc, banners);
+                        // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
+                        // PCSX2 recording; upgrade from the attract scene's draw
+                        // (PCSX2: "STAGE  n" in cyan, the total as mm:ss:cc, TIME ATTACK in white, the glyph font at about half
+                        // its type 2 over the bars)
+                        if let Some((st, t, label)) = t4_ta.filter(|_| *shown) {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            let adv = 27.0 * 0.52;
+                            let clock = format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
+                            for (text, x, rgb) in [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210]), (label.into(), 405.0, [255, 255, 255])] {
+                                let mid = x + text.chars().count() as f32 * adv / 2.0;
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                            }
+                        }
+                        // (PCSX2: CONTINUE? and GAME OVER with PLEASE WAIT, or STORY BATTLE, on P2's side)
+                        if let Some(text) = t4_wait {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(482.0), 11.0), 0.5, egui::Color32::WHITE);
+                        }
+                        if let Some(t) = t4_demo {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, "GAME OVER", 23, (None, 224.0), 1.0, egui::Color32::from_white_alpha(90));
+                            // (PCSX2 t4eng11, a shot a second: PRESS P1 START / INSERT COIN and FREE PLAY / CREDIT 0 in turn)
+                            let labels = match t % 120 {
+                                0..40 => Some(("PRESS P1 START", "INSERT COIN")),
+                                60..100 => Some(("FREE PLAY", "CREDIT 0")),
+                                _ => None,
+                            };
+                            for (text, x) in labels.into_iter().flat_map(|(a, b)| [(a, 140.0), (b, 482.0)]) {
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(x), 11.0), 0.5, egui::Color32::WHITE);
+                            }
+                        }
+                    }
+                    if bars {
+                        let (w, inner) = (ctx.content_rect(), art::Screen::fit(ctx.content_rect()).rect);
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        painter.rect_filled(egui::Rect::from_min_max(w.min, egui::pos2(inner.min.x, w.max.y)), 0.0, egui::Color32::BLACK);
+                        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(inner.max.x, w.min.y), w.max), 0.0, egui::Color32::BLACK);
+                    }
                     if !flare.is_empty() {
                         // the lens flare's discs, added over the picture and the fighters, under the menus
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("flare")));
@@ -7747,6 +8521,7 @@ fn scene_lighting(cam: &mut Camera, scene: &Scene) {
     // (Tekken Tag's arenas, one z-buffer with the floor: their fog, and drawn on the frame's sRGB bytes as the GS does)
     cam.fog = scene.fog;
     cam.gamma = scene.sky_floor_depth;
+    cam.env_turn = scene.env_turn;
     cam.shadow = scene.shadow.filter(|_| shadows_shown(cam));
 }
 
@@ -7815,8 +8590,9 @@ fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_cam: 
     // an arcade stage: its model around the fighters' midpoint (x, z; 0x801D9118 of the arcade program), drawn after
     // the floor, hidden where the floor lies nearer (the helipad's tower below its deck, as the arcade shows it), its
     // ground over the floor (`Camera::sky_scene`)
+    // (a Tekken 4 arena, the one with walls, stands still: the fighters walk in it)
     if scene.sky_model {
-        cam.sky = glam::Mat4::from_translation(glam::Vec3::new(mid.x, 0.0, mid.z));
+        cam.sky = if scene.walls.is_some() { glam::Mat4::IDENTITY } else { glam::Mat4::from_translation(glam::Vec3::new(mid.x, 0.0, mid.z)) };
         (cam.sky_y_scale, cam.sky_first, cam.sky_cull, cam.sky_depth) = (1.0, false, scene.sky_cull, true);
         cam.sky_scene = !scene.sky_floor_depth;
     }
@@ -7858,13 +8634,38 @@ fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_cam: 
             cam.cutaway_all = true;
         }
     }
+    // (a Tekken 4 arena's camera as the t4 checks read it: its angle off the line through the fighters and its pitch,
+    // degrees, and the eye's distance to the nearer fighter)
+    if scene.walls.as_ref().is_some_and(|w| !w.segments.is_empty()) {
+        let f = (cam.target - cam.eye).normalize_or_zero();
+        let axis = glam::Vec2::new(pair[1].x - pair[0].x, pair[1].z - pair[0].z);
+        let off = glam::Vec2::new(f.x, f.z).normalize_or_zero().perp_dot(axis.normalize_or_zero()).abs().asin().to_degrees();
+        let e = glam::Vec2::new(cam.eye.x, cam.eye.z);
+        let near = pair.iter().map(|p| e.distance(glam::Vec2::new(p.x, p.z))).fold(f32::MAX, f32::min);
+        log::debug!(
+            target: "t4cam",
+            "near {near:.2} off {off:.1} apart {:.2} pitch {:.1} eye {:.2} {:.2} {:.2} at {:.2} {:.2} {:.2} {:.2}",
+            axis.length(),
+            (-f.y).asin().to_degrees(),
+            cam.eye.x,
+            cam.eye.y,
+            cam.eye.z,
+            pair[0].x,
+            pair[0].z,
+            pair[1].x,
+            pair[1].z
+        );
+    }
     // an arena with walls: cut away what stands between the camera and the fighters
     cam.near_cut = scene.near_cut;
     scene_lighting(cam, scene);
     if let Some(s) = cam.shadow.as_mut() {
         s.around = Some(pair);
     }
-    if scene.walls.is_some() || scene.cutaway {
+    // (not a Tekken 4 arena's: its game cuts nothing away, the camera standing where it will (PCSX2: side-on, 4 m
+    // out and more as the fighters part, through its walls), its walls seen from behind not drawn, what stands before
+    // the fighters a ghost (`Scene::ghosts`))
+    if (scene.walls.is_some() && scene.ground.is_empty()) || scene.cutaway {
         let at = |i: usize| glam::Vec3::new(pair[i].x, 0.0, pair[i].z);
         cam.cutaway = Some(([at(0), at(1)], 0.5));
     }
@@ -8097,12 +8898,15 @@ fn effect_quads(sprites: &[kumite_game::vfx::Sprite], (cols, rows): (u32, u32), 
         if s.mirror {
             std::mem::swap(&mut u0, &mut u1);
         }
+        let (right, up) = s.flat.map_or((right, up), |a| (glam::Vec3::new(a.cos(), 0.0, -a.sin()), glam::Vec3::new(a.sin(), 0.0, a.cos())));
         let corner = |dx: f32, dy: f32, u: f32, v: f32| StaticVertex { pos: (pos + right * dx * h + up * dy * h).to_array(), uv: [u, v], color: s.color, cell: [0.0; 4], normal: [0.0; 4] };
         let quad = [corner(-1.0, 1.0, u0, v0), corner(1.0, 1.0, u1, v0), corner(-1.0, -1.0, u0, v1), corner(1.0, -1.0, u1, v1)];
         let out = match s.blend {
             Blend::Add => &mut *add,
             Blend::Half => &mut *alpha,
             Blend::Alpha => &mut *blend,
+            // (taken off: the caller passes them apart, in `add`)
+            Blend::Sub => &mut *add,
         };
         out.extend([quad[0], quad[2], quad[1], quad[1], quad[2], quad[3]]);
     }
@@ -8141,6 +8945,82 @@ fn save_screenshot(img: &kumite_render::Image) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// A headless run on a Tekken 4 arena: each fighter's deepest node (as drawn) behind a wall, logged when one is (the
+/// t4_walls test reads "inwall I: D node N ... step S"). A node behind a wall: within its ends, its root before it.
+#[cfg(not(target_arch = "wasm32"))]
+fn log_in_wall(app: &App, step: u64) {
+    let Some(fight) = &app.fight else { return };
+    let g = &fight.bout.game;
+    let Some(w) = g.fight.walls.as_ref().filter(|w| !w.segments.is_empty()) else { return };
+    for i in 0..2 {
+        // (as drawn: the pose, its ease of clips, its swaying nodes, its feet)
+        let (mut pose, place) = g.pose(i);
+        fight.secondary.borrow_mut()[i].apply(&g.bodies[i].character, g.shown_clip(i), g.fight.frame, &mut pose);
+        fight.sway(i, &mut pose, place);
+        let place = if g.ground.is_empty() { place } else { kumite_game::feet::plant(&g.bodies[i], &mut pose, place, g.ground.as_chunks::<3>().0, g.shown_floor(i)) };
+        let root = g.fight.fighters[i].root() / kumite_game::UNITS;
+        // (a node inside a person of the arena's crowd as drawn: within the ring its skin makes at the node's height)
+        let nodes: Vec<glam::Vec3> = pose.iter().map(|m| (place * *m).w_axis.truncate()).collect();
+        for q in app.scene.iter().flat_map(|s| &s.people) {
+            let (Some((motion, f, at, heading)), Some((_, ch, _, clips, _))) = (q.walker.now(), q.body()) else { continue };
+            let Some(&clip) = clips.get(&motion) else { continue };
+            if nodes.iter().all(|n| glam::Vec2::new(n.x - at.x, n.z - at.z).length() > 1.0) {
+                continue;
+            }
+            let at_place = glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(heading.to_radians()), at);
+            let skin = ch.skin_matrices(&ch.pose(clip, f, false), at_place);
+            let verts: Vec<glam::Vec3> =
+                (ch.vertices.iter()).map(|v| (0..4).map(|k| skin.get(v.joints[k] as usize).map_or(glam::Vec3::ZERO, |m| m.transform_point3(v.pos.into()) * v.weights[k])).sum()).collect();
+            for n in &nodes {
+                let ring: Vec<glam::Vec2> = verts.iter().filter(|v| (v.y - n.y).abs() < 0.15).map(|v| glam::Vec2::new(v.x, v.z)).collect();
+                if ring.len() < 4 {
+                    continue;
+                }
+                let c = ring.iter().sum::<glam::Vec2>() / ring.len() as f32;
+                let radius = ring.iter().map(|v| v.distance(c)).sum::<f32>() / ring.len() as f32;
+                let d = glam::Vec2::new(n.x, n.z).distance(c);
+                log::debug!(target: "t4crowd", "{i}: {:.3}", radius - d);
+                if d < radius {
+                    log::info!("incrowd {i}: {:.3} person at {:.2} {:.2} node y {:.2} step {step}", radius - d, at.x, at.z, n.y);
+                }
+            }
+        }
+        let deepest = pose.iter().enumerate().map(|(n, m)| (n, (place * *m).w_axis)).flat_map(|(n, p)| {
+            w.segments.iter().filter_map(move |s| {
+                let (a, ab, nrm) = (glam::Vec2::new(s[0], s[1]), glam::Vec2::new(s[2] - s[0], s[3] - s[1]), glam::Vec2::new(s[4], s[5]));
+                // (a wall the root stands before: its back face is the other side's)
+                if (glam::Vec2::new(root.x, root.z) - a).dot(nrm) < 0.0 {
+                    return None;
+                }
+                let q = glam::Vec2::new(p.x, p.z) - a;
+                let t = q.dot(ab) / ab.length_squared().max(1e-9);
+                let d = -q.dot(nrm);
+                ((0.0..=1.0).contains(&t) && d > 0.0).then_some((d, n, p))
+            })
+        });
+        if let Some((d, n, p)) = deepest.max_by(|a, b| a.0.total_cmp(&b.0)) {
+            let nodes = &g.bodies[i].character.nodes;
+            // (the node, and the first named one it hangs from)
+            let mut up = Some(n);
+            while let Some(k) = up.filter(|&k| nodes.get(k).is_some_and(|x| x.name.starts_with("node_"))) {
+                up = nodes.get(k).and_then(|x| x.parent);
+            }
+            let name = format!("{}/{}", nodes.get(n).map_or("?", |x| x.name.as_str()), up.and_then(|k| nodes.get(k)).map_or("?", |x| x.name.as_str()));
+            let (anim, frame) = g.fight.fighters[i].animation(&g.fight.data);
+            log::info!(
+                "inwall {i}: {d:.3} node {name} at {:.2} {:.2} {:.2} anim {anim}@{frame} step {step} root {:.0} {:.0} place {:.2} {:.2}",
+                p.x,
+                p.y,
+                p.z,
+                root.x * 1000.0,
+                root.z * 1000.0,
+                place.w_axis.x,
+                place.w_axis.z
+            );
+        }
+    }
+}
+
 fn write_png(path: &Path, img: &kumite_render::Image) -> Result<()> {
     let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), img.width, img.height);
     enc.set_color(png::ColorType::Rgba);
@@ -8163,6 +9043,13 @@ impl App {
             }
         }
         self.renderer = Some(renderer);
+        // Tekken 4 the main game: its front end
+        if save::main_game().as_deref() == Some("t4") {
+            if let Err(e) = self.start_t4_front() {
+                log::error!("Tekken 4: {e:#}");
+                self.debug.say(format!("Tekken 4: {e:#}"));
+            }
+        }
         self.window = Some(window);
         self.last = Instant::now();
         self.refit();
@@ -8800,13 +9687,19 @@ impl App {
 #[cfg(not(target_arch = "wasm32"))]
 fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height): (u32, u32), hud: bool, free_cam: Option<debug::FreeCam>) -> Result<()> {
     // `--export-video fight --frames N`: the sandbox's fight as the command line sets it (Tekken Tag's has no replays)
-    let entry = if id == "fight" { None } else { Some(replay::list().into_iter().find(|e| e.id == id || id == "latest").with_context(|| format!("no replay {id}"))?) };
+    let entry = if id == "fight" || id == "t4" { None } else { Some(replay::list().into_iter().find(|e| e.id == id || id == "latest").with_context(|| format!("no replay {id}"))?) };
     let total = entry.as_ref().map_or(frames, |e| e.file.steps);
     let mut r = Renderer::headless(width, height)?;
     // (the picture at the video's size: the 3D at 1x, whatever the window's scale)
     r.set_settings(kumite_render::RenderSettings { scale: 1.0, ..app.graphics.render() });
     app.egui = Some(EguiLayer::new(r.device(), r.overlay_format(), None));
     app.audio = Some(audio::Audio::capture());
+    // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one)
+    if id == "t4" {
+        app.renderer = Some(r);
+        app.start_t4_front()?;
+        return record_video(app, total, out, width, height, free_cam);
+    }
     let Some(entry) = entry else {
         app.load(&r, None, Vec::new())?;
         app.renderer = Some(r);
@@ -8824,12 +9717,16 @@ fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height
 fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, free_cam: Option<debug::FreeCam>) -> Result<()> {
     use std::io::Write;
     app.debug.free_cam = free_cam;
-    let mut writer = video::Writer::new(out, width, height)?;
     let all = total + video::FPS;
-    // the progress: frames encoded (the rendering runs ahead of them), a few times a second until the end
-    let (encoded, stop) = (writer.encoded(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    // a long video in parts of [`video::PART`] frames, `NAME_partK.mp4` (the MP4's media box is 32-bit: a file stays
+    // under 4 GB at the full rate)
+    let parts = all.div_ceil(video::PART);
+    let part_path = |k: u64| if parts > 1 { out.with_file_name(format!("{}_part{}.mp4", out.file_stem().map_or_else(Default::default, |s| s.to_string_lossy()), k + 1)) } else { out.to_path_buf() };
+    let mut writer = video::Writer::new(&part_path(0), width, height)?;
+    // the progress: frames handed to the encoder, a few times a second until the end
+    let (encoded, stop) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let reporter = {
-        let stop = stop.clone();
+        let (stop, encoded) = (stop.clone(), encoded.clone());
         std::thread::spawn(move || {
             let mut stdout = std::io::stdout();
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -8840,20 +9737,38 @@ fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, 
         })
     };
     for step in 0..all {
+        // (a part's end: its sound cut from the mix so far, so what rings over the cut goes on in the next)
+        if step > 0 && step % video::PART == 0 {
+            let events = app.audio.as_ref().and_then(|a| a.capture.as_ref()).map_or_else(Vec::new, |c| c.events.clone());
+            let music = app.audio.as_ref().map_or(0.55, |a| a.music_volume);
+            let sound = video::mix(&events, step, music);
+            let from = video::sample_of(step - video::PART).min(sound.len());
+            let next = video::Writer::new(&part_path(step / video::PART), width, height)?;
+            std::mem::replace(&mut writer, next).finish(sound.get(from..).unwrap_or_default())?;
+            log::info!("{}: done", part_path(step / video::PART - 1).display());
+        }
         if step < total {
             if let Some(c) = app.audio.as_mut().and_then(|a| a.capture.as_mut()) {
                 c.step = step;
             }
             app.step();
+            // (a Tekken 4 wall reaction's first frame, by the video's frame: where a cut finds it)
+            for f in app.fight.iter().flat_map(|f| &f.bout.game.fight.fighters) {
+                if let Some(h) = f.t4wall.hit.filter(|h| h.frame == 0) {
+                    log::info!("video frame {step}: {}", h.anim());
+                }
+            }
         }
         // (no message on the picture: this process's own, such as the save being another window's)
         app.debug.hush();
         app.draw();
         let img = app.renderer.as_ref().context("renderer")?.capture()?;
         writer.frame(img.rgba)?;
+        encoded.store(step + 1, std::sync::atomic::Ordering::Relaxed);
     }
     let (events, music) = app.audio.as_ref().map_or((Vec::new(), 0.55), |a| (a.capture.as_ref().map_or_else(Vec::new, |c| c.events.clone()), a.music_volume));
-    let finished = writer.finish(&video::mix(&events, all, music));
+    let sound = video::mix(&events, all, music);
+    let finished = writer.finish(sound.get(video::sample_of((all - 1) / video::PART * video::PART).min(sound.len())..).unwrap_or_default());
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = reporter.join();
     finished?;
@@ -9118,6 +10033,47 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
             }
             return Ok(());
         }
+        // Tekken 4's fight (Tekken 4 the main game; --stage a Tekken 4 arena, --p1 / --p2 scripts), N frames in; its
+        // front end with `t4front`
+        Some(s @ ("t4" | "t4front")) => {
+            app.renderer = Some(r);
+            if s == "t4" {
+                app.start_t4()?;
+            } else {
+                app.start_t4_front()?;
+            }
+            for _ in 0..frames {
+                app.step();
+            }
+            for _ in 0..13 {
+                app.draw();
+            }
+            // (--shots K: K more steps, each to PATH.k.png: a side-by-side with PCSX2's frames)
+            let shots: u32 = std::env::args().skip_while(|a| a != "--shots").nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            for k in 0..shots {
+                let r = app.renderer.as_ref().context("renderer")?;
+                write_png(&Path::new(path).with_extension(format!("{k}.png")), &r.capture()?)?;
+                app.step();
+                app.draw();
+            }
+            let r = app.renderer.take().context("renderer")?;
+            write_png(Path::new(path), &r.capture()?)?;
+            if let Some(run) = &app.t4 {
+                let f = &run.fight;
+                log::info!(
+                    "t4 frame {}: moves {:?} frames {:?} health {:?} round {} wins {:?} {:?} hips {:?}",
+                    run.frame,
+                    f.fight.p.iter().map(|x| x.mv).collect::<Vec<_>>(),
+                    f.fight.p.iter().map(|x| x.frame).collect::<Vec<_>>(),
+                    f.fight.p.iter().map(|x| x.health).collect::<Vec<_>>(),
+                    f.round,
+                    f.wins,
+                    f.phase,
+                    f.hips()
+                );
+            }
+            return Ok(());
+        }
         // Tekken Tag's main menu (--keys go on from it)
         Some("ttt-menu") => app.screen = Some(Screen::Ttt(Box::new(ttt::Front::menu()))),
         // Tekken Tag's ending (--variant E, --costume N; --roll: the staff roll first), or its EMBU (--variant: the
@@ -9347,6 +10303,7 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
             c.step = i;
         }
         app.step();
+        log_in_wall(app, i);
         // (online: at the 60 Hz the other computers run at)
         if app.room.is_some() {
             std::thread::sleep(Duration::from_micros(16_667));
@@ -9355,6 +10312,15 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
     // egui lays windows out on the first frame and fades them in over a few more
     for _ in 0..13 {
         app.draw();
+    }
+    // --shots K: K more steps, each drawn to PATH.k.png (a flicker check's frames)
+    let shots: u32 = std::env::args().skip_while(|a| a != "--shots").nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    for k in 0..shots {
+        app.step();
+        log_in_wall(app, frames + u64::from(k));
+        app.draw();
+        let r = app.renderer.as_ref().context("renderer")?;
+        write_png(&Path::new(path).with_extension(format!("{k}.png")), &r.capture()?)?;
     }
     let r = app.renderer.take().context("renderer")?;
     write_png(Path::new(path), &r.capture()?)?;
@@ -9385,6 +10351,39 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
         let (a1, f1) = f.fighters[1].animation(&f.data);
         log::info!("after {frames} frames: P1 {a0}@{f0} hp {} | P2 {a1}@{f1} hp {} | {:?} | {:?} wins {:?}", hp(0), hp(1), f.state, fight.bout.phase, fight.bout.wins);
         log::info!("camera {:?} (intro {}); samples {:?}", g.camera.view, g.camera.in_intro(), g.camera_samples());
+        // (a Tekken 4 arena: each fighter's lowest node and the ground under its root, m; t4_feet's test reads them)
+        if let Some(s) = app.scene.as_ref().filter(|s| !s.ground.is_empty()) {
+            for i in 0..2 {
+                let (mut pose, place) = g.pose(i);
+                let place = kumite_game::feet::plant(&g.bodies[i], &mut pose, place, s.ground.as_chunks::<3>().0, g.shown_floor(i));
+                let feet = pose.iter().map(|m| (place * *m).w_axis.y).fold(f32::MAX, f32::min);
+                let ground = kumite_assets::ground_at(s.ground.as_chunks::<3>().0, place.w_axis.x, place.w_axis.z, 0.6);
+                let (root, floor) = (f.fighters[i].root(), f.fighters[i].floor);
+                let out = f.walls.as_ref().is_some_and(|w| w.blocked(root));
+                log::info!("feet {i}: {feet:.3} ground {ground:?} at {:.2} {:.2} floor {floor:.0} out {out}", place.w_axis.x, place.w_axis.z);
+                // (each foot's skin: its lowest vertex against the ground under that vertex, m, + floats, - sinks; and
+                // its lowest vertex over the fight's floor in the motion as it is, its own clearance)
+                let ch = &g.bodies[i].character;
+                let (own_pose, own_place) = g.pose(i);
+                for foot in ["foot_A", "foot_B"] {
+                    let Some(j) = ch.joints.iter().position(|&n| ch.nodes.get(n).is_some_and(|n| n.name == foot)) else { continue };
+                    let skinned = |skin: &[glam::Mat4]| {
+                        (ch.vertices.iter())
+                            .filter(|v| v.joints.iter().zip(v.weights).any(|(&k, w)| k as usize == j && w > 0.5))
+                            .map(|v| (0..4).map(|k| skin.get(v.joints[k] as usize).map_or(glam::Vec3::ZERO, |m| m.transform_point3(v.pos.into()) * v.weights[k])).sum::<glam::Vec3>())
+                            .collect::<Vec<_>>()
+                    };
+                    let own = skinned(&ch.skin_matrices(&own_pose, own_place)).iter().map(|p| p.y).fold(f32::MAX, f32::min) - g.shown_floor(i);
+                    let low = skinned(&ch.skin_matrices(&pose, place))
+                        .into_iter()
+                        .map(|p| (p, kumite_assets::ground_at(s.ground.as_chunks::<3>().0, p.x, p.z, p.y + 0.6).unwrap_or(0.0)))
+                        .min_by(|a, b| (a.0.y - a.1).total_cmp(&(b.0.y - b.1)));
+                    if let Some((p, gr)) = low {
+                        log::info!("sole {i} {foot}: {:.3} ground {gr:.3} gap {:.3} own {own:.3} at {:.2} {:.2}", p.y, p.y - gr, p.x, p.z);
+                    }
+                }
+            }
+        }
     }
     // a replay: where it is, and what shows (the seek's integration test compares these)
     if app.replay_view.is_some() {
@@ -9565,7 +10564,10 @@ Straight into a mode (debugging; past the menus):
 Sandbox (straight into a free fight):
   --fight                      a free fight
   --models A,B                 the two fighters' model records
+  --buttons A,B                with --screen t4: the costume buttons (1-4) each side picked with
+  --practice                   with --screen t4: as PRACTICE (P2 the dummy)
   --stage N                    the stage
+  --cpu D,S                    Tekken 4's fight: the CPU on both sides, difficulty D (0..4), stage S (0..7)
   --p1 SCRIPT, --p2 SCRIPT     scripted pads (e.g. \"f*30,n*5,1,n*40\"; @file reads one)
   --play STEP:PLAYER:ANIM,...  start moves at fight steps
   --intro V | --no-intro       the round's camera fly-in variant, or none
@@ -9603,11 +10605,12 @@ Debug and testing:
 
 Headless (no window; the save is not written):
   --shot FILE.png              render to a PNG and quit
+  --shots K                    with --shot: K more frames, each to FILE.k.png
   --frames N                   ... after N frames
   --sound-log                  ... and log the music and sounds asked for, by step
   --screen NAME                ... of a screen: title, main-menu, options, keyconfig, keyboard, select, vs,
                                practice, versus, hud, tag, grid, force (--tally), force-results, presents, ending,
-                               staff-roll, movie, embu, ttt-ending, ttt-theater, force-select, ...
+                               staff-roll, movie, embu, ttt-ending, ttt-theater, force-select, t4, ...
   --ui                         ... with the debug panel
   --size WxH                   ... of this size (default 960x720)
   --no-shadows                 ... without the fighters' shadows (the shadow test's reference)
@@ -9844,6 +10847,8 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         roll_music: None,
         embu_data: kumite_game::embu::EmbuData::load(&assets).map(Arc::new).map_err(|e| log::warn!("no attract.json embu: {e:#}")).ok(),
         embu: None,
+        t4: None,
+        t4front: None,
         ttt_ending: None,
         bowl: None,
         posers: Default::default(),
@@ -9870,6 +10875,7 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         round_time: None,
         ai_seats: [None; 4],
         stage_lights: stage_lights(&gd),
+        ko_turn: std::cell::Cell::new(0),
         scene_lights: scene_lights(&gd),
         rounds: None,
         hash_steps: 0,
@@ -9884,6 +10890,12 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         assets,
         models,
         tag_models,
+        t4_models: arg("--models").map(|_| models),
+        t4_buttons: arg("--buttons").map(|b| {
+            let v: Vec<u8> = b.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            [v.first().copied().unwrap_or(1), v.get(1).copied().unwrap_or(1)]
+        }),
+        t4_practice: flag("--practice"),
         ttt_run: None,
         stage,
         intro: if flag("--no-intro") { None } else { Some(arg("--intro").and_then(|v| v.parse().ok()).unwrap_or(0)) },
@@ -9924,6 +10936,10 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         net_linger: None,
         script: script("--p1")?,
         p2_script: script("--p2")?,
+        t4_cpu: arg("--cpu").and_then(|v| {
+            let (d, s) = v.split_once(',')?;
+            Some(kumite_sim::t4::cpu::Level { mode: 2, difficulty: d.parse().ok()?, stage: s.parse().ok()? })
+        }),
         debug,
         egui: None,
         drag: None,

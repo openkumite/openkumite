@@ -60,8 +60,9 @@ pub struct Particles<'a> {
     /// times the colour's / adding the texture times the colour, nothing cut away (drawn last).
     pub soft_alpha: &'a [StaticVertex],
     pub soft_add: &'a [StaticVertex],
-    /// More pictures' soft quads (Tekken Tag's characters' sheets): each texture's blended and added ones.
-    pub sheets: &'a [(Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>)],
+    /// More pictures' soft quads (Tekken Tag's characters' sheets): each texture's blended, added and taken-off ones
+    /// (the frame less the texture times the colour: Tekken 4's footprints).
+    pub sheets: &'a [(Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>, Vec<StaticVertex>)],
 }
 
 /// A captured frame: tightly packed RGBA8.
@@ -191,8 +192,8 @@ pub struct Camera {
     pub floor_clip: Option<[f32; 4]>,
     /// Tekken 3's floor colours per vertex ([`FloorShades`]).
     pub floor_shades: Option<FloorShades>,
-    /// An arena with walls (the extra levels): both fighters (metres) and a margin; stage surfaces above
-    /// the floor in a tube from the camera to either fighter, nearer the camera than that fighter by more than the
+    /// An arena with walls (the extra levels): both fighters (metres; on the floor they stand on) and a margin; stage
+    /// surfaces above the lower one's floor in a tube from the camera to either fighter, nearer the camera than that fighter by more than the
     /// margin, are cut away, so walls and props between the camera and the fight do not hide it.
     pub cutaway: Option<([Vec3; 2], f32)>,
     /// With the cutaway: cut everything above the floor nearer the camera than the nearer fighter (less the margin),
@@ -208,6 +209,8 @@ pub struct Camera {
     pub light: Option<StageLight>,
     /// The fighters' shadows on the floor (None: none).
     pub shadow: Option<Shadow>,
+    /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it.
+    pub env_turn: f32,
 }
 
 /// Tekken Tag's floor cells (metres): a cell shows the level of detail its square's mean depth picks (0x340408: the
@@ -265,6 +268,7 @@ impl Camera {
             scenery_cut: 0.0,
             light: None,
             shadow: None,
+            env_turn: 0.0,
         }
     }
 
@@ -332,6 +336,8 @@ struct Globals {
     // (Camera::floor_shades)
     floor_grid: [f32; 4],
     floor_shades: [[f32; 4]; 31],
+    // a Tekken 4 arena's turn in its place: cos, sin (Camera::env_turn)
+    env_turn: [f32; 4],
 }
 
 /// Eddy's grass lattice's corners at most (17 x 17).
@@ -359,6 +365,8 @@ struct Pipes {
     /// The fighters' shadows.
     shadow_pipeline: wgpu::RenderPipeline,
     floor_shadow_pipeline: wgpu::RenderPipeline,
+    /// [`Self::floor_shadow_pipeline`] without writing depth: a Tekken 4 arena's blended floors (`shadowed`, 9).
+    blended_shadow_pipeline: wgpu::RenderPipeline,
     /// Force's blob shadows: the floor darkened (the original hardware's subtraction).
     blob_pipeline: wgpu::RenderPipeline,
     static_pipeline: wgpu::RenderPipeline,
@@ -367,6 +375,8 @@ struct Pipes {
     sky_pipeline: wgpu::RenderPipeline,
     /// The drum with depth (`Camera::sky_depth`).
     sky_depth_pipeline: wgpu::RenderPipeline,
+    /// ... a hair nearer where it slopes away (a Tekken 4 effect node's opaque layer, blend 12).
+    sky_depth_biased: wgpu::RenderPipeline,
     /// The stage's added and multiplying strips: on the floor (vs_static) and on the model (vs_sky), each kind.
     stage_blends: Vec<wgpu::RenderPipeline>,
     backdrop_pipeline: wgpu::RenderPipeline,
@@ -376,6 +386,7 @@ struct Pipes {
     particle_add: wgpu::RenderPipeline,
     soft_alpha: wgpu::RenderPipeline,
     soft_add: wgpu::RenderPipeline,
+    soft_sub: wgpu::RenderPipeline,
     /// Anti-aliased: the resolved picture drawn back into the samples (after the HUD under the fighters).
     reload: wgpu::RenderPipeline,
 }
@@ -493,7 +504,10 @@ pub struct StaticMesh {
     sorted: Option<(Vec<Vec3>, Vec<[u32; 3]>)>,
     /// 0 drawn over what is behind it; 1 added to it, 2 multiplying it, 3 blended over it (Tekken Tag's lights and
     /// gloss, its painted shadows, its fades: drawn after the stage, depth-tested, never written); 4 its texels of full
-    /// alpha drawn with the stage, the others blended with the strips (Tekken Tag's grass).
+    /// alpha drawn with the stage, the others blended with the strips (Tekken Tag's grass); 6 only the shadows'
+    /// darkening (`shadowed`), 9 the same, its depth not written; 7 drawn first, without depth (a Tekken 4 underlay); 10 only its alpha into the frame's,
+    /// 11 added by the frame's alpha (a Tekken 4 mask and the pass reading it: after all the strips, in their order);
+    /// 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer).
     blend: u8,
     /// A sky mesh drawn after the stage's strips, as the PS2 draws an arena's objects after the arena (0x3D10D0
     /// after 0x3DE6C0): its painted shadows do not darken them.
@@ -501,6 +515,12 @@ pub struct StaticMesh {
     /// A sky mesh drawn before the floor and the stage, without depth: an arcade stage's helicopter, whose own
     /// ordering table the game links behind the floor's (0x801E2B28: entry 1022).
     first: bool,
+    /// A sky mesh the fighters' shadow picture darkens, as the floor (a Tekken 4 arena's floors, blend 6: drawn only
+    /// so).
+    shadowed: bool,
+    /// A Tekken 4 arena's: its strips drawn with a depth bias (passes over the faces they cover), its triangles in
+    /// their own order (as t4conv's gallery draws a mesh; sorted, near-coplanar layers swap places as the camera moves).
+    t4: bool,
     /// Level (its height under a hundredth of its width): an added one is light cast on a floor, not a lamp, and
     /// does not glow.
     flat: bool,
@@ -535,6 +555,16 @@ impl StaticMesh {
     /// The mesh as one added to (1) or multiplying (2) what is behind it.
     pub fn blended(self, blend: u8) -> Self {
         Self { blend, ..self }
+    }
+
+    /// The mesh darkened by the fighters' shadow picture (`shadowed`).
+    pub fn shadowed(self, shadowed: bool) -> Self {
+        Self { shadowed, ..self }
+    }
+
+    /// A Tekken 4 arena's mesh (`t4`).
+    pub fn t4(self, t4: bool) -> Self {
+        Self { t4, ..self }
     }
 
     /// The mesh drawn after the stage's strips (`late`).
@@ -940,15 +970,16 @@ impl Renderer {
             let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
             let static_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<StaticVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &static_attrs }];
             let line_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LineVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &line_attrs }];
-            let make = |label: &str,
-                        layout: &wgpu::PipelineLayout,
-                        vs: &str,
-                        fs: &str,
-                        buffers: &[wgpu::VertexBufferLayout],
-                        depth_write: bool,
-                        depth_compare: wgpu::CompareFunction,
-                        topology: wgpu::PrimitiveTopology,
-                        blend: Option<wgpu::BlendState>| {
+            let make_with = |label: &str,
+                             layout: &wgpu::PipelineLayout,
+                             vs: &str,
+                             fs: &str,
+                             buffers: &[wgpu::VertexBufferLayout],
+                             depth_write: bool,
+                             depth_compare: wgpu::CompareFunction,
+                             topology: wgpu::PrimitiveTopology,
+                             blend: Option<wgpu::BlendState>,
+                             bias: wgpu::DepthBiasState| {
                 // anti-aliased, the cut-outs' edges as coverage (the alpha itself not written); not the backdrops'
                 // (fs_unlit: their half-transparent texels' edges would show as lines)
                 let coverage = samples > 1 && matches!(fs, "fs_lit" | "fs_static");
@@ -957,13 +988,7 @@ impl Renderer {
                     layout: Some(layout),
                     vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
                     primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(depth_write),
-                        depth_compare: Some(depth_compare),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
+                    depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil: Default::default(), bias }),
                     multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -975,6 +1000,15 @@ impl Renderer {
                     cache: None,
                 })
             };
+            let make = |label: &str,
+                        layout: &wgpu::PipelineLayout,
+                        vs: &str,
+                        fs: &str,
+                        buffers: &[wgpu::VertexBufferLayout],
+                        depth_write: bool,
+                        depth_compare: wgpu::CompareFunction,
+                        topology: wgpu::PrimitiveTopology,
+                        blend: Option<wgpu::BlendState>| make_with(label, layout, vs, fs, buffers, depth_write, depth_compare, topology, blend, Default::default());
             let skinned_pipeline = make("skinned", &skinned_layout, "vs_skinned", "fs_lit", &skin_vb, true, Less, tri, None);
             let keep_alpha = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
             let times_alpha = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
@@ -999,6 +1033,8 @@ impl Renderer {
                 make("static fringe", &static_layout, "vs_static", "fs_static_fringe", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: blend.color, alpha: keep_alpha }));
             let sky_pipeline = make("sky", &static_layout, "vs_sky", "fs_unlit", &static_vb, false, Always, tri, None);
             let sky_depth_pipeline = make("sky depth", &static_layout, "vs_sky", "fs_unlit", &static_vb, true, Less, tri, None);
+            let sky_depth_biased =
+                make_with("sky depth", &static_layout, "vs_sky", "fs_unlit", &static_vb, true, Less, tri, None, wgpu::DepthBiasState { constant: 0, slope_scale: -0.25, clamp: 0.0 });
             // (what is drawn kept as it is: the blends' alpha)
             let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
             let backdrop_pipeline = make("backdrop", &static_layout, "vs_backdrop", "fs_unlit", &static_vb, false, Always, tri, None);
@@ -1011,6 +1047,8 @@ impl Renderer {
             let particle_add = make("particles add", &static_layout, "vs_particle", "fs_particle_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
             let soft_alpha = make("particles soft alpha", &static_layout, "vs_particle", "fs_particle_soft_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
             let soft_add = make("particles soft add", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
+            let taken = wgpu::BlendComponent { operation: wgpu::BlendOperation::ReverseSubtract, ..add };
+            let soft_sub = make("particles soft sub", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: taken, alpha: keep }));
             // shadows: opaque, depth-tested against the stage (the original sorts them behind what stands nearer), never
             // written
             let shade = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
@@ -1022,6 +1060,33 @@ impl Renderer {
                     [("fs_stage_add", add), ("fs_stage_shade", shade), ("fs_stage_blend", wgpu::BlendState::ALPHA_BLENDING.color)]
                         .map(|(fs, c)| make("stage strips", &static_layout, vs, fs, &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color: c, alpha: keep })))
                 })
+                .chain(
+                    // (a Tekken 4 mask: only its alpha into the frame's; then the pass weighted by it, Cs x Ad + Cd)
+                    // (then the mask's alpha back to 1)
+                    [
+                        ("fs_stage_blend", wgpu::BlendFactor::Zero, wgpu::BlendFactor::One, wgpu::BlendComponent::REPLACE),
+                        ("fs_stage_blend", wgpu::BlendFactor::DstAlpha, wgpu::BlendFactor::One, keep),
+                        ("fs_alpha_one", wgpu::BlendFactor::Zero, wgpu::BlendFactor::One, wgpu::BlendComponent::REPLACE),
+                    ]
+                    .map(|(fs, src, dst, alpha)| {
+                        let color = wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+                        make("stage masks", &static_layout, "vs_sky", fs, &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color, alpha }))
+                    }),
+                )
+                .chain(
+                    // (a Tekken 4 arena's passes nearer by a hair where they slope away, as the gallery's polygon offset:
+                    // layers t4conv laid apart by fractions of a mm, of other triangles than the face under them, do not
+                    // fight it; a quarter of the slope, so a frame 1 mm before a pass still covers it (Mall's screens))
+                    [("fs_stage_add", add), ("fs_stage_shade", shade), ("fs_stage_blend", wgpu::BlendState::ALPHA_BLENDING.color)].map(|(fs, c)| {
+                        let bias = wgpu::DepthBiasState { constant: 0, slope_scale: -0.25, clamp: 0.0 };
+                        make_with("stage strips", &static_layout, "vs_sky", fs, &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color: c, alpha: keep }), bias)
+                    }),
+                )
+                .chain(std::iter::once({
+                    // (a Tekken 4 alpha pass blended by the masks' alpha: Cs x Ad + Cd x (1 - Ad))
+                    let color = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::DstAlpha, dst_factor: wgpu::BlendFactor::OneMinusDstAlpha, operation: wgpu::BlendOperation::Add };
+                    make("stage masks", &static_layout, "vs_sky", "fs_stage_blend", &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color, alpha: keep }))
+                }))
                 .collect();
             let shadow_pipeline = make("shadows", &skinned_layout, "vs_shadow", "fs_shadow", &skin_vb, false, Less, tri, None);
             // the frame times a fragment's factor (the floor's shadow, the blobs)
@@ -1030,6 +1095,8 @@ impl Renderer {
             // the wall's reflection in the floor) does not take the factor again, the floor darkened once
             // (x 1 - alpha) as on the PS2
             let floor_shadow_pipeline = make("floor shadow", &static_layout, "vs_floor_shadow", "fs_floor_shadow", &static_vb, true, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
+            let blended_shadow_pipeline =
+                make("blended floor shadow", &static_layout, "vs_floor_shadow", "fs_floor_shadow", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
             // blobs: the frame times the fragment's factor
             let blob_pipeline = make("blob shadows", &static_layout, "vs_world", "fs_blob", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
             // anti-aliased: the picture so far (with the HUD drawn under the fighters) back into the samples
@@ -1054,12 +1121,14 @@ impl Renderer {
                 skinned_blend_pipelines,
                 shadow_pipeline,
                 floor_shadow_pipeline,
+                blended_shadow_pipeline,
                 blob_pipeline,
                 static_pipeline,
                 static_z_pipeline,
                 static_fringe_pipeline,
                 sky_pipeline,
                 sky_depth_pipeline,
+                sky_depth_biased,
                 stage_blends,
                 backdrop_pipeline,
                 negative_pipeline,
@@ -1068,6 +1137,7 @@ impl Renderer {
                 particle_add,
                 soft_alpha,
                 soft_add,
+                soft_sub,
                 reload,
             }
         };
@@ -1493,7 +1563,7 @@ impl Renderer {
     /// A character's GPU model: `indices` from `blend_from` on are its blended primitives': multiplying ones to
     /// `layers[0]`, additive ones to `layers[1]`, then ordinary ones (`kumite_assets::Character::layers`).
     pub fn skinned(&self, vertices: &[SkinVertex], indices: &[u32], blend_from: usize, layers: [usize; 2], texture: Arc<Texture>) -> SkinnedModel {
-        let vbuf = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX);
+        let vbuf = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let ibuf = self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX);
         let bones = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bones"),
@@ -1529,6 +1599,14 @@ impl Renderer {
     pub fn set_fill(&self, model: &SkinnedModel, fill: Option<(Vec3, Vec3)>) {
         let m = fill.map_or(Mat4::ZERO, |(toward, colour)| Mat4::from_cols(toward.extend(0.0), colour.extend(1.0), glam::Vec4::ZERO, glam::Vec4::ZERO));
         self.queue.write_buffer(&model.bones, ((MAX_BONES - 1) * 64) as u64, bytemuck::bytes_of(&m));
+    }
+
+    /// A skinned model's vertices from `first` on replaced (a Tekken 4 cloth's, moved each step); past its end: none.
+    pub fn update_vertices(&self, model: &SkinnedModel, first: usize, vertices: &[SkinVertex]) {
+        let (at, size) = ((first * std::mem::size_of::<SkinVertex>()) as u64, std::mem::size_of_val(vertices) as u64);
+        if at + size <= model.vbuf.size() {
+            self.queue.write_buffer(&model.vbuf, at, bytemuck::cast_slice(vertices));
+        }
     }
 
     /// Skinning matrices (joint world × inverse bind, including the fighter's placement), index = joint (the last
@@ -1582,6 +1660,8 @@ impl Renderer {
             blend: 0,
             late: false,
             first: false,
+            shadowed: false,
+            t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
         }
@@ -1601,6 +1681,8 @@ impl Renderer {
             blend: 0,
             late: false,
             first: false,
+            shadowed: false,
+            t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
         }
@@ -1614,12 +1696,18 @@ impl Renderer {
     }
 
     /// A sorted mesh's triangles far to near under `view_proj` (stable: ties keep their order).
-    fn sort_mesh(&self, m: &StaticMesh, view_proj: Mat4, cull: bool) {
+    fn sort_mesh(&self, m: &StaticMesh, view_proj: Mat4, cull: bool, eye: Vec3) {
         let Some((pos, tris)) = &m.sorted else { return };
         let clip: Vec<glam::Vec4> = pos.iter().map(|p| view_proj * p.extend(1.0)).collect();
         // the original hardware's NCLIP: a panel seen from behind (reversed on screen) is not drawn, so from outside
         // the drum its near side does not cover the far one
         let facing = |t: &[u32; 3]| {
+            // (a Tekken 4 arena's: by the eye's side of the face, as the gallery's GPU culls; on the screen, a face
+            // reaching behind the eye would keep both its sides and add its passes twice)
+            if cull && m.t4 {
+                let [a, b, c] = t.map(|i| pos[i as usize]);
+                return (b - a).cross(c - a).dot(eye - a) >= 0.0;
+            }
             let [a, b, c] = t.map(|i| clip[i as usize]);
             if !cull || a.w <= 0.0 || b.w <= 0.0 || c.w <= 0.0 {
                 return true;
@@ -1628,7 +1716,9 @@ impl Renderer {
             (b - a).perp_dot(c - a) >= 0.0
         };
         let mut order: Vec<(f32, [u32; 3])> = tris.iter().filter(|t| facing(t)).map(|t| (t.iter().map(|&i| clip[i as usize].w).sum::<f32>(), *t)).collect();
-        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if !m.t4 {
+            order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        }
         let mut indices: Vec<u32> = order.into_iter().flat_map(|(_, t)| t).collect();
         // (culled ones: degenerate triangles in their places)
         indices.resize(m.count as usize, 0);
@@ -1659,7 +1749,7 @@ impl Renderer {
         let sky_view_proj = proj * Mat4::from_scale(Vec3::new(1.0, cam.sky_y_scale, 1.0)) * view * cam.sky;
         // the drum's panels in the order the game's ordering table draws them: far first
         for m in sky {
-            self.sort_mesh(m, sky_view_proj, cam.sky_cull);
+            self.sort_mesh(m, sky_view_proj, cam.sky_cull, cam.sky.inverse().transform_point3(cam.eye));
         }
         // Tekken Tag's shadows: their darkening, when there are some to draw
         let map_shadow = cam.shadow.filter(|s| s.toward.y > 0.01).and_then(|s| s.alpha);
@@ -1732,6 +1822,7 @@ impl Renderer {
             enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
+            env_turn: [cam.env_turn.cos(), cam.env_turn.sin(), 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -1836,6 +1927,7 @@ impl Renderer {
                 "alpha" => &pipes.particle_alpha,
                 "add" => &pipes.particle_add,
                 "soft_alpha" => &pipes.soft_alpha,
+                "soft_sub" => &pipes.soft_sub,
                 _ => &pipes.soft_add,
             };
             list.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (pipe(k), self.buffer(bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX), v.len() as u32)).collect()
@@ -1844,7 +1936,7 @@ impl Renderer {
         let particle_bufs: Vec<(&Texture, Vec<(&wgpu::RenderPipeline, wgpu::Buffer, u32)>)> = particles
             .map(|p| {
                 let mut out = vec![(p.texture, bufs(vec![("alpha", p.alpha), ("add", p.additive), ("soft_alpha", p.soft_alpha), ("soft_add", p.soft_add)]))];
-                out.extend(p.sheets.iter().map(|(t, a, b)| (&**t, bufs(vec![("soft_alpha", a), ("soft_add", b)]))));
+                out.extend(p.sheets.iter().map(|(t, a, b, c)| (&**t, bufs(vec![("soft_alpha", a), ("soft_add", b), ("soft_sub", c)]))));
                 out
             })
             .unwrap_or_default();
@@ -1941,12 +2033,21 @@ impl Renderer {
             }
             // the drum goes after the floor without depth (the game's OT 1010 vs 1021), or first on the stage
             // stages.json names; a model with depth after the floor, against its depth
+            // (a Tekken 4 underlay first, without depth: the floors drawn after cover it)
+            pass.set_pipeline(&pipes.sky_pipeline);
+            for m in sky.iter().filter(|m| m.blend == 7) {
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+            }
             let drum = if sky_depth { &pipes.sky_depth_pipeline } else { &pipes.sky_pipeline };
             let order = if cam.sky_first { [(drum, sky), (&pipes.static_pipeline, statics)] } else { [(&pipes.static_pipeline, statics), (drum, sky)] };
             for (pipeline, meshes) in order {
                 // (the grass's full texels: a sky mesh's cut as the drum's)
                 let full = if std::ptr::eq(pipeline, &pipes.static_pipeline) { &pipes.static_z_pipeline } else { pipeline };
-                for (blend, pipeline) in [(0, pipeline), (5, pipeline), (4, full)] {
+                for (blend, pipeline) in [(0, pipeline), (5, pipeline), (4, full), (12, &pipes.sky_depth_biased)] {
                     pass.set_pipeline(pipeline);
                     for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first) {
                         let group = match (m.blend, &self.previous) {
@@ -1972,7 +2073,11 @@ impl Renderer {
         // (then the late meshes: opaque with the stage's depth, then their own strips)
         let late = sky.iter().filter(|m| m.late);
         let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
-        let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).collect();
+        // (then a Tekken 4 arena's masks and the passes reading them, in their order)
+        let masked = sky.iter().filter(|m| matches!(m.blend, 10 | 11 | 13)).map(|m| (3, *m));
+        // (and the frame's alpha under the masks 1 again: what draws later reads it)
+        let masked = masked.chain(sky.iter().filter(|m| m.blend == 10).map(|m| (9, *m)));
+        let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).chain(masked).collect();
         if !strips.is_empty() {
             let mut pass = begin(&mut enc, ("stage strips", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
             pass.set_bind_group(0, &self.globals_group, &[]);
@@ -1983,6 +2088,10 @@ impl Renderer {
                     // the grass's other texels (a sky mesh's were cut with the drum)
                     (0, 4) => Some(&pipes.static_fringe_pipeline),
                     (_, 4) => None,
+                    (9, _) => pipes.stage_blends.get(8),
+                    (3, 1..=3) if m.t4 => pipes.stage_blends.get(8 + usize::from(m.blend)),
+                    (_, 10 | 11) => pipes.stage_blends.get(usize::from(m.blend) - 4),
+                    (_, 13) => pipes.stage_blends.get(12),
                     _ => pipes.stage_blends.get(base + usize::from(m.blend) - 1),
                 };
                 let Some(pipeline) = pipeline else { continue };
@@ -2103,7 +2212,16 @@ impl Renderer {
                 pass.set_pipeline(&pipes.floor_shadow_pipeline);
                 pass.set_bind_group(1, &self.shadow_map_group, &[]);
                 // (a mesh wholly off the picture would only be multiplied by 1: #418, 5616 meshes on stage 0)
-                for m in statics.iter().filter(|m| !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map)) {
+                // (and a Tekken 4 arena's floors, `shadowed`: the solid ones' overlapping layers darkened once, by the
+                // depth; the blended ones (9) after, their depth not written)
+                for m in statics.iter().filter(|m| !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map)).chain(sky.iter().filter(|m| m.shadowed && m.blend != 9)) {
+                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    stats.draw_calls += 1;
+                }
+                pass.set_pipeline(&pipes.blended_shadow_pipeline);
+                for m in sky.iter().filter(|m| m.shadowed && m.blend == 9) {
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, 0..1);

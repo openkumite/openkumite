@@ -17,6 +17,8 @@ pub mod dialect;
 pub mod input;
 pub mod melee;
 pub mod objects;
+pub mod t4;
+pub mod t4wall;
 
 use anyhow::{Context, Result};
 use data::{Bank, Cancel, CancelKind, Move, MoveRef, Moveset, PushbackCurve, Reactions, Shared};
@@ -696,6 +698,8 @@ pub struct Fighter {
     pub started_with: Option<u32>,
     /// Root height of the current animation frame (game units), for juggles.
     pub anim_root_y: f32,
+    /// A Tekken 4 arena's floor under the root (game units, [`Floor`]): the fight's heights stand on it.
+    pub floor: f32,
     /// The root's height last frame and its downward speed (0x80040A0C, +0x3C8): a pop is cut by it.
     last_height: f32,
     pub root_fall: f32,
@@ -797,6 +801,8 @@ pub struct Fighter {
     /// the hits) for the next frame's moves to commit, so the struck one shows its old move and place on the frame of
     /// the hit, and the CPUs (their input after the sounds, 0x36C4C0) see it in them.
     before_reaction: Option<Box<Fighter>>,
+    /// A Tekken 4 arena's wall reaction ([`t4wall`]).
+    pub t4wall: t4wall::State,
 }
 
 /// Facing angles in game units (u16 turn = 0x10000), as the actor keeps them (0x80043A94): `off` (+0x2E) the
@@ -873,6 +879,7 @@ impl Fighter {
             escape: None,
             started_with: None,
             anim_root_y: 0.0,
+            floor: 0.0,
             last_height: 0.0,
             root_fall: 0.0,
             deal_damage: None,
@@ -919,6 +926,7 @@ impl Fighter {
             shown_height: 0,
             reacting: false,
             before_reaction: None,
+            t4wall: t4wall::State::default(),
         };
         f.current = f.resolve(neutral).unwrap_or(f.current);
         f
@@ -995,6 +1003,9 @@ impl Fighter {
 
     /// The glTF animation and frame to display (0-based).
     pub fn animation<'a>(&'a self, gd: &'a GameData) -> (&'a str, u32) {
+        if let Some(h) = &self.t4wall.hit {
+            return (h.anim(), h.frame);
+        }
         let (c, f) = self.shown_move();
         let m = self.moves(gd, c.bank).moves.get(c.index).unwrap_or_else(|| self.current_move(gd));
         (&m.anim, f.saturating_sub(1))
@@ -1863,7 +1874,10 @@ impl Fighter {
 
     /// Where the fighter's root is drawn and its attacks originate: position + current root-motion offset.
     pub fn root(&self) -> Vec3 {
-        self.position + self.offset
+        if self.floor == 0.0 {
+            return self.position + self.offset;
+        }
+        self.position + self.offset + Vec3::Y * self.floor
     }
 
     /// Tekken Tag's move rules (`GameData::tag_moves`) for its own fighters; Tekken 3's crossover fighters (bodies 34
@@ -2392,6 +2406,9 @@ impl Fighter {
         self.effects.clear();
         self.input.update(pad, facing_right);
         self.on_right = !facing_right;
+        if self.t4_wall_step(&|n, f| anims.root(n, f, false, false)) {
+            return;
+        }
         self.commits_root = self.current_move(gd).flags24.raw & 0x1000_0000 != 0;
         // hit-stop: the move is frozen (input is still read, so presses are not lost); a juggle flight goes on,
         // except in a hold (+0x76) against the last boss's move set (0x8003F248)
@@ -3089,6 +3106,8 @@ pub struct Fight {
     pub coop: Option<Box<melee::Melee>>,
     /// An arena with walls (OpenKumite's extra levels): the fighters stay on its free cells.
     pub walls: Option<Arc<Walls>>,
+    /// A Tekken 4 arena's floor (its UNDNEW polygons): each fighter stands on it ([`Fighter::floor`]).
+    pub floor: Option<Arc<Floor>>,
     /// Where the player turns while no one is there to fight (fighter 1 and the extra out of play): Force's
     /// way on through the stage.
     pub idle_target: Option<Vec3>,
@@ -3111,6 +3130,9 @@ pub struct Walls {
     pub size: [usize; 2],
     /// Row-major, one bit a cell (least significant first), set = blocked.
     pub rows: Vec<Vec<u8>>,
+    /// A Tekken 4 arena's walls at the fighters' height ([`t4wall`]): each one's ends x, z to x, z and its outward
+    /// normal x, z (m); empty elsewhere.
+    pub segments: Vec<[f32; 6]>,
 }
 
 impl Walls {
@@ -3123,6 +3145,72 @@ impl Walls {
         }
         let (x, z) = (x as usize, z as usize);
         self.rows.get(z).and_then(|r| r.get(x / 8)).is_none_or(|b| b >> (x % 8) & 1 != 0)
+    }
+}
+
+/// A Tekken 4 arena's floor (game units, up positive): its polygons turned up, as triangles.
+#[derive(Clone, Debug, Default)]
+pub struct Floor {
+    pub triangles: Vec<[Vec3; 3]>,
+    /// Its polygons of group flag 0x2000 (the bands along the walls; any height): the fight camera rises while both
+    /// fighters stand over them (0x2188E4: the floor lookup 0x18A228 on list 2, 0x2148D8's flag 0x2000 groups).
+    pub rise: Vec<[Vec3; 3]>,
+    /// Its wet polygons (group flag 0x400) and the water's surface over them (flag 0x1000): drawing only.
+    pub wet: Vec<[Vec3; 3]>,
+    pub water: Vec<[Vec3; 3]>,
+}
+
+/// Triangle `t`'s height under `p` (x, z), if p is over it.
+fn height_at(&[a, b, c]: &[Vec3; 3], p: Vec3) -> Option<f32> {
+    let (ex, ez, fx, fz, gx, gz) = (b.x - a.x, b.z - a.z, c.x - a.x, c.z - a.z, p.x - a.x, p.z - a.z);
+    let d = ex * fz - ez * fx;
+    let (v, w) = ((gx * fz - gz * fx) / d, (ex * gz - ez * gx) / d);
+    (d != 0.0 && v >= 0.0 && w >= 0.0 && v + w <= 1.0).then_some(a.y + v * (b.y - a.y) + w * (c.y - a.y))
+}
+
+impl Floor {
+    /// The water's surface over `p` (x, z) where the floor under it is wet (0x187808's 0x400 test, 0x18A228 on the
+    /// flag 0x1000 polygons: their highest); None on a dry floor.
+    pub fn water(&self, p: Vec3) -> Option<f32> {
+        if !self.wet.iter().any(|t| height_at(t, p).is_some()) {
+            return None;
+        }
+        self.water.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
+    }
+
+    /// Whether `p` (x, z) lies over one of [`Floor::rise`]'s polygons.
+    pub fn over_rise(&self, p: Vec3) -> bool {
+        self.rise.iter().any(|&[a, b, c]| {
+            let (ex, ez, fx, fz, gx, gz) = (b.x - a.x, b.z - a.z, c.x - a.x, c.z - a.z, p.x - a.x, p.z - a.z);
+            let d = ex * fz - ez * fx;
+            let (v, w) = ((gx * fz - gz * fx) / d, (ex * gz - ez * gx) / d);
+            d != 0.0 && v >= 0.0 && w >= 0.0 && v + w <= 1.0
+        })
+    }
+
+    /// The highest triangle's height under `p` (x, z) not over `was` + a step (0.6 m: a ledge higher is not climbed);
+    /// `was` when none.
+    /// shortcut: the step and the snap onto a lower floor are ours; upgrade: Tekken 4's rule traced in PCSX2.
+    pub fn under(&self, p: Vec3, was: f32) -> f32 {
+        let up = was + 600.0;
+        let mut best: Option<f32> = None;
+        for &[a, b, c] in &self.triangles {
+            // (its barycentric weights at p, the height they give)
+            let (ex, ez, fx, fz, gx, gz) = (b.x - a.x, b.z - a.z, c.x - a.x, c.z - a.z, p.x - a.x, p.z - a.z);
+            let d = ex * fz - ez * fx;
+            if d == 0.0 {
+                continue;
+            }
+            let (v, w) = ((gx * fz - gz * fx) / d, (ex * gz - ez * gx) / d);
+            if v < 0.0 || w < 0.0 || v + w > 1.0 {
+                continue;
+            }
+            let y = a.y + v * (b.y - a.y) + w * (c.y - a.y);
+            if y <= up && best.is_none_or(|h| y > h) {
+                best = Some(y);
+            }
+        }
+        best.unwrap_or(was)
     }
 }
 
@@ -3420,6 +3508,7 @@ impl Fight {
             partner: None,
             coop: None,
             walls: None,
+            floor: None,
             idle_target: None,
             teams: None,
             objects: objects::Objects::default(),
@@ -3991,6 +4080,21 @@ impl Fight {
         if self.keep_off_walls(roots_before) && self.link.is_none() && pair {
             self.separate(bodies.each_ref());
             self.keep_off_walls(roots_before);
+        }
+        // a Tekken 4 arena: each one on its floor, under its root as it now stands
+        if let Some(floor) = self.floor.clone() {
+            for k in 0..self.actor_count() {
+                if let Some(f) = self.actor_mut(k) {
+                    f.floor = floor.under(f.position + f.offset, f.floor);
+                }
+            }
+        }
+        // a Tekken 4 arena's walls: a reaction against one plays Tekken 4's wall reaction
+        if let Some(w) = self.walls.clone().filter(|w| !w.segments.is_empty()) {
+            for (i, a) in anims.iter().enumerate() {
+                let struck = self.hits.iter().any(|h| h.victim == i && !h.blocked);
+                self.fighters[i].t4_wall(&w, struck, self.frame, &|n, f| a.root(n, f, false, false));
+            }
         }
         // (Tekken 3's fights but Ball's and Force's: after the push and the hit pass, 0x8002B1F4)
         if !gd.tag_moves && self.extra.is_none() && self.ball.is_none() && pair {
@@ -5122,6 +5226,27 @@ mod tests {
             let d = laser_sweep(head, 0.0, k, 160, 800).1 - start;
             assert!(d.x.abs() < 1024.0 && d.z.abs() < 1024.0 && d.y == 6400.0, "{k} {d}");
         }
+    }
+
+    /// A Tekken 4 floor: a ramp up to a 300 mm step, a 900 mm ledge past it, nothing beyond.
+    #[test]
+    fn a_tekken4_floor_takes_ramps_and_steps_not_ledges() {
+        let quad = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            let (a, b, c, d) = (Vec3::new(x0, y0, -1e4), Vec3::new(x1, y1, -1e4), Vec3::new(x1, y1, 1e4), Vec3::new(x0, y0, 1e4));
+            [[a, b, c], [a, c, d]]
+        };
+        let floor =
+            Floor { triangles: [quad(-1e4, 0.0, 0.0, 0.0), quad(0.0, 1000.0, 0.0, 300.0), quad(1000.0, 2000.0, 300.0, 300.0), quad(1500.0, 2000.0, 1200.0, 1200.0)].concat(), ..Floor::default() };
+        let at = |x: f32, was: f32| floor.under(Vec3::new(x, 0.0, 0.0), was);
+        assert_eq!((at(-500.0, 0.0), at(500.0, 0.0), at(1200.0, 150.0)), (0.0, 150.0, 300.0));
+        // (the ledge 900 mm over the step is not climbed; off the floor the height stays)
+        assert_eq!((at(1800.0, 300.0), at(1800.0, 1200.0), at(3000.0, 300.0)), (300.0, 1200.0, 300.0));
+        // (the camera's rise bands: any height, x and z only)
+        let floor = Floor { rise: quad(1500.0, 2000.0, 5000.0, 5000.0).to_vec(), ..floor };
+        assert_eq!([1600.0, 1400.0, 2100.0].map(|x| floor.over_rise(Vec3::new(x, 0.0, 30.0))), [true, false, false]);
+        // (the water over the wet floor only: a 160 mm stream over x 0..1000)
+        let floor = Floor { wet: quad(0.0, 1000.0, 0.0, 300.0).to_vec(), water: quad(-1e4, 1e4, 160.0, 160.0).to_vec(), ..floor };
+        assert_eq!([-500.0, 500.0].map(|x| floor.water(Vec3::new(x, 0.0, 0.0))), [None, Some(160.0)]);
     }
 
     #[test]
