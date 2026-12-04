@@ -182,6 +182,13 @@ pub struct T4Fight {
     pub round: u32,
     pub wins: [u32; 2],
     pub clock: u32,
+    /// The rounds to win ([`ROUNDS_TO_WIN`]; SURVIVAL's one), full health +0x6C0 by the mode (0x1972D8) and each side's
+    /// health at the fight's start (+0x6C4 carried over, 0x1989D8).
+    pub rounds_to_win: u32,
+    pub max_health: i32,
+    pub start_health: [i32; 2],
+    /// Each side's health as the last round ended (its K.O. or time up), before the result puts both back.
+    pub ended: [i32; 2],
     /// The fight camera's rise (0x2188E4, 0..60).
     rise: u8,
     /// The pack's root, the fight UI (`t4/ui/hud.json`'s `banners`), the global SE by id (`t4/sound/se.json`: path,
@@ -394,6 +401,10 @@ impl T4Fight {
             round: 1,
             wins: [0; 2],
             clock: ROUND_FRAMES,
+            rounds_to_win: ROUNDS_TO_WIN,
+            max_health: kumite_sim::t4::HEALTH,
+            start_health: [kumite_sim::t4::HEALTH; 2],
+            ended: [0; 2],
             rise: 0,
             root: PathBuf::new(),
             ui: Value::Null,
@@ -474,6 +485,10 @@ impl T4Fight {
     fn start_fight(&self) -> Fight {
         let mut f = self.start_at(self.start_root(), self.facing, START);
         self.on_spots(&mut f);
+        // (0x1989D8: the carried health, 0 or past full health full)
+        for (p, h) in f.p.iter_mut().zip(self.start_health) {
+            p.health = if (1..=self.max_health).contains(&h) { h } else { self.max_health };
+        }
         f
     }
 
@@ -713,7 +728,7 @@ impl T4Fight {
         let held = match self.phase {
             // (behind CONTINUE? too: the loser stays down through the count, PCSX2 story t4eng11 ksheet)
             Phase::Won(_) => true,
-            Phase::Result(Some(w), n) => self.wins[w] >= ROUNDS_TO_WIN && n >= self.list(w).motions.get(&self.list(w).motion_of(self.fight.p[w].mv)).map_or(u32::MAX, |m| m.frames),
+            Phase::Result(Some(w), n) => self.wins[w] >= self.rounds_to_win && n >= self.list(w).motions.get(&self.list(w).motion_of(self.fight.p[w].mv)).map_or(u32::MAX, |m| m.frames),
             _ => false,
         };
         if !matches!(self.phase, Phase::Replay(..)) && !held {
@@ -880,7 +895,7 @@ impl T4Fight {
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
-            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= ROUNDS_TO_WIN => w == k,
+            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win => w == k,
             _ => true,
         }
     }
@@ -1082,7 +1097,7 @@ impl T4Fight {
                 Phase::Start(0)
             }
             Phase::Start(n) => {
-                let last = 2 * ROUNDS_TO_WIN - 1;
+                let last = 2 * self.rounds_to_win - 1;
                 if n == t("round_voice") {
                     let v = if self.round == last { self.ui["voices"]["final_round"].as_u64() } else { self.ui["voices"]["round_base"].as_u64().map(|b| b + u64::from(self.round) - 1) };
                     v.into_iter().for_each(|v| self.say(v));
@@ -1111,7 +1126,7 @@ impl T4Fight {
                 self.clock = self.clock.saturating_sub(1);
                 // the K.O. table 0x30B998: 0 K.O., 1 TIME UP, 2 DOUBLE K.O., 3 PERFECT (the winner untouched)
                 // shortcut: GREAT (4) is never picked: its rule is not traced
-                let ko = |w: usize| if health[w] >= kumite_sim::t4::HEALTH { 3 } else { 0 };
+                let ko = |w: usize| if health[w] >= self.max_health { 3 } else { 0 };
                 match (health[0] <= 0, health[1] <= 0) {
                     (true, true) => Phase::Over(None, 2, 0),
                     (false, true) => Phase::Over(Some(0), ko(0), 0),
@@ -1127,6 +1142,7 @@ impl T4Fight {
                     if let Some(w) = w {
                         self.wins[w] += 1;
                     }
+                    self.ended = health;
                     log::info!("Tekken 4 round {} over: winner {w:?}, health {health:?}, {} s left", self.round, self.clock / 60);
                     e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
                     e["se"].as_u64().into_iter().for_each(|v| self.se(v));
@@ -1148,7 +1164,7 @@ impl T4Fight {
             Phase::Replay(w, n) if (n as usize + 1) < 2 * self.history.len() => Phase::Replay(w, n + 1),
             Phase::Replay(w, _) => Phase::Result(w, 0),
             Phase::Result(w, n) => {
-                let won = w.filter(|&w| self.wins[w] >= ROUNDS_TO_WIN);
+                let won = w.filter(|&w| self.wins[w] >= self.rounds_to_win);
                 if n == 0 {
                     // both back in the stance where the next round starts, then each to its round move by the round's
                     // dispatcher (shortcut 0: PCSX2 traced both entering it on the result's first frame, the loser too:
@@ -1240,7 +1256,7 @@ impl T4Fight {
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
         match self.phase {
             // (a round's result looks at the loser getting up from behind it, the winner beyond: PCSX2 ref_vs 4:47)
-            Phase::Result(Some(k), _) if self.wins[k] < ROUNDS_TO_WIN => with(self.behind(1 - k)),
+            Phase::Result(Some(k), _) if self.wins[k] < self.rounds_to_win => with(self.behind(1 - k)),
             Phase::Intro(k, n) | Phase::Result(Some(k), n) => with(self.front(k, n)),
             Phase::Won(k) if self.show_loser => with(self.front(1 - k, 255)),
             Phase::Won(k) => with(self.front(k, 255)),
