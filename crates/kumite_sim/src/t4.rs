@@ -672,6 +672,10 @@ pub struct Fighter {
     /// Frames I cannot guard (+0x2C8: effect 0x49; 0x1B0D10 counts it down, an unguarded hit ends it); I was hit on the
     /// strong side this frame (+0x25A), and the opponent was, out of its counter window (requirement 0x59).
     nog: u16,
+    /// Frames an attacker's turn follows me (+0x2C6: effect 0x4A, counted down by the update 0x1B0860; Xiaoyu's Rain
+    /// Dance 525 / 526 give 9), and the opponent's as my update reads it.
+    evade: u16,
+    opp_evade: u16,
     strong: bool,
     opp_strong: bool,
     /// The move effect 0x69 gives the opponent (0x1A1D28) and the effects on its variables (0x29-0x2B, 0x3E-0x45).
@@ -1529,6 +1533,7 @@ impl Fighter {
             }
         }
         self.turn_body(l, to, off);
+        self.evade = self.evade.saturating_sub(1);
         self.counter = counter;
         // (0x1B0D5C) repeated side reactions end with my counter window or their frames
         self.sides.1 = if counter { 0 } else { (self.sides.1 - 1).max(0) };
@@ -1545,7 +1550,9 @@ impl Fighter {
     /// a total, then 7: every 5 frames of the active ones a turn to where it was seen over the next ones (0x1B014C); 8
     /// (a guarded reaction) toward it by the counter window's end; 9 (the stance's class 0xF) a share of the way to
     /// where it was seen; 11 (sidesteps, 0x1B0478) and 14-25 (sidewalks, 0x1B0534..) the facing too, re-rooted.
-    /// shortcut: the opponent's +0x2C6 cases, the CPU's mode 9 and the pivot on bone +0x160 are left out.
+    /// An attack before its motion's frame 9 against an opponent with +0x2C6 turns over the frames to its first active
+    /// one instead (mode 13), mode 4 not at all.
+    /// shortcut: the CPU's mode 9 and the pivot on bone +0x160 are left out.
     fn turn_body(&mut self, l: &MoveList, to: u16, off: i16) {
         let a = l.word(self.mv, 12).unwrap_or(0);
         let (first, last, f) = ((a & 0xFF) as i32, (a >> 8 & 0xFF) as i32, self.frame as i32);
@@ -1611,6 +1618,16 @@ impl Fighter {
                     self.turn = 7;
                 }
             }
+            // (0x1AFCA0) an attack (+0x17D) before its motion's frame 9 against an opponent with +0x2C6: the body turns
+            // to it over the frames to the first active one, 14 degrees a frame at most (+0x2BE / +0x2C0), mode 13
+            2 | 3 | 5 | 6 if self.opp_evade != 0 && !self.volumes(l).is_empty() && k < 9 => {
+                let target = if matches!(self.turn, 5 | 6) { to.wrapping_add(0x8000) } else { to };
+                self.turn_left = (first - f).max(1) as i16;
+                self.turn_step = (target.wrapping_sub(yaw) as i16 / self.turn_left).clamp(-0x9F4, 0x9F4);
+                self.turn = 13;
+            }
+            // (0x1B0034) mode 4 does not turn then
+            4 if self.opp_evade != 0 && !self.volumes(l).is_empty() => {}
             2..=6 if self.turn != 4 || self.turn_left == 0 => {
                 let target = if matches!(self.turn, 5 | 6) { to.wrapping_add(0x8000) } else { to };
                 let d = |near: i32, far: i32| {
@@ -2739,6 +2756,13 @@ impl Fighter {
             // the opponent's pushback: my last record (0x1C26E8, as it is now: a 0x73 after it changes mine only)
             0x7A => return self.gives_var.extend(self.push_rec.and_then(|r| u16::try_from(r).ok()).map(|r| (c, r))),
             0x49 => return self.nog = p,
+            0x4A => return self.evade = p,
+            // (0x1C23C8) the walls' heading +0x2B4 = my body turn +0x20 (as 0x1A568C reads it) + p: King's 1070 (0x8000)
+            // takes 1071 at the wall it is swung into
+            0x5B => {
+                let t = if self.turn20 < 0.0 { self.turn20 + std::f32::consts::TAU } else { self.turn20 };
+                return self.pushed_to = ((t * 10430.378) as i32 as u16).wrapping_add(p);
+            }
             0x54 => return self.level = p,
             // the hands: 0xAD both, 0xAE the right, 0xAF the left to pose p >> 8 over p & 0xFF frames; 0xB0 both back
             0xAD..=0xB0 => {
@@ -3060,9 +3084,9 @@ impl Fight {
             if k == 1 {
                 hips[1] = self.p[0].before;
             }
-            let head = self.p[1 - k].bone(3);
+            let (head, evade) = (self.p[1 - k].bone(3), self.p[1 - k].evade);
             let f = &mut self.p[k];
-            f.opp_head = head;
+            (f.opp_head, f.opp_evade) = (head, evade);
             // (0x1A58E0 clears +0x25E before the timed effects)
             f.no_push = false;
             f.timed_effects(l[k]);
@@ -3164,8 +3188,8 @@ impl Fight {
             // (0x1A63B8 -> 0x1A1AE0, after the hit tests, before the reactions and the damage) the defender's parry or
             // reversal: the first entry of its move with a code 0xEB-0x7FFF at its frame (0x1A0888) waits as its entry
             // and cancels the hit (+0x254 .. and my +0x258, 0x1A4DD8)
-            // shortcut: each hit's defender walks at its hit, not both after all hit tests (P1 first on odd frames);
-            // upgrade with trades
+            // (each hit's defender walks at its hit, not both after all hit tests: the same, as no move of any list
+            // parries while it attacks, the converter's `no_parry_while_attacking`)
             let lo = l[1 - i];
             o.att = Some(Att { level: s.level, no_parry: s.no_parry, off: s.off, limbs: ls.word(s.mv, 11).unwrap_or(0), id: ls.word(s.mv, 5).unwrap_or(0) & 0xFFFF, dmg: s.dmg });
             let parry = o.walk_list(lo, o.mv, o.frame, false, false);
