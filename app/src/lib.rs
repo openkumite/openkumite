@@ -101,6 +101,7 @@ mod ttt;
 mod touchpad;
 #[cfg(not(target_arch = "wasm32"))]
 mod vf4front;
+mod vf4hud;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
 #[cfg(not(target_arch = "wasm32"))]

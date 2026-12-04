@@ -37,6 +37,8 @@ pub struct Scene {
     cpu: Option<kumite_vf4::cpu::Cpu>,
     /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
     pub music: Option<kumite_game::sound::Track>,
+    /// the fight's HUD (crate::vf4hud) and the egui layer it is drawn on
+    hud: Option<(crate::vf4hud::Hud, crate::debug::EguiLayer)>,
 }
 
 /// Stage `code`'s music: its stages.json bgm (`current_stgsnd` +2), the training rooms' by P1's character
@@ -195,7 +197,9 @@ impl Scene {
             None
         };
         let music = music(root, &stage_code, setup.fighters[0].char_id);
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music };
+        let training = args.iter().any(|a| a == "--training");
+        let hud = crate::vf4hud::Hud::load(root, [0, 1].map(|i| setup.fighters[i].char_id), training).map(|h| (h, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None)));
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music, hud };
         scene.aim(true);
         Ok(scene)
     }
@@ -210,6 +214,9 @@ impl Scene {
         }
         let round = self.fight.round;
         self.fight.step(&self.setup, pads);
+        if let Some((h, _)) = &mut self.hud {
+            h.step(&self.fight);
+        }
         // (a new round: the camera set again)
         self.aim(self.fight.round != round || self.fight.pt == 0 && self.fight.phase == kumite_vf4::fight::Phase::Ready);
     }
@@ -261,7 +268,10 @@ impl Scene {
         }
         let models: Vec<&SkinnedModel> = self.bodies.iter().zip(&shown).flat_map(|(b, s)| b.pieces.iter().filter(move |p| p.group.as_ref().is_none_or(|g| s.contains(g))).map(|p| &p.model)).collect();
         let stage: Vec<&StaticMesh> = self.stage.iter().collect();
-        r.render_with(&self.camera, &[], &stage, &models, None, &[], None)?;
+        let size = r.size();
+        let fight = &self.fight;
+        let mut frame = self.hud.as_mut().map(|(h, egui)| egui.run(None, size, |ctx| h.draw(ctx, fight)));
+        r.render_with(&self.camera, &[], &stage, &models, None, &[], frame.as_mut().map(|f| f as &mut dyn kumite_render::Overlay))?;
         Ok(())
     }
 }
