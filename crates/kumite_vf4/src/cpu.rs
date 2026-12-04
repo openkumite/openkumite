@@ -62,7 +62,7 @@ impl Cpu {
         if !free {
             return 0;
         }
-        if attacking && dist < ATTACK_DIST && self.rand() % 2 == 0 {
+        if attacking && dist < ATTACK_DIST && self.rand().is_multiple_of(2) {
             self.guard = 20;
             return G;
         }

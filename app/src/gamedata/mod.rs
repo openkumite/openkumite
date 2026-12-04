@@ -209,7 +209,8 @@ pub fn release_stage(p: Part) -> Option<&'static str> {
     }
 }
 
-/// " (beta)" / " (alpha)" after a game's name in a sentence, else nothing.
+/// " (beta)" / " (alpha)" after a game's name in a sentence, else nothing (the desktop's messages).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn stage_note(p: Part) -> String {
     release_stage(p).map(|s| format!(" ({})", s.to_lowercase())).unwrap_or_default()
 }
