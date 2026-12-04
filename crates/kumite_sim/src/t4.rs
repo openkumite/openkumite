@@ -892,6 +892,11 @@ impl Fighter {
         [fr[0], fr[2], fr[3], fr[5]].map(|v| f32::from(v) * l.scale / 100.0)
     }
 
+    /// The game bones' matrices of the last pose (mm, the fight's frame; columns: x, y, z axes and the place).
+    pub fn mats(&self) -> &[[[f32; 4]; 4]] {
+        &self.mats
+    }
+
     fn bone(&self, g: usize) -> [f32; 3] {
         self.bones.get(g).copied().unwrap_or(self.hips)
     }
