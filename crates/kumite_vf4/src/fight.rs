@@ -81,7 +81,7 @@ pub enum State {
 
 impl State {
     /// free to act: stance, walking, crouching, guarding
-    fn free(self) -> bool {
+    pub fn free(self) -> bool {
         matches!(self, State::Stand | State::Crouch | State::Walk | State::Guard)
     }
 }
@@ -803,6 +803,16 @@ impl Fight {
                 f.flash -= 1;
             }
         }
+    }
+
+    /// Whether fighter `i`'s opponent is to the right on the screen (its pad's forward is right then).
+    pub fn toward_right(&self, i: usize) -> bool {
+        (self.f[1 - i].pos - self.f[i].pos).dot(self.screen_right()) > 0.0
+    }
+
+    /// The fighters' distance apart (F+0x1e0, as rob_info leaves it).
+    pub fn dist(&self) -> f32 {
+        self.dist
     }
 
     /// The camera's right on the screen: 1P on the left (the line between them, eased).

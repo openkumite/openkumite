@@ -33,6 +33,8 @@ pub struct Scene {
     vf4cam: Option<kumite_vf4::camera::Camera>,
     /// the way the fighters' shadows fall on this stage (its record's +0x3c, `set_shadow_vec` 0x2b4200)
     shadow_vec: Vec3,
+    /// `--cpu`: P2 the CPU (kumite_vf4::cpu)
+    cpu: Option<kumite_vf4::cpu::Cpu>,
 }
 
 /// The `arg` value of a command line option.
@@ -134,12 +136,26 @@ impl Scene {
             .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code.as_str()))
             .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
             .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec };
+        let cpu = if args.iter().any(|a| a == "--cpu") {
+            let ai: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/cpu_ai.json")).context("reading gameplay/cpu_ai.json")?).context("cpu_ai.json: not JSON")?;
+            Some(kumite_vf4::cpu::Cpu::new(&ai, setup.fighters[1].char_id, 1).context("no CPU table for P2 in cpu_ai.json")?)
+        } else {
+            None
+        };
+        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu };
         scene.aim(true);
         Ok(scene)
     }
 
-    pub fn step(&mut self, pads: [Buttons; 2]) {
+    pub fn step(&mut self, mut pads: [Buttons; 2]) {
+        if let Some(cpu) = &mut self.cpu {
+            use kumite_vf4::cpu::{FWD, G};
+            let f = &self.fight.f;
+            let p = cpu.pad(self.fight.dist(), f[1].state.free(), f[0].state == kumite_vf4::fight::State::Attack);
+            let (fw, bk) = (p & FWD != 0, p & 0x20 != 0);
+            let right = self.fight.toward_right(1);
+            pads[1] = Buttons { left: if right { bk } else { fw }, right: if right { fw } else { bk }, up: p & 0x80 != 0, down: p & 0x40 != 0, g: p & G != 0, p: p & 2 != 0, k: p & 4 != 0 };
+        }
         let round = self.fight.round;
         self.fight.step(&self.setup, pads);
         // (a new round: the camera set again)
