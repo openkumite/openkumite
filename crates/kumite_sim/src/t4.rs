@@ -1710,6 +1710,11 @@ impl Fighter {
         self.struck_now
     }
 
+    /// My hit level +0x154 (0x412 high, 0x217 mid, 0x10F low).
+    pub fn level(&self) -> u16 {
+        self.level
+    }
+
     /// My move on from frame `f` (its frame clocks +0xAC / +0x9A with it): a trace's first frame of the stance.
     pub fn at_frame(&mut self, f: u32) {
         self.frame = f;
