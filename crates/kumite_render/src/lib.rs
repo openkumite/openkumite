@@ -214,6 +214,8 @@ pub struct Camera {
     pub shadow: Option<Shadow>,
     /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it.
     pub env_turn: f32,
+    /// The near and far clip distances (None: 0.05 and 400; Virtua Fighter 4's nlPerspective 0.1 and 1000).
+    pub clip: Option<(f32, f32)>,
 }
 
 /// Tekken Tag's floor cells (metres): a cell shows the level of detail its square's mean depth picks (0x340408: the
@@ -273,14 +275,16 @@ impl Camera {
             light: None,
             shadow: None,
             env_turn: 0.0,
+            clip: None,
         }
     }
 
     /// The projection for a picture of `aspect` (width / height).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, self.y_shift, 0.0))
-            * Mat4::from_scale(Vec3::new(1.0, self.y_stretch, 1.0))
-            * glam::camera::rh::proj::directx::perspective(self.fov_y, aspect, 0.05, 400.0)
+        Mat4::from_translation(Vec3::new(self.x_shift * 4.0 / 3.0 / aspect, self.y_shift, 0.0)) * Mat4::from_scale(Vec3::new(1.0, self.y_stretch, 1.0)) * {
+            let (near, far) = self.clip.unwrap_or((0.05, 400.0));
+            glam::camera::rh::proj::directx::perspective(self.fov_y, aspect, near, far)
+        }
     }
 
     /// The view matrix: a right-handed look-at, y up, then the roll.

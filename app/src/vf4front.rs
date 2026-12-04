@@ -149,6 +149,8 @@ impl Scene {
             .collect();
         let fight = Fight::new(&setup);
         let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
+        camera.clip = Some((0.1, 1000.0));
         camera.light = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| rob_light(&v, &stage_code));
         if camera.light.is_none() {
             log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
