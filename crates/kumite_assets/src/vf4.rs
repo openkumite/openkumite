@@ -25,6 +25,9 @@ pub struct Part {
     /// the texture repeats (else clamped)
     pub tiled: bool,
     pub color: [f32; 4],
+    /// the material's ambient over its diffuse (vf4conv's material `extras.ambient`; 1 without): the global ambient
+    /// lights by the first, the lights by the second (GL's two terms, the diffuse being in `color`)
+    pub ambient: f32,
     pub blend: Blend,
     pub vertices: Vec<SkinVertex>,
     /// per vertex: its colour (COLOR_0; white without)
@@ -131,7 +134,8 @@ fn parse(bytes: &[u8]) -> Result<Model> {
                 _ => Blend::Opaque,
             };
             let colors = (0..vertices.len()).map(|i| co.get(i).copied().unwrap_or([1.0; 4])).collect();
-            parts.push(Part { texture, tiled, color: pbr.base_color_factor(), blend, vertices, colors, indices, group: group.clone() });
+            let ambient = m.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).and_then(|v| v["ambient"].as_f64()).unwrap_or(1.0) as f32;
+            parts.push(Part { texture, tiled, color: pbr.base_color_factor(), ambient, blend, vertices, colors, indices, group: group.clone() });
         }
     }
     Ok(Model { joints, inverse_bind, parts })

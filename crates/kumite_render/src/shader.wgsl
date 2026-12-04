@@ -120,7 +120,7 @@ fn ttt_to_eye() -> vec3<f32> {
 // A Tekken Tag fighter's vertex colour (128 = 1), by its lighting `look.y`: 0 the ambient and three lights on its
 // summed normal (program 0x000, not normalised), 1 and 2 none (the GS's decal), 3 those on the normalised normal and
 // light 0's highlight added to light 0 (0x04A), 4 the highlight alone (0x0EA): (R . L0)^(2^n) x strength, R the
-// way to the eye reflected about the normal; the hit light as in Tekken 3's. Saturating at 255.
+// way to the eye reflected about the normal, 5 Virtua Fighter 4's; the hit light as in Tekken 3's. Saturating at 255.
 fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let mode = look.y;
     if (mode > 0.5 && mode < 2.5) { return vec3(1.0); }
@@ -134,6 +134,12 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
         s = s * look.z;
     }
     let cap = vec3(255.0 / 128.0);
+    if (mode > 4.5) {
+        // Virtua Fighter 4's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
+        // infinite light on the normalised normal
+        let m = normalize(n);
+        return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)), cap);
+    }
     if (mode > 3.5) { return min(g.key_color.rgb * s, cap); }
     let hit = g.hit_colour.rgb * max(0.0, dot(n, normalize(g.hit_pos.xyz - o.world + vec3(0.0, 0.0001, 0.0))));
     // (light 2 the model's own when its last bone's y.w is set: an ending's actor, 0x353448)

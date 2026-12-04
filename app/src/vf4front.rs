@@ -69,7 +69,8 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
         .iter()
         .filter(|p| !p.indices.is_empty())
         .map(|p| {
-            let v: Vec<SkinVertex> = p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
+            // (lit as VF4's GL-like El3D does: kumite_render's lighting 5, the ambient by the material's own share)
+            let v: Vec<SkinVertex> = p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0, 5.0, p.ambient, 0.0] }).collect();
             // (the blended parts drawn after the others)
             let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
             Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone() }
@@ -83,6 +84,7 @@ impl Scene {
         let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
         let p2 = arg(args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
         let stage = arg(args, "--stage").unwrap_or_else(|| "ARE".into()).to_uppercase();
+        let stage_code = stage.clone();
         let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
         let m = kumite_vf4::manifest(root)?;
         let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
@@ -106,7 +108,11 @@ impl Scene {
             })
             .collect();
         let fight = Fight::new(&setup);
-        let camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        camera.light = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| rob_light(&v, &stage_code));
+        if camera.light.is_none() {
+            log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
+        }
         let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None };
         scene.aim(true);
         Ok(scene)
@@ -164,6 +170,25 @@ impl Scene {
         r.render_with(&self.camera, &[], &stage, &models, None, &[], None)?;
         Ok(())
     }
+}
+
+/// The fighters' lights on stage `code` (`stage_light.def`'s `ROB_LIGHT: SN_<code>` block, as set_stage_light 0x28ea90
+/// copies it to 0x78c4b8; PCSX2's TRA1 there equal): its ambient and its first two infinite lights, each
+/// `LIGHT_INFINITE: lx ly lz r g b ...` the way it shines. el_set_light_info 0x28d770 halves the lights' colours for
+/// the VU1's 128 = 1, not the ambient (PCSX2 state 16: El3D's ambient 0x924bd0 0.6, light 0 at 0x924c10 0.45): here
+/// 1 = the texture's own colour, so the ambient counts double.
+fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLight> {
+    let name = format!("SN_{}", code.replace("VF1_", "VF"));
+    let block = v["items"].as_array()?.iter().find(|b| b["block"] == "ROB_LIGHT" && b["args"][0] == name.as_str())?;
+    let rows = block["rows"].as_array()?;
+    let vals = |key: &'static str| {
+        rows.iter().filter(move |r| r["key"] == key).map(|r| r["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect::<Vec<_>>()).unwrap_or_default())
+    };
+    let ambient = vals("GLOBAL_AMBIENT").next().filter(|a| a.len() >= 3).map(|a| 2.0 * Vec3::new(a[0], a[1], a[2]))?;
+    let lights: Vec<(Vec3, Vec3)> = vals("LIGHT_INFINITE").filter(|l| l.len() >= 6).map(|l| (Vec3::new(l[3], l[4], l[5]), -Vec3::new(l[0], l[1], l[2]).normalize_or_zero())).collect();
+    let (key, toward) = *lights.first()?;
+    let second = lights.get(1).copied().unwrap_or((Vec3::ZERO, Vec3::Y));
+    Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, (Vec3::ZERO, Vec3::Y)]) })
 }
 
 /// The PS2's picture: its textures filtered (the GS's bilinear).
@@ -344,4 +369,25 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         Play { root: root.to_path_buf(), args: args.to_vec(), window: None, renderer: None, scene: None, held: Default::default(), script, clock: std::time::Instant::now(), steps: 0, error: None };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    /// TRA1's ROB_LIGHT as ok_vf4_converter writes stage_light.def: the ambient doubled, the first light's colour and
+    /// the way to it, the second's; another stage's block not taken.
+    #[test]
+    fn a_stages_fighter_light() {
+        let row = |k: &str, v: &[f64]| serde_json::json!({"key": k, "values": v});
+        let v = serde_json::json!({"items": [
+            {"block": "STAGE_LIGHT", "args": ["SN_TRA1"], "rows": [row("GLOBAL_AMBIENT", &[0.1, 0.1, 0.1])]},
+            {"block": "ROB_LIGHT", "args": ["SN_TRA1"], "rows": [
+                row("GLOBAL_AMBIENT", &[0.6, 0.6, 0.6]),
+                row("LIGHT_INFINITE", &[0.5, -1.0, -0.5, 0.9, 0.9, 0.9, 0.8, 0.8, 0.8, 1.0]),
+                row("LIGHT_INFINITE", &[-0.5, 1.0, 0.5, 0.58, 0.85, 1.0, 0.15, 0.25, 0.25, 1.0])]}]});
+        let l = super::rob_light(&v, "TRA1").unwrap();
+        assert_eq!((l.ambient, l.key), (glam::Vec3::splat(1.2), glam::Vec3::splat(0.9)));
+        assert!((l.toward - glam::Vec3::new(-0.5, 1.0, 0.5).normalize()).length() < 1e-6);
+        assert_eq!(l.more.unwrap()[0].0, glam::Vec3::new(0.58, 0.85, 1.0));
+        assert!(super::rob_light(&v, "ARE").is_none());
+    }
 }
