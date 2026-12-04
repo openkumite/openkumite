@@ -150,8 +150,7 @@ impl Scene {
     pub fn step(&mut self, mut pads: [Buttons; 2]) {
         if let Some(cpu) = &mut self.cpu {
             use kumite_vf4::cpu::{FWD, G};
-            let f = &self.fight.f;
-            let p = cpu.pad(self.fight.dist(), f[1].state.free(), f[0].state == kumite_vf4::fight::State::Attack);
+            let p = cpu.pad(&kumite_vf4::cpu::Cpu::seen(&self.setup, &self.fight, 1));
             let (fw, bk) = (p & FWD != 0, p & 0x20 != 0);
             let right = self.fight.toward_right(1);
             pads[1] = Buttons { left: if right { bk } else { fw }, right: if right { fw } else { bk }, up: p & 0x80 != 0, down: p & 0x40 != 0, g: p & G != 0, p: p & 2 != 0, k: p & 4 != 0 };
