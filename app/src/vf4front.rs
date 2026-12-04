@@ -129,6 +129,14 @@ impl Scene {
             .parts
             .iter()
             .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(&stage_code, g)))
+            // (a blended mirror-mapped object, header flag 0x8: the PS2 maps it by El3D_mirmap_calc_mat 0x39cf10 from
+            // its plane, not its disc picture; PCSX2's TRA1 glass shows the room through it from both sides, no
+            // panels) shortcut: not drawn; port the VU1 mirmap micro's colour for its faint sheen
+            .filter(|p| !(p.display_flags & 8 != 0 && p.blend == Blend::Blend))
+            // (an alpha-list object of flag 0x800 with an opaque picture, TRA1's windows and wall band: PCSX2 shows the
+            // control room and the beige panels behind them, not their dark room pictures) shortcut: not drawn; find
+            // the pass that gives them their run-time picture
+            .filter(|p| !(p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
             .map(|p| {
                 let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0; 4] }).collect();
                 let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
@@ -338,6 +346,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     }
     if let Some(path) = arg(args, "--trace") {
         std::fs::write(&path, trace).with_context(|| format!("writing {path}"))?;
+    }
+    // (`--eye x,y,z` with `--look x,y,z`: the last picture from there, as a PCSX2 still with the camera written)
+    let v3 = |n: &str| arg(args, n).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<f32>>()).filter(|v| v.len() == 3).map(|v| Vec3::new(v[0], v[1], v[2]));
+    if let (Some(eye), Some(look)) = (v3("--eye"), v3("--look")) {
+        (scene.camera.eye, scene.camera.target) = (eye, look);
     }
     scene.draw(&mut r)?;
     crate::write_png(out, &r.capture()?)

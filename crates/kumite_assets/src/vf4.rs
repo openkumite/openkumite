@@ -38,6 +38,8 @@ pub struct Part {
     /// a stage object's display group (vf4conv's node `extras.group`: the EMB1 object header's +0x50), drawn or not
     /// by the stage (kumite_vf4::stage_groups)
     pub display: Option<u32>,
+    /// its object's display flags (vf4conv's node `extras.flags`: the EMB1 object header's +0x44; 0x8 mirror-mapped)
+    pub display_flags: u32,
 }
 
 /// A model: its skin's joints and inverse binds (none for a stage) and its parts.
@@ -97,7 +99,9 @@ fn parse(bytes: &[u8]) -> Result<Model> {
             at = parent.get(p).copied().flatten();
         }
         let skinned = node.skin().is_some();
-        let display = node.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).and_then(|v| v["group"].as_u64()).and_then(|g| u32::try_from(g).ok());
+        let extras = node.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
+        let display = extras["group"].as_u64().and_then(|g| u32::try_from(g).ok());
+        let display_flags = extras["flags"].as_u64().and_then(|g| u32::try_from(g).ok()).unwrap_or(0);
         let place = match joint {
             Some(j) if !skinned => inverse_bind.get(j).map_or(Mat4::IDENTITY, |m| m.inverse()) * chain,
             _ if skinned => Mat4::IDENTITY,
@@ -139,7 +143,7 @@ fn parse(bytes: &[u8]) -> Result<Model> {
             };
             let colors = (0..vertices.len()).map(|i| co.get(i).copied().unwrap_or([1.0; 4])).collect();
             let ambient = m.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).and_then(|v| v["ambient"].as_f64()).unwrap_or(1.0) as f32;
-            parts.push(Part { texture, tiled, color: pbr.base_color_factor(), ambient, blend, vertices, colors, indices, group: group.clone(), display });
+            parts.push(Part { texture, tiled, color: pbr.base_color_factor(), ambient, blend, vertices, colors, indices, group: group.clone(), display, display_flags });
         }
     }
     Ok(Model { joints, inverse_bind, parts })
