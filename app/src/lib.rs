@@ -5045,7 +5045,13 @@ impl App {
         let result = (|| -> Result<()> {
             let stage = choice.as_ref().map_or(self.stage, |c| c.stage);
             let stage = if ttt::t4_file(stage).is_some() { stage } else { ttt::T4_ARENA };
-            let scene = self.stage_scene(&r, stage);
+            let mut scene = self.stage_scene(&r, stage);
+            // (Tekken 4's camera fades its floor nodes by the angle too, `Fade::floors`)
+            for m in &mut scene.moving {
+                if let MovingKind::Fade { fade, .. } = &mut m.kind {
+                    fade.floors = false;
+                }
+            }
             // (the sandbox: `--fighters A,B` Tekken 4's character ids, else [`T4_FIGHTERS`])
             let arg: Option<Vec<usize>> = std::env::args().skip_while(|a| a != "--fighters").nth(1).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
             let sandbox = arg.and_then(|v| Some([*v.first()?, *v.get(1)?])).or(self.t4_models).unwrap_or(T4_FIGHTERS);
