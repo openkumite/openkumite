@@ -81,8 +81,8 @@ TEKKEN 4 (BETA), and their title and main menu (MODE SELECT) carry a BETA mark; 
 Virtua Fighter 4 Evolution is an **alpha**: VIRTUA FIGHTER 4 EVOLUTION (ALPHA) on the Game data screen, an ALPHA mark
 on its title.
 
-Tekken 4 plays from its own move data and menus: STORY BATTLE, ARCADE, TIME ATTACK, VS BATTLE and PRACTICE, on its own
-arenas with their walls and uneven floors. Not there yet: Tekken Force, Survival and Team Battle, more than two
+Tekken 4 plays from its own move data and menus: STORY BATTLE, ARCADE, TIME ATTACK, VS BATTLE, SURVIVAL and PRACTICE, on its own
+arenas with their walls and uneven floors. Not there yet: Tekken Force and Team Battle, more than two
 players, online play, the title's opening movie and the select's background movie. Fights can still differ from the
 PS2 game's in places.
 

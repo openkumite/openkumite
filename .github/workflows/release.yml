@@ -333,9 +333,9 @@ jobs:
           <!-- openkumite-downloads -->
           ## Downloads
 
-          OpenKumite converts your own copies of the games itself: start it and choose your Tekken 3 disc image on its
-          Game data screen (\`.cue\` with its \`.bin\` files, \`.chd\`, \`.iso\`, \`.pbp\`, ...; Tekken 2 and the Half-Life
-          folder too, if you have them). The browser version is on https://play.openkumiteengine.dev (and https://openkumite.github.io/openkumite/).
+          OpenKumite converts your own copies of the games itself: start it, select MAIN GAME on the Game data screen,
+          and choose that game’s disc image (\`.cue\` with its \`.bin\` files, \`.chd\`, \`.iso\`, \`.pbp\`, ...; Tekken 2 and the Half-Life
+          folder too, if you have them). VF4 Evolution needs only its own disc; it remains an alpha. The browser version is on https://play.openkumiteengine.dev (and https://openkumite.github.io/openkumite/).
           The same files are on Cloudflare's CDN: https://download.openkumiteengine.dev/$TAG/ (from https://openkumiteengine.dev).
 
           | Download | For |
@@ -347,7 +347,7 @@ jobs:
           | \`.apk\` | Alpine (its own musl build): \`sudo apk add --allow-untrusted openkumite_*.apk\` |
           | \`openkumite-$TAG-windows-amd64.zip\`, \`-windows-arm64\` | Windows 10 and 11 |
           | \`openkumite-$TAG-macos-universal.tar.gz\` | macOS 11 and newer, Apple Silicon and Intel: OpenKumite.app |
-          | \`openkumite-$TAG-android-arm64.apk\` | Android 8 and newer, 64-bit ARM phones and tablets: install it, then choose the converted folder on its first screen |
+          | \`openkumite-$TAG-android-arm64.apk\` | Android 8 and newer, 64-bit ARM phones and tablets: install it, then import a converted game pack ZIP on its Game data screen |
           | \`openkumite-$TAG-web.zip\` | the game in the browser, to serve from a site (each player converts their own copies on the page) |
           | \`SHA256SUMS\` | the checksums of the files above |
 
