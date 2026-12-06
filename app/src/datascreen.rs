@@ -1,6 +1,6 @@
 //! The Game data screen (crate::gamedata) on the desktops and in a browser: the game converts the player's own
-//! copies itself. Tekken 3's disc image is needed; Tekken 2's disc image (its fighters) and the Counter-Strike game
-//! (its levels as arenas) can be added, replaced or removed. Shown when there is no game data yet (or of an older
+//! copies itself. Each standalone game needs only its own disc; optional crossover packs can be added,
+//! replaced or removed. Shown when there is no game data yet (or of an older
 //! format, or the packs need installing again), and from the title screen's Game data button.
 //!
 //! Its host: natively the jobs on their thread (dataui.rs) and the system's file dialogs; in a browser the page
@@ -35,9 +35,28 @@ pub struct Root {
 enum Now {
     Data(Box<Data>),
     Game(Box<App>),
+    Vf4(Box<crate::vf4front::Play>),
 }
 
 impl Root {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn run(mut self) -> anyhow::Result<()> {
+        winit::event_loop::EventLoop::new()?.run_app(&mut self)?;
+        if let Now::Vf4(app) = &mut self.now {
+            app.result()?;
+        }
+        Ok(())
+    }
+
+    pub fn vf4(root: PathBuf, args: Vec<String>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let game_root = packs::game_root(&root, packs::Game::Vf4);
+        #[cfg(target_arch = "wasm32")]
+        let game_root = root.clone();
+        let game = crate::vf4front::Play::new(&game_root, &args);
+        Self { root, args, now: Now::Vf4(Box::new(game)) }
+    }
+
     /// The game straight away.
     pub fn game(root: PathBuf, args: Vec<String>, app: App) -> Self {
         Self { root, args, now: Now::Game(Box::new(app)) }
@@ -52,6 +71,9 @@ impl Root {
     /// From one to the other: the game asked for the screen; the screen's Play.
     fn switch(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
+            Now::Vf4(app) if app.game_data => {
+                self.now = Now::Data(Box::new(Data::new(&self.root, app.window.take(), app.renderer.take())));
+            }
             Now::Game(app) if app.game_data => {
                 let mut d = Data::new(&self.root, app.window.take(), app.renderer.take());
                 d.message = app.data_message.take();
@@ -72,6 +94,21 @@ impl Root {
                 let root = packs::game_root(&self.root, packs::activate(&self.root).game);
                 #[cfg(target_arch = "wasm32")]
                 let root = self.root.clone();
+                if crate::save::main_game().as_deref() == Some("vf4") {
+                    let mut app = crate::vf4front::Play::new(&root, &self.args);
+                    if let (Some(w), Some(r)) = (d.window.take(), d.renderer.take()) {
+                        if let Err(e) = app.attach(w, r) {
+                            d.window = app.window.take();
+                            d.renderer = app.renderer.take();
+                            d.message = Some(format!("The game did not start: {e:#}"));
+                            return;
+                        }
+                    } else {
+                        app.resumed(event_loop);
+                    }
+                    self.now = Now::Vf4(Box::new(app));
+                    return;
+                }
                 match crate::new_app(root, self.args.clone()) {
                     Ok(Some(mut app)) => {
                         if let (Some(w), Some(r)) = (d.window.take(), d.renderer.take()) {
@@ -98,6 +135,7 @@ impl ApplicationHandler for Root {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => app.resumed(event_loop),
+            Now::Vf4(app) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
     }
@@ -105,6 +143,7 @@ impl ApplicationHandler for Root {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match &mut self.now {
             Now::Game(app) => app.window_event(event_loop, id, event),
+            Now::Vf4(app) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, event),
         }
         self.switch(event_loop);
@@ -113,6 +152,7 @@ impl ApplicationHandler for Root {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
+            Now::Vf4(app) => app.about_to_wait(event_loop),
             Now::Data(d) => {
                 d.arrived();
                 event_loop.set_control_flow(ControlFlow::wait_duration(std::time::Duration::from_millis(33)));

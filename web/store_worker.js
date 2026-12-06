@@ -18,17 +18,17 @@ const handle = async (dir, name) => {
   }
 };
 
-const STAGED = ['assets.pack.new', 'assets.idx.new'];
-
 onmessage = async ({ data }) => {
+  const name = data.name === 'vf4' ? 'vf4' : 'assets';
+  const STAGED = [`${name}.pack.new`, `${name}.idx.new`];
   const root = await navigator.storage.getDirectory();
   const staged = !!data.staged;
-  const [packName, idxName] = staged ? STAGED : ['assets.pack', 'assets.idx'];
+  const [packName, idxName] = staged ? STAGED : [`${name}.pack`, `${name}.idx`];
   let pack = null, idx = null, result;
   try {
     // (a copy staged before and cut off: its room is this one's)
     for (const name of STAGED) await root.removeEntry(name).catch(() => {});
-    if (!staged) await root.removeEntry('assets.idx').catch(() => {});
+    if (!staged) await root.removeEntry(`${name}.idx`).catch(() => {});
     pack = await handle(root, packName);
     pack.truncate(0);
     const files = {};
@@ -55,10 +55,10 @@ onmessage = async ({ data }) => {
       const [p, i] = [await root.getFileHandle(STAGED[0]), await root.getFileHandle(STAGED[1])];
       if (typeof p.move !== 'function') throw new DOMException('this browser cannot rename its files', 'NotSupportedError');
       // the one kept goes, the new one takes its names: the index last (no index, no pack)
-      await root.removeEntry('assets.idx').catch(() => {});
-      await root.removeEntry('assets.pack').catch(() => {});
-      await p.move('assets.pack');
-      await i.move('assets.idx');
+      await root.removeEntry(`${name}.idx`).catch(() => {});
+      await root.removeEntry(`${name}.pack`).catch(() => {});
+      await p.move(`${name}.pack`);
+      await i.move(`${name}.idx`);
     }
     result = { done: at };
   } catch (e) {
@@ -71,8 +71,8 @@ onmessage = async ({ data }) => {
     // (staged and stopped: the copy kept before stays as it was)
     if (staged) for (const name of STAGED) await root.removeEntry(name).catch(() => {});
     // (an empty pack and index are no conversion: removed)
-    if ((await root.getFileHandle('assets.idx').then((h) => h.getFile()).then((f) => f.size).catch(() => 0)) === 0) {
-      for (const name of ['assets.idx', 'assets.pack']) await root.removeEntry(name).catch(() => {});
+    if ((await root.getFileHandle(`${name}.idx`).then((h) => h.getFile()).then((f) => f.size).catch(() => 0)) === 0) {
+      for (const name of [`${name}.idx`, `${name}.pack`]) await root.removeEntry(name).catch(() => {});
     }
   }
   // (only now: the page ends this worker on its answer)

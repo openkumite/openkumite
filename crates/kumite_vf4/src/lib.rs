@@ -1,11 +1,19 @@
 //! Virtua Fighter 4 Evolution's own rules, separate from the Tekken games': the fight (`fight`), the command
 //! recognizer (`ctrl`), from the pack ok_vf4_converter writes (`data`). Pure: no drawing, no sound, no clock.
 
+pub mod arcade;
 pub mod camera;
 pub mod cpu;
 pub mod ctrl;
 pub mod data;
+pub mod face;
 pub mod fight;
+pub mod menu;
+pub mod menu_animation;
+pub mod pause;
+pub mod stage;
+pub mod training;
+pub mod versus;
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -30,7 +38,7 @@ pub fn setup(root: &Path, dirs: [&str; 2], code: &str) -> Result<fight::Setup> {
     // (stages.json's ring kind: a pack without it has no breakable fences)
     let stages: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
     stage.breakable = stages.as_ref().and_then(|v| v["stages"].as_array()?.iter().find(|x| x["code"].as_str() == Some(code)).map(|x| x["ring"]["kind"] == "breakable_fence")).unwrap_or(false);
-    Ok(fight::Setup { common, fighters: [a, b], scripts, stage })
+    Ok(fight::Setup { cameras: camera::Cameras::load(root)?, common, fighters: [a, b], scripts, stage })
 }
 
 /// Whether stage `code` (the pack's: ARE, NYC, TRA1, ...) draws its objects of display group `group` (vf4conv's

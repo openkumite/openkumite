@@ -11,6 +11,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "aa6ea498fb654c511c4b06d401b5740549eab65c" }
+kumite_vf4 = { path = "../crates/kumite_vf4" }
 kumite_fs.workspace = true
 kumite_net.workspace = true
 anyhow.workspace = true
@@ -61,8 +63,6 @@ ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter",
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
 ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
 ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", branch = "main" }
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", branch = "main" }
-kumite_vf4 = { path = "../crates/kumite_vf4" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs4 = "1"
 

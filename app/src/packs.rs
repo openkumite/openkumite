@@ -74,6 +74,8 @@ pub struct State {
     pub game: Game,
     /// Tekken Tag Tournament's pack has its game root (assets/; a pack of the converter's research layout has none).
     pub ttt_assets: bool,
+    /// VF4 is independent of the Tekken packs, but needs its own runtime assets.
+    pub vf4_assets: bool,
     /// Tekken Tag Tournament's extras are installed on the games' data as they are now.
     pub ttt_installed: bool,
 }
@@ -84,7 +86,7 @@ impl State {
         let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt), t4: m(Part::T4), vf4: m(Part::Vf4) };
         let installed = manifests.installed(&StdFs(root.join(EXTRAS)));
         let ttt_installed = kumite_packs::ttt_installed(&StdFs(game_root(root, Game::Ttt)), &StdFs(root.to_path_buf()), &StdFs(dir(Part::Ttt, root).join(EXTRAS)));
-        Self { manifests, installed, game, ttt_assets: game_root(root, Game::Ttt).is_dir(), ttt_installed }
+        Self { manifests, installed, game, ttt_assets: game_root(root, Game::Ttt).is_dir(), vf4_assets: game_root(root, Game::Vf4).is_dir(), ttt_installed }
     }
 
     pub fn get(&self, part: Part) -> Option<&Value> {
@@ -103,7 +105,7 @@ impl State {
             Game::Ttt => self.manifests.ttt.is_some() && self.ttt_assets,
             // (its fighters: a pack of format 6 on)
             Game::T4 => self.manifests.ttt.is_some() && self.ttt_assets && self.manifests.t4.as_ref().is_some_and(|m| m["fighters"].as_array().is_some_and(|f| !f.is_empty())),
-            Game::Vf4 => self.manifests.vf4.is_some(),
+            Game::Vf4 => self.manifests.vf4.is_some() && self.vf4_assets,
         }
     }
 
@@ -323,6 +325,23 @@ pub fn size_of(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vf4_is_standalone_without_tekken_data() {
+        let root = std::env::temp_dir().join(format!("ok_vf4_standalone_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(dir(Part::Vf4, &root)).unwrap();
+        std::fs::write(dir(Part::Vf4, &root).join("manifest.json"), r#"{"pack":"vf4","format":6,"fingerprint":"vf4-only"}"#).unwrap();
+        assert!(!State::of(&root, Game::Vf4).ready(), "a manifest without runtime assets cannot launch");
+        std::fs::create_dir_all(game_root(&root, Game::Vf4)).unwrap();
+        let state = State::of(&root, Game::Vf4);
+        assert!(state.ready());
+        assert!(state.manifests.t3.is_none() && state.manifests.ttt.is_none());
+        assert!(!State::of(&root, Game::T3).ready());
+        assert!(!State::of(&root, Game::Ttt).ready());
+        assert!(!root.join(EXTRAS).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn no_packs_no_layers_and_nothing_to_install() {

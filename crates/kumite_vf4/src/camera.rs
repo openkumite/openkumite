@@ -3,7 +3,7 @@
 //! raised with the camera's distance (`calc_rc_view_pos` 0x217430), the eye at a distance from the fighters'
 //! separation and turned toward the side of their line (`calc_rc_camera_pos` 0x216fb0, `rot_2DR` 0x2ed770), level
 //! with the look-at. Angles s16 (65536 a turn). The throw / K.O. / replay cases (+0x20 & 0x300000, 0x563 flags) are
-//! not here yet.
+//! not here yet. Winner shots use the exported authored curves below.
 
 use glam::Vec3;
 use libm::{atan2f, cosf, fabsf, sinf, sqrtf};
@@ -58,6 +58,15 @@ impl Camera {
         c.step(a, b, hips, floor, 1.0);
         c.step(a, b, hips, floor, 1.0);
         c
+    }
+
+    /// Hold the finishing shot's eye instead of orbiting as the defeated body
+    /// crosses the winner. The stay-camera's target tracking (0x215750) uses
+    /// a 0.8 m dead zone and 0.02 easing; the next round creates a fresh camera.
+    pub fn finish(&mut self, subject: Vec3) {
+        if (subject - self.target).length() > 0.8 {
+            self.target = self.target.lerp(subject, 0.02);
+        }
     }
 
     /// One frame with the fighters at `a`, `b` (F+0x98: the hips over the floor, in the air the root), their hips'
@@ -116,6 +125,22 @@ impl Camera {
 mod tests {
     use super::*;
 
+    #[test]
+    fn finishing_shot_keeps_its_eye_when_the_fighters_cross() {
+        let a = Vec3::new(-1.0, 4.0, 0.0);
+        let b = Vec3::new(1.0, 4.0, 0.0);
+        let mut c = Camera::new(a, b, [5.0; 2], 4.0);
+        let eye = c.eye;
+        for frame in 0..150 {
+            c.finish(Vec3::new(frame as f32 * 0.01, 4.7, 0.2));
+            assert_eq!(c.eye, eye);
+            assert!((c.eye - c.target).length() > 3.0);
+        }
+        let next = Camera::new(a, b, [5.0; 2], 4.0);
+        assert_eq!(next.fov, 45.0);
+        assert!((next.eye - eye).length() < 0.001);
+    }
+
     /// PCSX2 (training, save state 16: Akira at x -0.99, Brad at 1.006 on the floor at 4 m): the eye (0, 5, 3.45),
     /// the look-at (0, 5, 0), the field of view 45.
     #[test]
@@ -124,5 +149,84 @@ mod tests {
         assert!((c.eye - Vec3::new(0.0, 5.0, 3.45)).length() < 0.01, "{}", c.eye);
         assert!((c.target - Vec3::new(0.0, 5.0, 0.0)).length() < 0.01, "{}", c.target);
         assert_eq!(c.fov, 45.0);
+    }
+}
+
+/// Authored winner camera data exported from Evolution's executable.
+#[derive(Default, serde::Deserialize)]
+pub struct Cameras {
+    pub winners: Vec<Vec<WinnerPose>>,
+    cameras: Vec<Track>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct WinnerPose {
+    pub motion: u32,
+    camera: i16,
+}
+
+#[derive(serde::Deserialize)]
+struct Track {
+    start: f32,
+    end: f32,
+    flags: u32,
+    channels: [Curve; 8],
+}
+
+#[derive(serde::Deserialize)]
+struct Curve {
+    default: f32,
+    /// Frame, incoming tangent, outgoing tangent, value.
+    keys: Vec<[f32; 4]>,
+}
+
+impl Curve {
+    fn sample(&self, frame: f32) -> f32 {
+        let Some(first) = self.keys.first() else { return self.default };
+        if frame <= first[0] {
+            return first[3];
+        }
+        for pair in self.keys.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if frame <= b[0] {
+                let u = (frame - a[0]) / (b[0] - a[0]);
+                let u2 = u * u;
+                let u3 = u2 * u;
+                // Camera tangents use seconds (60 frames), unlike MOTDAT's /30.
+                let span = (b[0] - a[0]) / 60.0;
+                return (2.0 * u3 - 3.0 * u2 + 1.0) * a[3] + (u3 - 2.0 * u2 + u) * span * a[2] + (-2.0 * u3 + 3.0 * u2) * b[3] + (u3 - u2) * span * b[1];
+            }
+        }
+        self.keys.last().map_or(self.default, |k| k[3])
+    }
+}
+
+impl Cameras {
+    pub fn load(root: &std::path::Path) -> anyhow::Result<Self> {
+        let path = root.join("gameplay/cameras.json");
+        let Ok(bytes) = kumite_fs::read(&path) else { return Ok(Self::default()) };
+        let data: Self = serde_json::from_slice(&bytes)?;
+        for t in &data.cameras {
+            anyhow::ensure!(t.start.is_finite() && t.end.is_finite() && t.start >= 0.0 && t.end >= t.start, "invalid camera duration");
+            for c in &t.channels {
+                anyhow::ensure!(c.default.is_finite() && c.keys.iter().flatten().all(|v| v.is_finite()), "invalid camera key");
+                anyhow::ensure!(c.keys.windows(2).all(|p| p[1][0] > p[0][0]), "unordered camera keys");
+            }
+        }
+        Ok(data)
+    }
+
+    /// calc_si_camera's winner branch: curves in the model's anchor frame,
+    /// mirrored before the world transform. Return roll separately for rendering.
+    pub fn winner(&self, character: usize, motion: u32, frame: f32, model: glam::Mat4, mirror: bool) -> Option<(Vec3, Vec3, f32, f32)> {
+        let pose = self.winners.get(character)?.iter().find(|p| p.motion == motion)?;
+        let track = self.cameras.get(usize::try_from(pose.camera).ok()?)?;
+        let duration = (track.end - track.start) * 60.0;
+        let elapsed = if track.flags & 0x40 != 0 && duration > 0.0 { frame.rem_euclid(duration) } else { frame.clamp(0.0, duration) };
+        let values = track.channels.each_ref().map(|c| c.sample(elapsed + track.start * 60.0));
+        let sign = if mirror { -1.0 } else { 1.0 };
+        let eye = model.transform_point3(Vec3::new(values[0] * sign, values[1], values[2]));
+        let target = model.transform_point3(Vec3::new(values[3] * sign, values[4], values[5]));
+        Some((eye, target, values[6].to_radians(), values[7]))
     }
 }

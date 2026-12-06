@@ -16,12 +16,138 @@ use std::sync::Arc;
 struct Piece {
     model: SkinnedModel,
     group: Option<String>,
+    expression: bool,
 }
 
 /// A fighter's model: its parts, and for each skin joint the rig joint posing it and its inverse bind.
 struct Body {
     pieces: Vec<Piece>,
     joints: Vec<(usize, Mat4)>,
+    faces: Vec<Body>,
+    talking: Option<TalkingFace>,
+}
+
+struct TalkingFace {
+    body: Box<Body>,
+    slots: Vec<usize>,
+}
+
+struct StageAnimation {
+    clock: kumite_vf4::stage::TextureClock,
+    frames: Vec<Arc<kumite_render::Texture>>,
+    targets: Vec<usize>,
+}
+
+struct FencePiece {
+    mesh: StaticMesh,
+    panels: [Vec3; 2],
+    /// Bitset of visible combinations: current broken + 2 * previous broken.
+    states: u8,
+}
+
+fn stage_fences(r: &Renderer, root: &Path, code: &str, floor: f32, light: Option<&kumite_render::StageLight>) -> Result<Vec<FencePiece>> {
+    let path = root.join("gameplay/fences.json");
+    if !kumite_fs::exists(&path) {
+        return Ok(Vec::new());
+    }
+    let table: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&path)?)?;
+    let stage = &table["stages"][code];
+    let Some(file) = stage["file"].as_str() else { return Ok(Vec::new()) };
+    let model = Model::from_glb(&kumite_fs::read(&root.join(file))?)?;
+    let panels = stage["panels"].as_array().context("fence panels missing")?;
+    let posts = stage["posts"].as_array().context("fence posts missing")?;
+    anyhow::ensure!(panels.len() == 24 && posts.len() == 24, "invalid fence layout");
+    let pos = |v: &serde_json::Value| -> Result<Vec3> {
+        let p = v["position"].as_array().context("fence position missing")?;
+        anyhow::ensure!(p.len() == 3, "invalid fence position");
+        let mut xyz = [0.0; 3];
+        for (i, c) in p.iter().enumerate() {
+            xyz[i] = c.as_f64().context("invalid fence coordinate")? as f32;
+            anyhow::ensure!(xyz[i].is_finite(), "nonfinite fence coordinate");
+        }
+        Ok(Vec3::from(xyz) + Vec3::Y * floor)
+    };
+    let mut out = Vec::new();
+    for i in 0..24 {
+        let neighbours = [pos(&panels[i])?, pos(&panels[(i + 23) % 24])?];
+        // efc_fence_def_disp: a post survives until both adjoining panels
+        // break. Its two remaining rail ends follow those panels separately.
+        for (entry, object, states, mirrored, extra) in
+            [(&panels[i], "object", 0b0101, false, false), (&posts[i], "object", 0b0111, false, false), (&posts[i], "remnant", 0b0100, false, true), (&posts[i], "remnant", 0b0010, true, false)]
+        {
+            let Some(group) = entry[object].as_u64().and_then(|v| u32::try_from(v).ok()) else { continue };
+            let yaw = entry["yaw"].as_i64().context("fence yaw missing")? + if extra { entry["remnant_yaw"].as_i64().unwrap_or(0) } else { 0 };
+            let rotation = glam::Quat::from_rotation_y(yaw as f32 * std::f32::consts::TAU / 65536.0);
+            let transform = Mat4::from_scale_rotation_translation(Vec3::new(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0), rotation, pos(entry)?);
+            for part in model.parts.iter().filter(|p| p.display == Some(group)) {
+                let vertices: Vec<_> = part
+                    .vertices
+                    .iter()
+                    .zip(&part.colors)
+                    .map(|(v, c)| StaticVertex {
+                        pos: transform.transform_point3(Vec3::from(v.pos)).to_array(),
+                        uv: v.uv,
+                        color: lit_stage_color(*c, transform.transform_vector3(Vec3::from(v.normal)), part, light),
+                        // These are eobj_alphalight_put objects (0x2670a0),
+                        // drawn in disp_effect_fence after the fighters.
+                        cell: [0.0; 4],
+                        normal: [0.0, 0.0, 0.0, (32 | if part.display_flags & 0x200_0000 == 0 { 16 } else { 0 }) as f32],
+                    })
+                    .collect();
+                let mesh = r.static_mesh(&vertices, &part.indices, texture(r, part));
+                let mesh = mesh.blended(14);
+                out.push(FencePiece { mesh, panels: neighbours, states });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn stage_animations(r: &Renderer, root: &Path, record: &serde_json::Value, parts: &[&kumite_assets::vf4::Part]) -> Result<Vec<StageAnimation>> {
+    let Some(file) = record["animation"].as_str() else { return Ok(Vec::new()) };
+    let table: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join(file))?)?;
+    anyhow::ensure!(table["format"] == "vf4evo_stage_textures", "unknown stage texture animation format");
+    let mut out = Vec::new();
+    for track in table["tracks"].as_array().context("stage animation tracks missing")? {
+        let materials: Vec<u64> = track["materials"].as_array().context("stage animation materials missing")?.iter().filter_map(|v| v.as_u64()).collect();
+        let files = track["frames"].as_array().context("stage animation frames missing")?;
+        let speed = track["speed"].as_f64().context("stage animation speed missing")? as f32;
+        // Share frames between materials with the same sampler, tint and alpha
+        // behavior, just as for their static textures.
+        let mut bound = vec![false; parts.len()];
+        for (i, part) in parts.iter().enumerate() {
+            if bound[i] || !part.material.is_some_and(|m| materials.contains(&u64::from(m))) {
+                continue;
+            }
+            let targets: Vec<usize> = parts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    (p.tiled == part.tiled && p.color == part.color && (p.blend == Blend::Opaque) == (part.blend == Blend::Opaque) && p.material.is_some_and(|m| materials.contains(&u64::from(m))))
+                        .then_some(i)
+                })
+                .collect();
+            for &target in &targets {
+                bound[target] = true;
+            }
+            let clock = kumite_vf4::stage::TextureClock::new(files.len(), speed).context("invalid stage animation timing")?;
+            let mut frames = Vec::with_capacity(files.len());
+            for file in files {
+                let file = file.as_str().context("stage animation frame path missing")?;
+                let mut decoder = png::Decoder::new(std::io::Cursor::new(kumite_fs::read(&root.join(file))?));
+                decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+                let mut reader = decoder.read_info()?;
+                let mut bytes = vec![0; reader.output_buffer_size().context("stage animation image too large")?];
+                let info = reader.next_frame(&mut bytes)?;
+                anyhow::ensure!(info.color_type == png::ColorType::Rgba, "stage animation frame must be RGBA");
+                bytes.truncate(info.buffer_size());
+                frames.push(image_texture(r, part, &kumite_assets::Image { width: info.width, height: info.height, rgba: bytes }));
+            }
+            log::debug!("stage texture {}: {} frames on {} parts", track["name"], frames.len(), targets.len());
+            out.push(StageAnimation { clock, frames, targets });
+        }
+    }
+    Ok(out)
 }
 
 pub struct Scene {
@@ -29,12 +155,15 @@ pub struct Scene {
     pub fight: Fight,
     bodies: [Body; 2],
     stage: Vec<StaticMesh>,
+    fences: Vec<FencePiece>,
+    stage_animations: Vec<StageAnimation>,
     camera: Camera,
     vf4cam: Option<kumite_vf4::camera::Camera>,
     /// the way the fighters' shadows fall on this stage (its record's +0x3c, `set_shadow_vec` 0x2b4200)
     shadow_vec: Vec3,
     /// `--cpu`: P2 the CPU (kumite_vf4::cpu)
     cpu: Option<kumite_vf4::cpu::Cpu>,
+    training: Option<kumite_vf4::training::Training>,
     /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
     pub music: Option<kumite_game::sound::Track>,
     /// the sound effects this step asked for (Scene::sounds; the caller plays them)
@@ -62,12 +191,36 @@ fn music(root: &Path, code: &str, char_id: usize) -> Option<kumite_game::sound::
     Some(track)
 }
 
+fn stream_music(root: &Path, sounds: &serde_json::Value, id: usize, looping: bool) -> Option<kumite_game::sound::Track> {
+    let sound = &sounds["ids"][id];
+    if sound[0].as_u64()? != 32766 {
+        return None;
+    }
+    stream_track(root, sounds, sound[1].as_u64()? as usize, looping)
+}
+
+fn stream_track(root: &Path, sounds: &serde_json::Value, index: usize, looping: bool) -> Option<kumite_game::sound::Track> {
+    let stream = sounds["streams"][index][0].as_str()?;
+    let tracks: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("audio/music.json")).ok()?).ok()?;
+    let t = &tracks["tracks"][format!("VF4STRMS/{}", stream.to_uppercase())];
+    let mut track = kumite_game::sound::Track::plain(&root.join(t["file"].as_str()?), looping);
+    track.loop_at = t["loop_seconds"].as_f64().unwrap_or(0.0);
+    Some(track)
+}
+
 /// The `arg` value of a command line option.
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
 fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Texture> {
+    match &p.texture {
+        Some(t) => image_texture(r, p, t),
+        None => r.texture(1, 1, &p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)),
+    }
+}
+
+fn image_texture(r: &Renderer, p: &kumite_assets::vf4::Part, t: &kumite_assets::Image) -> Arc<kumite_render::Texture> {
     // (an opaque material's alpha is a gloss factor for an added pass, not see-through: vf4conv's gltf.rs; the
     // material's diffuse tints its texture, bind_texture_mater_list2: Lion's vest, Akira's belt)
     let opaque = |t: &kumite_assets::Image| -> Vec<u8> {
@@ -84,14 +237,14 @@ fn texture(r: &Renderer, p: &kumite_assets::vf4::Part) -> Arc<kumite_render::Tex
         }
         rgba
     };
-    match &p.texture {
-        Some(t) if p.tiled => r.texture_tiled(t.width, t.height, &opaque(t)),
-        Some(t) => r.texture(t.width, t.height, &opaque(t)),
-        None => r.texture(1, 1, &p.color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8)),
+    if p.tiled {
+        r.texture_tiled(t.width, t.height, &opaque(t))
+    } else {
+        r.texture(t.width, t.height, &opaque(t))
     }
 }
 
-fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
+fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint], shadow: bool) -> Body {
     let joints = model.joints.iter().zip(&model.inverse_bind).map(|(name, ib)| (rig.iter().position(|j| &j.name == name).unwrap_or(0), *ib)).collect();
     let mut pieces = model
         .parts
@@ -120,12 +273,14 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
                     joints: v.joints,
                     weights: v.weights,
                     normal: v.normal,
-                    look: [0.0, 5.0, p.ambient, 0.0],
+                    // set_rob_alpha_mode (0x2bbe90), TEST 0x5140B:
+                    // alpha >= 64/128 writes depth; lower alpha blends only.
+                    look: [0.0, 5.0, p.ambient, 128.0 / 255.0],
                 })
                 .collect();
             // (the blended parts drawn after the others)
             let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
-            Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone() }
+            Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone(), expression: (p.name.starts_with("t_kao_") || p.name.starts_with("t_matuge_")) }
         })
         .collect::<Vec<_>>();
     // the drop shadow (make_shadow_mesh 0x2b4d20): the body's own triangles flattened on the floor, one mesh a fighter
@@ -136,10 +291,10 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint]) -> Body {
         sv.extend(p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0; 4] }));
         si.extend(p.indices.iter().map(|i| i + base));
     }
-    if let Some(first) = pieces.iter_mut().find(|p| p.group.is_none()) {
+    if let Some(first) = pieces.iter_mut().find(|p| shadow && p.group.is_none()) {
         r.set_shadow(&mut first.model, &sv, &si);
     }
-    Body { pieces, joints }
+    Body { pieces, joints, faces: Vec::new(), talking: None }
 }
 
 impl Scene {
@@ -151,15 +306,29 @@ impl Scene {
         let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
         let m = kumite_vf4::manifest(root)?;
         let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
-        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints)));
+        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints, true)));
         let [a, b] = bodies;
-        let bodies = [a?, b?];
-        let file = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(&stage)).and_then(|s| s["file"].as_str()).context("no such stage")?;
+        let mut bodies = [a?, b?];
+        for (i, b) in bodies.iter_mut().enumerate() {
+            for path in &setup.fighters[i].faces {
+                let face = path.as_ref().map(|p| model(p)).transpose()?.unwrap_or_default();
+                b.faces.push(body(r, &face, &setup.fighters[i].joints, false));
+            }
+            if let Some((path, rig)) = &setup.fighters[i].talking_face {
+                let face = model(path)?;
+                let slots = face.joints.iter().map(|name| rig.slot(name).with_context(|| format!("unmapped facial joint {name}"))).collect::<Result<Vec<_>>>()?;
+                b.talking = Some(TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
+            }
+        }
+        let stage_record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(&stage)).context("no such stage")?;
+        let file = stage_record["file"].as_str().context("stage model missing")?;
         let st = model(&root.join(file))?;
-        let stage = st
+        let stage_parts: Vec<_> = st
             .parts
             .iter()
             .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(&stage_code, g)))
+            // NYC group 2 is the Free Training overlay (disp_stage 0x2917b0).
+            .filter(|p| stage_code != "NYC" || p.display != Some(2) || args.iter().any(|a| a == "--training"))
             // (a blended mirror-mapped object, header flag 0x8: the PS2 maps it by El3D_mirmap_calc_mat 0x39cf10 from
             // its plane, not its disc picture; PCSX2's TRA1 glass shows the room through it from both sides, no
             // panels) shortcut: not drawn; port the VU1 mirmap micro's colour for its faint sheen
@@ -168,9 +337,34 @@ impl Scene {
             // control room and the beige panels behind them, not their dark room pictures) shortcut: not drawn; find
             // the pass that gives them their run-time picture
             .filter(|p| !(p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
+            .collect();
+        let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let scenery_light = light.as_ref().and_then(|v| stage_light(v, &stage_code, "STAGE_LIGHT"));
+        let fences = stage_fences(r, root, &stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
+        let stage_animations = stage_animations(r, root, stage_record, &stage_parts)?;
+        let mut stage: Vec<_> = stage_parts
+            .iter()
             .map(|p| {
-                let v: Vec<StaticVertex> = p.vertices.iter().zip(&p.colors).map(|(v, c)| StaticVertex { pos: v.pos, uv: v.uv, color: *c, cell: [0.0; 4], normal: [0.0, 0.0, 0.0, 16.0] }).collect();
+                // disp_stage_fence draws NYC group 0 with a camera-position
+                // alpha light, after the fighters. The converter preserves
+                // this group; material alphaMode alone cannot identify it.
+                let fence = stage_code == "NYC" && p.display == Some(0);
+                let v: Vec<StaticVertex> = p
+                    .vertices
+                    .iter()
+                    .zip(&p.colors)
+                    .map(|(v, c)| StaticVertex {
+                        pos: v.pos,
+                        uv: v.uv,
+                        color: lit_stage_color(*c, Vec3::from(v.normal), p, scenery_light.as_ref()),
+                        cell: [0.0; 4],
+                        normal: [0.0, 0.0, 0.0, (if p.display_flags & 0x200_0000 == 0 { 16 } else { 0 } | if fence { 32 } else { 0 }) as f32],
+                    })
+                    .collect();
                 let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
+                if fence {
+                    return mesh.blended(14);
+                }
                 match p.blend {
                     Blend::Add => mesh.blended(1),
                     Blend::Blend => mesh.blended(3),
@@ -178,11 +372,31 @@ impl Scene {
                 }
             })
             .collect();
-        let fight = Fight::new(&setup);
+        for animation in &stage_animations {
+            for &target in &animation.targets {
+                stage[target].set_texture(animation.frames[0].clone());
+            }
+        }
+        let training = args.iter().any(|a| a == "--training");
+        let mut fight = if training { Fight::training(&setup) } else { Fight::new(&setup) };
+        if let Some(seconds) = arg(args, "--round-time") {
+            fight.set_round_seconds(seconds.parse()?)?;
+        }
+        // Diagnostic starting positions; all subsequent movement is simulated normally.
+        if let Some(positions) = arg(args, "--positions") {
+            let v: Vec<f32> = positions.split(',').map(str::parse).collect::<std::result::Result<_, _>>()?;
+            anyhow::ensure!(v.len() == 4 && v.iter().all(|v| v.is_finite()), "--positions expects x1,z1,x2,z2");
+            for i in 0..2 {
+                fight.f[i].pos.x = v[i * 2];
+                fight.f[i].pos.z = v[i * 2 + 1];
+            }
+        }
         let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        // El3D supplies byte colours to GS texture modulation and blending;
+        // they are not linear-light intensities.
+        camera.gamma = true;
         // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
         camera.clip = Some((0.1, 1000.0));
-        let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         camera.light = light.as_ref().and_then(|v| rob_light(v, &stage_code));
         camera.fog = light.as_ref().and_then(|v| stage_fog(v, &stage_code));
         if camera.light.is_none() {
@@ -196,32 +410,68 @@ impl Scene {
             .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code.as_str()))
             .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
             .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
-        let cpu = if args.iter().any(|a| a == "--cpu") {
+        let cpu = if training || args.iter().any(|a| a == "--cpu") {
             let ai: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/cpu_ai.json")).context("reading gameplay/cpu_ai.json")?).context("cpu_ai.json: not JSON")?;
-            Some(kumite_vf4::cpu::Cpu::new(&ai, setup.fighters[1].char_id, 1).context("no CPU table for P2 in cpu_ai.json")?)
+            let mut cpu = kumite_vf4::cpu::Cpu::new(&ai, setup.fighters[1].char_id, 1).context("no CPU table for P2 in cpu_ai.json")?;
+            if let Some(rank) = arg(args, "--cpu-rank") {
+                let chapter = arg(args, "--cpu-chapter").map(|v| v.parse::<i32>()).transpose()?.unwrap_or(0);
+                cpu.set_rank(&ai, rank.parse()?, chapter)?;
+            }
+            Some(cpu)
         } else {
             None
         };
-        let music = music(root, &stage_code, setup.fighters[0].char_id);
-        let training = args.iter().any(|a| a == "--training");
+        let mut music = music(root, &stage_code, setup.fighters[0].char_id);
         let hud = crate::vf4hud::Hud::load(root, [0, 1].map(|i| setup.fighters[i].char_id), training).map(|h| (h, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None)));
         let json = |f: &str| kumite_fs::read(&root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
         let (sound_ids, se) = (json("gameplay/sounds.json"), json("audio/se.json"));
+        if stage_code == "DUR" && args.iter().any(|s| s == "--slow-dural") {
+            music = stream_music(root, &sound_ids, 57, true).or(music);
+        }
         if se.is_null() {
             log::warn!("no audio/se.json in the pack: no sound effects");
         }
-        let mut scene = Self { setup, fight, bodies, stage, camera, vf4cam: None, shadow_vec, cpu, music, sounds: Vec::new(), sound_ids, se, root: root.to_path_buf(), hud };
+        let training = training
+            .then(|| -> Result<_> {
+                let mut t = kumite_vf4::training::Training::load(&json("gameplay/cpu_ai.json"))?;
+                t.load_counters(&json("gameplay/cpu_ai.json"), setup.fighters[1].char_id)?;
+                t.load_positions(&json("gameplay/modes.json"))?;
+                t.ring = stage_code.strip_prefix("TRA").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1).min(3);
+                Ok(t)
+            })
+            .transpose()?;
+        let mut scene =
+            Self { setup, fight, bodies, stage, fences, stage_animations, camera, vf4cam: None, shadow_vec, cpu, training, music, sounds: Vec::new(), sound_ids, se, root: root.to_path_buf(), hud };
         scene.aim(true);
         Ok(scene)
     }
 
     pub fn step(&mut self, mut pads: [Buttons; 2]) {
-        if let Some(cpu) = &mut self.cpu {
+        self.sounds.clear();
+        if self.training.as_mut().is_some_and(|t| !t.advance(&self.fight)) {
+            return;
+        }
+        for animation in &mut self.stage_animations {
+            let before = animation.clock.frame();
+            animation.clock.step();
+            let frame = animation.clock.frame();
+            if frame != before {
+                for &target in &animation.targets {
+                    self.stage[target].set_texture(animation.frames[frame].clone());
+                }
+            }
+        }
+        if let Some(cpu) = self.cpu.as_mut().filter(|_| self.training.as_ref().is_none_or(|t| t.state == 3)) {
             use kumite_vf4::cpu::{FWD, G};
             let p = cpu.pad(&kumite_vf4::cpu::Cpu::seen(&self.setup, &self.fight, 1));
             let (fw, bk) = (p & FWD != 0, p & 0x20 != 0);
             let right = self.fight.toward_right(1);
             pads[1] = Buttons { left: if right { bk } else { fw }, right: if right { fw } else { bk }, up: p & 0x80 != 0, down: p & 0x40 != 0, g: p & G != 0, p: p & 2 != 0, k: p & 4 != 0 };
+        } else if let Some(training) = &mut self.training {
+            // An explicit second-player script/pad still drives the dummy.
+            if pads[1] == Buttons::default() {
+                pads[1] = training.dummy(&self.setup, &self.fight);
+            }
         }
         let round = self.fight.round;
         let (phase, pt) = (self.fight.phase, self.fight.pt);
@@ -261,8 +511,10 @@ impl Scene {
         if phase == Phase::Ready && f.phase == Phase::Fight {
             want.push(sys(12));
         }
-        if phase == Phase::Fight && f.phase == Phase::Ko && f.f.iter().any(|x| x.hp == 0) {
-            want.push(sys(if f.f.iter().map(|x| x.wins).sum::<u32>() > 1 { 15 } else { 16 }));
+        if phase == Phase::Fight && f.phase == Phase::Ko {
+            // game_judge_init 0x22a224: table 0x54b7e0, sound IDs
+            // 950, 955, 951, 960, 948 -> SE_SYSTEM 1:13..17.
+            want.push(sys(13 + f.judge() as i64));
         }
         let ids = &self.sound_ids;
         let resolve = |id: i64| -> Option<(i64, i64)> {
@@ -289,10 +541,28 @@ impl Scene {
         let floor = self.setup.stage.floor_y;
         let hips = [0, 1].map(|i| self.setup.hips(i, &self.fight.f[i]).y);
         match &mut self.vf4cam {
-            Some(c) if !snap => c.step(a, b, hips, floor, 0.1),
+            Some(c) if !snap => {
+                if matches!(self.fight.phase, kumite_vf4::fight::Phase::Ko | kumite_vf4::fight::Phase::Over) {
+                    c.finish(Vec3::new((a.x + b.x) * 0.5, (hips[0] + hips[1]) * 0.5, (a.z + b.z) * 0.5));
+                } else {
+                    c.step(a, b, hips, floor, 0.1);
+                }
+            }
             c => *c = Some(kumite_vf4::camera::Camera::new(a, b, hips, floor)),
         }
-        if let Some(c) = &self.vf4cam {
+        self.camera.roll = 0.0;
+        if let Some(c) = &mut self.vf4cam {
+            if let Some(w) = self.fight.winner.filter(|&w| self.fight.f[w].state == kumite_vf4::fight::State::Win) {
+                let f = &self.fight.f[w];
+                if let Some((eye, target, roll, fov)) = self
+                    .setup
+                    .info(w, &f.mot.name)
+                    .and_then(|m| self.setup.cameras.winner(self.setup.fighters[w].char_id, m.id, (f.mot.f - 1.0).max(0.0), self.setup.model_transform(w, f), f.mot.mirror))
+                {
+                    (c.eye, c.target, c.fov) = (eye, target, fov);
+                    self.camera.roll = roll;
+                }
+            }
             // nlPerspective (0x1c74f0) at 45 degrees: 534.64 pixels a unit across, 579.41 (= 240 / tan 22.5) up (PCSX2
             // state 16's matrix 0x64a180), its middle at XYOFFSET's (256, 240) (the GS packets: 1792, 1808), so 16
             // lines more above it than below; the display (DISPLAY1 0x923ad0: DW 2560, MAGH 4, DH 448) shows the 512 x
@@ -308,15 +578,59 @@ impl Scene {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn draw(&mut self, r: &mut Renderer) -> Result<()> {
+        self.draw_with(r, true, |_| {})
+    }
+
+    fn face_motion(&self, i: usize) -> Option<&kumite_vf4::data::Motion> {
+        let id = self.setup.info(i, &self.fight.f[i].mot.name)?.face_motion?;
+        self.setup.motion(i, self.setup.name_of(i, id)?).map(|(m, _)| m)
+    }
+
+    fn draw_with(&mut self, r: &mut Renderer, show_hud: bool, mut overlay: impl FnMut(&egui::Context)) -> Result<()> {
         let mut shown = Vec::new();
-        for i in 0..2 {
+        // Free Training's original settings show the stage without fighters
+        // or their shadows. Keep their frozen gameplay state for resuming.
+        let hide_fighters = self.training.as_ref().is_some_and(|t| t.active());
+        for i in 0..if hide_fighters { 0 } else { 2 } {
             let f = &self.fight.f[i];
-            let worlds = self.setup.pose(i, f);
+            let mut worlds = self.setup.pose(i, f);
+            let data = &self.setup.fighters[i];
+            if let Some(motion) = self.face_motion(i) {
+                if let Some(head) = data.joints.iter().position(|j| j.name == "j_kubi") {
+                    let skin = worlds[head] * Mat4::from_cols_array(&data.joints[head].inv_bind);
+                    let rotation = kumite_vf4::face::Rig::eye_rotation(&motion.ch, f.mot.f, f.mot.mirror, data.char_id, data.costume);
+                    for side in ["l", "r"] {
+                        let eye = data.joints.iter().position(|j| j.name == format!("j_eye_{side}"));
+                        let pivot = data.joints.iter().position(|j| j.name == format!("c_eye_{side}"));
+                        if let (Some(eye), Some(pivot)) = (eye, pivot) {
+                            let ib = Mat4::from_cols_array(&data.joints[pivot].inv_bind);
+                            worlds[eye] = skin * ib.inverse() * rotation * ib * Mat4::from_cols_array(&data.joints[eye].inv_bind).inverse();
+                        }
+                    }
+                }
+            }
             let body = &self.bodies[i];
             let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
             for p in &body.pieces {
                 r.update_bones(&p.model, &bones);
+            }
+            if let (Some(talking), Some((_, rig)), Some(motion)) = (&body.talking, &self.setup.fighters[i].talking_face, self.face_motion(i)) {
+                let deltas = rig.deltas(&motion.ch, f.mot.f);
+                let head = self.setup.fighters[i].joints.iter().position(|j| j.name == "j_kubi").context("fighter has no head joint")?;
+                let skin = worlds[head] * Mat4::from_cols_array(&self.setup.fighters[i].joints[head].inv_bind);
+                let bones: Vec<_> = talking.slots.iter().map(|&slot| skin * Mat4::from_translation(deltas[slot])).collect();
+                for p in &talking.body.pieces {
+                    r.update_bones(&p.model, &bones);
+                }
+            }
+            let expression = f.face.expression();
+            if let Some(face) = expression.checked_sub(1).and_then(|n| body.faces.get(n)) {
+                let bones: Vec<_> = face.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+                for p in &face.pieces {
+                    r.update_bones(&p.model, &bones);
+                }
             }
             // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake; swapped in the other
             // stance, rig::mirror)
@@ -328,11 +642,41 @@ impl Scene {
             });
             shown.push([format!("hand_l_{}", s[0]), format!("hand_r_{}", s[1])]);
         }
-        let models: Vec<&SkinnedModel> = self.bodies.iter().zip(&shown).flat_map(|(b, s)| b.pieces.iter().filter(move |p| p.group.as_ref().is_none_or(|g| s.contains(g))).map(|p| &p.model)).collect();
-        let stage: Vec<&StaticMesh> = self.stage.iter().collect();
+        let celebrating = self.fight.winner.filter(|&w| self.fight.f[w].state == kumite_vf4::fight::State::Win);
+        let models: Vec<&SkinnedModel> = self
+            .bodies
+            .iter()
+            .zip(&shown)
+            .enumerate()
+            .filter(|(i, _)| celebrating.is_none_or(|w| *i == w))
+            .flat_map(|(i, (b, s))| {
+                let face = b
+                    .talking
+                    .as_ref()
+                    .filter(|_| self.face_motion(i).is_some())
+                    .map(|t| t.body.as_ref())
+                    .or_else(|| self.fight.f[i].face.expression().checked_sub(1).and_then(|n| b.faces.get(n)).filter(|f| !f.pieces.is_empty()));
+                b.pieces.iter().filter(move |p| (!p.expression || face.is_none()) && p.group.as_ref().is_none_or(|g| s.contains(g))).chain(face.into_iter().flat_map(|f| &f.pieces)).map(|p| &p.model)
+            })
+            .collect();
+        let stage: Vec<&StaticMesh> = self
+            .stage
+            .iter()
+            .chain(self.fences.iter().filter_map(|p| {
+                let state = usize::from(self.fight.fence_broken(p.panels[0])) + 2 * usize::from(self.fight.fence_broken(p.panels[1]));
+                (p.states & (1 << state) != 0).then_some(&p.mesh)
+            }))
+            .collect();
         let size = r.size();
         let fight = &self.fight;
-        let mut frame = self.hud.as_mut().map(|(h, egui)| egui.run(None, size, |ctx| h.draw(ctx, fight)));
+        let mut frame = self.hud.as_mut().map(|(h, egui)| {
+            egui.run(None, size, |ctx| {
+                if show_hud && celebrating.is_none() {
+                    h.draw(ctx, fight);
+                }
+                overlay(ctx);
+            })
+        });
         r.render_with(&self.camera, &[], &stage, &models, None, &[], frame.as_mut().map(|f| f as &mut dyn kumite_render::Overlay))?;
         Ok(())
     }
@@ -344,8 +688,40 @@ impl Scene {
 /// the VU1's 128 = 1, not the ambient (PCSX2 state 16: El3D's ambient 0x924bd0 0.6, light 0 at 0x924c10 0.45): here
 /// 1 = the texture's own colour, so the ambient counts double.
 fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLight> {
+    stage_light(v, code, "ROB_LIGHT")
+}
+
+fn lit_stage_color(mut color: [f32; 4], normal: Vec3, part: &kumite_assets::vf4::Part, light: Option<&kumite_render::StageLight>) -> [f32; 4] {
+    if !part.has_normals || part.display_flags & 0x200_0000 != 0 {
+        return color;
+    }
+    if let Some(light) = light {
+        let n = normal.normalize_or_zero();
+        let diffuse = light.key * n.dot(light.toward).max(0.0) + light.more.map_or(Vec3::ZERO, |lights| lights.into_iter().map(|(color, toward)| color * n.dot(toward).max(0.0)).sum());
+        // El3D_dc_vmac_apply_normal_light (0x3ac3e0) multiplies the
+        // original vertex RGB by min(ambient + diffuse/2, 1), ignoring
+        // material. The material-light path instead emits 255-scaled RGB.
+        // PCSX2 CAS color matrix 0x924220: .7/.7/.7, .3/.45/.6,
+        // ambient 0/.05/.05. StageLight stores twice those values.
+        let intensity = stage_intensity(light.ambient, diffuse, part.ambient, part.has_colors);
+        for k in 0..3 {
+            color[k] *= intensity[k];
+        }
+    }
+    color
+}
+
+fn stage_intensity(ambient: Vec3, diffuse: Vec3, material_ambient: f32, vertex_colors: bool) -> Vec3 {
+    if vertex_colors {
+        ((ambient + diffuse) * 0.5).clamp(Vec3::ZERO, Vec3::ONE)
+    } else {
+        (ambient * material_ambient + diffuse).clamp(Vec3::ZERO, Vec3::splat(255.0 / 128.0))
+    }
+}
+
+fn stage_light(v: &serde_json::Value, code: &str, kind: &str) -> Option<kumite_render::StageLight> {
     let name = format!("SN_{}", code.replace("VF1_", "VF"));
-    let block = v["items"].as_array()?.iter().find(|b| b["block"] == "ROB_LIGHT" && b["args"][0] == name.as_str())?;
+    let block = v["items"].as_array()?.iter().find(|b| b["block"] == kind && b["args"][0] == name.as_str())?;
     let rows = block["rows"].as_array()?;
     let vals = |key: &'static str| {
         rows.iter().filter(move |r| r["key"] == key).map(|r| r["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect::<Vec<_>>()).unwrap_or_default())
@@ -355,7 +731,8 @@ fn rob_light(v: &serde_json::Value, code: &str) -> Option<kumite_render::StageLi
     // (NYC's block has its ambient alone: no light)
     let (key, toward) = lights.first().copied().unwrap_or((Vec3::ZERO, Vec3::Y));
     let second = lights.get(1).copied().unwrap_or((Vec3::ZERO, Vec3::Y));
-    Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, (Vec3::ZERO, Vec3::Y)]) })
+    let third = lights.get(2).copied().unwrap_or((Vec3::ZERO, Vec3::Y));
+    Some(kumite_render::StageLight { ambient, key, toward, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([second, third]) })
 }
 
 /// The stage's fog (STAGE_FOG: colour, start, end, density) as the VU1 microcode fogs the stage (PCSX2 state 16,
@@ -397,6 +774,7 @@ fn settings() -> kumite_render::RenderSettings {
 }
 
 /// 48 kHz stereo float samples as a 16-bit WAV.
+#[cfg(not(target_arch = "wasm32"))]
 fn wav(samples: &[f32]) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + data as usize);
@@ -429,10 +807,21 @@ fn script(s: &str) -> Vec<Buttons> {
 }
 
 /// Headless: `frames` steps by the scripts, then the picture into `out`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 720));
     let mut r = Renderer::headless(size.0, size.1)?;
     r.set_settings(settings());
+    if let Some(path) = arg(args, "--menu") {
+        let mut menu = crate::vf4menu::Front::load(root)?;
+        if path != "main" {
+            menu.select_path(&path)?;
+        }
+        let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
+        let mut frame = egui.run(None, [size.0, size.1], |ctx| menu.draw(ctx));
+        r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame))?;
+        return crate::write_png(out, &r.capture()?);
+    }
     if args.iter().any(|a| a == "--title") {
         let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
         let mut pic = None;
@@ -441,14 +830,24 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         return crate::write_png(out, &r.capture()?);
     }
     let mut scene = Scene::load(&r, root, args)?;
+    // Headless diagnostic posing, separate from live gameplay and input.
+    if let Some(name) = arg(args, "--inspect-motion") {
+        let (motion, _) = scene.setup.motion(0, &name).context("unknown inspection motion")?;
+        let f = &mut scene.fight.f[0];
+        f.mot.name = name;
+        f.mot.len = motion.frames as i32;
+        f.mot.f = arg(args, "--inspect-frame").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        f.state = kumite_vf4::fight::State::Win;
+        f.pos = Vec3::new(0.0, scene.setup.stage.floor_y, 0.0);
+        f.yaw = 0.0;
+        scene.fight.winner = Some(0);
+        scene.aim(true);
+    }
     let frames: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let scripts = [arg(args, "--p1"), arg(args, "--p2")].map(|s| s.map(|s| script(&s)).unwrap_or_default());
     // (`--clip DIR`: every frame's picture there too, NNNN.png; `--training`: the fight on from the first frame, as
     // Training FREE; `--trace FILE`: every frame's motions, places and camera, as JSON lines)
     let clip = arg(args, "--clip").map(std::path::PathBuf::from);
-    if args.iter().any(|a| a == "--training") {
-        scene.fight.place(&scene.setup, kumite_vf4::fight::START_GAP);
-    }
     let mut trace = String::new();
     // (`--audio FILE.wav`: what the fight plays, mixed as a video's sound: 48 kHz stereo)
     let mut audio = crate::audio::Audio::capture();
@@ -466,10 +865,13 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let f = |i: usize| {
             let joints: serde_json::Map<String, serde_json::Value> =
                 scene.setup.fighters[i].joints.iter().zip(scene.setup.pose(i, &scene.fight.f[i])).map(|(j, m)| (j.name.clone(), serde_json::json!(m.w_axis.truncate().to_array()))).collect();
-            serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "pos": scene.fight.f[i].pos.to_array(), "joints": joints})
+            serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "damage_taken": scene.fight.f[i].damage_taken, "combo": scene.fight.f[i].combo, "combo_damage": scene.fight.f[i].combo_damage, "pos": scene.fight.f[i].pos.to_array(), "yaw": scene.fight.f[i].yaw, "state": format!("{:?}", scene.fight.f[i].state), "stance": scene.fight.f[i].stance, "mirror": scene.fight.f[i].mot.mirror, "joints": joints})
         };
         let cam = scene.vf4cam.as_ref().map(|c| (c.eye.to_array(), c.target.to_array()));
-        trace += &format!("{}\n", serde_json::json!({"t": t, "f": [f(0), f(1)], "eye": cam.map(|c| c.0), "target": cam.map(|c| c.1)}));
+        trace += &format!(
+            "{}\n",
+            serde_json::json!({"t": t, "phase": format!("{:?}", scene.fight.phase), "pt": scene.fight.pt, "round": scene.fight.round, "wins": [scene.fight.f[0].wins, scene.fight.f[1].wins], "f": [f(0), f(1)], "eye": cam.map(|c| c.0), "target": cam.map(|c| c.1), "roll": scene.camera.roll, "fov": scene.vf4cam.as_ref().map(|c| c.fov)})
+        );
         if let Some(dir) = &clip {
             scene.draw(&mut r)?;
             std::fs::create_dir_all(dir)?;
@@ -491,6 +893,16 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     }
     // (`--eye x,y,z` with `--look x,y,z`: the last picture from there, as a PCSX2 still with the camera written)
     let v3 = |n: &str| arg(args, n).map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<f32>>()).filter(|v| v.len() == 3).map(|v| Vec3::new(v[0], v[1], v[2]));
+    if args.iter().any(|a| a == "--inspect-face") {
+        let data = &scene.setup.fighters[0];
+        let head = data.joints.iter().position(|j| j.name == "j_kubi").context("fighter has no head")?;
+        let bind = Mat4::from_cols_array(&data.joints[head].inv_bind).inverse();
+        let skin = scene.setup.pose(0, &scene.fight.f[0])[head] * bind.inverse();
+        let centre = bind.w_axis.truncate() + Vec3::new(0.0, 0.1, -0.05);
+        scene.camera.target = skin.transform_point3(centre);
+        scene.camera.eye = scene.camera.target + skin.transform_vector3(Vec3::new(0.0, 0.03, -0.7));
+        scene.camera.roll = 0.0;
+    }
     if let (Some(eye), Some(look)) = (v3("--eye"), v3("--look")) {
         (scene.camera.eye, scene.camera.target) = (eye, look);
     }
@@ -499,34 +911,552 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
 }
 
 /// In a window: P1 on the arrows and J (guard), K (punch), L (kick); with `--vs`, P2 on F H T G and Z X C (else the
-/// training dummy, or `--p2`'s script). Escape quits.
-pub fn play(root: &Path, args: &[String]) -> Result<()> {
+/// training dummy, or `--p2`'s script). `--p1` replays a diagnostic input sequence before returning to the keyboard.
+/// Escape returns to the menu; on the title it quits.
+mod window {
+    use super::*;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, WindowEvent};
-    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow};
     use winit::keyboard::{KeyCode, PhysicalKey};
     use winit::window::{Window, WindowId};
 
-    struct Play {
+    pub(crate) struct Play {
         root: std::path::PathBuf,
         args: Vec<String>,
-        window: Option<Arc<Window>>,
-        renderer: Option<Renderer>,
+        pub(crate) window: Option<Arc<Window>>,
+        occluded: bool,
+        #[cfg(target_os = "android")]
+        pub(crate) suspended: bool,
+        #[cfg(target_os = "android")]
+        touch: crate::vf4touch::Pad,
+        pub(crate) renderer: Option<Renderer>,
+        #[cfg(target_arch = "wasm32")]
+        pending: std::rc::Rc<std::cell::RefCell<Option<Result<Renderer>>>>,
+        pub(crate) game_data: bool,
         scene: Option<Scene>,
+        fight_args: Vec<String>,
         held: std::collections::HashSet<KeyCode>,
         script: Vec<Buttons>,
-        clock: std::time::Instant,
+        p1_script: Vec<Buttons>,
+        #[cfg(target_arch = "wasm32")]
+        gamepads: crate::gamepad::Gamepads,
+        #[cfg(target_arch = "wasm32")]
+        pad_buttons: [Buttons; 2],
+        #[cfg(target_arch = "wasm32")]
+        page_size: [f64; 2],
+        clock: web_time::Instant,
         steps: u64,
         audio: Option<crate::audio::Audio>,
         /// the title screen until a button: its egui layer and picture
         title: Option<(crate::debug::EguiLayer, Option<egui::TextureHandle>)>,
+        menu: Option<(crate::vf4menu::Front, crate::debug::EguiLayer)>,
+        menu_active: bool,
+        title_transition: Option<web_time::Instant>,
+        versus: bool,
+        vs_session: kumite_vf4::versus::Versus,
+        vs_profiles: [usize; 2],
+        arcade: Option<kumite_vf4::arcade::Arcade>,
+        pause: kumite_vf4::pause::Pause,
         error: Option<anyhow::Error>,
     }
 
     impl Play {
+        #[cfg(not(target_arch = "wasm32"))]
+        pub(crate) fn result(&mut self) -> Result<()> {
+            self.error.take().map_or(Ok(()), Err)
+        }
+
+        /// Keep the existing event loop and surface when Game data starts VF4.
+        pub(crate) fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) -> Result<()> {
+            window.set_title(&format!("OpenKumite: Virtua Fighter 4 Evolution{}", crate::gamedata::stage_note(crate::gamedata::Part::Vf4)));
+            let size = window.inner_size();
+            renderer.resize(size.width.max(1), size.height.max(1));
+            self.window = Some(window);
+            self.renderer = Some(renderer);
+            let r = self.renderer.as_mut().context("VF4 renderer missing")?;
+            r.set_settings(settings());
+            self.menu = Some((crate::vf4menu::Front::load(&self.root)?, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), self.window.as_deref())));
+            self.title = Some((crate::debug::EguiLayer::new(r.device(), r.overlay_format(), self.window.as_deref()), None));
+            Ok(())
+        }
+
+        fn start_arcade(&mut self, player: &str, action: u8) -> Result<()> {
+            let json = |file: &str| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&kumite_fs::read(&self.root.join(file))?)?) };
+            let course = if action == 0 {
+                arg(&self.args, "--arcade-course")
+                    .map(|s| s.parse())
+                    .transpose()?
+                    .unwrap_or_else(|| (web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() & 3) as usize)
+            } else {
+                usize::from(action - 1)
+            };
+            let difficulty = arg(&self.args, "--difficulty").map(|s| s.parse()).transpose()?.unwrap_or(2);
+            self.arcade = Some(kumite_vf4::arcade::Arcade::new(&json("gameplay/arcade.json")?, &kumite_vf4::manifest(&self.root)?, &json("gameplay/stages.json")?, player, course, difficulty)?);
+            self.start_arcade_bout()
+        }
+
+        fn start_arcade_bout(&mut self) -> Result<()> {
+            let a = self.arcade.as_ref().context("Arcade not started")?;
+            let b = a.bout().context("Arcade has no next fight")?;
+            let mut args = vec![
+                "--cpu".into(),
+                "--round-time".into(),
+                arg(&self.args, "--round-time").unwrap_or_else(|| "30".into()),
+                "--player".into(),
+                a.player.clone(),
+                "--opponent".into(),
+                b.opponent.clone(),
+                "--stage".into(),
+                b.stage.clone(),
+                "--cpu-rank".into(),
+                b.rank.to_string(),
+                "--cpu-chapter".into(),
+                a.chapter().to_string(),
+            ];
+            if a.slow_dural_music() {
+                args.push("--slow-dural".into());
+            }
+            log::info!("Arcade course {} fight {}: {} vs {} on {}, CPU rank {}", a.course, a.chapter() + 1, a.player, b.opponent, b.stage, b.rank);
+            self.start_fight(&args)?;
+            if let Some(a) = self.arcade.as_mut() {
+                a.begin_bout();
+            }
+            Ok(())
+        }
+
+        fn leave_fight(&mut self) {
+            self.pause = Default::default();
+            self.vs_session = Default::default();
+            self.scene = None;
+            self.arcade = None;
+            self.held.clear();
+            self.menu_active = true;
+            self.menu_music();
+        }
+
+        fn reselect(&mut self) {
+            let training = self.scene.as_ref().is_some_and(|s| s.training.is_some());
+            self.leave_fight();
+            let mut selection = crate::vf4menu::Selection::new(if training { 8 } else { 6 });
+            for (i, key) in ["--player", "--opponent"].into_iter().enumerate() {
+                if let Some(code) = arg(&self.fight_args, key) {
+                    if let Some(slot) = kumite_vf4::menu::ROSTER.iter().position(|&s| s == code) {
+                        selection.slots[i] = slot;
+                    }
+                }
+            }
+            if let Some((front, _)) = self.menu.as_mut() {
+                front.selection = Some(selection);
+            }
+        }
+
+        fn training_active(&self) -> bool {
+            self.scene.as_ref().and_then(|s| s.training.as_ref()).is_some_and(|t| t.active())
+        }
+
+        fn training_key(&mut self, c: KeyCode) -> Result<()> {
+            use kumite_vf4::training::{Action, Input};
+            let input = match c {
+                KeyCode::Enter | KeyCode::Backspace => Input::Start,
+                KeyCode::Escape | KeyCode::KeyJ => Input::Back,
+                KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL => Input::Confirm,
+                KeyCode::ArrowUp => Input::Vertical(-1),
+                KeyCode::ArrowDown => Input::Vertical(1),
+                KeyCode::ArrowLeft => Input::Horizontal(-1),
+                KeyCode::ArrowRight => Input::Horizontal(1),
+                _ => return Ok(()),
+            };
+            let action = self.scene.as_mut().and_then(|s| {
+                let t = s.training.as_mut()?;
+                t.refresh_position_state(&s.fight);
+                t.input(input)
+            });
+            match action {
+                Some(Action::CharacterSelect) => self.reselect(),
+                Some(Action::MainMenu) => self.leave_fight(),
+                Some(Action::Position(command)) => {
+                    if let Some(s) = self.scene.as_mut() {
+                        if let Some(t) = s.training.as_mut() {
+                            t.position(command, &s.setup, &mut s.fight, &mut s.vf4cam);
+                        }
+                        if s.vf4cam.is_none() {
+                            s.aim(true);
+                        } else if let Some(c) = &s.vf4cam {
+                            (s.camera.eye, s.camera.target) = (c.eye, c.target);
+                        }
+                    }
+                }
+                Some(Action::Ring(ring)) => {
+                    let mut settings = self.scene.as_ref().and_then(|s| s.training.clone());
+                    if let Some(t) = settings.as_mut() {
+                        t.changed_ring();
+                    }
+                    let mut args = self.fight_args.clone();
+                    let code = format!("TRA{}", ring + 1);
+                    if let Some(at) = args.iter().position(|s| s == "--stage").filter(|&i| i + 1 < args.len()) {
+                        args[at + 1] = code;
+                    } else {
+                        args.extend(["--stage".into(), code]);
+                    }
+                    self.start_fight(&args)?;
+                    if let Some(s) = self.scene.as_mut() {
+                        s.training = settings;
+                    }
+                }
+                None => {}
+            }
+            if !self.training_active() {
+                self.held.clear();
+                self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+            }
+            Ok(())
+        }
+
+        fn start_fight(&mut self, args: &[String]) -> Result<()> {
+            self.pause = Default::default();
+            self.vs_session.rematch();
+            // Drop the previous fight before loading another pair/stage, so
+            // character selection cannot retain two sets of GPU/CPU assets.
+            self.scene = None;
+            let r = self.renderer.as_ref().context("renderer not ready")?;
+            let scene = Scene::load(r, &self.root, args)?;
+            if let Some(a) = self.audio.as_mut() {
+                a.music(scene.music.as_ref());
+            }
+            self.scene = Some(scene);
+            self.fight_args = args.to_vec();
+            self.versus = args.iter().any(|a| a == "--vs");
+            self.held.clear();
+            self.menu_active = false;
+            (self.clock, self.steps) = (web_time::Instant::now(), 0);
+            Ok(())
+        }
+
+        fn menu_music(&mut self) {
+            let sounds = kumite_fs::read(&self.root.join("gameplay/sounds.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let index = self.menu.as_ref().and_then(|(front, _)| front.main_config["music_stream"].as_u64()).unwrap_or(41) as usize;
+            if let Some(audio) = self.audio.as_mut() {
+                audio.music(stream_track(&self.root, &sounds, index, true).as_ref());
+            }
+        }
+
+        fn open_main_menu(&mut self) {
+            self.menu_active = true;
+            if let Some((front, _)) = self.menu.as_mut() {
+                front.enter_main();
+                if let (Some(audio), Some(file)) = (self.audio.as_mut(), front.menu_sound("open")) {
+                    audio.sfx(&file, 1.0, 1.0);
+                }
+            }
+            self.menu_music();
+        }
+
+        fn menu_key(&mut self, c: KeyCode) -> Result<()> {
+            use kumite_vf4::menu::{select_move, Action, ROSTER};
+            let Some((front, _)) = self.menu.as_mut() else { return Ok(()) };
+            let confirm = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL);
+            let back = matches!(c, KeyCode::Escape | KeyCode::KeyJ);
+            let (x, y) = match c {
+                KeyCode::ArrowLeft => (-1, 0),
+                KeyCode::ArrowRight => (1, 0),
+                KeyCode::ArrowUp => (0, -1),
+                KeyCode::ArrowDown => (0, 1),
+                _ => (0, 0),
+            };
+            let selector_move = front.menu_sound("selector_move");
+            let selector_confirm = front.menu_sound("selector_confirm");
+            if let Some(s) = front.selection.as_mut() {
+                if s.action == 6 {
+                    let side = usize::from(matches!(c, KeyCode::KeyF | KeyCode::KeyH | KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyZ | KeyCode::KeyX | KeyCode::KeyC | KeyCode::KeyV));
+                    let (dx, dy) = match c {
+                        KeyCode::KeyF => (-1, 0),
+                        KeyCode::KeyH => (1, 0),
+                        KeyCode::KeyT => (0, -1),
+                        KeyCode::KeyG => (0, 1),
+                        _ => (x, y),
+                    };
+                    let select = matches!(c, KeyCode::Backspace | KeyCode::KeyV);
+                    if let Some(row) = s.menus[side] {
+                        if select || matches!(c, KeyCode::Escape | KeyCode::KeyJ | KeyCode::KeyZ) {
+                            s.close_menu(side);
+                        } else if dy != 0 {
+                            s.menus[side] = Some((row as i32 + dy).clamp(0, 1) as usize);
+                        } else if confirm || matches!(c, KeyCode::KeyX | KeyCode::KeyC) {
+                            if row == 0 {
+                                front.profiles.switch(side, s.slots);
+                            } else {
+                                front.selection = None;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    if select && !s.ready[side] {
+                        s.open_menu(side);
+                        return Ok(());
+                    }
+                    if c == KeyCode::Escape {
+                        if s.ready[side] {
+                            s.ready[side] = false;
+                        } else {
+                            front.selection = None;
+                        }
+                        return Ok(());
+                    }
+                    if !s.ready[side] {
+                        let slot = select_move(s.slots[side], dx, dy);
+                        if slot != s.slots[side] {
+                            s.slots[side] = slot;
+                            if let (Some(audio), Some(file)) = (self.audio.as_mut(), selector_move.as_ref()) {
+                                audio.sfx(file, 1.0, 1.0);
+                            }
+                            front.profiles.moved(side, s.slots);
+                        }
+                        // All three attack/guard buttons decide in the retail
+                        // character selector, including Triangle/Guard.
+                        if confirm || matches!(c, KeyCode::KeyJ | KeyCode::KeyZ | KeyCode::KeyX | KeyCode::KeyC) {
+                            s.ready[side] = true;
+                            if let (Some(audio), Some(file)) = (self.audio.as_mut(), selector_confirm.as_ref()) {
+                                audio.sfx(file, 1.0, 1.0);
+                            }
+                        }
+                    }
+                    if s.remaining_frames() == Some(0) {
+                        s.ready = [true; 2];
+                    }
+                    if s.ready == [true; 2] {
+                        self.vs_profiles = std::array::from_fn(|side| front.profiles.selected(side, s.slots[side]));
+                        let args = ["--player", ROSTER[s.slots[0]], "--opponent", ROSTER[s.slots[1]], "--stage", "ARE", "--vs"].map(String::from);
+                        front.selection = None;
+                        self.start_fight(&args)?;
+                    }
+                    return Ok(());
+                }
+                if back {
+                    if s.side == 1 {
+                        s.side = 0;
+                    } else {
+                        front.selection = None;
+                        front.enter_main();
+                        if let (Some(audio), Some(file)) = (self.audio.as_mut(), front.menu_sound("submenu")) {
+                            audio.sfx(&file, 1.0, 1.0);
+                        }
+                    }
+                } else if x != 0 || y != 0 {
+                    let slot = select_move(s.slots[s.side], x, y);
+                    if slot != s.slots[s.side] {
+                        s.slots[s.side] = slot;
+                        if let (Some(audio), Some(file)) = (self.audio.as_mut(), selector_move.as_ref()) {
+                            audio.sfx(file, 1.0, 1.0);
+                        }
+                    }
+                } else if confirm {
+                    if let (Some(audio), Some(file)) = (self.audio.as_mut(), selector_confirm.as_ref()) {
+                        audio.sfx(file, 1.0, 1.0);
+                    }
+                    if s.action <= 4 {
+                        let (player, action) = (ROSTER[s.slots[0]], s.action);
+                        front.selection = None;
+                        self.start_arcade(player, action)?;
+                    } else if s.side == 0 {
+                        s.side = 1;
+                    } else {
+                        let args: Vec<String> = [
+                            "--player",
+                            ROSTER[s.slots[0]],
+                            "--opponent",
+                            ROSTER[s.slots[1]],
+                            "--stage",
+                            if s.action == 8 { "TRA1" } else { "ARE" },
+                            if s.action == 8 { "--training" } else { "--vs" },
+                        ]
+                        .into_iter()
+                        .map(String::from)
+                        .collect();
+                        front.selection = None;
+                        self.start_fight(&args)?;
+                    }
+                }
+                return Ok(());
+            }
+            if !front.main_ready(y != 0) {
+                return Ok(());
+            }
+            let before = (front.menu.current().name.clone(), front.menu.current().title);
+            front.notice = None;
+            let action = if back {
+                front.menu.back()
+            } else if confirm {
+                front.menu.confirm()
+            } else {
+                if y != 0 {
+                    front.menu.move_cursor(y);
+                }
+                Action::None
+            };
+            let cue = match action {
+                Action::Title => Some("submenu"),
+                Action::Launch(_) => Some("confirm"),
+                Action::None if before.1 != front.menu.current().title => Some("submenu"),
+                Action::None if before.0 != front.menu.current().name => Some("move"),
+                _ => None,
+            };
+            if let (Some(audio), Some(file)) = (self.audio.as_mut(), cue.and_then(|cue| front.menu_sound(cue))) {
+                audio.sfx(&file, 1.0, 1.0);
+                log::debug!(target: "vf4_menu", "sound {}", file.display());
+            }
+            front.sync_main();
+            match action {
+                Action::Title | Action::Launch(0..=4 | 6 | 8) => front.hide_main(action),
+                Action::Launch(_) => front.notice = Some("This mode is still being implemented.".to_owned()),
+                Action::None => {}
+            }
+            Ok(())
+        }
+
+        fn key(&mut self, el: &ActiveEventLoop, c: KeyCode, state: ElementState, repeat: bool) {
+            if c == KeyCode::F10 && state == ElementState::Pressed && (self.title.is_some() || self.menu_active) {
+                self.game_data = true;
+                return;
+            }
+            let start = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyJ | KeyCode::KeyK | KeyCode::KeyL);
+            if self.title.is_some() {
+                if state == ElementState::Pressed && !repeat {
+                    if c == KeyCode::Escape {
+                        el.exit();
+                    }
+                    if start && self.title_transition.is_none() {
+                        let direct = self.args.iter().any(|a| matches!(a.as_str(), "--direct" | "--training" | "--cpu" | "--vs" | "--player"));
+                        if direct {
+                            self.title = None;
+                            if let Err(e) = self.start_fight(&self.args.clone()) {
+                                self.error = Some(e);
+                                el.exit();
+                            }
+                        } else {
+                            self.title_transition = Some(web_time::Instant::now());
+                            if let (Some(audio), Some((front, _))) = (self.audio.as_mut(), self.menu.as_ref()) {
+                                if let Some(file) = front.menu_sound("mask") {
+                                    audio.sfx(&file, 1.0, 1.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if self.menu_active {
+                if state == ElementState::Pressed && !repeat {
+                    if let Err(e) = self.menu_key(c) {
+                        log::error!("{e:#}");
+                        self.arcade = None;
+                        if let Some((front, _)) = self.menu.as_mut() {
+                            front.notice = Some(format!("Could not load the fight: {e}"));
+                        }
+                    }
+                }
+                return;
+            }
+            if self.vs_session.showing_result {
+                if state == ElementState::Pressed && !repeat {
+                    match c {
+                        KeyCode::ArrowUp | KeyCode::KeyT => self.vs_session.move_cursor(-1),
+                        KeyCode::ArrowDown | KeyCode::KeyG => self.vs_session.move_cursor(1),
+                        KeyCode::Enter | KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL | KeyCode::KeyX | KeyCode::KeyC => {
+                            use kumite_vf4::versus::Action;
+                            match self.vs_session.action() {
+                                Action::Rematch => {
+                                    if let Err(e) = self.start_fight(&self.fight_args.clone()) {
+                                        self.error = Some(e);
+                                        el.exit();
+                                    }
+                                }
+                                Action::CharacterSelect => self.reselect(),
+                                Action::MainMenu => self.leave_fight(),
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            if self.training_active() {
+                if state == ElementState::Pressed && !repeat {
+                    if let Err(e) = self.training_key(c) {
+                        self.error = Some(e);
+                        el.exit();
+                    }
+                }
+                return;
+            }
+            if self.pause.active() {
+                if state == ElementState::Pressed && !repeat {
+                    use kumite_vf4::pause::Input;
+                    let input = match c {
+                        KeyCode::Enter => Some(Input::Start),
+                        KeyCode::Escape | KeyCode::KeyJ => Some(Input::Back),
+                        KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL => Some(Input::Confirm),
+                        KeyCode::ArrowUp => Some(Input::Vertical(-1)),
+                        KeyCode::ArrowDown => Some(Input::Vertical(1)),
+                        _ => None,
+                    };
+                    if let Some(input) = input {
+                        if let Some(destination) = self.pause.input(input) {
+                            if destination == kumite_vf4::pause::Destination::CharacterSelect {
+                                self.reselect();
+                            } else {
+                                self.leave_fight();
+                            }
+                        }
+                        if !self.pause.active() {
+                            self.held.clear();
+                            self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                        }
+                    }
+                }
+                return;
+            }
+            if state == ElementState::Pressed && !repeat && start {
+                use kumite_vf4::arcade::State;
+                match self.arcade.as_ref().map(|a| a.state()) {
+                    Some(State::Continue { .. }) => {
+                        if let Some(a) = self.arcade.as_mut() {
+                            a.retry();
+                        }
+                        if let Err(e) = self.start_arcade_bout() {
+                            self.error = Some(e);
+                            el.exit();
+                        }
+                        return;
+                    }
+                    Some(State::Cleared | State::GameOver) => {
+                        self.leave_fight();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(c, KeyCode::Enter | KeyCode::Escape | KeyCode::Backspace) && state == ElementState::Pressed && !repeat {
+                if self.arcade.as_ref().is_none_or(|a| a.state() == kumite_vf4::arcade::State::Fighting) {
+                    if let Some(t) = self.scene.as_mut().and_then(|s| s.training.as_mut()) {
+                        t.open();
+                    } else {
+                        self.pause.open(self.versus);
+                    }
+                    self.held.clear();
+                }
+                return;
+            }
+            if state == ElementState::Pressed {
+                self.held.insert(c);
+            } else {
+                self.held.remove(&c);
+            }
+        }
+
         fn pads(&self) -> [Buttons; 2] {
             let k = |c| self.held.contains(&c);
-            let p1 = Buttons {
+            let keyboard = Buttons {
                 left: k(KeyCode::ArrowLeft),
                 right: k(KeyCode::ArrowRight),
                 up: k(KeyCode::ArrowUp),
@@ -535,11 +1465,18 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 p: k(KeyCode::KeyK),
                 k: k(KeyCode::KeyL),
             };
-            let p2 = if self.args.iter().any(|a| a == "--vs") {
+            let p1 = self.p1_script.get(self.steps as usize).copied().unwrap_or(keyboard);
+            let p2 = if self.versus {
                 Buttons { left: k(KeyCode::KeyF), right: k(KeyCode::KeyH), up: k(KeyCode::KeyT), down: k(KeyCode::KeyG), g: k(KeyCode::KeyZ), p: k(KeyCode::KeyX), k: k(KeyCode::KeyC) }
             } else {
                 self.script.get(self.steps as usize).copied().unwrap_or_default()
             };
+            #[cfg(target_arch = "wasm32")]
+            let [p1, p2] = std::array::from_fn(|i| {
+                let a = [p1, p2][i];
+                let b = self.pad_buttons[i];
+                Buttons { left: a.left || b.left, right: a.right || b.right, up: a.up || b.up, down: a.down || b.down, g: a.g || b.g, p: a.p || b.p, k: a.k || b.k }
+            });
             [p1, p2]
         }
     }
@@ -547,23 +1484,45 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
     impl ApplicationHandler for Play {
         fn resumed(&mut self, el: &ActiveEventLoop) {
             if self.window.is_some() {
+                #[cfg(target_os = "android")]
+                if let (true, Some(w)) = (std::mem::take(&mut self.suspended), self.window.clone()) {
+                    let size = w.inner_size();
+                    if let Some(r) = self.renderer.as_mut() {
+                        if let Err(e) = r.set_surface(Some(w.into()), size.width.max(1), size.height.max(1)) {
+                            self.error = Some(e);
+                            el.exit();
+                        }
+                    }
+                    self.occluded = false;
+                    self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                    if let Some(a) = &self.audio {
+                        a.pause(false);
+                    }
+                }
                 return;
             }
             let made = (|| -> Result<()> {
-                let window = Arc::new(
-                    el.create_window(
-                        Window::default_attributes()
-                            .with_title(format!("OpenKumite: Virtua Fighter 4 Evolution{}", crate::gamedata::stage_note(crate::gamedata::Part::Vf4)))
-                            .with_inner_size(winit::dpi::LogicalSize::new(960, 720)),
-                    )?,
-                );
+                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720));
+                #[cfg(target_arch = "wasm32")]
+                let attrs = winit::platform::web::WindowAttributesExtWebSys::with_append(attrs, true);
+                let window = Arc::new(el.create_window(attrs)?);
                 let size = window.inner_size();
-                let mut r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
-                r.set_settings(settings());
-                self.scene = Some(Scene::load(&r, &self.root, &self.args)?);
-                self.title = Some((crate::debug::EguiLayer::new(r.device(), r.overlay_format(), Some(&window)), None));
-                (self.window, self.renderer) = (Some(window), Some(r));
-                Ok(())
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                    self.attach(window, r)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.window = Some(window.clone());
+                    let pending = self.pending.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let result = Renderer::new_async(window.clone(), size.width.max(1), size.height.max(1)).await;
+                        *pending.borrow_mut() = Some(result);
+                        window.request_redraw();
+                    });
+                    Ok(())
+                }
             })();
             if let Err(e) = made {
                 self.error = Some(e);
@@ -571,9 +1530,85 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
             }
         }
 
+        #[cfg(target_os = "android")]
+        fn suspended(&mut self, _: &ActiveEventLoop) {
+            self.suspended = true;
+            self.occluded = true;
+            self.held.clear();
+            self.touch.clear();
+            if let Some(a) = &self.audio {
+                a.pause(true);
+            }
+            if let Some(r) = self.renderer.as_mut() {
+                let _ = r.set_surface(None, 0, 0);
+            }
+        }
+
         fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            #[cfg(target_os = "android")]
+            {
+                if self.suspended {
+                    return;
+                }
+                if let WindowEvent::Touch(t) = &event {
+                    if let Some(w) = &self.window {
+                        let size = w.inner_size();
+                        let changes =
+                            self.touch.finger(t.id, t.phase, egui::pos2(t.location.x as f32, t.location.y as f32), [size.width as f32, size.height as f32], self.title.is_some() || self.menu_active);
+                        for (key, pressed) in changes {
+                            self.key(el, key, if pressed { ElementState::Pressed } else { ElementState::Released }, false);
+                        }
+                    }
+                    return;
+                }
+                if let WindowEvent::KeyboardInput { event, .. } = &event {
+                    use winit::keyboard::NativeKeyCode;
+                    if let PhysicalKey::Unidentified(NativeKeyCode::Android(code)) = event.physical_key {
+                        let key = match code {
+                            4 => Some(KeyCode::Escape),
+                            96 => Some(KeyCode::KeyK),
+                            97 => Some(KeyCode::KeyL),
+                            99 => Some(KeyCode::KeyJ),
+                            108 => Some(KeyCode::Enter),
+                            _ => None,
+                        };
+                        if let Some(k) = key {
+                            self.key(el, k, event.state, event.repeat);
+                            return;
+                        }
+                    }
+                }
+                if matches!(event, WindowEvent::Focused(false)) {
+                    self.touch.clear();
+                }
+            }
+            let layer = if let Some((layer, _)) = self.title.as_mut() {
+                Some(layer)
+            } else if self.menu_active {
+                self.menu.as_mut().map(|(_, layer)| layer)
+            } else {
+                None
+            };
+            if let (Some(layer), Some(window)) = (layer, self.window.as_deref()) {
+                if layer.on_event(window, &event) {
+                    return;
+                }
+            }
             match event {
                 WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::Focused(false) => self.held.clear(),
+                WindowEvent::Occluded(hidden) => {
+                    self.occluded = hidden;
+                    self.held.clear();
+                    if !hidden {
+                        // Resume at the same simulation frame, with no hidden
+                        // time or stale held input replayed into the fight.
+                        self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                }
                 WindowEvent::Resized(s) => {
                     if let Some(r) = &mut self.renderer {
                         r.resize(s.width.max(1), s.height.max(1));
@@ -581,29 +1616,80 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(c) = event.physical_key {
-                        if c == KeyCode::Escape {
-                            el.exit();
-                        }
-                        // (the title: Enter, Space or a fight button starts the fight, its clock and its music)
-                        let start = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyJ | KeyCode::KeyK | KeyCode::KeyL);
-                        if event.state == ElementState::Pressed && start && self.title.take().is_some() {
-                            (self.clock, self.steps) = (std::time::Instant::now(), 0);
-                            if let (Some(a), Some(s)) = (self.audio.as_mut(), &self.scene) {
-                                a.music(s.music.as_ref());
+                        self.key(el, c, event.state, event.repeat);
+                    }
+                }
+                WindowEvent::RedrawRequested if self.occluded => {}
+                WindowEvent::RedrawRequested if self.title.is_some() => {
+                    // mainsel_mode_mask: a 30-frame fade, then MainSel's own
+                    // entrance and sound. Repeated input cannot restart it.
+                    let fade = self.title_transition.map_or(0.0, |t| (t.elapsed().as_secs_f32() * 2.0).min(1.0));
+                    if fade >= 1.0 {
+                        self.title_transition = None;
+                        self.title = None;
+                        self.open_main_menu();
+                        return;
+                    }
+                    if let (Some((egui, pic)), Some(r), Some(w)) = (self.title.as_mut(), self.renderer.as_mut(), self.window.as_deref()) {
+                        let size = r.size();
+                        let mut frame = egui.run(Some(w), size, |ctx| {
+                            draw_title(ctx, pic, &self.root);
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, true);
+                            ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha((fade * 255.0) as u8));
+                            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+                            {
+                                self.game_data |= crate::datascreen::game_data_button(ctx);
                             }
-                            return;
-                        }
-                        if event.state == ElementState::Pressed {
-                            self.held.insert(c);
-                        } else {
-                            self.held.remove(&c);
+                        });
+                        if let Err(e) = r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame)) {
+                            log::error!("{e:#}");
                         }
                     }
                 }
-                WindowEvent::RedrawRequested if self.title.is_some() => {
-                    if let (Some((egui, pic)), Some(r), Some(w)) = (self.title.as_mut(), self.renderer.as_mut(), self.window.as_deref()) {
+                WindowEvent::RedrawRequested if self.menu_active => {
+                    if let Some((front, _)) = self.menu.as_mut() {
+                        let (sounds, action) = front.main_events();
+                        if let Some(audio) = self.audio.as_mut() {
+                            for file in sounds {
+                                audio.sfx(&file, 1.0, 1.0);
+                            }
+                        }
+                        match action {
+                            Some(kumite_vf4::menu::Action::Title) => {
+                                if let Some(audio) = self.audio.as_mut() {
+                                    audio.music(None);
+                                }
+                                if let Some(r) = self.renderer.as_ref() {
+                                    self.title = Some((crate::debug::EguiLayer::new(r.device(), r.overlay_format(), self.window.as_deref()), None));
+                                }
+                                return;
+                            }
+                            Some(kumite_vf4::menu::Action::Launch(action)) => front.selection = Some(crate::vf4menu::Selection::new(action)),
+                            _ => {}
+                        }
+                    }
+                    if self.menu.as_ref().and_then(|(m, _)| m.selection.as_ref()).and_then(|s| s.remaining_frames()) == Some(0) {
+                        if let Err(e) = self.menu_key(KeyCode::Enter) {
+                            log::error!("{e:#}");
+                            self.arcade = None;
+                            if let Some((front, _)) = self.menu.as_mut() {
+                                front.notice = Some(format!("Could not load the fight: {e}"));
+                            }
+                        }
+                        return;
+                    }
+                    if let (Some((menu, egui)), Some(r), Some(w)) = (self.menu.as_mut(), self.renderer.as_mut(), self.window.as_deref()) {
                         let size = r.size();
-                        let mut frame = egui.run(Some(w), size, |ctx| draw_title(ctx, pic, &self.root));
+                        let mut frame = egui.run(Some(w), size, |ctx| {
+                            menu.draw(ctx);
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, true);
+                            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+                            {
+                                self.game_data |= crate::datascreen::game_data_button(ctx);
+                            }
+                        });
                         if let Err(e) = r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame)) {
                             log::error!("{e:#}");
                         }
@@ -611,9 +1697,44 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                 }
                 WindowEvent::RedrawRequested => {
                     // 60 steps a second of the clock
-                    let due = (self.clock.elapsed().as_secs_f64() * 60.0) as u64;
-                    while self.steps < due {
+                    let mut due = (self.clock.elapsed().as_secs_f64() * 60.0) as u64;
+                    // A suspended window or a slow asset/GPU operation must
+                    // not replay seconds of the last held input in one redraw.
+                    if due.saturating_sub(self.steps) > 6 {
+                        due = self.steps + 6;
+                        self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(due as f64 / 60.0);
+                    }
+                    while !self.pause.active() && !self.training_active() && !self.vs_session.showing_result && self.steps < due {
                         let pads = self.pads();
+                        use kumite_vf4::arcade::State;
+                        if let Some(a) = self.arcade.as_mut() {
+                            if a.state() != State::Fighting {
+                                let previous = a.state();
+                                a.continue_frame();
+                                if previous != State::GameOver && a.state() == State::GameOver {
+                                    if let (Some(s), Some(audio)) = (self.scene.as_ref(), self.audio.as_mut()) {
+                                        audio.music(stream_music(&self.root, &s.sound_ids, 0x35c, false).as_ref());
+                                        // gameover_init_wait requests sound 0x3b9,
+                                        // SE_SYSTEM set 1 sequence 18 (announcer).
+                                        if let Some(file) = s.se_file("SE_SYSTEM", 1, 18) {
+                                            audio.sfx(&file, 1.0, 1.0);
+                                        }
+                                    }
+                                }
+                                if a.return_to_menu() {
+                                    self.leave_fight();
+                                    break;
+                                }
+                                if let Some((h, _)) = self.scene.as_mut().and_then(|s| s.hud.as_mut()) {
+                                    h.arcade = Some(a.state());
+                                }
+                                self.steps += 1;
+                                continue;
+                            }
+                            if self.scene.as_ref().is_some_and(|s| s.fight.phase == kumite_vf4::fight::Phase::Fight) {
+                                a.fight_frame();
+                            }
+                        }
                         if let Some(s) = &mut self.scene {
                             s.step(pads);
                             if let Some(a) = self.audio.as_mut() {
@@ -621,11 +1742,58 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
                                     a.sfx(p, 1.0, 1.0);
                                 }
                             }
+                            if s.fight.phase == kumite_vf4::fight::Phase::Over {
+                                if self.versus {
+                                    if !self.vs_session.showing_result {
+                                        if let Some((front, _)) = self.menu.as_mut() {
+                                            let player = arg(&self.fight_args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
+                                            let opponent = arg(&self.fight_args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
+                                            front.record_vs([&player, &opponent], self.vs_profiles, s.fight.winner);
+                                        }
+                                    }
+                                    self.vs_session.finish(s.fight.winner);
+                                    self.held.clear();
+                                }
+                                if let Some(a) = self.arcade.as_mut() {
+                                    a.finish_match(s.fight.winner == Some(0));
+                                    if matches!(a.state(), State::Continue { .. }) {
+                                        if let Some(audio) = self.audio.as_mut() {
+                                            audio.music(stream_music(&self.root, &s.sound_ids, 0x359, false).as_ref());
+                                        }
+                                    }
+                                    if let Some((h, _)) = s.hud.as_mut() {
+                                        h.arcade = Some(a.state());
+                                    }
+                                }
+                            }
                         }
                         self.steps += 1;
+                        if self.arcade.as_ref().is_some_and(|a| a.state() == State::NextBout) {
+                            if let Err(e) = self.start_arcade_bout() {
+                                self.error = Some(e);
+                                el.exit();
+                            }
+                            break;
+                        }
                     }
                     if let (Some(s), Some(r)) = (&mut self.scene, &mut self.renderer) {
-                        if let Err(e) = s.draw(r) {
+                        let pause = self.pause;
+                        let menu = &mut self.menu;
+                        let result = &self.vs_session;
+                        let training = s.training.clone();
+                        if let Err(e) = s.draw_with(r, !result.showing_result && !training.as_ref().is_some_and(|t| t.active()), |ctx| {
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, false);
+                            if let Some((front, _)) = menu {
+                                if result.showing_result {
+                                    front.draw_vs_result(ctx, result);
+                                } else if let Some(training) = &training {
+                                    front.draw_training(ctx, training);
+                                } else {
+                                    front.draw_pause(ctx, pause);
+                                }
+                            }
+                        }) {
                             log::error!("{e:#}");
                         }
                     }
@@ -635,6 +1803,79 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         }
 
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if (self.title.is_some() || self.menu_active) && crate::gamedata::web::open_asked() {
+                    self.game_data = true;
+                }
+                let controls = crate::controls::Controls::default();
+                let presses = self.gamepads.poll(&controls);
+                let directions = self.gamepads.pads4(&controls);
+                let held = self.gamepads.held();
+                use crate::controls::PadButton as B;
+                self.pad_buttons = std::array::from_fn(|i| {
+                    let d = directions[i].unwrap_or_default();
+                    let has = |b| held[i].as_ref().is_some_and(|h| h.contains(&b));
+                    Buttons { left: d.left, right: d.right, up: d.up, down: d.down, g: has(B::West), p: has(B::South) || has(B::North), k: has(B::East) || has(B::North) }
+                });
+                for (side, button, _) in presses {
+                    if side > 1 {
+                        continue;
+                    }
+                    let c = match button {
+                        B::Up => KeyCode::ArrowUp,
+                        B::Down => KeyCode::ArrowDown,
+                        B::Left => KeyCode::ArrowLeft,
+                        B::Right => KeyCode::ArrowRight,
+                        B::South | B::North => KeyCode::KeyK,
+                        B::East => KeyCode::KeyL,
+                        B::West => KeyCode::KeyJ,
+                        B::Start => KeyCode::Enter,
+                        B::Select => KeyCode::Escape,
+                        _ => continue,
+                    };
+                    let c = if side == 1 && self.menu.as_ref().and_then(|(f, _)| f.selection.as_ref()).is_some_and(|s| s.action == 6) {
+                        match c {
+                            KeyCode::ArrowUp => KeyCode::KeyT,
+                            KeyCode::ArrowDown => KeyCode::KeyG,
+                            KeyCode::ArrowLeft => KeyCode::KeyF,
+                            KeyCode::ArrowRight => KeyCode::KeyH,
+                            KeyCode::KeyJ => KeyCode::KeyZ,
+                            KeyCode::KeyK | KeyCode::Enter => KeyCode::KeyX,
+                            KeyCode::KeyL => KeyCode::KeyC,
+                            _ => c,
+                        }
+                    } else {
+                        c
+                    };
+                    if self.title.is_some() || self.menu_active || self.pause.active() || self.training_active() || self.vs_session.showing_result || matches!(c, KeyCode::Enter | KeyCode::Escape) {
+                        self.key(el, c, ElementState::Pressed, false);
+                    }
+                }
+                if let (Some(w), Some(page)) = (&self.window, web_sys::window()) {
+                    if let (Some(cw), Some(ch)) = (page.inner_width().ok().and_then(|v| v.as_f64()), page.inner_height().ok().and_then(|v| v.as_f64())) {
+                        if self.page_size != [cw, ch] && cw > 0.0 && ch > 0.0 {
+                            self.page_size = [cw, ch];
+                            let _ = w.request_inner_size(winit::dpi::LogicalSize::new(cw, ch));
+                        }
+                    }
+                }
+                let arrived = self.pending.borrow_mut().take();
+                if let Some(result) = arrived {
+                    if let Err(e) = result.and_then(|r| self.attach(self.window.clone().context("VF4 window missing")?, r)) {
+                        crate::page_error(&format!("VF4: {e:#}"));
+                        self.error = Some(e);
+                        el.exit();
+                    }
+                }
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.resume();
+                }
+            }
+            if self.occluded {
+                el.set_control_flow(ControlFlow::Wait);
+                return;
+            }
             el.set_control_flow(ControlFlow::Poll);
             if let Some(w) = &self.window {
                 w.request_redraw();
@@ -642,27 +1883,83 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
         }
     }
 
-    let script = arg(args, "--p2").map(|s| script(&s)).unwrap_or_default();
-    let mut app = Play {
-        root: root.to_path_buf(),
-        args: args.to_vec(),
-        window: None,
-        renderer: None,
-        scene: None,
-        held: Default::default(),
-        script,
-        clock: std::time::Instant::now(),
-        steps: 0,
-        audio: crate::audio::Audio::new(),
-        title: None,
-        error: None,
-    };
-    EventLoop::new()?.run_app(&mut app)?;
-    app.error.map_or(Ok(()), Err)
+    impl Play {
+        pub(crate) fn new(root: &Path, args: &[String]) -> Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(message) = crate::save::lock() {
+                log::warn!("{message}");
+            }
+            let script = arg(args, "--p2").map(|s| script(&s)).unwrap_or_default();
+            let p1_script = arg(args, "--p1").map(|s| super::script(&s)).unwrap_or_default();
+            Self {
+                root: root.to_path_buf(),
+                args: args.to_vec(),
+                window: None,
+                occluded: false,
+                #[cfg(target_os = "android")]
+                suspended: false,
+                #[cfg(target_os = "android")]
+                touch: Default::default(),
+                renderer: None,
+                #[cfg(target_arch = "wasm32")]
+                pending: Default::default(),
+                game_data: false,
+                scene: None,
+                fight_args: Vec::new(),
+                held: Default::default(),
+                script,
+                p1_script,
+                #[cfg(target_arch = "wasm32")]
+                gamepads: crate::gamepad::Gamepads::new(),
+                #[cfg(target_arch = "wasm32")]
+                pad_buttons: Default::default(),
+                #[cfg(target_arch = "wasm32")]
+                page_size: [0.0; 2],
+                clock: web_time::Instant::now(),
+                steps: 0,
+                audio: crate::audio::Audio::new().map(|mut audio| {
+                    audio.muted = args.iter().any(|a| a == "--mute");
+                    audio
+                }),
+                title: None,
+                menu: None,
+                menu_active: false,
+                title_transition: None,
+                versus: false,
+                vs_session: Default::default(),
+                vs_profiles: [0, 1],
+                arcade: None,
+                pause: Default::default(),
+                error: None,
+            }
+        }
+    }
+}
+
+pub(crate) use window::Play;
+
+#[cfg(target_os = "android")]
+pub fn play(root: &Path, args: &[String]) -> Result<()> {
+    let mut app = Play::new(root, args);
+    winit::event_loop::EventLoop::new()?.run_app(&mut app)?;
+    app.result()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stage_vertex_color_uses_original_normal_light_scale() {
+        use glam::Vec3;
+        // CAS STAGE_LIGHT, facing each of its opposite infinite lights.
+        // Original color matrix captured at 0x924220 in PCSX2 state 7.
+        let ambient = Vec3::new(0.0, 0.1, 0.1);
+        assert!((super::stage_intensity(ambient, Vec3::splat(1.4), 0.2, true) - Vec3::new(0.7, 0.75, 0.75)).length() < 1e-6);
+        assert!((super::stage_intensity(ambient, Vec3::new(0.6, 0.9, 1.2), 0.2, true) - Vec3::new(0.3, 0.5, 0.65)).length() < 1e-6);
+        assert_eq!(super::stage_intensity(Vec3::ONE, Vec3::splat(4.0), 0.2, true), Vec3::ONE);
+        // The material path has a separate RGB range and ambient coefficient.
+        assert!((super::stage_intensity(ambient, Vec3::splat(1.4), 0.2, false) - Vec3::new(1.4, 1.42, 1.42)).length() < 1e-6);
+    }
+
     /// TRA1's ROB_LIGHT as ok_vf4_converter writes stage_light.def: the ambient doubled, the first light's colour and
     /// the way to it, the second's; another stage's block not taken.
     #[test]

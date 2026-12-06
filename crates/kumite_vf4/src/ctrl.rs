@@ -34,6 +34,43 @@ const HOLD: [[u32; 3]; 16] = [
     [0, 2, 576],
 ];
 
+/// Motion-branch conditions from Evolution's executable (rct_select_mhsub).
+/// Format-5 packs predate input.json; their fallback is the same SLUS-20616 table,
+/// checked in the executable and live PCSX2 memory on 2026-12-05.
+pub struct InputRules {
+    conditions: Vec<[u32; 3]>,
+    holds: Vec<[u32; 3]>,
+}
+
+impl Default for InputRules {
+    fn default() -> Self {
+        let mut conditions = vec![[0, 0, 0]];
+        conditions.extend([7, 0x330, 2, 4, 1, 6, 3, 5, 7].into_iter().enumerate().map(|(i, value)| [value, if i == 1 { 0xf0 } else { 0xf }, 0]));
+        for kind in [1, 2] {
+            conditions.extend([2, 4, 1, 6, 3, 5, 7, 8].map(|value| [value, 0xf, kind]));
+            conditions.extend([0x80, 0x40, 0x200, 0x100, 0x180, 0x280, 0x140, 0x240].map(|value| [value, 0x3c0, kind]));
+            conditions.extend([0x800, 0x400, 0x900, 0x500, 0xa00, 0x600].map(|value| [value, 0xf00, kind]));
+        }
+        Self { conditions, holds: HOLD.to_vec() }
+    }
+}
+
+impl InputRules {
+    pub fn from_json(value: Value) -> anyhow::Result<Self> {
+        anyhow::ensure!(value["format"] == "vf4evo_input", "unsupported VF4 input rules format");
+        let conditions: Vec<[u16; 3]> = serde_json::from_value(value["conditions"].clone())?;
+        let holds: Vec<[u16; 3]> = serde_json::from_value(value["holds"].clone())?;
+        anyhow::ensure!(conditions.len() == 54 && conditions.iter().all(|r| r[2] <= 2), "invalid VF4 branch conditions");
+        anyhow::ensure!(holds.len() == 16 && holds.iter().all(|r| r[0] <= 7), "invalid VF4 branch hold counters");
+        Ok(Self { conditions: conditions.into_iter().map(|r| r.map(u32::from)).collect(), holds: holds.into_iter().map(|r| r.map(u32::from)).collect() })
+    }
+}
+
+/// Both direction encodings that the original keeps beside the button bits.
+fn direction_bits(pad: u32) -> u32 {
+    pad | if pad & FWD != 0 { 0x100 } else { 0 } | if pad & BACK != 0 { 0x200 } else { 0 } | if pad & D594 != 0 { 0x400 } else { 0 } | if pad & D596 != 0 { 0x800 } else { 0 }
+}
+
 fn expand(m: u32) -> u32 {
     (m & 0xff) | if m & 0x100 != 0 { FWD } else { 0 } | if m & 0x200 != 0 { BACK } else { 0 } | if m & 0x400 != 0 { D594 } else { 0 } | if m & 0x800 != 0 { D596 } else { 0 }
 }
@@ -148,11 +185,53 @@ impl View {
     }
 }
 
+/// A single immutable pad sample used by a motion branch, including its
+/// matching counters and direction. Replayed checks must never mix frames.
+pub struct BranchInput(Entry);
+
+impl BranchInput {
+    pub fn held(&self) -> u32 {
+        self.0.raw
+    }
+
+    /// A branch condition on this sampled frame (Evolution table 0x548960).
+    pub fn input(&self, idx: u8, rules: &InputRules) -> bool {
+        let Some(&[value, mask, kind]) = rules.conditions.get(usize::from(idx)) else { return false };
+        let e = self.0;
+        match kind {
+            0 => direction_bits(e.raw) & value == 0,
+            1 => direction_bits(e.newp) & mask == value,
+            2 => direction_bits(e.raw) & mask == value,
+            _ => false,
+        }
+    }
+
+    /// The direction-only pad comparison used by a motion branch's op 4.
+    pub fn branch_direction(&self, mask: u32) -> bool {
+        self.0.raw & 0xf0 == expand(mask)
+    }
+
+    /// A release must retain the required counter and, for a direction, its last
+    /// direction (rct_select_mhsub 0x1eeba0). Thresholds are inclusive.
+    pub fn branch_hold(&self, idx: u8, threshold: u16, rules: &InputRules) -> bool {
+        if idx == 0 {
+            return true;
+        }
+        let Some(&[counter, mask, direction]) = rules.holds.get(usize::from(idx)) else { return false };
+        let e = self.0;
+        e.events & mask != 0 && e.cnt.get(counter as usize).is_some_and(|&n| n >= i32::from(threshold)) && (idx < 8 || e.dir == direction)
+    }
+}
+
 /// One fighter's recognizer state (cloned with the fight: rollback-safe).
 #[derive(Clone, Debug)]
 pub struct Vm {
     ring: [Entry; RING],
     head: usize,
+    /// Unprocessed samples, bounded by the original 12-frame lookback.
+    pending: usize,
+    /// Historical input currently being interpreted; sampling always uses head.
+    read_at: Option<usize>,
     follow: Option<u32>,
     resume_at: i32,
     prev_held: u32,
@@ -165,11 +244,29 @@ pub struct Vm {
     pub nage: u32,
     /// the reversal a catch keeps (`rctc_kaeshi_set` 0x1efee0: F+0x324)
     pub kaeshi: u32,
+    /// rctc_jump_set: prepare the jump first; release before takeoff selects
+    /// its attack. Holding the button through takeoff leaves a plain jump.
+    jump_pending: Option<(u32, u32)>,
 }
 
 impl Default for Vm {
     fn default() -> Self {
-        Self { ring: [Entry::default(); RING], head: 0, follow: None, resume_at: 0, prev_held: 0, stored: 0, stored_at: 0, span: 0, c197: 0, nage: 0, kaeshi: 0 }
+        Self {
+            ring: [Entry::default(); RING],
+            head: 0,
+            pending: 0,
+            read_at: None,
+            follow: None,
+            resume_at: 0,
+            prev_held: 0,
+            stored: 0,
+            stored_at: 0,
+            span: 0,
+            c197: 0,
+            nage: 0,
+            kaeshi: 0,
+            jump_pending: None,
+        }
     }
 }
 
@@ -198,7 +295,8 @@ impl Vm {
         e.sticky = st;
         e.dir = (held | abs) & 0x3c0;
         let (p, k, g) = (held & 2 != 0, held & 4 != 0, held & 1 != 0);
-        let combos = [false, p && !k && !g, k && !p && !g, g && !p && !k, p && k && !g, p && g && !k, k && g && !p, p && k && g];
+        // Evolution 0x1f57d0..0x1f5a6c: each subset counts independently.
+        let combos = [false, p, k, g, p && k, p && g, k && g, p && k && g];
         e.any_dir = if held & 0xf0 != 0 { prev.any_dir + 1 } else { 0 };
         e.cnt[0] = if held & 0xf0 != 0 && held & 0xf0 == prev.raw & 0xf0 { prev.cnt[0] + 1 } else { i32::from(held & 0xf0 != 0) };
         let mut ev = 0;
@@ -210,10 +308,10 @@ impl Vm {
         const EVB: [u32; 8] = [0, 4, 0x10, 0x40, 0x1000, 0x100, 0x400, 0x4000];
         for i in 1..8 {
             if combos[i] {
-                e.cnt[i] = prev.cnt[i] + 1;
+                e.cnt[i] = if prev.events & (EVB[i] << 1) != 0 { 1 } else { (prev.cnt[i] + 1) & 0xffff };
                 ev |= EVB[i];
-            } else if prev.cnt[i] > 0 {
-                e.cnt[i] = if prev.events & (EVB[i] << 1) != 0 { 0 } else { prev.cnt[i] };
+            } else if prev.cnt[i] > 0 && prev.events & EVB[i] != 0 {
+                e.cnt[i] = prev.cnt[i];
                 ev |= EVB[i] << 1;
             }
         }
@@ -228,23 +326,36 @@ impl Vm {
         self.prev_held = held;
         self.ring[self.head] = e;
         self.head = (self.head + 1) % RING;
+        self.pending = (self.pending + 1).min(13);
         e
     }
 
-    /// A branch record's input condition `idx` on the newest frame (table 0x5161e8: 1..9 not holding a button set,
-    /// 10..17 pressing one, 32..39 holding one; 0 none). shortcut: the direction conditions (18..31, 40..53) never
-    /// pass; port them with the table's direction values
-    pub fn input(&self, idx: u8) -> bool {
-        const SETS: [u32; 9] = [7, 0x30, 2, 4, 1, 6, 3, 5, 7];
-        const PRESS: [u32; 8] = [2, 4, 1, 6, 3, 5, 7, 8];
-        let e = self.ring[self.newest()];
-        match idx {
-            0 => true,
-            1..=9 => e.raw & SETS[usize::from(idx - 1)] == 0,
-            10..=17 => e.newp & 0xf == PRESS[usize::from(idx - 10)],
-            32..=39 => e.raw & 0xf == PRESS[usize::from(idx - 32)],
-            _ => false,
+    /// Current input first, then the unprocessed history oldest first. Only
+    /// branch records with flag 2 may inspect those historical snapshots.
+    pub fn branch_inputs(&self) -> impl Iterator<Item = (bool, BranchInput)> + '_ {
+        std::iter::once((false, BranchInput(self.ring[self.newest()]))).chain((1..self.pending).rev().map(|age| (true, BranchInput(self.ring[(self.newest() + RING - age) % RING]))))
+    }
+
+    pub fn consume_branch_history(&mut self) {
+        self.pending = 0;
+    }
+
+    /// Free command processing consumes history; a new request retains its
+    /// press-combining span as the starting cursor of the newly busy motion.
+    pub fn finish_branch_frame(&mut self, free: bool, request: bool) {
+        if free {
+            self.pending = if request { ((self.head + RING - self.span) % RING).min(13) } else { 0 };
         }
+    }
+
+    #[cfg(test)]
+    fn input(&self, idx: u8, rules: &InputRules) -> bool {
+        BranchInput(self.ring[self.newest()]).input(idx, rules)
+    }
+
+    #[cfg(test)]
+    fn branch_hold(&self, idx: u8, threshold: u16, rules: &InputRules) -> bool {
+        BranchInput(self.ring[self.newest()]).branch_hold(idx, threshold, rules)
     }
 
     /// One frame (0x1998b0 / 0x199a18): `pad` side-relative; `busy` in a motion only a follow-up may cancel,
@@ -253,18 +364,49 @@ impl Vm {
         let e = self.sample(pad, me.crouch);
         if locked {
             (self.follow, self.resume_at, self.stored) = (None, 0, 0);
+            self.jump_pending = None;
             return None;
         }
+        if let Some((request, buttons)) = self.jump_pending {
+            if me.airborne {
+                self.jump_pending = None;
+            } else if e.raw & buttons != buttons {
+                self.jump_pending = None;
+                return Some(request);
+            }
+        }
+        // Evolution rct_select_action_precede: when an ordinary busy motion
+        // releases, replay its unprocessed command samples oldest first. The
+        // 12-sample window includes the current sample. Branches separately
+        // test current input and their 12-frame raw-input lookback.
+        if !busy && self.pending > 1 && self.follow.is_none() && self.resume_at == 0 {
+            self.stored = 0;
+            for age in (0..self.pending.min(12)).rev() {
+                let at = (self.newest() + RING - age) % RING;
+                self.read_at = Some(at);
+                let request = self.commands(s, self.ring[at], me, opp, false);
+                self.read_at = None;
+                if request.is_some() {
+                    return request;
+                }
+            }
+            return None;
+        }
+        self.commands(s, e, me, opp, busy)
+    }
+
+    fn commands(&mut self, s: &Script, e: Entry, me: &View, opp: &View, busy: bool) -> Option<u32> {
+        let at = self.read_at.unwrap_or_else(|| self.newest());
         // press combining: a press is withheld one frame and merged with the next frame's presses
         let mut b = e.newp & 0xf;
-        self.span = self.newest();
+        self.span = at;
         if self.stored != 0 {
             b |= self.stored;
             self.stored = 0;
             self.span = self.stored_at;
         } else if b != 0 && b != 7 && b != 0xf {
             self.stored = b;
-            self.stored_at = self.newest();
+            self.stored_at = at;
             b = 0;
         }
         if !busy && self.resume_at == 0 {
@@ -331,7 +473,7 @@ impl Vm {
             window: i32,
             flags: u32,
         }
-        let newest = self.newest();
+        let newest = self.read_at.unwrap_or_else(|| self.newest());
         let e = self.ring[newest];
         let mut v = Snap { cur: newest, held: e.raw & 0xf0, press: e.newp & 0xf0, last: e.raw & 0xf0, tol: 0, tolcnt: 0, window: 0, flags: e.flags };
         let (mut pc, mut acc) = (pc, acc);
@@ -621,7 +763,8 @@ impl Vm {
                     r = 5;
                 }
                 46 => {
-                    req = Some(a(0));
+                    self.jump_pending = Some((a(0), acc & 0xf));
+                    req = Some(a(0) & 0x0307_0000);
                     r = 1;
                 }
                 48 => {
@@ -780,5 +923,95 @@ pub fn resolve(word: u32) -> Option<Request> {
         }),
         5 | 0x0e | 0x12 => Some(Request::Motion(n & 0x1fff)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_directions_distinguish_press_hold_and_diagonals() {
+        let rules = InputRules::default();
+        let mut vm = Vm::default();
+        // Evolution 0x548960: 25/47 = down-back press/hold; 19/41 = down only.
+        vm.sample(BACK | D596 | 1, false);
+        assert!(vm.input(25, &rules) && vm.input(47, &rules));
+        assert!(!vm.input(19, &rules) && !vm.input(41, &rules));
+        vm.sample(BACK | D596 | 1, false);
+        assert!(!vm.input(25, &rules) && vm.input(47, &rules));
+        vm.sample(0, false);
+        assert!(!vm.input(47, &rules));
+        // Aoi's Tenchi branch 26/27 uses the other direction encoding.
+        vm.sample(D596 | 7, false);
+        assert!(vm.input(26, &rules) && !vm.input(27, &rules));
+        vm.sample(D594 | 7, false);
+        assert!(vm.input(27, &rules) && !vm.input(26, &rules));
+        assert!(!vm.input(255, &rules));
+    }
+
+    #[test]
+    fn branch_release_requires_the_right_counter_and_threshold() {
+        let rules = InputRules::default();
+        let mut vm = Vm::default();
+        for _ in 0..4 {
+            vm.sample(7, false);
+            assert!(!vm.branch_hold(7, 4, &rules));
+        }
+        vm.sample(0, false);
+        assert!(vm.branch_hold(7, 4, &rules));
+        assert!(!vm.branch_hold(7, 5, &rules));
+        assert!(vm.branch_hold(1, 4, &rules));
+        vm.sample(0, false);
+        assert!(!vm.branch_hold(7, 0, &rules));
+        for _ in 0..3 {
+            vm.sample(FWD | D596, false);
+        }
+        vm.sample(0, false);
+        assert!(vm.branch_hold(14, 3, &rules));
+        assert!(!vm.branch_hold(15, 3, &rules));
+        assert!(!vm.branch_hold(14, 4, &rules));
+    }
+
+    #[test]
+    fn button_hold_timeline_matches_pcsx2() {
+        // PCSX2 2.8.2 / SLUS-20616, 2026-12-05. C=0x732500:
+        // held +0x26, counters +0x30..0x3e, events +0x42.
+        // Hold GPK five frames, release three, hold two, release one,
+        // hold two, release three. A one-frame gap must reset the charge.
+        let rows = [
+            (7, 1, 0x5554),
+            (7, 2, 0x5554),
+            (7, 3, 0x5554),
+            (7, 4, 0x5554),
+            (7, 5, 0x5554),
+            (0, 5, 0xaaa8),
+            (0, 0, 0),
+            (0, 0, 0),
+            (7, 1, 0x5554),
+            (7, 2, 0x5554),
+            (0, 2, 0xaaa8),
+            (7, 1, 0x5554),
+            (7, 2, 0x5554),
+            (0, 2, 0xaaa8),
+            (0, 0, 0),
+            (0, 0, 0),
+        ];
+        let mut vm = Vm::default();
+        for (pad, count, events) in rows {
+            let e = vm.sample(pad, false);
+            assert_eq!(e.cnt, [0, count, count, count, count, count, count, count, 0]);
+            assert_eq!(e.events, events);
+        }
+    }
+
+    #[test]
+    fn broken_input_tables_are_rejected() {
+        let r = InputRules::default();
+        let mut v = serde_json::json!({"format": "vf4evo_input", "conditions": r.conditions, "holds": r.holds});
+        assert!(InputRules::from_json(v.clone()).is_ok());
+        v["conditions"][12][2] = serde_json::json!(3);
+        assert!(InputRules::from_json(v).is_err());
+        assert!(InputRules::from_json(serde_json::json!({"format": "vf4evo_input", "conditions": [], "holds": []})).is_err());
     }
 }
