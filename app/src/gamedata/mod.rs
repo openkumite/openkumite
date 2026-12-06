@@ -96,7 +96,7 @@ pub struct Status {
     /// Tekken 3, Tekken 2, Counter-Strike, the arcade stages, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 (`Part::ALL`'s order).
     pub parts: [PartView; 7],
     pub playable: bool,
-    /// The main game (Tekken 3, Tekken Tag Tournament or Tekken 4).
+    /// The selected standalone game.
     pub main: Part,
     /// Not known yet (the browser asks its worker).
     pub loading: bool,
@@ -147,6 +147,7 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Home,
+    MainGame,
     Game(Part),
     /// The removal's question: of the part, or of its optional part (an index of [`optional`]).
     Remove(Part, Option<usize>),
@@ -172,6 +173,7 @@ enum Act {
     DropPending,
     Seen,
     MainGame,
+    ChooseMain(Part),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,7 +232,7 @@ pub fn part_title(p: Part) -> String {
 
 fn part_about(p: Part) -> &'static str {
     match p {
-        Part::T3 => "PlayStation, USA (SLUS-00402). The game itself: needed.",
+        Part::T3 => "PlayStation, USA (SLUS-00402). Needed to play Tekken 3; optional for other games.",
         Part::T2 => "PlayStation, USA v1.1. Its fighters join the roster, with their stages, music and endings. Optional.",
         Part::Cs => "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
         Part::Arcade => "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
@@ -581,6 +583,7 @@ impl Screen {
             let at = self.pointer.and_then(|p| self.drop_targets.iter().find(|(r, _)| r.contains(p)).map(|t| t.1));
             let page = match self.page {
                 Page::Game(p) | Page::Remove(p, _) => Some(p),
+                Page::MainGame => rows.get(self.focus).and_then(|r| if let Act::ChooseMain(p) = r.act { Some(p) } else { None }),
                 Page::Home => rows.get(self.focus).and_then(|r| if let Act::Part(p) = r.act { Some(p) } else { None }),
             };
             // (a disc image's: not the arcade ROM set's part)
@@ -664,6 +667,7 @@ impl Screen {
                 } else if status.job.is_none() && status.copy.is_none() {
                     match self.page {
                         Page::Home => {}
+                        Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
                         Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
                         Page::Remove(p, _) => self.go(Page::Game(p), None, status),
                     }
@@ -702,6 +706,7 @@ impl Screen {
                 Page::Remove(p, _) => self.go(Page::Game(p), None, status),
                 Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
                 Page::Home => {}
+                Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
             },
             Act::Play => self.commands.push(Command::Play),
             Act::Quit => self.commands.push(Command::Quit),
@@ -735,13 +740,15 @@ impl Screen {
                 }
                 self.commands.push(Command::Skip(p, skip));
             }
-            // (Tekken 3, Tekken Tag, then Tekken 4 and Virtua Fighter 4 once their packs are converted)
-            Act::MainGame => self.commands.push(Command::MainGame(match status.main {
-                Part::T3 => Part::Ttt,
-                Part::Ttt if status.parts[part_index(Part::T4)].converted && cfg!(not(target_arch = "wasm32")) => Part::T4,
-                Part::Ttt | Part::T4 if status.parts[part_index(Part::Vf4)].converted => Part::Vf4,
-                _ => Part::T3,
-            })),
+            Act::MainGame => self.go(Page::MainGame, Some(Act::ChooseMain(status.main)), status),
+            Act::ChooseMain(p) => {
+                self.commands.push(Command::MainGame(p));
+                if status.parts[part_index(p)].converted {
+                    self.go(Page::Home, Some(Act::MainGame), status);
+                } else {
+                    self.go(Page::Game(p), None, status);
+                }
+            }
             Act::Seen => {
                 self.log = false;
                 self.commands.push(Command::Seen);
@@ -805,10 +812,8 @@ impl Screen {
                         Row { text: part_title(p), on: !status.loading, act: Act::Part(p), right: Some(right) }
                     })
                     .collect();
-                // (a choice once Tekken Tag is converted: its owner may have no Tekken 3)
-                if status.parts[part_index(Part::Ttt)].converted {
-                    v.push(row(&format!("MAIN GAME: {}", part_title(status.main)), !busy && !status.loading, Act::MainGame));
-                }
+                // Selection is available before converting any game.
+                v.push(row(&format!("MAIN GAME: {}", part_title(status.main)), !busy && !status.loading, Act::MainGame));
                 if let Some(label) = status.can.import {
                     v.push(row(label, !busy && !picking && !status.loading, Act::Import));
                 }
@@ -817,6 +822,30 @@ impl Screen {
                     v.push(row("QUIT", !busy, Act::Quit));
                 }
                 v
+            }
+            Page::MainGame => {
+                let mut rows: Vec<_> = [Part::T3, Part::Ttt, Part::T4, Part::Vf4]
+                    .into_iter()
+                    .filter(|p| cfg!(not(target_arch = "wasm32")) || matches!(p, Part::T3 | Part::Ttt))
+                    .map(|p| Row {
+                        text: part_title(p),
+                        on: !busy && !status.loading,
+                        act: Act::ChooseMain(p),
+                        right: Some((
+                            if p == status.main {
+                                "SELECTED"
+                            } else if status.parts[part_index(p)].converted {
+                                "CONVERTED"
+                            } else {
+                                "NOT CONVERTED"
+                            }
+                            .into(),
+                            if p == status.main { GOLD } else { GREY },
+                        )),
+                    })
+                    .collect();
+                rows.push(row("BACK", !busy, Act::Back));
+                rows
             }
             Page::Game(p) => {
                 let pv = &status.parts[part_index(p)];
@@ -879,6 +908,7 @@ impl Screen {
         } else {
             match self.page {
                 Page::Home => "GAME DATA".into(),
+                Page::MainGame => "SELECT GAME".into(),
                 Page::Game(p) => part_title(p),
                 Page::Remove(..) => "REMOVE?".into(),
             }
@@ -974,6 +1004,9 @@ impl Screen {
                     } else if status.main == Part::Ttt && status.parts[part_index(Part::Ttt)].converted && !status.playable {
                         say(&painter, &mut y, &format!("{NOT_YET}."), small, ORANGE);
                     }
+                }
+                Page::MainGame => {
+                    say(&painter, &mut y, "Choose the game to play or convert. Select a game without converted data to choose its disc.", small, GREY);
                 }
                 Page::Game(p) => {
                     let pv = &status.parts[part_index(p)];
@@ -1321,30 +1354,41 @@ mod tests {
         assert_eq!(s.page, Page::Game(Part::Cs));
     }
 
-    /// MAIN GAME once Tekken Tag is converted, with or without Tekken 3; it asks for the other one.
     #[test]
-    fn the_main_game_row_switches_to_the_other_game() {
+    fn the_game_picker_is_available_before_any_conversion() {
         let mut s = Screen::new();
-        let mut st = status();
-        st.parts[0].converted = true;
-        assert!(!s.rows(&st).iter().any(|r| r.act == Act::MainGame), "Tekken 3 alone: no row");
-        st.parts[4].converted = true;
-        let k = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
-        assert_eq!(s.rows(&st)[k].text, "MAIN GAME: TEKKEN 3");
+        let st = status();
         run(&mut s, &st);
-        s.focus = k;
+        s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
         s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::Ttt)]);
-        // (with Tekken 4 converted, Tekken Tag's next is Tekken 4)
-        st.parts[5].converted = true;
-        st.main = Part::Ttt;
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T4)]);
-        st.main = Part::T4;
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::T3)]);
-        st.parts[0].converted = false;
-        assert!(s.rows(&st).iter().any(|r| r.act == Act::MainGame), "Tekken Tag alone: the row");
+        assert!(run(&mut s, &st).is_empty());
+        assert_eq!(s.page, Page::MainGame);
+        assert!(s.rows(&st).iter().any(|r| r.act == Act::ChooseMain(Part::Ttt) && r.on));
+        s.key(&PhysicalKey::Code(KeyCode::Escape));
+        assert!(run(&mut s, &st).is_empty());
+        assert_eq!(s.rows(&st)[s.focus].act, Act::MainGame);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn vf4_can_be_selected_without_any_tekken_pack() {
+        for converted in [false, true] {
+            let mut s = Screen::new();
+            let mut st = status();
+            st.parts[part_index(Part::Vf4)].converted = converted;
+            run(&mut s, &st);
+            s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
+            s.key(&PhysicalKey::Code(KeyCode::Enter));
+            assert!(run(&mut s, &st).is_empty());
+            s.focus = s.rows(&st).iter().position(|r| r.act == Act::ChooseMain(Part::Vf4)).unwrap();
+            s.key(&PhysicalKey::Code(KeyCode::Enter));
+            assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::Vf4)]);
+            assert_eq!(s.page, if converted { Page::Home } else { Page::Game(Part::Vf4) });
+            if !converted {
+                s.key(&PhysicalKey::Code(KeyCode::Enter));
+                assert_eq!(run(&mut s, &st), vec![Command::Pick(Part::Vf4)]);
+            }
+        }
     }
 
     #[test]

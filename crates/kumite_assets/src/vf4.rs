@@ -21,6 +21,10 @@ pub enum Blend {
 /// One material's triangles.
 #[derive(Clone, Debug)]
 pub struct Part {
+    /// Original material index in the converted model (texture animation binding).
+    pub material: Option<u32>,
+    /// Source mesh name, including facial expression variants.
+    pub name: String,
     pub texture: Option<Image>,
     /// the texture repeats (else clamped)
     pub tiled: bool,
@@ -28,6 +32,10 @@ pub struct Part {
     /// the material's ambient over its diffuse (vf4conv's material `extras.ambient`; 1 without): the global ambient
     /// lights by the first, the lights by the second (GL's two terms, the diffuse being in `color`)
     pub ambient: f32,
+    /// Original mesh carries normals; absent normals must stay unlit.
+    pub has_normals: bool,
+    /// COLOR_0 selects VF4's normal-light path instead of material lighting.
+    pub has_colors: bool,
     pub blend: Blend,
     pub vertices: Vec<SkinVertex>,
     /// per vertex: its colour (COLOR_0; white without)
@@ -141,9 +149,35 @@ fn parse(bytes: &[u8]) -> Result<Model> {
                 (gltf::material::AlphaMode::Mask, _) => Blend::Cut,
                 _ => Blend::Opaque,
             };
-            let colors = (0..vertices.len()).map(|i| co.get(i).copied().unwrap_or([1.0; 4])).collect();
+            let color_scale = extras["color_scale"].as_f64().filter(|v| v.is_finite() && *v > 0.0 && *v <= 2.0).unwrap_or(1.0) as f32;
+            let colors = (0..vertices.len())
+                .map(|i| {
+                    let mut c = co.get(i).copied().unwrap_or([1.0; 4]);
+                    if !co.is_empty() {
+                        c[..3].iter_mut().for_each(|v| *v *= color_scale);
+                    }
+                    c
+                })
+                .collect();
             let ambient = m.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).and_then(|v| v["ambient"].as_f64()).unwrap_or(1.0) as f32;
-            parts.push(Part { texture, tiled, color: pbr.base_color_factor(), ambient, blend, vertices, colors, indices, group: group.clone(), display, display_flags });
+            let material = m.name().and_then(|s| s.strip_prefix("tex_")).and_then(|s| s.split('_').next()).and_then(|s| s.parse().ok());
+            parts.push(Part {
+                name: node.name().unwrap_or_default().to_string(),
+                material,
+                texture,
+                tiled,
+                color: pbr.base_color_factor(),
+                ambient,
+                has_normals: r.read_normals().is_some(),
+                has_colors: r.read_colors(0).is_some(),
+                blend,
+                vertices,
+                colors,
+                indices,
+                group: group.clone(),
+                display,
+                display_flags,
+            });
         }
     }
     Ok(Model { joints, inverse_bind, parts })

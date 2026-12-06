@@ -54,10 +54,11 @@ struct TrainingCount {
     damage: i32,
     damage_max: i32,
     red: i32,
-    last_hp: i32,
+    last_damage: u64,
 }
 
 pub struct Hud {
+    pub arcade: Option<kumite_vf4::arcade::State>,
     root: PathBuf,
     ingame: serde_json::Value,
     message: serde_json::Value,
@@ -88,8 +89,8 @@ impl Hud {
         let faces = char_ids.map(|c| FACE_OFS.get(c).copied().unwrap_or(0));
         let last = MAX_HP as f32;
         let trail = [Trail { last, ..Default::default() }; 2];
-        let training = training.then(|| TrainingCount { last_hp: MAX_HP, ..Default::default() });
-        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, tex: HashMap::new() })
+        let training = training.then(TrainingCount::default);
+        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, tex: HashMap::new(), arcade: None })
     }
 
     /// One frame of the trails (DrawEnergy's first loops; it runs once a frame).
@@ -99,16 +100,15 @@ impl Hud {
         }
         if let Some(c) = &mut self.training {
             let d = &fight.f[1];
-            // shortcut: F+0x244's own rule (the combo's damage) not read; here the health lost since the combo's first hit
-            if d.hp < c.last_hp {
-                c.damage = if d.combo < 2 { 0 } else { c.damage } + (c.last_hp - d.hp);
+            c.damage = d.combo_damage;
+            if d.damage_taken > c.last_damage {
                 c.red = c.damage;
             } else if d.combo == 0 {
                 // (PCSX2 Training: the plates show 000 now and keep the best once the combo is over)
                 c.damage = 0;
                 c.red = (c.red - 1).max(0);
             }
-            c.last_hp = d.hp;
+            c.last_damage = d.damage_taken;
             c.combo_max = c.combo_max.max(d.combo);
             c.damage_max = c.damage_max.max(c.damage);
         }
@@ -230,17 +230,16 @@ impl Hud {
                 }
                 v
             }
-            Phase::Ko if fight.pt < 162 => vec![(
-                if fight.f.iter().any(|f| f.hp == 0) {
-                    1
-                } else if fight.winner.is_none() {
-                    0
-                } else {
-                    3
-                },
-                fight.pt,
-            )],
+            Phase::Ko if fight.pt < 162 => vec![([0, 1, 2, 3, 34][fight.judge()], fight.pt)],
             _ => vec![],
+        };
+        // Continue uses the original message and numeral atlas. Its original
+        // letter effects and the ending/credits presentation remain separate.
+        let shown = match self.arcade {
+            Some(kumite_vf4::arcade::State::Continue { frames }) => vec![(4, 180), (5 + (frames / 60).min(9) as usize, 180)],
+            Some(kumite_vf4::arcade::State::Cleared) => vec![(31, 180)],
+            Some(kumite_vf4::arcade::State::GameOver) => vec![(15, 180)],
+            _ => shown,
         };
         for (id, since) in shown {
             for (i, (c, cels)) in self.message_letters(id).into_iter().enumerate() {

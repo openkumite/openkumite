@@ -5,9 +5,10 @@
 //! its sequences at random (the PS2's rand byte modulo the table's length).
 //! shortcut: the other modes (`cpu_guard_mode`, `cpu_yoke_mode`, ...: guarding here is a coin toss), the rank's
 //! per-situation rates (`enm_param_set` 0x2e4590) and the memory of the player's moves (`ai_memory`) are not ported;
-//! the rates are Training's (rank 30, PCSX2 states: Cpu+0x145 0xe8, +0x34 1); port them for the arcade.
+//! base attack rate/delay now follow the selected rank (30 by default); full Arcade CPU behavior remains open.
 
 use crate::fight::{Fight, Setup, State};
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 /// pad bits as the sequences hold them (the CTRL's side-relative ones): G 1, P 2, K 4, forward 0x10, back 0x20,
@@ -18,9 +19,24 @@ pub const FWD: u32 = 0x10;
 const FORWARD_DIST: f32 = 1.5;
 /// cpu_attack_check's distance (0x40066666)
 const ATTACK_DIST: f32 = 2.1;
-/// Cpu+0x145, the attack rate out of 256, and +0x34, the cooldown after a failed roll (>> 2): Training's rank 30
-const RATE: u32 = 0xe8;
-const COOLDOWN: i32 = 1;
+/// cpu_rate_tbl's packed fourteen-byte record, exported without dropping its
+/// final two bytes. Delays map to Cpu+0x34..0x38; rates to +0x13d..0x144.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RankParameters {
+    pub delays: [u16; 3],
+    pub rates: [u8; 8],
+}
+
+impl RankParameters {
+    pub fn load(ai: &Value, rank: usize) -> Result<Self> {
+        let row = ai["rank_parameters"].get(rank).context("CPU rank missing; reconvert the Evolution pack")?;
+        Ok(Self { delays: serde_json::from_value(row["delays"].clone()).context("invalid CPU rank delays")?, rates: serde_json::from_value(row["rates"].clone()).context("invalid CPU rank rates")? })
+    }
+}
+
+// Compatibility with older packs: their CPU entry point used training's
+// rank 30. Every byte below is verified against the live original.
+const TRAINING_RANK: RankParameters = RankParameters { delays: [1, 4, 2], rates: [232, 120, 224, 160, 112, 48, 255, 240] };
 
 /// One character's sequence tables, as cpu_attack_mode picks them (each a list of [pad, frames] sequences).
 #[derive(Clone, Debug, Default)]
@@ -61,6 +77,7 @@ pub struct Cpu {
     t: Tables,
     /// cpu_chapter 0x86bd78 (0 in a first fight and in Training): under 5 the low-level table
     chapter: i32,
+    params: RankParameters,
     /// emy_land_time_tbl 0x5809d0's window for the character: an airborne opponent's hips this far over the floor
     /// takes a combo
     juggle: (f32, f32),
@@ -94,7 +111,17 @@ impl Cpu {
         // (12-byte entries: a word, then the window's low and high as f32 bits)
         let w = |k: usize| o["emy_land_time_tbl"]["words"].get(char_id * 3 + k).and_then(Value::as_u64).map(|b| f32::from_bits(b as u32));
         let juggle = (w(1).unwrap_or(1.2), w(2).unwrap_or(2.2));
-        (!t.nrm.is_empty()).then_some(Self { t, chapter: 0, juggle, steps: Vec::new(), at: 0, left: 0, cooldown: 0, guard: 0, seed })
+        let params = RankParameters::load(cpu_ai, 30).unwrap_or(TRAINING_RANK);
+        (!t.nrm.is_empty()).then_some(Self { t, chapter: 0, params, juggle, steps: Vec::new(), at: 0, left: 0, cooldown: 0, guard: 0, seed })
+    }
+
+    /// Select the table row and Arcade chapter. This supplies the base attack
+    /// rate/delay and low-level/normal sequence choice; the situational rate
+    /// modifiers and the remaining defensive modes still need their own port.
+    pub fn set_rank(&mut self, ai: &Value, rank: usize, chapter: i32) -> Result<()> {
+        self.params = RankParameters::load(ai, rank)?;
+        self.chapter = chapter.max(0);
+        Ok(())
     }
 
     /// The rand byte (the PS2's 0x1c86f0 is its own generator; this one is the engine's, deterministic).
@@ -191,8 +218,8 @@ impl Cpu {
             self.cooldown -= 1;
             return 0;
         }
-        if self.rand() >= RATE || v.opp_attack.is_some_and(|p| p <= 0) {
-            self.cooldown = COOLDOWN >> 2;
+        if self.rand() >= u32::from(self.params.rates[0]) || v.opp_attack.is_some_and(|p| p <= 0) {
+            self.cooldown = i32::from(self.params.delays[0]) >> 2;
             return 0;
         }
         // a launched opponent in the window: a combo; too high: wait
@@ -211,6 +238,32 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_rank_changes_attack_delay_and_late_chapter_sequences() {
+        let reference: Value = serde_json::from_str(include_str!("../tests/evo_ps2_cpu_ranks.json")).unwrap();
+        let mut data = ai();
+        data["rank_parameters"] = reference["rows"].clone();
+        let mut low = Cpu::new(&data, 0, 1).unwrap();
+        let mut high = low.clone();
+        low.set_rank(&data, 0, 0).unwrap();
+        high.set_rank(&data, 30, 0).unwrap();
+        let near = Seen { dist: 1.0, free: true, ..Seen::default() };
+        // The first deterministic roll is 198: rank 0 rejects it and waits
+        // 54 >> 2 updates; rank 30 accepts it and begins the P,2P sequence.
+        assert_eq!(high.pad(&near), 2);
+        assert_eq!((0..14).map(|_| low.pad(&near)).collect::<Vec<_>>(), vec![0; 14]);
+        assert_eq!(RankParameters::load(&data, 30).unwrap(), TRAINING_RANK);
+        assert!(high.set_rank(&data, 31, 0).is_err());
+        // Chapter five switches away from the low-level table.
+        data["objects"]["cpu_chara_low_level_tbl"]["words"][0] = "cpu_x_mid_tbl".into();
+        let mut early = Cpu::new(&data, 0, 1).unwrap();
+        let mut late = early.clone();
+        early.set_rank(&data, 30, 4).unwrap();
+        late.set_rank(&data, 30, 5).unwrap();
+        assert_eq!(early.pad(&near), 0x52);
+        assert_eq!(late.pad(&near), 2);
+    }
 
     fn ai() -> Value {
         serde_json::json!({"objects": {

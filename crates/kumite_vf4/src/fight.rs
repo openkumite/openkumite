@@ -75,6 +75,7 @@ pub enum State {
     Down,
     Rising,
     Thrown,
+    Escape,
     Ko,
     Win,
 }
@@ -194,9 +195,14 @@ pub struct Fighter {
     juggle: i32,
     /// F+0x242: hits in the combo taken (1 a ground hit, +1 each juggle hit)
     pub combo: i32,
+    /// Damage in the current combo (Evolution F+0x244), independent of health.
+    pub combo_damage: i32,
+    /// Damage received since the round started, including Training's nonlethal hits.
+    pub damage_taken: u64,
     pub hp: i32,
     pub wins: u32,
     pub mot: Mot,
+    pub face: crate::face::Face,
     /// the motion nodes shown last frame (character space) and its root: a motion change blends from them
     shown: Option<Box<([Mat4; 47], [f32; 3])>>,
     /// the stance the next motion is played in (F+0x306 & 8: Brad starts in it, `rob_open` 0x20f694; a motion's
@@ -216,6 +222,8 @@ pub struct Fighter {
     target: Option<f32>,
     knock: i32,
     wall_hit: bool,
+    /// F+0x24 bit 29: the first fence-break rebound cannot ring out.
+    break_rebound: bool,
     /// knocked down by an attack whose type 3 flags have 0x2000_0000: breaks a fence it meets
     breaks: bool,
     last_dmg: i32,
@@ -248,6 +256,12 @@ pub struct Fighter {
     damage: Option<i32>,
     /// a throw's anchor slide a frame and its last frame (`act_rc_nage_main` 0x209090's F+0xbc)
     slide: Option<(Vec3, i32)>,
+    /// Base throw damage waiting for the victim animation's impact frame.
+    throw_damage: Option<(i32, i32)>,
+    /// smd_nagerare initializes the restricted-escape counter to one.
+    escape_attempts: u8,
+    /// Preserve a paired escape's facing until its next voluntary motion.
+    escape_exit_turn: Option<f32>,
     /// an attack caught (`rcc_kaeshi_check` 0x1f72e0): the catch's bits (F+0x280), the reversal the attack forces
     /// (F+0x284), half its damage (`decide_en_command` 0x20c314's F+0x170)
     caught: Option<(u32, u32, i32)>,
@@ -262,6 +276,35 @@ pub enum Phase {
     Over,
 }
 
+/// One enabled vertical collision polygon from ST_*_COL.BIN.
+#[derive(Clone, Debug)]
+struct Wall {
+    normal: Vec3,
+    d: f32,
+    min: Vec3,
+    max: Vec3,
+    segment: usize,
+    breakable: bool,
+}
+
+impl Wall {
+    fn push(&self, centre: Vec3, previous: Vec3, radius: f32) -> Vec3 {
+        let distance = centre.dot(self.normal) - self.d;
+        // One-sided polygons: never pull a body back through a fence after
+        // it has passed it. Include a swept crossing from the inside.
+        if distance >= radius || (distance < -radius && previous.dot(self.normal) < self.d) {
+            return Vec3::ZERO;
+        }
+        let projected = centre - self.normal * distance;
+        let edge = projected - projected.clamp(self.min, self.max);
+        let remaining = radius * radius - edge.length_squared();
+        if remaining <= 0.0 {
+            return Vec3::ZERO;
+        }
+        self.normal * (sqrtf(remaining) - distance).max(0.0)
+    }
+}
+
 /// The stage as the fight sees it (collision.json's stage_collision summary).
 #[derive(Clone, Debug, Default)]
 pub struct Stage {
@@ -270,6 +313,11 @@ pub struct Stage {
     pub ring: Option<[f32; 4]>,
     pub walled: bool,
     pub wall: f32,
+    walls: Vec<Wall>,
+    /// Ground below the ring, used after a ring-out.
+    pub out_floor_y: f32,
+    /// pp_fall correction for the stage's height below the ring.
+    fall_shift: f32,
     /// its fence breaks (stages.json ring kind `breakable_fence`: ROME)
     pub breakable: bool,
     /// ring-out motions: front, back, ..., down (ringout_motion_tables' main)
@@ -290,18 +338,48 @@ impl Stage {
             "GDN" => "GARDEN",
             c => c,
         };
-        let table = c["stages"]
-            .as_array()
-            .and_then(|l| l.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with(alias))))
-            .and_then(|st| c["ringout_motion_tables"].as_array()?.iter().find(|t| t["va"] == st["ringout_table"]));
+        let stage_record = c["stages"].as_array().and_then(|l| l.iter().find(|x| x["name"].as_str().is_some_and(|n| n.starts_with(alias))));
+        let table = stage_record.and_then(|st| c["ringout_motion_tables"].as_array()?.iter().find(|t| t["va"] == st["ringout_table"]));
         let ringout = table.and_then(|t| t["main"].as_array()).map(|m| m.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        Self { floor_y, ring, walled: s["walls"]["enabled"].as_u64().is_some_and(|n| n > 0), wall: s["walls"]["plane_offset_max"].as_f64().unwrap_or(99.0) as f32, breakable: false, ringout }
+        let walls = c["stage_collision"][code]["polys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let flags = u32::from_str_radix(p["flags"].as_str()?.trim_start_matches("0x"), 16).ok()?;
+                if flags & 0x200 == 0 || p["state"].as_u64()? != 0 || p["pitch"].as_i64()? != 16384 {
+                    return None;
+                }
+                let vector = |v: &serde_json::Value| -> Option<Vec3> { Some(Vec3::new(v[0].as_f64()? as f32, v[1].as_f64()? as f32, v[2].as_f64()? as f32)) };
+                let vertices: Vec<Vec3> = p["verts"].as_array()?.iter().filter_map(vector).collect();
+                let first = *vertices.first()?;
+                let min = vertices.iter().copied().fold(first, Vec3::min);
+                let max = vertices.iter().copied().fold(first, Vec3::max);
+                Some(Wall { normal: vector(&p["normal"])?, d: p["d"].as_f64()? as f32, min, max, segment: fence_segment((min + max) * 0.5), breakable: flags & 1 != 0 })
+            })
+            .collect();
+        Self {
+            floor_y,
+            ring,
+            walls,
+            fall_shift: match stage_record.and_then(|st| st["index"].as_u64()) {
+                Some(2 | 35) => -0.4,
+                Some(17 | 41) => -0.3,
+                _ => 0.0,
+            },
+            out_floor_y: s["out_floor_y"].as_array().into_iter().flatten().filter_map(|v| v.as_f64()).map(|y| y as f32).filter(|y| *y < floor_y).max_by(f32::total_cmp).unwrap_or(floor_y - 1.0),
+            walled: s["walls"]["enabled"].as_u64().is_some_and(|n| n > 0),
+            wall: s["walls"]["plane_offset_max"].as_f64().unwrap_or(99.0) as f32,
+            breakable: s["walls"]["breakable"].as_u64().is_some_and(|n| n > 0),
+            ringout,
+        }
     }
 }
 
 /// Both fighters' data, the shared tables and the stage.
 pub struct Setup {
     pub common: Common,
+    pub cameras: crate::camera::Cameras,
     pub fighters: [Data; 2],
     pub scripts: [Script; 2],
     pub stage: Stage,
@@ -314,9 +392,11 @@ pub struct Fight {
     pub phase: Phase,
     pub pt: i32,
     pub time: i32,
+    round_time: i32,
     pub round: u32,
     pub winner: Option<usize>,
     pub frame: u64,
+    training: bool,
     hs: i32,
     seed: u32,
     dir: Vec3,
@@ -399,7 +479,7 @@ impl Setup {
         self.fighters.get(i)?.moves.get(name).or_else(|| self.common.moves.get(name)).or_else(|| self.fighters.get(1 - i)?.moves.get(name))
     }
 
-    fn name_of(&self, i: usize, id: u32) -> Option<&str> {
+    pub fn name_of(&self, i: usize, id: u32) -> Option<&str> {
         self.fighters.get(i)?.names.get(&id).or_else(|| self.common.names.get(&id)).map(String::as_str)
     }
 
@@ -462,6 +542,13 @@ impl Setup {
         k.and_then(|k| self.pose(i, f).get(k).map(|m| m.w_axis.truncate())).unwrap_or(f.pos)
     }
 
+    /// The same model-to-world anchor used by the skeleton and authored cameras.
+    pub fn model_transform(&self, i: usize, f: &Fighter) -> Mat4 {
+        let root = self.nodes(i, f, false).map_or([0.0; 3], |(_, root)| root);
+        let lift = if f.air { root[1] } else { 0.0 };
+        Mat4::from_translation(f.pos) * Mat4::from_rotation_y(f.yaw) * Mat4::from_translation(Vec3::new(-root[0], -lift, -root[2]))
+    }
+
     fn pose_at(&self, i: usize, f: &Fighter, ahead: bool) -> Vec<Mat4> {
         let Some(d) = self.fighters.get(i) else { return Vec::new() };
         let Some((posed, root)) = self.nodes(i, f, ahead) else { return Vec::new() };
@@ -488,9 +575,12 @@ impl Fighter {
             launch_min: 1.0,
             juggle: 0,
             combo: 0,
+            combo_damage: 0,
+            damage_taken: 0,
             hp: MAX_HP,
             wins: 0,
             mot: Mot { name: String::new(), f: 0.0, len: 1, looped: true, end: End::None, root_prev: [0.0; 3], mirror: false, blend: None },
+            face: crate::face::Face::new(side),
             shown: None,
             stance: false,
             state: State::Stand,
@@ -505,6 +595,7 @@ impl Fighter {
             target: None,
             knock: 0,
             wall_hit: false,
+            break_rebound: false,
             breaks: false,
             last_dmg: 0,
             out: false,
@@ -527,6 +618,9 @@ impl Fighter {
             damage: None,
             recovery: None,
             slide: None,
+            throw_damage: None,
+            escape_attempts: 0,
+            escape_exit_turn: None,
             caught: None,
         }
     }
@@ -537,15 +631,22 @@ impl Fighter {
 }
 
 impl Fight {
+    /// Broken panel at a world-space point on the breakable fence.
+    pub fn fence_broken(&self, position: Vec3) -> bool {
+        self.broken[fence_segment(position)]
+    }
+
     pub fn new(s: &Setup) -> Self {
         let mut fight = Self {
             f: [Fighter::new(0), Fighter::new(1)],
             phase: Phase::Ready,
             pt: 0,
             time: ROUND_TIME * FPS,
+            round_time: ROUND_TIME * FPS,
             round: 1,
             winner: None,
             frame: 0,
+            training: false,
             hs: 0,
             seed: 1,
             dir: Vec3::X,
@@ -556,6 +657,27 @@ impl Fight {
         };
         fight.reset_round(s);
         fight
+    }
+
+    /// Free Training starts immediately and records damage without depleting
+    /// health (`rob_sub_energy` 0x1fc9b8). The original refreshes its 120-second
+    /// clock each frame; it is hidden by the Training HUD.
+    pub fn training(s: &Setup) -> Self {
+        let mut fight = Self::new(s);
+        fight.training = true;
+        fight.phase = Phase::Fight;
+        fight.time = 120 * FPS;
+        fight
+    }
+
+    /// Match option, retained across rounds. Training owns its separate clock.
+    pub fn set_round_seconds(&mut self, seconds: u32) -> anyhow::Result<()> {
+        anyhow::ensure!((1..=120).contains(&seconds), "round time must be 1..120 seconds");
+        self.round_time = seconds as i32 * FPS;
+        if !self.training {
+            self.time = self.round_time;
+        }
+        Ok(())
     }
 
     /// The seeded generator (the gallery's mulberry32): win poses.
@@ -579,6 +701,34 @@ impl Fight {
         let Some((m, _)) = s.motion(i, name) else { return false };
         let len = m.frames.max(1) as i32;
         let mirror = self.f[i].stance;
+        // smd_init 0x1ffe58 / 0x2001a0: entry rotation, unlike the turn
+        // applied when leaving a motion. PS2 yaw points toward +X at +90°;
+        // our right-handed model transform points toward -X, so negate it.
+        // Keep the previous pose in world space.
+        // A paired throw's victim already has its final facing assigned by
+        // throw_connect; applying the header turn again would undo alignment.
+        let entry_turn = s
+            .info(i, name)
+            .filter(|m| m.flags & 0x40_0000 != 0 && state != Some(State::Thrown))
+            .map_or(0.0, |m| -f32::from(m.entry_turn.unwrap_or(i16::MIN)) / 65536.0 * TAU * if mirror { -1.0 } else { 1.0 });
+        // set_motion_main 0x200370: apply the OLD header's exit rotation
+        // before loading the next motion, with the old motion's mirror sign.
+        // Paired requests assign an explicit yaw and therefore override this.
+        // An escape can become actionable before its animation ends: keep its
+        // pending turn until a voluntary request, as before.
+        let voluntary = state.is_some_and(|st| st.free() || matches!(st, State::Attack | State::Move | State::Throw));
+        let exit_turn = if let Some(turn) = self.f[i].escape_exit_turn {
+            if voluntary {
+                turn
+            } else {
+                0.0
+            }
+        } else if matches!(state, Some(State::Thrown | State::Escape)) {
+            0.0
+        } else {
+            s.info(i, &self.f[i].mot.name).filter(|m| m.flags & 0x100 != 0).map_or(0.0, |m| -f32::from(m.exit_turn.unwrap_or(i16::MIN)) / 65536.0 * TAU * if self.f[i].mot.mirror { -1.0 } else { 1.0 })
+        };
+        let motion_turn = entry_turn + exit_turn;
         // where the blended root starts, F+0x98 less the anchor F+0x80 (F+0x20's low half is the motion's flags):
         // without flag 8 `trans_pos_ctrl` 0x1fea10 puts the anchor at the hips less the new root(0); with it the anchor
         // stays when the old motion had 0x10 (standing), else `set_motion_main` 0x2002b0 puts it on the hips (PCSX2:
@@ -616,8 +766,21 @@ impl Fight {
         let damage = s.info(i, name).and_then(|m| Some(dist_damage(m.attack?.damage, m.by_distance?, self.dist)));
         let f = &mut self.f[i];
         f.damage = damage;
+        f.break_rebound = false;
+        f.face.eye = 0;
+        f.throw_damage = None;
+        f.escape_exit_turn = None;
+        f.escape_attempts = u8::from(s.info(i, name).is_some_and(|m| m.throw_damage_frame.is_some()));
         f.recovery = None;
         f.mot = Mot { name: name.to_string(), f: 0.0, len, looped, end, root_prev: if blend.is_some() { root0 } else { root }, mirror, blend };
+        if motion_turn != 0.0 {
+            f.yaw = wrap(f.yaw + motion_turn);
+            if let Some(b) = &mut f.mot.blend {
+                let r0 = Vec3::new(b.root0[0], 0.0, b.root0[2]);
+                let about = Mat4::from_translation(r0) * Mat4::from_rotation_y(-motion_turn) * Mat4::from_translation(-r0);
+                *b.from = b.from.map(|n| about * n);
+            }
+        }
         if !f.air {
             f.gmul = 1.0;
         }
@@ -655,15 +818,24 @@ impl Fight {
         self.dir = (self.f[1].pos - self.f[0].pos).normalize_or(Vec3::X);
         self.phase = Phase::Ready;
         self.pt = 0;
-        self.time = ROUND_TIME * FPS;
+        self.time = self.round_time;
         self.winner = None;
     }
 
     /// Fighter `i` starts the motion `name` as a request of its own would (a scripted move, the tests); false when it
-    /// has none of that name.
+    /// has none of that name. A type-6 throw request starts its paired victim
+    /// too, as the original's direct class-5 request does.
     pub fn start(&mut self, s: &Setup, i: usize, name: &str) -> bool {
+        if self.f.get(i).is_none() {
+            return false;
+        }
+        if let Some(info) = s.info(i, name).filter(|m| m.throw.is_some()) {
+            self.f[i].vm.nage = 0x0500_0000 | info.id;
+            self.throw_connect(s, i, 0);
+            return self.f[i].mot.name == name;
+        }
         let st = self.move_state(s, i, name);
-        self.f.get(i).is_some() && self.play(s, i, name, false, End::Recover, st)
+        self.play(s, i, name, false, End::Recover, st)
     }
 
     /// Both fighters stood `gap` metres apart about the ring's centre (along x, as the round starts), facing each
@@ -682,6 +854,24 @@ impl Fight {
         self.dist = gap;
         self.phase = Phase::Fight;
         self.pt = 0;
+    }
+
+    /// Free Training position commands restart both fighters in stance,
+    /// clearing attacks, flight, command buffers and damage counters together.
+    pub fn reset_training_positions(&mut self, s: &Setup, positions: [Vec3; 2], yaws: [f32; 2]) {
+        if !self.training {
+            return;
+        }
+        let frame = self.frame;
+        *self = Self::training(s);
+        self.frame = frame;
+        for i in 0..2 {
+            self.f[i].pos = positions[i];
+            self.f[i].yaw = yaws[i];
+            self.f[i].fresh = true;
+        }
+        self.dir = (positions[1] - positions[0]).normalize_or(Vec3::X);
+        self.dist = (positions[1] - positions[0]).length();
     }
 
     /// What the CTRL scripts read of fighter `i`.
@@ -703,7 +893,7 @@ impl Fight {
             char_id: s.fighters[i].char_id as u32,
             attacking,
             active: (f.mot.f as i32) < he,
-            airborne: matches!(f.state, State::Falling),
+            airborne: f.air || matches!(f.state, State::Falling),
             down: f.state == State::Down,
             back_turned: f.back_turned,
             hit_start: info.and_then(|m| m.hit_start).unwrap_or(1),
@@ -738,6 +928,7 @@ impl Fight {
             self.f[i].pad = p;
         }
         // command recognition (CTRL bytecode): a request starts on this frame
+        let mut command_ready = [false; 2];
         for i in 0..2 {
             let (me, opp) = (self.view(s, i), self.view(s, 1 - i));
             // (the frame after the catch, `rct_main` 0x1f4ac8: the forced reversal, else the stance's reversal script
@@ -752,15 +943,38 @@ impl Fight {
                 continue;
             }
             let f = &self.f[i];
-            let locked = !fighting || !matches!(f.state, State::Stand | State::Crouch | State::Walk | State::Guard | State::Move | State::Attack | State::Throw);
-            let busy = !f.state.free();
+            // Input on an escape's final recovery frame is recognized for
+            // the following update (PCSX2: P at escape 41 starts jab at 42).
+            let escape_ready = f.state == State::Escape && f.mot.f as i32 + 1 >= s.info(i, &f.mot.name).and_then(|m| m.recovery_end).unwrap_or(f.mot.len);
+            // control() releases a completed hit/guard lock below. Recognize
+            // the buffered command now so it can start on that same frame,
+            // rather than inserting an extra idle frame after recovery.
+            let reaction_ready = matches!(f.state, State::Hitstun | State::Blockstun) && f.stun == 0;
+            let locked = !fighting || (!escape_ready && !reaction_ready && !matches!(f.state, State::Stand | State::Crouch | State::Walk | State::Guard | State::Move | State::Attack | State::Throw));
+            let attack_ready = matches!(f.state, State::Attack | State::Throw) && f.recovery.or_else(|| s.info(i, &f.mot.name).and_then(|m| m.recovery_end)).is_some_and(|r| f.mot.f as i32 >= r);
+            let busy = !f.state.free() && !escape_ready && !reaction_ready && !attack_ready;
+            command_ready[i] = !busy && !locked;
             let pad = f.pad;
             let mut vm = std::mem::take(&mut self.f[i].vm);
             let req = vm.frame(&s.scripts[i], pad, &me, &opp, busy, locked);
             self.f[i].vm = vm;
             if let Some(word) = req {
                 let name = match ctrl::resolve(word) {
-                    Some(Request::Basic(row)) => s.basic(i, row).map(|n| (n.to_string(), true)),
+                    Some(Request::Basic(mut row)) => {
+                        // act_rc_move_yoke_check: an evade without an incoming
+                        // evadable strike uses the character's failed animation.
+                        // Direction-dependent half-circular checks remain open.
+                        if matches!(row, 26 | 27) {
+                            let op = &self.f[1 - i];
+                            let evadable = op.state == State::Attack
+                                && !self.f[i].back_turned
+                                && s.info(1 - i, &op.mot.name).is_some_and(|m| m.attack.is_some_and(|a| a.attr & 0x0a == 2) && op.mot.f < m.hit_end.unwrap_or(0) as f32);
+                            if !evadable {
+                                row = if row == 26 { 28 } else { 30 };
+                            }
+                        }
+                        s.basic(i, row).map(|n| (n.to_string(), true))
+                    }
                     Some(Request::Motion(id)) => s.name_of(i, id).filter(|n| s.motion(i, n).is_some()).map(|n| (n.to_string(), false)),
                     None => None,
                 };
@@ -775,8 +989,10 @@ impl Fight {
             }
         }
         for i in 0..2 {
+            let f = &mut self.f[i];
+            f.vm.finish_branch_frame(command_ready[i], f.request.is_some());
             self.control(s, i, fighting);
-            self.turn(i);
+            self.turn(s, i);
         }
         if self.hs > 0 {
             self.hs -= 1;
@@ -798,6 +1014,9 @@ impl Fight {
                 }
             }
             Phase::Fight => {
+                if self.training {
+                    self.time = 120 * FPS;
+                }
                 if self.time > 0 {
                     self.time -= 1;
                 }
@@ -813,7 +1032,10 @@ impl Fight {
             Phase::Ko => {
                 if self.pt == 150 {
                     if let Some(w) = self.winner {
-                        let list: Vec<String> = s.fighters[w].bank.motions.iter().filter(|m| m.name.contains("_SYORI_") && !m.name.ends_with("_KAO")).map(|m| m.name.clone()).collect();
+                        let mut list: Vec<String> = s.cameras.winners.get(s.fighters[w].char_id).into_iter().flatten().take(3).filter_map(|p| s.name_of(w, p.motion).map(str::to_string)).collect();
+                        if list.is_empty() {
+                            list = s.fighters[w].bank.motions.iter().filter(|m| m.name.contains("_SYORI_") && !m.name.ends_with("_KAO")).map(|m| m.name.clone()).collect();
+                        }
                         if !list.is_empty() {
                             let k = ((self.rand() * list.len() as f32) as usize).min(list.len() - 1);
                             let n = list[k].clone();
@@ -821,7 +1043,8 @@ impl Fight {
                         }
                     }
                 }
-                if self.pt == 330 {
+                let pose_finished = self.winner.is_none_or(|w| self.f[w].state != State::Win || self.f[w].mot.f >= self.f[w].mot.len as f32);
+                if self.pt >= 330 && pose_finished {
                     if self.f.iter().any(|f| f.wins >= WINS) {
                         self.phase = Phase::Over;
                         self.pt = 0;
@@ -868,6 +1091,23 @@ impl Fight {
         self.dir
     }
 
+    /// game_judge: draw, K.O., excellent, time over, ring out.
+    pub fn judge(&self) -> usize {
+        if self.f.iter().any(|f| f.out) {
+            4
+        } else if self.winner.is_none() {
+            0
+        } else if self.f.iter().any(|f| f.hp == 0) {
+            if self.winner.is_some_and(|w| self.f[w].hp == MAX_HP) {
+                2
+            } else {
+                1
+            }
+        } else {
+            3
+        }
+    }
+
     fn end_round(&mut self, winner: Option<usize>, why: &str) {
         if self.phase != Phase::Fight {
             return;
@@ -900,6 +1140,12 @@ impl Fight {
                     f.mot.end = End::Stance;
                 }
             }
+            // rob_info (0x2016c4): the combo ends when the standing victim's
+            // stun reaches zero, even while its reaction animation continues.
+            if f.stun == 0 && matches!(f.state, State::Hitstun | State::Blockstun) {
+                f.combo = 0;
+                f.combo_damage = 0;
+            }
         }
         // an attack's recovery over (type 1 recovery_end), the attacker acts again; its motion plays on to its end
         // otherwise (charlogic.md 2.1.0)
@@ -910,13 +1156,20 @@ impl Fight {
         }
         self.down_tick(s, i);
         if !fighting {
+            // Release a held walk when the round is judged. Otherwise the
+            // looping root keeps carrying the winner out during the result.
+            if self.phase == Phase::Ko && self.f[i].state.free() && matches!(self.f[i].state, State::Walk | State::Guard | State::Crouch) {
+                self.stance(s, i);
+            }
             return;
         }
         let f = &self.f[i];
         let p = f.pad;
-        // a move request from the command parser (cancel: inside the current move's branch window)
-        if let Some((name, basic)) = self.f[i].request.take() {
-            if self.f[i].state.free() {
+        // While busy, the recognizer only returns requests accepted by the
+        // current follow-up script (including its wait/window checks). Those
+        // requests can cancel the current attack instead of waiting for idle.
+        if let Some((name, basic)) = (self.f[i].state != State::Escape).then(|| self.f[i].request.take()).flatten() {
+            if self.f[i].state.free() || matches!(self.f[i].state, State::Attack | State::Move | State::Throw) {
                 let st = if basic { Some(State::Move) } else { self.move_state(s, i, &name) };
                 if self.play(s, i, &name, false, End::Recover, st) {
                     if basic || !(name.contains("_SY_") || name.contains("SYAGAMI")) || name.contains("_SY_TA") {
@@ -987,23 +1240,42 @@ impl Fight {
     /// whose window holds the frame and whose inputs pass runs its pc-list; a wait (op 16, `v << 16 | 0x210` on F+field)
     /// holds the request to its frame, which then plays at once in the motion's state. Another motion drops it.
     /// (PCSX2: Kage's 6P, P let go by its frame 15, goes on to KAG_NEW_HIJI_N after hit_end + 1)
-    /// shortcut: records with a hold condition and fragments with other ops (throw escapes' 0x3f + pad checks) do not
-    /// fire; port them with the escapes
+    /// History-enabled records also inspect unprocessed inputs (at most 12
+    /// frames back). Fragments with unsupported operations still do not fire.
     fn branch(&mut self, s: &Setup, i: usize) {
         let f = &self.f[i];
-        if !matches!(f.state, State::Attack | State::Move | State::Throw) || f.branch.as_ref().is_some_and(|b| b.0 != f.mot.name) {
+        if !matches!(f.state, State::Attack | State::Move | State::Throw | State::Thrown) || f.branch.as_ref().is_some_and(|b| b.0 != f.mot.name) {
             self.f[i].branch = None;
             return;
         }
         let fr = f.mot.f as i32 + 1;
         if f.branch.is_none() {
             let me = self.view(s, i);
-            let fire = |b: &crate::data::Branch| {
+            let opponent = s.info(1 - i, &self.f[1 - i].mot.name);
+            let restricted = opponent.is_some_and(|m| m.state_flags_b & 0xc_1000 != 0);
+            // rct_main 0x1f5b68: the side throw's required escape direction.
+            let mut toward = if opponent.is_some_and(|m| m.state_flags_b & 0x8_0000 != 0) { pad::F } else { pad::B };
+            if self.f[1 - i].mot.mirror && opponent.is_some_and(|m| matches!(m.id, 0xcdd | 0xcdf)) {
+                toward ^= pad::F | pad::B;
+            }
+            let mut attempts = f.escape_attempts;
+            let fire = |b: &crate::data::Branch, input: &ctrl::BranchInput| {
                 let mut at = 0;
                 for &[w, a] in &b.ins {
                     match w & 0xffff {
                         0x210 => at = at.max(me.field(a, 0) as i32 + (w >> 16) as u16 as i16 as i32),
-                        0x3f => {}
+                        0x3f => {
+                            // rctc_check_nuke 0x1ef6f0: a wrong directional
+                            // attempt also spends the limited counter.
+                            if restricted {
+                                if attempts == 0 {
+                                    return None;
+                                }
+                                attempts -= 1;
+                            }
+                        }
+                        4 if input.branch_direction(w >> 16) => {}
+                        0x46 if input.held() & toward != 0 => {}
                         2 => return Some((a, at)),
                         0x2d => return Some((0x1200_0000u32.wrapping_add(a), at)),
                         _ => return None,
@@ -1011,15 +1283,35 @@ impl Fight {
                 }
                 None
             };
-            let found =
-                s.info(i, &f.mot.name).into_iter().flat_map(|m| &m.branches).filter(|b| b.hold == 0 && (b.window.0..=b.window.1).contains(&fr) && b.cond.iter().all(|&c| f.vm.input(c))).find_map(fire);
-            self.f[i].branch = found.map(|(w, at)| (f.mot.name.clone(), w, at));
+            let branches = s.info(i, &f.mot.name).map_or(&[][..], |m| m.branches.as_slice());
+            let replays = branches.iter().any(|b| b.flags & 2 != 0);
+            let mut fire = fire;
+            let found = f.vm.branch_inputs().find_map(|(historical, input)| {
+                branches
+                    .iter()
+                    .filter(|b| {
+                        (!historical || b.flags & 2 != 0)
+                            && input.branch_hold(b.hold, b.hold_frames, &s.common.input)
+                            && (b.window.0..=b.window.1).contains(&fr)
+                            && b.cond.iter().all(|&c| input.input(c, &s.common.input))
+                    })
+                    .find_map(|b| fire(b, &input))
+            });
+            if replays {
+                self.f[i].vm.consume_branch_history();
+            }
+            self.f[i].branch = found.map(|(w, at)| (self.f[i].mot.name.clone(), w, at));
+            self.f[i].escape_attempts = attempts;
         }
         let Some((_, word, at)) = self.f[i].branch.clone() else { return };
         if fr < at {
             return;
         }
         self.f[i].branch = None;
+        if word >> 24 == 0x10 {
+            self.throw_escape(s, i, word);
+            return;
+        }
         let name = match ctrl::resolve(word) {
             Some(Request::Motion(id)) => s.name_of(i, id).filter(|n| s.motion(i, n).is_some()).map(str::to_string),
             Some(Request::Basic(row)) => s.basic(i, row).map(str::to_string),
@@ -1048,7 +1340,7 @@ impl Fight {
 
     /// Facing (0x18e558 / 0x18e920): toward the opponent at the state's rate, degrees a frame: idle 12, guard 24,
     /// moving 8, an attack's recovery 2, none while an attack is live or in a reaction.
-    fn turn(&mut self, i: usize) {
+    fn turn(&mut self, s: &Setup, i: usize) {
         let o = self.f[1 - i].pos;
         let f = &mut self.f[i];
         let (dx, dz) = (o.x - f.pos.x, o.z - f.pos.z);
@@ -1059,7 +1351,14 @@ impl Fight {
         let mut diff = wrap(target - f.yaw);
         let back = 0x4800 as f32 / 65536.0 * TAU;
         f.back_turned = diff.abs() > back;
-        let rate = if f.air || matches!(f.state, State::Hitstun | State::Falling | State::Landed | State::Down | State::Thrown | State::Ko | State::Win) {
+        // Evolution rob_revise 0x200c40: free motions carrying 0x1000
+        // retain their facing. Ordinary idle motions have this flag.
+        let hold_facing = matches!(f.state, State::Stand | State::Crouch) && s.info(i, &f.mot.name).is_some_and(|m| m.flags & 0x1000 != 0);
+        let rate = if f.air
+            || hold_facing
+            || f.escape_exit_turn.is_some()
+            || matches!(f.state, State::Hitstun | State::Falling | State::Landed | State::Down | State::Thrown | State::Escape | State::Ko | State::Win)
+        {
             0.0
         } else if matches!(f.state, State::Guard | State::Blockstun) {
             24.0
@@ -1094,7 +1393,7 @@ impl Fight {
             let end = f.mot.end;
             f.mot.end = End::None;
             match end {
-                End::Recover | End::Stance if matches!(f.state, State::Attack | State::Throw | State::Move | State::Crouch | State::Stand) => self.stance(s, i),
+                End::Recover | End::Stance if matches!(f.state, State::Attack | State::Throw | State::Escape | State::Move | State::Crouch | State::Stand) => self.stance(s, i),
                 End::Fall if matches!(f.state, State::Falling | State::Ko | State::Landed | State::Thrown) => {
                     let n = self.f[i].mot.name.clone();
                     self.down(s, i, &n);
@@ -1103,9 +1402,13 @@ impl Fight {
                 _ => {}
             }
         }
-        let floor = s.stage.floor_y;
+        let floor = if self.f[i].out { s.stage.out_floor_y } else { s.stage.floor_y };
         let info = s.info(i, &self.f[i].mot.name).cloned();
         let air = info.as_ref().and_then(|m| m.air);
+        let jump = [39, 40].iter().position(|&row| s.basic(i, row) == Some(self.f[i].mot.name.as_str()));
+        let jump_duration = jump.and_then(|kind| s.common.jump_airtime.get(s.fighters[i].char_id).map(|frames| frames[kind]));
+        let jump_hips =
+            if jump.is_some() && !self.f[i].air && air.is_some_and(|a| self.f[i].mot.f < a.takeoff as f32 && self.f[i].mot.f + 1.0 >= a.takeoff as f32) { s.hips(i, &self.f[i]).y } else { 0.0 };
         let Some((m, _)) = s.motion(i, &self.f[i].mot.name) else { return };
         let g = s.common.gravity;
         let f = &mut self.f[i];
@@ -1114,13 +1417,24 @@ impl Fight {
             f.mot.f = f.mot.f.max(a.land_frame as f32 - 1.0);
         }
         if let (true, Some(a)) = (f.air, air) {
-            if f.mot.f > a.land_win as f32 && f.vel.y < 0.0 {
+            if (jump.is_some() && f.mot.f + 1.0 > a.land_win as f32) || (jump.is_none() && f.mot.f > a.land_win as f32 && f.vel.y < 0.0) {
                 // frames until the root reaches floor + landing height (0x191ad0)
                 let acc = g * f.gmul;
                 let y = f.pos.y - (floor + a.land_h);
                 let b = f.vel.y - acc / 2.0;
-                let n = if acc <= 0.0 { 99.0 } else { ((b + sqrtf((b * b + 2.0 * acc * y).max(0.0))) / acc).round().max(0.0) };
-                let rem = a.land_frame as f32 - f.mot.f;
+                let mut n = if acc <= 0.0 { 99.0 } else { ((b + sqrtf((b * b + 2.0 * acc * y).max(0.0))) / acc).round().max(0.0) };
+                let rem = if jump.is_some() {
+                    // rob_get_land_coma (0x1fcb30) checks the rounded flight
+                    // prediction, then rob_coma_control compares the candidate
+                    // next animation frame, including during ascent.
+                    let predicted = f.pos.y + n * (f.vel.y - 0.5 * (n + 1.0) * acc);
+                    if (predicted - a.land_h).abs() >= 0.02 {
+                        n += 1.0;
+                    }
+                    a.land_frame as f32 - (f.mot.f + 1.0).floor()
+                } else {
+                    a.land_frame as f32 - f.mot.f
+                };
                 step = if rem < n {
                     0.0
                 } else if rem > n {
@@ -1182,6 +1496,17 @@ impl Fight {
                 f.pos += v;
             }
         }
+        // act_rc_jump (0x20a0e0): ordinary jumps use the character's flight
+        // duration and the motion's landing height, starting at its takeoff.
+        if let (Some(duration), Some(a)) = (jump_duration, air) {
+            if !f.air && duration > 0.0 && f0 < a.takeoff as f32 && f.mot.f >= a.takeoff as f32 {
+                f.pos.y = jump_hips;
+                f.air = true;
+                f.gmul = a.gmul;
+                f.vel = Vec3::new(0.0, 0.5 * duration * g * f.gmul + (floor + a.land_h - f.pos.y) / duration, 0.0);
+                f.ex = 0.0;
+            }
+        }
         // a launch takes off on the reaction's take-off frame (0x195978 state 1)
         if let (Some(launch), false, Some(a)) = (f.launch, f.air, air) {
             if a.takeoff >= 0 && f.mot.f >= a.takeoff as f32 {
@@ -1199,9 +1524,17 @@ impl Fight {
         // velocity: Euler with gravity in the air, a slide decaying on the ground (0.4 a frame, 0.6 when down)
         // (it lands when the last frame left the root at or under floor + the landing height: PCSX2, Brad at 4.398 of
         // 4.4 lands the frame after, the motion's landing frame shown the frame after that)
-        if f.air && !(f.vel.y < 0.0 && f.pos.y <= floor + air.map_or(0.0, |a| a.land_h)) {
+        let jump_moved = f.air && jump.is_some();
+        if jump_moved {
             f.pos += f.vel;
             f.vel.y -= g * f.gmul;
+        }
+        let landing_y = f.pos.y + if jump_moved { f.vel.y } else { 0.0 };
+        if f.air && !(f.vel.y < 0.0 && landing_y <= floor + air.map_or(0.0, |a| a.land_h)) {
+            if !jump_moved {
+                f.pos += f.vel;
+                f.vel.y -= g * f.gmul;
+            }
         } else if f.air {
             f.air = false;
             f.pos.y = floor;
@@ -1241,12 +1574,50 @@ impl Fight {
                 f.stance = !f.stance;
             }
         }
+        if let Some(info) = &info {
+            for e in &info.timeline {
+                let crossed = if wrapped { e.frame > f0 as i32 || e.frame <= f.mot.f as i32 } else { (e.frame > f0 as i32 || (f0 == 0.0 && e.frame == 0)) && e.frame <= f.mot.f as i32 };
+                if crossed {
+                    match e.kind.as_str() {
+                        "face" => f.face.event(e.id),
+                        "eye" => f.face.eye = e.id as u8,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if f.out {
+            if f0 < f.mot.len as f32 && f.mot.f >= f.mot.len as f32 && !f.air {
+                f.pos.y = s.stage.out_floor_y;
+            }
+            if let Some(event) = info.as_ref().and_then(|m| m.timeline.iter().find(|e| e.kind == "fall" && e.id >= e.frame && f.mot.f >= e.frame as f32 && f.mot.f <= e.id as f32)) {
+                f.pos.y += s.stage.fall_shift / (event.id - event.frame + 1) as f32;
+            }
+        }
+        f.face.step(info.as_ref().is_none_or(|m| m.face_motion.is_none()));
         // (type 15, pp_ex_damage 0x1fdf50: the one playing it takes the damage, a throw's hits in its victim motion, the
         // thrower's record) shortcut: the opponent's damage percent (x (100 + it) / 100) is taken as 0 until the pack has it
         let (a, b) = (f0 as i32, f.mot.f as i32);
-        let ex: i32 = s.info(i, &f.mot.name).map_or(0, |m| m.timeline.iter().filter(|e| e.kind == "ex_damage" && e.frame > a && e.frame <= b).map(|e| e.id.max(0)).sum());
+        // Separate recovery windows; the animations continue after control
+        // returns (PCSX2: escape 41, former thrower 47, animation end 48).
+        if f.state == State::Escape && b >= info.as_ref().and_then(|m| m.recovery_end).unwrap_or(f.mot.len) {
+            f.state = State::Stand;
+        }
+        let mut ex: i32 = s.info(i, &f.mot.name).map_or(0, |m| m.timeline.iter().filter(|e| e.kind == "ex_damage" && e.frame > a && e.frame <= b).map(|e| e.id.max(0)).sum());
+        // act_rc_nagerare_main: base damage waits for the victim's type-7
+        // impact frame and for landing. Changing the motion cancels this debt.
+        if !f.air && f.throw_damage.is_some_and(|(at, _)| b >= at) {
+            if let Some((_, damage)) = f.throw_damage.take() {
+                ex += damage;
+            }
+        }
         if ex > 0 {
-            f.hp = (f.hp - ex).max(0);
+            f.combo += 1;
+            f.combo_damage += ex;
+            f.damage_taken = f.damage_taken.saturating_add(ex as u64);
+            if !self.training {
+                f.hp = (f.hp - ex).max(0);
+            }
             if f.hp == 0 {
                 self.end_round(Some(1 - i), "K.O.");
             }
@@ -1342,8 +1713,10 @@ impl Fight {
         for (f, h) in self.f.iter_mut().zip(hit) {
             f.struck = if h { 2 } else { (f.struck - 1).max(0) };
         }
-        self.push(s, n, dmax, self.dist);
-        self.leash(s);
+        if !self.f.iter().any(|f| f.out) {
+            self.push(s, n, dmax, self.dist);
+            self.leash(s);
+        }
         for i in 0..2 {
             self.walls(s, i);
         }
@@ -1388,6 +1761,12 @@ impl Fight {
         if atk.attr & 4 != 0 {
             return false;
         }
+        // rcc_attack_hit_check 0x1faa80..0x1fab0c. Successful evade motions
+        // carry 0x04000000; ordinary linear strikes cannot register on them.
+        // Circular/special attributes 0x08/0x20 bypass this filter.
+        if atk.attr & 0x28 == 0 && s.info(1 - i, &d.mot.name).is_some_and(|m| m.flags & 0x0400_4000 == 0x0400_0000) {
+            return false;
+        }
         let hs = info.hit_start.unwrap_or(1);
         let he = info.hit_end.unwrap_or(hs + 1);
         let fr = a.mot.f as i32;
@@ -1403,7 +1782,7 @@ impl Fight {
         } else if lvl == 11 || lvl == 13 {
             return false;
         }
-        if matches!(d.state, State::Thrown | State::Ko) || d.out {
+        if matches!(d.state, State::Thrown | State::Escape | State::Ko) || d.out {
             return false;
         }
         !((8..=10).contains(&lvl) && (d.crouch || d.state == State::Falling))
@@ -1496,9 +1875,11 @@ impl Fight {
         let airborne = self.f[v].air || self.f[v].state == State::Falling;
         let lying = matches!(self.f[v].state, State::Landed | State::Down);
         if airborne {
-            dmg = (dmg as f32 * 0.8).round() as i32;
+            // rcc_attack_hit_sub 0x1f9898: multiply then convert toward zero.
+            // The original deals 9, rather than 10, for a 12-point air hit.
+            dmg = (dmg as f32 * 0.8) as i32;
         }
-        let ko = self.f[v].hp <= dmg;
+        let ko = !self.training && self.f[v].hp <= dmg;
         // down (`rcc_attack_hit_sub` 0x1f9aa0, efc_type = type 3 @0xc): none when the flag staggers this counter
         // (0x4000_0000 full, 0x10_0000 minor), else 0x400, 0x1000 on a full counter, 0x800, or 30 damage without 0x8000
         // (PCSX2: Lau's, Shun's and Pai's K, 0x601 / 0x416, knock the standing dummy down; Jacky's, 0x8201, do not).
@@ -1529,7 +1910,11 @@ impl Fight {
         if vf.combo >= 4 {
             dmg = (dmg as f32 * libm::powf(0.8, (vf.combo - 3) as f32)).round() as i32;
         }
-        vf.hp = (vf.hp - dmg).max(0);
+        vf.combo_damage = if vf.combo == 1 { 0 } else { vf.combo_damage } + dmg;
+        vf.damage_taken = vf.damage_taken.saturating_add(dmg.max(0) as u64);
+        if !self.training {
+            vf.hp = (vf.hp - dmg).max(0);
+        }
         vf.flash = 10;
         vf.crouch = false;
         self.result_recovery(a, &info, if counter == 2 { 2 } else { 1 });
@@ -1721,7 +2106,10 @@ impl Fight {
         let stun = self.guard_lock(a, info, lvl, dmg);
         self.result_recovery(a, info, 0);
         if (lvl == 2 || lvl == 4) && crouch && fl & 0x2_0000 != 0 {
-            self.f[v].hp = (self.f[v].hp - dmg / 2).max(1);
+            self.f[v].damage_taken = self.f[v].damage_taken.saturating_add((dmg / 2).max(0) as u64);
+            if !self.training {
+                self.f[v].hp = (self.f[v].hp - dmg / 2).max(1);
+            }
         }
         let name = self.reaction(s, v, fl, GUARD + usize::from(crouch), crouch, false).filter(|n| s.motion(v, n).is_some()).unwrap_or_else(|| "GU_TA_00".into());
         self.play(s, v, &name, false, End::None, Some(State::Blockstun));
@@ -1738,7 +2126,8 @@ impl Fight {
     /// A grab connected (`rcc_attack_hit_sub_nage` 0x1f9100): the thrower plays the throw its `rctc_nage_set` kept
     /// (F+0x1fc), the victim that throw's type 6 motion, both from the next frame on and from where their hips are
     /// (PCSX2 trace3: Akira's PG_NG_MIS_00 hits on its frame 8, then AKI_ASIBR_VF3_NA / AKI_ASIBR_VF2_YA frame 1 on
-    /// both, each root where it was). The damage: type 6's now, the victim motion's ex_damage records as it plays.
+    /// both, each root where it was). Base damage lands at the victim's type-7
+    /// impact frame; additional hits follow its ex_damage animation events.
     fn throw_connect(&mut self, s: &Setup, a: usize, extra: i32) {
         let v = 1 - a;
         let throw = match ctrl::resolve(std::mem::take(&mut self.f[a].vm.nage)) {
@@ -1775,16 +2164,43 @@ impl Fight {
             *b.from = b.from.map(|n| about * n);
         }
         let anchor = |i: usize| self.f[i].pos - turn(Vec3::from(self.f[i].mot.root_prev) * Vec3::new(1.0, 0.0, 1.0), self.f[a].yaw);
-        let to = s.info(a, &throw).and_then(|m| m.hit_start).unwrap_or(2);
+        let to = s.info(a, &throw).and_then(|m| m.hit_start).unwrap_or(1);
         self.f[a].slide = (to > 1).then(|| ((anchor(v) - anchor(a)) / (to - 1) as f32, to));
         if damage != 0 {
             damage += extra;
         }
-        self.f[v].hp = (self.f[v].hp - damage).max(0);
+        let impact = s.info(v, &name).and_then(|m| m.throw_damage_frame).unwrap_or(1);
+        self.f[v].throw_damage = (damage > 0).then_some((impact, damage));
         let line = format!("{} throw {throw} -> {} {name} {damage}", s.fighters[a].dir, s.fighters[v].dir);
         self.say(line);
-        if self.f[v].hp <= 0 {
-            self.end_round(Some(a), "K.O.");
+    }
+
+    /// Evolution's paired escape request (decide_en_command 0x20c668).
+    /// The type-6 partner is the former thrower; both pending damage and grab
+    /// alignment are cancelled. Each animation releases control independently.
+    fn throw_escape(&mut self, s: &Setup, i: usize, word: u32) {
+        if self.f[i].state != State::Thrown {
+            return;
+        }
+        let o = 1 - i;
+        let Some(name) = s.name_of(i, word & 0x7fff).or_else(|| s.name_of(o, word & 0x7fff)).filter(|n| s.motion(i, n).is_some()).map(str::to_string) else { return };
+        let Some((partner, 0)) = s.info(i, &name).and_then(|m| m.throw) else { return };
+        let Some(other) = s.name_of(o, partner).or_else(|| s.name_of(i, partner)).filter(|n| s.motion(o, n).is_some()).map(str::to_string) else { return };
+        self.f[o].yaw = self.f[i].yaw;
+        self.f[i].stance = self.f[o].stance;
+        for (j, motion) in [(i, name), (o, other)] {
+            self.play(s, j, &motion, false, End::Recover, Some(State::Escape));
+            let f = &mut self.f[j];
+            f.escape_exit_turn =
+                Some(s.info(j, &motion).filter(|m| m.flags & 0x100 != 0).map_or(0.0, |m| -f32::from(m.exit_turn.unwrap_or(i16::MIN)) / 65536.0 * TAU * if f.mot.mirror { -1.0 } else { 1.0 }));
+            f.slide = None;
+            f.branch = None;
+            f.request = None;
+            f.stun = 0;
+            f.vel = Vec3::ZERO;
+            f.ex = 0.0;
+            f.crouch = false;
+            f.hit_done = true;
         }
     }
 
@@ -1801,6 +2217,7 @@ impl Fight {
         let lie = if face_down { ["VFX_DD_KAMAE_R", "VFX_DD_NORMALDOWN_R"] } else { ["VFX_DD_KAMAE", "VFX_DD_NORMALDOWN"] };
         self.f[i].state = State::Down;
         self.f[i].combo = 0;
+        self.f[i].combo_damage = 0;
         if let Some(n) = lie.iter().find(|n| s.motion(i, n).is_some()) {
             self.play(s, i, n, true, End::None, Some(State::Down));
         }
@@ -1849,7 +2266,7 @@ impl Fight {
                 self.dir_push = v.normalize();
             }
         }
-        if d <= 0.0 || a.state == State::Thrown || b.state == State::Thrown {
+        if d <= 0.0 || matches!(a.state, State::Thrown | State::Escape) || matches!(b.state, State::Thrown | State::Escape) {
             return;
         }
         // (an airborne body, F+0x18 & 8, is pushed with the other: rcc_calc_rob_coli 0x205160; PCSX2, Brad launched off
@@ -1921,35 +2338,35 @@ impl Fight {
             return;
         }
         const WALL_SET: [usize; 16] = [0, 1, 2, 3, 7, 8, 12, 13, 15, 16, 18, 19, 21, 22, 24, 25];
-        let w = s.stage.wall;
-        let f = &mut self.f[i];
+        let f = &self.f[i];
+        if f.out {
+            return;
+        }
         let (mut px, mut pz) = (0.0f32, 0.0f32);
-        for k in WALL_SET {
-            let (c, r) = (f.cur[k], f.r[k]);
-            let ox = c.x.abs() + r - w;
-            let oz = c.z.abs() + r - w;
-            if ox > 0.0 && ox > px.abs() {
-                px = -c.x.signum() * ox;
+        let mut main = None;
+        let mut largest = 0.0;
+        for wall in &s.stage.walls {
+            if self.broken[wall.segment] {
+                continue;
             }
-            if oz > 0.0 && oz > pz.abs() {
-                pz = -c.z.signum() * oz;
+            for k in WALL_SET {
+                let push = wall.push(f.cur[k], f.prev[k], f.r[k]);
+                if push.x.abs() > px.abs() {
+                    px = push.x;
+                }
+                if push.z.abs() > pz.abs() {
+                    pz = push.z;
+                }
+                if push.length_squared() > largest {
+                    largest = push.length_squared();
+                    main = Some(wall);
+                }
             }
         }
-        if px == 0.0 && pz == 0.0 {
-            return;
-        }
-        // (a broken segment lets the body through: the ring-out takes it)
-        let side = fence_side(Vec3::new(-px, 0.0, -pz));
-        let at = Vec3::new(if side < 2 { -px.signum() * w } else { f.pos.x }, 0.0, if side < 2 { f.pos.z } else { -pz.signum() * w });
-        let segment = fence_segment(at);
-        if self.broken[segment] {
-            return;
-        }
-        // (ROME: a knockdown of type 3 flag 0x2000_0000 breaks the fence segment it meets; the body bounces back as off
-        // a wall, the gap stays for the round: PCSX2 vf4conv10, collision.md 9) shortcut: the segment's pieces
-        // (rom_fence_motobj_tbl) are not in the pack: it stays drawn
-        if s.stage.breakable && f.breaks && f.knock > 0 && !f.wall_hit {
-            self.broken[segment] = true;
+        let Some(wall) = main else { return };
+        let breaking = wall.breakable && f.breaks && f.knock > 0 && !f.wall_hit;
+        if breaking {
+            self.broken[wall.segment] = true;
             self.say(format!("{} breaks the fence", s.fighters[i].dir));
         }
         let f = &mut self.f[i];
@@ -1961,6 +2378,8 @@ impl Fight {
         }
         f.vel.x = 0.0;
         f.vel.z = 0.0;
+        f.slide = None;
+        f.launch = None;
         // a wall hit while knocked back: the reaction by the side of the body that hits [V tables, G side]
         if f.knock > 0 && !f.wall_hit {
             f.wall_hit = true;
@@ -1968,7 +2387,7 @@ impl Fight {
             let n = Vec3::new(px, 0.0, pz).normalize_or_zero();
             let fw = forward(f.yaw);
             let right = Vec3::new(-fw.z, 0.0, fw.x);
-            let (back, side) = (-fw.dot(n), right.dot(n));
+            let (back, side) = (fw.dot(n), right.dot(n));
             let q = if back > 0.7 {
                 0
             } else if back < -0.7 {
@@ -1981,12 +2400,16 @@ impl Fight {
             let standing = matches!(f.state, State::Hitstun | State::Blockstun);
             let light = f.last_dmg < 21;
             let t = &s.common.collision["wall_hit_motions"];
-            let tab = t.as_object().and_then(|o| o.values().nth(if standing { 0 } else { 1 }));
+            let tab = t.as_object().and_then(|o| o.iter().find(|(key, _)| key.starts_with(if standing { "standing" } else { "air/down" })).map(|(_, value)| value));
             let row = tab.map(|t| &t[format!("q{q}")]);
             let name = row.and_then(|r| r[if standing && !light { 1 } else { 0 }]["name"].as_str()).map(str::to_string);
             if let Some(n) = name.filter(|n| s.motion(i, n).is_some()) {
                 let down = !standing;
+                self.f[i].air = false;
+                self.f[i].pos.y = s.stage.floor_y;
+                self.f[i].vel = Vec3::ZERO;
                 self.play(s, i, &n, false, if down { End::Fall } else { End::Stance }, Some(if down { State::Falling } else { State::Hitstun }));
+                self.f[i].break_rebound = breaking;
                 self.f[i].stun = if standing { self.f[i].mot.len } else { 0 };
                 self.say(format!("{} wall hit {n}", s.fighters[i].dir));
             }
@@ -1998,12 +2421,12 @@ impl Fight {
         const PROBE_SET: [usize; 14] = [0, 1, 2, 3, 6, 8, 11, 13, 15, 18, 19, 21, 24, 25];
         let Some([x0, x1, z0, z1]) = s.stage.ring else { return false };
         let f = &self.f[i];
-        if (s.stage.walled && !self.broken[fence_segment(f.pos)]) || f.out {
+        if f.out || f.break_rebound {
             return false;
         }
         let hanging = PROBE_SET.iter().any(|&k| {
             let c = f.cur[k];
-            (c.x < x0 || c.x > x1 || c.z < z0 || c.z > z1) && c.y <= s.stage.floor_y + f.r[k] + 0.3
+            (c.x < x0 || c.x > x1 || c.z < z0 || c.z > z1) && c.y <= s.stage.floor_y + f.r[k] + 0.01
         });
         if !hanging {
             return false;
@@ -2014,9 +2437,21 @@ impl Fight {
         let facing = forward(f.yaw).dot(out) > 0.0;
         let name = s.stage.ringout.get(ringout_entry(down, f.mot.name.contains("UTU"), facing)).cloned();
         self.f[i].out = true;
+        self.f[i].air = false;
+        self.f[i].pos.y = s.stage.floor_y;
+        self.f[i].launch = None;
+        self.f[i].vel = Vec3::ZERO;
+        self.f[i].slide = None;
+        self.f[i].knock = 0;
+        self.f[i].down_after_landing = None;
         if let Some(n) = name.filter(|n| s.motion(i, n).is_some()) {
             self.f[i].yaw = atan2f(-out.x, -out.z) + if facing { 0.0 } else { PI };
             self.play(s, i, &n, false, End::None, Some(State::Ko));
+            if let Some(m) = s.info(i, &n).filter(|m| m.flags & 0x80 != 0) {
+                let (horizontal, vertical) = m.ringout_speed.unwrap_or((0.03, 0.0));
+                self.f[i].launch = Some(out * horizontal + Vec3::Y * vertical * s.common.gravity);
+                self.f[i].launch_min = 0.0;
+            }
         }
         self.say(format!("{} ring out", s.fighters[i].dir));
         true
@@ -2036,8 +2471,11 @@ impl Fight {
             }
             add(f.mot.name.as_bytes());
             add(&f.hp.to_le_bytes());
+            add(&f.combo_damage.to_le_bytes());
+            add(&f.damage_taken.to_le_bytes());
         }
         add(&self.time.to_le_bytes());
+        add(&[u8::from(self.training)]);
         h
     }
 }

@@ -82,6 +82,8 @@ struct VsOut {
     @location(6) env: vec4<f32>,
     // Tekken 3's floor: its colour (1 = as drawn), across the screen as the PS1's Gouraud shading
     @location(7) @interpolate(linear) shade: f32,
+    // A skinned material's minimum alpha for writing depth in its blended pass.
+    @location(8) @interpolate(flat) alpha_depth: f32,
 };
 
 // Standard 4-joint linear blend skinning. Tekken Tag's fighters (its three lights) lit per vertex as its VU0
@@ -99,6 +101,7 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     o.color = vec4(1.0);
     o.world = p;
     o.normal = (skin * vec4(normal, 0.0)).xyz;
+    if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
         o.color = vec4(ttt_light(o, look), 1.0);
         if (look.y > 1.5 && look.y < 2.5) {
@@ -140,7 +143,7 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
         // Virtua Fighter 4's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
         // infinite light on the normalised normal
         let m = normalize(n);
-        return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)), cap);
+        return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)) + g.lights[3].rgb * max(0.0, dot(m, g.lights[2].xyz)), cap);
     }
     if (mode > 3.5) { return min(g.key_color.rgb * s, cap); }
     let hit = g.hit_colour.rgb * max(0.0, dot(n, normalize(g.hit_pos.xyz - o.world + vec3(0.0, 0.0001, 0.0))));
@@ -462,6 +465,13 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
     // (a grass cell's vertices (its levels past the ground) reach the GS as colour 128 and alpha 128 x the lattice's
     // scale: GS dumps, the scale's constants written)
     o.color = select(color, vec4(1.0, 1.0, 1.0, grass_scale(d)), on && g.grass_info.w > 0.5 && cell.z > 0.5);
+    // VF4's fence alpha light: global alpha -1, material ambient alpha
+    // -As, point ambient alpha 1 at the eye, attenuation (1, 0, 0.1).
+    // Evaluate per vertex, as El3D's material-light pass does.
+    if ((u32(normal.w) & 32u) != 0u) {
+        let delta = p - g.eye.xyz;
+        o.color.a *= 1.0 - 1.0 / (1.0 + 0.1 * dot(delta, delta));
+    }
     o.world = p;
     o.normal = vec3(0.0);
     // Tekken 3's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
@@ -594,24 +604,26 @@ fn fs_lit(i: VsOut) -> @location(0) vec4<f32> {
 
 // A character's blended primitive (Tekken Tag's): lit the same, over the picture by the texture's alpha.
 fn blended(i: VsOut, z: bool) -> vec4<f32> {
-    let t = alpha_test(fighter_texel(i), z);
+    let t = alpha_test(fighter_texel(i), z, i.alpha_depth);
     return vec4(lit(i, t.rgb), t.a);
 }
 
 // Tekken Tag's fighters' other blendings: Cd x As (GS ALPHA 0x89) and Cs x As + Cd (0x48).
 fn shaded(i: VsOut, z: bool) -> vec4<f32> {
-    return vec4(0.0, 0.0, 0.0, alpha_test(fighter_texel(i), z).a);
+    return vec4(0.0, 0.0, 0.0, alpha_test(fighter_texel(i), z, i.alpha_depth).a);
 }
 
 fn added(i: VsOut, z: bool) -> vec4<f32> {
-    let t = alpha_test(fighter_texel(i), z);
+    let t = alpha_test(fighter_texel(i), z, i.alpha_depth);
     return vec4(lit(i, t.rgb) * t.a, 0.0);
 }
 
 // TEST_2 0x5180B (0x521CE0): texels of As >= 0x80 (255 here) pass and write their depth (the `_z` pipelines, drawn
-// first), the others only their colour (AFAIL FB_ONLY)
-fn alpha_test(t: vec4<f32>, z: bool) -> vec4<f32> {
-    if ((t.a > 254.5 / 255.0) != z) { discard; }
+// first), the others only their colour (AFAIL FB_ONLY). VF4 Evolution's
+// set_rob_alpha_mode uses TEST_1 0x5140B instead: As >= 0x40 (128 here).
+fn alpha_test(t: vec4<f32>, z: bool, threshold: f32) -> vec4<f32> {
+    let writes_depth = select(t.a > 254.5 / 255.0, t.a >= threshold, threshold > 0.0);
+    if (writes_depth != z) { discard; }
     return t;
 }
 

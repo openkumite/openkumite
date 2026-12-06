@@ -2860,6 +2860,7 @@ dependencies = [
  "kumite_fs",
  "libm",
  "ok_vf4_converter",
+ "serde",
  "serde_json",
 ]
 
@@ -3981,7 +3982,7 @@ dependencies = [
 [[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_vf4_converter?branch=main#76acb2fb238b312739a87339c217d0e489733a9b"
+source = "git+https://github.com/openkumite/ok_vf4_converter?rev=1baee92bab4fd1e81e20814c24881063da0ce8ca#1baee92bab4fd1e81e20814c24881063da0ce8ca"
 dependencies = [
  "anyhow",
  "encoding_rs",

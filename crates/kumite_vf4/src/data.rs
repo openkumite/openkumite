@@ -136,6 +136,16 @@ pub struct Move {
     pub id: u32,
     /// the motion header's flags (F+0x310)
     pub flags: u32,
+    /// Setup type 23 overrides the half-turn on entry (header flag 0x400000).
+    pub entry_turn: Option<i16>,
+    /// Rotation on leaving the motion (types 6, 7 or 15; header bit 0x100).
+    pub exit_turn: Option<i16>,
+    /// Setup type 25 (F+0x28), including restricted throw escape attempts.
+    pub state_flags_b: u32,
+    /// smd_kao_mot (setup 27): separate authored facial motion.
+    pub face_motion: Option<u32>,
+    /// smd_ringout: outward speed and vertical speed in gravity units.
+    pub ringout_speed: Option<(f32, f32)>,
     pub hit_start: Option<i32>,
     pub hit_end: Option<i32>,
     pub recovery_end: Option<i32>,
@@ -154,6 +164,8 @@ pub struct Move {
     pub kaeseru: Option<u32>,
     pub timeline: Vec<Event>,
     pub branches: Vec<Branch>,
+    /// Victim animation frame at which the throw's base damage lands (setup type 7).
+    pub throw_damage_frame: Option<i32>,
 }
 
 /// A MOTHEAD branch record (VF4's 16 bytes, docs/move_input.md 3.2; the pack's `cond`, `mask`, `value` words): the
@@ -161,8 +173,10 @@ pub struct Move {
 /// one from each entry (list mode moves to the next entry after each).
 #[derive(Clone, Debug, Default)]
 pub struct Branch {
+    pub flags: u8,
     pub cond: [u8; 2],
     pub hold: u8,
+    pub hold_frames: u16,
     pub window: (i32, i32),
     pub ins: Vec<[u32; 2]>,
 }
@@ -207,20 +221,39 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
                 Some(13) => rec.kaesare = Some((num(&s["flags_a"]).unwrap_or(0) as u32, num(&s["flags_b"]).unwrap_or(0) as u32)),
                 Some(14) => rec.kaeseru = Some(num(&s["flags"]).unwrap_or(0) as u32),
                 Some(11) => rec.by_distance = Some((int(s, "damage_a"), int(s, "damage_b"), f(s, "dist_a"), f(s, "dist_b"), f(s, "dist_c"))),
-                Some(6) if rec.throw.is_none() => rec.throw = Some((s["victim_motion"]["id"].as_u64().unwrap_or(0) as u32, int(s, "damage"))),
+                Some(6) if rec.throw.is_none() => {
+                    rec.throw = Some((s["victim_motion"]["id"].as_u64().unwrap_or(0) as u32, int(s, "damage")));
+                    rec.exit_turn = Some(int(s, "u16_4") as u16 as i16);
+                }
+                Some(7) => {
+                    rec.throw_damage_frame = Some(int(s, "u16_0") as u16 as i16 as i32);
+                    rec.exit_turn = Some(int(s, "x16_2") as u16 as i16);
+                }
+                Some(15) => rec.exit_turn = Some(int(s, "u16_0") as u16 as i16),
+                Some(23) => rec.entry_turn = Some(int(s, "u16_0") as u16 as i16),
+                Some(25) => rec.state_flags_b = num(&s["flags"]).unwrap_or(0) as u32,
+                Some(31) => rec.ringout_speed = Some((f(s, "f32_0"), f(s, "f32_4"))),
+                Some(27) => rec.face_motion = num(&s["u16_0"]).filter(|&id| id > 0).map(|id| id as u32),
                 _ => {}
             }
         }
         for e in m["timeline"].as_array().into_iter().flatten() {
             // (ex_damage: its damage; b12, pp_set_down_cnt: the lock)
-            let id = num(&e["sound_id"]).or_else(|| num(&e["id"])).or_else(|| num(&e["damage"])).or_else(|| num(&e["u16_2"])).unwrap_or(-1) as i32;
-            rec.timeline.push(Event { frame: int(e, "frame"), kind: e["kind"].as_str().unwrap_or_default().into(), id });
+            let id = num(&e["sound_id"])
+                .or_else(|| num(&e["face"]))
+                .or_else(|| num(&e["eye"]))
+                .or_else(|| num(&e["id"]))
+                .or_else(|| num(&e["damage"]))
+                .or_else(|| num(&e["u16_2"]))
+                .or_else(|| num(&e["end_frame"]))
+                .unwrap_or(-1) as i32;
+            rec.timeline.push(Event { frame: int(e, "frame"), kind: if e["type"].as_u64() == Some(38) { "fall".into() } else { e["kind"].as_str().unwrap_or_default().into() }, id });
         }
         for b in m["branches"].as_array().into_iter().flatten() {
             let (cond, mask) = (num(&b["cond"]).unwrap_or(0) as u32, num(&b["mask"]).unwrap_or(0) as u32);
             let ins = b["refs"].as_array().into_iter().flatten().map(|r| [0, 1].map(|k| num(&r["words"][k]).unwrap_or(0) as u32)).collect();
             let window = ((mask >> 16) as u16 as i16 as i32, num(&b["value"]).unwrap_or(0) as u16 as i16 as i32);
-            rec.branches.push(Branch { cond: [(cond >> 8) as u8, (cond >> 16) as u8], hold: (cond >> 24) as u8, window, ins });
+            rec.branches.push(Branch { flags: cond as u8, cond: [(cond >> 8) as u8, (cond >> 16) as u8], hold: (cond >> 24) as u8, hold_frames: mask as u16, window, ins });
         }
         names.entry(id).or_insert_with(|| name.clone());
         moves.entry(name).or_insert(rec);
@@ -261,6 +294,7 @@ pub struct KnockClass {
 
 /// The shared tables.
 pub struct Common {
+    pub input: crate::ctrl::InputRules,
     pub bank: Bank,
     pub moves: HashMap<String, Move>,
     pub names: HashMap<u32, String>,
@@ -271,6 +305,8 @@ pub struct Common {
     pub gravity: f32,
     /// per character id: weight (kg), lowest launch root height
     pub weights: Vec<(f32, f32)>,
+    /// Per character: ordinary and small jump flight durations, in frames.
+    pub jump_airtime: Vec<[f32; 2]>,
     /// limb (attack reaction) -> sphere mask (0x56dbe0), its mirror limb (0x56dba0)
     pub limbs: Vec<(u32, usize)>,
     pub push: [f32; 6],
@@ -313,6 +349,7 @@ impl Common {
             })
             .collect();
         let weights = p["characters"]["entries"].as_array().into_iter().flatten().map(|e| (f(e, "weight_kg"), f(e, "launch_min_root_height"))).collect();
+        let jump_airtime = p["characters"]["entries"].as_array().into_iter().flatten().map(|e| [f(e, "jump_airtime_frames"), f(e, "small_jump_airtime_frames")]).collect();
         let launch =
             p["motion_launch_override_type5"]["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["motion"].as_str()?.to_string(), (int(e, "angle"), f(e, "energy"))))).collect();
         let collision = json(root, "gameplay/collision.json")?;
@@ -321,6 +358,11 @@ impl Common {
         let c = |key: &str| k.as_object().and_then(|o| o.iter().find(|(n, _)| n.starts_with(key))).and_then(|(_, v)| v.as_f64()).unwrap_or(0.0) as f32;
         let push = [c("push_k_base"), c("push_k_lin"), c("push_k_quad"), c("push_k_per_pair"), c("dir_lock_distance"), c("max_separation")];
         Ok(Self {
+            input: if kumite_fs::exists(&root.join("gameplay/input.json")) {
+                crate::ctrl::InputRules::from_json(json(root, "gameplay/input.json")?).context("gameplay/input.json")?
+            } else {
+                crate::ctrl::InputRules::default()
+            },
             bank: Bank::load(root, "cmn")?,
             moves,
             names,
@@ -329,6 +371,7 @@ impl Common {
             knock,
             gravity: p["constants"]["gravity_per_frame2"]["value"].as_f64().unwrap_or(0.002_994_445) as f32,
             weights,
+            jump_airtime,
             limbs,
             push,
             collision,
@@ -343,6 +386,7 @@ pub struct Fighter {
     pub dir: String,
     pub name: String,
     pub char_id: usize,
+    pub costume: usize,
     pub bank: Bank,
     pub moves: HashMap<String, Move>,
     pub names: HashMap<u32, String>,
@@ -353,6 +397,8 @@ pub struct Fighter {
     pub joints: Vec<Joint>,
     pub spheres: Vec<Sphere>,
     pub model: PathBuf,
+    pub faces: [Option<PathBuf>; 3],
+    pub talking_face: Option<(PathBuf, crate::face::Rig)>,
 }
 
 impl Fighter {
@@ -399,6 +445,7 @@ impl Fighter {
             dir: dir.into(),
             name: e["name"].as_str().unwrap_or(dir).into(),
             char_id,
+            costume,
             bank: Bank::load(root, label)?,
             moves,
             names,
@@ -408,6 +455,10 @@ impl Fighter {
             joints,
             spheres,
             model: root.join(c["file"].as_str().unwrap_or_default()),
+            talking_face: c["talking_face"].as_str().map(|file| crate::face::Rig::load(root, char_id, costume).map(|rig| (root.join(file), rig))).transpose()?,
+            faces: std::array::from_fn(|i| {
+                c["faces"].as_array().into_iter().flatten().find(|f| f["name"].as_str().is_some_and(|n| n.ends_with(&format!("_{:02}", i + 1)))).and_then(|f| f["file"].as_str()).map(|f| root.join(f))
+            }),
         })
     }
 }

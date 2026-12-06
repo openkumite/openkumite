@@ -83,6 +83,7 @@ pub struct SkinVertex {
     /// Bind-pose normal (zero: lit by the face's own normal).
     pub normal: [f32; 3],
     /// Tekken Tag's fighters' depth bias, lighting and its two values (`kumite_assets::SkinVertex::look`).
+    /// Lighting 5 (VF4): z is ambient share, w the blended depth alpha threshold (0 uses the default).
     pub look: [f32; 4],
 }
 
@@ -135,7 +136,7 @@ pub struct StaticVertex {
     /// level) and the floor's count of levels; zeros elsewhere
     pub cell: [f32; 4],
     /// Tekken Tag's arena: the normal and (w) how the microcode makes the texture coordinates from it (shader.wgsl
-    /// `env_uv`; 0: as stored)
+    /// `env_uv`; 0: as stored). Bit 4 enables fog; bit 5 enables VF4's camera-distance fence alpha.
     pub normal: [f32; 4],
 }
 
@@ -516,7 +517,8 @@ pub struct StaticMesh {
     /// alpha drawn with the stage, the others blended with the strips (Tekken Tag's grass); 6 only the shadows'
     /// darkening (`shadowed`), 9 the same, its depth not written; 7 drawn first, without depth (a Tekken 4 underlay); 10 only its alpha into the frame's,
     /// 11 added by the frame's alpha (a Tekken 4 mask and the pass reading it: after all the strips, in their order);
-    /// 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer).
+    /// 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer);
+    /// 14 alpha blended after the fighters, depth-tested and sorted far to near (VF4 fences).
     blend: u8,
     /// A sky mesh drawn after the stage's strips, as the PS2 draws an arena's objects after the arena (0x3D10D0
     /// after 0x3DE6C0): its painted shadows do not darken them.
@@ -1752,6 +1754,23 @@ impl Renderer {
         mut overlay: Option<&mut dyn Overlay>,
     ) -> Result<RenderStats> {
         let mut stats = RenderStats::default();
+        let frame = match &self.surface {
+            Some(surface) => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
+                status => {
+                    // Callers can upload poses/meshes before rendering. Even
+                    // without a drawable, submit those writes so their staging
+                    // allocations can retire instead of accumulating offscreen.
+                    self.queue.submit([]);
+                    if !matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
+                        log::warn!("surface: {status:?}; reconfiguring");
+                        surface.configure(&self.device, &self.config);
+                    }
+                    return Ok(RenderStats { skipped: 1, ..stats });
+                }
+            },
+            None => None,
+        };
         let cam = &self.smooth_camera(cam);
         let proj = cam.projection(self.aspect());
         let view = cam.view();
@@ -1835,18 +1854,6 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
-        let frame = match &self.surface {
-            Some(surface) => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
-                wgpu::CurrentSurfaceTexture::Occluded => return Ok(RenderStats { skipped: 1, ..stats }), // window hidden: skip the frame
-                other => {
-                    log::warn!("surface: {other:?}; reconfiguring");
-                    surface.configure(&self.device, &self.config);
-                    return Ok(stats);
-                }
-            },
-            None => None,
-        };
         let frame_view = match &frame {
             Some(f) => f.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(self.frame_format), ..Default::default() }),
             None => self.offscreen.as_ref().context("no render target")?.create_view(&Default::default()),
@@ -2215,6 +2222,24 @@ impl Renderer {
                 stats.draw_calls += 1;
             }
             draw_skinned(&mut pass, &front, &mut stats);
+            // Fences must blend with the fighters as well as the background.
+            // Drawing them with the early stage strips would put even a far
+            // foreground rail behind a fighter, regardless of its opacity.
+            let forward = (cam.target - cam.eye).normalize_or_zero();
+            let mut fences: Vec<_> = statics.iter().filter(|m| m.blend == 14).collect();
+            let depth = |m: &&&StaticMesh| ((m.bounds[0] + m.bounds[1]) * 0.5 - cam.eye).dot(forward);
+            fences.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+            if let Some(pipeline) = pipes.stage_blends.get(2).filter(|_| !fences.is_empty()) {
+                pass.set_pipeline(pipeline);
+                for m in fences {
+                    pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    stats.draw_calls += 1;
+                    stats.triangles += m.count / 3;
+                }
+            }
             // Tekken Tag's: the floor darkened under the shadow picture, after the fighters: its depth, a hair nearer
             // than the floor's, would hide their feet where they meet it
             if map_shadow.is_some() {

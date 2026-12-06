@@ -104,6 +104,8 @@ mod vf4front;
 #[cfg(not(target_arch = "wasm32"))]
 mod vf4hud;
 #[cfg(not(target_arch = "wasm32"))]
+mod vf4menu;
+#[cfg(not(target_arch = "wasm32"))]
 mod video;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_export;
@@ -126,7 +128,9 @@ use std::sync::Arc;
 use web_time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
@@ -10544,13 +10548,12 @@ pub fn main() -> Result<()> {
         Err(e) => assetdir::user_place(&env, std::env::consts::OS).ok_or(e)?,
     };
     let state = packs::activate(&root);
-    if !state.installed {
+    if state.game == packs::Game::T3 && !state.installed {
         log::warn!("the packs in {} are not installed: Tekken 3 alone", root.display());
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     if !batch && (!state.ready() || args.iter().any(|a| a == "--game-data")) {
-        EventLoop::new()?.run_app(&mut datascreen::Root::data(root, args))?;
-        return Ok(());
+        return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
     anyhow::ensure!(game_root.is_dir(), "{}: its pack has no {}", gamedata::NOT_YET, game_root.display());
@@ -10558,7 +10561,14 @@ pub fn main() -> Result<()> {
     if state.game == packs::Game::Vf4 {
         return match args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)) {
             Some(out) => vf4front::shot(&game_root, &args, Path::new(out)),
-            None => vf4front::play(&game_root, &args),
+            None => {
+                #[cfg(not(target_os = "android"))]
+                {
+                    datascreen::Root::vf4(root, args).run()
+                }
+                #[cfg(target_os = "android")]
+                vf4front::play(&game_root, &args)
+            }
         };
     }
     run(root, game_root, args)
@@ -11188,7 +11198,7 @@ fn run(data: std::path::PathBuf, root: std::path::PathBuf, args: Vec<String>) ->
         return Ok(());
     };
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    EventLoop::new()?.run_app(&mut datascreen::Root::game(data, args, app))?;
+    datascreen::Root::game(data, args, app).run()?;
     #[cfg(target_os = "android")]
     EventLoop::new()?.run_app(&mut app)?;
     #[cfg(target_arch = "wasm32")]

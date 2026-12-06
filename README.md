@@ -61,7 +61,7 @@ copied; the space it needs is checked before it starts. Choose:
 
 | | | Gives |
 |---|---|---|
-| Tekken 3 (PlayStation, USA, SLUS-00402) | its disc image | the game (required) |
+| Tekken 3 (PlayStation, USA, SLUS-00402) | its disc image | Tekken 3 (required only to play Tekken 3) |
 | Tekken 2 (PlayStation, USA v1.1) | its disc image | its fighters in the roster (optional) |
 | Counter-Strike (Half-Life) | the Half-Life folder, with `cstrike/` and `valve/` | its levels as arenas, two more Tekken Force stages (optional) |
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
@@ -69,9 +69,11 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
 | Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game; desktop only: not in the browser yet) |
 
-With both Tekken 3 and Tekken Tag Tournament converted, the screen's MAIN GAME row chooses which one the game plays,
-and Tekken 4 and Virtua Fighter 4 Evolution once they are converted (kept as `openkumite_game` beside the save; none is
-Tekken 3). Each keeps its own records: Tekken Tag Tournament's in `openkumite_save_ttt.json`, Tekken 4's in
+The screen's MAIN GAME row always opens a game selector, including before any conversion. Choose a converted game
+to launch it, or an unconverted game to choose its disc. Virtua Fighter 4 Evolution needs only its own disc and pack;
+neither Tekken 3 nor Tekken Tag Tournament is required. Its title and main menu have a Game data button to return to
+the selector. The choice is kept as `openkumite_game` beside the save (absent means Tekken 3).
+Each keeps its own records: Tekken Tag Tournament's in `openkumite_save_ttt.json`, Tekken 4's in
 `openkumite_save_t4.json`, Virtua Fighter 4's in `openkumite_save_vf4.json`.
 
 Tekken Tag Tournament and Tekken 4 are **betas**: the Game data screen names them TEKKEN TAG TOURNAMENT (BETA) and
