@@ -1,5 +1,7 @@
 //! Evolution's menu artwork, laid out in its native 512 x 448 coordinates.
-use anyhow::{Context, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::Result;
 use egui::{pos2, Color32, Rect, TextureHandle};
 use kumite_vf4::{
     menu::{Action, Menu},
@@ -320,7 +322,13 @@ impl Front {
                 self.description(ctx, self.menu.current().help);
             }
         }
-        painter.text(at(478.0, 402.0), egui::Align2::RIGHT_BOTTOM, "ENTER: OK     ESC: BACK", egui::FontId::proportional(screen.height() * 12.0 / 448.0), Color32::BLACK);
+        painter.text(
+            at(478.0, 402.0),
+            egui::Align2::RIGHT_BOTTOM,
+            if cfg!(target_os = "android") { "P: OK     G: BACK" } else { "ENTER: OK     ESC: BACK" },
+            egui::FontId::proportional(screen.height() * 12.0 / 448.0),
+            Color32::BLACK,
+        );
         let Some(v) = self.main.as_ref() else { return };
         if v.exiting.is_some() {
             // Original mode-mask fade overlaps the row/cursor exit.
@@ -697,7 +705,13 @@ impl Front {
         let text = self.training_text["strings"][training.help()].as_str().unwrap_or("").to_owned();
         self.training_text_at(ctx, &text, [38.0, 313.0], 0.0, Color32::WHITE);
         painter.rect_filled(Rect::from_min_max(at(0.0, 410.0), at(512.0, 448.0)), 0.0, Color32::from_black_alpha(150));
-        painter.text(at(486.0, 420.0), egui::Align2::RIGHT_TOP, "K / L: OK    J: BACK    ENTER: EXIT", egui::FontId::proportional(screen.height() * 12.0 / 448.0), Color32::WHITE);
+        painter.text(
+            at(486.0, 420.0),
+            egui::Align2::RIGHT_TOP,
+            if cfg!(target_os = "android") { "P / K: OK    G: BACK    START: EXIT" } else { "K / L: OK    J: BACK    ENTER: EXIT" },
+            egui::FontId::proportional(screen.height() * 12.0 / 448.0),
+            Color32::WHITE,
+        );
     }
 
     fn training_window(&mut self, ctx: &egui::Context, training: &kumite_vf4::training::Training, page: kumite_vf4::training::Page, selected: usize) {
@@ -1061,7 +1075,13 @@ impl Front {
         }
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
-        let hint = if s.action == 6 { "1P: ARROWS + K     2P: F H T G + X     MENU: BACKSPACE / V" } else { "ARROWS: SELECT     ENTER: OK     ESC: BACK" };
+        let hint = if cfg!(target_os = "android") {
+            "D-PAD: SELECT     P: OK     G: BACK"
+        } else if s.action == 6 {
+            "1P: ARROWS + K     2P: F H T G + X     MENU: BACKSPACE / V"
+        } else {
+            "ARROWS: SELECT     ENTER: OK     ESC: BACK"
+        };
         painter.text(at(256.0, 430.0), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(screen.height() * 10.0 / 448.0), Color32::WHITE);
         if s.action == 6 {
             for side in 0..2 {
@@ -1110,6 +1130,7 @@ impl Front {
     }
 
     /// Deterministic screenshot navigation: names separated by '/', e.g. Training/Free.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn select_path(&mut self, path: &str) -> Result<()> {
         let mut steps = path.split('/').peekable();
         while let Some(name) = steps.next() {
@@ -1130,20 +1151,20 @@ pub struct Selection {
     pub side: usize,
     pub ready: [bool; 2],
     pub menus: [Option<usize>; 2],
-    started: std::time::Instant,
+    started: web_time::Instant,
     paused: std::time::Duration,
-    menu_started: Option<std::time::Instant>,
+    menu_started: Option<web_time::Instant>,
 }
 
 impl Selection {
     pub fn new(action: u8) -> Self {
-        Self { action, slots: [0, 14], side: 0, ready: [false; 2], menus: [None; 2], started: std::time::Instant::now(), paused: std::time::Duration::ZERO, menu_started: None }
+        Self { action, slots: [0, 14], side: 0, ready: [false; 2], menus: [None; 2], started: web_time::Instant::now(), paused: std::time::Duration::ZERO, menu_started: None }
     }
 
     pub fn open_menu(&mut self, side: usize) {
         if let Some(menu) = self.menus.get_mut(side) {
             *menu = Some(0);
-            self.menu_started.get_or_insert_with(std::time::Instant::now);
+            self.menu_started.get_or_insert_with(web_time::Instant::now);
         }
     }
 
@@ -1159,7 +1180,7 @@ impl Selection {
     }
 
     pub fn remaining_frames(&self) -> Option<u32> {
-        let elapsed = self.menu_started.unwrap_or_else(std::time::Instant::now).duration_since(self.started).saturating_sub(self.paused);
+        let elapsed = self.menu_started.unwrap_or_else(web_time::Instant::now).duration_since(self.started).saturating_sub(self.paused);
         (self.action <= 4 || self.action == 6).then(|| 5999u32.saturating_sub((elapsed.as_secs_f64() * 60.0) as u32))
     }
 }

@@ -35,7 +35,6 @@ pub struct Root {
 enum Now {
     Data(Box<Data>),
     Game(Box<App>),
-    #[cfg(not(target_arch = "wasm32"))]
     Vf4(Box<crate::vf4front::Play>),
 }
 
@@ -49,9 +48,12 @@ impl Root {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn vf4(root: PathBuf, args: Vec<String>) -> Self {
-        let game = crate::vf4front::Play::new(&packs::game_root(&root, packs::Game::Vf4), &args);
+        #[cfg(not(target_arch = "wasm32"))]
+        let game_root = packs::game_root(&root, packs::Game::Vf4);
+        #[cfg(target_arch = "wasm32")]
+        let game_root = root.clone();
+        let game = crate::vf4front::Play::new(&game_root, &args);
         Self { root, args, now: Now::Vf4(Box::new(game)) }
     }
 
@@ -69,7 +71,6 @@ impl Root {
     /// From one to the other: the game asked for the screen; the screen's Play.
     fn switch(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
-            #[cfg(not(target_arch = "wasm32"))]
             Now::Vf4(app) if app.game_data => {
                 self.now = Now::Data(Box::new(Data::new(&self.root, app.window.take(), app.renderer.take())));
             }
@@ -91,8 +92,9 @@ impl Root {
                 // (the main game's own root: Tekken Tag Tournament's is its pack's assets/)
                 #[cfg(not(target_arch = "wasm32"))]
                 let root = packs::game_root(&self.root, packs::activate(&self.root).game);
-                #[cfg(not(target_arch = "wasm32"))]
-                if packs::game() == packs::Game::Vf4 {
+                #[cfg(target_arch = "wasm32")]
+                let root = self.root.clone();
+                if crate::save::main_game().as_deref() == Some("vf4") {
                     let mut app = crate::vf4front::Play::new(&root, &self.args);
                     if let (Some(w), Some(r)) = (d.window.take(), d.renderer.take()) {
                         if let Err(e) = app.attach(w, r) {
@@ -107,8 +109,6 @@ impl Root {
                     self.now = Now::Vf4(Box::new(app));
                     return;
                 }
-                #[cfg(target_arch = "wasm32")]
-                let root = self.root.clone();
                 match crate::new_app(root, self.args.clone()) {
                     Ok(Some(mut app)) => {
                         if let (Some(w), Some(r)) = (d.window.take(), d.renderer.take()) {
@@ -135,7 +135,6 @@ impl ApplicationHandler for Root {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => app.resumed(event_loop),
-            #[cfg(not(target_arch = "wasm32"))]
             Now::Vf4(app) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
@@ -144,7 +143,6 @@ impl ApplicationHandler for Root {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match &mut self.now {
             Now::Game(app) => app.window_event(event_loop, id, event),
-            #[cfg(not(target_arch = "wasm32"))]
             Now::Vf4(app) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, event),
         }
@@ -154,7 +152,6 @@ impl ApplicationHandler for Root {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
-            #[cfg(not(target_arch = "wasm32"))]
             Now::Vf4(app) => app.about_to_wait(event_loop),
             Now::Data(d) => {
                 d.arrived();

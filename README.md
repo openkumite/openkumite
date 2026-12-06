@@ -67,7 +67,7 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
 | Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
-| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game; desktop only: not in the browser yet) |
+| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game) |
 
 The screen's MAIN GAME row always opens a game selector, including before any conversion. Choose a converted game
 to launch it, or an unconverted game to choose its disc. Virtua Fighter 4 Evolution needs only its own disc and pack;
@@ -86,12 +86,15 @@ arenas with their walls and uneven floors. Not there yet: Tekken Force, Survival
 players, online play, the title's opening movie and the select's background movie. Fights can still differ from the
 PS2 game's in places.
 
-Virtua Fighter 4 Evolution plays one fight from its own move data (its own rules: `crates/kumite_vf4`): its title, then
-two of its fighters on one of its stages with its HUD, camera, sounds and music; the second side is Training's standing
-dummy, a second player (`--vs`) or the CPU (`--cpu`); `--player`, `--opponent` and `--stage` choose them (AKI, LAU, ...;
-ROM, NYC, ...). Not there yet: its menus and character select, its modes (Arcade, Quest, Training's menus, Replay), the
-stages' effects (snow, water, the sky of some stages), more than two players and online play. It converts and plays
-on the desktops only for now: the browser's Game data screen says so.
+Virtua Fighter 4 Evolution runs its own high-level Rust fight rules (`crates/kumite_vf4`) on desktop,
+Android and in the browser. Select it as MAIN GAME and convert its own disc; no Tekken disc is needed.
+The frontend includes animated menus, character selection, Arcade courses, Versus with personal records,
+and Free Training. Keyboard controls are arrows to move, J for guard, K for punch, L for kick and Enter for
+START/pause. Android has on-screen G/P/K and direction controls; the browser also accepts gamepads and its
+on-screen pad. `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
+It remains **alpha**: Quest, other training activities, original replay behavior and full audiovisual parity
+are unfinished. Stage effects, facial gaze and some camera/lighting behavior still differ from the PS2 game.
+See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.
 
 With the arcade stages converted, OPTION, GRAPHICS, STAGES chooses ARCADE or PLAYSTATION (`--stages arcade|ps`). They
 only change what is drawn: the fingerprint, online play and replays are the same with them or without. Each has the

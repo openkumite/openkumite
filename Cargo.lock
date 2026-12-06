@@ -2765,6 +2765,7 @@ dependencies = [
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "ok_vf4_converter",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -3982,7 +3983,7 @@ dependencies = [
 [[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_vf4_converter?rev=1baee92bab4fd1e81e20814c24881063da0ce8ca#1baee92bab4fd1e81e20814c24881063da0ce8ca"
+source = "git+https://github.com/openkumite/ok_vf4_converter?rev=aa6ea498fb654c511c4b06d401b5740549eab65c#aa6ea498fb654c511c4b06d401b5740549eab65c"
 dependencies = [
  "anyhow",
  "encoding_rs",

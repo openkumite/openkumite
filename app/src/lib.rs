@@ -99,12 +99,12 @@ mod ttt;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod touchpad;
-#[cfg(not(target_arch = "wasm32"))]
 mod vf4front;
-#[cfg(not(target_arch = "wasm32"))]
 mod vf4hud;
-#[cfg(not(target_arch = "wasm32"))]
 mod vf4menu;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod vf4touch;
 #[cfg(not(target_arch = "wasm32"))]
 mod video;
 #[cfg(not(target_arch = "wasm32"))]
@@ -10730,6 +10730,14 @@ pub fn main() {
         use winit::platform::web::EventLoopExtWebSys;
         match EventLoop::new() {
             Ok(l) => l.spawn_app(datascreen::Root::data("assets".into(), args)),
+            Err(e) => page_error(&format!("The game did not start: {e}")),
+        }
+        return;
+    }
+    if save::main_game().as_deref() == Some("vf4") {
+        use winit::platform::web::EventLoopExtWebSys;
+        match EventLoop::new() {
+            Ok(l) => l.spawn_app(datascreen::Root::vf4("assets".into(), args)),
             Err(e) => page_error(&format!("The game did not start: {e}")),
         }
         return;

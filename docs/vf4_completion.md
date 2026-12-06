@@ -909,3 +909,43 @@ meshes correctly placed; they do not establish full gaze or animation parity.
 The final Metal three-light and fence-alpha regressions, strict Clippy for
 app/assets/render/VF4 and converter, and release build passed. Host RAM during
 this final desktop review/encoding was about 54–57%.
+
+
+## Browser and Android integration (2026-12-06)
+
+The same Rust VF4 frontend now runs on WebAssembly and Android. Browser packs
+use independent `vf4.pack`/`vf4.idx` storage, and VF4 can be the main game with
+no Tekken pack installed. The converter accepts the browser worker's disc
+stream and includes its manifest in the runtime asset root. Folder imports
+also accept older format-9 packs that only have a root manifest.
+
+Browser rendering initializes asynchronously and resizes only when the page
+changes size. Resizing every event-loop iteration cleared the canvas and was
+caught by the first live Chrome test. Browser keyboard, gamepads and the touch
+pad feed the VF4 controls; touch labels are G/P/K with combination buttons.
+Android has its own touch overlay and forwards lifecycle events to VF4,
+releasing inputs, detaching the surface and pausing audio on suspension.
+
+Local runtime evidence (generated assets and captures are not committed):
+
+- Chrome/WebGPU: title, animated main menu, Arcade selection, Akira vs Aoi
+  combat and pause. A fresh browser profile imported the entire 2.56 GB pack;
+  its state reported VF4 playable with every Tekken pack absent. Reopening the
+  same origin/profile loaded the stored pack. WebAudio was running and its
+  clock advanced during combat. Screenshots: `target/vf4-run/browser-vf4-storage/`.
+- Installed Android API 35 arm64 emulator (`openkumite_test`): updated the APK
+  without clearing its existing games/saves, selected VF4 independently,
+  exercised Arcade and Free Training, touch movement/attacks, pause, and
+  Home/background/resume. Free Training registered 25 damage after touch
+  attacks. Evidence: `android-training-attacks.png` and silent screen recording
+  `vf4-android-training.mp4` under `target/vf4-run/`.
+- Host memory remained below the user's 95% limit; builds use two jobs and a
+  monitor that terminates its own verification process group at 93%.
+
+These checks establish functional browser/emulator gameplay, not complete
+original-game parity or physical Android device coverage. The emulator's
+surface-format fallback produces a brighter image than the tested Metal and
+WebGPU paths; gamma/lighting parity across those devices remains to be resolved.
+Quest, the other incomplete modes and the presentation gaps listed above
+remain open. Windows/Linux runtime and physical gamepad testing are not part
+of this validation.

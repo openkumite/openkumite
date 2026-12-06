@@ -194,7 +194,7 @@ pub fn state() -> Result<String, String> {
 
 fn manifests() -> Result<kumite_packs::Manifests> {
     let m = |p: Part| -> Result<Option<Value>> { Ok(p.manifest(&pack(Some(p))?)) };
-    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)?, vf4: None })
+    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)?, vf4: m(Part::Vf4)? })
 }
 
 fn state_json() -> Result<Value> {
@@ -205,7 +205,7 @@ fn state_json() -> Result<Value> {
     let ttt = pack(Some(Part::Ttt))?;
     let ttt_installed = kumite_packs::ttt_installed(&Sub { inner: &ttt, prefix: "assets".into() }, &pack(Some(Part::T3))?, &Sub { inner: &ttt, prefix: "extras".into() });
     let outdated: Vec<&str> = Part::ALL.into_iter().filter(|p| m.get(*p).is_some_and(|v| p.outdated(v))).map(Part::kind).collect();
-    Ok(json!({"t3": m.t3, "t2": m.t2, "cs": m.cs, "t3arcade": m.arcade, "ttt": m.ttt, "installed": installed, "ttt_installed": ttt_installed, "outdated": outdated,
+    Ok(json!({"t3": m.t3, "t2": m.t2, "cs": m.cs, "t3arcade": m.arcade, "ttt": m.ttt, "t4": m.t4, "vf4": m.vf4, "installed": installed, "ttt_installed": ttt_installed, "outdated": outdated,
               "fingerprint": manifest.as_ref().and_then(|v| v["fingerprint"].as_str())}))
 }
 
@@ -228,7 +228,6 @@ fn job(options: &str) -> Result<String> {
                 Ok(disc)
             };
             let skip: Vec<&str> = o["skip"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            anyhow::ensure!(part != Part::Vf4, "Virtua Fighter 4 is converted by the desktop game only, for now");
             let out = pack(Some(part))?;
             let ctx = Ctx { out: &out, log: &log, jobs: 1 };
             let converted = (|| -> Result<()> {
@@ -272,7 +271,7 @@ fn job(options: &str) -> Result<String> {
                         let disc = disc()?;
                         ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip)?;
                     }
-                    Part::Vf4 => {}
+                    Part::Vf4 => ok_vf4_converter::pack::convert_disc(&ctx, disc()?)?,
                 }
                 Ok(())
             })();

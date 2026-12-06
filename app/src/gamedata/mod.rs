@@ -240,8 +240,7 @@ fn part_about(p: Part) -> &'static str {
         // (the page loads only Tekken 3's or Tekken Tag's data: web/index.html)
         Part::T4 if cfg!(target_arch = "wasm32") => "PlayStation 2, Europe (SCES-50878). Its arenas join Tekken Tag; as the main game not yet in the browser.",
         Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
-        // (kumite_convert_web refuses it: its converter reads a disc's path)
-        Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own; not in the browser yet: convert and play it in the desktop game.",
+        Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own: convert its disc here, or import its converted pack folder.",
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
     }
 }
@@ -826,7 +825,7 @@ impl Screen {
             Page::MainGame => {
                 let mut rows: Vec<_> = [Part::T3, Part::Ttt, Part::T4, Part::Vf4]
                     .into_iter()
-                    .filter(|p| cfg!(not(target_arch = "wasm32")) || matches!(p, Part::T3 | Part::Ttt))
+                    .filter(|p| cfg!(not(target_arch = "wasm32")) || matches!(p, Part::T3 | Part::Ttt | Part::Vf4))
                     .map(|p| Row {
                         text: part_title(p),
                         on: !busy && !status.loading,

@@ -111,7 +111,6 @@ pub struct Records {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t4: Option<crate::t4front::Progress>,
     /// Evolution's per-player, per-character VS personal records.
-    #[cfg(not(target_arch = "wasm32"))]
     #[serde(default)]
     pub vf4: kumite_vf4::versus::Records,
     #[serde(skip)]

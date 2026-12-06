@@ -11,6 +11,9 @@ use serde_json::Value;
 /// The menus' system sounds (SePlay codes, bank 1; all through 0x800753BC(0, code, 0)), by their role (screens.json
 /// `sounds`, set as the roster loads).
 pub mod sfx {
+    // Rust's Android TLS fallback triggers this lint inside thread_local!'s
+    // expansion even though both user initializers below are already const.
+    #![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
     use std::cell::RefCell;
 
     fn code(role: &str) -> u16 {

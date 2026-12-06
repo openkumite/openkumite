@@ -7,7 +7,7 @@
 // stripped}; replies {log} as it
 // goes, then {done: state} or {error, quota}.
 const ready = import('./pkg/kumite_convert_web.js').then(async (m) => { await m.default(); return m; });
-const STORES = ['assets.pack', 'assets.idx', 't2.pack', 't2.idx', 'cs.pack', 'cs.idx', 'extras.pack', 'extras.idx', 'unpacked.tmp', 'arcade.pack', 'arcade.idx', 'ttt.pack', 'ttt.idx', 't4.pack', 't4.idx'];
+const STORES = ['assets.pack', 'assets.idx', 't2.pack', 't2.idx', 'cs.pack', 'cs.idx', 'extras.pack', 'extras.idx', 'unpacked.tmp', 'arcade.pack', 'arcade.idx', 'ttt.pack', 'ttt.idx', 't4.pack', 't4.idx', 'vf4.pack', 'vf4.idx'];
 // a part's pack's name (Tekken 3's is the base; the arcade stages' is a pack of its own, not installed)
 const PACK = { t3: 'assets', t3arcade: 'arcade' };
 

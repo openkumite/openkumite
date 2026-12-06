@@ -578,6 +578,7 @@ impl Scene {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn draw(&mut self, r: &mut Renderer) -> Result<()> {
         self.draw_with(r, true, |_| {})
     }
@@ -773,6 +774,7 @@ fn settings() -> kumite_render::RenderSettings {
 }
 
 /// 48 kHz stereo float samples as a 16-bit WAV.
+#[cfg(not(target_arch = "wasm32"))]
 fn wav(samples: &[f32]) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + data as usize);
@@ -805,6 +807,7 @@ fn script(s: &str) -> Vec<Buttons> {
 }
 
 /// Headless: `frames` steps by the scripts, then the picture into `out`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((960, 720));
     let mut r = Renderer::headless(size.0, size.1)?;
@@ -923,21 +926,33 @@ mod window {
         args: Vec<String>,
         pub(crate) window: Option<Arc<Window>>,
         occluded: bool,
+        #[cfg(target_os = "android")]
+        pub(crate) suspended: bool,
+        #[cfg(target_os = "android")]
+        touch: crate::vf4touch::Pad,
         pub(crate) renderer: Option<Renderer>,
+        #[cfg(target_arch = "wasm32")]
+        pending: std::rc::Rc<std::cell::RefCell<Option<Result<Renderer>>>>,
         pub(crate) game_data: bool,
         scene: Option<Scene>,
         fight_args: Vec<String>,
         held: std::collections::HashSet<KeyCode>,
         script: Vec<Buttons>,
         p1_script: Vec<Buttons>,
-        clock: std::time::Instant,
+        #[cfg(target_arch = "wasm32")]
+        gamepads: crate::gamepad::Gamepads,
+        #[cfg(target_arch = "wasm32")]
+        pad_buttons: [Buttons; 2],
+        #[cfg(target_arch = "wasm32")]
+        page_size: [f64; 2],
+        clock: web_time::Instant,
         steps: u64,
         audio: Option<crate::audio::Audio>,
         /// the title screen until a button: its egui layer and picture
         title: Option<(crate::debug::EguiLayer, Option<egui::TextureHandle>)>,
         menu: Option<(crate::vf4menu::Front, crate::debug::EguiLayer)>,
         menu_active: bool,
-        title_transition: Option<std::time::Instant>,
+        title_transition: Option<web_time::Instant>,
         versus: bool,
         vs_session: kumite_vf4::versus::Versus,
         vs_profiles: [usize; 2],
@@ -947,13 +962,16 @@ mod window {
     }
 
     impl Play {
+        #[cfg(not(target_arch = "wasm32"))]
         pub(crate) fn result(&mut self) -> Result<()> {
             self.error.take().map_or(Ok(()), Err)
         }
 
         /// Keep the existing event loop and surface when Game data starts VF4.
-        pub(crate) fn attach(&mut self, window: Arc<Window>, renderer: Renderer) -> Result<()> {
+        pub(crate) fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) -> Result<()> {
             window.set_title(&format!("OpenKumite: Virtua Fighter 4 Evolution{}", crate::gamedata::stage_note(crate::gamedata::Part::Vf4)));
+            let size = window.inner_size();
+            renderer.resize(size.width.max(1), size.height.max(1));
             self.window = Some(window);
             self.renderer = Some(renderer);
             let r = self.renderer.as_mut().context("VF4 renderer missing")?;
@@ -969,7 +987,7 @@ mod window {
                 arg(&self.args, "--arcade-course")
                     .map(|s| s.parse())
                     .transpose()?
-                    .unwrap_or_else(|| (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() & 3) as usize)
+                    .unwrap_or_else(|| (web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() & 3) as usize)
             } else {
                 usize::from(action - 1)
             };
@@ -1090,7 +1108,7 @@ mod window {
             }
             if !self.training_active() {
                 self.held.clear();
-                self.clock = std::time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
             }
             Ok(())
         }
@@ -1111,7 +1129,7 @@ mod window {
             self.versus = args.iter().any(|a| a == "--vs");
             self.held.clear();
             self.menu_active = false;
-            (self.clock, self.steps) = (std::time::Instant::now(), 0);
+            (self.clock, self.steps) = (web_time::Instant::now(), 0);
             Ok(())
         }
 
@@ -1296,6 +1314,146 @@ mod window {
             Ok(())
         }
 
+        fn key(&mut self, el: &ActiveEventLoop, c: KeyCode, state: ElementState, repeat: bool) {
+            if c == KeyCode::F10 && state == ElementState::Pressed && (self.title.is_some() || self.menu_active) {
+                self.game_data = true;
+                return;
+            }
+            let start = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyJ | KeyCode::KeyK | KeyCode::KeyL);
+            if self.title.is_some() {
+                if state == ElementState::Pressed && !repeat {
+                    if c == KeyCode::Escape {
+                        el.exit();
+                    }
+                    if start && self.title_transition.is_none() {
+                        let direct = self.args.iter().any(|a| matches!(a.as_str(), "--direct" | "--training" | "--cpu" | "--vs" | "--player"));
+                        if direct {
+                            self.title = None;
+                            if let Err(e) = self.start_fight(&self.args.clone()) {
+                                self.error = Some(e);
+                                el.exit();
+                            }
+                        } else {
+                            self.title_transition = Some(web_time::Instant::now());
+                            if let (Some(audio), Some((front, _))) = (self.audio.as_mut(), self.menu.as_ref()) {
+                                if let Some(file) = front.menu_sound("mask") {
+                                    audio.sfx(&file, 1.0, 1.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if self.menu_active {
+                if state == ElementState::Pressed && !repeat {
+                    if let Err(e) = self.menu_key(c) {
+                        log::error!("{e:#}");
+                        self.arcade = None;
+                        if let Some((front, _)) = self.menu.as_mut() {
+                            front.notice = Some(format!("Could not load the fight: {e}"));
+                        }
+                    }
+                }
+                return;
+            }
+            if self.vs_session.showing_result {
+                if state == ElementState::Pressed && !repeat {
+                    match c {
+                        KeyCode::ArrowUp | KeyCode::KeyT => self.vs_session.move_cursor(-1),
+                        KeyCode::ArrowDown | KeyCode::KeyG => self.vs_session.move_cursor(1),
+                        KeyCode::Enter | KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL | KeyCode::KeyX | KeyCode::KeyC => {
+                            use kumite_vf4::versus::Action;
+                            match self.vs_session.action() {
+                                Action::Rematch => {
+                                    if let Err(e) = self.start_fight(&self.fight_args.clone()) {
+                                        self.error = Some(e);
+                                        el.exit();
+                                    }
+                                }
+                                Action::CharacterSelect => self.reselect(),
+                                Action::MainMenu => self.leave_fight(),
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            if self.training_active() {
+                if state == ElementState::Pressed && !repeat {
+                    if let Err(e) = self.training_key(c) {
+                        self.error = Some(e);
+                        el.exit();
+                    }
+                }
+                return;
+            }
+            if self.pause.active() {
+                if state == ElementState::Pressed && !repeat {
+                    use kumite_vf4::pause::Input;
+                    let input = match c {
+                        KeyCode::Enter => Some(Input::Start),
+                        KeyCode::Escape | KeyCode::KeyJ => Some(Input::Back),
+                        KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL => Some(Input::Confirm),
+                        KeyCode::ArrowUp => Some(Input::Vertical(-1)),
+                        KeyCode::ArrowDown => Some(Input::Vertical(1)),
+                        _ => None,
+                    };
+                    if let Some(input) = input {
+                        if let Some(destination) = self.pause.input(input) {
+                            if destination == kumite_vf4::pause::Destination::CharacterSelect {
+                                self.reselect();
+                            } else {
+                                self.leave_fight();
+                            }
+                        }
+                        if !self.pause.active() {
+                            self.held.clear();
+                            self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                        }
+                    }
+                }
+                return;
+            }
+            if state == ElementState::Pressed && !repeat && start {
+                use kumite_vf4::arcade::State;
+                match self.arcade.as_ref().map(|a| a.state()) {
+                    Some(State::Continue { .. }) => {
+                        if let Some(a) = self.arcade.as_mut() {
+                            a.retry();
+                        }
+                        if let Err(e) = self.start_arcade_bout() {
+                            self.error = Some(e);
+                            el.exit();
+                        }
+                        return;
+                    }
+                    Some(State::Cleared | State::GameOver) => {
+                        self.leave_fight();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(c, KeyCode::Enter | KeyCode::Escape | KeyCode::Backspace) && state == ElementState::Pressed && !repeat {
+                if self.arcade.as_ref().is_none_or(|a| a.state() == kumite_vf4::arcade::State::Fighting) {
+                    if let Some(t) = self.scene.as_mut().and_then(|s| s.training.as_mut()) {
+                        t.open();
+                    } else {
+                        self.pause.open(self.versus);
+                    }
+                    self.held.clear();
+                }
+                return;
+            }
+            if state == ElementState::Pressed {
+                self.held.insert(c);
+            } else {
+                self.held.remove(&c);
+            }
+        }
+
         fn pads(&self) -> [Buttons; 2] {
             let k = |c| self.held.contains(&c);
             let keyboard = Buttons {
@@ -1313,6 +1471,12 @@ mod window {
             } else {
                 self.script.get(self.steps as usize).copied().unwrap_or_default()
             };
+            #[cfg(target_arch = "wasm32")]
+            let [p1, p2] = std::array::from_fn(|i| {
+                let a = [p1, p2][i];
+                let b = self.pad_buttons[i];
+                Buttons { left: a.left || b.left, right: a.right || b.right, up: a.up || b.up, down: a.down || b.down, g: a.g || b.g, p: a.p || b.p, k: a.k || b.k }
+            });
             [p1, p2]
         }
     }
@@ -1320,19 +1484,45 @@ mod window {
     impl ApplicationHandler for Play {
         fn resumed(&mut self, el: &ActiveEventLoop) {
             if self.window.is_some() {
+                #[cfg(target_os = "android")]
+                if let (true, Some(w)) = (std::mem::take(&mut self.suspended), self.window.clone()) {
+                    let size = w.inner_size();
+                    if let Some(r) = self.renderer.as_mut() {
+                        if let Err(e) = r.set_surface(Some(w.into()), size.width.max(1), size.height.max(1)) {
+                            self.error = Some(e);
+                            el.exit();
+                        }
+                    }
+                    self.occluded = false;
+                    self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                    if let Some(a) = &self.audio {
+                        a.pause(false);
+                    }
+                }
                 return;
             }
             let made = (|| -> Result<()> {
-                let window = Arc::new(
-                    el.create_window(
-                        Window::default_attributes()
-                            .with_title(format!("OpenKumite: Virtua Fighter 4 Evolution{}", crate::gamedata::stage_note(crate::gamedata::Part::Vf4)))
-                            .with_inner_size(winit::dpi::LogicalSize::new(960, 720)),
-                    )?,
-                );
+                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720));
+                #[cfg(target_arch = "wasm32")]
+                let attrs = winit::platform::web::WindowAttributesExtWebSys::with_append(attrs, true);
+                let window = Arc::new(el.create_window(attrs)?);
                 let size = window.inner_size();
-                let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
-                self.attach(window, r)
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                    self.attach(window, r)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.window = Some(window.clone());
+                    let pending = self.pending.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let result = Renderer::new_async(window.clone(), size.width.max(1), size.height.max(1)).await;
+                        *pending.borrow_mut() = Some(result);
+                        window.request_redraw();
+                    });
+                    Ok(())
+                }
             })();
             if let Err(e) = made {
                 self.error = Some(e);
@@ -1340,7 +1530,58 @@ mod window {
             }
         }
 
+        #[cfg(target_os = "android")]
+        fn suspended(&mut self, _: &ActiveEventLoop) {
+            self.suspended = true;
+            self.occluded = true;
+            self.held.clear();
+            self.touch.clear();
+            if let Some(a) = &self.audio {
+                a.pause(true);
+            }
+            if let Some(r) = self.renderer.as_mut() {
+                let _ = r.set_surface(None, 0, 0);
+            }
+        }
+
         fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            #[cfg(target_os = "android")]
+            {
+                if self.suspended {
+                    return;
+                }
+                if let WindowEvent::Touch(t) = &event {
+                    if let Some(w) = &self.window {
+                        let size = w.inner_size();
+                        let changes =
+                            self.touch.finger(t.id, t.phase, egui::pos2(t.location.x as f32, t.location.y as f32), [size.width as f32, size.height as f32], self.title.is_some() || self.menu_active);
+                        for (key, pressed) in changes {
+                            self.key(el, key, if pressed { ElementState::Pressed } else { ElementState::Released }, false);
+                        }
+                    }
+                    return;
+                }
+                if let WindowEvent::KeyboardInput { event, .. } = &event {
+                    use winit::keyboard::NativeKeyCode;
+                    if let PhysicalKey::Unidentified(NativeKeyCode::Android(code)) = event.physical_key {
+                        let key = match code {
+                            4 => Some(KeyCode::Escape),
+                            96 => Some(KeyCode::KeyK),
+                            97 => Some(KeyCode::KeyL),
+                            99 => Some(KeyCode::KeyJ),
+                            108 => Some(KeyCode::Enter),
+                            _ => None,
+                        };
+                        if let Some(k) = key {
+                            self.key(el, k, event.state, event.repeat);
+                            return;
+                        }
+                    }
+                }
+                if matches!(event, WindowEvent::Focused(false)) {
+                    self.touch.clear();
+                }
+            }
             let layer = if let Some((layer, _)) = self.title.as_mut() {
                 Some(layer)
             } else if self.menu_active {
@@ -1362,7 +1603,7 @@ mod window {
                     if !hidden {
                         // Resume at the same simulation frame, with no hidden
                         // time or stale held input replayed into the fight.
-                        self.clock = std::time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                        self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
@@ -1375,139 +1616,7 @@ mod window {
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(c) = event.physical_key {
-                        let start = matches!(c, KeyCode::Enter | KeyCode::Space | KeyCode::KeyJ | KeyCode::KeyK | KeyCode::KeyL);
-                        if self.title.is_some() {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                if c == KeyCode::Escape {
-                                    el.exit();
-                                }
-                                if start && self.title_transition.is_none() {
-                                    let direct = self.args.iter().any(|a| matches!(a.as_str(), "--direct" | "--training" | "--cpu" | "--vs" | "--player"));
-                                    if direct {
-                                        self.title = None;
-                                        if let Err(e) = self.start_fight(&self.args.clone()) {
-                                            self.error = Some(e);
-                                            el.exit();
-                                        }
-                                    } else {
-                                        self.title_transition = Some(std::time::Instant::now());
-                                        if let (Some(audio), Some((front, _))) = (self.audio.as_mut(), self.menu.as_ref()) {
-                                            if let Some(file) = front.menu_sound("mask") {
-                                                audio.sfx(&file, 1.0, 1.0);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            return;
-                        }
-                        if self.menu_active {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                if let Err(e) = self.menu_key(c) {
-                                    log::error!("{e:#}");
-                                    self.arcade = None;
-                                    if let Some((front, _)) = self.menu.as_mut() {
-                                        front.notice = Some(format!("Could not load the fight: {e}"));
-                                    }
-                                }
-                            }
-                            return;
-                        }
-                        if self.vs_session.showing_result {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                match c {
-                                    KeyCode::ArrowUp | KeyCode::KeyT => self.vs_session.move_cursor(-1),
-                                    KeyCode::ArrowDown | KeyCode::KeyG => self.vs_session.move_cursor(1),
-                                    KeyCode::Enter | KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL | KeyCode::KeyX | KeyCode::KeyC => {
-                                        use kumite_vf4::versus::Action;
-                                        match self.vs_session.action() {
-                                            Action::Rematch => {
-                                                if let Err(e) = self.start_fight(&self.fight_args.clone()) {
-                                                    self.error = Some(e);
-                                                    el.exit();
-                                                }
-                                            }
-                                            Action::CharacterSelect => self.reselect(),
-                                            Action::MainMenu => self.leave_fight(),
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            return;
-                        }
-                        if self.training_active() {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                if let Err(e) = self.training_key(c) {
-                                    self.error = Some(e);
-                                    el.exit();
-                                }
-                            }
-                            return;
-                        }
-                        if self.pause.active() {
-                            if event.state == ElementState::Pressed && !event.repeat {
-                                use kumite_vf4::pause::Input;
-                                let input = match c {
-                                    KeyCode::Enter => Some(Input::Start),
-                                    KeyCode::Escape | KeyCode::KeyJ => Some(Input::Back),
-                                    KeyCode::Space | KeyCode::KeyK | KeyCode::KeyL => Some(Input::Confirm),
-                                    KeyCode::ArrowUp => Some(Input::Vertical(-1)),
-                                    KeyCode::ArrowDown => Some(Input::Vertical(1)),
-                                    _ => None,
-                                };
-                                if let Some(input) = input {
-                                    if let Some(destination) = self.pause.input(input) {
-                                        if destination == kumite_vf4::pause::Destination::CharacterSelect {
-                                            self.reselect();
-                                        } else {
-                                            self.leave_fight();
-                                        }
-                                    }
-                                    if !self.pause.active() {
-                                        self.held.clear();
-                                        self.clock = std::time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
-                                    }
-                                }
-                            }
-                            return;
-                        }
-                        if event.state == ElementState::Pressed && !event.repeat && start {
-                            use kumite_vf4::arcade::State;
-                            match self.arcade.as_ref().map(|a| a.state()) {
-                                Some(State::Continue { .. }) => {
-                                    if let Some(a) = self.arcade.as_mut() {
-                                        a.retry();
-                                    }
-                                    if let Err(e) = self.start_arcade_bout() {
-                                        self.error = Some(e);
-                                        el.exit();
-                                    }
-                                    return;
-                                }
-                                Some(State::Cleared | State::GameOver) => {
-                                    self.leave_fight();
-                                    return;
-                                }
-                                _ => {}
-                            }
-                        }
-                        if matches!(c, KeyCode::Enter | KeyCode::Escape | KeyCode::Backspace) && event.state == ElementState::Pressed && !event.repeat {
-                            if self.arcade.as_ref().is_none_or(|a| a.state() == kumite_vf4::arcade::State::Fighting) {
-                                if let Some(t) = self.scene.as_mut().and_then(|s| s.training.as_mut()) {
-                                    t.open();
-                                } else {
-                                    self.pause.open(self.versus);
-                                }
-                                self.held.clear();
-                            }
-                            return;
-                        }
-                        if event.state == ElementState::Pressed {
-                            self.held.insert(c);
-                        } else {
-                            self.held.remove(&c);
-                        }
+                        self.key(el, c, event.state, event.repeat);
                     }
                 }
                 WindowEvent::RedrawRequested if self.occluded => {}
@@ -1525,8 +1634,10 @@ mod window {
                         let size = r.size();
                         let mut frame = egui.run(Some(w), size, |ctx| {
                             draw_title(ctx, pic, &self.root);
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, true);
                             ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha((fade * 255.0) as u8));
-                            #[cfg(not(target_os = "android"))]
+                            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                             {
                                 self.game_data |= crate::datascreen::game_data_button(ctx);
                             }
@@ -1572,7 +1683,9 @@ mod window {
                         let size = r.size();
                         let mut frame = egui.run(Some(w), size, |ctx| {
                             menu.draw(ctx);
-                            #[cfg(not(target_os = "android"))]
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, true);
+                            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                             {
                                 self.game_data |= crate::datascreen::game_data_button(ctx);
                             }
@@ -1589,7 +1702,7 @@ mod window {
                     // not replay seconds of the last held input in one redraw.
                     if due.saturating_sub(self.steps) > 6 {
                         due = self.steps + 6;
-                        self.clock = std::time::Instant::now() - std::time::Duration::from_secs_f64(due as f64 / 60.0);
+                        self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(due as f64 / 60.0);
                     }
                     while !self.pause.active() && !self.training_active() && !self.vs_session.showing_result && self.steps < due {
                         let pads = self.pads();
@@ -1669,6 +1782,8 @@ mod window {
                         let result = &self.vs_session;
                         let training = s.training.clone();
                         if let Err(e) = s.draw_with(r, !result.showing_result && !training.as_ref().is_some_and(|t| t.active()), |ctx| {
+                            #[cfg(target_os = "android")]
+                            crate::vf4touch::Pad::draw(ctx, false);
                             if let Some((front, _)) = menu {
                                 if result.showing_result {
                                     front.draw_vs_result(ctx, result);
@@ -1688,6 +1803,75 @@ mod window {
         }
 
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if (self.title.is_some() || self.menu_active) && crate::gamedata::web::open_asked() {
+                    self.game_data = true;
+                }
+                let controls = crate::controls::Controls::default();
+                let presses = self.gamepads.poll(&controls);
+                let directions = self.gamepads.pads4(&controls);
+                let held = self.gamepads.held();
+                use crate::controls::PadButton as B;
+                self.pad_buttons = std::array::from_fn(|i| {
+                    let d = directions[i].unwrap_or_default();
+                    let has = |b| held[i].as_ref().is_some_and(|h| h.contains(&b));
+                    Buttons { left: d.left, right: d.right, up: d.up, down: d.down, g: has(B::West), p: has(B::South) || has(B::North), k: has(B::East) || has(B::North) }
+                });
+                for (side, button, _) in presses {
+                    if side > 1 {
+                        continue;
+                    }
+                    let c = match button {
+                        B::Up => KeyCode::ArrowUp,
+                        B::Down => KeyCode::ArrowDown,
+                        B::Left => KeyCode::ArrowLeft,
+                        B::Right => KeyCode::ArrowRight,
+                        B::South | B::North => KeyCode::KeyK,
+                        B::East => KeyCode::KeyL,
+                        B::West => KeyCode::KeyJ,
+                        B::Start => KeyCode::Enter,
+                        B::Select => KeyCode::Escape,
+                        _ => continue,
+                    };
+                    let c = if side == 1 && self.menu.as_ref().and_then(|(f, _)| f.selection.as_ref()).is_some_and(|s| s.action == 6) {
+                        match c {
+                            KeyCode::ArrowUp => KeyCode::KeyT,
+                            KeyCode::ArrowDown => KeyCode::KeyG,
+                            KeyCode::ArrowLeft => KeyCode::KeyF,
+                            KeyCode::ArrowRight => KeyCode::KeyH,
+                            KeyCode::KeyJ => KeyCode::KeyZ,
+                            KeyCode::KeyK | KeyCode::Enter => KeyCode::KeyX,
+                            KeyCode::KeyL => KeyCode::KeyC,
+                            _ => c,
+                        }
+                    } else {
+                        c
+                    };
+                    if self.title.is_some() || self.menu_active || self.pause.active() || self.training_active() || self.vs_session.showing_result || matches!(c, KeyCode::Enter | KeyCode::Escape) {
+                        self.key(el, c, ElementState::Pressed, false);
+                    }
+                }
+                if let (Some(w), Some(page)) = (&self.window, web_sys::window()) {
+                    if let (Some(cw), Some(ch)) = (page.inner_width().ok().and_then(|v| v.as_f64()), page.inner_height().ok().and_then(|v| v.as_f64())) {
+                        if self.page_size != [cw, ch] && cw > 0.0 && ch > 0.0 {
+                            self.page_size = [cw, ch];
+                            let _ = w.request_inner_size(winit::dpi::LogicalSize::new(cw, ch));
+                        }
+                    }
+                }
+                let arrived = self.pending.borrow_mut().take();
+                if let Some(result) = arrived {
+                    if let Err(e) = result.and_then(|r| self.attach(self.window.clone().context("VF4 window missing")?, r)) {
+                        crate::page_error(&format!("VF4: {e:#}"));
+                        self.error = Some(e);
+                        el.exit();
+                    }
+                }
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.resume();
+                }
+            }
             if self.occluded {
                 el.set_control_flow(ControlFlow::Wait);
                 return;
@@ -1701,6 +1885,7 @@ mod window {
 
     impl Play {
         pub(crate) fn new(root: &Path, args: &[String]) -> Self {
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(message) = crate::save::lock() {
                 log::warn!("{message}");
             }
@@ -1711,14 +1896,26 @@ mod window {
                 args: args.to_vec(),
                 window: None,
                 occluded: false,
+                #[cfg(target_os = "android")]
+                suspended: false,
+                #[cfg(target_os = "android")]
+                touch: Default::default(),
                 renderer: None,
+                #[cfg(target_arch = "wasm32")]
+                pending: Default::default(),
                 game_data: false,
                 scene: None,
                 fight_args: Vec::new(),
                 held: Default::default(),
                 script,
                 p1_script,
-                clock: std::time::Instant::now(),
+                #[cfg(target_arch = "wasm32")]
+                gamepads: crate::gamepad::Gamepads::new(),
+                #[cfg(target_arch = "wasm32")]
+                pad_buttons: Default::default(),
+                #[cfg(target_arch = "wasm32")]
+                page_size: [0.0; 2],
+                clock: web_time::Instant::now(),
                 steps: 0,
                 audio: crate::audio::Audio::new().map(|mut audio| {
                     audio.muted = args.iter().any(|a| a == "--mute");
