@@ -917,7 +917,10 @@ The same Rust VF4 frontend now runs on WebAssembly and Android. Browser packs
 use independent `vf4.pack`/`vf4.idx` storage, and VF4 can be the main game with
 no Tekken pack installed. The converter accepts the browser worker's disc
 stream and includes its manifest in the runtime asset root. Folder imports
-also accept older format-9 packs that only have a root manifest.
+also accept older format-9 packs that only have a root manifest. The browser
+adapter checkpoints the completed pack before reopening it: the first full
+ISO conversion exposed that reopening without the index discarded its output.
+VF4 also bypasses Tekken extras installation.
 
 Browser rendering initializes asynchronously and resizes only when the page
 changes size. Resizing every event-loop iteration cleared the canvas and was
@@ -932,7 +935,9 @@ Local runtime evidence (generated assets and captures are not committed):
   combat and pause. A fresh browser profile imported the entire 2.56 GB pack;
   its state reported VF4 playable with every Tekken pack absent. Reopening the
   same origin/profile loaded the stored pack. WebAudio was running and its
-  clock advanced during combat. Screenshots: `target/vf4-run/browser-vf4-storage/`.
+  clock advanced during combat; a WebAudio analyser measured nonzero output.
+  Touch-only navigation, attacks and pause were exercised, along with returning
+  to Game Data. Screenshots: `target/vf4-run/browser-vf4-storage/`.
 - Installed Android API 35 arm64 emulator (`openkumite_test`): updated the APK
   without clearing its existing games/saves, selected VF4 independently,
   exercised Arcade and Free Training, touch movement/attacks, pause, and

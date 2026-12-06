@@ -159,7 +159,6 @@ fn pack(part: Option<Part>) -> Result<PackVfs> {
         Some(Part::Arcade) => 9,
         Some(Part::Ttt) => 11,
         Some(Part::T4) => 13,
-        // (Virtua Fighter 4 converts natively only: its converter reads a disc's path; its stores 15 and 16 unused)
         Some(Part::Vf4) => 15,
         None => 6,
     };
@@ -271,7 +270,12 @@ fn job(options: &str) -> Result<String> {
                         let disc = disc()?;
                         ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip)?;
                     }
-                    Part::Vf4 => ok_vf4_converter::pack::convert_disc(&ctx, disc()?)?,
+                    Part::Vf4 => {
+                        ok_vf4_converter::pack::convert_disc(&ctx, disc()?)?;
+                        // The native exporter writes files but has no packed-store
+                        // checkpoints. Publish the index before reopening the pack.
+                        out.checkpoint(&[])?;
+                    }
                 }
                 Ok(())
             })();
@@ -309,7 +313,7 @@ fn job(options: &str) -> Result<String> {
         ttt.checkpoint(&[])?;
     }
     // (the arcade and Tekken Tag Tournament packs are not installed: nothing of the extras changes with them)
-    if o["part"] == Part::Arcade.kind() || o["part"] == Part::Ttt.kind() {
+    if [Part::Arcade.kind(), Part::Ttt.kind(), Part::Vf4.kind()].contains(&o["part"].as_str().unwrap_or_default()) {
         return Ok(state_json()?.to_string());
     }
     let base = pack(Some(Part::T3))?;

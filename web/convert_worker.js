@@ -2,7 +2,7 @@
 // one thread, with the functions it imports: the picked files (FileReaderSync on slices, 1 MB read ahead), the packs in
 // the site's storage (OPFS, through sync access handles: store 2k the pack, 2k + 1 its index, for the base, Tekken 2,
 // Counter-Strike and the extras; store 8 the scratch file an archive is unpacked into while a job converts; stores 9
-// and 10 the arcade stages' pack; 11 and 12 Tekken Tag Tournament's; 13 and 14 Tekken 4's) and the log. Messages: {job: 'state' | 'convert' | 'remove' | 'strip' | 'install', part?,
+// and 10 the arcade stages' pack; 11 and 12 Tekken Tag Tournament's; 13 and 14 Tekken 4's; 15 and 16 VF4's) and the log. Messages: {job: 'state' | 'convert' | 'remove' | 'strip' | 'install', part?,
 // files?: [[path, File]] (a disc image's files by name, the Half-Life folder's by path), now?, skip?: [the parts left out], what?: the part
 // stripped}; replies {log} as it
 // goes, then {done: state} or {error, quota}.
