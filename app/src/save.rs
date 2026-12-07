@@ -113,6 +113,11 @@ pub struct Records {
     /// Evolution's per-player, per-character VS personal records.
     #[serde(default)]
     pub vf4: kumite_vf4::versus::Records,
+    /// Command Training clears and fastest full-list time, keyed by CMTR bank.
+    #[serde(default)]
+    pub vf4_command: std::collections::BTreeMap<String, kumite_vf4::command::Record>,
+    #[serde(default)]
+    pub vf4_actions: Vec<kumite_vf4::training_files::ActionFile>,
     #[serde(skip)]
     pub new: Vec<NewRecord>,
 }
@@ -501,6 +506,21 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + De
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vf4_training_records_round_trip_without_losing_vs_records() {
+        let mut records = Records::default();
+        records.vf4.finish(["AKI", "LAU"], [0, 1], Some(0));
+        records.vf4_command.insert("aki".to_owned(), kumite_vf4::command::Record { cleared: [32, 34].into(), best_frames: Some(3600) });
+        let text = serde_json::to_string(&records).unwrap();
+        let (loaded, broken) = choose(Some(&text), None);
+        assert!(!broken);
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.vf4.get(0, "AKI").wins, 1);
+        assert_eq!(loaded.vf4.get(1, "LAU").losses, 1);
+        assert_eq!(loaded.vf4_command, records.vf4_command);
+        assert!(choose(Some("{}"), None).0.unwrap().vf4_command.is_empty());
+    }
 
     #[test]
     fn a_broken_save_falls_back_to_the_backup() {

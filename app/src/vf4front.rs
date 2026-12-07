@@ -12,11 +12,20 @@ use kumite_vf4::fight::{Buttons, Fight, Setup};
 use std::path::Path;
 use std::sync::Arc;
 
+mod cloth;
+mod destruction;
+mod lighting;
+mod reflections;
+mod thunder;
+
 /// One drawn part of a fighter: its mesh on the fighter's bones, its hand-shape group (`hand_l_3`...).
 struct Piece {
     model: SkinnedModel,
     group: Option<String>,
     expression: bool,
+    cloth: Option<cloth::Cloth>,
+    shadow_offset: Option<usize>,
+    cloth_parent: Option<(usize, Vec<usize>)>,
 }
 
 /// A fighter's model: its parts, and for each skin joint the rig joint posing it and its inverse bind.
@@ -25,6 +34,7 @@ struct Body {
     joints: Vec<(usize, Mat4)>,
     faces: Vec<Body>,
     talking: Option<TalkingFace>,
+    shadow_piece: Option<usize>,
 }
 
 struct TalkingFace {
@@ -157,13 +167,19 @@ pub struct Scene {
     stage: Vec<StaticMesh>,
     fences: Vec<FencePiece>,
     stage_animations: Vec<StageAnimation>,
+    lighting: Option<lighting::Lighting>,
+    water: Option<reflections::WaterSurface>,
+    search_lights: Option<kumite_vf4::lighting::SearchLights>,
     camera: Camera,
     vf4cam: Option<kumite_vf4::camera::Camera>,
+    motion_camera: kumite_vf4::camera::MotionCamera,
     /// the way the fighters' shadows fall on this stage (its record's +0x3c, `set_shadow_vec` 0x2b4200)
     shadow_vec: Vec3,
     /// `--cpu`: P2 the CPU (kumite_vf4::cpu)
     cpu: Option<kumite_vf4::cpu::Cpu>,
     training: Option<kumite_vf4::training::Training>,
+    command: Option<kumite_vf4::command::Training>,
+    command_front: Option<crate::vf4menu::Front>,
     /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
     pub music: Option<kumite_game::sound::Track>,
     /// the sound effects this step asked for (Scene::sounds; the caller plays them)
@@ -260,11 +276,7 @@ fn image_texture(r: &Renderer, p: &kumite_assets::vf4::Part, t: &kumite_assets::
         }
         rgba
     };
-    if p.tiled {
-        r.texture_tiled(t.width, t.height, &opaque(t))
-    } else {
-        r.texture(t.width, t.height, &opaque(t))
-    }
+    r.texture_addressed(t.width, t.height, &opaque(t), [p.tiled, p.tiled_v])
 }
 
 fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint], shadow: bool) -> Body {
@@ -298,26 +310,78 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint], shadow: bo
                     normal: v.normal,
                     // set_rob_alpha_mode (0x2bbe90), TEST 0x5140B:
                     // alpha >= 64/128 writes depth; lower alpha blends only.
-                    look: [0.0, 5.0, p.ambient, 128.0 / 255.0],
+                    look: [if p.display_flags & 0x4000 != 0 { -1.0 } else { 0.0 }, if p.mapping_flags & 0x0c != 0 { 6.0 } else { 5.0 }, p.ambient, 128.0 / 255.0],
                 })
                 .collect();
             // (the blended parts drawn after the others)
             let from = if matches!(p.blend, Blend::Blend | Blend::Add) { 0 } else { p.indices.len() };
-            Piece { model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)), group: p.group.clone(), expression: (p.name.starts_with("t_kao_") || p.name.starts_with("t_matuge_")) }
+            Piece {
+                model: r.skinned(&v, &p.indices, from, [from, from], texture(r, p)),
+                group: p.group.clone(),
+                expression: (p.name.starts_with("t_kao_") || p.name.starts_with("t_matuge_")),
+                cloth: cloth::Cloth::new(p, &v),
+                shadow_offset: None,
+                cloth_parent: None,
+            }
         })
         .collect::<Vec<_>>();
+    let parts: Vec<_> = model.parts.iter().filter(|p| !p.indices.is_empty()).collect();
+    for i in 0..pieces.len() {
+        let Some(name) = parts[i].name.strip_suffix("_u") else { continue };
+        if let Some(front) = parts.iter().position(|p| p.name == name) {
+            let mapping = pieces[i].cloth.as_ref().zip(pieces[front].cloth.as_ref()).and_then(|(back, front)| back.mapping_from(front));
+            pieces[i].cloth_parent = mapping.map(|mapping| (front, mapping));
+        }
+    }
     // the drop shadow (make_shadow_mesh 0x2b4d20): the body's own triangles flattened on the floor, one mesh a fighter
     // on its first piece (the renderer's shadow picture takes four models)
     let (mut sv, mut si) = (Vec::new(), Vec::new());
-    for p in model.parts.iter().filter(|p| p.group.as_deref().is_none_or(|g| g.ends_with("_0"))) {
+    for (piece, p) in pieces.iter_mut().zip(model.parts.iter().filter(|p| !p.indices.is_empty())) {
+        if p.group.as_deref().is_some_and(|g| !g.ends_with("_0")) {
+            continue;
+        }
         let base = sv.len() as u32;
+        piece.shadow_offset = Some(sv.len());
         sv.extend(p.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0; 4] }));
         si.extend(p.indices.iter().map(|i| i + base));
     }
-    if let Some(first) = pieces.iter_mut().find(|p| shadow && p.group.is_none()) {
-        r.set_shadow(&mut first.model, &sv, &si);
+    let shadow_piece = pieces.iter().position(|p| shadow && p.group.is_none());
+    if let Some(i) = shadow_piece {
+        r.set_shadow(&mut pieces[i].model, &sv, &si);
     }
-    Body { pieces, joints, faces: Vec::new(), talking: None }
+    Body { pieces, joints, faces: Vec::new(), talking: None, shadow_piece }
+}
+
+impl Body {
+    fn step_cloth(&mut self, setup: &Setup, fight: &Fight, i: usize, override_pose: Option<&[Mat4]>) {
+        if !self.pieces.iter().any(|p| p.cloth.is_some()) {
+            return;
+        }
+        let pose = override_pose.map_or_else(|| setup.pose(i, &fight.f[i]), |p| p.to_vec());
+        let bones: Vec<_> = self.joints.iter().map(|(j, ib)| pose.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+        let data = &setup.fighters[i];
+        let spheres: Vec<_> = data
+            .spheres
+            .iter()
+            .filter_map(|s| {
+                let j = data.joints.iter().position(|j| j.name == s.joint)?;
+                Some((pose.get(j)?.transform_point3(s.offset.into()), s.radius))
+            })
+            .collect();
+        for piece in self.pieces.iter_mut().filter(|p| p.cloth_parent.is_none()) {
+            if let Some(cloth) = &mut piece.cloth {
+                cloth.step(&bones, &spheres, setup.stage.floor_y, fight.frame);
+            }
+        }
+        for i in 0..self.pieces.len() {
+            if let Some((parent, mapping)) = self.pieces[i].cloth_parent.clone() {
+                let positions = self.pieces[parent].cloth.as_ref().map(|c| c.positions().to_vec());
+                if let (Some(positions), Some(cloth)) = (positions, self.pieces[i].cloth.as_mut()) {
+                    cloth.follow(&positions, &mapping);
+                }
+            }
+        }
+    }
 }
 
 /// Stage resources shared by standalone VF4 and the mixed-fighter renderer.
@@ -325,6 +389,8 @@ pub(crate) struct Arena {
     stage: Vec<StaticMesh>,
     fences: Vec<FencePiece>,
     stage_animations: Vec<StageAnimation>,
+    lighting: Option<lighting::Lighting>,
+    water: Option<reflections::WaterSurface>,
     camera: Camera,
     shadow_vec: Vec3,
 }
@@ -336,32 +402,43 @@ impl Arena {
         let stage_record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(stage_code)).context("no such stage")?;
         let file = stage_record["file"].as_str().context("stage model missing")?;
         let st = model(&root.join(file))?;
+        let stage_data: serde_json::Value = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+        let stage_rules = stage_data["stages"].as_array().and_then(|stages| stages.iter().find(|stage| stage["code"].as_str() == Some(stage_code)));
+        let mode = if training { "free_training" } else { "normal" };
+        let display_groups = stage_rules.and_then(|stage| stage["display_groups"][mode].as_array());
         let stage_parts: Vec<_> = st
             .parts
             .iter()
-            .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(stage_code, g)))
+            .filter(|p| {
+                !p.indices.is_empty()
+                    && p.display.is_none_or(|g| display_groups.map_or_else(|| kumite_vf4::stage_draws(stage_code, g), |groups| groups.iter().any(|value| value.as_u64() == Some(u64::from(g)))))
+            })
             // NYC group 2 is the Free Training overlay (disp_stage 0x2917b0).
             .filter(|p| stage_code != "NYC" || p.display != Some(2) || training)
-            // (a blended mirror-mapped object, header flag 0x8: the PS2 maps it by El3D_mirmap_calc_mat 0x39cf10 from
-            // its plane, not its disc picture; PCSX2's TRA1 glass shows the room through it from both sides, no
-            // panels) shortcut: not drawn; port the VU1 mirmap micro's colour for its faint sheen
-            .filter(|p| !(p.display_flags & 8 != 0 && p.blend == Blend::Blend))
+            // El3D_mirmap_calc_mat maps planar glass from its live scene.
+            // Curved ornaments still need their original mapping path.
+            .filter(|p| !(p.display_flags & 8 != 0 && p.blend == Blend::Blend) || reflections::glass_plane(p).is_some())
             // (an alpha-list object of flag 0x800 with an opaque picture, TRA1's windows and wall band: PCSX2 shows the
             // control room and the beige panels behind them, not their dark room pictures) shortcut: not drawn; find
             // the pass that gives them their run-time picture
-            .filter(|p| !(p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
+            .filter(|p| !(p.display_flags & 8 == 0 && p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
             .collect();
         let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let scenery_light = light.as_ref().and_then(|v| stage_light(v, stage_code, "STAGE_LIGHT"));
         let fences = stage_fences(r, root, stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
         let stage_animations = stage_animations(r, root, stage_record, &stage_parts)?;
+        let fence_group = stage_rules.and_then(|stage| stage["fence_groups"][mode].as_u64()).or_else(|| (stage_code == "NYC").then_some(0));
+        let lighting = lighting::Lighting::load(r, root, stage_code, &stage_parts, scenery_light, fence_group)?;
         let mut stage: Vec<_> = stage_parts
             .iter()
             .map(|p| {
-                // disp_stage_fence draws NYC group 0 with a camera-position
-                // alpha light, after the fighters. The converter preserves
-                // this group; material alphaMode alone cannot identify it.
-                let fence = stage_code == "NYC" && p.display == Some(0);
+                if let Some(plane) = reflections::glass_plane(p) {
+                    return reflections::glass(r, p, plane);
+                }
+                // disp_stage_fence's camera-position alpha light applies
+                // to the exported stage group, including training-room
+                // posts. Material alphaMode alone cannot identify this pass.
+                let fence = fence_group.is_some_and(|group| p.display.map(u64::from) == Some(group));
                 let v: Vec<StaticVertex> = p
                     .vertices
                     .iter()
@@ -374,7 +451,11 @@ impl Arena {
                         normal: [0.0, 0.0, 0.0, (if p.display_flags & 0x200_0000 == 0 { 16 } else { 0 } | if fence { 32 } else { 0 }) as f32],
                     })
                     .collect();
-                let mesh = r.static_mesh(&v, &p.indices, texture(r, p));
+                let mesh = if lighting.is_some() && p.has_normals && !p.has_colors && p.display_flags & 0x200_0000 == 0 {
+                    r.dynamic_mesh(&v, &p.indices, texture(r, p))
+                } else {
+                    r.static_mesh(&v, &p.indices, texture(r, p))
+                };
                 if fence {
                     return mesh.blended(14);
                 }
@@ -385,6 +466,10 @@ impl Arena {
                 }
             })
             .collect();
+        let reflection = reflections::receivers(r, stage_code, &stage_parts, setup.stage.floor_y);
+        let water = reflections::WaterSurface::load(r, root, stage_code, setup.stage.floor_y)?;
+        let reflection_height = water.as_ref().map(|w| w.height()).or_else(|| reflection.is_some().then_some(setup.stage.floor_y));
+        stage.extend(reflection);
         for animation in &stage_animations {
             for &target in &animation.targets {
                 stage[target].set_texture(animation.frames[0].clone());
@@ -394,6 +479,8 @@ impl Arena {
         // El3D supplies byte colours to GS texture modulation and blending;
         // they are not linear-light intensities.
         camera.gamma = true;
+        camera.reflection = reflection_height;
+        camera.refraction = water.is_some();
         // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
         camera.clip = Some((0.1, 1000.0));
         camera.light = light.as_ref().and_then(|v| rob_light(v, stage_code));
@@ -409,11 +496,17 @@ impl Arena {
             .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code))
             .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
             .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
-        Ok(Self { stage, fences, stage_animations, camera, shadow_vec })
+        Ok(Self { stage, fences, stage_animations, lighting, water, camera, shadow_vec })
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub(crate) fn step(&mut self) {
+    pub(crate) fn step(&mut self, setup: &Setup, fight: &Fight) {
+        if let Some(water) = &mut self.water {
+            water.step(setup, fight);
+        }
+        if let Some(lighting) = &mut self.lighting {
+            lighting.step(fight, &self.camera);
+        }
         for animation in &mut self.stage_animations {
             let before = animation.clock.frame();
             animation.clock.step();
@@ -429,6 +522,8 @@ impl Arena {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2], floor: f32) {
         cam.gamma = self.camera.gamma;
+        cam.reflection = self.camera.reflection;
+        cam.refraction = self.camera.refraction;
         cam.clip = self.camera.clip;
         cam.light = self.camera.light;
         cam.fog = self.camera.fog;
@@ -440,9 +535,17 @@ impl Arena {
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub(crate) fn meshes(&self, fight: &Fight) -> Vec<&StaticMesh> {
+    pub(crate) fn meshes(&mut self, r: &Renderer, setup: &Setup, fight: &Fight) -> Vec<&StaticMesh> {
+        if let Some(water) = &mut self.water {
+            water.update(r);
+        }
+        if let Some(lighting) = &mut self.lighting {
+            lighting.update(r, &mut self.stage, [0, 1].map(|i| setup.hips(i, &fight.f[i])), self.camera.eye);
+        }
         self.stage
             .iter()
+            .chain(self.lighting.iter().flat_map(|l| l.meshes()))
+            .chain(self.water.iter().flat_map(|w| [&w.refraction, &w.mesh]))
             .chain(
                 self.fences
                     .iter()
@@ -459,8 +562,10 @@ impl Arena {
 impl Scene {
     pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
         let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
-        let p2 = arg(args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
-        let stage = arg(args, "--stage").unwrap_or_else(|| "ARE".into()).to_uppercase();
+        let command_demo = arg(args, "--command-demo").map(|id| id.parse::<u16>()).transpose().context("--command-demo needs a CMTR move number")?;
+        let command_mode = args.iter().any(|a| a == "--command-training") || command_demo.is_some();
+        let p2 = arg(args, "--opponent").unwrap_or_else(|| if command_mode { "DUR" } else { "LAU" }.into()).to_uppercase();
+        let stage = arg(args, "--stage").unwrap_or_else(|| if command_mode { "TRA1" } else { "ARE" }.into()).to_uppercase();
         let stage_code = stage.clone();
         let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
         let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
@@ -478,8 +583,8 @@ impl Scene {
                 b.talking = Some(TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
             }
         }
-        let Arena { stage, fences, stage_animations, camera, shadow_vec } = Arena::load(r, root, &stage_code, &setup, args.iter().any(|a| a == "--training"))?;
-        let training = args.iter().any(|a| a == "--training");
+        let training = command_mode || args.iter().any(|a| a == "--training");
+        let Arena { stage, fences, stage_animations, lighting, water, camera, shadow_vec } = Arena::load(r, root, &stage_code, &setup, training)?;
         let mut fight = if training { Fight::training(&setup) } else { Fight::new(&setup) };
         if let Some(seconds) = arg(args, "--round-time") {
             fight.set_round_seconds(seconds.parse()?)?;
@@ -493,7 +598,7 @@ impl Scene {
                 fight.f[i].pos.z = v[i * 2 + 1];
             }
         }
-        let cpu = if training || args.iter().any(|a| a == "--cpu") {
+        let cpu = if !command_mode && (training || args.iter().any(|a| a == "--cpu")) {
             let ai: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/cpu_ai.json")).context("reading gameplay/cpu_ai.json")?).context("cpu_ai.json: not JSON")?;
             let mut cpu = kumite_vf4::cpu::Cpu::new(&ai, setup.fighters[1].char_id, 1).context("no CPU table for P2 in cpu_ai.json")?;
             if let Some(rank) = arg(args, "--cpu-rank") {
@@ -514,25 +619,83 @@ impl Scene {
         if se.is_null() {
             log::warn!("no audio/se.json in the pack: no sound effects");
         }
-        let training = training
+        let training = (training && !command_mode)
             .then(|| -> Result<_> {
                 let mut t = kumite_vf4::training::Training::load(&json("gameplay/cpu_ai.json"))?;
                 t.load_counters(&json("gameplay/cpu_ai.json"), setup.fighters[1].char_id)?;
                 t.load_positions(&json("gameplay/modes.json"))?;
+                t.input_display_available = json("gameplay/command_training.json")["input_display"].is_object();
+                t.recording_available = json("gameplay/modes.json")["free_training"]["windows"]["record"].is_object();
+                t.opponent = setup.fighters[1].char_id;
+                t.files.set_keyboard(&json("gameplay/modes.json")["free_training"]["action_files"]);
+                t.files.default_name = setup.fighters[1].name.to_uppercase();
+                t.files.load(crate::save::Records::load(&[], &[]).vf4_actions);
                 t.ring = stage_code.strip_prefix("TRA").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1).min(3);
                 Ok(t)
             })
             .transpose()?;
-        let mut scene =
-            Self { setup, fight, bodies, stage, fences, stage_animations, camera, vf4cam: None, shadow_vec, cpu, training, music, sounds: Vec::new(), sound_ids, se, root: root.to_path_buf(), hud };
+        let command = command_mode
+            .then(|| -> Result<_> {
+                let commands = kumite_vf4::command::Commands::load(root, setup.fighters[0].char_id)?;
+                anyhow::ensure!(commands.layout.is_some(), "Command Training needs a newly converted VF4 pack (command_training.json is missing)");
+                anyhow::ensure!(setup.common.throws.is_some(), "Command Training needs a newly converted VF4 pack (throws.json is missing)");
+                let mut training = kumite_vf4::command::Training::new(commands, setup.fighters[0].char_id);
+                if let Some(bank) = kumite_vf4::command::bank(training.character) {
+                    if let Some(record) = crate::save::Records::load(&[], &[]).vf4_command.remove(bank) {
+                        training.restore_record(record);
+                    }
+                }
+                if let Some(id) = command_demo {
+                    training.exercise = training.commands.entries.iter().position(|e| e.id == id).context("no such Command Training move for this fighter")?;
+                    training.page = kumite_vf4::command::Page::List;
+                    training.input(kumite_vf4::training::Input::Confirm);
+                }
+                Ok(training)
+            })
+            .transpose()?;
+        let command_front = command_mode.then(|| crate::vf4menu::Front::load(root)).transpose()?;
+        let mut scene = Self {
+            search_lights: kumite_vf4::lighting::SearchLights::load(root, &stage_code)?,
+            setup,
+            fight,
+            bodies,
+            stage,
+            fences,
+            stage_animations,
+            lighting,
+            water,
+            camera,
+            vf4cam: None,
+            motion_camera: Default::default(),
+            shadow_vec,
+            cpu,
+            training,
+            command,
+            command_front,
+            music,
+            sounds: Vec::new(),
+            sound_ids,
+            se,
+            root: root.to_path_buf(),
+            hud,
+        };
         scene.aim(true);
         Ok(scene)
     }
 
     pub fn step(&mut self, mut pads: [Buttons; 2]) {
         self.sounds.clear();
-        if self.training.as_mut().is_some_and(|t| !t.advance(&self.fight)) {
+        if let Some(command) = &mut self.command {
+            command.clock_tick();
+        }
+        if self.command.as_ref().is_some_and(|t| t.paused()) || self.training.as_mut().is_some_and(|t| !t.advance(&self.fight)) {
             return;
+        }
+        if let Some(water) = &mut self.water {
+            water.step(&self.setup, &self.fight);
+        }
+        if let Some(lighting) = &mut self.lighting {
+            lighting.step(&self.fight, &self.camera);
         }
         for animation in &mut self.stage_animations {
             let before = animation.clock.frame();
@@ -544,7 +707,11 @@ impl Scene {
                 }
             }
         }
-        if let Some(cpu) = self.cpu.as_mut().filter(|_| self.training.as_ref().is_none_or(|t| t.state == 3)) {
+        let recording = self.training.as_ref().is_some_and(|t| t.recorder.mode == kumite_vf4::training_record::Mode::Recording);
+        let recorded = self.training.as_mut().and_then(|t| t.recorder.pads(&self.setup, &self.fight, pads[0]));
+        if let Some(recorded) = recorded {
+            pads = recorded;
+        } else if let Some(cpu) = self.cpu.as_mut().filter(|_| self.training.as_ref().is_none_or(|t| t.state == 3)) {
             use kumite_vf4::cpu::{FWD, G};
             let p = cpu.pad(&kumite_vf4::cpu::Cpu::seen(&self.setup, &self.fight, 1));
             let (fw, bk) = (p & FWD != 0, p & 0x20 != 0);
@@ -556,12 +723,38 @@ impl Scene {
                 pads[1] = training.dummy(&self.setup, &self.fight);
             }
         }
+        if let Some(command) = &mut self.command {
+            pads = command.before(&self.setup, &mut self.fight, pads[0]);
+        }
         let round = self.fight.round;
         let (phase, pt) = (self.fight.phase, self.fight.pt);
         let before = [0, 1].map(|i| (self.fight.f[i].mot.name.clone(), self.fight.f[i].mot.f));
         self.fight.step(&self.setup, pads);
+        for i in 0..2 {
+            self.bodies[i].step_cloth(&self.setup, &self.fight, i, None);
+        }
+        if let Some(command) = &mut self.command {
+            command.input_history.tick(pads[0], command.input_display, 7);
+        }
+        if let Some(training) = &mut self.training {
+            training.input_history.tick(pads[usize::from(recording)], training.input_display, 11);
+        }
         self.sounds.clear();
         self.sound_requests(phase, pt, &before);
+        if self.command.as_mut().is_some_and(|c| c.after(&self.fight.f[0].move_memory)) {
+            if let Some(command) = &mut self.command {
+                if let (Some(bank), Some(record)) = (kumite_vf4::command::bank(command.character), command.take_record_change()) {
+                    let mut save = crate::save::Records::load(&[], &[]);
+                    save.vf4_command.insert(bank.to_owned(), record);
+                    save.save();
+                }
+            }
+            // cmtrWazaCheckDisp requests 0x904. Port 9 holds Training's
+            // unique bank here, not the character selector's bank.
+            if let Some(path) = self.se_file("SE_PS2_UNQ_TRAINING", 1, 4) {
+                self.sounds.push(kumite_game::sound::Sound { file: path, volume: 1.0, speed: 1.0, voice: None, loop_at: None });
+            }
+        }
         if let Some((h, _)) = &mut self.hud {
             h.step(&self.fight);
         }
@@ -577,8 +770,8 @@ impl Scene {
     /// This step's sounds (gameplay/sounds.json, PCSX2-measured by vf4conv12): the announcer on se_system (port 0) at
     /// the round's intro (set 1 sequences 1, 1 + the round, 11, 12) and the K.O. (sequence 16, the second K.O. 15); each
     /// motion's timeline `sound` events (snd_req_rob_act's port 1, se_fd: sounds.json `ids`) as its frame passes them.
-    /// shortcut: the intro's four calls spread over our 100-frame Ready (the PS2's ~0.5 / 1.5 / 2.5 s apart); hit /
-    /// guard sounds by hit kind (the attacker's sounds_1p / _2p) remain incomplete
+    /// Hit, guard and deflection cues use the contact result and authored
+    /// overrides. Intro timing and wall/landing sound coverage remain open.
     fn sound_requests(&mut self, phase: kumite_vf4::fight::Phase, pt: i32, before: &[(String, f32); 2]) {
         use kumite_vf4::fight::Phase;
         let f = &self.fight;
@@ -600,6 +793,7 @@ impl Scene {
             want.push(sys(13 + f.judge() as i64));
         }
         let mut voices = vec![];
+        let mut voice_stops = vec![];
         let ids = &self.sound_ids;
         let resolve = |id: i64| -> Option<(i64, i64)> {
             let e = if id < 3201 { &ids["ids"][id as usize] } else { &ids["added"][(id - 3201) as usize] };
@@ -621,13 +815,47 @@ impl Scene {
                 }
             }
         }
+        let characters = [0, 1].map(|i| self.setup.fighters[i].char_id);
+        for event in &f.contacts {
+            let Some(motion) = self.setup.info(event.actor, &event.motion) else { continue };
+            for cue in kumite_vf4::sound::contact_cues(event, motion, characters, ids) {
+                use kumite_vf4::sound::Source;
+                if let Source::Voice(side) = cue.source {
+                    if let Some(voice) = character_voice(&self.root, ids, &self.se, characters[side], side, cue.id) {
+                        voices.push(voice);
+                    }
+                    continue;
+                }
+                if let Source::VoiceStop(side) = cue.source {
+                    voice_stops.push(kumite_game::sound::Sound { file: Default::default(), volume: 1.0, speed: 1.0, voice: Some(48 + side as u8), loop_at: None });
+                    continue;
+                }
+                let bank = match cue.source {
+                    Source::Shared => Some("SE_FD".to_string()),
+                    Source::Character(side) => ids["characters"][characters[side]]["se_bank"]
+                        .as_u64()
+                        .and_then(|b| ids["sound_file"][b as usize][0].as_str())
+                        .and_then(|p| Path::new(p).file_stem())
+                        .and_then(|p| p.to_str())
+                        .map(str::to_uppercase),
+                    Source::Voice(_) | Source::VoiceStop(_) => None,
+                };
+                if let (Some(bank), Some((set, seq))) = (bank, resolve(i64::from(cue.id))) {
+                    want.push((bank, set, seq));
+                }
+            }
+        }
         self.sounds =
             want.into_iter().filter_map(|(b, set, seq)| self.se_file(&b, set, seq)).map(|file| kumite_game::sound::Sound { file, volume: 1.0, speed: 1.0, voice: None, loop_at: None }).collect();
+        // A catch stops the previous attack voice before the new paired
+        // motion's frame-zero voice can start on the same mixer channel.
+        self.sounds.extend(voice_stops);
         self.sounds.extend(voices);
     }
 
     /// The fight camera (kumite_vf4::camera, calc_rob_camera's normal case) onto the renderer's.
     fn aim(&mut self, snap: bool) {
+        let snap = snap || (self.command.is_some() && self.fight.frame == 1);
         let [a, b] = [self.fight.f[0].pos, self.fight.f[1].pos];
         let floor = self.setup.stage.floor_y;
         let hips = [0, 1].map(|i| self.setup.hips(i, &self.fight.f[i]).y);
@@ -636,13 +864,23 @@ impl Scene {
                 if matches!(self.fight.phase, kumite_vf4::fight::Phase::Ko | kumite_vf4::fight::Phase::Over) {
                     c.finish(Vec3::new((a.x + b.x) * 0.5, (hips[0] + hips[1]) * 0.5, (a.z + b.z) * 0.5));
                 } else {
-                    c.step(a, b, hips, floor, 0.1);
+                    c.step_fight(&self.setup, &self.fight, 0.1);
                 }
             }
-            c => *c = Some(kumite_vf4::camera::Camera::new(a, b, hips, floor)),
+            c => {
+                let mut camera = kumite_vf4::camera::Camera::new(a, b, hips, floor);
+                if let Some((eye, target)) = self.command.as_ref().and_then(|t| t.camera()) {
+                    camera.reset_view(eye, target);
+                }
+                *c = Some(camera);
+            }
         }
         self.camera.roll = 0.0;
+        if snap {
+            self.motion_camera = Default::default();
+        }
         if let Some(c) = &mut self.vf4cam {
+            let mut shot = self.motion_camera.step(&self.setup, &self.fight, c).unwrap_or((c.eye, c.target, 0.0, c.fov));
             if let Some(w) = self.fight.winner.filter(|&w| self.fight.f[w].state == kumite_vf4::fight::State::Win) {
                 let f = &self.fight.f[w];
                 if let Some((eye, target, roll, fov)) = self
@@ -650,17 +888,17 @@ impl Scene {
                     .info(w, &f.mot.name)
                     .and_then(|m| self.setup.cameras.winner(self.setup.fighters[w].char_id, m.id, (f.mot.f - 1.0).max(0.0), self.setup.model_transform(w, f), f.mot.mirror))
                 {
-                    (c.eye, c.target, c.fov) = (eye, target, fov);
-                    self.camera.roll = roll;
+                    shot = (eye, target, roll, fov);
                 }
             }
             // nlPerspective (0x1c74f0) at 45 degrees: 534.64 pixels a unit across, 579.41 (= 240 / tan 22.5) up (PCSX2
             // state 16's matrix 0x64a180), its middle at XYOFFSET's (256, 240) (the GS packets: 1792, 1808), so 16
             // lines more above it than below; the display (DISPLAY1 0x923ad0: DW 2560, MAGH 4, DH 448) shows the 512 x
             // 448 frame 4:3 (PCSX2's picture)
-            let t = 1.0 / (c.fov.to_radians() / 2.0).tan();
+            self.camera.roll = shot.2;
+            let t = 1.0 / (shot.3.to_radians() / 2.0).tan();
             let (across, up) = (534.64 / 579.41 * t * 240.0 / 256.0 / 0.75, t * 240.0 / 224.0);
-            (self.camera.eye, self.camera.target) = (c.eye, c.target);
+            (self.camera.eye, self.camera.target) = (shot.0, shot.1);
             // (the shadows' darkening read off PCSX2's TRA1, the floor 0.8 of its lit colour under them) shortcut: the
             // colour disp_shadow_mesh 0x2b4b60 draws with is not read; take it from El3D's packets
             let around = [a, b].map(|p| Vec3::new(p.x, floor, p.z));
@@ -686,6 +924,15 @@ impl Scene {
         let hide_fighters = self.training.as_ref().is_some_and(|t| t.active());
         for i in 0..if hide_fighters { 0 } else { 2 } {
             let f = &self.fight.f[i];
+            let lighting = self.search_lights.as_ref().zip(self.camera.light).map(|(lights, mut base)| {
+                let (centre, tilt) = self.setup.light_anchor(i, f);
+                let view = self.camera.eye - self.camera.target;
+                let light = lights.fighter(i, centre, kumite_vf4::lighting::angle(view.x, view.z), tilt);
+                base.ambient *= light.ambient_scale;
+                base.key = light.color;
+                base.toward = light.toward;
+                (base, Vec3::from(lights.positions[i]) - centre)
+            });
             let mut worlds = self.setup.pose(i, f);
             let data = &self.setup.fighters[i];
             if let Some(motion) = self.face_motion(i) {
@@ -706,6 +953,13 @@ impl Scene {
             let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
             for p in &body.pieces {
                 r.update_bones(&p.model, &bones);
+                if let Some(cloth) = &p.cloth {
+                    cloth.upload(r, &p.model, &bones, body.shadow_piece.zip(p.shadow_offset).map(|(i, offset)| (&body.pieces[i].model, offset)));
+                }
+                if let Some((light, shadow)) = lighting {
+                    r.set_model_light(&p.model, Some(light));
+                    r.set_model_shadow(&p.model, Some(shadow));
+                }
             }
             if let (Some(talking), Some((_, rig)), Some(motion)) = (&body.talking, &self.setup.fighters[i].talking_face, self.face_motion(i)) {
                 let deltas = rig.deltas(&motion.ch, f.mot.f);
@@ -714,6 +968,10 @@ impl Scene {
                 let bones: Vec<_> = talking.slots.iter().map(|&slot| skin * Mat4::from_translation(deltas[slot])).collect();
                 for p in &talking.body.pieces {
                     r.update_bones(&p.model, &bones);
+                    if let Some((light, shadow)) = lighting {
+                        r.set_model_light(&p.model, Some(light));
+                        r.set_model_shadow(&p.model, Some(shadow));
+                    }
                 }
             }
             let expression = f.face.expression();
@@ -721,6 +979,10 @@ impl Scene {
                 let bones: Vec<_> = face.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
                 for p in &face.pieces {
                     r.update_bones(&p.model, &bones);
+                    if let Some((light, shadow)) = lighting {
+                        r.set_model_light(&p.model, Some(light));
+                        r.set_model_shadow(&p.model, Some(shadow));
+                    }
                 }
             }
             // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake; swapped in the other
@@ -750,9 +1012,17 @@ impl Scene {
                 b.pieces.iter().filter(move |p| (!p.expression || face.is_none()) && p.group.as_ref().is_none_or(|g| s.contains(g))).chain(face.into_iter().flat_map(|f| &f.pieces)).map(|p| &p.model)
             })
             .collect();
+        if let Some(water) = &mut self.water {
+            water.update(r);
+        }
+        if let Some(lighting) = &mut self.lighting {
+            lighting.update(r, &mut self.stage, [0, 1].map(|i| self.setup.hips(i, &self.fight.f[i])), self.camera.eye);
+        }
         let stage: Vec<&StaticMesh> = self
             .stage
             .iter()
+            .chain(self.lighting.iter().flat_map(|l| l.meshes()))
+            .chain(self.water.iter().flat_map(|w| [&w.refraction, &w.mesh]))
             .chain(self.fences.iter().filter_map(|p| {
                 let state = usize::from(self.fight.fence_broken(p.panels[0])) + 2 * usize::from(self.fight.fence_broken(p.panels[1]));
                 (p.states & (1 << state) != 0).then_some(&p.mesh)
@@ -760,10 +1030,18 @@ impl Scene {
             .collect();
         let size = r.size();
         let fight = &self.fight;
+        let command = &self.command;
+        let command_front = &mut self.command_front;
         let mut frame = self.hud.as_mut().map(|(h, egui)| {
             egui.run(None, size, |ctx| {
-                if show_hud && celebrating.is_none() {
+                if show_hud && celebrating.is_none() && command.is_none() {
                     h.draw(ctx, fight);
+                }
+                if let (Some(command), Some(front)) = (command, command_front.as_mut()) {
+                    front.draw_command(ctx, command);
+                    if matches!(command.page, kumite_vf4::command::Page::Practice | kumite_vf4::command::Page::Demo) {
+                        h.draw_drinks(ctx, fight, true);
+                    }
                 }
                 overlay(ctx);
             })
@@ -921,6 +1199,21 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         return crate::write_png(out, &r.capture()?);
     }
     let mut scene = Scene::load(&r, root, args)?;
+    // Headless presentation fixtures: exercise a collision segment's break
+    // event without modifying combat rules or exposing a gameplay cheat.
+    let break_segment = arg(args, "--inspect-break-fence").map(|n| n.parse::<usize>()).transpose().context("invalid fence inspection segment")?;
+    anyhow::ensure!(break_segment.is_none_or(|n| n < 24), "fence inspection segment must be 0..23");
+    let fixed_eye = arg(args, "--inspect-stage-eye").map(|v| v.split(',').map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>()).transpose()?;
+    let fixed_target = arg(args, "--look").map(|v| v.split(',').map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>()).transpose()?;
+    let fix_camera = |camera: &mut Camera| {
+        if let (Some(eye), Some(target)) = (&fixed_eye, &fixed_target) {
+            if eye.len() == 3 && target.len() == 3 {
+                camera.eye = Vec3::from_slice(eye);
+                camera.target = Vec3::from_slice(target);
+                camera.roll = 0.0;
+            }
+        }
+    };
     // Headless diagnostic posing, separate from live gameplay and input.
     if let Some(name) = arg(args, "--inspect-motion") {
         let (motion, _) = scene.setup.motion(0, &name).context("unknown inspection motion")?;
@@ -948,7 +1241,17 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             c.step = t as u64;
         }
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
+        if t == 30 {
+            if let Some(segment) = break_segment {
+                let mut broken = scene.fight.crossover_fences();
+                broken[segment] = true;
+                broken[(segment + 1) % 24] = true;
+                scene.fight.crossover_restore_fences(broken);
+            }
+        }
+        fix_camera(&mut scene.camera);
         scene.step(pads);
+        fix_camera(&mut scene.camera);
         for p in &scene.sounds {
             audio.sound(p);
         }
@@ -958,10 +1261,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
                 scene.setup.fighters[i].joints.iter().zip(scene.setup.pose(i, &scene.fight.f[i])).map(|(j, m)| (j.name.clone(), serde_json::json!(m.w_axis.truncate().to_array()))).collect();
             serde_json::json!({"motion": scene.fight.f[i].mot.name, "frame": scene.fight.f[i].mot.f, "hp": scene.fight.f[i].hp, "damage_taken": scene.fight.f[i].damage_taken, "combo": scene.fight.f[i].combo, "combo_damage": scene.fight.f[i].combo_damage, "pos": scene.fight.f[i].pos.to_array(), "yaw": scene.fight.f[i].yaw, "state": format!("{:?}", scene.fight.f[i].state), "stance": scene.fight.f[i].stance, "mirror": scene.fight.f[i].mot.mirror, "joints": joints})
         };
-        let cam = scene.vf4cam.as_ref().map(|c| (c.eye.to_array(), c.target.to_array()));
+        let cam = (scene.camera.eye.to_array(), scene.camera.target.to_array());
+        let sounds: Vec<_> = scene.sounds.iter().map(|s| serde_json::json!({"file":s.file.strip_prefix(&scene.root).unwrap_or(&s.file),"volume":s.volume,"voice":s.voice})).collect();
         trace += &format!(
             "{}\n",
-            serde_json::json!({"t": t, "phase": format!("{:?}", scene.fight.phase), "pt": scene.fight.pt, "round": scene.fight.round, "wins": [scene.fight.f[0].wins, scene.fight.f[1].wins], "f": [f(0), f(1)], "eye": cam.map(|c| c.0), "target": cam.map(|c| c.1), "roll": scene.camera.roll, "fov": scene.vf4cam.as_ref().map(|c| c.fov)})
+            serde_json::json!({"t": t, "phase": format!("{:?}", scene.fight.phase), "pt": scene.fight.pt, "round": scene.fight.round, "wins": [scene.fight.f[0].wins, scene.fight.f[1].wins], "f": [f(0), f(1)], "eye": cam.0, "target": cam.1, "roll": scene.camera.roll, "fov": scene.camera.fov_y, "sounds":sounds, "stage_effects":scene.lighting.as_ref().map(|l|l.status())})
         );
         if let Some(dir) = &clip {
             scene.draw(&mut r)?;
@@ -1127,9 +1431,17 @@ mod window {
         }
 
         fn reselect(&mut self) {
-            let training = self.scene.as_ref().is_some_and(|s| s.training.is_some());
+            let action = self.scene.as_ref().map_or(6, |s| {
+                if s.command.is_some() {
+                    7
+                } else if s.training.is_some() {
+                    8
+                } else {
+                    6
+                }
+            });
             self.leave_fight();
-            let mut selection = crate::vf4menu::Selection::new(if training { 8 } else { 6 });
+            let mut selection = crate::vf4menu::Selection::new(action);
             for (i, key) in ["--player", "--opponent"].into_iter().enumerate() {
                 if let Some(code) = arg(&self.fight_args, key) {
                     if let Some(slot) = kumite_vf4::menu::ROSTER.iter().position(|&s| s == code) {
@@ -1143,7 +1455,7 @@ mod window {
         }
 
         fn training_active(&self) -> bool {
-            self.scene.as_ref().and_then(|s| s.training.as_ref()).is_some_and(|t| t.active())
+            self.scene.as_ref().is_some_and(|s| s.training.as_ref().is_some_and(|t| t.active()) || s.command.as_ref().is_some_and(|c| c.paused()))
         }
 
         fn training_key(&mut self, c: KeyCode) -> Result<()> {
@@ -1158,14 +1470,69 @@ mod window {
                 KeyCode::ArrowRight => Input::Horizontal(1),
                 _ => return Ok(()),
             };
+            if let Some(command) = self.scene.as_mut().and_then(|s| s.command.as_mut()) {
+                let action = command.input(input);
+                match action {
+                    Some(kumite_vf4::command::Action::CharacterSelect) => self.reselect(),
+                    Some(kumite_vf4::command::Action::MainMenu) => self.leave_fight(),
+                    None => {}
+                }
+                self.held.clear();
+                self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
+                return Ok(());
+            }
+            let mut cue = None;
             let action = self.scene.as_mut().and_then(|s| {
                 let t = s.training.as_mut()?;
                 t.refresh_position_state(&s.fight);
-                t.input(input)
+                let before = (t.page, t.selected, t.state, t.reaction, t.input_display, t.files.page, t.files.selected, t.files.key, t.files.comment.clone());
+                let action = t.input(input);
+                if before != (t.page, t.selected, t.state, t.reaction, t.input_display, t.files.page, t.files.selected, t.files.key, t.files.comment.clone()) || action.is_some() {
+                    cue = Some(match input {
+                        Input::Start | Input::Back => "back",
+                        Input::Confirm => "confirm",
+                        Input::Vertical(_) | Input::Horizontal(_) => "move",
+                    });
+                }
+                action
             });
+            if let (Some(audio), Some(file)) = (self.audio.as_mut(), cue.and_then(|cue| self.menu.as_ref()?.0.training_sound(cue))) {
+                audio.sfx(&file, 1.0, 1.0);
+            }
             match action {
+                Some(Action::SaveFiles) => {
+                    if let Some(t) = self.scene.as_ref().and_then(|s| s.training.as_ref()) {
+                        let mut save = crate::save::Records::load(&[], &[]);
+                        save.vf4_actions.clone_from(&t.files.saved);
+                        save.save();
+                    }
+                }
                 Some(Action::CharacterSelect) => self.reselect(),
                 Some(Action::MainMenu) => self.leave_fight(),
+                Some(action @ (Action::Record(_) | Action::Playback(_, _))) => {
+                    if let Some(s) = self.scene.as_mut() {
+                        if let Some(t) = s.training.as_mut() {
+                            match action {
+                                Action::Record(slot) => {
+                                    t.slot_comments[slot].clear();
+                                    t.recorder.stop();
+                                    t.recorder.selected = slot;
+                                    t.recorder.start_record(&s.setup, &mut s.fight, &mut s.vf4cam, t.ring);
+                                }
+                                Action::Playback(slot, continuous) => {
+                                    t.recorder.stop();
+                                    t.recorder.selected = slot;
+                                    t.recorder.start_play(&s.setup, &mut s.fight, &mut s.vf4cam, t.ring, continuous);
+                                }
+                                _ => unreachable!(),
+                            }
+                            t.input_history = Default::default();
+                        }
+                        if let Some(c) = &s.vf4cam {
+                            (s.camera.eye, s.camera.target) = (c.eye, c.target);
+                        }
+                    }
+                }
                 Some(Action::Position(command)) => {
                     if let Some(s) = self.scene.as_mut() {
                         if let Some(t) = s.training.as_mut() {
@@ -1349,6 +1716,10 @@ mod window {
                         let (player, action) = (ROSTER[s.slots[0]], s.action);
                         front.selection = None;
                         self.start_arcade(player, action)?;
+                    } else if s.action == 7 {
+                        let args = ["--player", ROSTER[s.slots[0]], "--command-training"].map(String::from);
+                        front.selection = None;
+                        self.start_fight(&args)?;
                     } else if s.side == 0 {
                         s.side = 1;
                     } else {
@@ -1398,7 +1769,10 @@ mod window {
             }
             front.sync_main();
             match action {
-                Action::Title | Action::Launch(0..=4 | 6 | 8) => front.hide_main(action),
+                Action::Launch(7) if !kumite_fs::exists(&self.root.join("gameplay/command_training.json")) => {
+                    front.notice = Some("Convert your VF4 disc again to use Command Training.".to_owned());
+                }
+                Action::Title | Action::Launch(0..=4 | 6..=8) => front.hide_main(action),
                 Action::Launch(_) => front.notice = Some("This mode is still being implemented.".to_owned()),
                 Action::None => {}
             }
@@ -1417,7 +1791,7 @@ mod window {
                         el.exit();
                     }
                     if start && self.title_transition.is_none() {
-                        let direct = self.args.iter().any(|a| matches!(a.as_str(), "--direct" | "--training" | "--cpu" | "--vs" | "--player"));
+                        let direct = self.args.iter().any(|a| matches!(a.as_str(), "--direct" | "--training" | "--command-training" | "--command-demo" | "--cpu" | "--vs" | "--player"));
                         if direct {
                             self.title = None;
                             if let Err(e) = self.start_fight(&self.args.clone()) {
@@ -1471,7 +1845,7 @@ mod window {
                 }
                 return;
             }
-            if self.training_active() {
+            if self.training_active() || self.scene.as_ref().and_then(|s| s.command.as_ref()).is_some_and(|c| c.page == kumite_vf4::command::Page::Demo) {
                 if state == ElementState::Pressed && !repeat {
                     if let Err(e) = self.training_key(c) {
                         self.error = Some(e);
@@ -1529,7 +1903,9 @@ mod window {
             }
             if matches!(c, KeyCode::Enter | KeyCode::Escape | KeyCode::Backspace) && state == ElementState::Pressed && !repeat {
                 if self.arcade.as_ref().is_none_or(|a| a.state() == kumite_vf4::arcade::State::Fighting) {
-                    if let Some(t) = self.scene.as_mut().and_then(|s| s.training.as_mut()) {
+                    if let Some(c) = self.scene.as_mut().and_then(|s| s.command.as_mut()) {
+                        c.open();
+                    } else if let Some(t) = self.scene.as_mut().and_then(|s| s.training.as_mut()) {
                         t.open();
                     } else {
                         self.pause.open(self.versus);
@@ -1795,7 +2171,7 @@ mod window {
                         due = self.steps + 6;
                         self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(due as f64 / 60.0);
                     }
-                    while !self.pause.active() && !self.training_active() && !self.vs_session.showing_result && self.steps < due {
+                    while !self.pause.active() && (!self.training_active() || self.scene.as_ref().is_some_and(|s| s.command.is_some())) && !self.vs_session.showing_result && self.steps < due {
                         let pads = self.pads();
                         use kumite_vf4::arcade::State;
                         if let Some(a) = self.arcade.as_mut() {
@@ -2041,6 +2417,9 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
 pub(crate) struct SoloBody(Body);
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl SoloBody {
+    pub(crate) fn step(&mut self, setup: &Setup, fight: &Fight, pose: Option<&[Mat4]>) {
+        self.0.step_cloth(setup, fight, 0, pose);
+    }
     pub(crate) fn load(r: &Renderer, setup: &Setup) -> Result<Self> {
         let data = &setup.fighters[0];
         let load = |p: &Path| Model::from_glb(&kumite_fs::read(p)?);
@@ -2080,6 +2459,9 @@ impl SoloBody {
         let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
         for p in &body.pieces {
             r.update_bones(&p.model, &bones);
+            if let Some(cloth) = &p.cloth {
+                cloth.upload(r, &p.model, &bones, body.shadow_piece.zip(p.shadow_offset).map(|(i, offset)| (&body.pieces[i].model, offset)));
+            }
         }
         if let (Some(talking), Some((_, rig)), Some(motion)) = (&body.talking, &setup.fighters[i].talking_face, face_motion) {
             let deltas = rig.deltas(&motion.ch, f.mot.f);
@@ -2120,6 +2502,24 @@ impl SoloBody {
             .map(|p| &p.model)
             .collect())
     }
+}
+
+/// Specular RGB occupies the last three LIGHT_INFINITE values. El3D's
+/// material path uses a squared reflected-eye lobe (0x39d5b8..0x39d610),
+/// irrespective of the authored power field used by other material paths.
+fn scenery_specular(root: &Path, code: &str) -> Result<Vec<(Vec3, Vec3)>> {
+    let v: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/stage_light.json"))?)?;
+    let name = format!("SN_{}", code.replace("VF1_", "VF"));
+    let rows = v["items"].as_array().into_iter().flatten().find(|b| b["block"] == "STAGE_LIGHT" && b["args"][0] == name).and_then(|b| b["rows"].as_array());
+    Ok(rows
+        .into_iter()
+        .flatten()
+        .filter(|r| r["key"] == "LIGHT_INFINITE")
+        .filter_map(|r| {
+            let values: Vec<_> = r["values"].as_array()?.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect();
+            (values.len() >= 9).then(|| (Vec3::from_slice(&values[6..9]), -Vec3::from_slice(&values[..3]).normalize_or_zero()))
+        })
+        .collect())
 }
 
 #[cfg(test)]
