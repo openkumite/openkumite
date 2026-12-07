@@ -87,4 +87,6 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy --workspace --all-targets --release -- -D warnings
-      - run: cargo test --workspace --release
+      # Hosted native GPU drivers can crash when independent test devices are created concurrently.
+      # Serialize the whole native test harness, including arcade and future GPU suites.
+      - run: cargo test --workspace --release -- --test-threads=1
