@@ -354,6 +354,11 @@ to its end, it is checked again. Online, each computer saves its own replay; the
 may hold the other player's predicted inputs (the result is the same on both). `--replay ID|latest` plays one from the
 command line.
 
+## Experimental crossover
+
+The native CLI can run a TTT fighter against a VF4 fighter on a Tekken 4 arena.
+Start with Paul versus Akira on Statue; see [setup, controls and experimental limitations](docs/crossover.md).
+
 ## Releases
 
 A release's tag is `vX.Y.Z`, equal to the workspace version in `Cargo.toml` (`vX.Y.Z-suffix` for a pre-release).

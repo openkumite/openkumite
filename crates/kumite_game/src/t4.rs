@@ -15,6 +15,16 @@
 //! The CPU is Tekken 4's own ([`kumite_sim::t4::cpu`], set by [`T4Fight::set_cpu`]): it plays its sides from inside
 //! the rules' frame like a pad.
 
+/// Crossover replay state includes costume attachments anchored in world space.
+#[derive(Clone)]
+pub(crate) struct CrossoverSnapshot {
+    fighter: kumite_sim::t4::Fighter,
+    swing: Swing,
+    cloth: Option<Cloth>,
+    swung: u32,
+    floor: f32,
+}
+
 use crate::sound::Sound;
 use crate::t4cloth::Cloth;
 use crate::t4swing::{Physics, Swing};
@@ -102,6 +112,8 @@ struct RoundData {
     #[serde(default)]
     lines: HashMap<String, Vec<Option<(String, f32)>>>,
     #[serde(default)]
+    random_lines: Option<VoiceChoices>,
+    #[serde(default)]
     rounds: Value,
     /// Its intro / win-pose cameras (`cameras`: per camera its `keys`, a frame each: eye x y z, target x y z (m, the
     /// fighter's own: +x its forward), roll, vertical fov (degrees)).
@@ -112,6 +124,14 @@ struct RoundData {
     physics: Physics,
     #[serde(default)]
     costumes: Vec<CostumePhysics>,
+}
+
+#[derive(Default, Deserialize)]
+struct VoiceChoices {
+    cooldown: u32,
+    attack: Vec<u16>,
+    hurt_light: Vec<u16>,
+    hurt_heavy: Vec<u16>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +177,8 @@ pub fn costume(list: &MoveList, c: usize, button: u8, other: Option<usize>) -> u
     k
 }
 
+mod cross_scale;
+
 pub struct T4Fight {
     pub characters: [Arc<Character>; 2],
     pub lists: [Arc<MoveList>; 2],
@@ -172,6 +194,8 @@ pub struct T4Fight {
     parents: [Vec<Option<usize>>; 2],
     /// The fight's floor (game units), if the arena has one, and the arena's ground (m) the feet stand on.
     pub floor: Option<Arc<kumite_sim::Floor>>,
+    crossover_floor: f32,
+    crossover_scale: f32,
     pub ground: Arc<Vec<Vec3>>,
     /// The fight area's middle (mm, x / z) and P1's facing there, its spots ([`T4Fight::set_area`]).
     centre: [f32; 2],
@@ -202,6 +226,7 @@ pub struct T4Fight {
     pub banners: Vec<Banner>,
     /// Each side's move and frame whose sounds have played.
     heard: [(u32, u32); 2],
+    voice_wait: [u32; 2],
     /// The fight's last frames (the replay's) and the replay's camera.
     history: VecDeque<Fight>,
     replay_cam: kumite_sim::t4::ReplayCamera,
@@ -397,6 +422,8 @@ impl T4Fight {
             bones,
             parents,
             floor,
+            crossover_floor: 0.0,
+            crossover_scale: 1.0,
             ground,
             centre: [0.0; 2],
             facing: 0x4000,
@@ -417,6 +444,7 @@ impl T4Fight {
             sounds: Vec::new(),
             banners: Vec::new(),
             heard: [(0, 0); 2],
+            voice_wait: [0; 2],
             history: VecDeque::new(),
             replay_cam: Default::default(),
             seed: 0,
@@ -691,13 +719,20 @@ impl T4Fight {
                 }
             }
         }
+        crate::t4face::apply(ch, &self.bones[k], &f.face, &mut pose);
         (pose, place)
+    }
+
+    /// Foreign throw poses replace the native body tracks, but their skinned
+    /// shoulders, forearms and wrists still need T4's procedural helper solve.
+    pub(crate) fn crossover_helpers(&self, pose: &mut [Mat4]) {
+        crate::t4rig::apply_helpers(pose, &self.bones[0], &self.parents[0]);
     }
 
     /// The fight's floor height (mm) under side `k`'s hips.
     fn floor_y(&self, k: usize) -> f32 {
         let h = self.shown().p[k].hips;
-        self.floor.as_ref().map_or(0.0, |fl| fl.under(Vec3::new(h[0], 0.0, h[2]), 0.0))
+        self.floor.as_ref().map_or(self.crossover_floor, |fl| fl.under(Vec3::new(h[0], 0.0, h[2]) * self.crossover_scale, 0.0) / self.crossover_scale)
     }
 
     /// Both hips (m).
@@ -727,6 +762,187 @@ impl T4Fight {
     }
 
     /// One frame: each side's pad (screen directions).
+    /// Advance only the T4 actor. The crossover owns contacts and round flow.
+    pub fn crossover_step(&mut self, pad: Pad, other: &kumite_sim::crossover::View, axis: Vec3) {
+        self.sounds.clear();
+        let mut local = other.clone();
+        local.position /= self.crossover_scale;
+        local.position.y -= self.crossover_floor / crate::UNITS;
+        self.fight.crossover_step(&self.lists[0], pad, &local, axis);
+        self.move_sounds();
+        if let Some(shot) = &mut self.shot {
+            shot.4 += 1;
+        }
+    }
+
+    pub fn crossover_preparation_frames(&self) -> u32 {
+        self.ui["timeline"]["control"].as_u64().unwrap_or(151).clamp(1, 900) as u32
+    }
+
+    pub fn crossover_floor(&self) -> f32 {
+        self.crossover_floor / crate::UNITS * self.crossover_scale
+    }
+
+    pub fn crossover_begin_throw(&mut self, other: &kumite_sim::crossover::View) {
+        let yaw = (other.forward.x.atan2(other.forward.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+        self.fight.p[1] = kumite_sim::t4::Fighter::new(&self.lists[1], [other.position.x * crate::UNITS / self.crossover_scale, other.position.z * crate::UNITS / self.crossover_scale], yaw, false);
+        self.fight.p[1].health = (other.health * kumite_sim::t4::HEALTH + 9999) / 10000;
+        self.fight.crossover_link_grab([&self.lists[0], &self.lists[1]]);
+    }
+
+    pub fn crossover_pair_step(&mut self, pads: [Pad; 2]) {
+        self.sounds.clear();
+        let bits = [0, 1].map(|i| pad_bits(if self.fight.p[i].crossover_recovered(self.list(i)) { Pad::default() } else { pads[i] }, i == 0));
+        self.fight.step_lent([&self.lists[0], &self.lists[1]], [&self.lent[0], &self.lent[1]], bits);
+        self.move_sounds();
+        // Slot one's motion belongs to the throw; its voice belongs to the
+        // foreign fighter, which the shared match resolves separately.
+        self.sounds.retain(|s| s.voice != Some(42));
+        self.step_chains();
+    }
+
+    pub fn crossover_partner_view(&self) -> kumite_sim::crossover::View {
+        self.crossover_view(1)
+    }
+
+    pub fn crossover_pair_recovered(&self) -> bool {
+        (0..2).all(|i| self.fight.p[i].crossover_recovered(self.list(i)))
+    }
+
+    pub fn crossover_pair_connected(&self) -> bool {
+        (0..2).any(|i| self.fight.p[i].crossover_paired(self.list(i)))
+    }
+
+    pub fn crossover_release(&mut self, position: Vec3, facing: Vec3, health: i32, down: bool) {
+        let yaw = (facing.x.atan2(facing.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+        self.fight.p[0] = kumite_sim::t4::Fighter::new(&self.lists[0], [position.x * crate::UNITS / self.crossover_scale, position.z * crate::UNITS / self.crossover_scale], yaw, true);
+        self.fight.p[0].health = (health * kumite_sim::t4::HEALTH + 9999) / 10000;
+        self.crossover_set_floor(position.y);
+        if down {
+            self.fight.p[0].crossover_down(&self.lists[0]);
+        }
+    }
+
+    pub fn crossover_set_floor(&mut self, floor: f32) {
+        self.crossover_floor = floor * crate::UNITS / self.crossover_scale;
+    }
+
+    pub(crate) fn crossover_snapshot(&self) -> CrossoverSnapshot {
+        CrossoverSnapshot { fighter: self.fight.p[0].clone(), swing: self.swing[0].clone(), cloth: self.cloth[0].clone(), swung: self.swung, floor: self.crossover_floor }
+    }
+
+    pub(crate) fn crossover_restore(&mut self, frame: &CrossoverSnapshot) {
+        self.fight.p[0] = frame.fighter.clone();
+        self.swing[0] = frame.swing.clone();
+        self.cloth[0] = frame.cloth.clone();
+        self.swung = frame.swung;
+        self.crossover_floor = frame.floor;
+    }
+
+    pub(crate) fn crossover_visual_step(&mut self) {
+        self.step_chains();
+    }
+
+    pub fn crossover_impacts(&mut self, hits: &[kumite_sim::crossover::Contact]) {
+        for h in hits {
+            if h.attacker == 0 {
+                self.hit_sounds([Some((h.attack.native_damage.max(0) as u32, h.blocked)), None]);
+            } else {
+                if !h.blocked {
+                    self.damage_voice(0, (h.attack.damage * kumite_sim::t4::HEALTH / 10000).max(0) as u32);
+                }
+                self.se_id(if h.blocked { 0x16 } else { 0x12 });
+            }
+        }
+    }
+
+    pub fn crossover_reset(&mut self, position: Vec3, facing: u16) {
+        self.crossover_set_floor(position.y);
+        self.phase = Phase::Fight;
+        self.voice_wait = [0; 2];
+        self.history.clear();
+        self.shot = None;
+        self.fight = self.start_at([position.x * crate::UNITS / self.crossover_scale, position.z * crate::UNITS / self.crossover_scale], facing, START);
+        for s in &mut self.swing {
+            s.reset();
+        }
+        for c in self.cloth.iter_mut().flatten() {
+            c.reset();
+        }
+        self.swung = 0;
+        self.step_chains();
+    }
+
+    pub fn crossover_pose_step(&mut self, other: &kumite_sim::crossover::View, axis: Vec3) {
+        let f = &self.fight.p[0];
+        let frames = self.lists[0].motions.get(&self.lists[0].motion_of(f.mv)).map_or(1, |m| m.frames);
+        if f.frame < frames {
+            self.crossover_step(Pad::default(), other, axis);
+            self.step_chains();
+            if let Phase::Result(_, n) = &mut self.phase {
+                *n += 1;
+            }
+        } else {
+            self.sounds.clear();
+        }
+    }
+
+    /// Both roles of a result animation, without combat input or round flow.
+    pub(crate) fn crossover_victory_pair_step(&mut self) {
+        let f = &self.fight.p[0];
+        let frames = self.lists[0].motions.get(&self.lists[0].motion_of(f.mv)).map_or(1, |m| m.frames);
+        if f.frame < frames {
+            self.crossover_pair_step([Pad::default(); 2]);
+            if let Some(shot) = &mut self.shot {
+                shot.4 += 1;
+            }
+            if let Phase::Result(_, n) = &mut self.phase {
+                *n += 1;
+            }
+        } else {
+            self.sounds.clear();
+        }
+    }
+
+    pub fn crossover_intro(&mut self, position: Vec3, forward: Vec3) {
+        self.crossover_reset(position, (forward.x.atan2(forward.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16);
+        self.phase = Phase::Intro(0, 0);
+        self.play(0, "intro");
+    }
+
+    pub fn crossover_intro_step(&mut self, other: &kumite_sim::crossover::View, axis: Vec3) -> bool {
+        self.crossover_step(Pad::default(), other, axis);
+        self.step_chains();
+        if let Phase::Intro(_, n) = &mut self.phase {
+            *n += 1;
+            return *n >= 900 || (*n >= 2 && self.fight.p[0].mv == self.lists[0].stance());
+        }
+        true
+    }
+
+    pub fn crossover_defeat(&mut self) -> u32 {
+        self.phase = Phase::Result(Some(1), 0);
+        self.shot = None;
+        self.play(0, "lose");
+        self.lists[0].motions.get(&self.lists[0].motion_of(self.fight.p[0].mv)).map_or(180, |m| m.frames)
+    }
+
+    pub fn crossover_victory(&mut self, other: &kumite_sim::crossover::View) -> (u32, bool) {
+        self.phase = Phase::Result(Some(0), 0);
+        self.wins[0] = self.rounds_to_win;
+        self.shot = None;
+        self.play(0, "win");
+        let yaw = (other.forward.x.atan2(other.forward.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+        self.fight.p[1] = kumite_sim::t4::Fighter::new(&self.lists[1], [other.position.x * crate::UNITS / self.crossover_scale, other.position.z * crate::UNITS / self.crossover_scale], yaw, false);
+        self.fight.p[1].health = 0;
+        let paired = self.fight.crossover_link_victory([&self.lists[0], &self.lists[1]]);
+        if paired {
+            self.crossover_pair_step([Pad::default(); 2]);
+            self.place_shot();
+        }
+        (self.lists[0].motions.get(&self.lists[0].motion_of(self.fight.p[0].mv)).map_or(180, |m| m.frames).clamp(180, 600), paired)
+    }
+
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.sounds.clear();
         self.banners.iter_mut().for_each(|b| b.age += 1);
@@ -774,6 +990,11 @@ impl T4Fight {
                 self.damage = (d as u32, percent as u32);
             }
             self.move_sounds();
+            for (k, hit) in hits.iter().enumerate() {
+                if let Some((damage, false)) = hit {
+                    self.damage_voice(1 - k, *damage);
+                }
+            }
             self.hit_sounds(hits);
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
                 if self.history.len() == REPLAY_FRAMES {
@@ -919,7 +1140,7 @@ impl T4Fight {
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
-            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win => w == k,
+            Phase::Result(Some(w), _) | Phase::Won(w) if self.wins[w] >= self.rounds_to_win => w == k || self.fight.p[w].crossover_paired(self.list(w)),
             _ => true,
         }
     }
@@ -938,10 +1159,12 @@ impl T4Fight {
                 continue;
             }
             self.heard[k] = (f.mv, f.frame);
+            let random_attack = f.voice_attack(self.list(k));
+            self.voice_wait[k] = self.voice_wait[k].saturating_sub(1);
             // the sound list's (0x226318): kinds 2 / 3 at frame 1 a line of mine (bank 2 / 3; while I stand), kind 6
             // at the first active frame (+0x30) its SE
-            // shortcut: kind 6's code is not found (PCSX2: SE id or id - 1, either on a hit or a whiff); lines' own
-            // picks (0x225FF8) are left out
+            // kind 6: SE id or id - 1 (PCSX2); random attack commands follow
+            // the explicit list (0x22697c), with the native half-rate gate.
             let (mv, frame, alive) = (f.mv, f.frame, f.health > 0);
             let first = self.list(k).word(mv, 12).unwrap_or(0) & 0xFF;
             let list = self.list(k).sound_list(mv).to_vec();
@@ -958,6 +1181,9 @@ impl T4Fight {
                     _ => {}
                 }
             }
+            if random_attack && !voiced && self.voice_wait[k] == 0 && alive && self.random() & 1 != 0 {
+                self.random_voice(k, 0);
+            }
             let f = &self.fight.p[k];
             let Some(list) = self.data[k].sounds.get(&f.mv.to_string()) else { continue };
             for e in list.iter().filter(|e| e[0].as_u64() == Some(u64::from(f.frame))) {
@@ -972,7 +1198,8 @@ impl T4Fight {
                     _ => (None, 0.0),
                 };
                 if let Some(f) = file {
-                    self.sounds.push(Sound { file: self.root.join(f), volume, speed: 1.0, voice: None, loop_at: None });
+                    let voice = (e[1].as_str() == Some("line")).then(|| 41 + if e[4].as_str() == Some("opp") { 1 - k } else { k } as u8);
+                    self.sounds.push(Sound { file: self.root.join(f), volume, speed: 1.0, voice, loop_at: None });
                 }
             }
         }
@@ -1023,11 +1250,41 @@ impl T4Fight {
         }
     }
 
+    /// Original command lists use weighted entries, selected by rand's low byte.
+    fn random_voice(&mut self, k: usize, kind: usize) {
+        let pick = (self.random() & 255) as usize;
+        let Some(choices) = &self.data[k].random_lines else { return };
+        let list = match kind {
+            0 => &choices.attack,
+            1 => &choices.hurt_light,
+            _ => &choices.hurt_heavy,
+        };
+        if let Some(&code) = list.get(pick * list.len() / 256) {
+            let cooldown = choices.cooldown;
+            self.line(k, code >> 12, code & 4095);
+            if kind == 0 {
+                self.voice_wait[k] = cooldown;
+            }
+        }
+    }
+
+    fn damage_voice(&mut self, k: usize, damage: u32) {
+        if self.fight.p[k].health <= 0 {
+            let count = self.data[k].lines.get("4").map_or(0, Vec::len);
+            if count != 0 {
+                let i = (self.random() & 255) as usize * count / 256;
+                self.line(k, 4, i as u16);
+            }
+        } else if self.random() & 3 != 0 {
+            self.random_voice(k, if damage < 20 { 1 } else { 2 });
+        }
+    }
+
     /// Side `k`'s line `i` of bank `bank` (its `lines`).
     fn line(&mut self, k: usize, bank: u16, i: u16) {
         let line = self.data[k].lines.get(&bank.to_string()).and_then(|b| b.get(usize::from(i)).cloned().flatten());
         if let Some((f, volume)) = line {
-            self.sounds.push(Sound { file: self.root.join(f), volume, speed: 1.0, voice: None, loop_at: None });
+            self.sounds.push(Sound { file: self.root.join(f), volume, speed: 1.0, voice: Some(41 + k as u8), loop_at: None });
         }
     }
 
@@ -1975,5 +2232,49 @@ mod tests {
         eprintln!("head: drawn {drawn:?} rules {rules:?} motion {clip:?}");
         assert!((drawn.w_axis - rules.w_axis).length() < 1.0 && (drawn.x_axis - rules.x_axis).length() < 1e-3, "the drawn head is the rules'");
         assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
+    }
+}
+
+#[cfg(test)]
+mod facial_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires OK_T4_PACK"]
+    fn hwoarang_speaks_blinks_and_replay_keeps_his_expression() -> anyhow::Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_T4_PACK").context("OK_T4_PACK")?).join("assets");
+        for costume in [0, 1] {
+            let mut f = T4Fight::load(&root, [6, 6], [costume, costume], None, Arc::new(vec![]))?;
+            let lists = [&*f.lists[0], &*f.lists[1]];
+            anyhow::ensure!(lists[0].faces.own.as_ref().is_some_and(|b| b.clips.len() >= 9));
+            f.fight.p[0].play(lists[0], 1029);
+            let mut jaw = Vec::new();
+            for _ in 0..130 {
+                f.fight.step(lists, [0, 0]);
+                let face = &f.fight.p[0].face;
+                anyhow::ensure!(face.motion == 0x4001, "entrance facial clip must stay in sync with its body");
+                let (pose, _) = f.rigid_pose(0);
+                anyhow::ensure!(pose.iter().all(|m| m.is_finite()));
+                let node = f.bones[0][84];
+                let parent = f.parents[0][node].context("jaw parent")?;
+                let local = pose[parent].inverse() * pose[node];
+                jaw.push(local);
+                // Snapshot restoration is exact, including smoothing history.
+                let snapshot = f.fight.clone();
+                let before = pose;
+                f.fight.step(lists, [0, 0]);
+                f.fight = snapshot;
+                anyhow::ensure!(before == f.rigid_pose(0).0);
+            }
+            let first = jaw.first().context("jaw")?;
+            anyhow::ensure!(jaw.iter().any(|m| (m.y_axis - first.y_axis).length() > 0.01), "jaw must articulate relative to head");
+            f.fight.p[0].play(lists[0], lists[0].stance());
+            let mut blink = false;
+            for _ in 0..120 {
+                f.fight.step(lists, [0, 0]);
+                blink |= f.fight.p[0].face.motion == 0 && f.fight.p[0].face.frame == 2.0;
+            }
+            anyhow::ensure!(blink, "stance must blink after speech finishes");
+        }
+        Ok(())
     }
 }

@@ -156,7 +156,11 @@ mod tests {
 #[derive(Default, serde::Deserialize)]
 pub struct Cameras {
     pub winners: Vec<Vec<WinnerPose>>,
+    #[serde(default)]
+    pub intros: Vec<Vec<WinnerPose>>,
     cameras: Vec<Track>,
+    #[serde(default)]
+    throws: Vec<Track>,
 }
 
 #[derive(serde::Deserialize)]
@@ -206,7 +210,7 @@ impl Cameras {
         let path = root.join("gameplay/cameras.json");
         let Ok(bytes) = kumite_fs::read(&path) else { return Ok(Self::default()) };
         let data: Self = serde_json::from_slice(&bytes)?;
-        for t in &data.cameras {
+        for t in data.cameras.iter().chain(&data.throws) {
             anyhow::ensure!(t.start.is_finite() && t.end.is_finite() && t.start >= 0.0 && t.end >= t.start, "invalid camera duration");
             for c in &t.channels {
                 anyhow::ensure!(c.default.is_finite() && c.keys.iter().flatten().all(|v| v.is_finite()), "invalid camera key");
@@ -220,7 +224,37 @@ impl Cameras {
     /// mirrored before the world transform. Return roll separately for rendering.
     pub fn winner(&self, character: usize, motion: u32, frame: f32, model: glam::Mat4, mirror: bool) -> Option<(Vec3, Vec3, f32, f32)> {
         let pose = self.winners.get(character)?.iter().find(|p| p.motion == motion)?;
+        self.sample_pose(pose, frame, model, mirror)
+    }
+
+    /// The entrance table uses the same authored model-relative camera curves.
+    pub fn intro(&self, character: usize, motion: u32, frame: f32, model: glam::Mat4, mirror: bool) -> Option<(Vec3, Vec3, f32, f32)> {
+        let pose = self.intros.get(character)?.iter().find(|p| p.motion == motion)?;
+        self.sample_pose(pose, frame, model, mirror)
+    }
+
+    fn sample_pose(&self, pose: &WinnerPose, frame: f32, model: glam::Mat4, mirror: bool) -> Option<(Vec3, Vec3, f32, f32)> {
         let track = self.cameras.get(usize::try_from(pose.camera).ok()?)?;
+        Self::sample_track(track, frame, model, mirror)
+    }
+
+    /// pp_si_camera bank 1 uses paired entries in nagerare_sicam_tbl.
+    /// calc_si_camera transforms through the victim's model and clamps the
+    /// look-at to the floor and the eye at least one metre above it.
+    pub fn grapple(&self, index: usize, frame: f32, model: glam::Mat4, mirror: bool, floor: f32) -> Option<(Vec3, Vec3, f32, f32)> {
+        let track = self.throws.get(index)?;
+        // The source advances elapsed time before deciding whether the shot
+        // has ended, then samples the preceding time if it remains active.
+        if frame + 1.0 > (track.end - track.start) * 60.0 && track.flags & 0x40 == 0 {
+            return None;
+        }
+        let (mut eye, mut target, roll, fov) = Self::sample_track(track, frame, model, mirror)?;
+        eye.y = eye.y.max(floor + 1.0);
+        target.y = target.y.max(floor);
+        Some((eye, target, roll, fov))
+    }
+
+    fn sample_track(track: &Track, frame: f32, model: glam::Mat4, mirror: bool) -> Option<(Vec3, Vec3, f32, f32)> {
         let duration = (track.end - track.start) * 60.0;
         let elapsed = if track.flags & 0x40 != 0 && duration > 0.0 { frame.rem_euclid(duration) } else { frame.clamp(0.0, duration) };
         let values = track.channels.each_ref().map(|c| c.sample(elapsed + track.start * 60.0));

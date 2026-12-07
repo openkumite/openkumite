@@ -130,6 +130,15 @@ pub struct Event {
     pub id: i32,
 }
 
+/// An authored camera request in a motion timeline (Evolution pp_si_camera).
+#[derive(Clone, Debug)]
+pub struct CameraEvent {
+    pub frame: i32,
+    pub camera: i32,
+    pub bank: u8,
+    pub end_frame: i32,
+}
+
 /// A motion's move record.
 #[derive(Clone, Debug, Default)]
 pub struct Move {
@@ -163,6 +172,7 @@ pub struct Move {
     /// setup type 14, `smd_kaeseru`: what a catch motion reverses (F+0x320)
     pub kaeseru: Option<u32>,
     pub timeline: Vec<Event>,
+    pub cameras: Vec<CameraEvent>,
     pub branches: Vec<Branch>,
     /// Victim animation frame at which the throw's base damage lands (setup type 7).
     pub throw_damage_frame: Option<i32>,
@@ -238,6 +248,14 @@ fn load_moves(root: &Path, bank: &str, moves: &mut HashMap<String, Move>, names:
             }
         }
         for e in m["timeline"].as_array().into_iter().flatten() {
+            if matches!(e["kind"].as_str(), Some("camera" | "camera_reset")) {
+                rec.cameras.push(CameraEvent {
+                    frame: int(e, "frame"),
+                    camera: if e["kind"] == "camera_reset" { -1 } else { int(e, "camera") },
+                    bank: int(e, "bank") as u8,
+                    end_frame: int(e, "end_frame"),
+                });
+            }
             // (ex_damage: its damage; b12, pp_set_down_cnt: the lock)
             let id = num(&e["sound_id"])
                 .or_else(|| num(&e["face"]))

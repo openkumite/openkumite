@@ -1,0 +1,201 @@
+//! Round-result poses and the time-up loser-to-winner camera sequence.
+use super::*;
+use kumite_sim::camera::{EndCam, Subject};
+
+impl Match {
+    /// Paired celebrations keep the defeated fighter visible and animated.
+    pub fn result_paired(&self) -> bool {
+        self.result_pair.is_some() && matches!(self.phase, Phase::Result | Phase::Over)
+    }
+
+    fn result_partner_pose(&mut self) {
+        if let (Some((source, target)), Some(t)) = (&self.result_pair, &self.t4) {
+            let (pose, place) = t.crossover_pose(1);
+            let world: Vec<_> = pose.into_iter().map(|m| place * m).collect();
+            self.pose_override[1] = Some(target.map(source, &world));
+            if let (Some(contact), Some(loser)) = (&mut self.result_contact, &self.pose_override[1]) {
+                let (pose, place) = t.crossover_pose(0);
+                let world: Vec<_> = pose.into_iter().map(|m| place * m).collect();
+                let mut pose = contact.apply(&t.characters[0], &world, loser);
+                t.crossover_helpers(&mut pose);
+                self.pose_override[0] = Some(pose);
+            }
+            let partner = t.crossover_partner_view();
+            self.views[1].position = partner.position;
+            self.views[1].forward = partner.forward;
+        }
+    }
+
+    pub fn result_focus(&self) -> Option<usize> {
+        if !matches!(self.phase, Phase::Result | Phase::Over) {
+            return None;
+        }
+        self.winner.map(|w| if self.phase_frame < self.timeout_loser_frames { 1 - w } else { w })
+    }
+
+    pub(super) fn begin_result(&mut self) {
+        self.result_pair = None;
+        self.result_contact = None;
+        self.tekken.display = None;
+        if let Some(fences) = self.after_fences.take() {
+            self.virtua.crossover_restore_fences(fences);
+        }
+        if let Some(f) = self.after_replay.take() {
+            self.virtua.f[0] = f;
+        }
+        if let (Some(t), Some(f)) = (&mut self.t4, self.t4_after_replay.take()) {
+            t.crossover_restore(&f);
+        }
+        self.release_grapple();
+        self.pair = None;
+        self.pose_override = [None, None];
+        self.pose_fade = None;
+        self.phase = Phase::Result;
+        self.phase_frame = 0;
+        self.timeout_loser_frames = 0;
+        self.result_camera = None;
+        self.action_camera = None;
+        self.loser_camera = None;
+        self.refresh();
+        self.result_frames = 180;
+        if self.clock == 0 {
+            if let Some(w) = self.winner {
+                let loser = 1 - w;
+                self.timeout_loser_frames = if loser == 1 {
+                    self.virtua.crossover_defeat(&self.setup).clamp(90, 360)
+                } else if let Some(t) = &mut self.t4 {
+                    t.crossover_defeat().clamp(90, 360)
+                } else {
+                    let alias = self.tekken.camera.data().end.motions.lose_time_up;
+                    self.tekken.fight.fighters[0].play_alias(alias);
+                    180
+                };
+                self.result_frames = self.timeout_loser_frames + 600;
+                let subject = self.result_subject(loser);
+                self.loser_camera = Some(EndCam::loser(self.tekken.camera.data(), &subject, false, &mut |_| 0));
+                self.update_loser_camera(loser);
+                return;
+            }
+            // A time-up draw has no winner shot. Both native stances keep moving.
+            let views = self.views.clone();
+            if let Some(t) = &mut self.t4 {
+                t.crossover_release(views[0].position, views[0].forward, views[0].health, false);
+            } else {
+                self.tekken.fight.crossover_release(views[0].position, views[0].forward, views[0].health, false);
+            }
+            self.virtua.crossover_release(&self.setup, views[1].position, views[1].forward, views[1].health, false);
+        }
+        self.start_winner_pose();
+    }
+
+    fn start_winner_pose(&mut self) {
+        self.result_camera = None;
+        self.loser_camera = None;
+        let Some(w) = self.winner else { return };
+        let frames = if w == 1 {
+            self.virtua.crossover_victory(&self.setup, self.wins[1] as usize).clamp(180, 600)
+        } else if let Some(t) = &mut self.t4 {
+            let (frames, paired) = t.crossover_victory(&self.views[1]);
+            if paired {
+                self.result_pair = Some((super::retarget::Rig::character(&t.characters[1], Some(t.crossover_scale())), super::retarget::Rig::vf4(&self.setup.fighters[0].joints)));
+                match super::result_contact::ContactPose::new(&t.characters[0], &self.setup.fighters[0]) {
+                    Ok(contact) => self.result_contact = Some(contact),
+                    Err(e) => log::warn!("Cannot fit paired victory contacts: {e}"),
+                }
+            }
+            frames
+        } else if let Some(r) = &self.tekken.rounds {
+            let pick = self.wins.iter().sum::<u32>() as usize % 4;
+            let alias = r.win_pose(pick, self.tekken.bodies[0].model_record, self.frame);
+            self.tekken.fight.fighters[0].play_alias(alias);
+            let cam = EndCam::winner(self.tekken.camera.data(), &self.tekken.subject(0), self.wins[0] % 2 == 1, 0, &mut |_| 0);
+            self.tekken.camera_mode = crate::CameraMode::End { cam, who: 0 };
+            self.tekken.step_camera_only();
+            self.tekken.fight.fighters[0].current_move(&self.tekken.fight.data).frames.clamp(180, 600)
+        } else {
+            180
+        };
+        self.result_frames = self.phase_frame + frames;
+        self.refresh();
+        self.result_partner_pose();
+    }
+
+    fn result_subject(&self, seat: usize) -> Subject {
+        let pose = self.own_world_pose(seat);
+        let (hip, chest) = if seat == 1 {
+            let j = &self.setup.fighters[0].joints;
+            (j.iter().position(|j| j.name == "k_kosi"), j.iter().position(|j| j.name == "k_mune"))
+        } else if let Some(t) = &self.t4 {
+            let n = &t.characters[0].nodes;
+            (n.iter().position(|n| n.name == "bone_012"), n.iter().position(|n| n.name == "bone_001"))
+        } else {
+            (Some(self.tekken.bodies[0].root), Some(self.tekken.bodies[0].chest))
+        };
+        let point = |slot: Option<usize>, height| slot.and_then(|s| pose.get(s)).map_or(self.views[seat].position + Vec3::Y * height, |m| m.w_axis.truncate());
+        let floor = Vec3::Y * self.spawn[seat].y;
+        let p = (point(hip, 0.9) - floor) * crate::UNITS;
+        let chest = (point(chest, 1.3) - floor) * crate::UNITS;
+        let f = self.views[seat].forward;
+        Subject {
+            root: [p.x.round() as i64, -(p.y.round() as i64), -(p.z.round() as i64)],
+            chest: -(chest.y.round() as i64),
+            front: self.tekken.camera.data().ratan2((f.x * 4096.0) as i64, (-f.z * 4096.0) as i64) & 0xfff,
+            large: false,
+        }
+    }
+
+    fn update_loser_camera(&mut self, seat: usize) {
+        let p = self.result_subject(seat);
+        if let Some(cam) = &mut self.loser_camera {
+            let mut view = cam.step(self.tekken.camera.data(), &p);
+            view.eye[1] -= (self.spawn[seat].y * crate::UNITS).round() as i64;
+            self.result_camera = Some(view);
+        }
+    }
+
+    fn step_result_pose(&mut self, seat: usize) {
+        if seat == 1 {
+            self.virtua.crossover_pose_step(&self.setup);
+        } else if let Some(t) = &mut self.t4 {
+            if self.result_pair.is_some() {
+                t.crossover_victory_pair_step();
+            } else {
+                t.crossover_pose_step(&self.views[1], self.screen_right);
+            }
+        } else {
+            let f = &self.tekken.fight.fighters[0];
+            if self.winner.is_none() || f.frame + 1 < f.current_move(&self.tekken.fight.data).frames {
+                self.tekken.crossover_step(Pad::default(), &self.views[1]);
+            }
+        }
+    }
+
+    pub(super) fn step_result(&mut self) {
+        if let Some(t) = &mut self.t4 {
+            t.sounds.clear();
+        }
+        if self.timeout_loser_frames > 0 && self.phase_frame == self.timeout_loser_frames {
+            self.start_winner_pose();
+        }
+        if let Some(focus) = self.result_focus() {
+            self.step_result_pose(focus);
+            if self.phase_frame < self.timeout_loser_frames {
+                self.update_loser_camera(focus);
+            } else if focus == 0 && self.t4.is_none() {
+                self.tekken.step_camera_only();
+            }
+        } else {
+            self.step_result_pose(0);
+            self.virtua.crossover_step(&self.setup, Buttons::default(), &self.views[0], self.screen_right);
+        }
+        self.refresh();
+        self.result_partner_pose();
+        if self.phase_frame >= self.result_frames {
+            if self.wins.iter().any(|&n| n >= self.rounds) {
+                self.phase = Phase::Over;
+            } else {
+                self.reset_round();
+            }
+        }
+    }
+}

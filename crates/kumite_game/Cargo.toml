@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 kumite_assets.workspace = true
 kumite_sim.workspace = true
+kumite_vf4 = { path = "../kumite_vf4" }
 
 [dev-dependencies]
 png.workspace = true

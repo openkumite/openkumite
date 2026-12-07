@@ -1,0 +1,312 @@
+# Experimental Tekken × VF4 crossover
+
+The native desktop command line can load a Tekken Tag Tournament or Tekken 4 fighter and a
+Virtua Fighter 4 Evolution fighter on a converted TTT, Tekken 4, or VF4 arena. Tested pairs
+include Paul versus Akira on Statue and Jin versus Jacky on Aquarium. This is OpenKumite's Rust gameplay code;
+no emulator or guest executable runs in the match.
+
+The converted asset root needs TTT and VF4. The T4 pack is needed for a T4 fighter or arena:
+
+```
+ROOT/packs/ttt/assets/
+ROOT/packs/vf4/assets/
+ROOT/packs/t4/assets/
+```
+
+The HUD uses converted Tekken 3 artwork: the TTT pack's `assets/t3/` extras,
+`ROOT/packs/t3/assets/`, or an explicit `--hud-assets PATH`. The HUD pictures,
+fonts, layout tables and announcer audio are read from that source. Use the existing converters
+for your own discs. T4 voice fixes require converter pack format 13 (or the
+converter’s `refresh_voices` example for an existing pack). VF4 entrance cameras require
+VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refresh
+`assets/gameplay/cameras.json`).
+
+```
+cargo run --release -p openkumite -- \
+  --assets ROOT --mode crossover \
+  --player ttt:paul --opponent vf4:AKI --stage t4:statue \
+  --rules crossover-v1 --ai 2
+```
+
+Omit `--ai` for two keyboard players, or use `--ai 1,2` for a demonstration.
+This AI is a deterministic exhibition controller, not either game's original CPU opponent.
+It observes the opponent with a ten-frame reaction delay, chooses character-specific
+native commands, and closes to the intended move's range. Standing guard encourages
+throws and lows; crouching discourages throws; visible recovery encourages quick
+punishment; launched opponents invite jab-string follow-ups. Recent choices receive
+less weight, so the CPU does not cycle a fixed list or repeat its longest move.
+It guards in finite intervals, avoids retreating into known ring edges or walls,
+gets up through ordinary inputs, and turns before
+attacking when caught back-facing. Native command acceptance, recovery, hitboxes,
+throw pairing and damage remain authoritative. `--report` includes `cpu_decisions`
+for checking policy activity alongside actual hits, blocks, throws and motions.
+The seed is fixed for reproducible demonstrations; this is not frame-perfect defense.
+For Paul, Akira, Jin, Jacky, T4 Hwoarang, T4 Nina, Goh and Sarah it rotates through six command sequences per fighter, closes
+to striking range, leaves recovery intervals and sometimes guards. Directional
+inputs follow the opponent when the fighters exchange sides. A hit interruption
+clears the pending sequence. Other fighters use basic punch/kick/low inputs.
+
+| Fighter | Exhibition commands |
+| --- | --- |
+| Paul | `qcf+2`, `d/f+2`, `d+4`, `qcb+4`, `u/f+4`, `1,2` |
+| Akira | `214P`, `46P`, `2K`, `K+G`, `43P`, `P,P` |
+| Jin | `f,n,d,d/f+2`, `d/f+1`, `d+4`, `b+2,1`, `u/f+4`, `1,2,3` |
+| Jacky | `6P`, `4K`, `2K`, `K+G`, `6P+K`, `P,P,K` |
+| T4 Hwoarang | `3,3,3,3`, `4,4,4,3`, `d+3,4`, `2+4`, `d/f+2`, `f+4`, `d+4`, `u/f+4`, `1,2` |
+| Goh | `P+G`, `4P+G`, `3P+G`, `6P`, `3P`, `4P`, `2K`, `6K`, `P,P` |
+| T4 Nina | `d/f+2`, `f+1+2`, `d+4`, `b+4`, `u/f+4`, `1,2` |
+| Sarah | `6P`, `P+K`, `4K`, `2K`, `K+G`, `P,P,K` |
+
+VF4 directions use relative numpad notation (`6` forward, `4` back, `2` down).
+These are actual pad sequences passed to each game's command decoder; the AI
+does not force animations or damage. Manual controls already reach these moves.
+The report's `attacks_observed` lists the actual active motions, including
+whiffs, so a requested special that failed to come out is not counted.
+
+P1 uses WASD and U/I/O/P for directions and Tekken 1/2/3/4. P2 uses the arrows
+and J/K/L for VF4 guard/punch/kick. Space pauses; Enter restarts the match;
+Escape exits. Losing window focus pauses and releases held keys.
+
+The route is CLI-only and offline. It does not change the selected main game or
+write progression records. The first seat must be TTT or T4 and the second VF4. Fighter
+names/costumes use `ttt:NAME[:COSTUME]`; T4 uses `t4:NAME` (first costume), and VF4 uses the converted fighter code.
+Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, or `vf4:NAME/CODE`.
+
+```
+openkumite --assets ROOT --mode crossover --player ttt:jin \
+  --opponent vf4:JAK --stage vf4:aquarium --ai 1,2
+```
+
+VF4 arenas share the standalone renderer's geometry, stage and fighter lighting,
+fog, shadows and animated textures, with their own music. Both fighters sweep
+against the original collision polygons and stand on the stage's floor height.
+Open edges and low-fence gaps now share ring-out judging for both games. A ring-out
+awards the round without clearing the loser’s health, plays the ring-out announcement,
+and continues through replay and the winner’s native celebration. Rome’s breakable
+panels rebound the first knockdown inside, then allow passage through that opening.
+Broken panels are shown during live play and replay, and reset each round. Foreign
+fighters retain their own falling motions while the shared floor lowers outside the ring.
+
+For the requested T4 Hwoarang / VF4 Goh demonstration on TTT Jin-B:
+
+```
+openkumite --assets ROOT --mode crossover --player t4:hwoarang \
+  --opponent vf4:JDK --stage ttt:jin-b --music t3:jin --ai 1,2
+```
+
+Goh's converted code is `JDK`. `--music t3:jin` selects Jin's arranged Tekken 3
+stage track from the HUD asset pack. Hwoarang runs the T4 move-list controller and
+renders the T4 rig, fingers and attachment physics; he does not use TTT moves.
+
+For T4 Nina versus Sarah on VF4's enclosed Arena, with the arena's own music:
+
+```
+openkumite --assets ROOT --mode crossover --player t4:nina \
+  --opponent vf4:SAR --stage vf4:ARE --ai 1,2
+```
+
+T4 fighters retain their native local simulation height while their models and
+contact volumes are placed on the VF4 stage floor, including raised platforms.
+
+## Crossover rules
+
+Both controllers retain their own command recognition, move timing and animation
+rig. A shared 60 Hz match resolves swept strike volumes against the other rig,
+normalizes damage against each game's full health, applies high/mid/low guard
+rules and counter damage, and owns the clock, score, body separation and T4 wall
+and floor constraints, or the selected VF4 arena's collision planes. The match
+uses native body push spheres to separate overlapping poses, in addition to a
+minimum root distance. Attacking VF4 spheres are excluded from body push, and
+standing fighters give space to a grounded fighter getting up. The camera
+tracks the fighters together and removes foreground scenery from their sightlines
+on both kinds of arena. There are no ring-outs on these T4 arenas.
+
+Reaction selection across the two games is experimental: an external hit maps to
+a native reaction family. Tekken reactions use their native pushback curves; VF4
+uses its reaction launch overrides, character weight, gravity and landing/get-up
+controller. Counter-hit knockdowns and recovery read the source attack data. This is not a claim
+that the two original games have equivalent balance or physics. Standing throws use native grab windows, paired motions, damage frames and escape commands. The authored victim pose is retargeted onto the opposing fighter while preserving its proportions; it returns to its own knockdown/get-up controller on release. VF4 P/K map to Tekken 1/2 for throw escapes; Tekken 1+3 or 2+3 map to VF4 P+G. The exhibition AI also attempts native throws. Ground/crouching grabs, reversals, tag partners, projectiles and original CPU AI remain outside this experiment.
+The finish uses T3's result call policy and announcer, 90 live KO frames and a
+half-speed replay, including the T4 costume attachment state captured on each
+frame. Round resets also reset those attachments. The winner then plays its own TTT/T4/VF4 victory motion and
+winner camera. Paired T4 victories retain the authored result-entry options and
+reaction-record partner: Hwoarang’s sitting victory drives both synchronized
+222-frame motions, retargets the opponent role onto the VF4 fighter, keeps that
+fighter visible, and advances the original camera and sound commands. VF4
+retargeting keeps its procedural spine bend; paired celebrations fit the
+winner’s seat and legs against the opponent’s posed mesh, with foot placement
+and a continuous knee bend. These presentation contacts do not change combat
+hitboxes, damage, or the authored animation clocks. Completed
+VF4 KO collapses hold their final authored pose rather than blending into a
+recoverable ground idle with a different body heading. Replay camera framing remains shared, rather than reproducing
+every original replay camera variant. Hit, guard, heavy-hit and landing effects use the existing TTT particle
+paths, atlases, character sheets and hit lighting. The HUD uses Tekken 3's
+life bars, draining trails, timer digits, round gems, name plates and round text. Move audio uses the existing converted sound data. VF4 motion voice events resolve through
+the fighter’s own voice bank or streamed line; T4 voice lines use the corrected 0x28-byte
+converter rows and native random attack/damage voice choices. Captures include both fighters’ voices. Paused controllers clear their sound events during paired actions, preventing repeated samples during VF4 throws. Foreign non-launching hits cannot
+activate T4’s counter-window float. Complete cross-game impact mapping remains follow-up work. Browser and Android have no crossover
+launcher in this milestone.
+
+Validated on macOS with Paul/Akira on Statue and Jin/Jacky on Aquarium. The owned-pack
+test exercises strikes and guards in both directions, neutral Tekken guard, a KO
+from actual strikes, wall containment, timeout scoring and rematch. It also checks launch/landing/get-up, native victory playback, and T4 command
+timing against the regular T4 controller, T4 victory-pose retention, and a complete
+Nina/Sarah match on a raised VF4 floor. Replay poses are checked against their
+live frames, including costume attachments. Boundary tests cover open edges, New York gaps,
+closed walls, Rome’s break/recovery/opening sequence, preserved health and round reset. It checks
+each exhibition command on both screen sides against its expected native motion,
+and checks that autonomous play uses varied attacks from both fighters. The sparring
+demo is not a test of complete move-list accuracy.
+
+## Fighter size
+
+The adapters share metres. TTT simulation positions are divided by 1000;
+VF4 converted models, rig and motion channels already use metres. T4 needs
+an additional standing-skeleton calibration when crossing into this space.
+Standalone T4 and the converted packs keep their native authored units.
+
+The original manuals give [Paul 187 cm](https://db.hfsplay.fr/files/2019/09/03/Tekken_Tag_Tournament_BDjFYry.pdf#page=15)
+and [Akira 180 cm](https://db.hfsplay.fr/files/2019/09/02/Virtua_Fighter_4_-_Evolution_WpvqV87.pdf#page=13).
+The owned packs measure 1.867037 m for Paul's standing opaque body (sole to
+crown, excluding the separate alpha hair layer) and 1.799978 m for Akira
+(sole to the top of `o_face`). This agrees within 3 mm with their profiles;
+their body-height ratio is 1.0372 versus the reference 1.0389.
+
+Do not normalize a fighting-pose bounding box to the profile height: that would
+enlarge bent-knee fighters and change their reach. At the initial neutral pose,
+the full mesh tops are 1.813 m for Paul and 1.667 m for Akira. Paul's hair layer,
+Akira's headband and their different knee/spine poses make that silhouette gap
+larger than their 7 cm profile difference. The owned-pack test checks the standing
+body measurements and live skeleton scale across movement and strikes. It does
+not claim that every fighter/costume has been calibrated.
+
+T4 Hwoarang exposed a separate mismatch: his standing head-to-ankle span is
+1.524220 m at the old conversion, versus 1.442000 m for the same TTT fighter.
+The crossover now derives a fixed ratio from these bind skeleton landmarks
+(head and both ankles): 0.946058 for Hwoarang, about a 5.4% reduction. This
+excludes hair and shoes and never resizes a fighter according to a crouched pose.
+The matching TTT roster entry is already required by the experimental T4
+crossover loader. Missing or implausible landmarks retain native units.
+
+This ratio applies at the T4 adapter boundary to rendering, attack/defense/body
+volumes, movement, incoming force limits, throw placement and retargeting,
+entrance/throw/victory cameras, floor sampling and replay. The shared stage
+geometry and VF4 fighter keep their existing metre coordinates. Owned tests
+cover Hwoarang/Goh and Nina/Sarah, including a translated raised floor, contact
+volumes, native command timing and paired throws. The capture report records
+`t4_body_scale` so videos can be traced to their actual calibration.
+
+Foreign grapple poses also solve T4 procedural shoulder, elbow and wrist helpers
+after retargeting and during the return to native motion. Without that solve,
+forearm skin retained the upper arm's direction while its elbow bent; the owned
+regression checks both forearms throughout Goh's three throw commands.
+
+## Repeatable captures
+
+```
+# Simulate, then save one rendered frame and match statistics.
+openkumite --assets ROOT --mode crossover --ai 1,2 \
+  --frames 600 --shot crossover.png --report crossover.json
+
+# Render a 30-second, 60 FPS MP4 with captured audio.
+openkumite --assets ROOT --mode crossover --ai 1,2 \
+  --frames 1800 --video crossover.mp4 --size 1280x720 --report crossover.json
+```
+
+`--round-time SECONDS` (1–600, default 60) and `--rounds WINS` (1–9, default 2)
+set match length. `--quit-after FRAMES` stops a windowed session after simulation
+frames; paused time does not count. `--mute` disables audio.
+
+Scripted pads override the AI for that seat. P1 accepts the existing Tekken
+`--p1` syntax. P2 accepts `--p2 'n*60,p,n*29,k,n*90'`: `l/r/u/d/g/p/k`, `+`
+for simultaneous buttons, and `*N` to repeat. The final scripted pad remains held;
+end with `n` to release it. `--positions x1,z1,x2,z2` overrides spawns in metres
+and rejects positions outside the T4 walk grid or the VF4 arena's walls.
+
+The owned-pack integration test is opt-in:
+
+```
+OK_CROSSOVER_ROOT=ROOT cargo test --release -p kumite_game --test mixed_match -- --ignored --nocapture
+```
+
+Time-up results skip the KO replay. A decisive time-up shows the losing fighter's native defeat motion with the existing non-KO result camera, then starts the winner's native pose and camera from their first frame. Raised floors offset the result camera. A tied time-up keeps both native stances animated, calls DRAW, and starts another round without awarding a win. Paired-pose overrides are cleared before results.
+
+When `--ai` is enabled for a seat, its `--p1`/`--p2` script is a finite input prefix; AI resumes after it ends. Without AI, scripts keep their final input held. This permits repeatable native-command openings followed by autonomous exhibitions.
+
+Before the first round, each fighter plays its native entrance alone, with its
+source game's moving camera and voice cues. The VF4 director uses the three
+motion/camera alternatives exported from `SLUS_206.16` at `0x5703a0`; T4 uses its
+converted `intro` move chains and camera tracks, and TTT its round-start alias
+and team camera. The round clock, input scripts and exhibition AI wait for the
+entrances and READY sequence. Later rounds go straight to READY. `--no-intros`
+skips the entrances for short diagnostics.
+
+Throw retargeting decodes the authored **partner's** costume rig. VF4 costumes
+can have different joint orders even for the same fighter; using the attacker's
+rig for the victim palette turned Goh's pelvis into a thigh helper and inverted
+the receiving fighter. The regression checks the victim's pelvis and torso
+through the grip, roll, landing and recovery in both facing directions.
+
+Rear contacts preserve VF4's native rear-reaction heading and airborne facing. T4
+classifies the foreign opponent's current side before its normal throw cancel walk,
+allowing the authored rear throw instead of reusing the front-throw branch. Owned-pack
+tests cover strikes and grabs from both screen sides at several close distances.
+
+Evolution CTRL back-facing tests read F+0x1d0 (confirmed in SLUS-20616
+`rob_info_sub`, 0x20e278–0x20e298); the earlier-layout F+0x1ec alias remains
+supported. Mapping the Evolution field lets forward taps select the converted
+`VFX_TA_DTURN` instead of repeatedly dashing with the fighter facing away.
+
+Paired actions now drive the source game's camera: T4's event director,
+TTT's throw director, and VF4's pelvis tracking or authored throw curves.
+VF4 requires converter pack format 11 for authored cuts. Camera poses are
+saved with replay frames, and the view eases back over 12 frames after
+release along an orbit that preserves camera distance. Crossing fighters
+exchange screen sides without forcing the normal camera through a half-turn.
+Native T4 camera coordinates already include the foreign arena floor; it must
+not be added twice. TTT camera samples use a local floor and translate the
+finished shot once, so ground anchors and body samples stay consistent. Owned-pack tests cover all three source
+directors and a raised VF4 arena. The VF4 camera sampler is also compared
+against live PS2 eye, target, FOV and roll values from Goh's rear throw.
+
+T4 reinitializes its dormant fight-camera state on the current paired actors
+when a crossover grab links. This prevents a throw after a long walk from
+starting at the previous throw's location. A regression compares every shot
+before and after translating both fighters five metres across the arena.
+
+After the entrances, READY advances both fighters' native preparation poses
+instead of freezing them. T4 uses the converted round-call control time
+(151 frames), VF4 keeps its standing animation active, and TTT plays its short
+round-start alias through to recovery. Controls, hit resolution, input-script
+positions, the CPU and the round clock wait until preparation finishes.
+Native preparation sound cues remain enabled.
+
+T4 facial animation requires converter pack format 14 (`faces` in each fighter
+JSON), or its `refresh_faces DISC PACK/assets` example. The Rust controller
+plays the original expression commands and independent facial tracks during
+entrances, fights and celebrations. Blinking and face state are retained in
+replay snapshots, and the same path also applies in native T4 matches.
+
+Foreign strike force is separate from health damage and reaction selection.
+VF4 exports horizontal impulse ceilings derived from attack class energy at a
+shared 70 kg reference mass. Standing/block slides use VF4's friction; launch
+travel uses its class angle/energy, capped at 1.2 m for crossover balance. TTT
+pushback and air drift share one displacement budget; T4 applies it to native
+pushback. Damage, vertical launch trajectories and authored throws are unchanged.
+These limits are a crossover balance policy, not a claim of identical physics
+between games. Native same-game fights have no foreign impulse limit.
+
+A lethal foreign strike retains its hit-reaction category. In T4, a normal
+punch follows the native reaction's health-zero cancel into the KO collapse;
+zero health must not select an unrelated knockdown attack and upward tumble.
+The regression tracks actual hip height throughout Goh's finishing punch,
+including normal and counter hits, rather than relying only on the air flag.
+
+The exhibition CPU gives Goh a grappling preference: P+G, 4P+G and 3P+G,
+closing after observed standing blocks and maintaining close range. Hwoarang
+prefers Machine Gun Kicks (3,3,3,3), Blizzard Kicks (4,4,4,3), and Smash Low
+Right (d+3,4), with input holds and gaps from T4's command-list demonstrations.
+Native hit, recovery and throw rules still decide whether they connect; delayed
+observations, defense and repetition penalties remain in effect. Owned-pack
+tests verify the complete kick sequences, distinct linked throws, and actual
+CPU match outcomes rather than counting only requested commands.

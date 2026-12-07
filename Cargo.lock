@@ -2789,6 +2789,7 @@ dependencies = [
  "kumite_fs",
  "kumite_packs",
  "kumite_sim",
+ "kumite_vf4",
  "libm",
  "log",
  "ok_converter_common",
@@ -2859,6 +2860,7 @@ dependencies = [
  "anyhow",
  "glam",
  "kumite_fs",
+ "kumite_sim",
  "libm",
  "ok_vf4_converter",
  "serde",
@@ -3954,7 +3956,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken4_converter?branch=main#35329b538dffd060d34fe4d1a7f954b0769874cb"
+source = "git+https://github.com/openkumite/ok_tekken4_converter?rev=fa9c14532a29d3539ccad31979b9e330d18c0626#fa9c14532a29d3539ccad31979b9e330d18c0626"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -3983,7 +3985,7 @@ dependencies = [
 [[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_vf4_converter?rev=aa6ea498fb654c511c4b06d401b5740549eab65c#aa6ea498fb654c511c4b06d401b5740549eab65c"
+source = "git+https://github.com/openkumite/ok_vf4_converter?rev=43de1d6767fd346fb076205736d57b2ab4655199#43de1d6767fd346fb076205736d57b2ab4655199"
 dependencies = [
  "anyhow",
  "encoding_rs",

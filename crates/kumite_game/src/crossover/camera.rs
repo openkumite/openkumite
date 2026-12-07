@@ -1,0 +1,126 @@
+//! Source-game cameras during paired actions; saved with the replay poses.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActionCamera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub roll: f32,
+    /// Vertical field of view in radians.
+    pub fov: f32,
+    pub weight: f32,
+}
+
+impl ActionCamera {
+    /// Return around the subjects, never through them when two directors are
+    /// on opposite sides of the ring. Preserve each endpoint's framing.
+    pub fn blend_from(self, eye: Vec3, target: Vec3, fov: f32) -> Self {
+        if self.weight >= 1.0 {
+            return self;
+        }
+        let w = self.weight.clamp(0.0, 1.0);
+        let w = w * w * (3.0 - 2.0 * w);
+        let (a, b) = (eye - target, self.eye - self.target);
+        let yaw = a.x.atan2(a.z);
+        let turn = (b.x.atan2(b.z) - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let yaw = yaw + turn * w;
+        let radius = a.with_y(0.0).length() * (1.0 - w) + b.with_y(0.0).length() * w;
+        let target = target.lerp(self.target, w);
+        Self { eye: target + Vec3::new(yaw.sin() * radius, a.y + (b.y - a.y) * w, yaw.cos() * radius), target, roll: self.roll * w, fov: fov + (self.fov - fov) * w, weight: 1.0 }
+    }
+}
+
+pub(super) fn vf_subjects(setup: &Setup, fight: &Fight) -> [Vec3; 2] {
+    std::array::from_fn(|i| {
+        let pose = setup.pose(i, &fight.f[i]);
+        setup.fighters[i].joints.iter().position(|j| j.name == "k_kosi").and_then(|n| pose.get(n)).map_or(fight.f[i].pos + Vec3::Y, |m| m.w_axis.truncate())
+    })
+}
+
+impl Match {
+    pub(super) fn new_grapple_camera(&self) -> kumite_vf4::camera::Camera {
+        let [a, b] = vf_subjects(&self.setup, &self.virtua);
+        let [a, b] = if (b - a).dot(self.screen_right) >= 0.0 { [a, b] } else { [b, a] };
+        kumite_vf4::camera::Camera::new(a, b, [a.y, b.y], self.setup.stage.floor_y)
+    }
+
+    pub(super) fn step_grapple_camera(&mut self) {
+        let Some(pair) = self.pair.as_ref() else {
+            // The source directors return to different normal fight views. Ease
+            // the crossover's return, keeping the captured pose/camera in sync.
+            if let Some(camera) = &mut self.action_camera {
+                camera.weight -= 1.0 / 12.0;
+                if camera.weight <= 0.0 {
+                    self.action_camera = None;
+                }
+            }
+            return;
+        };
+        let mut shot = match pair.source {
+            grapple::Source::Tekken => {
+                let (eye, target, fov) = if let Some(t) = &self.t4 {
+                    let (e, a, fov) = t.crossover_camera();
+                    (e, a, fov.unwrap_or(40f32.to_radians()))
+                } else {
+                    let (eye, forward, fov) = crate::view_camera(&self.tekken.camera.view);
+                    (eye + Vec3::Y * self.setup.stage.floor_y, eye + forward + Vec3::Y * self.setup.stage.floor_y, fov)
+                };
+                ActionCamera { eye, target, fov, roll: 0.0, weight: 1.0 }
+            }
+            grapple::Source::Virtua => {
+                let subjects = vf_subjects(&self.setup, &self.virtua);
+                let Some(pair) = &mut self.pair else { return };
+                let native = &mut pair.camera;
+                native.step(subjects[0], subjects[1], subjects.map(|p| p.y), self.setup.stage.floor_y, 0.1);
+                let mut shot = ActionCamera { eye: native.eye, target: native.target, fov: native.fov.to_radians(), roll: 0.0, weight: 1.0 };
+                for i in 0..2 {
+                    let f = &self.virtua.f[i];
+                    let Some(info) = self.setup.info(i, &f.mot.name) else { continue };
+                    let frame = (f.mot.f - 1.0).max(0.0);
+                    let Some(event) = info.cameras.iter().rev().find(|e| e.frame as f32 <= frame) else { continue };
+                    if event.camera < 0 || event.bank != 1 {
+                        continue;
+                    }
+                    // pp_si_camera chooses the left/right curve with playback
+                    // mirror, the actor's flags and the partner's preceding
+                    // frame flags (rob_mk_old, F+0x570+0x24).
+                    let partner_turn = pair.previous_flags[1 - i] & 0x400000 != 0;
+                    let parity = f.mot.mirror ^ (info.flags & 0x400000 != 0 && partner_turn);
+                    let right = (subjects[i] - subjects[1 - i]).dot((native.target - native.eye).cross(Vec3::Y)) > 0.0;
+                    let key = (i, info.id, event.frame);
+                    let index = match pair.camera_request {
+                        Some((actor, motion, frame, index)) if (actor, motion, frame) == key => index,
+                        _ => {
+                            let index = event.camera as usize * 2 + usize::from(right == parity);
+                            pair.camera_request = Some((i, info.id, event.frame, index));
+                            index
+                        }
+                    };
+                    if let Some((eye, target, roll, fov)) = self.setup.cameras.grapple(index, frame, self.setup.model_transform(i, f), f.mot.mirror, self.setup.stage.floor_y) {
+                        shot = ActionCamera { eye, target, roll, fov: fov.to_radians(), weight: 1.0 };
+                    }
+                }
+                shot
+            }
+        };
+        // A foreign floor must not put the source camera beneath the arena.
+        shot.eye.y = shot.eye.y.max(self.setup.stage.floor_y + 0.2);
+        self.screen_right = (shot.target - shot.eye).cross(Vec3::Y).normalize_or(self.screen_right);
+        self.action_camera = Some(shot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn return_from_opposite_side_keeps_camera_outside_the_fighters() {
+        let target = Vec3::Y;
+        for frame in 0..=12 {
+            let shot = ActionCamera { eye: target - Vec3::Z * 4.0, target, fov: 0.7, roll: 0.0, weight: frame as f32 / 12.0 };
+            let blended = shot.blend_from(target + Vec3::Z * 4.0, target, 0.8);
+            assert!((blended.eye.distance(target) - 4.0).abs() < 0.0001);
+            assert!(blended.eye.is_finite());
+        }
+    }
+}

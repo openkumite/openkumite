@@ -252,7 +252,6 @@ impl Audio {
     }
 
     /// The music held (Android: the game in the background) or going on.
-    #[cfg(target_os = "android")]
     pub fn pause(&self, paused: bool) {
         match &self.music {
             Some(p) if paused => p.pause(),

@@ -50,6 +50,8 @@ mod ballview;
 mod blobshadow;
 mod commands;
 mod controls;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod crossover;
 #[cfg(not(target_os = "android"))]
 mod datascreen;
 #[cfg(not(target_arch = "wasm32"))]
@@ -10547,6 +10549,10 @@ pub fn main() -> Result<()> {
         Err(e) if batch || given => return Err(e),
         Err(e) => assetdir::user_place(&env, std::env::consts::OS).ok_or(e)?,
     };
+    #[cfg(not(target_os = "android"))]
+    if args.windows(2).any(|a| a == ["--mode", "crossover"]) {
+        return crossover::run(root, args);
+    }
     let state = packs::activate(&root);
     if state.game == packs::Game::T3 && !state.installed {
         log::warn!("the packs in {} are not installed: Tekken 3 alone", root.display());
@@ -10631,6 +10637,7 @@ Game:
   --mute                       no sound (M toggles it in the game)
 
 Straight into a mode (debugging; past the menus):
+  --mode crossover             experimental TTT/T4 vs VF4; see docs/crossover.md
   --mode NAME                  arcade, vs, practice, time-attack, survival, ball, force, tag-free, tag-teams,
                                tag-arcade, levels; ttt-vs: Tekken Tag's VS (--fighters A,B,C,D: A & C vs B & D);
                                ttt-arcade: Tekken Tag's ARCADE (--player & --opponent the pair)

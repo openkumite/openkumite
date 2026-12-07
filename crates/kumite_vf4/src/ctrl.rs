@@ -173,7 +173,10 @@ impl View {
             }
             0x10c => u32::from(self.throw_hit),
             0x197 => c197,
-            0x1ec => u32::from(self.back_turned),
+            // Evolution rob_info_sub (SLUS-20616 0x20e278..0x20e298)
+            // writes the back-facing flag to +0x1d0. Converted CTRL scripts
+            // test this before VFX_TA_DTURN; +0x1ec is the earlier layout.
+            0x1d0 | 0x1ec => u32::from(self.back_turned),
             // (Evolution's motion fields: F+0x2d4 hit_start, 0x2d6 hit_end, 0x2d8 recovery_end)
             0x2ea | 0x2d4 => self.hit_start as u32,
             0x2d6 => self.hit_end as u32,
