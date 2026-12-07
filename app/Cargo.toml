@@ -27,8 +27,8 @@ serde.workspace = true
 serde_json.workspace = true
 kumite_game.workspace = true
 # (its own fonts for the debug panel and the Game data screen: no longer on by default)
-egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui-wgpu = "0.37"
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-wgpu = "0.38"
 web-time = "1"
 zune-jpeg = "0.5"
 zune-core = "0.5"
@@ -44,7 +44,7 @@ futures = "0.3"
 # (matchbox's signalling runs on tokio: its loop is polled inside async-compat's tokio context)
 async-compat = "0.2"
 env_logger.workspace = true
-egui-winit = "0.37"
+egui-winit = "0.38"
 rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "wav"] }
 # replays to video (video.rs): AV1 (rav1e), Opus (pure Rust), MP4 (muxide). rav1e's assembly on ARM only: x86's
 # needs nasm to build
@@ -74,7 +74,7 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
 # a window of its own, no console beside it; a terminal that started it gets its output (main.rs)
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 # (not Windows: MSVC's cl does not take rav1e's .S assembly, and the release's Windows ARM64 build failed on it)
 [target.'cfg(all(target_arch = "aarch64", not(any(target_os = "android", target_os = "windows"))))'.dependencies]

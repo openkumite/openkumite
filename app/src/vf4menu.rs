@@ -169,12 +169,12 @@ impl Front {
                     if additive {
                         // The PS2 uses an additive RGB sprite, not its opaque
                         // atlas alpha. Store that blend in the texture itself.
-                        for pixel in &mut img.pixels {
+                        for pixel in img.pixels_mut() {
                             *pixel = crate::art::additive(*pixel);
                         }
                     }
                     if brightness != 1.0 {
-                        for p in &mut img.pixels {
+                        for p in img.pixels_mut() {
                             let rgb = [p.r(), p.g(), p.b()].map(|v| (v as f32 * brightness).min(255.0) as u8);
                             *p = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], p.a());
                         }
@@ -201,7 +201,7 @@ impl Front {
                 src.swap(axis, axis + 2);
             }
         }
-        let [w, h] = t.size().map(|v| v as f32);
+        let [w, h] = t.resolution().map(|v| v as f32);
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         ctx.layer_painter(egui::LayerId::background()).with_clip_rect(screen).image(
@@ -595,9 +595,10 @@ impl Front {
             .entry(key.clone())
             .or_insert_with(|| {
                 let mut image = crate::art::load_png(&root.join("ui/dsp_mainsel/ring.png")).ok()?;
-                for (index, pixel) in image.pixels.iter_mut().enumerate() {
-                    let x = (index % image.size[0]) as f32 + 0.5 - 128.0;
-                    let y = (index / image.size[0]) as f32 + 0.5 - 128.0;
+                let width = image.resolution()[0];
+                for (index, pixel) in image.pixels_mut().iter_mut().enumerate() {
+                    let x = (index % width) as f32 + 0.5 - 128.0;
+                    let y = (index / width) as f32 + 0.5 - 128.0;
                     if (0..gaps).any(|gap| {
                         let (sin, cos) = (gap as f32 * std::f32::consts::TAU / gaps as f32).sin_cos();
                         x * cos + y * sin >= 0.0 && (-x * sin + y * cos).abs() <= 16.0

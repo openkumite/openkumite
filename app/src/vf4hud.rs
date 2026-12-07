@@ -137,7 +137,7 @@ impl Hud {
         let at = |x: f32, y: f32| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         let mut put = |hud: &mut Self, file: &str, uv: [f32; 4], xy: [f32; 4], alpha: f32| {
             let Some(t) = hud.texture(ctx, file) else { return };
-            let [w, h] = t.size().map(|s| s.max(1) as f32);
+            let [w, h] = t.resolution().map(|s| s.max(1) as f32);
             let (a, b) = (at(xy[0], xy[1]), at(xy[2], xy[3]));
             // (a mirrored cel: its corners the other way round)
             let rect = Rect::from_two_pos(a, b);
@@ -272,7 +272,7 @@ impl Hud {
         let painter = ctx.layer_painter(egui::LayerId::background());
         let mut put = |file: &str, uv: [f32; 4], xy: [f32; 4], color| {
             let Some(tex) = self.texture(ctx, file) else { return };
-            let [w, h] = tex.size().map(|v| v as f32);
+            let [w, h] = tex.resolution().map(|v| v as f32);
             painter.image(tex.id(), Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])), Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
         };
         for (side, id) in char_ids.into_iter().enumerate() {
