@@ -27,6 +27,8 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    env:
+      XDG_RUNTIME_DIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,7 +48,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      # Headless render regressions need a Vulkan adapter; Mesa provides a CPU implementation.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
         if: steps.docs.outputs.only != 'true'
       - uses: taiki-e/install-action@v2
         if: steps.docs.outputs.only != 'true'
