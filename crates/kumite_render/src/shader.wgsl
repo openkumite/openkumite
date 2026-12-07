@@ -1,6 +1,7 @@
 // OpenKumite shaders. Positions are in the converted assets' space (metres, y up).
 
 struct Globals {
+    reflection_clip: vec4<f32>,
     view_proj: mat4x4<f32>,
     sky_view_proj: mat4x4<f32>,
     floor: mat4x4<f32>,
@@ -66,6 +67,12 @@ struct Globals {
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 @group(2) @binding(0) var<uniform> bones: array<mat4x4<f32>, 161>;
+struct ModelLight {
+    ambient: vec4<f32>, // w: override enabled
+    lights: array<vec4<f32>, 6>, // toward, colour for each light
+    shadow: vec4<f32>, // projected x/y, z/y; w: override enabled
+};
+@group(2) @binding(1) var<uniform> model_light: ModelLight;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -84,6 +91,7 @@ struct VsOut {
     @location(7) @interpolate(linear) shade: f32,
     // A skinned material's minimum alpha for writing depth in its blended pass.
     @location(8) @interpolate(flat) alpha_depth: f32,
+    @location(9) @interpolate(flat) single_sided: u32,
 };
 
 // Standard 4-joint linear blend skinning. Tekken Tag's fighters (its three lights) lit per vertex as its VU0
@@ -101,6 +109,14 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     o.color = vec4(1.0);
     o.world = p;
     o.normal = (skin * vec4(normal, 0.0)).xyz;
+    if (look.y > 5.5 && look.y < 6.5) {
+        // VF4's cmd_prim_mater enables hemisphere texgen for material
+        // bits 4/8. set_rob_disp_env cancels the view transform and swaps
+        // Y/Z (matXY2XZ), so its coordinates come from the world normal.
+        // The stored mesh UVs are not used for Dural's chrome surface.
+        o.uv = 0.5 * (vec2(1.0) + normalize(o.normal).xz);
+    }
+    if (look.y > 4.5 && look.x < 0.0) { o.single_sided = select(1u, 2u, determinant(g.view_proj) > 0.0); }
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
         o.color = vec4(ttt_light(o, look), 1.0);
@@ -143,6 +159,13 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
         // Virtua Fighter 4's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
         // infinite light on the normalised normal
         let m = normalize(n);
+        if (model_light.ambient.w > 0.5) {
+            var light = model_light.ambient.rgb * look.z;
+            for (var i = 0u; i < 3u; i++) {
+                light += model_light.lights[i * 2u + 1u].rgb * max(0.0, dot(m, model_light.lights[i * 2u].xyz));
+            }
+            return min(light, cap);
+        }
         return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)) + g.lights[3].rgb * max(0.0, dot(m, g.lights[2].xyz)), cap);
     }
     if (mode > 3.5) { return min(g.key_color.rgb * s, cap); }
@@ -175,7 +198,8 @@ fn shadow_vertex(pos: vec3<f32>, uv: vec2<f32>, joints: vec4<u32>, weights: vec4
              + weights.z * bones[joints.z] + weights.w * bones[joints.w];
     var p = (skin * vec4(pos, 1.0)).xyz;
     let h = p.y - g.shadow.z;
-    p = vec3(p.x - h * g.shadow.x, g.shadow.z + 0.003, p.z - h * g.shadow.y);
+    let shadow = select(g.shadow.xy, model_light.shadow.xy, model_light.shadow.w > 0.5);
+    p = vec3(p.x - h * shadow.x, g.shadow.z + 0.003, p.z - h * shadow.y);
     var o: VsOut;
     o.clip = g.view_proj * vec4(p, 1.0);
     o.uv = uv;
@@ -473,7 +497,8 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
         o.color.a *= 1.0 - 1.0 / (1.0 + 0.1 * dot(delta, delta));
     }
     o.world = p;
-    o.normal = vec3(0.0);
+    o.normal = normal.xyz;
+    o.env = cell;
     // Tekken 3's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
     let k = clamp(vec2<i32>(round(vec2(p.x - g.floor_grid.x, g.floor_grid.y - p.z) / max(g.floor_grid.z, 0.001))) + 5, vec2(0), vec2(10));
     let n = u32(k.y * 11 + k.x);
@@ -577,6 +602,7 @@ fn static_texel(i: VsOut) -> vec4<f32> {
 // Walls between the camera and the fight are cut away: above the floor (the lower fighter's), inside a 2 m tube around the line from the
 // camera to either fighter's chest, and nearer the camera than that fighter by more than the margin
 fn cut_away(p: vec3<f32>) -> bool {
+    if (dot(g.reflection_clip.xyz, g.reflection_clip.xyz) > 0.5 && dot(vec4(p, 1.0), g.reflection_clip) < 0.0) { return true; }
     if (g.cutaway.w <= 0.0 || p.y <= min(g.cutaway.y, g.cutaway2.y) + 0.05) { return false; }
     if (in_tube(p, g.cutaway.xyz, g.cutaway.w) || in_tube(p, g.cutaway2.xyz, g.cutaway.w)) { return true; }
     // the camera raised over the walls: everything nearer than the nearer fighter goes
@@ -596,8 +622,9 @@ fn in_tube(p: vec3<f32>, fighter: vec3<f32>, margin: f32) -> bool {
 // Characters: flat per-face normal from screen derivatives, one key light plus ambient
 // (the engine lights per vertex with NCCS/NCCT; this is a stand-in until normals are ported).
 @fragment
-fn fs_lit(i: VsOut) -> @location(0) vec4<f32> {
+fn fs_lit(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let t = fighter_texel(i);
+    cloth_face(i, front);
     let a = cut(t.a);
     return vec4(lit(i, t.rgb), a);
 }
@@ -628,22 +655,31 @@ fn alpha_test(t: vec4<f32>, z: bool, threshold: f32) -> vec4<f32> {
 }
 
 @fragment
-fn fs_lit_blend(i: VsOut) -> @location(0) vec4<f32> { return blended(i, false); }
+fn fs_lit_blend(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = blended(i, false); cloth_face(i, front); return value; }
 @fragment
-fn fs_lit_blend_z(i: VsOut) -> @location(0) vec4<f32> { return blended(i, true); }
+fn fs_lit_blend_z(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = blended(i, true); cloth_face(i, front); return value; }
 @fragment
-fn fs_lit_shade(i: VsOut) -> @location(0) vec4<f32> { return shaded(i, false); }
+fn fs_lit_shade(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = shaded(i, false); cloth_face(i, front); return value; }
 @fragment
-fn fs_lit_shade_z(i: VsOut) -> @location(0) vec4<f32> { return shaded(i, true); }
+fn fs_lit_shade_z(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = shaded(i, true); cloth_face(i, front); return value; }
 @fragment
-fn fs_lit_add(i: VsOut) -> @location(0) vec4<f32> { return added(i, false); }
+fn fs_lit_add(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = added(i, false); cloth_face(i, front); return value; }
 @fragment
-fn fs_lit_add_z(i: VsOut) -> @location(0) vec4<f32> { return added(i, true); }
+fn fs_lit_add_z(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = added(i, true); cloth_face(i, front); return value; }
+
+// VF4's two material sides of one fabric must not compete for depth.
+fn cloth_face(i: VsOut, front: bool) {
+    // Mirrored projection reverses winding; refraction only clips and does not.
+    let reflected = i.single_sided == 2u;
+    if (i.single_sided != 0u && front == reflected) { discard; }
+}
 
 // A character's texel; an environment map's repeating over its part of the texture.
 // (one sample, outside any branch: browsers reject textureSample in non-uniform control flow)
 fn fighter_texel(i: VsOut) -> vec4<f32> {
-    return texel(i.uv + select(vec2(0.0), fract(i.env.xy) * i.env.zw, i.env.z > 0.0));
+    let t = texel(i.uv + select(vec2(0.0), fract(i.env.xy) * i.env.zw, i.env.z > 0.0));
+    if (dot(g.reflection_clip.xyz, g.reflection_clip.xyz) > 0.5 && dot(vec4(i.world, 1.0), g.reflection_clip) < 0.0) { discard; }
+    return t;
 }
 
 fn lit(i: VsOut, t: vec3<f32>) -> vec3<f32> {
@@ -710,7 +746,12 @@ fn fs_particle_alpha(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_particle_soft_alpha(i: VsOut) -> @location(0) vec4<f32> {
     let t = texel(i.uv);
-    return vec4(t.rgb * i.color.rgb, t.a * i.color.a);
+    var alpha = i.color.a;
+    if (i.env.w < -0.5) {
+        let facing = abs(dot(normalize(i.normal), normalize(g.eye.xyz - i.world)));
+        alpha *= 0.04 + 0.96 * pow(1.0 - facing, 5.0);
+    }
+    return vec4(t.rgb * i.color.rgb, t.a * alpha);
 }
 
 // (the GS's modulate clamps the texel x colour before the blend's FIX: the colour's alpha, 1 but for Tekken 4's)
@@ -754,4 +795,37 @@ fn fs_stage_shade(i: VsOut) -> @location(0) vec4<f32> {
     // the frame times As (ALPHA 0x89), which reaches ~2: the blend adds the frame times the part past 1 (rgb)
     let a = t.a * i.color.a;
     return vec4(vec3(max(a - 1.0, 0.0)), min(a, 1.0));
+}
+
+// Projective coordinates preserve the reflected camera under perspective and
+// window resizing. The receiver's mesh limits the reflection to the surface.
+@fragment
+fn fs_reflection(i: VsOut) -> @location(0) vec4<f32> {
+    var p = i.world;
+    if (i.env.w > 0.5) {
+        let n = normalize(i.normal);
+        p += vec3(n.x, 0.0, n.z) * max(i.world.y - i.env.y, 0.0) * 2.0;
+    }
+    let clip = g.view_proj * vec4(p, 1.0);
+    let uv = clip.xy / clip.w * vec2(0.5, -0.5) + vec2(0.5);
+    let t = textureSample(tex, samp, uv);
+    var alpha = i.color.a;
+    if (i.env.w < -0.5) {
+        let facing = abs(dot(normalize(i.normal), normalize(g.eye.xyz - i.world)));
+        alpha *= 0.04 + 0.96 * pow(1.0 - facing, 5.0);
+    }
+    return vec4(t.rgb * i.color.rgb, t.a * alpha);
+}
+
+// A bounded underwater capture, projected through the current wave normal.
+@fragment
+fn fs_refraction(i: VsOut) -> @location(0) vec4<f32> {
+    let incident = normalize(i.world - g.eye.xyz);
+    let ray = refract(incident, normalize(i.normal), i.env.z);
+    let t = max(i.world.y - i.env.y, 0.0) / max(-ray.y, 0.05);
+    let p = i.world + ray * t;
+    let clip = g.view_proj * vec4(p, 1.0);
+    let uv = clamp(clip.xy / clip.w * vec2(0.5, -0.5) + vec2(0.5), vec2(0.001), vec2(0.999));
+    let texel = textureSample(tex, samp, uv);
+    return vec4(texel.rgb, 1.0);
 }

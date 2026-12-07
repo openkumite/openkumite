@@ -1,4 +1,6 @@
 //! Evolution's menu artwork, laid out in its native 512 x 448 coordinates.
+mod files;
+mod input;
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::Context;
 use anyhow::Result;
@@ -99,7 +101,9 @@ pub struct Front {
     pause_text: Value,
     training_text: Value,
     training_windows: Value,
+    training_sounds: Value,
     training_icons: Value,
+    training_input: Value,
     sky: Value,
     selector: Value,
     personal_text: Value,
@@ -131,7 +135,9 @@ impl Front {
             pause_text,
             training_text: kumite_fs::read(&root.join("ui/text/trn_free.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
             training_windows: modes["free_training"]["windows"].clone(),
+            training_sounds: modes["free_training"]["sounds"].clone(),
             training_icons: modes["free_training"]["command_icons"].clone(),
+            training_input: kumite_fs::read(&root.join("gameplay/command_training.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default()["input_display"].clone(),
             sky,
             selector: modes["selector"].clone(),
             personal_text: kumite_fs::read(&root.join("ui/text/uf_message.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
@@ -163,12 +169,12 @@ impl Front {
                     if additive {
                         // The PS2 uses an additive RGB sprite, not its opaque
                         // atlas alpha. Store that blend in the texture itself.
-                        for pixel in &mut img.pixels {
+                        for pixel in img.pixels_mut() {
                             *pixel = crate::art::additive(*pixel);
                         }
                     }
                     if brightness != 1.0 {
-                        for p in &mut img.pixels {
+                        for p in img.pixels_mut() {
                             let rgb = [p.r(), p.g(), p.b()].map(|v| (v as f32 * brightness).min(255.0) as u8);
                             *p = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], p.a());
                         }
@@ -195,7 +201,7 @@ impl Front {
                 src.swap(axis, axis + 2);
             }
         }
-        let [w, h] = t.size().map(|v| v as f32);
+        let [w, h] = t.resolution().map(|v| v as f32);
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         ctx.layer_painter(egui::LayerId::background()).with_clip_rect(screen).image(
@@ -335,6 +341,13 @@ impl Front {
             let opacity = ((v.cursor.frame as f32 - 5.0) / 25.0).clamp(0.0, 1.0);
             painter.rect_filled(screen, 0.0, Color32::from_black_alpha((opacity * 255.0) as u8));
         }
+    }
+
+    pub fn training_sound(&self, cue: &str) -> Option<PathBuf> {
+        let spec = &self.training_sounds[cue];
+        let bank = spec["bank"].as_str()?;
+        let key = format!("{}_{}", spec["set"].as_u64()?, spec["sequence"].as_u64()?);
+        self.se["banks"][bank]["sequences"][key].as_str().map(|file| self.root.join(file))
     }
 
     pub fn menu_sound(&self, cue: &str) -> Option<PathBuf> {
@@ -582,9 +595,10 @@ impl Front {
             .entry(key.clone())
             .or_insert_with(|| {
                 let mut image = crate::art::load_png(&root.join("ui/dsp_mainsel/ring.png")).ok()?;
-                for (index, pixel) in image.pixels.iter_mut().enumerate() {
-                    let x = (index % image.size[0]) as f32 + 0.5 - 128.0;
-                    let y = (index / image.size[0]) as f32 + 0.5 - 128.0;
+                let width = image.resolution()[0];
+                for (index, pixel) in image.pixels_mut().iter_mut().enumerate() {
+                    let x = (index % width) as f32 + 0.5 - 128.0;
+                    let y = (index / width) as f32 + 0.5 - 128.0;
                     if (0..gaps).any(|gap| {
                         let (sin, cos) = (gap as f32 * std::f32::consts::TAU / gaps as f32).sin_cos();
                         x * cos + y * sin >= 0.0 && (-x * sin + y * cos).abs() <= 16.0
@@ -687,9 +701,140 @@ impl Front {
         }
     }
 
+    /// The native exercise window, move list and demonstrations. Text lookup
+    /// follows CMTR's name order; the practice list follows its record order.
+    pub fn draw_command(&mut self, ctx: &egui::Context, training: &kumite_vf4::command::Training) {
+        use kumite_vf4::command::{bank, Page};
+        let font = format!("waza_str_{}", bank(training.character).unwrap_or("aki"));
+        let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
+        let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let panel = |bounds: [f32; 4]| {
+            painter.rect_filled(Rect::from_min_max(at(bounds[0] + 8.0, bounds[1] + 8.0), at(bounds[2] - 8.0, bounds[3] - 20.0)), 0.0, Color32::from_black_alpha(128));
+        };
+        let text_index = training.commands.text_index(training.current().id);
+        let wide = text_index.is_some_and(|index| {
+            let data = self.font_data(&font);
+            let name = data["strings"][index].as_str().unwrap_or_default();
+            // Retail strlen counts the original Shift-JIS bytes.
+            let long_name = name.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() > 32;
+            let command = data["strings"][index + 1].as_str().unwrap_or_default().to_owned();
+            long_name || command.contains("<BR>") || self.font_width(&font, &command) > 224.0
+        });
+        let center = if wide { 256.0 } else { 160.0 };
+        let bounds = [16.0, 16.0, if wide { 496.0 } else { 304.0 }, 132.0];
+        panel(bounds);
+        self.window(ctx, bounds);
+        if let Some(index) = text_index {
+            self.font_line(ctx, &font, index, [center, 30.0], 0.5, Color32::WHITE);
+            painter.rect_filled(Rect::from_min_max(at(25.0, 58.0), at(bounds[2] - 9.0, 60.0)), 0.0, Color32::WHITE);
+            self.font_line(ctx, &font, index + 1, [center, 68.0], 0.5, Color32::WHITE);
+        }
+        if training.success_frames > 0 {
+            // cmtrOKEfcCtrl: five-frame sine ease from 2.5x, ten-frame
+            // hold, twenty-frame fade. UV group 0 sprite 26 (0x543c60).
+            let age = 35 - training.success_frames.min(35);
+            let (scale, alpha) = if age < 5 {
+                let t = (age as f32 / 5.0 * std::f32::consts::FRAC_PI_2).sin();
+                (2.5 - 1.5 * t, (255.0 * t) as u8)
+            } else if age < 15 {
+                (1.0, 255)
+            } else {
+                (1.0, (255 * (35 - age) / 20) as u8)
+            };
+            let (w, h) = (128.0 * scale, 48.0 * scale);
+            self.image(ctx, "ui/scroll/_tra_com_pkg.png", [128.0, 0.0, 240.0, 48.0], [center + 10.0 - w * 0.5, 56.0 - h * 0.5, center + 10.0 + w * 0.5, 56.0 + h * 0.5], alpha);
+        }
+        let touch = cfg!(target_os = "android");
+        let help = match (training.page, touch) {
+            (Page::Practice, true) => "START: MENU",
+            (Page::Demo, true) => "P / G / START: BACK",
+            (Page::List, true) => "P: DEMO   G: BACK   START: EXIT",
+            (_, true) => "P: OK   G: BACK   START: EXIT",
+            (Page::Practice, false) => "ENTER: MENU",
+            (Page::Demo, false) => "K / J / ENTER: BACK",
+            (Page::List, false) => "K: DEMO   J: BACK   ENTER: EXIT",
+            (_, false) => "K: OK   J: BACK   ENTER: EXIT",
+        };
+        if training.page == Page::Demo {
+            self.image(ctx, "ui/scroll/_tra_free.png", [0.0, 32.0, 112.0, 48.0], [200.0, 200.0, 312.0, 216.0], 255);
+        }
+        if matches!(training.page, Page::Practice | Page::Demo) {
+            self.draw_training_input(ctx, training.input_display, &training.input_history, false);
+        }
+        if training.page == Page::List {
+            let bounds = [16.0, 144.0, 496.0, 400.0];
+            panel(bounds);
+            self.window(ctx, bounds);
+            let first = training.exercise.saturating_sub(1).min(training.commands.entries.len().saturating_sub(3));
+            for (row, exercise) in training.commands.entries.iter().enumerate().skip(first).take(3) {
+                let y = 160.0 + (row - first) as f32 * 68.0;
+                let chosen = row == training.exercise;
+                if chosen {
+                    painter.rect_filled(Rect::from_min_max(at(28.0, y), at(484.0, y + 48.0)), 0.0, Color32::from_white_alpha(170));
+                }
+                if let Some(index) = training.commands.text_index(exercise.id) {
+                    let tint = if chosen { Color32::BLACK } else { Color32::WHITE };
+                    self.font_line(ctx, &font, index, [64.0, y], 0.0, tint);
+                    self.font_line(ctx, &font, index + 1, [470.0, y + 24.0], 1.0, tint);
+                }
+                if training.cleared(row) {
+                    self.image(ctx, "ui/scroll/_tra_com_pkg.png", [48.0, 48.0, 80.0, 72.0], [28.0, y, 60.0, y + 24.0], 255);
+                }
+            }
+        } else if training.page == Page::Menu {
+            let bounds = [16.0, 144.0, 384.0, 310.0];
+            panel(bounds);
+            self.window(ctx, bounds);
+            for (row, index) in [12, 9, 11, 13, 14].into_iter().enumerate() {
+                let y = 160.0 + row as f32 * 22.0;
+                let tint = if row == training.selected { Color32::BLACK } else { Color32::WHITE };
+                if row == training.selected {
+                    painter.rect_filled(Rect::from_min_max(at(28.0, y), at(372.0, y + 24.0)), 0.0, Color32::from_white_alpha(170));
+                }
+                self.font_line(ctx, "trn_command", index, [32.0, y], 0.0, tint);
+                if row == 1 {
+                    self.font_line(ctx, "trn_command", 1 + training.input_display as usize, [356.0, y], 1.0, tint);
+                }
+                if row == 2 {
+                    self.font_line(ctx, "trn_command", if training.locked { 8 } else { 7 }, [356.0, y], 1.0, tint);
+                }
+                if matches!(row, 1 | 2) {
+                    for (edge, sign) in [(280.0, -1.0), (376.0, 1.0)] {
+                        painter.add(egui::Shape::convex_polygon(vec![at(edge, y + 12.0), at(edge - sign * 7.0, y + 3.0), at(edge - sign * 7.0, y + 21.0)], Color32::WHITE, egui::Stroke::NONE));
+                    }
+                }
+            }
+            let bounds = [16.0, 320.0, 384.0, 400.0];
+            panel(bounds);
+            self.window(ctx, bounds);
+            let help = [24, 25, 27, 28, 29][training.selected.min(4)];
+            self.font_line(ctx, "trn_command", help, [32.0, 336.0], 0.0, Color32::WHITE);
+        } else if matches!(training.page, Page::CharacterSelect | Page::MainMenu) {
+            let bounds = [16.0, 144.0, 496.0, 288.0];
+            panel(bounds);
+            self.window(ctx, bounds);
+            let base = if training.page == Page::CharacterSelect { 16 } else { 20 };
+            self.font_line(ctx, "trn_command", base, [256.0, 160.0], 0.5, Color32::WHITE);
+            for row in 0..2 {
+                let y = 204.0 + row as f32 * 22.0;
+                if row == training.selected {
+                    painter.rect_filled(Rect::from_min_max(at(28.0, y), at(484.0, y + 24.0)), 0.0, Color32::from_white_alpha(170));
+                }
+                self.font_line(ctx, "trn_command", base + 2 + row, [256.0, y], 0.5, if row == training.selected { Color32::BLACK } else { Color32::WHITE });
+            }
+        }
+        painter.rect_filled(Rect::from_min_max(at(0.0, 412.0), at(512.0, 448.0)), 0.0, Color32::from_black_alpha(128));
+        // The retail atlas contains only characters used by its own strings;
+        // keyboard help (notably J and /) cannot be drawn with that subset.
+        painter.text(at(486.0, 420.0), egui::Align2::RIGHT_TOP, help, egui::FontId::proportional(screen.height() * 12.0 / 448.0), Color32::WHITE);
+    }
+
     pub fn draw_training(&mut self, ctx: &egui::Context, training: &kumite_vf4::training::Training) {
         use kumite_vf4::training::Page;
         if !training.active() {
+            self.draw_training_input(ctx, training.input_display, &training.input_history, true);
+            self.draw_training_record_status(ctx, &training.recorder);
             return;
         }
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
@@ -698,12 +843,33 @@ impl Front {
         self.training_window(ctx, training, Page::Root, training.root_selected);
         if training.page != Page::Root {
             painter.rect_filled(Rect::from_min_max(at(22.0, 22.0), at(340.0, 286.0)), 0.0, Color32::from_black_alpha(110));
-            self.training_window(ctx, training, training.page, training.selected);
+            let page = if training.page == Page::Files {
+                if training.root_selected == 7 {
+                    Page::RecordLoad
+                } else {
+                    Page::RecordSave
+                }
+            } else {
+                training.page
+            };
+            self.training_window(ctx, training, page, training.selected);
         }
-        painter.rect_filled(Rect::from_min_max(at(30.0, 305.0), at(486.0, 387.0)), 0.0, Color32::from_black_alpha(128));
-        self.window(ctx, [22.0, 297.0, 494.0, 407.0]);
-        let text = self.training_text["strings"][training.help()].as_str().unwrap_or("").to_owned();
-        self.training_text_at(ctx, &text, [38.0, 313.0], 0.0, Color32::WHITE);
+        if !matches!(training.page, Page::Display | Page::RecordConfirm | Page::PlaybackConfirm) {
+            painter.rect_filled(Rect::from_min_max(at(30.0, 305.0), at(486.0, 387.0)), 0.0, Color32::from_black_alpha(128));
+            self.window(ctx, [22.0, 297.0, 494.0, 407.0]);
+            let mut text = self.training_text["strings"][training.help()].as_str().unwrap_or("").to_owned();
+            if matches!(training.page, Page::Record | Page::Playback | Page::PlaybackSettings | Page::RecordSave | Page::RecordLoad) && training.selected < 5 {
+                if let Some(clip) = training.recorder.slots[training.selected].as_ref().filter(|c| c.valid()) {
+                    let name = self.training_text["strings"][252 + clip.character].as_str().unwrap_or("");
+                    text = format!("Action {} {}", training.selected + 1, name);
+                    if !training.slot_comments[training.selected].is_empty() {
+                        text.push_str("<BR>");
+                        text.push_str(&training.slot_comments[training.selected]);
+                    }
+                }
+            }
+            self.training_text_at(ctx, &text, [38.0, 313.0], 0.0, Color32::WHITE);
+        }
         painter.rect_filled(Rect::from_min_max(at(0.0, 410.0), at(512.0, 448.0)), 0.0, Color32::from_black_alpha(150));
         painter.text(
             at(486.0, 420.0),
@@ -712,6 +878,9 @@ impl Front {
             egui::FontId::proportional(screen.height() * 12.0 / 448.0),
             Color32::WHITE,
         );
+        if training.page == Page::Files {
+            self.draw_action_files(ctx, &training.files);
+        }
     }
 
     fn training_window(&mut self, ctx: &egui::Context, training: &kumite_vf4::training::Training, page: kumite_vf4::training::Page, selected: usize) {
@@ -754,8 +923,29 @@ impl Front {
             };
             let centered = text.contains("<ALN_C>");
             self.training_text_at(ctx, &text, [if centered { x + w * 0.5 } else { x + 16.0 }, line_y], if centered { 0.5 } else { 0.0 }, tint);
-            if page == Page::Cpu && row["kind"] == "choice" {
-                let choice = if item == 0 { training.state } else { training.reaction };
+            if page == Page::PlaybackSettings && selectable && item < 5 {
+                let weight = training.recorder.weights[item];
+                let value = format!("{weight:3}%").chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+                self.training_text_at(ctx, &value, [x + w - 32.0, line_y], 1.0, if enabled { Color32::WHITE } else { Color32::from_gray(105) });
+                for (edge, sign, visible) in [(x + w - 118.0, -1.0, weight > 0), (x + w - 18.0, 1.0, weight < 100)] {
+                    if visible {
+                        let points = vec![at(edge, line_y + 12.0), at(edge - sign * 7.0, line_y + 3.0), at(edge - sign * 7.0, line_y + 21.0)];
+                        painter.add(egui::Shape::convex_polygon(points, Color32::WHITE, egui::Stroke::NONE));
+                    }
+                }
+            }
+            if matches!(page, Page::Cpu | Page::Display) && row["kind"] == "choice" {
+                let choice = if page == Page::Display {
+                    if item == 0 {
+                        training.input_display as usize
+                    } else {
+                        0
+                    }
+                } else if item == 0 {
+                    training.state
+                } else {
+                    training.reaction
+                };
                 let id = row["choices"][choice].as_u64().unwrap_or(0) as usize;
                 let value = self.training_text["strings"][id].as_str().unwrap_or("").to_owned();
                 let right = x + w - 18.0;
@@ -772,14 +962,75 @@ impl Front {
     }
 
     fn training_text_at(&mut self, ctx: &egui::Context, text: &str, origin: [f32; 2], align: f32, tint: Color32) {
-        let Some(glyphs) = self.training_text["glyphs"].as_array() else { return };
+        self.font_text_at(ctx, "trn_free", text, origin, align, tint);
+    }
+
+    fn font_data(&mut self, font: &str) -> &Value {
+        self.sets
+            .entry(format!("text/{font}"))
+            .or_insert_with(|| kumite_fs::read(&self.root.join(format!("ui/text/{font}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    }
+
+    fn font_line(&mut self, ctx: &egui::Context, font: &str, index: usize, origin: [f32; 2], align: f32, tint: Color32) {
+        let text = self.font_data(font)["strings"][index].as_str().unwrap_or_default().to_owned();
+        self.font_text_at(ctx, font, &text, origin, align, tint);
+    }
+
+    fn font_width(&mut self, font: &str, text: &str) -> f32 {
+        self.font_data(font);
+        let Some(glyphs) = self.sets[&format!("text/{font}")]["glyphs"].as_array() else { return 0.0 };
+        let mut width = 0.0;
+        let mut longest: f32 = 0.0;
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '<' {
+                let tag: String = chars.by_ref().take_while(|&c| c != '>').collect();
+                if tag == "BR" {
+                    longest = longest.max(width);
+                    width = 0.0;
+                }
+                if let Some(command) = tag.strip_prefix("CMD_") {
+                    width += command.chars().map(|key| self.command_icon_advance(key)).sum::<f32>();
+                }
+                continue;
+            }
+            let c = match c {
+                ' ' => '\u{3000}',
+                '!'..='~' => char::from_u32(c as u32 + 0xfee0).unwrap_or(c),
+                c => c,
+            };
+            if let Some(g) = glyphs.iter().find(|g| g["char"].as_str().is_some_and(|s| s.starts_with(c))) {
+                let left = g["m"][0].as_f64().unwrap_or(0.0) as f32;
+                let right = g["m"][1].as_f64().unwrap_or(0.0) as f32;
+                width += if left == 15.0 && right == 15.0 { 6.0 } else { (21.0 - left - right).max(4.0) };
+            }
+        }
+        longest.max(width)
+    }
+
+    fn command_icon_advance(&self, key: char) -> f32 {
+        // DrawTagCMD (0x1b8ae0): arrows advance 20 and '+' advances 12.
+        // Their atlas sprites include padding and are wider than the advance.
+        match key {
+            '1'..='4' | '6'..='9' => 20.0,
+            '+' => 12.0,
+            _ => self.training_icons[key.to_string()][2].as_f64().unwrap_or(0.0) as f32,
+        }
+    }
+
+    fn font_text_at(&mut self, ctx: &egui::Context, font: &str, text: &str, origin: [f32; 2], align: f32, tint: Color32) {
+        self.font_data(font);
+        let Some(glyphs) = self.sets[&format!("text/{font}")]["glyphs"].as_array() else { return };
+        let atlas = format!("ui/text/{font}.png");
         let mut sprites = Vec::new();
+        let mut line_widths = Vec::new();
         let (mut x, mut y) = (0.0, 0.0);
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
             if c == '<' {
                 let tag: String = chars.by_ref().take_while(|&c| c != '>').collect();
                 if tag == "BR" {
+                    line_widths.push(x);
                     x = 0.0;
                     y += 22.0;
                 } else if let Some(command) = tag.strip_prefix("CMD_") {
@@ -789,12 +1040,21 @@ impl Front {
                             continue;
                         }
                         let r: [f32; 4] = std::array::from_fn(|i| r[i].as_f64().unwrap_or(0.0) as f32);
-                        if align == 0.0 && x + r[2] > 474.0 - origin[0] {
+                        let advance = self.command_icon_advance(key);
+                        if align == 0.0 && x + advance > 474.0 - origin[0] {
+                            line_widths.push(x);
                             x = 0.0;
                             y += 22.0;
                         }
-                        sprites.push(("ui/scroll/_tra_com_pkg.png", [r[0], r[1], r[0] + r[2], r[1] + r[3]], x, y, r[2], r[3], Color32::WHITE));
-                        x += r[2];
+                        let padding = if key == '+' {
+                            4.0
+                        } else if key.is_ascii_digit() {
+                            2.0
+                        } else {
+                            0.0
+                        };
+                        sprites.push(("ui/scroll/_tra_com_pkg.png", [r[0], r[1], r[0] + r[2], r[1] + r[3]], x - padding, y, r[2], r[3], Color32::WHITE));
+                        x += advance;
                     }
                 }
                 continue;
@@ -810,17 +1070,20 @@ impl Front {
             let blank = left == 15.0 && right == 15.0;
             let advance = if blank { 6.0 } else { (21.0 - left - right).max(4.0) };
             if align == 0.0 && x + advance > 474.0 - origin[0] {
+                line_widths.push(x);
                 x = 0.0;
                 y += 22.0;
             }
             if !blank {
                 let (u, v) = ((i % 11 * 22) as f32, (i / 11 * 24) as f32);
-                sprites.push(("ui/text/trn_free.png", [u, v, u + 20.0, v + 22.0], x - left, y, 20.0, 22.0, tint));
+                sprites.push((atlas.as_str(), [u, v, u + 20.0, v + 22.0], x - left, y, 20.0, 22.0, tint));
             }
             x += advance;
         }
+        line_widths.push(x);
         for (path, src, dx, dy, w, h, color) in sprites {
-            let left = origin[0] + dx - x * align;
+            let width = line_widths.get((dy / 22.0) as usize).copied().unwrap_or(x);
+            let left = origin[0] + dx - width * align;
             self.image_tint(ctx, path, src, [left, origin[1] + dy, left + w, origin[1] + dy + h], color);
         }
     }
@@ -882,6 +1145,8 @@ impl Front {
     }
 
     pub fn record_vs(&mut self, characters: [&str; 2], profiles: [usize; 2], winner: Option<usize>) {
+        // Command Training may have saved progress since this menu loaded.
+        self.records = crate::save::Records::load(&[], &[]);
         self.records.vf4.finish(characters, profiles, winner);
         self.records.save();
         if let Some(error) = crate::save::take_failure() {

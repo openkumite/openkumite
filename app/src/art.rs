@@ -319,7 +319,7 @@ impl Art {
             return None;
         }
         let p = load_png(&path).ok().map(|im| {
-            let size = im.size;
+            let size = im.resolution();
             (self.ctx.load_texture(&key, im, options), size)
         });
         self.pics.borrow_mut().insert(key, p.clone());
@@ -351,7 +351,7 @@ impl Art {
         let colours = self.clut(&["exe"], grey, 256)?;
         let im = load_png(&self.dir.join(&file)).ok()?;
         let rgba: Vec<u8> = im
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|p| {
                 let [r, g, b, a] = p.to_srgba_unmultiplied();
@@ -359,8 +359,8 @@ impl Art {
                 [r, g, b, a]
             })
             .collect();
-        let tex = self.ctx.load_texture(format!("{file}@grey"), egui::ColorImage::from_rgba_unmultiplied(im.size, &rgba), egui::TextureOptions::NEAREST);
-        self.recoloured.borrow_mut().insert(key, (tex.clone(), im.size));
+        let tex = self.ctx.load_texture(format!("{file}@grey"), egui::ColorImage::from_rgba_unmultiplied(im.resolution(), &rgba), egui::TextureOptions::NEAREST);
+        self.recoloured.borrow_mut().insert(key, (tex.clone(), im.resolution()));
         Some(tex)
     }
 

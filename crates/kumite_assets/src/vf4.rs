@@ -28,10 +28,15 @@ pub struct Part {
     pub texture: Option<Image>,
     /// the texture repeats (else clamped)
     pub tiled: bool,
+    pub tiled_v: bool,
     pub color: [f32; 4],
     /// the material's ambient over its diffuse (vf4conv's material `extras.ambient`; 1 without): the global ambient
     /// lights by the first, the lights by the second (GL's two terms, the diffuse being in `color`)
     pub ambient: f32,
+    /// Material +4 flags retained before the PS2 replaces them with TEX0.
+    pub mapping_flags: u32,
+    /// Original material specular RGB, independent of diffuse tint.
+    pub specular: [f32; 3],
     /// Original mesh carries normals; absent normals must stay unlit.
     pub has_normals: bool,
     /// COLOR_0 selects VF4's normal-light path instead of material lighting.
@@ -142,7 +147,8 @@ fn parse(bytes: &[u8]) -> Result<Model> {
             let pbr = m.pbr_metallic_roughness();
             let tex = pbr.base_color_texture().map(|t| t.texture());
             let texture = tex.as_ref().and_then(|t| images.get(t.source().index())).and_then(|d| to_image(d).ok());
-            let tiled = tex.is_none_or(|t| t.sampler().wrap_s() == gltf::texture::WrappingMode::Repeat);
+            let tiled = tex.as_ref().is_none_or(|t| t.sampler().wrap_s() == gltf::texture::WrappingMode::Repeat);
+            let tiled_v = tex.as_ref().is_none_or(|t| t.sampler().wrap_t() == gltf::texture::WrappingMode::Repeat);
             let blend = match (m.alpha_mode(), m.name().is_some_and(|n| n.ends_with("_add"))) {
                 (_, true) => Blend::Add,
                 (gltf::material::AlphaMode::Blend, _) => Blend::Blend,
@@ -159,15 +165,20 @@ fn parse(bytes: &[u8]) -> Result<Model> {
                     c
                 })
                 .collect();
-            let ambient = m.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).and_then(|v| v["ambient"].as_f64()).unwrap_or(1.0) as f32;
+            let material_extras = m.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
+            let ambient = material_extras["ambient"].as_f64().unwrap_or(1.0) as f32;
+            let mapping_flags = material_extras["mapping_flags"].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
             let material = m.name().and_then(|s| s.strip_prefix("tex_")).and_then(|s| s.split('_').next()).and_then(|s| s.parse().ok());
             parts.push(Part {
                 name: node.name().unwrap_or_default().to_string(),
                 material,
                 texture,
                 tiled,
+                tiled_v,
                 color: pbr.base_color_factor(),
                 ambient,
+                mapping_flags,
+                specular: std::array::from_fn(|i| material_extras["specular"][i].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0) as f32),
                 has_normals: r.read_normals().is_some(),
                 has_colors: r.read_colors(0).is_some(),
                 blend,

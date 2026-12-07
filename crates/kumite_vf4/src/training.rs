@@ -11,8 +11,18 @@ pub enum Page {
     Cpu,
     Counter,
     Speed,
+    Display,
     Position,
     Ring,
+    Record,
+    RecordConfirm,
+    RecordSave,
+    RecordLoad,
+    RecordOverwrite,
+    Files,
+    Playback,
+    PlaybackSettings,
+    PlaybackConfirm,
     CharacterSelect,
     MainMenu,
 }
@@ -24,8 +34,17 @@ impl Page {
             Self::Cpu => "cpu",
             Self::Counter => "counter",
             Self::Speed => "speed",
+            Self::Display => "display",
             Self::Position => "position",
             Self::Ring => "ring",
+            Self::Record => "record",
+            Self::RecordConfirm => "record_confirm",
+            Self::RecordSave | Self::Files => "record_save",
+            Self::RecordLoad => "record_load",
+            Self::RecordOverwrite => "record_overwrite",
+            Self::Playback => "playback",
+            Self::PlaybackSettings => "playback_settings",
+            Self::PlaybackConfirm => "playback_confirm",
             Self::CharacterSelect => "character_select",
             Self::MainMenu => "main_menu",
         }
@@ -47,6 +66,9 @@ pub enum Action {
     Position(usize),
     CharacterSelect,
     MainMenu,
+    Record(usize),
+    Playback(usize, bool),
+    SaveFiles,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -58,6 +80,18 @@ pub struct Training {
     pub reaction: usize,
     pub counter: usize,
     pub speed: usize,
+    pub input_display: crate::training_input::Display,
+    pub input_history: crate::training_input::History,
+    pub input_display_available: bool,
+    pub recorder: crate::training_record::Recorder,
+    pub files: crate::training_files::Files,
+    pub slot_comments: [String; 5],
+    file_slot: usize,
+    file_loading: bool,
+    pub recording_available: bool,
+    pub opponent: usize,
+    playback_continuous: bool,
+    record_selected: usize,
     pub ring: usize,
     cpu_selected: usize,
     slow_phase: bool,
@@ -166,6 +200,7 @@ impl Training {
 
     pub fn changed_ring(&mut self) {
         self.saved_position = None;
+        self.recorder.stop();
         self.clear_sequence();
     }
 
@@ -226,10 +261,28 @@ impl Training {
     /// is presented as functional before its gameplay implementation exists.
     pub fn enabled(&self, page: Page, row: usize) -> bool {
         match page {
-            Page::Root => matches!(row, 0 | 2 | 5 | 8 | 9) || row == 4 && self.edge_positions.is_some(),
+            Page::Root => {
+                matches!(row, 0 | 2 | 5 | 8 | 9) && (row != 2 || self.recorder.mode == crate::training_record::Mode::Idle)
+                    || row == 3 && self.input_display_available
+                    || row == 4 && self.edge_positions.is_some()
+                    || matches!(row, 6 | 7) && self.recording_available
+            }
             Page::Cpu => row == 0 || row == 1 && self.state < 2 || row == 3 && self.state < 2 && matches!(self.reaction, 3 | 4) && self.counters.is_some(),
             Page::Counter => row < 7,
             Page::Speed | Page::Ring => row < 4,
+            Page::Display => matches!(row, 0 | 6),
+            Page::Record => {
+                row < 5 || row == 5 && self.recorder.mode == crate::training_record::Mode::Recording || row == 6 && self.files.available() && self.recorder.slots.iter().flatten().any(|c| c.valid())
+            }
+            Page::Playback => {
+                row < 5 && self.recorder.available(row, self.opponent) || row == 5 && self.recorder.mode == crate::training_record::Mode::Playing || row == 6 || row == 7 && self.files.available()
+            }
+            Page::RecordSave => row < 5 && self.recorder.slots[row].as_ref().is_some_and(|c| c.valid()),
+            Page::RecordLoad => row < 5,
+            Page::RecordOverwrite => row < 2,
+            Page::Files => self.files.enabled(row),
+            Page::PlaybackSettings => row < 5 && self.recorder.available(row, self.opponent) || row == 5 && (0..5).any(|i| self.recorder.available(i, self.opponent) && self.recorder.weights[i] > 0),
+            Page::RecordConfirm | Page::PlaybackConfirm => row < 2,
             Page::Position => row < 3 || row == 3 && self.can_save_position || matches!(row, 4 | 5) && self.saved_position.is_some(),
             Page::CharacterSelect | Page::MainMenu => row < 2,
             Page::Closed => false,
@@ -240,13 +293,51 @@ impl Training {
         if !self.active() {
             return None;
         }
+        if self.page == Page::Files {
+            use crate::training_files::Event;
+            match self.files.input(input) {
+                Some(Event::Cancel) => {
+                    self.page = if self.file_loading { Page::RecordLoad } else { Page::RecordSave };
+                    self.selected = self.file_slot;
+                }
+                Some(Event::Saved) => {
+                    self.slot_comments[self.file_slot].clone_from(&self.files.comment);
+                    self.page = Page::RecordSave;
+                    self.selected = self.file_slot;
+                    return Some(Action::SaveFiles);
+                }
+                Some(Event::Loaded(clip, comment)) => {
+                    self.recorder.stop();
+                    self.recorder.slots[self.file_slot] = Some(clip);
+                    self.slot_comments[self.file_slot] = comment;
+                    self.page = Page::Playback;
+                    self.selected = self.file_slot;
+                }
+                None => {}
+            }
+            return None;
+        }
         match input {
             Input::Start => self.page = Page::Closed,
             Input::Back => {
-                if self.page == Page::Counter {
+                if matches!(self.page, Page::RecordSave | Page::RecordLoad | Page::RecordOverwrite) {
+                    self.page = match self.page {
+                        Page::RecordSave => Page::Record,
+                        Page::RecordLoad => Page::Playback,
+                        _ => Page::RecordLoad,
+                    };
+                    self.selected = match self.page {
+                        Page::Record => 6,
+                        Page::Playback => 7,
+                        _ => self.file_slot,
+                    };
+                } else if self.page == Page::Counter {
                     self.page = Page::Cpu;
                     self.selected = self.cpu_selected;
-                } else if self.page == Page::Cpu {
+                } else if matches!(self.page, Page::RecordConfirm | Page::PlaybackConfirm | Page::PlaybackSettings) {
+                    self.page = if self.page == Page::RecordConfirm { Page::Record } else { Page::Playback };
+                    self.selected = if self.page == Page::Record { self.recorder.selected } else { 6 };
+                } else if matches!(self.page, Page::Cpu | Page::Display | Page::Record | Page::Playback) {
                     self.open();
                 } else {
                     self.page = Page::Closed;
@@ -259,6 +350,11 @@ impl Training {
                     Page::Counter => 7,
                     Page::Speed | Page::Ring => 4,
                     Page::Position => 6,
+                    Page::Display => 7,
+                    Page::Record => 7,
+                    Page::RecordSave | Page::RecordLoad => 5,
+                    Page::Playback => 8,
+                    Page::PlaybackSettings => 6,
                     _ => 2,
                 };
                 let mut row = self.selected as i32 + delta.signum();
@@ -281,7 +377,99 @@ impl Training {
                 *value = (*value as i32 + delta).clamp(0, count - 1) as usize;
                 self.clear_sequence();
             }
+            Input::Horizontal(delta) if self.page == Page::Display && self.selected == 0 => {
+                self.input_display = self.input_display.cycle(delta);
+            }
+            Input::Horizontal(delta) if self.page == Page::PlaybackSettings && self.selected < 5 => {
+                self.recorder.adjust_weight(self.selected, delta);
+            }
             Input::Confirm => match self.page {
+                Page::Record if self.selected == 6 && self.enabled(Page::Record, 6) => {
+                    self.page = Page::RecordSave;
+                    self.selected = (0..5).find(|&i| self.enabled(Page::RecordSave, i)).unwrap_or(0);
+                }
+                Page::RecordSave if self.enabled(Page::RecordSave, self.selected) => {
+                    if let Some(clip) = self.recorder.slots[self.selected].clone() {
+                        self.file_slot = self.selected;
+                        self.file_loading = false;
+                        self.files.begin_save(clip);
+                        self.page = Page::Files;
+                    }
+                }
+                Page::Playback if self.selected == 7 && self.enabled(Page::Playback, 7) => {
+                    self.page = Page::RecordLoad;
+                    self.selected = 0;
+                }
+                Page::RecordLoad => {
+                    self.file_slot = self.selected;
+                    self.file_loading = true;
+                    if self.recorder.slots[self.selected].as_ref().is_some_and(|c| c.valid()) {
+                        self.page = Page::RecordOverwrite;
+                        self.selected = 1;
+                    } else {
+                        self.files.begin_load(self.opponent);
+                        self.page = Page::Files;
+                    }
+                }
+                Page::RecordOverwrite => {
+                    if self.selected == 0 {
+                        self.files.begin_load(self.opponent);
+                        self.page = Page::Files;
+                    } else {
+                        self.page = Page::RecordLoad;
+                        self.selected = self.file_slot;
+                    }
+                }
+                Page::Record if self.selected < 5 => {
+                    self.record_selected = self.selected;
+                    self.page = Page::RecordConfirm;
+                    self.selected = 1;
+                }
+                Page::Record | Page::Playback if self.selected == 5 => {
+                    self.recorder.stop();
+                    self.page = Page::Closed;
+                }
+                Page::RecordConfirm => {
+                    if self.selected == 0 {
+                        self.page = Page::Closed;
+                        self.speed = 0;
+                        self.clear_sequence();
+                        return Some(Action::Record(self.record_selected));
+                    }
+                    self.page = Page::Record;
+                    self.selected = self.recorder.selected;
+                }
+                Page::Playback if self.selected < 5 && self.enabled(Page::Playback, self.selected) => {
+                    self.record_selected = self.selected;
+                    self.playback_continuous = false;
+                    self.page = Page::PlaybackConfirm;
+                    self.selected = 1;
+                }
+                Page::Playback if self.selected == 6 => {
+                    self.recorder.initialize_weights(self.opponent);
+                    self.page = Page::PlaybackSettings;
+                    self.selected = (0..6).find(|&i| self.enabled(Page::PlaybackSettings, i)).unwrap_or(5);
+                }
+                Page::PlaybackSettings if self.selected == 5 && self.enabled(Page::PlaybackSettings, 5) => {
+                    self.playback_continuous = true;
+                    self.page = Page::PlaybackConfirm;
+                    self.selected = 1;
+                }
+                Page::PlaybackConfirm => {
+                    if self.selected == 0 {
+                        self.page = Page::Closed;
+                        self.speed = 0;
+                        self.clear_sequence();
+                        return Some(Action::Playback(self.record_selected, self.playback_continuous));
+                    }
+                    self.page = Page::Playback;
+                    self.selected = self.recorder.selected;
+                }
+                Page::Display if self.selected == 0 => self.input_display = self.input_display.cycle(1),
+                Page::Display if self.selected == 6 => {
+                    self.input_display = Default::default();
+                    self.input_history = Default::default();
+                }
                 Page::Cpu if self.selected == 3 && self.enabled(Page::Cpu, 3) => {
                     self.page = Page::Counter;
                     self.selected = self.counter;
@@ -296,8 +484,11 @@ impl Training {
                     self.page = match self.selected {
                         0 => Page::Cpu,
                         2 => Page::Speed,
+                        3 if self.input_display_available => Page::Display,
                         4 => Page::Position,
                         5 => Page::Ring,
+                        6 if self.recording_available => Page::Record,
+                        7 if self.recording_available => Page::Playback,
                         8 => Page::CharacterSelect,
                         9 => Page::MainMenu,
                         _ => return None,
@@ -306,7 +497,9 @@ impl Training {
                         Page::Cpu => self.cpu_selected,
                         Page::Speed => self.speed,
                         Page::Ring => self.ring,
-                        Page::Position => 0,
+                        Page::Position | Page::Display => 0,
+                        Page::Record => self.recorder.selected,
+                        Page::Playback => (0..8).find(|&i| self.enabled(Page::Playback, i)).unwrap_or(6),
                         _ => 1,
                     };
                 }
@@ -349,6 +542,23 @@ impl Training {
             Page::Cpu => 126 + self.selected,
             Page::Counter => 134 + self.selected,
             Page::Speed => 152 + self.selected,
+            Page::Display => 163 + self.selected,
+            Page::Record if self.selected < 5 => 206,
+            Page::Record => {
+                if self.selected == 5 {
+                    209
+                } else {
+                    210
+                }
+            }
+            Page::Playback if self.selected < 5 => 227,
+            Page::Playback => 218 + self.selected.saturating_sub(5),
+            Page::PlaybackSettings => 222,
+            Page::RecordSave => 214,
+            Page::RecordLoad => 225,
+            Page::RecordOverwrite => 229,
+            Page::Files => 214,
+            Page::RecordConfirm | Page::PlaybackConfirm => 208,
             Page::Ring => 190 + self.selected,
             Page::Position => 180 + self.selected,
             Page::CharacterSelect => 22,
@@ -490,6 +700,60 @@ impl Training {
 #[cfg(test)]
 mod tests {
     use super::{Action, Input::*, Page, Training};
+
+    #[test]
+    fn recording_menu_confirmation_does_not_switch_a_running_slot() {
+        let mut t = Training { recording_available: true, root_selected: 6, ..Default::default() };
+        t.recorder.selected = 3;
+        t.recorder.mode = crate::training_record::Mode::Recording;
+        t.open();
+        t.input(Confirm);
+        assert_eq!((t.page, t.selected), (Page::Record, 3));
+        t.input(Vertical(-1));
+        t.input(Confirm);
+        assert_eq!((t.page, t.selected), (Page::RecordConfirm, 1));
+        assert_eq!(t.recorder.selected, 3);
+        t.input(Confirm);
+        assert_eq!(t.recorder.mode, crate::training_record::Mode::Recording);
+        assert_eq!(t.recorder.selected, 3);
+        t.input(Vertical(-1));
+        t.input(Confirm);
+        t.input(Vertical(-1));
+        assert_eq!(t.input(Confirm), Some(Action::Record(2)));
+        assert_eq!(t.page, Page::Closed);
+        t.open();
+        t.input(Confirm);
+        t.input(Vertical(1));
+        t.input(Vertical(1));
+        assert_eq!(t.selected, 5);
+        t.input(Confirm);
+        assert_eq!(t.recorder.mode, crate::training_record::Mode::Idle);
+        assert!(!t.enabled(Page::Record, 6), "save stays disabled until its external-file flow is ported");
+    }
+
+    #[test]
+    fn display_settings_require_art_and_skip_unimplemented_choices() {
+        use crate::training_input::Display;
+        let mut t = Training::default();
+        assert!(!t.enabled(Page::Root, 3));
+        t.input_display_available = true;
+        t.open();
+        t.input(Vertical(1));
+        t.input(Vertical(1));
+        t.input(Confirm);
+        assert_eq!((t.page, t.selected), (Page::Display, 0));
+        t.input(Horizontal(1));
+        assert_eq!(t.input_display, Display::Events);
+        t.input(Back);
+        assert_eq!((t.page, t.selected), (Page::Root, 3));
+        t.input(Confirm);
+        t.input(Vertical(1));
+        assert_eq!(t.selected, 6);
+        t.input(Confirm);
+        assert_eq!(t.input_display, Display::Off);
+        t.input(Start);
+        assert!(!t.active());
+    }
 
     #[test]
     fn training_menu_uses_its_own_navigation_and_resume_rules() {

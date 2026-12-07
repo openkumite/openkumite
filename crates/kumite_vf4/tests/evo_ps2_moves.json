@@ -1,4 +1,7 @@
 {
+"opponents": {"DUR": "SAR"},
+"start_gap": {"DUR": {"6405": 0.8788886666297913}},
+"_start_gap_note": "Dural 66P: SLUS-20616 Free Training, original Sarah dummy, 30 forward-walk frames then 8 neutral and CMTR input; F+0x1e0 at motion 6405 counter 1. Damage depends on this distance.",
 "_note": "PCSX2 (Evolution USA, Free training, dummy standing): [global motion id, first-hit frame, damage, CMTR row]; vf4/re/py/measure.py, jobs vf4conv2, vf4conv4 (the other fighters: training states vf4/sstates/chars, walked in 60 frames; vf4conv5: 6P / K / 2K rows, walked 30 frames from the first frame P1 takes input)",
 "JDK": [
 [5814, 12, 9, "WN_GOH_2P"],

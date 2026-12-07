@@ -11,6 +11,1840 @@ fn setup(dirs: [&str; 2], stage: &str) -> Option<kumite_vf4::fight::Setup> {
     Some(kumite_vf4::setup(std::path::Path::new(&root), dirs, stage).unwrap())
 }
 
+#[test]
+fn vanessa_dash_and_grab_keep_original_motion_centres() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["BLK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_dash_contact.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 12).unwrap(), 12);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 164).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut checked = 0;
+    let mut dash_start = None;
+    for _ in 0..65 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        let actor = &fight.f[0];
+        if s.info(0, &actor.mot.name).unwrap().id == 416 && actor.mot.f == 1.0 {
+            dash_start.get_or_insert(fight.frame);
+        }
+        let Some(start) = dash_start else { continue };
+        let Some(row) = reference["rows"].as_array().unwrap().iter().find(|row| row["frame"].as_u64() == Some(fight.frame - start)) else { continue };
+        for seat in 0..2 {
+            let motion_row = if fight.f[seat].mot.f == 0.0 {
+                // The native simulation stages a paired request at counter
+                // zero on contact; retail still reports the grab until the
+                // following frame. Check its queued identity against that
+                // next row, but keep this frame's measured position check.
+                reference["rows"].as_array().unwrap().iter().find(|row| row["frame"].as_u64() == Some(fight.frame - start + 1)).unwrap()
+            } else {
+                assert_eq!(fight.f[seat].mot.f as u64, row["motions"][seat][1].as_u64().unwrap());
+                row
+            };
+            assert_eq!(s.info(seat, &fight.f[seat].mot.name).unwrap().id as u64, motion_row["motions"][seat][0].as_u64().unwrap());
+            let expected = glam::Vec3::from_array(std::array::from_fn(|axis| row["hips"][seat][axis].as_f64().unwrap() as f32));
+            let tolerance = if row["motions"][0][0] == 416 { 0.0015 } else { 0.004 };
+            assert!(s.hips(seat, &fight.f[seat]).distance(expected) < tolerance, "relative frame {} seat {seat}", fight.frame - start);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 34);
+}
+
+#[test]
+fn goh_blocked_kick_followup_keeps_original_contact_window() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_guard_follow.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 66).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    for _ in 0..260 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 6059 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().iter().find(|r| r[0].as_u64() == Some(frame)) else { continue };
+        for (seat, f) in fight.f.iter().enumerate().take(if frame >= 29 { 2 } else { 1 }) {
+            let offset = if seat == 0 { 1 } else { 4 };
+            assert_eq!(s.info(seat, &f.mot.name).unwrap().id, row[offset].as_u64().unwrap() as u32, "seat {seat} motion at {frame}");
+            assert_eq!(f.mot.f as u64, row[offset + 1].as_u64().unwrap(), "seat {seat} animation at {frame}");
+        }
+        assert_eq!(fight.f[0].move_memory.numbers[0], row[3].as_u64().unwrap() as u16, "identity at {frame}");
+        checked += 1;
+    }
+    assert!(checked >= 200, "only checked {checked} original frames");
+}
+
+#[test]
+fn command_ground_attacks_target_knockdowns_and_play_hit_continuations() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_ground_attacks.json")).unwrap();
+    for exercise in reference["exercises"].as_array().unwrap() {
+        let id = exercise["id"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut checked = 0;
+        let mut reacted = false;
+        let rows = exercise["rows"].as_array().unwrap();
+        let entry = rows.iter().find(|r| r[1] != rows[0][1]).unwrap();
+        let mut entry_frame = None;
+        for _ in 0..220 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            if s.info(0, &fight.f[0].mot.name).unwrap().id == entry[1].as_u64().unwrap() as u32 {
+                entry_frame.get_or_insert(fight.frame);
+            }
+            let Some(entry_frame) = entry_frame else { continue };
+            // Align the first authored input, independently of the UI task's
+            // entry frame. Every subsequent motion still has exact timing.
+            let reference_frame = fight.frame - entry_frame + entry[0].as_u64().unwrap();
+            let Some(row) = rows.iter().find(|r| r[0].as_u64() == Some(reference_frame)) else { continue };
+            let start = if id == 112 { 134 } else { 83 };
+            if reference_frame < start {
+                continue;
+            }
+            let f = &fight.f[0];
+            assert_eq!(s.info(0, &f.mot.name).unwrap().id, row[1].as_u64().unwrap() as u32, "command {id} motion at {}", fight.frame);
+            assert_eq!(f.mot.f as u64, row[2].as_u64().unwrap(), "command {id} animation at {}", fight.frame);
+            assert_eq!(f.move_memory.numbers[0], row[3].as_u64().unwrap() as u16, "command {id} identity at {}", fight.frame);
+            let opponent = &fight.f[1];
+            reacted |= s.info(1, &opponent.mot.name).unwrap().id == if id == 112 { 536 } else { 764 };
+            assert_ne!(opponent.state, State::Rising, "passive dummy recovered during command {id}");
+            checked += 1;
+        }
+        assert!(checked >= 75 && reacted, "command {id}: {checked} frames, correct prone reaction {reacted}");
+    }
+    // The temporary crouching portion of the stagger excludes a ground
+    // attack, even though its motion still carries the knockdown bit.
+    let stagger = s.info(1, "VFX_MID_YORODOWN60").unwrap();
+    assert!(stagger.ground_target_at(29));
+    assert!(!stagger.ground_target_at(30));
+    assert!(!stagger.ground_target_at(39));
+    assert!(stagger.ground_target_at(40));
+}
+
+#[test]
+fn pai_reverses_the_dummy_catch_with_her_damaging_counter_throw() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["PAI", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_pai_counter_throw.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 5).unwrap(), 5);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 171).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..300 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 3514 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 171;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().enumerate() {
+            if seat == 1 && frame < reference["opponent_start"].as_u64().unwrap() {
+                continue;
+            }
+            assert_eq!([s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64], [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()], "Pai 171 seat {seat} frame {frame}");
+        }
+        assert_eq!(fight.f[1].damage_taken, row[5].as_u64().unwrap(), "damage at {frame}");
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+    assert_eq!(fight.f[1].damage_taken, 20);
+    assert_eq!(fight.f[0].damage_taken, 0, "the counter cancels the old throw's pending impact");
+}
+
+#[test]
+fn vanessa_guard_chords_and_kick_catches_keep_original_animation_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["BLK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_vanessa_guard_catches.json")).unwrap();
+    for exercise in reference["exercises"].as_array().unwrap() {
+        let id = exercise["id"].as_u64().unwrap() as u16;
+        let rows = exercise["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 12).unwrap(), 12);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        let mut heading = None;
+        let mut previous_dummy = None;
+        for _ in 0..500 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            if s.info(0, &fight.f[0].mot.name).unwrap().id as u64 == rows[0][1].as_u64().unwrap() && fight.f[0].mot.f as u64 == rows[0][2].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            recognized |= fight.f[0].move_memory.numbers[0] == id;
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            if matches!(id, 94 | 96) && frame < if id == 94 { 27 } else { 30 } {
+                let locked = *heading.get_or_insert(fight.f[0].yaw);
+                assert!((fight.f[0].yaw - locked).abs() < 0.0001, "Vanessa {id} turned during its authored facing lock at {frame}");
+                let hips = s.hips(1, &fight.f[1]);
+                if let Some((previous_motion, previous_hips)) = previous_dummy {
+                    if previous_motion == 416 && s.info(1, &fight.f[1].mot.name).unwrap().id == 6412 {
+                        assert!(hips.distance(previous_hips) < 0.15, "dash-to-walk reapplied the accumulated root displacement");
+                    }
+                }
+                previous_dummy = Some((s.info(1, &fight.f[1].mot.name).unwrap().id, hips));
+            }
+            for (seat, f) in fight.f.iter().enumerate() {
+                if seat == 1 && frame < exercise["opponent_start"].as_u64().unwrap() {
+                    continue;
+                }
+                assert_eq!(
+                    [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                    [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                    "Vanessa {id} seat {seat} frame {frame}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len(), "Vanessa {id}");
+        assert!(recognized, "Vanessa {id}");
+    }
+}
+
+#[test]
+fn wolf_ground_kick_selects_the_falling_target_and_plays_its_hit_followup() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_wolf_ground_kick.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 135).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..300 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 4750 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 135;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().enumerate() {
+            if seat == 1 && frame < reference["opponent_start"].as_u64().unwrap() {
+                continue;
+            }
+            assert_eq!(
+                [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                "Wolf 135 seat {seat} frame {frame}"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+    assert_eq!(fight.f[1].damage_taken, 43, "opening kick 25, ground kick 18");
+}
+
+#[test]
+fn lau_buffers_his_ground_jump_past_an_inapplicable_timed_window() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["LAU", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_lau_ground_followup.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 2).unwrap(), 2);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 122).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..350 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 2915 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 122;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().take(1).enumerate() {
+            assert_eq!([s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64], [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()], "Lau 122 seat {seat} frame {frame}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+}
+
+#[test]
+fn kage_roll_preserves_the_buffered_half_circle_followup() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["KAG", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_kage_roll_followup.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 7).unwrap(), 7);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 94).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..350 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 2487 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 94;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().take(1).enumerate() {
+            assert_eq!([s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64], [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()], "Kage 94 seat {seat} frame {frame}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+}
+
+#[test]
+fn kage_stance_reversal_starts_early_and_returns_to_jumonji() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["KAG", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_kage_stance_reversal.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 7).unwrap(), 7);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 137).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..350 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 2704 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 137;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().enumerate() {
+            assert_eq!(
+                [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                "Kage 137 seat {seat} frame {frame}"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+}
+
+#[test]
+fn shun_back_punch_automatically_enters_his_drink_gated_throw() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["SHN", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_shun_hit_throw.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 3).unwrap(), 3);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 195).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    let mut damage_at_entry = 0;
+    for _ in 0..350 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 4436 && start.is_none() {
+            damage_at_entry = fight.f[1].damage_taken;
+            start = Some(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 195;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().enumerate() {
+            assert_eq!(
+                [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                "Shun 195 seat {seat} frame {frame}"
+            );
+        }
+        assert_eq!(fight.f[1].damage_taken - damage_at_entry, row[5].as_u64().unwrap(), "damage at {frame}");
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+    assert_eq!(fight.f[1].damage_taken - damage_at_entry, 38, "27 scripted damage and 11 base damage at ten drinks");
+}
+
+#[test]
+fn wolf_shining_wizard_continues_the_knee_catch_as_a_paired_throw() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_wolf_shining_wizard.json")).unwrap();
+    let rows = reference["rows"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 125).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..350 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 4753 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= fight.f[0].move_memory.numbers[0] == 125;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.get(frame as usize) else { break };
+        for (seat, f) in fight.f.iter().enumerate() {
+            assert_eq!(
+                [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                "Wolf 125 seat {seat} frame {frame}"
+            );
+        }
+        assert_eq!(fight.f[1].damage_taken, row[5].as_u64().unwrap(), "damage at {frame}");
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+    assert!(recognized);
+    assert_eq!(fight.f[1].damage_taken, 64, "15 + half the caught 8-damage punch, then 45");
+}
+
+#[test]
+fn leaping_throw_entries_and_paired_playback_match_original_motion_counters() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_leaping_throws.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let character = case["character"].as_u64().unwrap() as usize;
+        let dir = case["dir"].as_str().unwrap();
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let s = setup([dir, "DUR"], "TRA1").unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        for _ in 0..350 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            if u64::from(s.info(0, &fight.f[0].mot.name).unwrap().id) == rows[0][1].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            recognized |= fight.f[0].move_memory.numbers[0] == id;
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            for (seat, fighter) in fight.f.iter().enumerate() {
+                if seat == 1 && frame < case["paired_start"].as_u64().unwrap() {
+                    continue; // neutral idle phase depends on UI entry
+                }
+                assert_eq!(
+                    [s.info(seat, &fighter.mot.name).unwrap().id as u64, fighter.mot.f as u64],
+                    [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                    "{dir} leaping throw {id}, seat {seat}, frame {frame}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+        assert!(recognized, "{dir} {id}");
+    }
+}
+
+#[test]
+fn akira_deflection_followups_accept_pre_contact_input_at_original_attack_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["AKI", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_akira_deflections.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 0).unwrap(), 0);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        for _ in 0..200 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let f = &fight.f[0];
+            let motion = s.info(0, &f.mot.name).unwrap().id;
+            if u64::from(motion) == rows[0][1].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            recognized |= f.move_memory.numbers[0] == id;
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            assert_eq!([motion as u64, f.mot.f as u64], [row[1].as_u64().unwrap(), row[2].as_u64().unwrap()], "Akira {id} at {frame}");
+            // Other opponent rows retain known posture/contact/landing
+            // ordering discrepancies; actor parity must not hide those.
+            if (id == 71 && (43..68).contains(&frame)) || (id == 106 && frame >= 42) {
+                let victim = &fight.f[1];
+                assert_eq!([s.info(1, &victim.mot.name).unwrap().id as u64, victim.mot.f as u64], [row[3].as_u64().unwrap(), row[4].as_u64().unwrap()], "Akira {id} opponent at {frame}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+        assert!(recognized, "Akira {id}");
+    }
+}
+
+#[test]
+fn chained_throws_keep_inputs_buffered_before_grab_contact() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    for (character, dir, exercises) in [(4, "JEF", &[104, 105, 106, 107][..]), (9, "WOL", &[88, 94][..]), (12, "BLK", &[167, 168][..])] {
+        let s = setup([dir, "DUR"], "TRA1").unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        for &id in exercises {
+            training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+            training.page = Page::List;
+            training.input(kumite_vf4::training::Input::Confirm);
+            let mut fight = Fight::training(&s);
+            let mut recognized = false;
+            for _ in 0..300 {
+                let pads = training.before(&s, &mut fight, Buttons::default());
+                fight.step(&s, pads);
+                training.after(&fight.f[0].move_memory);
+                if fight.f[0].move_memory.numbers[0] == id {
+                    recognized = true;
+                    break;
+                }
+            }
+            assert!(recognized, "{dir} throw continuation {id} lost its startup input");
+        }
+    }
+}
+
+#[test]
+fn akira_one_frame_knee_matches_original_guard_attack_and_recovery() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["AKI", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_akira_one_frame_knee.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 0).unwrap(), 0);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 60).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut recognized = false;
+    for _ in 0..100 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        let f = &fight.f[0];
+        let motion = s.info(0, &f.mot.name).unwrap().id;
+        if motion == 1221 {
+            start.get_or_insert(fight.frame);
+        }
+        recognized |= f.move_memory.numbers[0] == 60;
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().get(frame as usize) else { break };
+        assert_eq!([motion as u64, f.mot.f as u64], [row[1].as_u64().unwrap(), row[2].as_u64().unwrap()], "one-frame knee at {frame}");
+        checked += 1;
+    }
+    assert_eq!(checked, reference["rows"].as_array().unwrap().len());
+    assert!(recognized);
+}
+
+#[test]
+fn aoi_changes_throw_direction_during_the_grab_startup() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["AOI", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_aoi_throw_change.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 10).unwrap(), 10);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 99).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    for _ in 0..150 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 1777 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().iter().find(|r| r[0].as_u64() == Some(frame)) else { continue };
+        for (seat, f) in fight.f.iter().enumerate() {
+            if seat == 1 && frame < 8 {
+                continue; // neutral idle phase depends on entering the demo
+            }
+            assert_eq!(
+                [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                "directional throw, seat {seat}, frame {frame}"
+            );
+        }
+        if (8..72).contains(&frame) {
+            assert_eq!(fight.f[0].move_memory.numbers[0], 99);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, reference["rows"].as_array().unwrap().len());
+}
+
+#[test]
+fn aoi_ground_reversals_match_original_paired_motion_counters() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["AOI", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_ground_reversals.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 10).unwrap(), 10);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        for _ in 0..300 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            if s.info(0, &fight.f[0].mot.name).unwrap().id as u64 == rows[0][1].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            for (seat, f) in fight.f.iter().enumerate() {
+                assert_eq!(
+                    [s.info(seat, &f.mot.name).unwrap().id as u64, f.mot.f as u64],
+                    [row[1 + seat * 2].as_u64().unwrap(), row[2 + seat * 2].as_u64().unwrap()],
+                    "ground reversal {id}, seat {seat}, frame {frame}"
+                );
+            }
+            assert_eq!(fight.f[0].move_memory.numbers[0], id);
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len(), "ground reversal {id} did not complete");
+    }
+}
+
+#[test]
+fn aoi_ground_input_waits_for_stun_and_requires_the_supine_pose() {
+    use kumite_vf4::ctrl::{View, Vm};
+    let Some(s) = setup(["AOI", "DUR"], "TRA1") else { return };
+    for (allowed, face_down, back) in [(true, false, false), (true, false, true), (false, false, false), (true, true, false), (true, true, true)] {
+        let mut vm = Vm::default();
+        let mut me = View { down: true, ground_commands: allowed, face_down, back_turned: back, stun: 3, len: 70, ..Default::default() };
+        let opponent = View::default();
+        assert_eq!(vm.frame(&s.scripts[0], 6, &me, &opponent, true, true), None);
+        assert_eq!(vm.frame(&s.scripts[0], 6, &me, &opponent, true, true), None);
+        me.stun = 1;
+        assert_eq!(vm.frame(&s.scripts[0], 0, &me, &opponent, true, true), None);
+        me.stun = 0;
+        let expected = (allowed && !face_down).then_some(0x1400_0000 | if back { 1694 } else { 1693 });
+        assert_eq!(vm.frame(&s.scripts[0], 0, &me, &opponent, true, true), expected, "allowed={allowed}, face_down={face_down}, back={back}");
+    }
+    for name in ["AOI_ATM_HD_MISS_01", "AOI_ATM_FT_MISS_01"] {
+        let motion = s.info(0, name).unwrap();
+        assert!(!motion.ground_target_at(0));
+        assert!(motion.ground_target_at(1));
+        assert!(motion.ground_target_at(29));
+        assert!(!motion.ground_target_at(30));
+        assert!(!motion.ground_target_at(65));
+    }
+}
+
+#[test]
+fn jeffry_hit_throws_and_dummy_duck_match_original_motion_counters() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JEF", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_jeffry_hit_throws.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 4).unwrap(), 4);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        for _ in 0..380 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let actor = &fight.f[0];
+            let motion = s.info(0, &actor.mot.name).unwrap().id as u64;
+            recognized |= actor.move_memory.numbers[0] == id;
+            if motion == case["initial_motion"].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            assert_eq!([motion, actor.mot.f as u64], [row[1].as_u64().unwrap(), row[2].as_u64().unwrap()], "exercise {id} actor at {frame}");
+            if let Some(victim) = row[3].as_array() {
+                let f = &fight.f[1];
+                assert_eq!([s.info(1, &f.mot.name).unwrap().id as u64, f.mot.f as u64], [victim[0].as_u64().unwrap(), victim[1].as_u64().unwrap()], "exercise {id} victim at {frame}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+        assert!(recognized, "hit throw {id} was not recognized");
+    }
+}
+
+#[test]
+fn running_combination_buttons_preserve_run_and_authored_down_recovery() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_running_combinations.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let s = setup([case["bank"].as_str().unwrap(), "DUR"], "TRA1").unwrap();
+        let character = case["character"].as_u64().unwrap() as usize;
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        let mut run = None;
+        for _ in 0..170 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let f = &fight.f[0];
+            let motion = s.info(0, &f.mot.name).unwrap().id;
+            recognized |= f.move_memory.numbers[0] == id;
+            if motion == 416 {
+                start.get_or_insert(fight.frame);
+            }
+            if motion == 468 && f.mot.f == 4.0 {
+                run = Some(fight.clone());
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            assert_eq!(motion as u64, row[1].as_u64().unwrap(), "exercise {id} motion at {frame}");
+            assert_eq!(f.mot.f as u64, row[2].as_u64().unwrap(), "exercise {id} counter at {frame}");
+            assert_eq!(f.stun as u64, row[3].as_u64().unwrap(), "exercise {id} down-stun at {frame}");
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+        assert!(recognized, "running attack {id} was not recognized");
+        // Guard by itself must still brake the run; it is only combined
+        // attack buttons that keep it alive for CTRL's combining frame.
+        let mut run = run.unwrap();
+        let right = run.toward_right(0);
+        run.step(&s, [Buttons { right, left: !right, g: true, ..Default::default() }, Buttons::default()]);
+        assert_ne!(s.info(0, &run.f[0].mot.name).unwrap().id, 468);
+    }
+}
+
+#[test]
+fn jacky_feint_and_reverse_combinations_match_original_counters() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JAK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_jacky_feint.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["exercise"].as_u64().unwrap() as u16;
+        let rows = case["rows"].as_array().unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 6).unwrap(), 6);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        for _ in 0..150 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let f = &fight.f[0];
+            let motion = s.info(0, &f.mot.name).unwrap().id;
+            recognized |= f.move_memory.numbers[0] == id;
+            if u64::from(motion) == case["initial_motion"].as_u64().unwrap() {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            assert_eq!(motion as u64, row[1].as_u64().unwrap(), "exercise {id} motion at {frame}");
+            assert_eq!(f.mot.f as u64, row[2].as_u64().unwrap(), "exercise {id} counter at {frame}");
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+        assert!(recognized, "exercise {id} was not recognized");
+    }
+}
+
+#[test]
+fn brad_counter_grabs_follow_original_guard_transitions_and_clinch_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["MUE", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_brad_counter_grabs.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["command"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 15).unwrap(), 15);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut checked = 0;
+        let mut started = false;
+        let mut recognized = false;
+        let rows = case["rows"].as_array().unwrap();
+        for _ in 0..220 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let motion = s.info(0, &fight.f[0].mot.name).unwrap().id;
+            started |= u64::from(motion) == case["initial_motion"].as_u64().unwrap() && fight.f[0].mot.f == 1.0;
+            recognized |= fight.f[0].move_memory.numbers[0] == id;
+            if !started {
+                continue;
+            }
+            let row = &rows[checked];
+            assert_eq!(u64::from(motion), row[1].as_u64().unwrap(), "command {id}, actor frame {checked}");
+            assert_eq!(fight.f[0].mot.f, row[2].as_f64().unwrap() as f32, "command {id}, actor counter {checked}");
+            if let Some(victim) = row[3].as_array() {
+                assert_eq!(u64::from(s.info(1, &fight.f[1].mot.name).unwrap().id), victim[0].as_u64().unwrap(), "command {id}, victim frame {checked}");
+                assert_eq!(fight.f[1].mot.f, victim[1].as_f64().unwrap() as f32, "command {id}, victim counter {checked}");
+            }
+            checked += 1;
+            if checked == rows.len() {
+                break;
+            }
+        }
+        assert_eq!(checked, rows.len(), "unreached frames for command {id}");
+        assert!(recognized, "clinch continuation {id} was not recognized");
+    }
+}
+
+#[test]
+fn command_jump_attacks_follow_original_release_and_landing_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_jump.json")).unwrap();
+    for exercise in reference["exercises"].as_array().unwrap() {
+        let id = exercise["id"].as_u64().unwrap() as u16;
+        let character = exercise["character"].as_u64().unwrap_or(14) as usize;
+        let s = setup([exercise["player"].as_str().unwrap_or("JDK"), "DUR"], "TRA1").unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut rows = exercise["rows"].as_array().unwrap().iter().peekable();
+        let mut errors = Vec::new();
+        for _ in 0..180 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let motion = s.info(0, &fight.f[0].mot.name).unwrap().id;
+            if motion == exercise["initial_motion"].as_u64().unwrap_or(482) as u32 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.peek() else { break };
+            if row[0].as_u64().unwrap() != frame {
+                continue;
+            }
+            let f = &fight.f[0];
+            if let Some(head) = exercise["opponent_head"].as_array().and_then(|rows| rows.iter().find(|row| row[0].as_u64() == Some(frame))) {
+                let sphere = &s.fighters[1].spheres[3];
+                let joint = s.fighters[1].joints.iter().position(|j| j.name == sphere.joint).unwrap();
+                let actual = s.pose(1, &fight.f[1])[joint].transform_point3(glam::Vec3::from(sphere.offset));
+                let expected = glam::Vec3::new(head[1].as_f64().unwrap() as f32, head[2].as_f64().unwrap() as f32, head[3].as_f64().unwrap() as f32);
+                if actual.distance(expected) > 0.008 {
+                    errors.push(format!("{id} tracked head at {frame}: {actual} / {expected}"));
+                }
+            }
+            if motion != row[1].as_u64().unwrap() as u32
+                || f.mot.f.floor() != row[2].as_u64().unwrap() as f32
+                || f.air != row[3].as_bool().unwrap()
+                || f.move_memory.numbers[0] != row[4].as_u64().unwrap() as u16
+            {
+                errors.push(format!("{id} frame {frame}: {motion}/{} air {} command {}, expected {row}", f.mot.f, f.air, f.move_memory.numbers[0]));
+            }
+            if let Some(sample) = exercise["tracking"].as_array().and_then(|rows| rows.iter().find(|row| row["frame"].as_u64() == Some(frame))) {
+                for seat in 0..2 {
+                    let expected: [f32; 3] = serde_json::from_value(sample["hips"][seat].clone()).unwrap();
+                    let actual = s.hips(seat, &fight.f[seat]);
+                    if actual.distance(expected.into()) > 0.02 {
+                        errors.push(format!("{id} tracking hips at {frame}, seat {seat}: {actual} / {expected:?}"));
+                    }
+                }
+                let yaw = -(sample["yaw"].as_u64().unwrap() as u16 as i16 as f32) * core::f32::consts::TAU / 65536.0;
+                if (f.yaw - yaw).sin().abs() > 0.016 {
+                    errors.push(format!("{id} tracking yaw at {frame}: {} / {yaw}", f.yaw));
+                }
+            }
+            // Original +0x98 is a displayed hips position during flight,
+            // while its grounded value is the floor anchor.
+            if f.air && row[3].as_bool().unwrap() {
+                assert!((s.hips(0, f).y - f.pos.y).abs() < 0.002, "{id} posed hips detached from flight anchor at {frame}");
+                if (f.pos.y - row[5].as_f64().unwrap() as f32).abs() >= 0.002 {
+                    errors.push(format!("{id} height at {frame}: {} / {}", f.pos.y, row[5]));
+                }
+                if let (Some(x), Some(z)) = (row[6].as_f64(), row[7].as_f64()) {
+                    if (f.pos.x - x as f32).hypot(f.pos.z - z as f32) > 0.025 {
+                        errors.push(format!("{id} travel at {frame}: {}, {} / {x}, {z}", f.pos.x, f.pos.z));
+                    }
+                }
+            }
+            rows.next();
+        }
+        assert_eq!(rows.count(), 0, "unreached reference rows for {id}");
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+}
+
+#[test]
+fn wolf_low_reversal_checks_facing_instead_of_rejecting_crouch() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_low_reversal.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 124).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    for _ in 0..220 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        let id = s.info(0, &fight.f[0].mot.name).unwrap().id;
+        if id == 4861 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().get(frame as usize) else { break };
+        assert_eq!(id, row[1].as_u64().unwrap() as u32, "motion at {frame}");
+        assert_eq!(fight.f[0].mot.f as u64, row[2].as_u64().unwrap(), "animation at {frame}");
+        assert_eq!(fight.f[0].crouch, row[3].as_bool().unwrap(), "posture at {frame}");
+        assert_eq!(fight.f[0].move_memory.numbers[0], row[4].as_u64().unwrap() as u16, "command at {frame}");
+        assert_eq!(fight.f[0].hp, row[7].as_i64().unwrap() as i32, "HP at {frame}");
+        if id == 4753 {
+            assert_eq!(s.info(1, &fight.f[1].mot.name).unwrap().id, row[5].as_u64().unwrap() as u32, "receiver at {frame}");
+            assert_eq!(fight.f[1].mot.f as u64, row[6].as_u64().unwrap(), "receiver animation at {frame}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, reference["rows"].as_array().unwrap().len());
+}
+
+#[test]
+fn crouch_to_forward_punch_matches_original_posture_and_transition() {
+    let Some(s) = setup(["AKI", "DUR"], "TRA1") else { return };
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_crouch.json")).unwrap();
+    let mut fight = Fight::training(&s);
+    let pads = reference["pad_steps"].as_array().unwrap().iter().flat_map(|step| {
+        let bits = step[0].as_u64().unwrap();
+        std::iter::repeat_n(Buttons { down: bits & 64 != 0, right: bits & 16 != 0, p: bits & 2 != 0, ..Default::default() }, step[1].as_u64().unwrap() as usize)
+    });
+    for (pad, row) in pads.zip(reference["rows"].as_array().unwrap()) {
+        fight.step(&s, [pad, Buttons::default()]);
+        let f = &fight.f[0];
+        assert_eq!(s.info(0, &f.mot.name).unwrap().id, row[1].as_u64().unwrap() as u32, "motion at frame {}", fight.frame);
+        assert_eq!(f.mot.f, row[2].as_u64().unwrap() as f32, "animation frame at {}", fight.frame);
+        assert_eq!(f.crouch, row[3].as_bool().unwrap(), "posture at frame {}", fight.frame);
+        assert_eq!(f.move_memory.numbers[0], row[4].as_u64().unwrap() as u16, "move number at frame {}", fight.frame);
+    }
+}
+
+#[test]
+fn brad_three_knee_hold_matches_original_counter_and_pairs() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["MUE", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_brad_hold.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 15).unwrap(), 15);
+    training.exercise = 105;
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    for _ in 0..400 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+        if ids[0] == 6169 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().get(frame as usize) else { break };
+        for seat in 0..2 {
+            assert_eq!(ids[seat], row[1 + seat * 2].as_u64().unwrap() as u32, "frame {frame}, seat {seat}, log {:?}", fight.log);
+            if !matches!(ids[seat], 6116 | 318) {
+                assert_eq!(fight.f[seat].mot.f as u64, row[2 + seat * 2].as_u64().unwrap(), "frame {frame}, seat {seat}");
+            }
+            assert_eq!(fight.f[seat].rotation_counter as u64, row[5 + seat].as_u64().unwrap(), "frame {frame}, seat {seat}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, reference["rows"].as_array().unwrap().len());
+}
+
+#[test]
+fn goh_clinch_inputs_and_release_follow_the_original_pairs() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_clinch.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let command = case["exercise"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == command).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        for _ in 0..250 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            recognized |= fight.f[0].move_memory.numbers[0] == command;
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            if ids[0] == 5966 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = case["rows"].as_array().unwrap().get(frame as usize) else { break };
+            for seat in 0..2 {
+                assert_eq!(ids[seat], row[1 + seat * 2].as_u64().unwrap() as u32, "command {command} frame {frame}, seat {seat}, log {:?}", fight.log);
+                // Idle reset phases differ by one frame; every paired pose
+                // and transition is checked at its exact authored frame.
+                if !matches!(ids[seat], 5846 | 6393) {
+                    assert_eq!(fight.f[seat].mot.f as u64, row[2 + seat * 2].as_u64().unwrap(), "command {command} frame {frame}, seat {seat}");
+                }
+            }
+            checked += 1;
+        }
+        assert!(recognized, "exercise {command}");
+        assert_eq!(checked, case["rows"].as_array().unwrap().len());
+    }
+}
+
+#[test]
+fn goh_counter_hit_followup_starts_both_throw_roles_like_ps2() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_counter.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+    training.exercise = 36;
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut counter_hits = 0;
+    for _ in 0..100 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        counter_hits += fight.contacts.iter().filter(|c| c.kind == kumite_vf4::sound::ContactKind::Hit { counter: true }).count();
+        let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+        if ids[0] == 5943 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = reference["rows"].as_array().unwrap().get(frame as usize) else { break };
+        assert_eq!([ids[0], fight.f[0].mot.f as u32], [row[1].as_u64().unwrap() as u32, row[2].as_u64().unwrap() as u32], "player at {frame}");
+        // The idle loop begins one frame earlier in the native reset. Check
+        // its identity, then exact frames once Dural starts the counter kick.
+        // On the contact frame the native renderer exposes reaction frame 0;
+        // the original capture still has the pre-reaction kick. Check the
+        // actual paired throw from the following frame, plus its lead-in.
+        if frame < 22 {
+            assert_eq!(ids[1], row[3].as_u64().unwrap() as u32, "idle opponent at {frame}");
+        } else if frame != 23 {
+            assert_eq!([ids[1], fight.f[1].mot.f as u32], [row[3].as_u64().unwrap() as u32, row[4].as_u64().unwrap() as u32], "opponent at {frame}");
+        }
+        if frame >= 24 {
+            assert_eq!(fight.f[0].state, State::Throw);
+            assert_eq!(fight.f[1].state, State::Thrown);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 60);
+    assert_eq!(counter_hits, 1);
+    assert_eq!(fight.f[0].move_memory.numbers[0], 68);
+}
+
+#[test]
+fn goh_deflects_the_training_attack_and_grabs_the_stagger_like_ps2() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_sabaki.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+    training.exercise = 28;
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    let mut deflections = 0;
+    for _ in 0..150 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        for contact in &fight.contacts {
+            assert_eq!(contact.kind, kumite_vf4::sound::ContactKind::Deflect);
+            let cues = kumite_vf4::sound::contact_cues(contact, s.info(contact.actor, &contact.motion).unwrap(), [14, 13], &serde_json::Value::Null);
+            assert_eq!(cues, vec![kumite_vf4::sound::Cue { source: kumite_vf4::sound::Source::Shared, id: 814 }], "PCSX2 captured sound 814 on port 1");
+            deflections += 1;
+        }
+        let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+        if ids[0] == 5961 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let Some(row) = reference["rows"].as_array().unwrap().get((fight.frame - start) as usize) else { break };
+        let actual = [(fight.frame - start) as u32, ids[0], fight.f[0].mot.f as u32, ids[1], fight.f[1].mot.f as u32];
+        let expected: Vec<_> = row.as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect();
+        assert_eq!(actual.as_slice(), expected.as_slice(), "native log: {:?}", fight.log);
+        assert_eq!(fight.f[0].damage_taken, 0, "deflected attack must not inflict damage");
+        checked += 1;
+    }
+    assert_eq!(checked, 48);
+    assert_eq!(deflections, 1, "one sound per contact, no replay on later animation frames");
+    assert_eq!(fight.f[0].move_memory.numbers[0], 60);
+}
+
+#[test]
+fn command_training_ground_grabs_select_all_eight_original_pairs() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_ground.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+        training.exercise = case["exercise_index"].as_u64().unwrap() as usize;
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut seen = Vec::new();
+        let mut matched = false;
+        for frame in 0..180 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            if frame == 0 {
+                assert_eq!(u64::from(ids[1]), case["down_motion"].as_u64().unwrap());
+                assert_eq!(fight.f[1].state, State::Down);
+            }
+            if seen.last() != Some(&ids) {
+                seen.push(ids);
+            }
+            if ids == [case["throw"].as_u64().unwrap() as u32, case["victim"].as_u64().unwrap() as u32] {
+                assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), case["command"].as_u64().unwrap());
+                for (i, f) in fight.f.iter().enumerate() {
+                    assert!(
+                        (f.yaw + std::f32::consts::FRAC_PI_2).sin().abs() < 0.001 && (f.yaw + std::f32::consts::FRAC_PI_2).cos() > 0.999,
+                        "exercise {} fighter {i}: yaw {}",
+                        training.exercise,
+                        f.yaw
+                    );
+                    assert!(!f.mot.mirror);
+                }
+                matched = true;
+                break;
+            }
+        }
+        assert!(matched, "original ground-grab pair missing: {case}; observed {seen:?}");
+    }
+}
+
+#[test]
+fn ground_grab_body_placement_matches_the_original_pair() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_ground.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+    training.exercise = 86;
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut checked = 0;
+    let mut camera = kumite_vf4::camera::Camera::new(fight.f[0].pos, fight.f[1].pos, [5.0; 2], 4.0);
+    let (eye, target) = training.camera().unwrap();
+    camera.reset_view(eye, target);
+    let mut camera_checked = 0;
+    for _ in 0..230 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        camera.step_fight(&s, &fight, 0.1);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id != 5788 {
+            continue;
+        }
+        let frame = fight.f[0].mot.f as u64;
+        let Some(row) = reference["matasaki_positions"].as_array().unwrap().iter().find(|r| r["frame"].as_u64() == Some(frame)) else { continue };
+        for (i, f) in fight.f.iter().enumerate() {
+            let expected = &row["positions"][i];
+            let target = glam::Vec2::new(expected[0].as_f64().unwrap() as f32, expected[1].as_f64().unwrap() as f32);
+            let actual = glam::Vec2::new(f.pos.x, f.pos.z);
+            assert!(actual.distance(target) < 0.025, "frame {frame}, fighter {i}: {actual}, PS2 {target}");
+        }
+        checked += 1;
+        if let Some(reference) = reference["matasaki_camera"].as_array().unwrap().iter().find(|r| r["frame"].as_u64() == Some(frame)) {
+            let eye: [f32; 3] = serde_json::from_value(reference["eye"].clone()).unwrap();
+            let target: [f32; 3] = serde_json::from_value(reference["target"].clone()).unwrap();
+            assert!(camera.eye.distance(eye.into()) < 0.15, "frame {frame}: camera eye {}, PS2 {eye:?}", camera.eye);
+            assert!(camera.target.distance(target.into()) < 0.15, "frame {frame}: camera target {}, PS2 {target:?}", camera.target);
+            camera_checked += 1;
+        }
+    }
+    assert_eq!(camera_checked, reference["matasaki_camera"].as_array().unwrap().len());
+    assert_eq!(checked, reference["matasaki_positions"].as_array().unwrap().len());
+}
+
+#[test]
+fn drink_loss_requires_a_hit_and_never_underflows() {
+    let Some(s) = setup(["AKI", "SHN"], "TRA1") else { return };
+    for (initial, guard, distance) in [(6, false, 0.9), (6, true, 0.9), (6, false, 4.0), (1, false, 0.9), (0, false, 0.9)] {
+        let mut fight = Fight::training(&s);
+        fight.place(&s, distance);
+        fight.f[1].drinks = initial;
+        assert!(fight.start(&s, 0, "AKI_TA_MOUKO"));
+        for _ in 0..25 {
+            fight.step(&s, [Buttons::default(), Buttons { g: guard, ..Default::default() }]);
+        }
+        let hit = !guard && distance < 1.0;
+        assert_eq!(fight.f[1].damage_taken > 0, hit);
+        assert_eq!(fight.f[1].drinks, if hit { initial.saturating_sub(2) } else { initial }, "drinks={initial}, guard={guard}, distance={distance}");
+    }
+}
+
+#[test]
+fn shun_drinks_scale_damage_when_the_attack_starts() {
+    let Some(s) = setup(["SHN", "DUR"], "TRA1") else { return };
+    let mut results = Vec::new();
+    for drinks in [0, 10, 40] {
+        let mut fight = Fight::training(&s);
+        fight.place(&s, 0.9);
+        fight.f[0].drinks = drinks;
+        assert!(fight.start(&s, 0, "SHN_PU_01_VFX"));
+        for _ in 0..20 {
+            fight.step(&s, [Buttons::default(); 2]);
+        }
+        results.push(fight.f[1].damage_taken);
+    }
+    assert_eq!(results, [10, 11, 14]);
+}
+
+#[test]
+fn shun_drink_gain_matches_original_frames_and_caps_at_forty() {
+    let Some(s) = setup(["SHN", "DUR"], "TRA1") else { return };
+    assert!(!s.info(0, "SUI_DRINK_01").unwrap().drinks.is_empty(), "refresh the converter metadata");
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_drink.json")).unwrap();
+    let expected: Vec<[u32; 5]> = serde_json::from_value(reference["rows"].clone()).unwrap();
+    for initial in [0, 39, 40] {
+        let mut fight = Fight::training(&s);
+        fight.f[0].drinks = initial;
+        let mut rows = Vec::new();
+        let mut started = false;
+        for frame in 0..100 {
+            let pad = Buttons { p: frame < 3, k: frame < 3, g: frame < 3, ..Default::default() };
+            fight.step(&s, [pad, Buttons::default()]);
+            let f = &fight.f[0];
+            let id = s.info(0, &f.mot.name).unwrap().id;
+            started |= id == 4251;
+            if started && rows.len() < expected.len() {
+                rows.push([rows.len() as u32 + 1, id, f.mot.f as u32, u32::from(f.drinks), u32::from(f.move_memory.numbers[0])]);
+            }
+        }
+        let mut expected = expected.clone();
+        for row in &mut expected {
+            row[3] = (row[3] + u32::from(initial)).min(40);
+        }
+        assert_eq!(rows, expected, "initial drink count {initial}");
+    }
+}
+
+#[test]
+fn shun_command_demo_temporarily_supplies_required_drinks() {
+    use kumite_vf4::{
+        command::{Commands, Page, Training},
+        training::Input,
+    };
+    let Some(s) = setup(["SHN", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 3).unwrap(), 3);
+    training.exercise = 3;
+    assert_eq!(training.current().id, 35);
+    let mut fight = Fight::training(&s);
+    fight.f[0].drinks = 1;
+    training.before(&s, &mut fight, Buttons::default());
+    assert_eq!(fight.f[0].drinks, 1);
+    training.page = Page::List;
+    training.input(Input::Confirm);
+    training.before(&s, &mut fight, Buttons::default());
+    assert_eq!(fight.f[0].drinks, 6);
+    let mut recognized = false;
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_drink_combo.json")).unwrap();
+    let expected: Vec<[u32; 6]> = serde_json::from_value(reference["rows"].clone()).unwrap();
+    let mut rows = Vec::new();
+    let mut started = false;
+    for _ in 0..180 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        recognized |= fight.f[0].move_memory.numbers[0] == 35;
+        let f = &fight.f[0];
+        let id = s.info(0, &f.mot.name).unwrap().id;
+        started |= id == 4154;
+        if started && rows.len() < expected.len() {
+            rows.push([rows.len() as u32 + 1, id, f.mot.f as u32, u32::from(f.drinks), u32::from(f.move_memory.numbers[0])]);
+        }
+    }
+    assert!(recognized, "six drinks must unlock the original PP2K demonstration");
+    assert_eq!(rows, expected.iter().map(|r| [r[0], r[1], r[2], r[3], r[5]]).collect::<Vec<_>>());
+    training.input(Input::Back);
+    training.input(Input::Start);
+    training.before(&s, &mut fight, Buttons::default());
+    assert_eq!(fight.f[0].drinks, 1, "demo must restore the player's earned drinks");
+    training.page = Page::List;
+    training.input(Input::Confirm);
+    training.before(&s, &mut fight, Buttons::default());
+    fight.f[0].drinks = 5;
+    for _ in 0..95 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        assert_ne!(fight.f[0].move_memory.numbers[0], 35, "five drinks must not unlock PP2K");
+    }
+}
+
+#[test]
+fn command_training_flamingo_transition_matches_live_original() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["SAR", "DUR"], "TRA1") else { return };
+    if !s.info(0, "SAR_KI_RE_1").unwrap().timeline.iter().any(|e| e.kind == "style") {
+        eprintln!("stance test requires refreshed move metadata");
+        return;
+    }
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 1).unwrap(), 1);
+    training.exercise = 61;
+    assert_eq!(training.current().id, 96);
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_style.json")).unwrap();
+    let mut fight = Fight::training(&s);
+    let mut rows = Vec::new();
+    let mut started = false;
+    for _ in 0..180 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        let f = &fight.f[0];
+        let id = s.info(0, &f.mot.name).unwrap().id;
+        started |= id == 3970;
+        if started && rows.len() < reference["rows"].as_array().unwrap().len() {
+            rows.push([rows.len() as u32 + 1, id, f.mot.f as u32, f.style as u32, u32::from(f.move_memory.numbers[0])]);
+        }
+    }
+    let expected: Vec<[u32; 5]> = serde_json::from_value(reference["rows"].clone()).unwrap();
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn command_followup_grabs_stay_in_contact_during_motion_blends() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    for (character, dir, exercises) in [(1, "SAR", &[105, 113, 124][..]), (11, "BOZ", &[132, 133, 134, 135][..]), (15, "MUE", &[41][..])] {
+        let Some(s) = setup([dir, "DUR"], "TRA1") else { return };
+        let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        for &id in exercises {
+            training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+            training.page = Page::List;
+            training.input(kumite_vf4::training::Input::Confirm);
+            let mut fight = Fight::training(&s);
+            let mut connected = false;
+            for _ in 0..180 {
+                let pads = training.before(&s, &mut fight, Buttons::default());
+                fight.step(&s, pads);
+                if fight.f[0].move_memory.numbers[0] == id {
+                    assert_eq!(fight.f[0].state, State::Throw, "{dir} command {id}");
+                    assert_eq!(fight.f[1].state, State::Thrown, "{dir} command {id}");
+                    connected = true;
+                    break;
+                }
+            }
+            assert!(connected, "{dir} command {id} missed its grab after motion blending");
+        }
+    }
+}
+
+#[test]
+fn command_training_selects_original_side_rear_and_crouching_throws() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let root = std::path::Path::new(&root);
+    if s.common.throws.is_none() {
+        eprintln!("throw selection test requires a refreshed pack");
+        return;
+    }
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_throws.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mut training = Training::new(Commands::load(root, 14).unwrap(), 14);
+        training.exercise = case["exercise_index"].as_u64().unwrap() as usize;
+        assert_eq!(u64::from(training.current().id), case["command"].as_u64().unwrap());
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut seen = Vec::new();
+        let mut matched = false;
+        for _ in 0..300 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            if seen.last() != Some(&ids) {
+                seen.push(ids);
+            }
+            if ids == [case["throw"].as_u64().unwrap() as u32, case["victim"].as_u64().unwrap() as u32] {
+                assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), case["command"].as_u64().unwrap());
+                matched = true;
+                break;
+            }
+        }
+        assert!(matched, "original throw pair missing: {case}; observed {seen:?}");
+    }
+}
+
+#[test]
+fn wall_jump_target_events_match_original_flight_and_landing_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JAK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_wall_jump.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let id = case["command"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 6).unwrap(), 6);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut checked = 0;
+        let mut started = false;
+        let rows = case["rows"].as_array().unwrap();
+        for _ in 0..160 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            let f = &fight.f[0];
+            let motion = s.info(0, &f.mot.name).unwrap().id;
+            started |= u64::from(motion) == case["initial_motion"].as_u64().unwrap() && f.mot.f == 1.0;
+            if !started {
+                continue;
+            }
+            let row = &rows[checked];
+            assert_eq!(u64::from(motion), row[1].as_u64().unwrap(), "command {id}, frame {checked}");
+            assert_eq!(f.mot.f, row[2].as_f64().unwrap() as f32, "command {id}, frame {checked}");
+            assert_eq!(f.air, row[3].as_bool().unwrap(), "command {id}, frame {checked}");
+            assert_eq!(u64::from(f.move_memory.numbers[0]), row[4].as_u64().unwrap(), "command {id}, frame {checked}");
+            // Covers the ascent, held animation frame, descent, floor contact,
+            // and the next grounded pose. Initial blend and lateral body
+            // separation remain separate position-parity checks.
+            if f.air || checked == if id == 162 { 49 } else { 56 } || checked == if id == 162 { 50 } else { 57 } {
+                assert!((s.hips(0, f).y - row[6].as_f64().unwrap() as f32).abs() < 0.002, "command {id}, height at {checked}");
+            }
+            checked += 1;
+            if checked == rows.len() {
+                break;
+            }
+        }
+        assert_eq!(checked, rows.len(), "unreached frames for command {id}");
+    }
+}
+
+#[test]
+fn lau_wall_throws_follow_original_pair_and_release_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["LAU", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_lau_wall_throws.json")).unwrap();
+    for exercise in reference["exercises"].as_array().unwrap() {
+        let id = exercise["id"].as_u64().unwrap() as u16;
+        let first = exercise["first_motion"].as_u64().unwrap() as u32;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 2).unwrap(), 2);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == id).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let rows = exercise["rows"].as_array().unwrap();
+        let mut checked = 0;
+        for _ in 0..240 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            if checked == 0 && (ids[0] != first || fight.f[0].mot.f != 1.0) {
+                continue;
+            }
+            let row = &rows[checked];
+            for seat in 0..2 {
+                assert_eq!(ids[seat], row[1 + seat * 2].as_u64().unwrap() as u32, "command {id}, frame {checked}, seat {seat}");
+                assert_eq!(fight.f[seat].mot.f, row[2 + seat * 2].as_u64().unwrap() as f32, "command {id}, frame {checked}, seat {seat}");
+            }
+            assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), row[5].as_u64().unwrap(), "command {id}, frame {checked}");
+            checked += 1;
+            if checked == rows.len() {
+                break;
+            }
+        }
+        assert_eq!(checked, rows.len(), "unreached command {id} frames");
+    }
+}
+
+#[test]
+fn jacky_wall_throw_matches_original_pair_and_falls_back_away_from_wall() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JAK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_wall_throw.json")).unwrap();
+    for near_wall in [true, false] {
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 6).unwrap(), 6);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == 133).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut checked = 0;
+        let mut started = false;
+        let mut seen = std::collections::BTreeSet::new();
+        let rows = reference["rows"].as_array().unwrap();
+        for step in 0..150 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            if step == 0 && !near_wall {
+                fight.reset_training_positions(
+                    &s,
+                    [glam::Vec3::new(-0.7, s.stage.floor_y, 0.0), glam::Vec3::new(0.7, s.stage.floor_y, 0.0)],
+                    [-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2],
+                );
+            }
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            seen.insert(fight.f[0].move_memory.numbers[0]);
+            if !near_wall {
+                continue;
+            }
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            // Ordinary contact starts the pair at counter zero; the
+            // original fixture begins on its first displayed frame.
+            started |= ids[0] == 1894 && fight.f[0].mot.f == 1.0;
+            if !started {
+                continue;
+            }
+            let row = &rows[checked];
+            for i in 0..2 {
+                assert_eq!(ids[i], row[1 + i * 2].as_u64().unwrap() as u32, "frame {checked}, fighter {i}");
+                assert_eq!(fight.f[i].mot.f, row[2 + i * 2].as_u64().unwrap() as f32, "frame {checked}, fighter {i}");
+            }
+            assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), row[5].as_u64().unwrap(), "frame {checked}");
+            checked += 1;
+            if checked == rows.len() {
+                break;
+            }
+        }
+        if near_wall {
+            assert_eq!(checked, rows.len());
+        } else {
+            assert!(seen.contains(&132), "ordinary throw fallback missing: {seen:?}");
+            assert!(!seen.contains(&133), "wall throw must not activate in the centre");
+        }
+    }
+}
+
+#[test]
+fn lion_pull_uses_timed_grab_and_completes_its_paired_motion() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["LIO", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_lion_pull.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 8).unwrap(), 8);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 107).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let rows = reference["rows"].as_array().unwrap();
+    let mut checked = 0;
+    for _ in 0..180 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        training.after(&fight.f[0].move_memory);
+        let motion = s.info(0, &fight.f[0].mot.name).unwrap().id;
+        if checked == 0 && (motion != 3325 || fight.f[0].mot.f != 1.0) {
+            continue;
+        }
+        let row = &rows[checked];
+        assert_eq!(motion, row[1].as_u64().unwrap() as u32, "frame {checked}");
+        assert_eq!(fight.f[0].mot.f, row[2].as_u64().unwrap() as f32, "frame {checked}");
+        assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), row[5].as_u64().unwrap(), "command at frame {checked}");
+        if motion == 3323 {
+            assert_eq!(s.info(1, &fight.f[1].mot.name).unwrap().id, row[3].as_u64().unwrap() as u32, "victim at {checked}");
+            assert_eq!(fight.f[1].mot.f, row[4].as_u64().unwrap() as f32, "victim counter at {checked}");
+            if fight.f[0].mot.f >= 2.0 {
+                for i in 0..2 {
+                    let yaw = -(row[6 + i].as_u64().unwrap() as f32) * std::f32::consts::TAU / 65536.0;
+                    let delta = fight.f[i].yaw - yaw;
+                    assert!(delta.sin().abs() < 0.001 && delta.cos() > 0.999, "yaw, fighter {i}, frame {checked}");
+                }
+            }
+            if fight.f[0].mot.f >= 10.0 {
+                let expected = glam::Vec3::from_array(std::array::from_fn(|k| row[8][k].as_f64().unwrap() as f32));
+                let relative = s.hips(1, &fight.f[1]) - s.hips(0, &fight.f[0]);
+                assert!((relative - expected).length() < 0.02, "paired hips at {checked}: {relative:?}, expected {expected:?}");
+            }
+            if let Some(expected) = reference["aligned_hips"].get((fight.f[0].mot.f as u32).to_string()) {
+                for seat in 0..2 {
+                    let position = glam::Vec3::from_array(std::array::from_fn(|k| expected[seat][k].as_f64().unwrap() as f32));
+                    assert!((s.hips(seat, &fight.f[seat]) - position).length() < 0.03, "aligned stage position, seat {seat}, counter {}", fight.f[0].mot.f);
+                }
+            }
+        }
+        checked += 1;
+        if checked == rows.len() {
+            break;
+        }
+    }
+    assert_eq!(checked, rows.len());
+}
+
+#[test]
+fn recovery_pose_blend_matches_original_joint_matrices() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["LIO", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_recovery_poses.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 8).unwrap(), 8);
+        training.exercise = training.commands.entries.iter().position(|e| u64::from(e.id) == case["exercise"].as_u64().unwrap()).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut checked = 0;
+        let mut entry = Vec::new();
+        for _ in 0..case["frames"].as_u64().unwrap() {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            if Some(fight.f[0].mot.name.as_str()) != case["motion"].as_str() {
+                continue;
+            }
+            if case["exercise"].as_u64() == Some(107) && fight.f[0].mot.f <= 7.0 {
+                entry.push(s.hips(1, &fight.f[1]));
+            }
+            let Some(row) = case["rows"].as_array().unwrap().iter().find(|r| r["counter"].as_f64() == Some(f64::from(fight.f[0].mot.f))) else { continue };
+            for seat in 0..2 {
+                let matrices = s.pose(seat, &fight.f[seat]);
+                let hips = s.hips(seat, &fight.f[seat]);
+                for (name, matrix) in row["joints"][seat].as_object().unwrap() {
+                    let index = s.fighters[seat].joints.iter().position(|j| &j.name == name).unwrap();
+                    let mut got = matrices[index].to_cols_array();
+                    for k in 0..3 {
+                        got[12 + k] -= hips[k];
+                    }
+                    for k in 0..16 {
+                        let expected = matrix[k].as_f64().unwrap() as f32;
+                        assert!((got[k] - expected).abs() < 0.001, "seat {seat}, {name}, frame {}, component {k}: {} / {expected}", fight.f[0].mot.f, got[k]);
+                    }
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, case["rows"].as_array().unwrap().len());
+        if case["exercise"].as_u64() == Some(107) {
+            let expected: Vec<_> = reference["entry"]["hips"].as_array().unwrap().iter().map(|p| glam::Vec3::from_array(std::array::from_fn(|k| p[k].as_f64().unwrap() as f32))).collect();
+            assert_eq!(entry.len(), expected.len());
+            // Starting collision positions differ. Remove only the common
+            // translation at the end of this blend, then compare its path.
+            // The small tolerance allows the idle cycle's two-frame offset.
+            for k in 0..entry.len() {
+                let got = entry[k] - *entry.last().unwrap();
+                let want = expected[k] - *expected.last().unwrap();
+                assert!((got - want).length() < 0.006, "receiver entry path at {}: {got:?} / {want:?}", k + 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn lion_pull_followups_match_original_motion_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["LIO", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_lion_followups.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let exercise = case["exercise"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 8).unwrap(), 8);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == exercise).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let rows = case["rows"].as_array().unwrap();
+        let mut checked = 0;
+        for _ in 0..360 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let motion = s.info(0, &fight.f[0].mot.name).unwrap().id;
+            if checked == 0 && (motion != 3325 || fight.f[0].mot.f != 1.0) {
+                continue;
+            }
+            let row = &rows[checked];
+            assert_eq!(motion, row[1].as_u64().unwrap() as u32, "exercise {exercise}, player at {checked}");
+            assert_eq!(fight.f[0].mot.f, row[2].as_u64().unwrap() as f32, "exercise {exercise}, player counter at {checked}");
+            assert_eq!(u64::from(fight.f[0].move_memory.numbers[0]), row[5].as_u64().unwrap(), "exercise {exercise}, command at {checked}");
+            if checked >= 19 {
+                // Collision queues the original receiver's motion until the
+                // next update; native installs it at counter zero immediately.
+                // Require exactly that same motion at counter one next frame.
+                let expected = if fight.f[1].mot.f == 0.0 && fight.f[1].state == State::Hitstun { &rows[checked + 1] } else { row };
+                assert_eq!(s.info(1, &fight.f[1].mot.name).unwrap().id, expected[3].as_u64().unwrap() as u32, "exercise {exercise}, victim at {checked}");
+                let offset = f32::from(fight.f[1].mot.f == 0.0 && fight.f[1].state == State::Hitstun);
+                assert_eq!(fight.f[1].mot.f + offset, expected[4].as_u64().unwrap() as f32, "exercise {exercise}, victim counter at {checked}");
+            }
+            checked += 1;
+            if checked == rows.len() {
+                break;
+            }
+        }
+        assert_eq!(checked, rows.len(), "exercise {exercise}");
+    }
+}
+
+#[test]
+fn command_training_tackle_uses_the_original_timed_throw_check() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    if s.info(0, "JDK_MOVE_TACKLE").unwrap().throw_checks.is_empty() {
+        eprintln!("timed tackle test requires refreshed move metadata");
+        return;
+    }
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_tackle.json")).unwrap();
+    for miss in [false, true] {
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 14).unwrap(), 14);
+        training.exercise = 43;
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut rows = Vec::new();
+        let mut started = false;
+        let mut thrown = false;
+        for _ in 0..180 {
+            let mut pads = training.before(&s, &mut fight, Buttons::default());
+            pads[1].down = miss;
+            fight.step(&s, pads);
+            let id = s.info(0, &fight.f[0].mot.name).unwrap().id;
+            thrown |= fight.f[1].state == State::Thrown;
+            if id == 5967 && fight.f[0].mot.f == 18.0 {
+                started = true;
+            }
+            if started && rows.len() < 7 {
+                rows.push([id, fight.f[0].mot.f as u32, s.info(1, &fight.f[1].mot.name).unwrap().id, fight.f[1].mot.f as u32]);
+            }
+        }
+        assert!(started, "demo did not reach the tackle");
+        if miss {
+            assert!(!thrown, "standing-only tackle must not grab a crouching dummy");
+        } else {
+            for (observed, row) in rows.iter().zip(reference["rows"].as_array().unwrap()) {
+                // Dummy animation time before the grab depends on demo setup;
+                // the tackle and the paired throw must match frame for frame.
+                assert_eq!(&observed[..2], &[row[0].as_u64().unwrap() as u32, row[1].as_u64().unwrap() as u32]);
+                if observed[0] == 5975 {
+                    assert_eq!(&observed[2..], &[row[3].as_u64().unwrap() as u32, row[4].as_u64().unwrap() as u32]);
+                }
+            }
+            assert!(thrown);
+        }
+    }
+}
+
 /// The bank code of a fixture row: the shared bank's (CMN) rows are the fighter's in their label (WN_JEF_6K).
 fn row_code<'a>(code: &'a str, label: Option<&'a str>) -> &'a str {
     if code == "CMN" {
@@ -412,7 +2246,8 @@ fn aoi_tenchi_branches_follow_the_ps2() {
 }
 
 /// The moves PCSX2 measured (evo_ps2_moves.json, a copy of ok_vf4_converter's tests/: Free training, the dummy standing): each
-/// started at 0.9 m from a standing Lau hits first on the PS2's frame for the PS2's damage; the jab's lock (the
+/// starts at the measured distance when supplied, otherwise approximately 0.9 m. It hits on the PS2's frame for
+/// the PS2's damage against the recorded opponent (default Lau); the jab's lock (the
 /// victim's hit stun) is the PS2's 17.
 #[test]
 fn moves_hit_as_on_the_ps2() {
@@ -422,11 +2257,15 @@ fn moves_hit_as_on_the_ps2() {
     for (code, rows) in ps2.as_object().unwrap().iter().filter(|(k, _)| k.len() == 3 && k.chars().all(|c| c.is_ascii_uppercase())) {
         for r in rows.as_array().unwrap() {
             let dir = dir_of(row_code(code, r[3].as_str()));
-            let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
+            // The Dural reference state used Sarah (motion 3901), not Lau.
+            // Opponent geometry matters once swept sphere origins include body push.
+            let opponent = ps2["opponents"][code].as_str().unwrap_or(if dir == "LAU" { "AKI" } else { "LAU" });
+            let s = setup([dir, opponent], "ARE").unwrap();
             let (id, frame, damage) = (r[0].as_u64().unwrap() as u32, r[1].as_i64().unwrap() as i32, r[2].as_i64().unwrap() as i32);
             let name = s.fighters[0].names.get(&id).or_else(|| s.common.names.get(&id)).cloned().unwrap();
             let mut got = None;
-            for gap in [0.9f32, 0.7, 1.1] {
+            let measured_gap = ps2["start_gap"][code][id.to_string()].as_f64().unwrap_or(0.9) as f32;
+            for gap in [measured_gap, 0.7, 1.1] {
                 let mut f = Fight::new(&s);
                 f.place(&s, gap);
                 assert!(f.start(&s, 0, &name), "{name}");
@@ -456,7 +2295,8 @@ fn moves_hit_as_on_the_ps2() {
 }
 
 /// The advantage rows PCSX2 measured (ok_vf4_converter's tests/evo_ps2_moves.json "advantage": hit and guard, the
-/// move started at 0.9 m from a standing or guarding dummy): the contact on the PS2's frame, the victim's lock and
+/// move started at the recorded distance, otherwise approximately 0.9 m, from a standing or guarding dummy):
+/// the contact on the PS2's frame, the victim's lock and
 /// the advantage (the victim's first free frame less the attacker's) the PS2's; a hit the PS2 does not answer with a
 /// plain stun (advantage null) knocks ours down with the PS2's lock (rcc_set_down's F+0x12). Counter hits need the
 /// dummy attacking (not here); a string's later contacts are left out.
@@ -468,7 +2308,10 @@ fn locks_and_advantage_are_the_ps2s() {
     for (code, rows) in ps2["advantage"].as_object().unwrap() {
         for r in rows.as_array().unwrap() {
             let dir = dir_of(row_code(code, r[5].as_str()));
-            let s = setup([dir, if dir == "LAU" { "AKI" } else { "LAU" }], "ARE").unwrap();
+            // The Dural reference state used Sarah (motion 3901), not Lau.
+            // Opponent geometry matters once swept sphere origins include body push.
+            let opponent = ps2["opponents"][code].as_str().unwrap_or(if dir == "LAU" { "AKI" } else { "LAU" });
+            let s = setup([dir, opponent], "ARE").unwrap();
             // (the advantage where it was measured, else the lock alone)
             let (Some(c), Some(lock)) = (r[2].as_i64(), r[3].as_i64()) else { continue };
             let (id, mode, c, lock, adv) = (r[0].as_u64().unwrap() as u32, r[1].as_str().unwrap(), c as i32, lock as i32, r[4].as_i64().map(|a| a as i32));
@@ -479,7 +2322,7 @@ fn locks_and_advantage_are_the_ps2s() {
             }
             all += 1;
             let mut f = Fight::new(&s);
-            f.place(&s, 0.9);
+            f.place(&s, ps2["start_gap"][code][id.to_string()].as_f64().unwrap_or(0.9) as f32);
             // (the dummy's "guard all" crouches under a low: levels 3, 5, 12 hit a standing guard)
             let low = s.fighters[0].moves.get(&name).and_then(|m| m.attack).is_some_and(|a| matches!(a.hit_level, 3 | 5 | 12));
             let g = Buttons { g: mode == "guard", down: mode == "guard" && low, ..Buttons::default() };
@@ -610,8 +2453,15 @@ fn a_throw_follows_pcsx2() {
     let mut f = Fight::new(&s);
     f.place(&s, kumite_vf4::fight::START_GAP);
     let mut off = Vec::new();
+    let mut voice_cuts = 0;
     for (t, pad) in script.iter().enumerate() {
         f.step(&s, [*pad, n]);
+        for contact in f.contacts.iter().filter(|c| c.kind == kumite_vf4::sound::ContactKind::Caught) {
+            assert_eq!(contact.actor, 1, "the grab interrupts the receiver's voice");
+            assert_eq!(f.f[1].mot.name, "AKI_ASIBR_VF2_YA");
+            assert_eq!(f.f[1].mot.f, 0.0, "stop the old voice at contact, before the pair advances");
+            voice_cuts += 1;
+        }
         // PCSX2 2.8.2, 2026-12-05: type-6 damage is delayed until
         // AKI_ASIBR_VF2_YA frame 34; its later hits land at 40, 47 and 62.
         if f.f[1].mot.name == "AKI_ASIBR_VF2_YA" {
@@ -632,6 +2482,7 @@ fn a_throw_follows_pcsx2() {
         }
     }
     assert_eq!(f.f[1].hp, kumite_vf4::fight::MAX_HP - 35);
+    assert_eq!(voice_cuts, 1, "a successful grab cuts the voice once, not throughout the paired animation");
     assert!(off.is_empty(), "{off:#?}");
 }
 
@@ -1147,5 +2998,546 @@ fn throw_victim_exit_rotation_is_applied_once() {
         let down_yaw = f.f[1].yaw;
         f.step(&s, [Buttons::default(); 2]);
         assert_eq!(f.f[1].yaw, down_yaw);
+    }
+}
+
+/// Evolution Command Training, retail Goh: K leaves Shouda selected;
+/// P clears it even at the starting distance and advances to Tsurane Shouda.
+/// CMTR's scripted demonstrations must run through input recognition and must
+/// never earn practice credit. Live PCSX2 observation: 2026-12-07.
+#[test]
+fn command_training_goh_practice_and_demonstration() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    use kumite_vf4::training::Input;
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let commands = Commands::load(std::path::Path::new(&root), s.fighters[0].char_id).unwrap();
+    assert_eq!(commands.entries.len(), 98);
+    assert_eq!(commands.menu_order.len(), 99);
+    assert_eq!(s.fighters[0].char_id, 14);
+    assert_eq!(commands.entries[0].name_key, "WN_GOH_P");
+    let mut t = Training::new(commands, s.fighters[0].char_id);
+    let mut f = Fight::training(&s);
+    let advance = |t: &mut Training, f: &mut Fight, pad| {
+        let pads = t.before(&s, f, pad);
+        f.step(&s, pads);
+        t.after(&f.f[0].move_memory)
+    };
+    for frame in 0..50 {
+        assert!(!advance(&mut t, &mut f, Buttons { k: frame < 3, ..Default::default() }));
+    }
+    assert_eq!(t.exercise, 0);
+    let mut credited = 0;
+    for frame in 0..50 {
+        credited += usize::from(advance(&mut t, &mut f, Buttons { p: frame < 3, ..Default::default() }));
+    }
+    assert_eq!(credited, 1);
+    assert_eq!(t.exercise, 1);
+    assert_eq!(t.completed.iter().filter(|&&v| v).count(), 1);
+    t.open();
+    t.input(Input::Confirm);
+    t.input(Input::Confirm);
+    assert_eq!(t.page, Page::Demo);
+    let target = t.current().id;
+    let mut demonstrated = false;
+    for frame in 1..=180 {
+        let pads = t.before(&s, &mut f, Buttons::default());
+        if frame <= 16 {
+            assert_eq!(pads[0].p, frame == 16, "reset initializes the pose before fifteen countdown frames");
+        }
+        f.step(&s, pads);
+        assert!(!t.after(&f.f[0].move_memory));
+        demonstrated |= f.f[0].move_memory.numbers[0] == target;
+    }
+    assert!(demonstrated, "Goh's PP demo must execute the actual follow-up");
+    assert_eq!(t.completed.iter().filter(|&&v| v).count(), 1);
+}
+
+#[test]
+fn command_training_lists_load_for_every_character() {
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    for character in 0..16 {
+        let commands = kumite_vf4::command::Commands::load(std::path::Path::new(&root), character).unwrap();
+        for exercise in &commands.entries {
+            assert!(commands.text_index(exercise.id).is_some());
+        }
+    }
+}
+
+/// Retail SLUS-20616 Command Training's Goh 66P demo (2026-12-07):
+/// F two frames, neutral one frame, F+P three frames. Dash 416 frame 1
+/// is followed immediately by 5815 frame 1 / command 37. This must work
+/// in ordinary combat too, without the training controller forcing a move.
+#[test]
+fn forward_dash_accepts_the_combined_attack_on_the_next_frame() {
+    let Some(s) = setup(["JDK", "DUR"], "TRA1") else { return };
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_dash.json")).unwrap();
+    let mut f = Fight::training(&s);
+    let pads = reference["pad_steps"].as_array().unwrap().iter().flat_map(|step| {
+        let bits = step[0].as_u64().unwrap();
+        std::iter::repeat_n(Buttons { right: bits & 16 != 0, p: bits & 2 != 0, ..Default::default() }, step[1].as_u64().unwrap() as usize)
+    });
+    for (pad, row) in pads.zip(reference["rows"].as_array().unwrap()) {
+        f.step(&s, [pad, Buttons::default()]);
+        assert_eq!(s.info(0, &f.f[0].mot.name).unwrap().id, row[2].as_u64().unwrap() as u32, "motion at frame {}", f.frame);
+        assert_eq!(f.f[0].mot.f, row[3].as_u64().unwrap() as f32, "animation frame at {}", f.frame);
+        assert_eq!(f.f[0].move_memory.numbers[0], row[1].as_u64().unwrap() as u16, "move number at {}", f.frame);
+    }
+}
+
+/// Back-turned attacks follow the fighter's facing, including the one-frame
+/// walk/crouch preparation. The command-training demo must use ordinary input.
+#[test]
+fn sarah_back_turned_kicks_match_original_command_playback() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    use kumite_vf4::training::Input;
+    let Some(s) = setup(["SAR", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_back_turned.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let command = case["command"].as_u64().unwrap() as u16;
+        let commands = Commands::load(std::path::Path::new(&root), 1).unwrap();
+        let mut training = Training::new(commands, 1);
+        training.exercise = training.commands.entries.iter().position(|entry| entry.id == command).unwrap();
+        training.page = Page::List;
+        training.input(Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let rows = case["rows"].as_array().unwrap();
+        let first = &rows[0];
+        let mut entry = None;
+        for _ in 0..60 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            if s.info(0, &fight.f[0].mot.name).unwrap().id == first[1].as_u64().unwrap() as u32 {
+                entry = Some(fight.frame);
+                break;
+            }
+        }
+        let entry = entry.expect("the original preparation motion must start");
+        for row in rows {
+            let frame = row[0].as_u64().unwrap() - first[0].as_u64().unwrap() + entry;
+            while fight.frame < frame {
+                let pads = training.before(&s, &mut fight, Buttons::default());
+                fight.step(&s, pads);
+                training.after(&fight.f[0].move_memory);
+            }
+            let fighter = &fight.f[0];
+            assert_eq!(s.info(0, &fighter.mot.name).unwrap().id, row[1].as_u64().unwrap() as u32, "command {command}, frame {frame}");
+            assert_eq!(fighter.mot.f, row[2].as_u64().unwrap() as f32, "command {command}, frame {frame}");
+            assert_eq!(fighter.move_memory.numbers[0], row[3].as_u64().unwrap() as u16, "command {command}, frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn paired_command_directions_follow_the_visible_fighter() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    use kumite_vf4::training::Input;
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_paired_facing.json")).unwrap();
+    let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
+    for case in reference["cases"].as_array().unwrap() {
+        let Some(s) = setup([case["character"].as_str().unwrap(), "DUR"], "TRA1") else { return };
+        let character = s.fighters[0].char_id;
+        let command = case["command"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), character).unwrap(), character);
+        training.exercise = training.commands.entries.iter().position(|entry| entry.id == command).unwrap();
+        training.page = Page::List;
+        training.input(Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let rows = case["rows"].as_array().unwrap();
+        let mut checked = 0;
+        for _ in 0..400 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let ids = [0, 1].map(|i| s.info(i, &fight.f[i].mot.name).unwrap().id);
+            if ids[0] == case["start_motion"].as_u64().unwrap() as u32 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            for (seat, id) in ids.into_iter().enumerate() {
+                let column = if seat == 0 { 1 } else { 4 };
+                assert_eq!(id, row[column].as_u64().unwrap() as u32, "command {command}, frame {frame}, seat {seat}");
+                assert_eq!(fight.f[seat].mot.f, row[column + 1].as_u64().unwrap() as f32, "command {command}, frame {frame}, seat {seat}");
+            }
+            assert_eq!(fight.f[0].move_memory.numbers[0], row[3].as_u64().unwrap() as u16, "command {command}, frame {frame}");
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len());
+    }
+}
+
+#[test]
+fn kage_stance_followups_match_original_commands() {
+    original_stance_commands("KAG", 7, include_str!("evo_ps2_command_kage_stance.json"));
+}
+
+#[test]
+fn lau_stance_followups_match_original_commands() {
+    original_stance_commands("LAU", 2, include_str!("evo_ps2_command_lau_stance.json"));
+}
+
+#[test]
+fn pai_stance_followups_match_original_commands() {
+    original_stance_commands("PAI", 5, include_str!("evo_ps2_command_pai_stance.json"));
+}
+
+#[test]
+fn shun_stance_followups_match_original_commands() {
+    original_stance_commands("SHN", 3, include_str!("evo_ps2_command_shun_stance.json"));
+}
+
+#[test]
+fn aoi_tenchi_catches_match_original_commands() {
+    original_stance_commands("AOI", 10, include_str!("evo_ps2_command_aoi_catches.json"));
+}
+
+#[test]
+fn jacky_passive_parry_and_counterpunch_match_original_commands() {
+    original_stance_commands("JAK", 6, include_str!("evo_ps2_command_passive_catches.json"));
+}
+
+#[test]
+fn leifei_timed_turns_and_passive_parry_match_original_commands() {
+    original_stance_commands("BOZ", 11, include_str!("evo_ps2_command_leifei_stance.json"));
+}
+
+#[test]
+fn empty_parry_demo_keeps_the_dummy_active_without_resetting_contacts() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["JAK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 6).unwrap(), 6);
+    training.exercise = training.commands.entries.iter().position(|entry| entry.id == 138).unwrap();
+    assert!(training.current().steps.is_empty());
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut catches = 0;
+    let mut voice_cuts = 0;
+    for _ in 0..360 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        for contact in fight.contacts.iter().filter(|c| c.kind == kumite_vf4::sound::ContactKind::Caught) {
+            assert_eq!(contact.actor, 1, "stop the caught attacker's voice, not the defender's");
+            voice_cuts += 1;
+        }
+        let f = &fight.f[0];
+        let id = s.info(0, &f.mot.name).unwrap().id;
+        if matches!(id, 1974 | 1978) && f.mot.f == 1.0 {
+            catches += 1;
+            assert_eq!(f.move_memory.numbers[0], 138);
+        }
+        for (seat, fighter) in fight.f.iter().enumerate() {
+            let difference = s.hips(seat, fighter) - fighter.pos;
+            assert!(glam::Vec2::new(difference.x, difference.z).length() < 0.03, "frame {}: visible hips and collision position diverged for seat {seat}", fight.frame);
+            assert_ne!(fighter.state, State::Down, "a zero-damage parry must recover standing");
+        }
+        assert_eq!(f.damage_taken, 0);
+    }
+    assert_eq!(fight.frame, 360, "an empty demonstration must not erase a pending catch by resetting");
+    assert!(catches >= 2, "the original neutral demonstration repeatedly parries the dummy");
+    assert_eq!(voice_cuts, catches, "each caught attack needs exactly one voice cutoff");
+}
+
+#[test]
+fn passive_parry_keeps_the_original_attack_class_and_level_restrictions() {
+    let Some(s) = setup(["JAK", "DUR"], "TRA1") else { return };
+    // Dural's jab, knee and crouching punch: Jacky's idle catches only
+    // standing punches (setup 14 mask 0x03000001).
+    for (motion, catches) in [(6346, true), (6398, false), (6450, false)] {
+        let mut fight = Fight::training(&s);
+        fight.place(&s, 0.9);
+        assert!(fight.start(&s, 1, &s.fighters[1].names[&motion]));
+        let mut caught = false;
+        for _ in 0..70 {
+            fight.step(&s, [Buttons::default(); 2]);
+            caught |= fight.f[0].state == State::Throw;
+        }
+        assert_eq!(caught, catches, "incoming motion {motion}");
+        assert_eq!(fight.f[0].damage_taken == 0, catches, "incoming motion {motion}");
+    }
+}
+
+#[test]
+fn wolf_resistance_and_followup_entries_match_original_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_resistance.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let command = case["command"].as_u64().unwrap() as u16;
+        // This fixture checks resistance and the next command's entry before
+        // that command makes its own contact. Its subsequent strike/throw
+        // collision is a separate comparison, retained in the reference data.
+        let last = match command {
+            77 => 42,
+            78 => 45,
+            79 => 37,
+            _ => 78,
+        };
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == command).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        for _ in 0..180 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            if s.info(0, &fight.f[0].mot.name).unwrap().id == 4908 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            if frame > last {
+                break;
+            }
+            let Some(row) = case["rows"].as_array().unwrap().get(frame as usize) else { break };
+            for (seat, f) in fight.f.iter().enumerate() {
+                // The dummy's approach starts before the authored resistance;
+                // compare from its jab onward, independently of the idle loop.
+                if seat == 1 && frame < 11 {
+                    continue;
+                }
+                let offset = if seat == 0 { 1 } else { 4 };
+                assert_eq!(s.info(seat, &f.mot.name).unwrap().id, row[offset].as_u64().unwrap() as u32, "command {command}, frame {frame}, seat {seat}");
+                assert_eq!(f.mot.f as u64, row[offset + 1].as_u64().unwrap(), "command {command}, frame {frame}, seat {seat}");
+            }
+            assert_eq!(fight.f[0].damage_taken, if frame < 22 { 0 } else { 10 }, "command {command}, frame {frame}, resisted damage");
+            checked += 1;
+        }
+        assert_eq!(checked, last + 1, "command {command}");
+    }
+}
+
+#[test]
+fn wolf_attack_height_matches_original_through_strike_and_recovery() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_resistance.json")).unwrap();
+    let rows = reference["cases"][0]["hip_height"].as_array().unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 77).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut start = None;
+    let mut checked = 0;
+    for _ in 0..132 {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 4908 {
+            start.get_or_insert(fight.frame);
+        }
+        let Some(start) = start else { continue };
+        let frame = fight.frame - start;
+        let Some(row) = rows.iter().find(|row| row[0].as_u64() == Some(frame)) else { continue };
+        let original = row[1].as_f64().unwrap() as f32;
+        let native = s.hips(0, &fight.f[0]).y;
+        assert!((native - original).abs() < 0.0001, "frame {frame}: original {original}, native {native}");
+        if let Some(joints) = reference["cases"][0]["joint_heights"].as_array().unwrap().iter().find(|row| row[0].as_u64() == Some(frame)) {
+            let pose = s.pose(0, &fight.f[0]);
+            for (index, name) in reference["cases"][0]["joint_height_names"].as_array().unwrap().iter().enumerate() {
+                let name = name.as_str().unwrap();
+                let slot = s.fighters[0].joints.iter().position(|joint| joint.name == name).unwrap();
+                let original = joints[index + 1].as_f64().unwrap() as f32;
+                let native = pose[slot].w_axis.y;
+                assert!((native - original).abs() < 0.002, "frame {frame}, {name}: original {original}, native {native}");
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len());
+}
+
+#[test]
+fn wolf_running_attacks_follow_original_dash_transition_and_input_timing() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_running.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let command = case["command"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+        training.exercise = training.commands.entries.iter().position(|e| e.id == command).unwrap();
+        training.page = Page::List;
+        training.input(kumite_vf4::training::Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let mut checked = 0;
+        let mut recognized = false;
+        // Include the lariat's face-down recovery, rather than returning to
+        // standing as soon as its attack window closes.
+        let last = if command == 81 { 67 } else { 120 };
+        for _ in 0..140 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            recognized |= fight.f[0].move_memory.numbers[0] == command;
+            if s.info(0, &fight.f[0].mot.name).unwrap().id == 416 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            if frame > last {
+                break;
+            }
+            let row = &case["rows"][frame as usize];
+            assert_eq!(s.info(0, &fight.f[0].mot.name).unwrap().id, row[1].as_u64().unwrap() as u32, "command {command}, frame {frame}");
+            assert_eq!(fight.f[0].mot.f as u64, row[2].as_u64().unwrap(), "command {command}, frame {frame}");
+            if let Some(stun) = case["stun"].as_array() {
+                assert_eq!(fight.f[0].stun, stun[frame as usize][1].as_i64().unwrap() as i32, "command {command}, stun at {frame}");
+            }
+            if let Some(victim) = case["victim_rows"].as_array().and_then(|rows| rows.iter().find(|r| r[0].as_u64() == Some(frame))) {
+                let f = &fight.f[1];
+                assert_eq!(s.info(1, &f.mot.name).unwrap().id, victim[1].as_u64().unwrap() as u32, "victim motion at {frame}");
+                assert_eq!(f.mot.f as u64, victim[2].as_u64().unwrap(), "victim counter at {frame}");
+                assert_eq!(f.air, victim[3].as_bool().unwrap(), "victim airborne at {frame}");
+                assert!((f.pos.y - victim[4].as_f64().unwrap() as f32).abs() < 0.0001, "victim anchor height at {frame}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, last + 1);
+        assert!(recognized, "command {command}");
+    }
+}
+
+#[test]
+fn wolf_lariat_demo_repeats_while_still_down_at_the_original_interval() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 82).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    let mut starts = Vec::new();
+    let mut restarted_down = false;
+    for frame in 0..210 {
+        let down = fight.f[0].state == State::Down;
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        restarted_down |= down && fight.f[0].state != State::Down;
+        fight.step(&s, pads);
+        if s.info(0, &fight.f[0].mot.name).unwrap().id == 416 && fight.f[0].mot.f == 1.0 {
+            starts.push(frame);
+        }
+    }
+    // wolf82-down-original.json: forward-dash entries at 34517 and 34685.
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1] - starts[0], 168);
+    assert!(restarted_down);
+}
+
+#[test]
+fn wolf_resistance_keeps_attack_restrictions_and_damage_limits() {
+    let Some(mut s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let name = s.fighters[1].names[&6346].clone();
+    let jab = s.fighters[1].moves[&name].clone();
+    // Keep identical contact geometry while changing the attack descriptor.
+    // This separates resistance eligibility from an attack missing Wolf's
+    // retreating body. The class masks come from Dural's jab and knee.
+    for (class, level, damage, hp, reduced) in [
+        (0x80010001, 1, 12, 201, Some(10)),
+        (0x80010001, 1, 28, 201, Some(14)),
+        (0x80010001, 1, 30, 201, None),
+        (0x00400040, 2, 12, 201, None),
+        (0x80010001, 3, 12, 201, None),
+        (0x80010001, 1, 12, 10, None),
+    ] {
+        let mut incoming = jab.clone();
+        incoming.kaesare = Some((class, 0));
+        let attack = incoming.attack.as_mut().unwrap();
+        attack.hit_level = level;
+        attack.damage = damage;
+        s.fighters[1].moves.insert(name.clone(), incoming);
+        let mut fight = Fight::training(&s);
+        fight.place(&s, 0.7);
+        fight.f[0].hp = hp;
+        assert!(fight.start(&s, 0, "WLF_TEC_G"));
+        assert!(fight.start(&s, 1, &name));
+        let mut reacted = false;
+        for _ in 0..25 {
+            fight.step(&s, [Buttons::default(); 2]);
+            reacted |= matches!(fight.f[0].state, State::Hitstun | State::Falling | State::Down);
+        }
+        assert!(fight.f[0].damage_taken > 0, "class {class:x}, level {level}, damage {damage}: must connect");
+        assert_eq!(reacted, reduced.is_none(), "class {class:x}, level {level}, damage {damage}, hp {hp}");
+        if let Some(reduced) = reduced {
+            assert_eq!(fight.f[0].damage_taken, reduced);
+        }
+    }
+}
+
+fn original_stance_commands(character: &str, id: usize, reference: &str) {
+    use kumite_vf4::command::{Commands, Page, Training};
+    use kumite_vf4::training::Input;
+    let Some(s) = setup([character, "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(reference).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let command = case["command"].as_u64().unwrap() as u16;
+        let mut training = Training::new(Commands::load(std::path::Path::new(&root), id).unwrap(), id);
+        training.exercise = training.commands.entries.iter().position(|entry| entry.id == command).unwrap();
+        training.page = Page::List;
+        training.input(Input::Confirm);
+        let mut fight = Fight::training(&s);
+        let mut start = None;
+        let rows = case["rows"].as_array().unwrap();
+        let mut checked = 0;
+        for _ in 0..350 {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+            training.after(&fight.f[0].move_memory);
+            let f = &fight.f[0];
+            let motion = s.info(0, &f.mot.name).unwrap().id;
+            if motion == case["start_motion"].as_u64().unwrap() as u32 {
+                start.get_or_insert(fight.frame);
+            }
+            let Some(start) = start else { continue };
+            let frame = fight.frame - start;
+            let Some(row) = rows.get(frame as usize) else { break };
+            assert_eq!(frame, row[0].as_u64().unwrap(), "command {command}");
+            assert_eq!(motion, row[1].as_u64().unwrap() as u32, "command {command}, frame {frame}");
+            assert_eq!(f.mot.f, row[2].as_u64().unwrap() as f32, "command {command}, frame {frame}");
+            assert_eq!(f.move_memory.numbers[0], row[3].as_u64().unwrap() as u16, "command {command}, frame {frame}");
+            assert_eq!(f.crouch, row[4].as_bool().unwrap(), "command {command}, frame {frame}, posture");
+            if case["no_damage"] == true {
+                assert_eq!(f.damage_taken, 0, "command {command}, frame {frame}, caught attack inflicted damage");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len(), "command {command}");
+    }
+}
+
+#[test]
+fn command_reset_initializes_original_anchor_pose_before_demo_input() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["BLK", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!("evo_ps2_command_reset.json")).unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 12).unwrap(), 12);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 164).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    for row in reference["rows"].as_array().unwrap() {
+        let pads = training.before(&s, &mut fight, Buttons::default());
+        fight.step(&s, pads);
+        for i in 0..2 {
+            assert_eq!(s.info(i, &fight.f[i].mot.name).unwrap().id, row["motions"][i][0].as_u64().unwrap() as u32);
+            assert_eq!(fight.f[i].mot.f as u64, row["motions"][i][1].as_u64().unwrap());
+            if row["frame"].as_u64().unwrap() < 15 {
+                let expected: [f32; 3] = serde_json::from_value(row["hips"][i].clone()).unwrap();
+                assert!(s.hips(i, &fight.f[i]).distance(glam::Vec3::from(expected)) < 0.00001, "frame {} seat {i}", row["frame"]);
+            }
+        }
     }
 }
