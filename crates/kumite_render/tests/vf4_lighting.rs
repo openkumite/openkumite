@@ -3,8 +3,13 @@
 use glam::{Mat4, Vec3};
 use kumite_render::{Camera, Renderer, SkinVertex, StageLight};
 
+// Each test owns a GPU device. Keep their lifetimes separate so software adapters
+// are not compiling and tearing down nine renderer pipelines concurrently.
+static GPU_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn vf4_fighters_receive_all_three_infinite_lights() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut r) = Renderer::headless(64, 64).map_err(|e| eprintln!("no GPU: {e:#}")) else { return };
     let vertices = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, y]| SkinVertex {
         pos: [x, y, -2.0],
@@ -39,6 +44,7 @@ fn vf4_fighters_receive_all_three_infinite_lights() {
 /// materials retain their authored UVs. Test both on the actual GPU pipeline.
 #[test]
 fn vf4_hemisphere_mapping_follows_skinned_normals() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut r) = Renderer::headless(64, 64).map_err(|e| eprintln!("no GPU: {e:#}")) else { return };
     let mut camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
     camera.gamma = true;
@@ -67,6 +73,7 @@ fn vf4_hemisphere_mapping_follows_skinned_normals() {
 
 #[test]
 fn vf4_dynamic_lights_are_per_model_and_can_be_cleared() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let mut r = Renderer::headless(64, 64).expect("GPU required for dynamic lighting regression");
     let vertices = [[-0.35, -0.4], [0.35, -0.4], [0.35, 0.4], [-0.35, 0.4]].map(|[x, y]| SkinVertex {
         pos: [x, y, 0.0],
@@ -105,6 +112,7 @@ fn vf4_dynamic_lights_are_per_model_and_can_be_cleared() {
 
 #[test]
 fn vf4_search_light_moves_its_fighters_shadow() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use kumite_render::{Shadow, StaticVertex};
     let mut r = Renderer::headless(128, 128).expect("GPU required for dynamic shadow regression");
     let floor = [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]].map(|[x, z]| StaticVertex { pos: [x, 0.0, z], uv: [0.0; 2], color: [1.0; 4], cell: [0.0; 4], normal: [0.0; 4] });
@@ -145,6 +153,7 @@ fn vf4_search_light_moves_its_fighters_shadow() {
 
 #[test]
 fn planar_reflection_is_masked_and_follows_pose() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use kumite_render::StaticVertex;
     let mut r = Renderer::headless(128, 128).unwrap();
     let mut cam = Camera::new(Vec3::new(0.0, 2.0, 5.0), Vec3::ZERO, 60f32.to_radians());
@@ -176,6 +185,7 @@ fn planar_reflection_is_masked_and_follows_pose() {
 
 #[test]
 fn vertical_mirror_clips_the_far_side_and_tracks_objects() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use kumite_render::StaticVertex;
     let mut r = Renderer::headless(128, 128).unwrap();
     let mut cam = Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, 60f32.to_radians());
@@ -195,6 +205,7 @@ fn vertical_mirror_clips_the_far_side_and_tracks_objects() {
 
 #[test]
 fn water_refraction_moves_submerged_detail_but_keeps_foreground_depth() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use kumite_render::StaticVertex;
     let mut r = Renderer::headless(128, 128).unwrap();
     let mut cam = Camera::new(Vec3::new(0.0, 3.0, 4.0), Vec3::ZERO, 60f32.to_radians());
@@ -229,6 +240,7 @@ fn water_refraction_moves_submerged_detail_but_keeps_foreground_depth() {
 
 #[test]
 fn authored_texture_axes_repeat_and_clamp_independently() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     use kumite_render::StaticVertex;
     let mut r = Renderer::headless(32, 32).unwrap();
     let mut cam = Camera::new(Vec3::ZERO, Vec3::NEG_Z, 60f32.to_radians());
@@ -245,6 +257,7 @@ fn authored_texture_axes_repeat_and_clamp_independently() {
 
 #[test]
 fn two_material_cloth_draws_only_the_facing_side() {
+    let _gpu = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let mut r = Renderer::headless(64, 64).expect("GPU required for cloth regression");
     let mut camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
     camera.gamma = true;
