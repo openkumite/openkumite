@@ -174,7 +174,7 @@ impl Fight {
 
     pub fn crossover_pose_step(&mut self, s: &Setup) {
         self.frame += 1;
-        self.tick(s, 0);
+        self.tick(s, 0, None);
         self.build(s, 0);
     }
 
@@ -311,7 +311,7 @@ impl Fight {
         } else {
             "K_UFYARA1"
         };
-        let name = self.reaction(s, 0, 0, group, crouch, self.f[0].air).filter(|n| s.motion(0, n).is_some()).unwrap_or_else(|| fallback.into());
+        let (name, reaction_flags) = self.reaction(s, 0, 0, group, crouch, self.f[0].air).filter(|(n, _)| s.motion(0, n).is_some()).unwrap_or_else(|| (fallback.into(), 0));
         self.play(
             s,
             0,
@@ -343,7 +343,13 @@ impl Fight {
         let speed = sqrtf(energy / (weight.0 * 0.17 + 20.0));
         f.vel = away * speed;
         f.ex = if hit.blocked { 0.0 } else { 2.0 * f.vel.x };
-        if down {
+        if down && reaction_flags & 0x3_0000 != 0 {
+            f.air = false;
+            f.launch = None;
+            f.vel = Vec3::ZERO;
+            f.ex = 0.0;
+            f.pos.y = s.stage.floor_y;
+        } else if down {
             let (angle, energy) = s.common.launch.get(&name).copied().unwrap_or((class.angle_normal, energy * class.launch_normal));
             let angle = angle.min(0x3e00) as f32 / 65536.0 * TAU;
             let speed = sqrtf(energy / (weight.0 * 0.17 + 20.0));

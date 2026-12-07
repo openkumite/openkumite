@@ -2,8 +2,8 @@
 //! fighters' places 11 frames old (`get_rob_cam_work` 0x217650 keeps 12), the look-at eased to their midpoint and
 //! raised with the camera's distance (`calc_rc_view_pos` 0x217430), the eye at a distance from the fighters'
 //! separation and turned toward the side of their line (`calc_rc_camera_pos` 0x216fb0, `rot_2DR` 0x2ed770), level
-//! with the look-at. Angles s16 (65536 a turn). The throw / K.O. / replay cases (+0x20 & 0x300000, 0x563 flags) are
-//! not here yet. Winner shots use the exported authored curves below.
+//! with the look-at. Angles s16 (65536 a turn). Paired motions hold the orbit until the shorter recovery's last
+//! 20 frames; authored throw and winner shots use exported curves. Full K.O./replay direction remains incomplete.
 
 use glam::Vec3;
 use libm::{atan2f, cosf, fabsf, sinf, sqrtf};
@@ -30,6 +30,54 @@ fn atan2(y: f32, x: f32) -> i32 {
     s16(atan2f(y, x))
 }
 
+/// An authored throw-camera request keeps its side choice while the bodies
+/// cross. The receiving fighter can own the event and its model anchor.
+#[derive(Default)]
+pub struct MotionCamera {
+    request: Option<(usize, u32, i32, usize)>,
+    previous_flags: [u32; 2],
+}
+
+impl MotionCamera {
+    pub fn step(&mut self, setup: &crate::fight::Setup, fight: &crate::fight::Fight, view: &Camera) -> Option<(Vec3, Vec3, f32, f32)> {
+        use crate::fight::State;
+        let previous = self.previous_flags;
+        self.previous_flags = [0, 1].map(|i| setup.info(i, &fight.f[i].mot.name).map_or(0, |m| m.flags));
+        let subjects = [0, 1].map(|i| setup.hips(i, &fight.f[i]));
+        let mut shot = None;
+        for i in 0..2 {
+            let f = &fight.f[i];
+            if !matches!(f.state, State::Throw | State::Thrown) {
+                continue;
+            }
+            let Some(info) = setup.info(i, &f.mot.name) else { continue };
+            let frame = (f.mot.f - 1.0).max(0.0);
+            // Motion events use the one-based counter; curve samples use counter - 1.
+            // Retail BLK_MI2_NA changes camera mode at counter 15, not 16.
+            let Some(event) = info.cameras.iter().rev().find(|e| e.frame as f32 <= f.mot.f) else { continue };
+            if event.camera < 0 || event.bank != 1 {
+                continue;
+            }
+            let key = (i, info.id, event.frame);
+            let index = match self.request {
+                Some((actor, motion, frame, index)) if (actor, motion, frame) == key => index,
+                _ => {
+                    let parity = f.mot.mirror ^ (info.flags & 0x40_0000 != 0 && previous[1 - i] & 0x40_0000 != 0);
+                    let right = (subjects[i] - subjects[1 - i]).dot((view.target - view.eye).cross(Vec3::Y)) > 0.0;
+                    let index = event.camera as usize * 2 + usize::from(right == parity);
+                    self.request = Some((i, info.id, event.frame, index));
+                    index
+                }
+            };
+            shot = setup.cameras.grapple(index, frame, setup.model_transform(i, f), f.mot.mirror, setup.stage.floor_y);
+        }
+        if shot.is_none() {
+            self.request = None;
+        }
+        shot
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Camera {
     /// +0xc, +0x18: the eye and the look-at (metres)
@@ -46,6 +94,14 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// camera_req_pos_set: change the initial view without carrying a
+    /// previous exercise's orbit into the new demonstration.
+    pub fn reset_view(&mut self, eye: Vec3, target: Vec3) {
+        self.eye = eye;
+        self.target = target;
+        self.yaw = atan2(eye.x - target.x, eye.z - target.z);
+    }
+
     /// At the round's start, on the fighters `a`, `b` (hips heights `hips`) over the floor at `floor`: eased at once
     /// (flag 0x40: k = 1).
     pub fn new(a: Vec3, b: Vec3, hips: [f32; 2], floor: f32) -> Self {
@@ -72,6 +128,21 @@ impl Camera {
     /// One frame with the fighters at `a`, `b` (F+0x98: the hips over the floor, in the air the root), their hips'
     /// heights now `hips` (F+0x90) and the floor at `floor`; `k` the ease (0.1 in a fight).
     pub fn step(&mut self, a: Vec3, b: Vec3, hips: [f32; 2], floor: f32, k: f32) {
+        self.step_orbit(a, b, hips, floor, k, None);
+    }
+
+    /// calc_rc_camera_pos 0x217128: paired motions hold the orbit until
+    /// twenty frames before the shorter recovery ends, then face the pair.
+    pub fn step_fight(&mut self, setup: &crate::fight::Setup, fight: &crate::fight::Fight, k: f32) {
+        let infos = [0, 1].map(|i| setup.info(i, &fight.f[i].mot.name));
+        let paired = infos.iter().flatten().any(|m| m.flags & 0x30_0000 != 0);
+        let recovery = [0, 1].map(|i| infos[i].and_then(|m| m.recovery_end).filter(|&f| f >= 0).unwrap_or(fight.f[i].mot.len));
+        let shorter = usize::from(recovery[1] < recovery[0]);
+        let orbit = paired.then_some(fight.f[shorter].mot.f < (recovery[shorter] - 20) as f32);
+        self.step_orbit(fight.f[0].pos, fight.f[1].pos, [0, 1].map(|i| setup.hips(i, &fight.f[i]).y), setup.stage.floor_y, k, orbit);
+    }
+
+    fn step_orbit(&mut self, a: Vec3, b: Vec3, hips: [f32; 2], floor: f32, k: f32, paired: Option<bool>) {
         // (the first the one further left on the screen: +0xc8, its projected x)
         let right = (self.target - self.eye).cross(Vec3::Y);
         let (a, b) = if (a - b).dot(right) <= 0.0 { (a, b) } else { (b, a) };
@@ -111,7 +182,11 @@ impl Camera {
         };
         let f2 = (DIST_EASE * fabsf(d - dist)).min(1.0);
         s3 += (f2 * (diff - s3) as f32) as i32;
-        let a0 = (s4 + s3) as i16 as i32;
+        let a0 = match paired {
+            Some(true) => s4,
+            Some(false) => ang,
+            None => (s4 + s3) as i16 as i32,
+        };
         // rot_2DR: the eye `dist` from the look-at at the angle a0
         let r = rad(a0);
         let want = Vec3::new(self.target.x + sinf(r) * dist, self.target.y, self.target.z - cosf(r) * dist);

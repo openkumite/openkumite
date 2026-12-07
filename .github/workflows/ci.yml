@@ -27,6 +27,8 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    env:
+      XDG_RUNTIME_DIR: /tmp/openkumite-xdg
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,8 +48,14 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      # Headless render regressions need a Vulkan adapter; Mesa provides a CPU implementation.
+      - name: Native libraries and headless Vulkan
         if: steps.docs.outputs.only != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
       - uses: taiki-e/install-action@v2
         if: steps.docs.outputs.only != 'true'
         with:

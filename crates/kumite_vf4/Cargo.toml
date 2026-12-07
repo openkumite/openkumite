@@ -15,7 +15,7 @@ serde_json.workspace = true
 serde.workspace = true
 libm = "0.2"
 # its rig evaluator (rig.rs: 0x185718's passes)
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "43de1d6767fd346fb076205736d57b2ab4655199" }
+ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
 
 [lints]
 workspace = true

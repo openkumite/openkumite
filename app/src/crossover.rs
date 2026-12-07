@@ -291,12 +291,13 @@ impl Runtime {
         self.preparation_frames += u64::from(phase == CrossPhase::Ready);
         let vf_was = (self.game.views[1].air, self.game.views[1].down);
         self.game.step(pads);
+        self.vf.step(&self.game.setup, &self.game.virtua, self.game.pose_override[1].as_deref());
         let vf_landed = (vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down);
         self.hud.crossover_step(&self.game);
         self.effects(vf_landed);
         self.sounds(phase, before);
         if let Some(stage) = &mut self.vf_stage {
-            stage.step();
+            stage.step(&self.game.setup, &self.game.virtua);
         } else {
             self.app.step_arena(false);
         }
@@ -577,8 +578,8 @@ impl Runtime {
             }
         }
         let particles = kumite_render::Particles { texture: &self.effect_texture, alpha: &alpha, additive: &add, flat_alpha: &[], flat_add: &[], soft_alpha: &soft, soft_add: &[], sheets: &sheets };
-        let (sky, statics) = if let Some(stage) = &self.vf_stage {
-            (vec![], stage.meshes(&game.virtua))
+        let (sky, statics) = if let Some(stage) = &mut self.vf_stage {
+            (vec![], stage.meshes(r, &game.setup, &game.virtua))
         } else {
             let scene = scene.as_ref().context("crossover stage missing")?;
             (scene.sky.iter().collect::<Vec<_>>(), scene.statics.iter().collect::<Vec<_>>())

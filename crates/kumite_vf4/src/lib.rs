@@ -3,17 +3,28 @@
 
 pub mod arcade;
 pub mod camera;
+pub mod cloth;
+pub mod command;
 pub mod cpu;
 pub mod ctrl;
 pub mod data;
+pub mod destruction;
 pub mod face;
 pub mod fight;
+pub mod lighting;
 pub mod menu;
 pub mod menu_animation;
 pub mod pause;
+pub mod secondary;
+pub mod sound;
 pub mod stage;
+pub mod throws;
 pub mod training;
+pub mod training_files;
+pub mod training_input;
+pub mod training_record;
 pub mod versus;
+pub mod water;
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -33,7 +44,11 @@ pub fn setup(root: &Path, dirs: [&str; 2], code: &str) -> Result<fight::Setup> {
     let a = data::Fighter::load(root, &m, &common, dirs[0], 0)?;
     let b = data::Fighter::load(root, &m, &common, dirs[1], usize::from(dirs[0] == dirs[1]))?;
     let floor_y = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(code)).and_then(|s| s["floor_y"].as_f64()).context("no such stage in the pack")? as f32;
-    let scripts = [ctrl::Script::new(&a.ctrl), ctrl::Script::new(&b.ctrl)];
+    let scripts = [&a, &b].map(|fighter| {
+        let mut script = ctrl::Script::new(&fighter.ctrl);
+        script.jump_motions(common.moves.values().chain(fighter.moves.values()).filter_map(|m| m.air.map(|air| (m.id, air.land_frame))));
+        script
+    });
     let mut stage = fight::Stage::new(&common, code, floor_y);
     // (stages.json's ring kind: a pack without it has no breakable fences)
     let stages: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -59,7 +74,7 @@ pub fn stage_draws(code: &str, group: u32) -> bool {
         // shortcut: WAV's ring floor (group 3) is drawn into a texture by draw_render_tex 0x290f60 and shown from
         // there (a reflection pass kumite_render lacks); drawn as it is until that is ported
         "WAV" => &[0, 3, 4, 5],
-        "BAN" => &[4, 5],
+        "BAN" => &[3, 4, 5],
         "TRA1" => &[0, 2, 5, 6],
         "TRA2" => &[1, 3, 5, 6],
         "TRA3" => &[3, 5, 6],
@@ -83,3 +98,5 @@ mod tests {
         assert!(super::stage_draws("VIP", 9));
     }
 }
+
+pub mod scenery;

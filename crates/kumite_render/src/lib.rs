@@ -11,9 +11,11 @@
 //!
 //! An [`Overlay`] (the debug UI) can draw into the frame after the scene, before it is presented.
 
+mod reflection;
+
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -143,6 +145,10 @@ pub struct StaticVertex {
 /// Camera in metre space (y up), like the web viewer.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
+    /// Horizontal reflection plane; only meshes with blend 16 receive it.
+    pub reflection: Option<f32>,
+    /// Capture geometry below the water plane for refractive receivers.
+    pub refraction: bool,
     pub eye: Vec3,
     pub target: Vec3,
     pub fov_y: f32,
@@ -247,6 +253,8 @@ impl Camera {
     /// A camera with the backdrop at the origin.
     pub fn new(eye: Vec3, target: Vec3, fov_y: f32) -> Self {
         Self {
+            reflection: None,
+            refraction: false,
             eye,
             target,
             fov_y,
@@ -298,6 +306,7 @@ impl Camera {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
+    reflection_clip: [f32; 4],
     view_proj: [[f32; 4]; 4],     // proj · view
     sky_view_proj: [[f32; 4]; 4], // proj · drum Y scale · view · drum placement
     floor: [[f32; 4]; 4],         // stage mesh placement
@@ -368,6 +377,8 @@ pub struct Grass {
 
 /// The 3D pass's pipelines for one colour target format.
 struct Pipes {
+    reflection: wgpu::RenderPipeline,
+    refraction: wgpu::RenderPipeline,
     skinned_pipeline: wgpu::RenderPipeline,
     /// A character's blended primitives (Tekken Tag's) by kind: multiplying, additive (GS ALPHA 0x89, 0x48), ordinary;
     /// each first its texels of As >= 0x80 with their depth, then the others without.
@@ -481,6 +492,7 @@ pub struct SkinnedModel {
     blend_from: u32,
     layers: [u32; 2],
     bones: wgpu::Buffer,
+    light: wgpu::Buffer,
     bones_group: wgpu::BindGroup,
     texture: Arc<Texture>,
     /// The shadow mesh (vertices, indices, count), on the same bones.
@@ -505,6 +517,7 @@ impl SkinnedModel {
 }
 
 pub struct StaticMesh {
+    mirror_plane: Option<Vec4>,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     count: u32,
@@ -518,7 +531,9 @@ pub struct StaticMesh {
     /// darkening (`shadowed`), 9 the same, its depth not written; 7 drawn first, without depth (a Tekken 4 underlay); 10 only its alpha into the frame's,
     /// 11 added by the frame's alpha (a Tekken 4 mask and the pass reading it: after all the strips, in their order);
     /// 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer);
-    /// 14 alpha blended after the fighters, depth-tested and sorted far to near (VF4 fences).
+    /// 14 alpha blended after fighters, 15 additive beams (both depth-tested and sorted).
+    /// 16 receives the floor reflection; 17 underwater refraction;
+    /// 18 water reflection after fighters; 19 authored planar glass.
     blend: u8,
     /// A sky mesh drawn after the stage's strips, as the PS2 draws an arena's objects after the arena (0x3D10D0
     /// after 0x3DE6C0): its painted shadows do not darken them.
@@ -563,6 +578,16 @@ fn level(vertices: &[StaticVertex]) -> bool {
 }
 
 impl StaticMesh {
+    /// A planar scene reflection for an authored glass receiver.
+    pub fn reflecting(mut self, plane: Vec4) -> Self {
+        let length = plane.truncate().length();
+        if plane.is_finite() && length > 0.00001 {
+            self.mirror_plane = Some(plane / length);
+            self.blend = 19;
+        }
+        self
+    }
+
     /// The mesh as one added to (1) or multiplying (2) what is behind it.
     pub fn blended(self, blend: u8) -> Self {
         Self { blend, ..self }
@@ -639,6 +664,10 @@ const SHADOW_HALF: f32 = 2.9;
 const MIPS: u32 = 4;
 
 pub struct Renderer {
+    reflection: Option<reflection::Target>,
+    refraction: Option<reflection::Target>,
+    mirrors: Vec<(Vec4, reflection::Target)>,
+    globals_layout: wgpu::BindGroupLayout,
     /// What the window surfaces are made with (Android makes its window again after the background).
     instance: wgpu::Instance,
     /// Window surface, or `None` when rendering offscreen (tests, screenshots).
@@ -650,6 +679,9 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     /// What the scene is drawn as: the surface's format, or its sRGB view when it has no sRGB format.
     frame_format: wgpu::TextureFormat,
+    /// Gamma-space 3D target. Android Vulkan allows alternate texture views
+    /// even when its surface does not; that path uses an intermediate image.
+    gamma_format: wgpu::TextureFormat,
     depth: wgpu::TextureView,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -662,6 +694,7 @@ pub struct Renderer {
     sampler_smooth: wgpu::Sampler,
     /// Sharp texels tiling both ways, and the same filtered.
     sampler_tiled: [wgpu::Sampler; 2],
+    sampler_u_clamped: [[wgpu::Sampler; 3]; 2],
     /// Trilinear, 16x anisotropic: the atlas's addressing, and tiling both ways.
     sampler_aniso: [wgpu::Sampler; 2],
     /// Linear, and trilinear 16x anisotropic, both clamped both ways: Tekken Tag's pictures the GS clamps.
@@ -831,12 +864,12 @@ impl Renderer {
         });
         let bones_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bones"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
-            }],
+            }),
         });
         // original-hardware look: nearest filtering, clamped atlas.
         let sampler =
@@ -871,6 +904,20 @@ impl Renderer {
             })
         };
         let sampler_tiled = [tiled(wgpu::FilterMode::Nearest), tiled(wgpu::FilterMode::Linear)];
+        let sampler_u_clamped = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|v| {
+            [0, 1, 2]
+                .map(|mode| wgpu::SamplerDescriptor {
+                    label: Some("independent texture axes"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: v,
+                    mag_filter: if mode == 0 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
+                    min_filter: if mode == 0 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
+                    mipmap_filter: if mode == 2 { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
+                    anisotropy_clamp: if mode == 2 { 16 } else { 1 },
+                    ..Default::default()
+                })
+                .map(|descriptor| device.create_sampler(&descriptor))
+        });
         let sampler_aniso = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|v| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("aniso"),
@@ -1128,6 +1175,8 @@ impl Renderer {
                 cache: None,
             });
             Pipes {
+                refraction: make("refractive surface", &static_layout, "vs_static", "fs_refraction", &static_vb, false, LessEqual, tri, None),
+                reflection: make("reflection surface", &static_layout, "vs_static", "fs_reflection", &static_vb, false, LessEqual, tri, Some(blend)),
                 skinned_pipeline,
                 skinned_blend_pipelines,
                 shadow_pipeline,
@@ -1154,7 +1203,8 @@ impl Renderer {
         };
         // (the frame's linear colour; its sRGB bytes where it has a plain view, else the same)
         let plain = config.format.remove_srgb_suffix();
-        let gamma = if plain == config.format || config.view_formats.contains(&plain) { plain } else { frame_format };
+        let texture_views = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
+        let gamma = if plain == config.format || config.view_formats.contains(&plain) || texture_views { plain } else { frame_format };
         let pipes = [make_pipes(frame_format, 1), make_pipes(gamma, 1)];
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
@@ -1169,6 +1219,10 @@ impl Renderer {
         };
         let msaa_ok = [1, 2, 4].into_iter().filter(|&n| n == 1 || samples_ok(n)).collect();
         Ok(Self {
+            reflection: None,
+            refraction: None,
+            mirrors: Vec::new(),
+            globals_layout,
             instance,
             surface,
             offscreen,
@@ -1176,6 +1230,7 @@ impl Renderer {
             queue,
             config,
             frame_format,
+            gamma_format: gamma,
             depth,
             globals,
             globals_group,
@@ -1185,6 +1240,7 @@ impl Renderer {
             sampler_filtered,
             sampler_smooth,
             sampler_tiled,
+            sampler_u_clamped,
             sampler_aniso,
             sampler_clamped,
             blit_nearest,
@@ -1236,7 +1292,7 @@ impl Renderer {
         let msaa = self.msaa_ok.iter().copied().filter(|&n| n <= s.msaa).max().unwrap_or(1);
         let s = RenderSettings { scale: s.scale.clamp(0.1, 4.0), msaa, ..s };
         if s.msaa != self.settings.msaa {
-            self.pipes = [(self.make_pipes)(self.frame_format, msaa), (self.make_pipes)(self.overlay_format(), msaa)];
+            self.pipes = [(self.make_pipes)(self.frame_format, msaa), (self.make_pipes)(self.gamma_format, msaa)];
         }
         if s.soft_shadows != self.settings.soft_shadows {
             let side = if s.soft_shadows { SHADOW_MAP_SOFT } else { SHADOW_MAP };
@@ -1255,14 +1311,17 @@ impl Renderer {
     /// itself), made or remade for its size.
     fn scene_target(&mut self, format: wgpu::TextureFormat) -> Option<&SceneTarget> {
         let (scale, samples) = (self.settings.scale, self.settings.msaa);
-        if (scale - 1.0).abs() < 1e-3 && samples == 1 {
+        // A plain 3D view unavailable on the surface must render through an
+        // internal texture, including at native resolution without MSAA.
+        let surface_format = format == self.frame_format || format == self.overlay_format();
+        if (scale - 1.0).abs() < 1e-3 && samples == 1 && surface_format {
             self.scene = None;
             return None;
         }
         let max = self.max_texture();
         let size = [((self.config.width as f32 * scale).round() as u32).clamp(1, max), ((self.config.height as f32 * scale).round() as u32).clamp(1, max)];
         if self.scene.as_ref().is_none_or(|t| t.size != size) {
-            let overlay = [self.overlay_format()];
+            let overlay = [self.gamma_format];
             let views: &[wgpu::TextureFormat] = if overlay[0] != self.frame_format { &overlay } else { &[] };
             let colour = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("scene"),
@@ -1446,6 +1505,20 @@ impl Renderer {
         self.upload(width, height, rgba, [&self.sampler_tiled[0], &self.sampler_tiled[1], &self.sampler_aniso[1]])
     }
 
+    /// Preserve each authored texture address axis independently.
+    pub fn texture_addressed(&self, width: u32, height: u32, rgba: &[u8], repeat: [bool; 2]) -> Arc<Texture> {
+        if repeat[0] {
+            if repeat[1] {
+                self.texture_tiled(width, height, rgba)
+            } else {
+                self.texture(width, height, rgba)
+            }
+        } else {
+            let s = &self.sampler_u_clamped[usize::from(repeat[1])];
+            self.upload(width, height, rgba, [&s[0], &s[1], &s[2]])
+        }
+    }
+
     fn upload(&self, width: u32, height: u32, rgba: &[u8], [sharp, smooth, filtered]: [&wgpu::Sampler; 3]) -> Arc<Texture> {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         // (the levels by the setting when it is made; one for a texel)
@@ -1582,22 +1655,69 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let light = self.buffer(bytemuck::cast_slice(&[[0.0f32; 4]; 8]), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let bones_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bones"),
             layout: &self.bones_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: bones.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: bones.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: light.as_entire_binding() }],
         });
         let count = indices.len() as u32;
         let blend_from = (blend_from as u32).min(count);
         let layers = layers.map(|l| (l as u32).clamp(blend_from, count));
-        SkinnedModel { vbuf, ibuf, count, blend_from, layers: [layers[0], layers[1].max(layers[0])], bones, bones_group, texture, shadow: None, motion: Default::default(), early: Default::default() }
+        SkinnedModel {
+            vbuf,
+            ibuf,
+            count,
+            blend_from,
+            layers: [layers[0], layers[1].max(layers[0])],
+            bones,
+            light,
+            bones_group,
+            texture,
+            shadow: None,
+            motion: Default::default(),
+            early: Default::default(),
+        }
+    }
+
+    /// VF4's per-fighter lighting environment. None restores the stage's lights.
+    /// Kept separately from joints so facial deformation and motion smoothing cannot overwrite it.
+    pub fn set_model_light(&self, model: &SkinnedModel, light: Option<StageLight>) {
+        let mut values = [[0.0f32; 4]; 7];
+        if let Some(light) = light {
+            values[0] = light.ambient.extend(1.0).to_array();
+            let more = light.more.unwrap_or([(Vec3::ZERO, Vec3::Y); 2]);
+            for (i, (color, toward)) in [(light.key, light.toward), more[0], more[1]].into_iter().enumerate() {
+                values[1 + i * 2] = toward.extend(0.0).to_array();
+                values[2 + i * 2] = color.extend(0.0).to_array();
+            }
+        }
+        self.queue.write_buffer(&model.light, 0, bytemuck::cast_slice(&values));
+    }
+
+    /// The model's own shadow direction, toward its source. The floor and
+    /// shadow atlas remain shared, so shadows from both fighters overlap normally.
+    pub fn set_model_shadow(&self, model: &SkinnedModel, toward: Option<Vec3>) {
+        let value = toward.filter(|v| v.is_finite() && v.y.abs() > 0.0001).map_or([0.0; 4], |v| [v.x / v.y, v.z / v.y, 0.0, 1.0]);
+        self.queue.write_buffer(&model.light, 7 * 16, bytemuck::bytes_of(&value));
     }
 
     /// Give a model its shadow mesh (skinned to the model's joints).
     pub fn set_shadow(&self, model: &mut SkinnedModel, vertices: &[SkinVertex], indices: &[u32]) {
-        let v = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX);
+        let v = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let i = self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX);
         model.shadow = (!indices.is_empty()).then_some((v, i, indices.len() as u32));
+    }
+
+    /// Update a deforming part within an existing combined shadow mesh.
+    pub fn update_shadow_vertices(&self, model: &SkinnedModel, first: usize, vertices: &[SkinVertex]) {
+        if let Some((buffer, _, _)) = &model.shadow {
+            let at = (first * std::mem::size_of::<SkinVertex>()) as u64;
+            let bytes = bytemuck::cast_slice(vertices);
+            if at + bytes.len() as u64 <= buffer.size() {
+                self.queue.write_buffer(buffer, at, bytes);
+            }
+        }
     }
 
     /// The next frame's blob shadows (Force, 0x800793B8): triangles on the floor (metres), each vertex's
@@ -1662,8 +1782,13 @@ impl Renderer {
     }
 
     pub fn static_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>) -> StaticMesh {
+        self.make_mesh(vertices, indices, texture, wgpu::BufferUsages::VERTEX)
+    }
+
+    fn make_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>, usage: wgpu::BufferUsages) -> StaticMesh {
         StaticMesh {
-            vbuf: self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            mirror_plane: None,
+            vbuf: self.buffer(bytemuck::cast_slice(vertices), usage),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
             count: indices.len() as u32,
             texture,
@@ -1678,12 +1803,28 @@ impl Renderer {
         }
     }
 
+    /// A world mesh with a reusable vertex buffer, for animated stage effects.
+    pub fn dynamic_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>) -> StaticMesh {
+        self.make_mesh(vertices, indices, texture, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST)
+    }
+
+    pub fn update_mesh(&self, mesh: &mut StaticMesh, vertices: &[StaticVertex]) {
+        let bytes = bytemuck::cast_slice(vertices);
+        if mesh.vbuf.size() != bytes.len() as u64 || !mesh.vbuf.usage().contains(wgpu::BufferUsages::COPY_DST) {
+            return;
+        }
+        self.queue.write_buffer(&mesh.vbuf, 0, bytes);
+        mesh.bounds = bounds(vertices);
+        mesh.flat = level(vertices);
+    }
+
     /// A mesh drawn without depth whose triangles are put in order each frame, the farthest first (the original
     /// hardware's ordering table, by each polygon's average depth): the backdrop drum, whose panels overlap.
     pub fn sorted_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>) -> StaticMesh {
         let positions = vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
         let tris = indices.as_chunks::<3>().0.to_vec();
         StaticMesh {
+            mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST),
             count: indices.len() as u32,
@@ -1784,9 +1925,11 @@ impl Renderer {
         // (its picture about the fighters, reaching its half size past each, as the PS2's one about each fighter)
         let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
         let (centre, half) = cam.shadow.and_then(|s| s.around).map_or((cam.target, SHADOW_HALF), |[a, b]| ((a + b) / 2.0, SHADOW_HALF + flat(a - b).length() / 2.0));
-        // (Tekken Tag's: in the frame's sRGB bytes, where it has a plain view)
-        let gamma = cam.gamma && !self.overlay_format().is_srgb();
+        // VF4/TTT modulation and blending use the displayed colour bytes.
+        // A surface without a plain view uses the internal gamma target.
+        let gamma = cam.gamma && !self.gamma_format.is_srgb();
         let g = Globals {
+            reflection_clip: [0.0; 4],
             view_proj: (proj * view).to_cols_array_2d(),
             sky_view_proj: sky_view_proj.to_cols_array_2d(),
             floor: cam.floor.to_cols_array_2d(),
@@ -1852,6 +1995,7 @@ impl Renderer {
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
             env_turn: [cam.env_turn.cos(), cam.env_turn.sin(), 0.0, 0.0],
         };
+        self.reflect(cam, &g, statics, models);
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
         let frame_view = match &frame {
@@ -1862,8 +2006,9 @@ impl Renderer {
         let overlay_format = self.overlay_format();
         // (the texture filter: 0 sharp, 1 smooth, 2 filtered)
         let smooth = if self.settings.mipmaps { 2 } else { usize::from(self.settings.smooth_textures) };
-        let scene = self.scene_target(if gamma { overlay_format } else { self.frame_format }).map(|t| {
-            let ov = wgpu::TextureViewDescriptor { format: Some(overlay_format), ..Default::default() };
+        let gamma_format = self.gamma_format;
+        let scene = self.scene_target(if gamma { gamma_format } else { self.frame_format }).map(|t| {
+            let ov = wgpu::TextureViewDescriptor { format: Some(gamma_format), ..Default::default() };
             (t.colour.create_view(&Default::default()), t.colour.create_view(&ov), t.depth.clone(), t.size)
         });
         // the frame before, wanted by a mesh: what the 3D is drawn in, its 4:3 middle (the original's picture) copied
@@ -2120,6 +2265,19 @@ impl Renderer {
                 stats.triangles += m.count / 3;
             }
         }
+        if let Some(reflection) = self.reflection.as_ref().filter(|_| cam.reflection.is_some()) {
+            let mut pass = begin(&mut enc, ("reflection surfaces", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
+            pass.set_pipeline(&pipes.reflection);
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            pass.set_bind_group(1, &reflection.group, &[]);
+            for m in statics.iter().filter(|m| m.blend == 16) {
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += m.count / 3;
+            }
+        }
         // the characters' opaque primitives, then their blended layers
         let draw_skinned = |pass: &mut wgpu::RenderPass<'static>, models: &[&SkinnedModel], stats: &mut RenderStats| {
             pass.set_pipeline(&pipes.skinned_pipeline);
@@ -2222,16 +2380,43 @@ impl Renderer {
                 stats.draw_calls += 1;
             }
             draw_skinned(&mut pass, &front, &mut stats);
+            // Water composites after the bodies: submerged limbs come from
+            // the underwater capture, above-water geometry keeps its depth.
+            for (blend, target, pipeline) in [(17, &self.refraction, &pipes.refraction), (18, &self.reflection, &pipes.reflection)] {
+                if let Some(target) = target {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(1, &target.group, &[]);
+                    for m in statics.iter().filter(|m| m.blend == blend) {
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.count, 0, 0..1);
+                        stats.draw_calls += 1;
+                        stats.triangles += m.count / 3;
+                    }
+                }
+            }
+            for (plane, target) in &self.mirrors {
+                pass.set_pipeline(&pipes.reflection);
+                pass.set_bind_group(1, &target.group, &[]);
+                for m in statics.iter().filter(|m| m.mirror_plane.is_some_and(|p| (p - *plane).abs().max_element() < 0.01)) {
+                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    stats.draw_calls += 1;
+                    stats.triangles += m.count / 3;
+                }
+            }
             // Fences must blend with the fighters as well as the background.
             // Drawing them with the early stage strips would put even a far
             // foreground rail behind a fighter, regardless of its opacity.
             let forward = (cam.target - cam.eye).normalize_or_zero();
-            let mut fences: Vec<_> = statics.iter().filter(|m| m.blend == 14).collect();
+            let mut fences: Vec<_> = statics.iter().filter(|m| matches!(m.blend, 14 | 15)).collect();
             let depth = |m: &&&StaticMesh| ((m.bounds[0] + m.bounds[1]) * 0.5 - cam.eye).dot(forward);
             fences.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
             if let Some(pipeline) = pipes.stage_blends.get(2).filter(|_| !fences.is_empty()) {
                 pass.set_pipeline(pipeline);
                 for m in fences {
+                    pass.set_pipeline(if m.blend == 15 { &pipes.stage_blends[0] } else { pipeline });
                     pass.set_bind_group(1, m.texture.group(smooth), &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2248,7 +2433,9 @@ impl Renderer {
                 // (a mesh wholly off the picture would only be multiplied by 1: #418, 5616 meshes on stage 0)
                 // (and a Tekken 4 arena's floors, `shadowed`: the solid ones' overlapping layers darkened once, by the
                 // depth; the blended ones (9) after, their depth not written)
-                for m in statics.iter().filter(|m| !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map)).chain(sky.iter().filter(|m| m.shadowed && m.blend != 9)) {
+                for m in
+                    statics.iter().filter(|m| !matches!(m.blend, 15..=19) && !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map)).chain(sky.iter().filter(|m| m.shadowed && m.blend != 9))
+                {
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, 0..1);
@@ -2555,6 +2742,44 @@ fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamma_lighting_survives_a_surface_without_alternate_views() {
+        let Ok(mut renderer) = Renderer::headless(32, 32) else { return };
+        if renderer.gamma_format.is_srgb() {
+            return; // This backend also lacks alternate internal texture views.
+        }
+        let vertices = [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]].map(|[x, y]| StaticVertex {
+            pos: [x, y, -2.0],
+            uv: [0.0; 2],
+            color: [0.5, 0.5, 0.5, 1.0],
+            cell: [0.0; 4],
+            normal: [0.0, 0.0, 0.0, 16.0],
+        });
+        let mesh = renderer.static_mesh(&vertices, &[0, 1, 2, 0, 2, 3], renderer.texture(1, 1, &[128, 128, 128, 255]));
+        let views = renderer.config.view_formats.clone();
+        for (scale, msaa) in [(1.0, 1), (1.5, 1), (1.0, 4)] {
+            renderer.set_settings(RenderSettings { scale, msaa, ..Default::default() });
+            for gamma in [false, true] {
+                let mut camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
+                camera.gamma = gamma;
+                let mut values = Vec::new();
+                for fallback in [false, true] {
+                    renderer.config.view_formats = if fallback { Vec::new() } else { views.clone() };
+                    renderer.scene = None;
+                    renderer.render_with(&camera, &[], &[&mesh], &[], None, &[], None).unwrap();
+                    values.push(renderer.capture().unwrap().rgba[(16 * 32 + 16) * 4]);
+                    if fallback && gamma {
+                        assert!(renderer.scene.is_some(), "gamma fallback needs an intermediate colour target");
+                    }
+                }
+                assert!(values[0].abs_diff(values[1]) <= 1, "scale {scale}, msaa {msaa}, gamma {gamma}: {values:?}");
+                if gamma {
+                    assert!(values[1].abs_diff(64) <= 1, "128 * 0.5 must remain 64 in the displayed colour space: {values:?}");
+                }
+            }
+        }
+    }
 
     /// Law-A's floor light (an added plane 360 m wide) is level, its lanterns' glow (51 m high) not: only those glow.
     #[test]

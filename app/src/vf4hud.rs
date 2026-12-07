@@ -68,6 +68,7 @@ pub struct Hud {
     trail: [Trail; 2],
     /// each fighter's `face_ofs` 0x54fea0 frame (by character id)
     faces: [usize; 2],
+    char_ids: [usize; 2],
     tex: HashMap<String, Option<TextureHandle>>,
 }
 
@@ -90,7 +91,7 @@ impl Hud {
         let last = MAX_HP as f32;
         let trail = [Trail { last, ..Default::default() }; 2];
         let training = training.then(TrainingCount::default);
-        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, tex: HashMap::new(), arcade: None })
+        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, char_ids, tex: HashMap::new(), arcade: None })
     }
 
     /// One frame of the trails (DrawEnergy's first loops; it runs once a frame).
@@ -130,6 +131,7 @@ impl Hud {
 
     /// Draw the HUD over the 4:3 picture `screen` of the window.
     pub fn draw(&mut self, ctx: &egui::Context, fight: &Fight) {
+        self.draw_drinks(ctx, fight, false);
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let painter = ctx.layer_painter(egui::LayerId::background());
         let at = |x: f32, y: f32| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
@@ -255,6 +257,43 @@ impl Hud {
                 for (file, uv, r) in cels {
                     let r = [c.0 + (r[0] - c.0) * k, c.1 + (r[1] - c.1) * k, c.0 + (r[2] - c.0) * k, c.1 + (r[3] - c.1) * k];
                     put(self, &file, uv, r, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Console_InGame_Update 0x2561a0: gourd and earned drink count.
+    /// Command Training hides Dural's counter and moves Shun's below its panel.
+    pub fn draw_drinks(&mut self, ctx: &egui::Context, fight: &Fight, command: bool) {
+        let char_ids = self.char_ids;
+        let training = self.training.is_some();
+        let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
+        let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let mut put = |file: &str, uv: [f32; 4], xy: [f32; 4], color| {
+            let Some(tex) = self.texture(ctx, file) else { return };
+            let [w, h] = tex.size().map(|v| v as f32);
+            painter.image(tex.id(), Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])), Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
+        };
+        for (side, id) in char_ids.into_iter().enumerate() {
+            if id != 3 && (id != 13 || command) {
+                continue;
+            }
+            let (x, y) = (if side == 0 { 16.0 } else { 448.0 }, if training || command { 142.0 } else { 92.0 });
+            put("ui/dsp_ingame_1evo/gam_lever.png", [112.0, 0.0, 128.0, 16.0], [x, y, x + 16.0, y + 16.0], Color32::WHITE);
+            let count = fight.f[side].drinks;
+            let mut glyphs = vec![(b'x', x + 16.0), (b'0' + count % 10, x + 40.0)];
+            if count >= 10 {
+                glyphs.push((b'0' + count / 10, x + 28.0));
+            }
+            // Ascii_FontType(2), shadow then white at the original offsets.
+            for (offset, color) in [(1.0, Color32::BLACK), (0.0, Color32::WHITE)] {
+                for &(c, gx) in &glyphs {
+                    let code = usize::from(c - 32);
+                    let (u, v) = ((code % 32 * 8) as f32, (code / 32 * 16) as f32);
+                    // Keep linear sampling inside this cell; the PS2 UV
+                    // endpoints otherwise sample the next glyph in egui.
+                    put("ui/scroll/_asc_font.png", [u + 0.5, v + 1.5, u + 7.5, v + 15.5], [gx + offset, y + 1.0 + offset, gx + 8.0 + offset, y + 16.0 + offset], color);
                 }
             }
         }

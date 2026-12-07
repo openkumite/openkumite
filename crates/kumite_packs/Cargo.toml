@@ -17,7 +17,7 @@ ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter",
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
 ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
 ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "fa9c14532a29d3539ccad31979b9e330d18c0626" }
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "43de1d6767fd346fb076205736d57b2ab4655199" }
+ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
 
 [lints]
 workspace = true
