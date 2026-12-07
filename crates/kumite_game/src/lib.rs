@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub mod arena_motion;
 pub mod bout;
 pub mod bowl;
+pub mod crossover;
 pub mod crowd;
 pub mod embu;
 pub mod ending;
@@ -27,6 +28,7 @@ mod t3pose;
 pub mod t4;
 mod t4cloth;
 mod t4ee;
+mod t4face;
 pub mod t4fx;
 mod t4rig;
 mod t4swing;
@@ -1686,9 +1688,57 @@ impl Game {
     }
 
     /// One 60 Hz step with both players' pads.
+    pub fn crossover_step(&mut self, pad: Pad, other: &kumite_sim::crossover::View) {
+        // The visual head/eye tracker reads slot one; it is an inert target,
+        // never advanced or drawn as a second Tekken fighter.
+        self.fight.fighters[1].position = other.position * UNITS;
+        self.fight.fighters[1].offset = Vec3::ZERO;
+        self.fight.fighters[1].yaw = other.forward.x.atan2(other.forward.z);
+        self.fight.fighters[1].root_yaw = self.fight.fighters[1].yaw;
+        let [b0, b1] = &self.bodies;
+        let anim = FighterAnims { own: b0, other: b1, springs: &self.springs[0], flap: self.flaps[0] };
+        self.fight.crossover_step(pad, other, &anim);
+        self.step_faces();
+        self.step_heads();
+        self.step_hands();
+        self.step_springs();
+    }
+
+    /// One 60 Hz step with both players' pads.
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.step_fight(pads);
         self.step_after();
+    }
+
+    /// Advance a native paired motion, with the second pose used by a foreign
+    /// model. Its throw director follows the paired action; the shared match
+    /// keeps its own round clock and scoring.
+    pub fn crossover_pair_step(&mut self, mut pads: [Pad; 2]) {
+        for (pad, f) in pads.iter_mut().zip(&self.fight.fighters) {
+            if !f.locked && !f.thrown && f.current_move(&self.fight.data).damage_type != 1 {
+                *pad = Pad::default();
+            }
+        }
+        let spheres = self.spheres();
+        let [b0, b1] = &self.bodies;
+        let a0 = FighterAnims { own: b0, other: b1, springs: &self.springs[0], flap: self.flaps[0] };
+        let a1 = FighterAnims { own: b1, other: b0, springs: &self.springs[1], flap: self.flaps[1] };
+        self.fight.step_with(pads, &spheres, [&a0 as &dyn Animations, &a1 as &dyn Animations], None);
+        self.camera_mode = CameraMode::Fight;
+        // Tag's throw director mixes ground-place anchors with animated body
+        // samples. Give both a local floor, then translate its output once.
+        let floors = self.fight.fighters.each_ref().map(|f| f.floor);
+        for f in &mut self.fight.fighters {
+            f.floor = 0.0;
+        }
+        self.step_camera();
+        for (f, floor) in self.fight.fighters.iter_mut().zip(floors) {
+            f.floor = floor;
+        }
+        self.step_faces();
+        self.step_heads();
+        self.step_hands();
+        self.step_springs();
     }
 
     /// A step's fight frame and, in Tekken Tag, its sounds (0x375B60): where the PS2 runs the CPUs' input for the next

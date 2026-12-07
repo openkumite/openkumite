@@ -1,0 +1,212 @@
+//! Bind-space retargeting of a throw's authored partner onto the foreign rig.
+//! Limb lengths and mesh scale remain those of the receiving fighter.
+use glam::{Mat3, Mat4, Quat, Vec3};
+use kumite_assets::Character;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joint {
+    Hips,
+    Waist,
+    Chest,
+    Head,
+    CollarL,
+    ArmL,
+    ElbowL,
+    HandL,
+    CollarR,
+    ArmR,
+    ElbowR,
+    HandR,
+    ThighL,
+    KneeL,
+    FootL,
+    ToeL,
+    ThighR,
+    KneeR,
+    FootR,
+    ToeR,
+}
+
+fn tekken(name: &str, t4: bool) -> Option<Joint> {
+    use Joint::*;
+    Some(if t4 {
+        match name {
+            "bone_012" => Hips,
+            "bone_000" => Waist,
+            "bone_001" => Chest,
+            "bone_003" => Head,
+            "bone_004" => CollarL,
+            "bone_005" => ArmL,
+            "bone_006" => ElbowL,
+            "bone_007" => HandL,
+            "bone_008" => CollarR,
+            "bone_009" => ArmR,
+            "bone_010" => ElbowR,
+            "bone_011" => HandR,
+            "bone_013" => ThighL,
+            "bone_014" => KneeL,
+            "bone_015" => FootL,
+            "bone_016" => ToeL,
+            "bone_017" => ThighR,
+            "bone_018" => KneeR,
+            "bone_019" => FootR,
+            "bone_020" => ToeR,
+            _ => return None,
+        }
+    } else {
+        match name {
+            "pelvis" => Hips,
+            "root" => Waist,
+            "chest" => Chest,
+            "head" => Head,
+            "clavicle_A" => CollarL,
+            "upperarm_A" => ArmL,
+            "forearm_A" => ElbowL,
+            "hand_A" => HandL,
+            "clavicle_B" => CollarR,
+            "upperarm_B" => ArmR,
+            "forearm_B" => ElbowR,
+            "hand_B" => HandR,
+            "thigh_A" => ThighL,
+            "shin_A" => KneeL,
+            "foot_A" => FootL,
+            "thigh_B" => ThighR,
+            "shin_B" => KneeR,
+            "foot_B" => FootR,
+            _ => return None,
+        }
+    })
+}
+
+fn virtua(name: &str) -> Option<Joint> {
+    use Joint::*;
+    // The VF4 bind faces -Z; Tekken's faces +Z. Its named l/r sides
+    // consequently exchange sides when the bind frames are aligned.
+    Some(match name {
+        "k_kosi" => Hips,
+        "STN_MUNE" => Waist,
+        "k_mune" => Chest,
+        "j_kubi" => Head,
+        "k_waki_r" => CollarL,
+        "j_kata_r" => ArmL,
+        "j_ude_r" => ElbowL,
+        "k_te_r" => HandL,
+        "k_waki_l" => CollarR,
+        "j_kata_l" => ArmR,
+        "j_ude_l" => ElbowR,
+        "k_te_l" => HandR,
+        "j_momo_r" => ThighL,
+        "j_sune_r" => KneeL,
+        "k_asi_r" => FootL,
+        "k_toe_r" => ToeL,
+        "j_momo_l" => ThighR,
+        "j_sune_l" => KneeR,
+        "k_asi_l" => FootR,
+        "k_toe_l" => ToeR,
+        _ => return None,
+    })
+}
+
+pub(super) struct Rig {
+    bind: Vec<Mat4>,
+    parent: Vec<Option<usize>>,
+    kind: Vec<Option<Joint>>,
+    order: Vec<usize>,
+    units: f32,
+    torso_driver: Option<usize>,
+}
+
+fn order(parents: &[Option<usize>]) -> Vec<usize> {
+    fn visit(i: usize, parents: &[Option<usize>], seen: &mut [bool], out: &mut Vec<usize>) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        if let Some(p) = parents[i] {
+            visit(p, parents, seen, out);
+        }
+        out.push(i);
+    }
+    let mut out = Vec::new();
+    let mut seen = vec![false; parents.len()];
+    for i in 0..parents.len() {
+        visit(i, parents, &mut seen, &mut out);
+    }
+    out
+}
+
+fn rotation(m: Mat4) -> Quat {
+    m.to_scale_rotation_translation().1.normalize()
+}
+
+impl Rig {
+    pub fn character(c: &Character, t4_scale: Option<f32>) -> Self {
+        let parent: Vec<_> = c.nodes.iter().map(|n| n.parent).collect();
+        let order = order(&parent);
+        let units = t4_scale.map_or(1.0, |s| 0.001 * s);
+        let mut bind = vec![Mat4::IDENTITY; parent.len()];
+        for &i in &order {
+            let n = &c.nodes[i];
+            let local = Mat4::from_rotation_translation(n.rotation, n.translation * units);
+            bind[i] = parent[i].map_or(local, |p| bind[p] * local);
+        }
+        Self { bind, parent, order, units, kind: c.nodes.iter().map(|n| tekken(&n.name, t4_scale.is_some())).collect(), torso_driver: None }
+    }
+    pub fn vf4(joints: &[kumite_vf4::data::Joint]) -> Self {
+        let mut parent: Vec<_> = joints.iter().map(|j| j.parent).collect();
+        // The exported skin hierarchy puts k_mune under the hips, but VF4's
+        // procedural pose carries it through STN_MUNE and the torso-length
+        // node (rig nodes 3 -> 44 -> 7). A foreign pose must retain that bend:
+        // otherwise the neck follows the pelvis and the prone torso arches
+        // into the other fighter's legs during paired celebrations.
+        let spine = joints.iter().position(|j| j.name == "STN_MUNE");
+        if let (Some(spine), Some(chest)) = (spine, joints.iter().position(|j| j.name == "k_mune")) {
+            parent[chest] = Some(spine);
+        }
+        Self {
+            order: order(&parent),
+            parent,
+            units: 1.0,
+            bind: joints.iter().map(|j| Mat4::from_cols_array(&j.inv_bind).inverse()).collect(),
+            kind: joints.iter().map(|j| virtua(&j.name)).collect(),
+            torso_driver: spine,
+        }
+    }
+    fn slot(&self, j: Joint) -> Option<usize> {
+        self.kind.iter().position(|k| *k == Some(j))
+    }
+    fn basis(&self) -> Quat {
+        let point = |j| self.slot(j).map_or(Vec3::ZERO, |i| self.bind[i].w_axis.truncate());
+        let up = (point(Joint::Head) - point(Joint::Hips)).normalize_or(Vec3::Y);
+        let right = (point(Joint::ThighR) - point(Joint::ThighL)).normalize_or(Vec3::X);
+        let forward = right.cross(up).normalize_or(Vec3::Z);
+        Quat::from_mat3(&Mat3::from_cols(up.cross(forward), up, forward)).normalize()
+    }
+    pub fn map(&self, source: &Self, pose: &[Mat4]) -> Vec<Mat4> {
+        let Some(hip) = source.slot(Joint::Hips).filter(|i| *i < pose.len()) else { return Vec::new() };
+        let Some(target_hip) = self.slot(Joint::Hips) else { return Vec::new() };
+        let align = source.basis() * self.basis().inverse();
+        let turn = rotation(pose[hip]) * rotation(source.bind[hip]).inverse() * align;
+        let anchor = pose[hip].w_axis.truncate();
+        let target_origin = self.bind[target_hip].w_axis.truncate();
+        let mut world = vec![Mat4::IDENTITY; self.bind.len()];
+        for &i in &self.order {
+            let local = self.parent[i].map_or(self.bind[i], |p| self.bind[p].inverse() * self.bind[i]);
+            let (mut rot, mut at) = if let Some(p) = self.parent[i] {
+                (rotation(world[p]) * rotation(local), world[p].transform_point3(local.w_axis.truncate()))
+            } else {
+                (turn * rotation(self.bind[i]), anchor + turn * (self.bind[i].w_axis.truncate() - target_origin))
+            };
+            let joint = if self.torso_driver == Some(i) { Some(Joint::Chest) } else { self.kind[i] };
+            if let Some(k) = joint.and_then(|j| source.slot(j)).filter(|k| *k < pose.len()) {
+                rot = rotation(pose[k]) * rotation(source.bind[k]).inverse() * align * rotation(self.bind[i]);
+            }
+            if i == target_hip {
+                at = anchor;
+            }
+            world[i] = Mat4::from_rotation_translation(rot.normalize(), at);
+        }
+        // The model's inverse binds and vertices remain in their own units.
+        world.into_iter().map(|m| m * Mat4::from_scale(Vec3::splat(self.units))).collect()
+    }
+}

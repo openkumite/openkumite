@@ -625,6 +625,13 @@ impl SoundData {
         self.step_actors(&fighters, &opponents, &voiced, &m.hits, &m.fight.data, m.fight.frame, state, banks, characters)
     }
 
+    /// The TTT participant's sounds in a mixed match. The VF4 participant has its
+    /// own sound player; no second Tekken voice bank is advanced.
+    pub fn crossover(&self, game: &Game, hits: &[kumite_sim::HitEvent], state: &mut SoundState) -> Vec<Sound> {
+        let f = &game.fight;
+        self.tag.as_ref().map_or_else(Vec::new, |t| t.step_actors(&[&f.fighters[0]], &[game.bodies[0].model_record], &[0], hits, &f.data, state, f.frame as u32))
+    }
+
     /// The same for any number of actors: `opponents[i]` actor i's opponent (cmd 2 entries), the `voiced` actors
     /// play their move sounds; hits name actors by index; `characters` are the actors' voice rows (+0x1A).
     ///

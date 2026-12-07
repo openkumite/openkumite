@@ -19,10 +19,13 @@
 //! traces). Upgrade with the rules the Tekken 4 RE decodes (PLAN.md phase 3).
 
 pub mod cpu;
+pub mod face;
 mod ps2;
 
 use crate::detmath::DetMath;
 use serde::Deserialize;
+pub mod crossover;
+
 use std::collections::{BTreeMap, VecDeque};
 
 /// The move list's tables (ok_tekken4_converter `moves::tables`), indexed as the PS2's blocks.
@@ -122,6 +125,9 @@ pub struct MoveList {
     /// none in an older pack.
     #[serde(default)]
     pub hands: Vec<Vec<[f32; 4]>>,
+    /// Converted expression and speech banks (absent in older packs).
+    #[serde(default)]
+    pub faces: face::Data,
     /// The model's file bones (from its glb): parent, place under it (mm) and bind turn.
     #[serde(skip)]
     pub skeleton: Vec<(Option<usize>, [f32; 3], M3)>,
@@ -173,6 +179,7 @@ impl MoveList {
             scale: home.scale,
             costumes: home.costumes.clone(),
             hands: home.hands.clone(),
+            faces: home.faces.clone(),
             skeleton: home.skeleton.clone(),
             home: Some(home),
             ..self.clone()
@@ -485,6 +492,8 @@ struct Att {
 /// A Tekken 4 fighter (the fighter struct, 0x2AA2C0 / + 0xF20): its move state and its body as the fight places it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fighter {
+    /// Present only for cross-engine strikes; native fights keep their original force.
+    pub(crate) crossover_impact: Option<crate::crossover::Impact>,
     /// The effects my hits and moves asked for this frame (drawn only: [`Spark`]).
     pub sparks: Vec<Spark>,
     /// The move (+0x400) and its frame (+0xA8).
@@ -736,6 +745,8 @@ pub struct Fighter {
     /// The hands (0x184028; commands 0xAD-0xB0, 0x1C27E8): each hand's (left, right) finger turns as shown, the pose
     /// they blend to and the frames of the blend left (each frame 1 / n of the way).
     pub hand: [[[f32; 4]; 15]; 2],
+    /// Native facial animation, kept with the replay snapshot.
+    pub face: face::Face,
     hand_to: [(u8, u8); 2],
 }
 
@@ -897,6 +908,7 @@ impl Fighter {
         f.pose(l);
         f.blend = Blend { was: f.mv, ..std::mem::take(&mut f.blend) };
         f.hand = HANDS.map(|p| hand_pose(l, p));
+        f.face = face::Face::new(&l.faces, u32::from(l.character));
         f
     }
 
@@ -1425,6 +1437,10 @@ impl Fighter {
     /// live volumes (+0x26B) and the counter window (+0x261) of this frame, homing (+0x172), the move's own movement
     /// (+0x16), the pushback (+0x2BC), the juggle's height (0x1AFB20), then the hips' copy and the pose.
     fn update(&mut self, l: &MoveList, opp: [f32; 3]) {
+        self.face.step(&l.faces, self.speed as f32 / 4096.0);
+        if self.mv == l.stance() && !self.air && self.pushback.is_empty() {
+            self.crossover_impact = None;
+        }
         let off = self.look(l, opp);
         let from = l.word(self.mv, 7).unwrap_or(0) >> 8 & 0xFF;
         self.down |= self.state() >> 11 & 0x1F == 14 && from != 0 && self.frame >= from;
@@ -1543,6 +1559,7 @@ impl Fighter {
         let side = if self.push_values > 0 && self.sides.0 > 0 { 40.0 * f32::from(self.sides.0) + 10.0 } else { 0.0 };
         self.push_values = self.push_values.saturating_sub(1);
         if let Some(v) = self.pushback.pop().map(|v| v + side).filter(|&v| v != 0.0) {
+            let v = self.crossover_impact.as_mut().map_or(v, |impact| impact.step(v));
             let (s, c) = angle(self.push_dir).dsin_cos();
             self.root = [self.root[0] + v * s, self.root[1] + v * c];
             self.hips = [self.hips[0] + v * s, self.hips[1], self.hips[2] + v * c];
@@ -1735,6 +1752,11 @@ impl Fighter {
         self.struck_now
     }
 
+    /// A new damaging motion eligible for the attack voice (0x22697c).
+    pub fn voice_attack(&self, l: &MoveList) -> bool {
+        self.new_motion && self.dmg != 0 && self.pair == 0 && l.word(self.mv, 2).unwrap_or(0) >> 8 & 255 != 10
+    }
+
     /// My hit level +0x154 (0x412 high, 0x217 mid, 0x10F low).
     pub fn level(&self) -> u16 {
         self.level
@@ -1781,6 +1803,7 @@ impl Fighter {
     fn enter(&mut self, was: &MoveList, l: &MoveList, to: u32, opt: u32, frame: u32) {
         let (l, to) = self.home(l, to);
         let (old, old_motion) = (self.mv, self.motion_move());
+        self.face.enter(l.word(to, 10).unwrap_or(0), l.word(to, 1).unwrap_or(0));
         self.motion = None;
         // (0x1A4288) a switch clears the pending entry +0x334, the motion's end's too: one waiting for a later frame of
         // the old move does not fire in the new one
@@ -2174,15 +2197,7 @@ impl Fighter {
     /// (header +0x98: the front's half width, then the widths of sides 1, 2, 3).
     /// shortcut: the bounds' set +0x18C taken as 0.
     fn quadrant(&self, l: &MoveList) -> u16 {
-        let b = |k: usize| l.moves.bounds.get(k).copied().unwrap_or(0);
-        let a = (self.off as u16).wrapping_add(b(0));
-        let (one, two) = (b(1).wrapping_add(b(2)), b(1).wrapping_add(b(2)).wrapping_add(b(3)));
-        match a {
-            _ if a <= b(1) => 0,
-            _ if a <= one => 3,
-            _ if a <= two => 2,
-            _ => 1,
-        }
+        crossover::quadrant(l, self.off as u16)
     }
 
     /// The opponent's class for the throws (0x1B538C): in front of me (+0x82 < 0x2AAA) by its posture +0xC8 (0x80: 0xA,
@@ -2806,6 +2821,7 @@ impl Fighter {
             0x54 => return self.level = p,
             0xA8 => return self.sparks.push(Spark { kind: Spark::WALL_HIT, ..Spark::default() }),
             // the hands: 0xAD both, 0xAE the right, 0xAF the left to pose p >> 8 over p & 0xFF frames; 0xB0 both back
+            0xB7 | 0xB8 => return self.face.command(c, p),
             0xAD..=0xB0 => {
                 for (k, to) in self.hand_to.iter_mut().enumerate() {
                     if c == 0xAD || c == 0xB0 || c == 0xAE && k == 1 || c == 0xAF && k == 0 {

@@ -11,6 +11,7 @@ pub mod ai;
 pub mod ball;
 pub mod bowl;
 pub mod camera;
+pub mod crossover;
 pub mod data;
 pub mod detmath;
 pub mod dialect;
@@ -796,6 +797,7 @@ pub struct Fighter {
     shown_turns: Turns,
     shown_height: i32,
     reacting: bool,
+    crossover_impact: Option<crossover::Impact>,
     /// Tekken Tag: the fighter until the next step as it was before the reaction a hit started, with the hit's damage
     /// and struck flags. A hit's reaction is only queued (+0x188 / +0x178, 0x36A2B4, from the pass 0x372A10 after
     /// the hits) for the next frame's moves to commit, so the struck one shows its old move and place on the frame of
@@ -925,6 +927,7 @@ impl Fighter {
             shown_turns: [[0; 9]; 18],
             shown_height: 0,
             reacting: false,
+            crossover_impact: None,
             before_reaction: None,
             t4wall: t4wall::State::default(),
         };
@@ -1125,6 +1128,9 @@ impl Fighter {
         let to = if transition & dialect::TRANSITION_MORPH != 0 { self.take_moves(objects).and_then(|_| self.resolve(alias)).unwrap_or(to) } else { to };
         let buffered = std::mem::take(&mut self.queued_buffered);
         self.reacting &= self.struck;
+        if !self.reacting && self.air.is_none() && self.pushback.is_none() {
+            self.crossover_impact = None;
+        }
         let t = transition & 0x3F;
         self.recover_guard = match t {
             TRANSITION_CONTINUE => 1,
@@ -2637,6 +2643,9 @@ impl Fighter {
                     step += 40 * self.side_chain as i32 + 10;
                 }
             }
+            if let Some(impact) = &mut self.crossover_impact {
+                step = impact.step(step as f32) as i32;
+            }
             self.position += match p.tag {
                 Some([s, c]) => Vec3::new((step * s / 0x7FFF) as f32, 0.0, (step * c / 0x7FFF) as f32),
                 None => Vec3::new(p.direction.x, 0.0, p.direction.y) * step as f32,
@@ -2842,16 +2851,17 @@ impl Fighter {
         let root = self.root();
         let t3 = (!self.tag_rules(gd)).then(|| self.geometry16(root, self.opponent.root).0 + 0x8000);
         if let Some(air) = &mut self.air {
+            let drift = self.crossover_impact.as_mut().map_or(air.drift, |impact| impact.step(air.drift));
             air.down += 2.0 * AIR_GRAVITY;
             air.y -= air.down;
             if let Some(a) = t3 {
                 // Tekken 3 (0x8003F268): the drift found the frame before, then the next one away from the opponent
                 // (+0x2A turned round), the 4096 sine times 8 over 0x7FFF truncated
                 self.position += Vec3::new(air.step[0] as f32, 0.0, -air.step[1] as f32);
-                air.step = [ball::sin12(a >> 4), ball::cos12(a >> 4)].map(|t| (air.drift as i64 * i64::from(t.clamp(-0xFFF, 0xFFF) * 8) / 0x7FFF) as i32);
+                air.step = [ball::sin12(a >> 4), ball::cos12(a >> 4)].map(|t| (drift as i64 * i64::from(t.clamp(-0xFFF, 0xFFF) * 8) / 0x7FFF) as i32);
             } else {
                 let away = root - self.opponent.root;
-                let away = glam::Vec2::new(away.x, away.z).normalize_or_zero() * air.drift;
+                let away = glam::Vec2::new(away.x, away.z).normalize_or_zero() * drift;
                 self.position += Vec3::new(away.x, 0.0, away.y);
             }
             let y = air.y;

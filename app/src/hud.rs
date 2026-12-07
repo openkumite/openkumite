@@ -428,6 +428,87 @@ impl Hud {
         Self { data, t3: None, state: HudState::default(), view_proj: None }
     }
 
+    /// Original Tekken 3 artwork and bar animation driven by a mixed match.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn crossover_step(&mut self, game: &kumite_game::crossover::Match) {
+        use kumite_game::crossover::Phase;
+        self.state.frame += 1;
+        if game.phase == Phase::Ready && game.phase_frame <= 1 {
+            self.state.shown = [0; 4];
+            self.state.trail = [0; 4];
+            self.state.wins_at_start = game.wins;
+        }
+        for i in 0..2 {
+            let target = (game.views[i].health * self.data.bar_w + 9999) / 10000;
+            (self.state.shown[i], self.state.trail[i]) = bar_step(self.state.shown[i], self.state.trail[i], target);
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn crossover_draw(&self, ctx: &egui::Context, art: &Art, game: &kumite_game::crossover::Match, info: &HudInfo, paused: bool) {
+        use kumite_game::crossover::Phase;
+        if game.phase == Phase::Intro {
+            return;
+        }
+        let d = &self.data;
+        let v = View::fit_wide(ctx.content_rect());
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("crossover_hud"))).with_clip_rect(v.clip());
+        for i in 0..2 {
+            draw_bar(d, &painter, &v, art, d.bar_xy[i], i, self.state.shown[i], self.state.trail[i]);
+            name_plate(d, &painter, &v, art, info.models[i], info.costumes[i], d.name_x[i], d.name_y, i == 1);
+            for k in 0..game.rounds {
+                let newest = k + 1 == game.wins[i] && self.state.wins_at_start[i] != game.wins[i];
+                let won = k < game.wins[i] && (!newest || self.state.frame & 0x10 != 0);
+                let t = Tex { page: d.bar_page, bpp: 4, u: d.gem_uv[0], v: d.gem_uv[1], clut: Some(d.gem_cluts[usize::from(!won)]) };
+                art.sprite(&painter, &v, &["exe"], &t, d.gem_size[0], d.gem_size[1], d.gem_x[i] + d.gem_step[i] * k as f32, d.gem_y, Color32::WHITE);
+            }
+        }
+        timer(d, &painter, &v, art, game.clock);
+        crate::debug::mark_under(&painter);
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
+        if paused {
+            art.text(&painter, &v, 1, 0, 154.0, 220.0, "PAUSE", Color32::WHITE);
+            return;
+        }
+        match game.phase {
+            Phase::Ready if game.phase_frame < 30 => {
+                if game.wins.iter().all(|&w| w + 1 >= game.rounds) {
+                    d.final_round.draw(&painter, &v, art);
+                } else {
+                    let mut t = d.round.clone();
+                    t.text = t.text.replace("%1x", &format!("{:x}", game.wins.iter().sum::<u32>() + 1));
+                    t.draw(&painter, &v, art);
+                }
+            }
+            Phase::Ready => d.ready.draw(&painter, &v, art),
+            Phase::Ko if game.ring_out.is_some() => {
+                let mut text = d.ko.clone();
+                text.text = "RING OUT".into();
+                text.x = (crate::art::SCREEN_W - art.text_w(text.font, &text.text)) * 0.5;
+                text.draw(&painter, &v, art);
+            }
+            Phase::Ko => {
+                let t = if game.clock == 0 {
+                    &d.time_up
+                } else if game.announcement() == Announcement::Perfect {
+                    &d.perfect
+                } else if game.winner.is_none() {
+                    &d.double_ko
+                } else {
+                    &d.ko
+                };
+                t.draw(&painter, &v, art);
+            }
+            Phase::Replay => {
+                if game.phase_frame & 16 == 0 {
+                    d.replay.draw(&painter, &v, art);
+                }
+            }
+            Phase::Result | Phase::Over => self.result(d, &painter, &v, art, game.winner, info),
+            Phase::Intro | Phase::Fight => {}
+        }
+    }
+
     /// The run's fighting time so far (frames).
     pub fn run_frames(&self) -> u32 {
         self.state.run_frames

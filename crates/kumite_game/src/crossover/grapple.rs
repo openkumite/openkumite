@@ -1,0 +1,343 @@
+//! Paired actions use the thrower's native controller for both authored roles.
+//! The other role is a pose/damage adapter, not a second simulated opponent.
+use super::*;
+use kumite_sim::crossover::{Attack, Level};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Tekken,
+    Virtua,
+}
+
+pub(super) struct Pair {
+    pub source: Source,
+    pub camera: kumite_vf4::camera::Camera,
+    pub previous_flags: [u32; 2],
+    pub camera_request: Option<(usize, u32, i32, usize)>,
+    pub frames: u32,
+    pub connected: bool,
+    pub name: String,
+    pub health: i32,
+    pub source_rig: super::retarget::Rig,
+    pub target_rig: super::retarget::Rig,
+}
+
+pub(super) struct Fade {
+    pub seat: usize,
+    pub frame: u32,
+    pub pose: Vec<glam::Mat4>,
+}
+
+fn tekken_pad(p: Buttons) -> Pad {
+    Pad { left: p.left, right: p.right, up: p.up, down: p.down, buttons: u8::from(p.p) | (u8::from(p.k) << 1), ..Default::default() }
+}
+fn virtua_pad(p: Pad) -> Buttons {
+    Buttons { left: p.left, right: p.right, up: p.up, down: p.down, p: p.buttons & 3 != 0, k: p.buttons & 8 != 0, g: p.buttons & 4 != 0 }
+}
+
+impl Match {
+    pub(super) fn release_grapple(&mut self) {
+        let Some(attacker) = self.grappling() else { return };
+        let victim = self.views[1 - attacker].clone();
+        if attacker == 1 {
+            if let Some(t) = &mut self.t4 {
+                t.crossover_release(victim.position, victim.forward, victim.health, victim.down);
+            } else {
+                self.tekken.fight.crossover_release(victim.position, victim.forward, victim.health, victim.down);
+            }
+        } else {
+            self.virtua.crossover_release(&self.setup, victim.position, victim.forward, victim.health, victim.down);
+        }
+        if let Some(pose) = self.pose_override[1 - attacker].take() {
+            self.pose_fade = Some(Fade { seat: 1 - attacker, frame: 0, pose });
+        }
+        self.pair = None;
+        self.refresh();
+    }
+
+    // Keep authored grip spacing when a wall moves a paired action. Separation
+    // is deliberately disabled, but walls and low-body ring-out remain active.
+    pub(super) fn grapple_boundaries(&mut self, before: [Vec3; 2]) {
+        let Some(attacker) = self.grappling() else { return };
+        for seat in 0..2 {
+            let view = &self.views[seat];
+            let mut push = Vec3::ZERO;
+            if self.vf4_walls {
+                if self.enclosed {
+                    push = self.setup.stage.crossover_wall_position(before[seat], view.position, 0.35) - view.position;
+                } else {
+                    let delta = view.position - before[seat];
+                    let body: Vec<_> = view.hurt.iter().map(|b| kumite_sim::crossover::Sweep { from: b.to - delta, ..*b }).collect();
+                    push = self.virtua.crossover_external_walls(&self.setup, &body, false).0;
+                }
+            }
+            if let Some(w) = &self.walls {
+                let from = before[seat];
+                let to = view.position + push;
+                let steps = (from.distance(to) / 0.05).ceil().clamp(1.0, 512.0) as u32;
+                let mut safe = from;
+                for n in 1..=steps {
+                    let at = from.lerp(to, n as f32 / steps as f32);
+                    if w.blocked(at * crate::UNITS) {
+                        break;
+                    }
+                    safe = at;
+                }
+                push += (safe - to).with_y(0.0);
+            }
+            if push.length_squared() > 1e-8 {
+                self.wall_contacts[seat] += 1;
+                if attacker == 1 {
+                    self.virtua.crossover_pair_shift(push);
+                    self.shift(0, push);
+                } else {
+                    if let Some(t) = &mut self.t4 {
+                        for seat in 0..2 {
+                            t.crossover_shift(seat, push);
+                        }
+                    } else {
+                        for f in &mut self.tekken.fight.fighters {
+                            f.position += push * crate::UNITS;
+                        }
+                    }
+                    self.virtua.crossover_shift(push);
+                }
+                self.refresh();
+            }
+        }
+        if self.vf4_walls && !self.enclosed && self.phase == Phase::Fight {
+            if let Some(loser) = (0..2).find(|&i| self.setup.stage.crossover_ringout(&self.views[i].hurt)) {
+                self.grapple_pose();
+                self.release_grapple();
+                self.award_ringout(loser);
+            }
+        }
+    }
+
+    pub fn grappling(&self) -> Option<usize> {
+        self.pair.as_ref().map(|p| usize::from(p.source == Source::Virtua))
+    }
+
+    pub(super) fn try_grab(&mut self) {
+        if self.pair.is_some() || !self.hits.is_empty() {
+            return;
+        }
+        let tekken = match &self.t4 {
+            Some(t) => t.crossover_grab(),
+            None => self.tekken.fight.crossover_grab(&self.tekken.spheres()[0]),
+        };
+        let vf = self.virtua.crossover_grab(&self.setup);
+        // A simultaneous grab is resolved in alternating seat order.
+        let grabs = [tekken, vf];
+        for i in if self.frame & 1 == 0 { [0, 1] } else { [1, 0] } {
+            let Some(g) = &grabs[i] else { continue };
+            if !g.touches(&self.views[1 - i]) {
+                continue;
+            }
+            let source = if i == 0 { Source::Tekken } else { Source::Virtua };
+            let connected = match source {
+                Source::Virtua => {
+                    if !self.virtua.crossover_begin_throw(&self.setup, &self.views[0]) {
+                        continue;
+                    }
+                    true
+                }
+                Source::Tekken => {
+                    if let Some(t) = &mut self.t4 {
+                        t.crossover_begin_throw(&self.views[1]);
+                    } else {
+                        self.tekken.fight.crossover_begin_throw(&self.views[1]);
+                    }
+                    false
+                }
+            };
+            // The authored partner can wear a different costume, with a different
+            // joint order. Its palette must be decoded using that partner's rig.
+            let tekken_slot = usize::from(source == Source::Tekken);
+            let virtua_slot = usize::from(source == Source::Virtua);
+            let tekken_rig =
+                super::retarget::Rig::character(self.t4.as_ref().map_or(&self.tekken.bodies[tekken_slot].character, |t| &*t.characters[tekken_slot]), self.t4.as_ref().map(|t| t.crossover_scale()));
+            let virtua_rig = super::retarget::Rig::vf4(&self.setup.fighters[virtua_slot].joints);
+            let (source_rig, target_rig) = if source == Source::Virtua { (virtua_rig, tekken_rig) } else { (tekken_rig, virtua_rig) };
+            self.pair = Some(Pair {
+                source,
+                camera: self.new_grapple_camera(),
+                camera_request: None,
+                previous_flags: std::array::from_fn(|i| self.setup.info(i, &self.virtua.f[i].mot.name).map_or(0, |m| m.flags)),
+                frames: 0,
+                connected,
+                name: g.name.clone(),
+                health: self.views[1 - i].health,
+                source_rig,
+                target_rig,
+            });
+            if connected {
+                self.throws[i] += 1;
+            }
+            log::info!("crossover grab P{} {}", i + 1, g.name);
+            self.refresh();
+            break;
+        }
+    }
+
+    pub(super) fn pair_view(&mut self) {
+        let Some(p) = &self.pair else { return };
+        match p.source {
+            Source::Virtua => self.views[0] = self.virtua.crossover_view_at(&self.setup, 1),
+            Source::Tekken => {
+                self.views[1] = if let Some(t) = &self.t4 { t.crossover_partner_view() } else { self.tekken.fight.crossover_view_at(&self.tekken.spheres()[1], 1) };
+            }
+        }
+        // The paired controller is the only hit pass while these roles are bound.
+        for v in &mut self.views {
+            v.attack = None;
+        }
+    }
+
+    pub(super) fn step_grapple(&mut self, pads: (Pad, Buttons)) {
+        let Some(mut pair) = self.pair.take() else { return };
+        pair.frames += 1;
+        if let Some(t) = &mut self.t4 {
+            t.sounds.clear();
+        }
+        let (connected, recovered) = match pair.source {
+            Source::Virtua => {
+                let mut p = [pads.1, virtua_pad(pads.0)];
+                for (p, f) in p.iter_mut().zip(&self.virtua.f) {
+                    if f.state.free() {
+                        *p = Buttons::default();
+                    }
+                }
+                pair.previous_flags = std::array::from_fn(|i| self.setup.info(i, &self.virtua.f[i].mot.name).map_or(0, |m| m.flags));
+                self.virtua.crossover_pair_step(&self.setup, p);
+                (true, self.virtua.crossover_pair_recovered())
+            }
+            Source::Tekken => {
+                if let Some(t) = &mut self.t4 {
+                    t.crossover_pair_step([pads.0, tekken_pad(pads.1)]);
+                    (t.crossover_pair_connected(), t.crossover_pair_recovered())
+                } else {
+                    self.tekken.crossover_pair_step([pads.0, tekken_pad(pads.1)]);
+                    (self.tekken.fight.fighters.iter().any(|f| f.locked || f.thrown), self.tekken.fight.crossover_pair_recovered())
+                }
+            }
+        };
+        if connected && !pair.connected {
+            self.throws[0] += 1;
+            pair.connected = true;
+        }
+        let attacker = usize::from(pair.source == Source::Virtua);
+        let old_health = pair.health;
+        self.pair = Some(pair);
+        self.refresh();
+        let victim = self.views[1 - attacker].clone();
+        if attacker == 1 {
+            if let Some(t) = &mut self.t4 {
+                t.fight.p[0].health = (victim.health * kumite_sim::t4::HEALTH + 9999) / 10000;
+                let current = self.tekken_position();
+                self.shift(0, victim.position - current);
+            } else {
+                let f = &mut self.tekken.fight.fighters[0];
+                f.health = ((i64::from(victim.health) * i64::from(f.max_health) + 9999) / 10000) as i32;
+                f.position = victim.position.with_y(0.0) * crate::UNITS;
+                f.offset = Vec3::ZERO;
+                f.floor = victim.position.y * crate::UNITS;
+            }
+        } else {
+            self.virtua.f[0].hp = (victim.health * kumite_vf4::fight::MAX_HP + 9999) / 10000;
+            self.virtua.f[0].pos = victim.position;
+        }
+        if victim.health < old_health {
+            let amount = old_health - victim.health;
+            let native = if attacker == 1 {
+                amount * kumite_vf4::fight::MAX_HP / 10000
+            } else if self.t4.is_some() {
+                amount * kumite_sim::t4::HEALTH / 10000
+            } else {
+                (i64::from(amount) * i64::from(self.tekken.fight.fighters[0].max_health) / 10000 / i64::from(kumite_sim::ONE)) as i32
+            };
+            self.hit_count[attacker] += 1;
+            self.hits.push(Contact {
+                attacker,
+                blocked: false,
+                counter: false,
+                point: victim.position + Vec3::Y * 0.4,
+                attack: Attack {
+                    name: self.pair.as_ref().map_or_else(String::new, |p| p.name.clone()),
+                    level: Level::Mid,
+                    damage: amount,
+                    native_damage: native,
+                    impulses: None,
+                    limb: 0,
+                    stun: 0,
+                    knockdown: victim.down,
+                    counter_knockdown: false,
+                    counter_stun: 0,
+                    guard_stun: 0,
+                    counter_percent: 100,
+                    unblockable: true,
+                    volumes: Vec::new(),
+                },
+            });
+            if let Some(t) = &mut self.t4 {
+                t.crossover_impacts(&self.hits);
+            }
+        }
+        self.grapple_pose();
+        let Some(pair) = &mut self.pair else { return };
+        pair.health = victim.health;
+        let finish = (pair.connected && recovered) || (!pair.connected && pair.frames > 20);
+        if finish {
+            log::info!("crossover grapple recovered P{} after {} frames", attacker + 1, pair.frames);
+            self.release_grapple();
+        }
+    }
+}
+
+impl Match {
+    pub(super) fn own_world_pose(&self, seat: usize) -> Vec<glam::Mat4> {
+        if seat == 1 {
+            return self.setup.pose(0, &self.virtua.f[0]);
+        }
+        let (pose, place) = self.t4.as_ref().map_or_else(|| self.tekken.pose(0), |t| t.crossover_pose(0));
+        pose.into_iter().map(|m| place * m).collect()
+    }
+    pub(super) fn grapple_pose(&mut self) {
+        if let Some(pair) = &self.pair {
+            let (seat, source) = match pair.source {
+                Source::Virtua => (0, self.setup.pose(1, &self.virtua.f[1])),
+                Source::Tekken => {
+                    let (pose, place) = self.t4.as_ref().map_or_else(|| self.tekken.pose(1), |t| t.crossover_pose(1));
+                    (1, pose.into_iter().map(|m| place * m).collect())
+                }
+            };
+            self.pose_override[seat] = Some(pair.target_rig.map(&pair.source_rig, &source));
+        } else if let Some(mut fade) = self.pose_fade.take() {
+            fade.frame += 1;
+            let weight = (fade.frame as f32 / 8.0).min(1.0);
+            let pose = self.own_world_pose(fade.seat);
+            self.pose_override[fade.seat] = Some(
+                pose.iter()
+                    .zip(&fade.pose)
+                    .map(|(to, from)| {
+                        let (scale, a, p) = from.to_scale_rotation_translation();
+                        let (_, b, q) = to.to_scale_rotation_translation();
+                        glam::Mat4::from_scale_rotation_translation(scale, a.slerp(b, weight), p.lerp(q, weight))
+                    })
+                    .collect(),
+            );
+            if fade.frame < 8 {
+                self.pose_fade = Some(fade);
+            } else {
+                self.pose_override[fade.seat] = None;
+            }
+        }
+        // Retargeting moves the major joints. T4's skin also weights helper
+        // bones beside those joints; bind-local helpers leave forearm/wrist
+        // vertices following the upper arm during an elbow bend. Re-solve
+        // them for both the foreign pose and its fade back to native control.
+        if let (Some(t4), Some(pose)) = (&self.t4, &mut self.pose_override[0]) {
+            t4.crossover_helpers(pose);
+        }
+    }
+}

@@ -167,7 +167,7 @@ pub struct Scene {
     /// the stage's music (stages.json's bgm; Training's by P1's character), looped from its loop point
     pub music: Option<kumite_game::sound::Track>,
     /// the sound effects this step asked for (Scene::sounds; the caller plays them)
-    pub sounds: Vec<std::path::PathBuf>,
+    pub sounds: Vec<kumite_game::sound::Sound>,
     /// gameplay/sounds.json and audio/se.json, and the pack's root
     sound_ids: serde_json::Value,
     se: serde_json::Value,
@@ -179,7 +179,7 @@ pub struct Scene {
 /// Stage `code`'s music: its stages.json bgm (`current_stgsnd` +2), the training rooms' by P1's character
 /// (`chara_to_stage_bgm`; Goh's and Brad's none: the PS2 picks one of the first 13 at random, here the first), as
 /// audio/music.json converted it.
-fn music(root: &Path, code: &str, char_id: usize) -> Option<kumite_game::sound::Track> {
+pub(crate) fn music(root: &Path, code: &str, char_id: usize) -> Option<kumite_game::sound::Track> {
     let json = |f: &str| kumite_fs::read(&root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     let (stages, tracks) = (json("gameplay/stages.json")?, json("audio/music.json")?);
     let stage = stages["stages"].as_array()?.iter().find(|s| s["code"] == code)?;
@@ -206,6 +206,29 @@ fn stream_track(root: &Path, sounds: &serde_json::Value, index: usize, looping: 
     let mut track = kumite_game::sound::Track::plain(&root.join(t["file"].as_str()?), looping);
     track.loop_at = t["loop_seconds"].as_f64().unwrap_or(0.0);
     Some(track)
+}
+
+/// MOTHEAD type 2 is pp_cv: category in the high byte, index in the low
+/// byte (cv_req 0x2cca20). Voices use each character's bank, not SE_FD.
+pub(crate) fn character_voice(root: &Path, ids: &serde_json::Value, se: &serde_json::Value, character: usize, side: usize, code: i32) -> Option<kumite_game::sound::Sound> {
+    let code = usize::try_from(code).ok()?;
+    let category = ["attack", "throw", "win", "special", "damage", "lose", "victory", "fall", "enter", "continue"].get(code >> 8)?;
+    let ch = &ids["characters"][character];
+    let id = ch[if side == 0 { "voice_1p" } else { "voice_2p" }][*category][code & 255].as_u64()? as usize;
+    let entry = if id < 3201 { &ids["ids"][id] } else { &ids["added"][id - 3201] };
+    let (set, seq) = (entry[0].as_i64()?, entry[1].as_u64()?);
+    let file = if set == 0x7ffd {
+        let stream = ids["streams"][seq as usize][0].as_str()?;
+        let tracks: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("audio/music.json")).ok()?).ok()?;
+        root.join(tracks["tracks"][format!("VF4STRMS/{}", stream.to_uppercase())]["file"].as_str()?)
+    } else if (0..0x7ffd).contains(&set) {
+        let bank = ids["sound_file"][ch["voice_bank"].as_u64()? as usize][0].as_str()?;
+        let bank = Path::new(bank).file_stem()?.to_str()?.to_uppercase();
+        root.join(se["banks"][bank]["sequences"][format!("{set}_{seq}")].as_str()?)
+    } else {
+        return None;
+    };
+    Some(kumite_game::sound::Sound { file, volume: 1.0, speed: 1.0, voice: Some(48 + side as u8), loop_at: None })
 }
 
 /// The `arg` value of a command line option.
@@ -297,38 +320,28 @@ fn body(r: &Renderer, model: &Model, rig: &[kumite_vf4::data::Joint], shadow: bo
     Body { pieces, joints, faces: Vec::new(), talking: None }
 }
 
-impl Scene {
-    pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
-        let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
-        let p2 = arg(args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
-        let stage = arg(args, "--stage").unwrap_or_else(|| "ARE".into()).to_uppercase();
-        let stage_code = stage.clone();
-        let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
+/// Stage resources shared by standalone VF4 and the mixed-fighter renderer.
+pub(crate) struct Arena {
+    stage: Vec<StaticMesh>,
+    fences: Vec<FencePiece>,
+    stage_animations: Vec<StageAnimation>,
+    camera: Camera,
+    shadow_vec: Vec3,
+}
+
+impl Arena {
+    pub(crate) fn load(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool) -> Result<Self> {
         let m = kumite_vf4::manifest(root)?;
         let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
-        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints, true)));
-        let [a, b] = bodies;
-        let mut bodies = [a?, b?];
-        for (i, b) in bodies.iter_mut().enumerate() {
-            for path in &setup.fighters[i].faces {
-                let face = path.as_ref().map(|p| model(p)).transpose()?.unwrap_or_default();
-                b.faces.push(body(r, &face, &setup.fighters[i].joints, false));
-            }
-            if let Some((path, rig)) = &setup.fighters[i].talking_face {
-                let face = model(path)?;
-                let slots = face.joints.iter().map(|name| rig.slot(name).with_context(|| format!("unmapped facial joint {name}"))).collect::<Result<Vec<_>>>()?;
-                b.talking = Some(TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
-            }
-        }
-        let stage_record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(&stage)).context("no such stage")?;
+        let stage_record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(stage_code)).context("no such stage")?;
         let file = stage_record["file"].as_str().context("stage model missing")?;
         let st = model(&root.join(file))?;
         let stage_parts: Vec<_> = st
             .parts
             .iter()
-            .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(&stage_code, g)))
+            .filter(|p| !p.indices.is_empty() && p.display.is_none_or(|g| kumite_vf4::stage_draws(stage_code, g)))
             // NYC group 2 is the Free Training overlay (disp_stage 0x2917b0).
-            .filter(|p| stage_code != "NYC" || p.display != Some(2) || args.iter().any(|a| a == "--training"))
+            .filter(|p| stage_code != "NYC" || p.display != Some(2) || training)
             // (a blended mirror-mapped object, header flag 0x8: the PS2 maps it by El3D_mirmap_calc_mat 0x39cf10 from
             // its plane, not its disc picture; PCSX2's TRA1 glass shows the room through it from both sides, no
             // panels) shortcut: not drawn; port the VU1 mirmap micro's colour for its faint sheen
@@ -339,8 +352,8 @@ impl Scene {
             .filter(|p| !(p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
             .collect();
         let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let scenery_light = light.as_ref().and_then(|v| stage_light(v, &stage_code, "STAGE_LIGHT"));
-        let fences = stage_fences(r, root, &stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
+        let scenery_light = light.as_ref().and_then(|v| stage_light(v, stage_code, "STAGE_LIGHT"));
+        let fences = stage_fences(r, root, stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
         let stage_animations = stage_animations(r, root, stage_record, &stage_parts)?;
         let mut stage: Vec<_> = stage_parts
             .iter()
@@ -377,6 +390,95 @@ impl Scene {
                 stage[target].set_texture(animation.frames[0].clone());
             }
         }
+        let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
+        // El3D supplies byte colours to GS texture modulation and blending;
+        // they are not linear-light intensities.
+        camera.gamma = true;
+        // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
+        camera.clip = Some((0.1, 1000.0));
+        camera.light = light.as_ref().and_then(|v| rob_light(v, stage_code));
+        camera.fog = light.as_ref().and_then(|v| stage_fog(v, stage_code));
+        if camera.light.is_none() {
+            log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
+        }
+        // (collision.json's stage records name the stage "TRA1 STAGE", the pack's code TRA1)
+        let shadow_vec = setup.common.collision["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code))
+            .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
+            .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
+        Ok(Self { stage, fences, stage_animations, camera, shadow_vec })
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(crate) fn step(&mut self) {
+        for animation in &mut self.stage_animations {
+            let before = animation.clock.frame();
+            animation.clock.step();
+            let frame = animation.clock.frame();
+            if frame != before {
+                for &target in &animation.targets {
+                    self.stage[target].set_texture(animation.frames[frame].clone());
+                }
+            }
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(crate) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2], floor: f32) {
+        cam.gamma = self.camera.gamma;
+        cam.clip = self.camera.clip;
+        cam.light = self.camera.light;
+        cam.fog = self.camera.fog;
+        // The mixed match can face the foreground scaffolding from outside the
+        // native camera paths. Keep geometry above the floor out of its view.
+        cam.cutaway = Some((pair.map(|p| p.with_y(floor)), 0.35));
+        cam.cutaway_all = true;
+        cam.shadow = Some(kumite_render::Shadow { toward: -self.shadow_vec.normalize_or(Vec3::NEG_Y), floor, colour: Vec3::ZERO, alpha: Some(0.2), around: Some(pair.map(|p| p.with_y(floor))) });
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(crate) fn meshes(&self, fight: &Fight) -> Vec<&StaticMesh> {
+        self.stage
+            .iter()
+            .chain(
+                self.fences
+                    .iter()
+                    .filter(|p| {
+                        let state = usize::from(fight.fence_broken(p.panels[0])) + 2 * usize::from(fight.fence_broken(p.panels[1]));
+                        p.states & (1 << state) != 0
+                    })
+                    .map(|p| &p.mesh),
+            )
+            .collect()
+    }
+}
+
+impl Scene {
+    pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
+        let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
+        let p2 = arg(args, "--opponent").unwrap_or_else(|| "LAU".into()).to_uppercase();
+        let stage = arg(args, "--stage").unwrap_or_else(|| "ARE".into()).to_uppercase();
+        let stage_code = stage.clone();
+        let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
+        let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
+        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints, true)));
+        let [a, b] = bodies;
+        let mut bodies = [a?, b?];
+        for (i, b) in bodies.iter_mut().enumerate() {
+            for path in &setup.fighters[i].faces {
+                let face = path.as_ref().map(|p| model(p)).transpose()?.unwrap_or_default();
+                b.faces.push(body(r, &face, &setup.fighters[i].joints, false));
+            }
+            if let Some((path, rig)) = &setup.fighters[i].talking_face {
+                let face = model(path)?;
+                let slots = face.joints.iter().map(|name| rig.slot(name).with_context(|| format!("unmapped facial joint {name}"))).collect::<Result<Vec<_>>>()?;
+                b.talking = Some(TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
+            }
+        }
+        let Arena { stage, fences, stage_animations, camera, shadow_vec } = Arena::load(r, root, &stage_code, &setup, args.iter().any(|a| a == "--training"))?;
         let training = args.iter().any(|a| a == "--training");
         let mut fight = if training { Fight::training(&setup) } else { Fight::new(&setup) };
         if let Some(seconds) = arg(args, "--round-time") {
@@ -391,25 +493,6 @@ impl Scene {
                 fight.f[i].pos.z = v[i * 2 + 1];
             }
         }
-        let mut camera = Camera::new(Vec3::ZERO, Vec3::Z, 34f32.to_radians());
-        // El3D supplies byte colours to GS texture modulation and blending;
-        // they are not linear-light intensities.
-        camera.gamma = true;
-        // (init_cam_etc 0x2178a0's nlPerspective: near 0.1, far 1000, PCSX2's 0x736374; NYC's sky stands 750 m away)
-        camera.clip = Some((0.1, 1000.0));
-        camera.light = light.as_ref().and_then(|v| rob_light(v, &stage_code));
-        camera.fog = light.as_ref().and_then(|v| stage_fog(v, &stage_code));
-        if camera.light.is_none() {
-            log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
-        }
-        // (collision.json's stage records name the stage "TRA1 STAGE", the pack's code TRA1)
-        let shadow_vec = setup.common.collision["stages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code.as_str()))
-            .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
-            .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
         let cpu = if training || args.iter().any(|a| a == "--cpu") {
             let ai: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/cpu_ai.json")).context("reading gameplay/cpu_ai.json")?).context("cpu_ai.json: not JSON")?;
             let mut cpu = kumite_vf4::cpu::Cpu::new(&ai, setup.fighters[1].char_id, 1).context("no CPU table for P2 in cpu_ai.json")?;
@@ -495,7 +578,7 @@ impl Scene {
     /// the round's intro (set 1 sequences 1, 1 + the round, 11, 12) and the K.O. (sequence 16, the second K.O. 15); each
     /// motion's timeline `sound` events (snd_req_rob_act's port 1, se_fd: sounds.json `ids`) as its frame passes them.
     /// shortcut: the intro's four calls spread over our 100-frame Ready (the PS2's ~0.5 / 1.5 / 2.5 s apart); hit /
-    /// guard sounds by hit kind (the attacker's sounds_1p / _2p) and voices not yet
+    /// guard sounds by hit kind (the attacker's sounds_1p / _2p) remain incomplete
     fn sound_requests(&mut self, phase: kumite_vf4::fight::Phase, pt: i32, before: &[(String, f32); 2]) {
         use kumite_vf4::fight::Phase;
         let f = &self.fight;
@@ -516,6 +599,7 @@ impl Scene {
             // 950, 955, 951, 960, 948 -> SE_SYSTEM 1:13..17.
             want.push(sys(13 + f.judge() as i64));
         }
+        let mut voices = vec![];
         let ids = &self.sound_ids;
         let resolve = |id: i64| -> Option<(i64, i64)> {
             let e = if id < 3201 { &ids["ids"][id as usize] } else { &ids["added"][(id - 3201) as usize] };
@@ -526,13 +610,20 @@ impl Scene {
             let m = &f.f[i].mot;
             let from = if m.name == before[i].0 { before[i].1 } else { -1.0 };
             let Some(info) = self.setup.info(i, &m.name) else { continue };
+            for e in info.timeline.iter().filter(|e| e.kind == "sound2" && (e.frame as f32) > from && e.frame as f32 <= m.f) {
+                if let Some(voice) = character_voice(&self.root, ids, &self.se, self.setup.fighters[i].char_id, i, e.id) {
+                    voices.push(voice);
+                }
+            }
             for e in info.timeline.iter().filter(|e| e.kind == "sound" && e.id >= 0 && (e.frame as f32) > from && e.frame as f32 <= m.f) {
                 if let Some((set, seq)) = resolve(i64::from(e.id)) {
                     want.push(("SE_FD".into(), set, seq));
                 }
             }
         }
-        self.sounds = want.into_iter().filter_map(|(b, set, seq)| self.se_file(&b, set, seq)).collect();
+        self.sounds =
+            want.into_iter().filter_map(|(b, set, seq)| self.se_file(&b, set, seq)).map(|file| kumite_game::sound::Sound { file, volume: 1.0, speed: 1.0, voice: None, loop_at: None }).collect();
+        self.sounds.extend(voices);
     }
 
     /// The fight camera (kumite_vf4::camera, calc_rob_camera's normal case) onto the renderer's.
@@ -859,7 +950,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let pads = [0, 1].map(|i| scripts[i].get(t).copied().unwrap_or_default());
         scene.step(pads);
         for p in &scene.sounds {
-            audio.sfx(p, 1.0, 1.0);
+            audio.sound(p);
         }
         // (each rig joint's world place too, by name: the PS2's joint matrices beside them)
         let f = |i: usize| {
@@ -1739,7 +1830,7 @@ mod window {
                             s.step(pads);
                             if let Some(a) = self.audio.as_mut() {
                                 for p in &s.sounds {
-                                    a.sfx(p, 1.0, 1.0);
+                                    a.sound(p);
                                 }
                             }
                             if s.fight.phase == kumite_vf4::fight::Phase::Over {
@@ -1945,8 +2036,118 @@ pub fn play(root: &Path, args: &[String]) -> Result<()> {
     app.result()
 }
 
+/// One VF4 model for a mixed scene, using the same materials, hands and face rig.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) struct SoloBody(Body);
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+impl SoloBody {
+    pub(crate) fn load(r: &Renderer, setup: &Setup) -> Result<Self> {
+        let data = &setup.fighters[0];
+        let load = |p: &Path| Model::from_glb(&kumite_fs::read(p)?);
+        let mut b = body(r, &load(&data.model)?, &data.joints, true);
+        for p in &data.faces {
+            let face = p.as_ref().map(|p| load(p)).transpose()?.unwrap_or_default();
+            b.faces.push(body(r, &face, &data.joints, false));
+        }
+        if let Some((path, rig)) = &data.talking_face {
+            let m = load(path)?;
+            let slots = m.joints.iter().map(|n| rig.slot(n).with_context(|| format!("unmapped facial joint {n}"))).collect::<Result<Vec<_>>>()?;
+            b.talking = Some(TalkingFace { body: Box::new(body(r, &m, &[], false)), slots });
+        }
+        Ok(Self(b))
+    }
+    pub(crate) fn draw<'a>(&'a self, r: &Renderer, setup: &Setup, fight: &Fight, pose: Option<&[Mat4]>) -> Result<Vec<&'a SkinnedModel>> {
+        let i = 0;
+        let face_motion = setup.info(0, &fight.f[0].mot.name).and_then(|m| m.face_motion).and_then(|id| setup.name_of(0, id)).and_then(|n| setup.motion(0, n)).map(|(m, _)| m);
+        let f = &fight.f[0];
+        let mut worlds = pose.map_or_else(|| setup.pose(i, f), |p| p.to_vec());
+        let data = &setup.fighters[i];
+        if let Some(motion) = face_motion {
+            if let Some(head) = data.joints.iter().position(|j| j.name == "j_kubi") {
+                let skin = worlds[head] * Mat4::from_cols_array(&data.joints[head].inv_bind);
+                let rotation = kumite_vf4::face::Rig::eye_rotation(&motion.ch, f.mot.f, f.mot.mirror, data.char_id, data.costume);
+                for side in ["l", "r"] {
+                    let eye = data.joints.iter().position(|j| j.name == format!("j_eye_{side}"));
+                    let pivot = data.joints.iter().position(|j| j.name == format!("c_eye_{side}"));
+                    if let (Some(eye), Some(pivot)) = (eye, pivot) {
+                        let ib = Mat4::from_cols_array(&data.joints[pivot].inv_bind);
+                        worlds[eye] = skin * ib.inverse() * rotation * ib * Mat4::from_cols_array(&data.joints[eye].inv_bind).inverse();
+                    }
+                }
+            }
+        }
+        let body = &self.0;
+        let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+        for p in &body.pieces {
+            r.update_bones(&p.model, &bones);
+        }
+        if let (Some(talking), Some((_, rig)), Some(motion)) = (&body.talking, &setup.fighters[i].talking_face, face_motion) {
+            let deltas = rig.deltas(&motion.ch, f.mot.f);
+            let head = setup.fighters[i].joints.iter().position(|j| j.name == "j_kubi").context("fighter has no head joint")?;
+            let skin = worlds[head] * Mat4::from_cols_array(&setup.fighters[i].joints[head].inv_bind);
+            let bones: Vec<_> = talking.slots.iter().map(|&slot| skin * Mat4::from_translation(deltas[slot])).collect();
+            for p in &talking.body.pieces {
+                r.update_bones(&p.model, &bones);
+            }
+        }
+        let expression = f.face.expression();
+        if let Some(face) = expression.checked_sub(1).and_then(|n| body.faces.get(n)) {
+            let bones: Vec<_> = face.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+            for p in &face.pieces {
+                r.update_bones(&p.model, &bones);
+            }
+        }
+        // the hand shapes the motion holds (nodes 13, 21: 0.2 a fist .. 0 open; vf4conv's bake; swapped in the other
+        // stance, rig::mirror)
+        let s = setup.motion(i, &f.mot.name).map_or([0, 0], |(m, _)| {
+            (if f.mot.mirror { [21usize, 13] } else { [13, 21] }).map(|n| {
+                let v = m.ch.nodes.get(n).and_then(|c| c[0].as_deref()).map_or(0.2, |k| ok_vf4_converter::rig::eval_keys(k, f.mot.f));
+                ((0.2 - v) / 0.2 * 7.0).round().clamp(0.0, 7.0) as usize
+            })
+        });
+        let shown = [format!("hand_l_{}", s[0]), format!("hand_r_{}", s[1])];
+        let b = &self.0;
+        let face = b
+            .talking
+            .as_ref()
+            .filter(|_| face_motion.is_some())
+            .map(|t| t.body.as_ref())
+            .or_else(|| fight.f[0].face.expression().checked_sub(1).and_then(|n| b.faces.get(n)).filter(|f| !f.pieces.is_empty()));
+        Ok(b.pieces
+            .iter()
+            .filter(|p| (!p.expression || face.is_none()) && p.group.as_ref().is_none_or(|g| shown.contains(g)))
+            .chain(face.into_iter().flat_map(|f| &f.pieces))
+            .map(|p| &p.model)
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn character_voice_uses_own_bank_seat_and_stream_table() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("openkumite-voice-routing-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("audio")).unwrap();
+        std::fs::write(root.join("audio/music.json"), json!({"tracks":{"VF4STRMS/VOICE/WIN.ADX":{"file":"audio/win.flac"}}}).to_string()).unwrap();
+        let ids = json!({
+            "characters":[{"voice_bank":0,"voice_1p":{"attack":[0],"win":[3201]},"voice_2p":{"attack":[1],"win":[-1]}}],
+            "sound_file":[["other/vo_jdk.sp2",null]], "ids":[[0,3],[0,4]],
+            "added":[[32765,0]],"streams":[["voice/win.adx"]]
+        });
+        let se = json!({"banks":{"VO_JDK":{"sequences":{"0_3":"audio/goh_1p.flac","0_4":"audio/goh_2p.flac"}},"SE_FD":{"sequences":{"0_3":"wrong-bank.flac"}}}});
+        let voice = super::character_voice(&root, &ids, &se, 0, 0, 0).unwrap();
+        assert_eq!(voice.file, root.join("audio/goh_1p.flac"));
+        assert_eq!(voice.voice, Some(48));
+        let voice = super::character_voice(&root, &ids, &se, 0, 1, 0).unwrap();
+        assert_eq!(voice.file, root.join("audio/goh_2p.flac"));
+        assert_eq!(voice.voice, Some(49));
+        assert_eq!(super::character_voice(&root, &ids, &se, 0, 0, 0x200).unwrap().file, root.join("audio/win.flac"));
+        assert!(super::character_voice(&root, &ids, &se, 0, 1, 0x200).is_none());
+        assert!(super::character_voice(&root, &ids, &se, 0, 0, -1).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stage_vertex_color_uses_original_normal_light_scale() {
         use glam::Vec3;

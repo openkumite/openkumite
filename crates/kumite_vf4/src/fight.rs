@@ -5,6 +5,8 @@
 //! fight_rules.js, fight_collision.js), which follows the decompiled routines named; their [G] guesses are marked
 //! here too. Addresses are SLUS_203.23's (VF4) unless said; Evolution's tables are read from the pack.
 
+mod crossover;
+
 use crate::ctrl::{self, Request, Script, Vm};
 use crate::data::{Common, Fighter as Data, Motion, Move};
 use glam::{Mat4, Vec3, Vec4};
@@ -907,9 +909,13 @@ impl Fight {
 
     /// One 60 Hz step with both players' pads.
     pub fn step(&mut self, s: &Setup, pads: [Buttons; 2]) {
+        self.step_driver(s, pads, false);
+    }
+
+    fn step_driver(&mut self, s: &Setup, pads: [Buttons; 2], external: bool) {
         self.frame += 1;
         let fighting = self.phase == Phase::Fight;
-        for i in 0..2 {
+        for i in 0..if external { 1 } else { 2 } {
             // the screen's pad -> toward / away: 1P starts on the left, facing right
             let b = pads[i];
             let right = (self.f[1 - i].pos - self.f[i].pos).dot(self.screen_right()) > 0.0;
@@ -929,7 +935,7 @@ impl Fight {
         }
         // command recognition (CTRL bytecode): a request starts on this frame
         let mut command_ready = [false; 2];
-        for i in 0..2 {
+        for i in 0..if external { 1 } else { 2 } {
             let (me, opp) = (self.view(s, i), self.view(s, 1 - i));
             // (the frame after the catch, `rct_main` 0x1f4ac8: the forced reversal, else the stance's reversal script
             // on the catch's bits; its throw starts at once, `decide_en_command`)
@@ -984,11 +990,11 @@ impl Fight {
             }
         }
         if fighting {
-            for i in 0..2 {
+            for i in 0..if external { 1 } else { 2 } {
                 self.branch(s, i);
             }
         }
-        for i in 0..2 {
+        for i in 0..if external { 1 } else { 2 } {
             let f = &mut self.f[i];
             f.vm.finish_branch_frame(command_ready[i], f.request.is_some());
             self.control(s, i, fighting);
@@ -997,8 +1003,14 @@ impl Fight {
         if self.hs > 0 {
             self.hs -= 1;
         }
-        for i in 0..2 {
+        for i in 0..if external { 1 } else { 2 } {
             self.tick(s, i);
+        }
+        if external {
+            self.build(s, 0);
+            self.f[0].knock = (self.f[0].knock - 1).max(0);
+            self.f[0].flash = (self.f[0].flash - 1).max(0);
+            return;
         }
         self.resolve(s);
         let d = Vec3::new(self.f[0].pos.x - self.f[1].pos.x, 0.0, self.f[0].pos.z - self.f[1].pos.z).length();
@@ -2208,6 +2220,23 @@ impl Fight {
     fn down(&mut self, s: &Setup, i: usize, from: &str) {
         if self.f[i].air {
             self.f[i].down_after_landing = Some(from.to_string());
+            return;
+        }
+        // A completed knockout already contains its authored resting pose.
+        // Entering the recoverable down idle can point the head and feet the
+        // opposite way (K_UFYARAKO -> VFX_DD_KAMAE), rotating a dead body around
+        // its hips. Hold the terminal reaction until the round director cuts.
+        if self.f[i].hp <= 0 && self.f[i].mot.name == from && self.f[i].mot.f >= self.f[i].mot.len as f32 {
+            let f = &mut self.f[i];
+            f.state = State::Down;
+            f.down_t = 0;
+            f.combo = 0;
+            f.combo_damage = 0;
+            f.mot.looped = false;
+            f.mot.end = End::None;
+            f.vel = Vec3::ZERO;
+            f.ex = 0.0;
+            f.launch = None;
             return;
         }
         let thrown = self.f[i].state == State::Thrown;
