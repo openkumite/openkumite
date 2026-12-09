@@ -226,6 +226,8 @@ struct Scene {
     ground: Arc<Vec<glam::Vec3>>,
     /// The effects a Tekken 4 arena starts at once ([`kumite_assets::Stage::emitters`]): kind, place (m), way out.
     t4_emitters: Vec<(usize, glam::Vec3, glam::Vec3)>,
+    /// Its floor mist ([`kumite_assets::Stage::mist`]).
+    t4_mist: Option<(serde_json::Value, glam::Mat4)>,
     /// A level laid along a route: its surfaces above the floor beyond this z (the camera's side) are not drawn.
     near_cut: Option<f32>,
     /// The stage's light for the fighters (the original's table; None: the plain light).
@@ -1865,6 +1867,7 @@ impl App {
             cutaway: false,
             ground: Arc::default(),
             t4_emitters: Vec::new(),
+            t4_mist: None,
             near_cut: None,
             light,
             shadow: Some(shadow),
@@ -1939,6 +1942,7 @@ impl App {
                 }
                 scene.ground = Arc::new(st.ground.iter().flatten().copied().collect());
                 scene.t4_emitters = st.emitters.clone();
+                scene.t4_mist = st.mist.clone();
                 let walls = |w: &kumite_assets::StageWalls, segments: &[[f32; 6]]| {
                     Arc::new(kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone(), segments: segments.to_vec() })
                 };
@@ -5149,6 +5153,9 @@ impl App {
                 fight.effects.start(kind, at * kumite_game::UNITS, out);
             }
             fight.set_breaks(kumite_sim::breaks::Breaks::from_pack(&scene.t4_breaks));
+            if let Some((mist, place)) = &scene.t4_mist {
+                fight.effects.set_mist(mist, *place);
+            }
             fight.set_stage(stage - ttt::T4_ARENA);
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
@@ -7488,7 +7495,7 @@ impl App {
             });
         }
         // effect sprites, as quads facing the camera
-        let (mut p_alpha, mut p_add, mut soft_alpha, mut soft_add, mut sheets) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut p_alpha, mut p_add, mut soft_alpha, mut soft_add, mut sheets, mut under) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         if let (Some(v), true) =
             (self.vfx.as_ref(), self.fight.is_some() || self.embu.is_some() || self.tag.is_some() || self.bowl.is_some() || self.ttt_ending.as_ref().is_some_and(|e| e.scene.is_some()))
         {
@@ -7546,6 +7553,15 @@ impl App {
                 };
                 let (mut alpha, mut add) = (Vec::new(), Vec::new());
                 let (taken, sprites): (Vec<_>, Vec<_>) = sprites.iter().filter(|s| s.sheet == sheet).copied().partition(|s| s.blend == kumite_game::vfx::Blend::Sub);
+                // (the arena's floor mist: VU1's sprites, blended by their alpha)
+                if sheet == 0 {
+                    let forward = (cam.target - cam.eye).normalize_or_zero();
+                    let (behind, before): (Vec<_>, Vec<_>) = e.mist_sprites(cam.eye, forward, (cam.fov_y * 0.5).tan() / cam.y_stretch, &t.fight.hips()).into_iter().partition(|s| s.behind);
+                    let mut quads = Vec::new();
+                    mist_quads(&behind, grid, &cam, &mut quads);
+                    under.push((texture.clone(), quads));
+                    mist_quads(&before, grid, &cam, &mut alpha);
+                }
                 effect_quads(&sprites, grid, &cam, &mut Vec::new(), &mut add, &mut alpha);
                 let mut sub = Vec::new();
                 effect_quads(&taken, grid, &cam, &mut Vec::new(), &mut sub, &mut Vec::new());
@@ -7583,6 +7599,7 @@ impl App {
             soft_alpha: &soft_alpha,
             soft_add: &soft_add,
             sheets: &sheets,
+            under: &under,
         });
         let t = Instant::now();
         let size = r.size();
@@ -9144,6 +9161,32 @@ fn effect_quads(sprites: &[kumite_game::vfx::Sprite], (cols, rows): (u32, u32), 
             Blend::Sub => &mut *add,
         };
         out.extend([quad[0], quad[2], quad[1], quad[1], quad[2], quad[3]]);
+    }
+}
+
+/// Tekken 4's floor mist ([`kumite_game::t4fx::MistSprite`]) as triangles: rectangles facing the camera.
+fn mist_quads(sprites: &[kumite_game::t4fx::MistSprite], (cols, rows): (u32, u32), cam: &Camera, out: &mut Vec<StaticVertex>) {
+    let forward = (cam.target - cam.eye).normalize_or_zero();
+    let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
+    let up = right.cross(forward).normalize_or_zero();
+    for s in sprites {
+        // (those before the fighters over all: just before the eye, their place and size on the screen kept)
+        let depth = (s.pos - cam.eye).dot(forward);
+        let k = if depth > 0.25 && !s.behind { 0.25 / depth } else { 1.0 };
+        let (pos, half) = (cam.eye + (s.pos - cam.eye) * k, s.half.map(|h| h * k));
+        let (u0, v0) = ((s.cell % cols) as f32 / cols as f32, (s.cell / cols) as f32 / rows as f32);
+        // (a texel in from the cell's edges: magnified many times, the filter would reach the next cell)
+        let (du, dv) = (1.0 / (128.0 * cols as f32), 1.0 / (128.0 * rows as f32));
+        let (mut u, mut v) = ([u0 + du, u0 + 1.0 / cols as f32 - du], [v0 + dv, v0 + 1.0 / rows as f32 - dv]);
+        if s.flip[0] {
+            u.swap(0, 1);
+        }
+        if s.flip[1] {
+            v.swap(0, 1);
+        }
+        let corner = |dx: f32, dy: f32, u: f32, v: f32| StaticVertex { pos: (pos + right * dx * half[0] + up * dy * half[1]).to_array(), uv: [u, v], color: s.color, cell: [0.0; 4], normal: [0.0; 4] };
+        let q = [corner(-1.0, 1.0, u[0], v[0]), corner(1.0, 1.0, u[1], v[0]), corner(-1.0, -1.0, u[0], v[1]), corner(1.0, -1.0, u[1], v[1])];
+        out.extend([q[0], q[2], q[1], q[1], q[2], q[3]]);
     }
 }
 

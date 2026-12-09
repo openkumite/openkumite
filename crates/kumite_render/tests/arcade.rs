@@ -54,7 +54,7 @@ fn an_effect_is_not_moved_with_the_floor() {
     let spark = [s[0], s[1], s[2], s[0], s[2], s[3]];
     let mut cam = Camera::new(Vec3::new(30.0, 1.0, 5.0), Vec3::new(30.0, 1.0, 0.0), 0.8);
     cam.floor = glam::Mat4::from_translation(Vec3::new(25.0, 0.0, 0.0));
-    let particles = kumite_render::Particles { texture: &white, alpha: &[], additive: &spark, flat_alpha: &[], flat_add: &[], soft_alpha: &[], soft_add: &[], sheets: &[] };
+    let particles = kumite_render::Particles { texture: &white, alpha: &[], additive: &spark, flat_alpha: &[], flat_add: &[], soft_alpha: &[], soft_add: &[], sheets: &[], under: &[] };
     r.render_with(&cam, &[], &[], &[], Some(&particles), &[], None).unwrap();
     let img = r.capture().unwrap();
     let p = &img.rgba[((img.height / 2 * img.width + img.width / 2) * 4) as usize..][..4];

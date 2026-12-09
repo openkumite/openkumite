@@ -1070,6 +1070,8 @@ pub struct Stage {
     /// The effects a Tekken 4 arena starts at once (scene extras `ps2_emitters`: Laboratory's steam vents): each one's kind,
     /// place (m) and way out, in the arena's place.
     pub emitters: Vec<(usize, Vec3, Vec3)>,
+    /// A Tekken 4 arena's floor mist (scene extras `ps2_mist`: Laboratory's) and the arena's place (the placing root, m).
+    pub mist: Option<(serde_json::Value, Mat4)>,
     /// A Tekken 4 arena's ground: its still opaque, blended (Lab's see-through floor) or underlaid (Arena's) faces turned
     /// up (to 37 degrees) within 3 m of the fight's floor, but those of nodes fading by the view's angle (Hon-Maru's
     /// rails and the boards beyond them), metres (t4conv's README: every drawn floor lies at its collision floor's
@@ -1399,6 +1401,7 @@ impl Stage {
             camera_walls: None,
             fighter_light: None,
             emitters: Vec::new(),
+            mist: None,
             ground: vec![],
             env_turn: 0.0,
             ground_solid: 0,
@@ -1668,6 +1671,7 @@ impl Stage {
                 Some((w["kind"].as_u64()? as usize, root.transform_point3(Vec3::new(num(p, 0), num(p, 1), num(p, 2))), root.transform_vector3(out).normalize_or_zero()))
             })
             .collect();
+        st.mist = v.get("ps2_mist").cloned().map(|m| (m, root));
         // the animations' keys, one a frame (60 Hz), the last the first again
         let mut keys: HashMap<usize, (Vec<Vec3>, Vec<Quat>)> = HashMap::new();
         for ch in doc.animations().flat_map(|a| a.channels()) {

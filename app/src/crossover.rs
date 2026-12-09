@@ -577,7 +577,8 @@ impl Runtime {
                 }
             }
         }
-        let particles = kumite_render::Particles { texture: &self.effect_texture, alpha: &alpha, additive: &add, flat_alpha: &[], flat_add: &[], soft_alpha: &soft, soft_add: &[], sheets: &sheets };
+        let particles =
+            kumite_render::Particles { texture: &self.effect_texture, alpha: &alpha, additive: &add, flat_alpha: &[], flat_add: &[], soft_alpha: &soft, soft_add: &[], sheets: &sheets, under: &[] };
         let (sky, statics) = if let Some(stage) = &mut self.vf_stage {
             (vec![], stage.meshes(r, &game.setup, &game.virtua))
         } else {
