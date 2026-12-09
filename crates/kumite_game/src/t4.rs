@@ -294,6 +294,8 @@ pub struct T4Fight {
     camera_events: Arc<kumite_sim::t4::CameraEvents>,
     /// The particle effects ([`crate::t4fx`]) and the frame count whose effects they took.
     pub effects: crate::t4fx::Effects,
+    /// The breakable objects' flying debris ([`crate::t4debris`], the pack's `t4_breaks`).
+    pub debris: crate::t4debris::Debris,
     sparked: u32,
     /// The arena's number (the pack's, as the PS2's 0x35A45C): its dust's kinds.
     pub stage: usize,
@@ -501,6 +503,7 @@ impl T4Fight {
             cpu_data: Arc::default(),
             camera_events: Arc::default(),
             effects: Default::default(),
+            debris: Default::default(),
             sparked: 0,
             stage: 0,
             wind: Default::default(),
@@ -1192,12 +1195,22 @@ impl T4Fight {
                 let wind = self.wind.at(toes[0].x, toes[0].z, 1.0);
                 self.effects.feet(k, toes, under.map(|u| u.0), under.map(|u| u.1), facing, wind, self.stage);
             }
-            // the breakable objects' effects (0x20D9E0: under 100 the particles at the record's place, along its z)
-            // shortcut: the debris models and their sounds (100 and over, 0x23FA80) are left out; upgrade with them
+            // the breakable objects' effects (0x20D9E0: under 100 the particles at the record's place, along its z; else
+            // the debris kind 100 less, 0x23FA80, over the floor under the record, and its sound)
             let fx: Vec<([f32; 3], [f32; 3], u32)> = (self.shown().breaks.fx.iter()).filter_map(|&(k, kind)| self.shown().breaks.records.get(k).map(|r| (r.at, r.z, kind))).collect();
-            for (at, z, kind) in fx.into_iter().filter(|f| f.2 < 100) {
-                self.effects.spawn(kind as usize, Vec3::from(at), z.map(|v| (v * 1000.0) as i32), 0.0);
+            for (at, z, kind) in fx {
+                if kind < 100 {
+                    self.effects.spawn(kind as usize, Vec3::from(at), z.map(|v| (v * 1000.0) as i32), 0.0);
+                    continue;
+                }
+                let s = self.crossover_scale;
+                let floor = self.floor.as_ref().map_or(self.crossover_floor, |fl| fl.under(Vec3::new(at[0], 0.0, at[2]) * s, 0.0) / s);
+                self.debris.spawn(kind as usize - 100, Vec3::from(at), Vec3::from(z), floor);
             }
+            for id in self.debris.take_sounds() {
+                self.se_id(id);
+            }
+            self.debris.step();
             self.sparked = count;
         }
         self.effects.step();
@@ -2476,22 +2489,34 @@ mod tests {
         let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
         f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
         f.set_breaks(kumite_sim::breaks::Breaks::from_pack(&stage.t4_breaks));
+        f.debris = crate::t4debris::Debris::from_pack(&stage.t4_breaks);
         let walls = f.fight.p[0].walls_len();
         assert_eq!((f.breaks().records.len(), f.breaks().shown(204), f.breaks().shown(203)), (5, false, true));
         f.practice(Some(Start { root: [1877.9, -1865.8], facing: 24554, frame: 1, hips: [2622.0, -2606.7], camera: None, frame2: 0, rise: 0.0 }));
         let pads = crate::parse_script("1*2,n*20,1*2,n*20,2*2,n*20,4*3,n*40,1+2*3,n*60,3+4*3,n*60,4*3,n*40").unwrap();
-        let mut cracked = None;
+        let (mut cracked, mut flying) = (None, 0);
         for (t, p) in pads.iter().enumerate() {
             f.step([*p, Pad::default()]);
             if cracked.is_none() && f.breaks().shown(204) {
                 cracked = Some(t);
             }
+            flying = flying.max(f.debris.pieces().count());
         }
+        // (the crack's shards (kind 3, 56 pieces) and the break's panes and bars (kind 4, 48), each once)
+        assert!(flying >= 48, "debris flying: {flying}");
         let b = f.breaks();
         assert!(cracked.is_some_and(|t| t < 160) && !b.shown(203), "cracked at {cracked:?}");
         assert!(b.ended(1) && !b.shown(204) && !b.shown(201), "broken whole");
         assert!((0..5).filter(|&k| k != 1).all(|k| !b.ended(k)), "the others whole");
         assert_eq!(f.fight.p[0].walls_len(), walls - 4, "its four quads out of the walls");
+        // Tekken Tag's walk grid: the booth's inside blocked till its cells are freed (its break, kumite_sim)
+        let w = stage.walls.as_ref().unwrap();
+        let mut grid = kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone(), segments: vec![] };
+        let r = &b.records[1];
+        let inside = Vec3::new(r.at[0], 0.0, r.at[2]);
+        assert!(grid.blocked(inside), "the booth's inside blocked");
+        grid.free(&r.cells);
+        assert!(!grid.blocked(inside), "walked into once broken");
     }
 
     /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha

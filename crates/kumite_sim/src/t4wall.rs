@@ -8,6 +8,7 @@
 use crate::detmath::DetMath;
 use crate::{Fighter, Walls};
 use glam::{Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
 
 /// How near a wall a struck fighter's root touches it in a window (game units): PCSX2's jab from 1 m with the victim
 /// 0.70 m off the wall became a wall hit (its pushback carried it into the wall within the window; the walk grid stops
@@ -135,6 +136,18 @@ fn touching(walls: &Walls, p: Vec3, gone: &dyn Fn(usize) -> bool) -> Option<(Vec
     best.map(|b| (b.1, b.2, b.3))
 }
 
+/// Tekken 4's head-on share of a wall hit's damage to a breakable object (+0x208, 0x1B85FC) for a fighter facing `yaw`
+/// knocked back (its heading the way back) with the wall `w` away: 1.3 less the heading's angle off the way into the
+/// wall (65536 a turn) / 9104, 1 at most; 0 from 0x2390 on.
+fn head_on(yaw: f32, w: Vec2) -> f32 {
+    let off = ((w.x.datan2(w.y) - yaw).rem_euclid(TAU) - PI).abs() * 65536.0 / TAU;
+    if off < 9104.0 {
+        (1.3 - off / 9104.0).min(1.0)
+    } else {
+        0.0
+    }
+}
+
 /// The wall's side to a fighter facing `yaw` (0 = +z) with the wall `w` away: behind, in front, then its sides.
 fn side(yaw: f32, w: Vec2) -> &'static Side {
     let (s, c) = (yaw.dsin(), yaw.dcos());
@@ -157,8 +170,8 @@ impl Fighter {
     /// in its window that touches a wall plays the wall's reaction, laid from where it stands (`at`: the fight's frame,
     /// for the log). `clip_root`: a clip's
     /// root at a frame (game units, the clip's axes). `damage`: the hit's, `gone`: the segments of broken objects. The
-    /// segment a reaction started against, its frame and the hit's damage.
-    pub(crate) fn t4_wall(&mut self, walls: &Walls, struck: bool, damage: i32, gone: &dyn Fn(usize) -> bool, at: u64, clip_root: &dyn Fn(&str, u32) -> Option<Vec3>) -> Option<(usize, u32, i32)> {
+    /// segment a reaction started against, its frame and the hit's damage times the head-on share.
+    pub(crate) fn t4_wall(&mut self, walls: &Walls, struck: bool, damage: i32, gone: &dyn Fn(usize) -> bool, at: u64, clip_root: &dyn Fn(&str, u32) -> Option<Vec3>) -> Option<(usize, u32, f32)> {
         if struck {
             self.t4wall.damage = damage;
             // (struck in a wall reaction: the hit's reaction takes over from where it stands)
@@ -173,6 +186,7 @@ impl Fighter {
         let kind = kind(self.air.is_some(), self.pushback.is_some(), since).filter(|_| self.t4wall.since.is_some())?;
         let root = self.root();
         let (w, wall, segment) = touching(walls, root, gone)?;
+        let head_on = head_on(self.yaw, w);
         let side = side(self.yaw, w);
         // (an airborne one laid so its clip's wall is the wall: Tekken 4 turns the motion's way to the wall, 0x8074)
         let along = w.x.datan2(w.y) - side.wall.x.datan2(side.wall.y);
@@ -188,7 +202,7 @@ impl Fighter {
         (self.yaw, self.root_yaw) = (turn, turn);
         (self.air, self.pushback, self.queued) = (None, None, None);
         self.place_on_wall(clip_root);
-        Some((segment, since, self.t4wall.damage))
+        Some((segment, since, self.t4wall.damage as f32 * head_on))
     }
 
     /// One frame of a wall reaction (its moves held meanwhile); false when none plays.
@@ -334,5 +348,17 @@ mod tests {
         assert_eq!((kind(false, true, 1), kind(false, true, 2), kind(false, true, 3)), (Some(Kind::Hit), Some(Kind::Hit), None));
         assert_eq!(kind(false, false, 1), None, "not pushed (a throw, a reaction in place)");
         assert_eq!((kind(true, false, 4), kind(true, false, 5), kind(true, false, 25), kind(true, false, 26)), (Some(Kind::Splat), Some(Kind::Slide), Some(Kind::Slide), None));
+    }
+
+    /// Knocked straight back into a wall: all of the damage; 30 degrees off: 1.3 - 5461 / 9104; 50 degrees off and
+    /// more: none (PCSX2 t4break: +0x208 0.4 to 1.0).
+    #[test]
+    fn head_on_share() {
+        let back = Vec2::new(0.0, -1.0);
+        assert_eq!(head_on(0.0, back), 1.0);
+        let off = |deg: f32| head_on(0.0, Vec2::new(-deg.to_radians().sin(), -deg.to_radians().cos()));
+        assert!((off(30.0) - (1.3 - 5461.33 / 9104.0)).abs() < 1e-3, "{}", off(30.0));
+        assert_eq!(off(-60.0), 0.0);
+        assert_eq!(head_on(0.0, Vec2::new(0.0, 1.0)), 0.0);
     }
 }
