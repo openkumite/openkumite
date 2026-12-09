@@ -1064,8 +1064,9 @@ pub struct Stage {
     /// A Tekken 4 arena's fighter light (scene extras `fighter_light`, the Tekken 4 pack's): `ambient` and up to three
     /// `lights` (`dir` towards the light, `rgb`), 0..255 (128 = 1).
     pub fighter_light: Option<serde_json::Value>,
-    /// A Tekken 4 arena's steam (scene extras `ps2_steam`, Lab's): its picture and each vent's place and way out.
-    pub steam: Option<(usize, Vec<(Vec3, Vec3)>)>,
+    /// The effects a Tekken 4 arena starts at once (scene extras `ps2_emitters`: Laboratory's steam vents): each one's kind,
+    /// place (m) and way out, in the arena's place.
+    pub emitters: Vec<(usize, Vec3, Vec3)>,
     /// A Tekken 4 arena's ground: its still opaque, blended (Lab's see-through floor) or underlaid (Arena's) faces turned
     /// up (to 37 degrees) within 3 m of the fight's floor, but those of nodes fading by the view's angle (Hon-Maru's
     /// rails and the boards beyond them), metres (t4conv's README: every drawn floor lies at its collision floor's
@@ -1391,7 +1392,7 @@ impl Stage {
             walls: None,
             camera_walls: None,
             fighter_light: None,
-            steam: None,
+            emitters: Vec::new(),
             ground: vec![],
             env_turn: 0.0,
             ground_solid: 0,
@@ -1647,20 +1648,18 @@ impl Stage {
             st.background = [0, 1, 2].map(|c| (fog["color"][c].as_f64().unwrap_or(0.0) * 255.0).clamp(0.0, 255.0) as u8);
         }
         st.fighter_light = v.get("fighter_light").cloned();
-        // (the steam's vents, t4conv's POS placements: the way out the vent's z turned by its YXZ angles, in the arena's
-        // place)
+        // (the effects it starts: the way out the record's z turned by its YXZ angles, in the arena's place)
         let root = scene.nodes().next().map_or(Mat4::IDENTITY, |n| Mat4::from_cols_array_2d(&n.transform().matrix()));
         st.env_turn = (-root.x_axis.z).atan2(root.x_axis.x);
-        let picture = doc.materials().nth(v["ps2_steam"]["material"].as_u64().unwrap_or(u64::MAX) as usize);
-        let picture = picture.and_then(|m| Some(m.pbr_metallic_roughness().base_color_texture()?.texture().source().index()));
         let num = |a: &serde_json::Value, k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
-        let vents = v["ps2_steam"]["vents"].as_array().into_iter().flatten();
-        let vents = vents.map(|w| {
-            let (p, r) = (&w["p"], &w["r"]);
-            let out = Quat::from_euler(glam::EulerRot::YXZ, num(r, 1), num(r, 0), num(r, 2)) * Vec3::Z;
-            (root.transform_point3(Vec3::new(num(p, 0), num(p, 1), num(p, 2))), root.transform_vector3(out).normalize_or_zero())
-        });
-        st.steam = picture.map(|t| (t, vents.collect()));
+        let emitters = v["ps2_emitters"].as_array().into_iter().flatten();
+        st.emitters = emitters
+            .filter_map(|w| {
+                let (p, r) = (&w["p"], &w["r"]);
+                let out = Quat::from_euler(glam::EulerRot::YXZ, num(r, 1), num(r, 0), num(r, 2)) * Vec3::Z;
+                Some((w["kind"].as_u64()? as usize, root.transform_point3(Vec3::new(num(p, 0), num(p, 1), num(p, 2))), root.transform_vector3(out).normalize_or_zero()))
+            })
+            .collect();
         // the animations' keys, one a frame (60 Hz), the last the first again
         let mut keys: HashMap<usize, (Vec<Vec3>, Vec<Quat>)> = HashMap::new();
         for ch in doc.animations().flat_map(|a| a.channels()) {
