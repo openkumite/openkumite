@@ -92,6 +92,11 @@ struct Assets {
     /// PRACTICE's pause menu (Europe's file 1401, FREESTYLE) and its help lines (file 11).
     freestyle: Layout,
     practice_messages: Vec<String>,
+    /// The fight's pause menu (Europe's file 1400; TRAINING's) and its help lines (file 10).
+    pause: Layout,
+    pause_messages: Vec<String>,
+    /// The records' pages (Europe's file 1409): CHARACTER USAGE, GREATEST SURVIVORS, ..; their portraits and names.
+    records: Layout,
     /// The COMMAND LIST page's help lines (file 12).
     command_messages: Vec<String>,
     font: Value,
@@ -440,6 +445,35 @@ const SELECT_BAR: [f32; 4] = [0.5, 0.25, 0.25, 0.5];
 /// SURVIVAL's RESULTS (by eye on PCSX2: its smoke and bar green).
 const RESULTS_SMOKE: [f32; 4] = [0.3, 0.42, 0.3, 0.5];
 const RESULTS_BAR: [f32; 4] = [0.25, 0.5, 0.25, 0.5];
+/// GREATEST SURVIVORS' bar (PCSX2 t4eng28: purple).
+const SURVIVORS_BAR: [f32; 4] = [0.3, 0.25, 0.5, 0.5];
+/// The records' portraits' characters (file 1409's pictures 2-25; their names 26-48, KUMA's 54).
+const RECORD_FACES: [&str; 24] = [
+    "KUMA",
+    "HWOARANG",
+    "YOSHIMITSU",
+    "JULIA",
+    "LEE",
+    "XIAOYU",
+    "MARDUK",
+    "LEI",
+    "KAZUYA",
+    "PAUL",
+    "JIN",
+    "NINA",
+    "STEVE",
+    "CHRISTIE",
+    "BRYAN",
+    "HEIHACHI",
+    "KING",
+    "LAW",
+    "COMBOT",
+    "FORCE",
+    "VIOLET",
+    "PANDA",
+    "MIHARU",
+    "EDDY",
+];
 /// TEAM BATTLE's select and RESULTS (by eye on PCSX2: its smoke and bar brown).
 const TEAM_SMOKE: [f32; 4] = [0.44, 0.35, 0.29, 0.5];
 const TEAM_BAR: [f32; 4] = [0.51, 0.26, 0.17, 0.5];
@@ -647,6 +681,8 @@ struct Team {
     members: Vec<usize>,
     beaten: usize,
     battles: Vec<(usize, usize, Option<usize>)>,
+    /// P2's team a player's (after A NEW CHALLENGER!!), not the CPU's.
+    two: bool,
 }
 
 /// TEAM BATTLE's select before the grid: the team's size (1-8, PCSX2: 4 first), whether it is set, the members picked.
@@ -733,10 +769,22 @@ enum Screen {
         entry: Option<Entry>,
         frame: u32,
     },
+    /// SURVIVAL's GREATEST SURVIVORS after a placed run's RESULTS (file 1409's page): its character's five records
+    /// about the new one, its name entry, till START.
+    Survivors {
+        player: usize,
+        place: usize,
+        entry: Option<Entry>,
+        frame: u32,
+    },
     /// TEAM BATTLE over: RESULTS (file 1394's page below its select), each team and each battle, till START.
     TeamResults {
         teams: [Vec<usize>; 2],
         battles: Vec<(usize, usize, Option<usize>)>,
+        frame: u32,
+    },
+    /// A NEW CHALLENGER!! over the battle (0x1E07B8: 150 frames), then TEAM BATTLE's select for both.
+    Challenger {
         frame: u32,
     },
     /// ARCADE lost: CONTINUE? counting down (START goes on), then GAME OVER (`over`: its frames).
@@ -755,8 +803,29 @@ struct Entry {
     left: u32,
 }
 
-/// The name entry's count (PCSX2 t4eng28: 31 shown as it opens).
+impl Entry {
+    /// A frame of it (the sounds to `se`): the name once set.
+    fn step(&mut self, (left, right, ok): (bool, bool, bool), se: &mut Vec<u16>) -> Option<String> {
+        self.left = self.left.saturating_sub(1);
+        let n = self.letters.len() - 1;
+        if left || right {
+            self.letters[n] = (self.letters[n] + if left { 25 } else { 1 }) % 26;
+            se.push(11);
+        } else if ok {
+            se.push(10);
+            if self.letters.len() < 3 {
+                self.letters.push(0);
+            } else {
+                self.left = 0;
+            }
+        }
+        (self.left == 0).then(|| self.letters.iter().map(|&c| char::from(b'A' + c)).collect())
+    }
+}
+
+/// The name entry's count (PCSX2 t4eng28: 31 shown as it opens; GREATEST SURVIVORS' 58).
 const ENTRY_FRAMES: u32 = 31 * 60;
+const SURVIVORS_ENTRY_FRAMES: u32 = 58 * 60;
 /// Each character block's three letters (TIME ATTACK's and TRAINING's fresh records, PCSX2: PAU, LAW, KIN .. KAZ).
 const INITIALS: [&str; 19] = ["PAU", "LAW", "LEI", "KIN", "YOS", "NIN", "HWO", "XIA", "CHR", "JIN", "JUL", "KUM", "BRY", "HEI", "KAZ", "VIO", "STE", "MAR", "COM"];
 /// TRAINING's records a character (PCSX2 t4eng28: four, a fresh one 03:00:00).
@@ -791,6 +860,8 @@ pub struct Progress {
     pub movies: u32,
     /// SURVIVAL's records (0x36FED0: each character block's best 20 runs' wins, best first), the blocks run so far.
     pub survival: Vec<(u32, u32)>,
+    /// The names of SURVIVAL's records entered (block, place, name); the others are their block's initials.
+    pub survival_names: Vec<(u32, usize, String)>,
     /// TRAINING's records: each character block's fastest drills (frames, name), fastest first, the blocks done so far.
     pub training: Vec<(u32, u32, String)>,
 }
@@ -822,7 +893,30 @@ impl Progress {
         list.truncate(20);
         self.survival.retain(|r| r.0 != b);
         self.survival.extend(list.into_iter().map(|w| (b, w)));
+        // (the names below it one place down, a fresh one there till entered)
+        self.survival_names.retain_mut(|n| {
+            if n.0 == b && n.1 >= place {
+                n.1 += 1;
+            }
+            !(n.0 == b && (n.1 == place || n.1 >= 20))
+        });
         Some(place)
+    }
+
+    /// The name of `roster`'s SURVIVAL record `place` (its block's initials unless entered).
+    fn survivor(&self, roster: usize, place: usize) -> String {
+        let b = BLOCK.get(roster).copied().unwrap_or(0);
+        let fresh = || INITIALS.get(b as usize).copied().unwrap_or("AAA").to_string();
+        self.survival_names.iter().find(|n| n.0 == b && n.1 == place).map_or_else(fresh, |n| n.2.clone())
+    }
+
+    /// SURVIVAL record `place` of `roster`'s named (AAA, as left: its block's initials, as TRAINING's).
+    fn name_survivor(&mut self, roster: usize, place: usize, name: String) {
+        let b = BLOCK.get(roster).copied().unwrap_or(0);
+        self.survival_names.retain(|n| !(n.0 == b && n.1 == place));
+        if name != "AAA" {
+            self.survival_names.push((b, place, name));
+        }
     }
 
     /// `roster`'s TRAINING records (a fresh one 03:00:00 by its block's initials).
@@ -904,7 +998,8 @@ pub struct Front {
     /// The ARCADE run under way.
     ladder: Option<Ladder>,
     /// TEAM BATTLE's select's team.
-    team_pick: Option<TeamPick>,
+    /// TEAM BATTLE's select: P1's side, P2's too after A NEW CHALLENGER!!
+    team_pick: [Option<TeamPick>; 2],
     /// The front end's own random numbers (the ladder's picks), moved each step.
     seed: u32,
     /// The wins of the VS session (P1, P2, draws).
@@ -956,9 +1051,11 @@ pub enum PauseAction {
 /// CAPTURE, ATTACK DATA, HIT ANALYSIS: their value nodes 500 + k), each value's picture and help line (file 11).
 const PAUSE_ROWS: usize = 10;
 const ALL_ROWS: [usize; PAUSE_ROWS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-/// TRAINING's pause (PCSX2 t4eng27 r10: CANCEL, COMMAND LIST, CONTROLLER SETUP, RETURN TO MODE SELECT).
-/// shortcut: CONTROLLER SETUP is left out (its picture's file is not exported); upgrade with the fight pause's layout.
-const TRAINING_ROWS: [usize; 3] = [1, 2, 9];
+/// TRAINING's pause (PCSX2 t4eng27 r10: CANCEL, COMMAND LIST, CONTROLLER SETUP, RETURN TO MODE SELECT; 10 is CONTROLLER
+/// SETUP), drawn by the fight pause's layout (file 1400): its rows' pictures and help lines (file 10).
+const TRAINING_ROWS: [usize; 4] = [1, 2, 10, 9];
+const TRAINING_PICS: [i32; 4] = [3, 4, 6, 7];
+const TRAINING_HELP: [usize; 4] = [0, 1, 7, 8];
 const SETTING_ROWS: [usize; 5] = [3, 4, 5, 6, 7];
 const VALUES: [&[(i32, usize)]; 5] = [
     &[(18, 3), (20, 4), (21, 5), (22, 6), (23, 7), (24, 8), (25, 9), (26, 10), (27, 11), (28, 12), (29, 13)],
@@ -1015,6 +1112,9 @@ impl Front {
             freestyle: Layout::load(root, &s("freestyle")),
             theater: Layout::load(root, &s("theater")),
             practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            pause: Layout::load(root, &s("pause")),
+            records: Layout::load(root, &s("records")),
+            pause_messages: doc["pause_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             font: doc["font"].clone(),
             messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -1034,7 +1134,7 @@ impl Front {
             progress: progress.cloned().unwrap_or_default(),
             saved: None,
             ladder: None,
-            team_pick: None,
+            team_pick: [None, None],
             seed: 0x1234_5678,
             picked: None,
             done: None,
@@ -1359,6 +1459,8 @@ impl Front {
                             }
                             8 => Some(PauseAction::CharacterSelect),
                             9 => Some(PauseAction::ModeSelect),
+                            // shortcut: CONTROLLER SETUP's page (file 1400's, 448 below) is not drawn: its row does
+                            // nothing; upgrade with the page's button rows
                             _ => None,
                         };
                         se = Some(10);
@@ -1387,7 +1489,8 @@ impl Front {
         for id in [2, 3, 4, 6] {
             s(&a.frame, id, Look { color: (id == 3).then_some(BAR), ..Look::default() });
         }
-        let l = &a.freestyle;
+        let training = p.shown == TRAINING_ROWS;
+        let l = if training { &a.pause } else { &a.freestyle };
         if let Some(cursor) = p.list {
             return self.draw_command_list(painter, v, art, p, cursor);
         }
@@ -1402,12 +1505,23 @@ impl Front {
         }
         for (i, &r) in p.shown.iter().enumerate() {
             s(l, 100 + i as i32, Look::default());
-            s(l, 200 + r as i32, Look { dy: sep_y(r) - sep_y(i), color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
+            let color = Some(if r == p.cursor { SEL } else { NORM });
+            if training {
+                s(l, 200 + i as i32, Look { image: TRAINING_PICS.get(i).copied(), color, ..Look::default() });
+                // (the first row's square moved down to each: the layout has none on DIFFICULTY LEVEL's row)
+                let row_y = |k: usize| l.nodes.get(&(200 + k as i32)).map_or(0.0, |n| n.m[3][1]);
+                // (purple, RETURN TO MODE SELECT's grey; PCSX2, by eye)
+                let color = (r != 9).then_some([0.35, 0.22, 0.9, 0.3]);
+                s(l, 400, Look { dy: row_y(0) - row_y(i), color, alpha: Some(if r == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
+            } else {
+                s(l, 200 + r as i32, Look { dy: sep_y(r) - sep_y(i), color, ..Look::default() });
+            }
         }
-        for (k, b) in [1, 2, 8, 9].iter().enumerate().filter(|b| p.shown.contains(b.1)) {
+        for (k, b) in [1, 2, 8, 9].iter().enumerate().filter(|b| p.shown.contains(b.1) && !training) {
             s(l, 400 + k as i32, Look { dy: sep_y(*b) - sep_y(at(*b)), alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
         }
-        if let Some(arrow) = l.nodes.get(&300) {
+        // (TRAINING's pause shows no arrow: PCSX2 t4eng27 r10)
+        if let Some(arrow) = l.nodes.get(&300).filter(|_| !training) {
             s(l, 300, Look { dy: -(sep_y(at(p.cursor)) + 11.0) + arrow.m[3][1], ..Look::default() });
         }
         for (k, &row) in SETTING_ROWS.iter().enumerate().filter(|r| p.shown.contains(r.1)) {
@@ -1418,8 +1532,9 @@ impl Front {
             Some(k) => VALUES[k][self.practice[k].min(VALUES[k].len() - 1)].1,
             None => ROW_HELP.iter().find(|h| h.0 == p.cursor).map_or(0, |h| h.1),
         };
+        let line = if training { TRAINING_HELP.get(at(p.cursor)).and_then(|&h| a.pause_messages.get(h)) } else { a.practice_messages.get(help) };
         // (its box 24 lower than MODE SELECT's: PCSX2)
-        self.text(painter, v, art, a.practice_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
+        self.text(painter, v, art, line.map_or("", String::as_str), 36.0, 361.0);
     }
 
     /// The COMMAND LIST page (0x1AB240 / 0x24BAA8 / 0x24C6F0, entry 18's nodes): its title, the counter (the cursor's row
@@ -1514,7 +1629,7 @@ impl Front {
 
     /// Is this screen drawn over the lost match (CONTINUE?, GAME OVER: PCSX2, the loser in its lose move)?
     pub fn over_fight(&self) -> bool {
-        matches!(self.screen, Screen::Continue { .. } | Screen::TrainingResults { .. })
+        matches!(self.screen, Screen::Continue { .. } | Screen::TrainingResults { .. } | Screen::Challenger { .. })
     }
 
     /// A won ladder match's fought frames to its total; the health (of `full`) carried over: SURVIVAL's P1's, TEAM
@@ -1599,21 +1714,45 @@ impl Front {
         }
     }
 
-    /// TEAM BATTLE's ladder for P1's `members`: the CPU's team as many, drawn from the open characters, one character
-    /// once, each battle on a stage at random.
+    /// TEAM BATTLE's ladder for P1's `members` against P2's `rival` team, else the CPU's as many, drawn from the open
+    /// characters, one character once; each battle on a stage at random.
     /// shortcut: the CPU team's and the stages' draws are not traced (PCSX2 t4eng27: Marduk and King for a team of two);
     /// upgrade from the select's scene code
-    fn new_team(&mut self, members: Vec<usize>) -> Ladder {
+    fn new_team(&mut self, members: Vec<usize>, rival: Option<Vec<usize>>) -> Ladder {
         let mut pool: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| self.open & 1 << r != 0 && self.fighters.get(r).copied().flatten().is_some()).collect();
-        let fights = (0..members.len())
-            .map(|_| {
-                let k = self.rand(pool.len());
-                let opp = if pool.is_empty() { members[0] } else { pool.remove(k) };
-                (opp, STAGES[self.rand(STAGES.len())].0)
-            })
-            .collect();
-        let team = Team { members: members.clone(), beaten: 0, battles: Vec::new() };
+        let two = rival.is_some();
+        let fights = match rival {
+            Some(r) => r.into_iter().map(|opp| (opp, STAGES[self.rand(STAGES.len())].0)).collect(),
+            None => (0..members.len())
+                .map(|_| {
+                    let k = self.rand(pool.len());
+                    let opp = if pool.is_empty() { members[0] } else { pool.remove(k) };
+                    (opp, STAGES[self.rand(STAGES.len())].0)
+                })
+                .collect(),
+        };
+        let team = Team { members: members.clone(), beaten: 0, battles: Vec::new(), two };
         Ladder { mode: Mode::Team, player: members[0], button: 1, fights, at: 0, time: 0, carry: [None; 2], level: None, story: None, team: Some(team) }
+    }
+
+    /// TEAM BATTLE against the CPU: P2's START in a battle (PCSX2 t4eng28 j0-j1: A NEW CHALLENGER!! over it, then both
+    /// sides' TEAM select, each team's size P1's so far); false elsewhere.
+    pub fn challenger(&mut self) -> bool {
+        let Some(n) = self.ladder.as_ref().and_then(|l| l.team.as_ref()).filter(|t| !t.two).map(|t| t.members.len()) else { return false };
+        self.ladder = None;
+        self.screen = Screen::Challenger { frame: 0 };
+        self.team_pick = [0, 1].map(|_| Some(TeamPick { count: n, counted: false, picks: Vec::new() }));
+        true
+    }
+
+    /// A NEW CHALLENGER!! over the battle.
+    pub fn challenging(&self) -> bool {
+        matches!(self.screen, Screen::Challenger { .. })
+    }
+
+    /// TEAM BATTLE between two players (P2 a player's pad, not the CPU).
+    pub fn two_players(&self) -> bool {
+        self.ladder.as_ref().and_then(|l| l.team.as_ref()).is_some_and(|t| t.two)
     }
 
     /// TEAM BATTLE's CPU for the battle now (0x1E9420, one human: +0x44 = the difficulty + 2 + rand(4), one more for the
@@ -1896,7 +2035,7 @@ impl Front {
 
     fn select(&mut self, mode: Mode, cells: [usize; 2]) {
         self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, phase: 0, since: 0 }), stage: None, frame: 0, exit: None };
-        self.team_pick = (mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() });
+        self.team_pick = [(mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() }), None];
         // (the 3D select's sky: file 246's IPU movie)
         self.bg = (!matches!(mode, Mode::Vs | Mode::Team))
             .then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok())
@@ -2132,9 +2271,13 @@ impl Front {
                         match self.ladder.as_mut() {
                             Some(l) => l.player = player,
                             None if mode == Mode::Team => {
-                                let members = self.team_pick.take().map_or_else(|| vec![player], |t| t.picks);
-                                self.ladder = Some(self.new_team(members));
-                                self.team_level();
+                                let members = self.team_pick[0].take().map_or_else(|| vec![player], |t| t.picks);
+                                let rival = self.team_pick[1].take().map(|t| t.picks);
+                                let two = rival.is_some();
+                                self.ladder = Some(self.new_team(members, rival));
+                                if !two {
+                                    self.team_level();
+                                }
                             }
                             None if mode == Mode::Story => {
                                 self.ladder = Some(self.new_story(player));
@@ -2163,41 +2306,51 @@ impl Front {
                     }
                     return;
                 }
-                // TEAM BATTLE (PCSX2 t4eng27): left / right the team's size, a button sets it; then each member in turn,
-                // its slot lit, till the team is whole
-                if let Some(t) = self.team_pick.as_mut().filter(|_| *mode == Mode::Team) {
+                // TEAM BATTLE (PCSX2 t4eng27; both sides after A NEW CHALLENGER!!, t4eng28 j2-j6): left / right the team's
+                // size, a button sets it; then each member in turn, its slot lit, till the team is whole
+                let two = self.team_pick[1].is_some();
+                let mut held = [false; 2];
+                for k in 0..2 {
+                    let Some(t) = self.team_pick[k].as_mut().filter(|_| *mode == Mode::Team) else { continue };
                     if !t.counted {
-                        if (left[0] || right[0]) && *frame > 36 {
-                            t.count = (t.count + if right[0] { 1 } else { 7 } - 1) % 8 + 1;
+                        held[k] = true;
+                        if (left[k] || right[k]) && *frame > 36 {
+                            t.count = (t.count + if right[k] { 1 } else { 7 } - 1) % 8 + 1;
                             se.push(8);
-                        } else if ok[0] && *frame > 36 {
+                        } else if ok[k] && *frame > 36 {
                             t.counted = true;
-                            sides[0].since = 0;
+                            sides[k].since = 0;
                             se.push(9);
-                        } else if back[0] {
+                        } else if back[k] && !two {
                             se.push(9);
                             se.into_iter().for_each(|id| self.se(id));
                             return self.mode_select();
                         }
-                        se.into_iter().for_each(|id| self.se(id));
-                        return;
+                        continue;
                     }
-                    let picking = sides[0].phase == 0 && *frame > 36 && !(up[0] || down[0] || left[0] || right[0]);
-                    if picking && (ok[0] || alt[0]) && t.picks.len() + 1 < t.count {
-                        t.picks.push(roster_of(&self.fighters, self.open, sides[0].cell, *frame));
-                        sides[0].since = 0;
-                        se.push(9);
-                        se.into_iter().for_each(|id| self.se(id));
-                        return;
-                    }
-                    if picking && (ok[0] || alt[0]) {
-                        t.picks.push(roster_of(&self.fighters, self.open, sides[0].cell, *frame));
+                    let picking = sides[k].phase == 0 && *frame > 36 && !(up[k] || down[k] || left[k] || right[k]);
+                    if picking && (ok[k] || alt[k]) {
+                        t.picks.push(roster_of(&self.fighters, self.open, sides[k].cell, *frame));
+                        if t.picks.len() < t.count {
+                            held[k] = true;
+                            sides[k].since = 0;
+                            se.push(9);
+                        }
                     }
                 }
                 // (ARCADE: P1's side alone; ARCADE and PRACTICE: no handicap, no session's wins)
-                let sides_on = if mode.ladder() { 1 } else { 2 };
+                let sides_on = if mode.ladder() && !two { 1 } else { 2 };
                 let after_pick = if *mode == Mode::Vs { 1 } else { 2 };
-                for k in 0..sides_on {
+                // PRACTICE / TRAINING (one path at 0x1E44B8 for modes 7 / 8; PCSX2 t4eng28 shots t0 / t1): P1 picks the CPU's too, once its own is
+                // set, the CPU's cursor starting on P1's pick
+                let by_p1 = matches!(mode, Mode::Practice | Mode::Training);
+                let p1 = |a: [bool; 2]| if by_p1 { [a[0]; 2] } else { a };
+                let (up, down, left, right, ok, alt, back) = (p1(up), p1(down), p1(left), p1(right), p1(ok), p1(alt), p1(back));
+                for k in (0..sides_on).filter(|&k| !held[k]) {
+                    if k == 1 && by_p1 && (sides[0].phase < 2 || sides[0].since == 0) {
+                        sides[1] = Side { cell: sides[0].cell, phase: 0, since: 0 };
+                        continue;
+                    }
                     let s = &mut sides[k];
                     s.since += 1;
                     match s.phase {
@@ -2241,7 +2394,7 @@ impl Front {
                         _ => {}
                     }
                 }
-                if mode.ladder() && sides[0].phase == 2 && exit.is_none() {
+                if mode.ladder() && sides[..sides_on].iter().all(|s| s.phase == 2) && exit.is_none() {
                     *exit = Some(0);
                 }
                 // both done: P1 picks the stage (left / right), then the screen fades out
@@ -2282,24 +2435,29 @@ impl Front {
                 *frame += 1;
                 // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
                 if let Some(e) = entry {
-                    e.left = e.left.saturating_sub(1);
-                    let n = e.letters.len() - 1;
-                    if left[0] || right[0] {
-                        e.letters[n] = (e.letters[n] + if left[0] { 25 } else { 1 }) % 26;
-                        se.push(11);
-                    } else if ok[0] && !start {
-                        se.push(10);
-                        if e.letters.len() < 3 {
-                            e.letters.push(0);
-                        } else {
-                            e.left = 0;
-                        }
-                    }
-                    if e.left == 0 {
-                        let name: String = e.letters.iter().map(|&c| char::from(b'A' + c)).collect();
+                    if let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
                         let (r, p) = (*player, place.unwrap_or(0));
                         *entry = None;
                         self.progress.name_training(r, p, name);
+                        self.saved = Some(self.progress.clone());
+                    }
+                } else if start {
+                    se.push(10);
+                    self.mode_select();
+                }
+            }
+            // (SURVIVAL's RESULTS: a placed run's GREATEST SURVIVORS next, PCSX2 t4eng28)
+            Screen::Results { player, place: Some(place), .. } if start => {
+                se.push(10);
+                self.screen = Screen::Survivors { player: *player, place: *place, entry: Some(Entry { letters: vec![0], left: SURVIVORS_ENTRY_FRAMES }), frame: 0 };
+            }
+            Screen::Survivors { player, place, entry, frame } => {
+                *frame += 1;
+                if let Some(e) = entry {
+                    if let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
+                        let (r, p) = (*player, *place);
+                        *entry = None;
+                        self.progress.name_survivor(r, p, name);
                         self.saved = Some(self.progress.clone());
                     }
                 } else if start {
@@ -2312,6 +2470,14 @@ impl Front {
                 if start {
                     se.push(10);
                     self.mode_select();
+                }
+            }
+            Screen::Challenger { frame } => {
+                *frame += 1;
+                if *frame >= 150 {
+                    let picks = std::mem::take(&mut self.team_pick);
+                    self.select(Mode::Team, [9, 10]);
+                    self.team_pick = picks;
                 }
             }
             Screen::Continue { count, over } => match over {
@@ -2383,10 +2549,11 @@ impl Front {
             Screen::Mode { .. } => self.draw_mode(painter, v, art),
             Screen::Select { .. } => self.draw_select(painter, v, art),
             Screen::Vs { .. } => self.draw_vs(painter, v, art),
-            Screen::Continue { .. } | Screen::StoryStep => {}
+            Screen::Continue { .. } | Screen::StoryStep | Screen::Challenger { .. } => {}
             Screen::Results { player, wins, time, place, frame } => self.draw_results(painter, v, art, *player, (*wins, *time), *place, *frame),
             Screen::TeamResults { teams, battles, .. } => self.draw_team_results(painter, v, art, teams, battles),
             Screen::TrainingResults { player, time, place, entry, frame } => self.draw_training_results(painter, v, art, (*player, *time), *place, entry.as_ref(), *frame),
+            Screen::Survivors { player, place, entry, .. } => self.draw_survivors(painter, v, art, *player, *place, entry.as_ref()),
             Screen::Title { .. } => self.draw_title(painter, v, art),
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
@@ -2857,16 +3024,19 @@ impl Front {
     /// lit, a picked one its portrait); while its size is set, the row 1-8 (the size in orange) and "n PLAYERS ON TEAM"
     /// in blue.
     /// shortcut: the row's underline (nodes 1260 / 1261, sized by the code) is left out; upgrade from the scene's draw
-    fn draw_team_pick(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, t: &TeamPick, side: Side, frame: u32) {
+    /// A side's team (`k`: P2's nodes 10 or 20 on, its lines 432 right).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_team_pick(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, t: &TeamPick, side: Side, k: usize, frame: u32) {
         let l = &self.a.team;
+        let (o, ox) = (20 * k as i32, 432.0 * k as f32);
         let s = |id: i32, look: Look| sprite(painter, v, art, &self.a.root, l, id, look);
         // (the cells' pictures 4 + cell here, one past VS BATTLE's)
-        for k in 0..t.count {
-            let lit = t.counted && k == t.picks.len() && side.phase == 0;
+        for n in 0..t.count {
+            let lit = t.counted && n == t.picks.len() && side.phase == 0;
             let c = if lit { 0.9 } else { 0.5 };
-            s(211 + k as i32, Look { color: Some([c, c, c, 0.5]), ..Look::default() });
-            if let Some(cell) = t.picks.get(k).and_then(|&r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
-                s(231 + k as i32, Look { image: Some(4 + cell as i32), ..Look::default() });
+            s(211 + o / 2 + n as i32, Look { color: Some([c, c, c, 0.5]), ..Look::default() });
+            if let Some(cell) = t.picks.get(n).and_then(|&r| CELL_ROSTER.iter().position(|&c| c == Some(r))) {
+                s(231 + o / 2 + n as i32, Look { image: Some(4 + cell as i32), ..Look::default() });
             }
         }
         if t.counted {
@@ -2874,28 +3044,65 @@ impl Front {
         }
         // (the digits' pictures: 1-7 are 104-110, 8 is 100)
         let digit = |n: usize| if n == 8 { 100 } else { 103 + n as i32 };
-        s(1262, Look::default());
+        s(1262 + o, Look::default());
         for n in 1..=8 {
             let color = (n == t.count).then_some([0.78, 0.38, 0.0, 0.5]);
-            s(1270 + n as i32, Look { color, ..Look::default() });
+            s(1270 + o + n as i32, Look { color, ..Look::default() });
         }
         let blink = if frame % 64 < 48 { 1.0 } else { 0.5 };
         let blue = Look { color: Some(TEAM_BLUE), alpha: Some(blink), ..Look::default() };
         let x = |id: i32| l.nodes.get(&id).map_or(0.0, |n| n.m[3][0]);
         let y = |id: i32| l.nodes.get(&id).map_or(0.0, |n| n.m[3][1]);
-        s(1200, Look { image: Some(digit(t.count)), ..blue });
-        s(1201, Look { dx: -212.0 - x(1201), dy: y(1201) + 137.0, ..blue });
+        s(1200 + o / 2, Look { image: Some(digit(t.count)), ..blue });
+        s(1201, Look { dx: ox - 212.0 - x(1201), dy: y(1201) + 137.0, ..blue });
         if t.count > 1 {
-            s(1202, blue);
+            s(1202 + o / 2, blue);
         }
-        s(1203, Look { dx: -218.0 - x(1203), dy: y(1203) + 161.0, ..blue });
+        s(1203, Look { dx: ox - 218.0 - x(1203), dy: y(1203) + 161.0, ..blue });
+    }
+
+    /// GREATEST SURVIVORS' five rows shown (the five about `place`, by five).
+    fn survivor_rows(place: usize) -> std::ops::Range<usize> {
+        let top = place / 5 * 5;
+        top..top + 5
+    }
+
+    /// GREATEST SURVIVORS (file 1409's page, PCSX2 t4eng28 y1): the frame with its purple bar, the title, each row's
+    /// portrait and name; the rank, wins and initials are [`Front::banners`]'.
+    /// shortcut: the moving attract scene behind it and the rows' lines are left out, the rows' places are PCSX2's
+    /// picture's; upgrade from the records scene's draw
+    fn draw_survivors(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, player: usize, place: usize, entry: Option<&Entry>) {
+        let a = &self.a;
+        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
+        for id in [2, 3, 4] {
+            fr(id, Look { color: (id == 3).then_some(SURVIVORS_BAR), ..Look::default() });
+        }
+        fr(6, Look::default());
+        // (the page 3 x 640 to the left; its title further left and up than the other screens': PCSX2)
+        sprite(painter, v, art, &a.root, &a.records, 20005, Look { dx: 1920.0 - 40.0, dy: -9.0, ..Look::default() });
+        let face = ROSTER.get(player).and_then(|n| RECORD_FACES.iter().position(|f| n.split(' ').any(|w| w.eq_ignore_ascii_case(f))));
+        for (k, _) in Self::survivor_rows(place).enumerate() {
+            let y = 109.0 + 74.5 * k as f32;
+            if let Some(f) = face {
+                // (in its teal frame, picture 53)
+                sprite_picture(painter, v, art, &a.root, &a.records, 53, [175.0, y - 27.5, 229.0, y + 25.5]);
+                sprite_picture(painter, v, art, &a.root, &a.records, 2 + f as i32, [177.0, y - 25.5, 227.0, y + 23.5]);
+                sprite_picture(painter, v, art, &a.root, &a.records, if f == 0 { 54 } else { 25 + f as i32 }, [145.0, y + 14.0, 281.0, y + 38.0]);
+            }
+        }
+        // the count beside the entry's row, the bar under the letter being set (PCSX2: brown)
+        if let Some(e) = entry {
+            let y = 109.0 + 74.5 * (place % 5) as f32;
+            self.text(painter, v, art, &(e.left / 60).to_string(), 436.0, y + 20.0);
+            let x = 471.0 + 52.0 * (e.letters.len() - 1) as f32;
+            painter.rect_filled(egui::Rect::from_min_max(at(v, x, y + 31.0), at(v, x + 47.0, y + 40.0)), 0.0, Color32::from_rgb(150, 95, 45));
+        }
     }
 
     /// TEAM BATTLE's RESULTS (file 1394's page below its select, PCSX2 t4eng27): RESULTS, a row a battle (each side's
     /// member and WIN / LOSE, BATTLE nn in the middle, the loser's portrait), each team's portraits numbered, the battles
     /// each side won big in red and blue (LOSER / WINNER beside), DRAW and the draws.
-    /// shortcut: the rows' red and blue panels and their entrance are left out, the rows' places are PCSX2's picture's;
-    /// upgrade from the scene's draw
+    /// shortcut: the rows' entrance is left out, the rows' places are PCSX2's picture's; upgrade from the scene's draw
     fn draw_team_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, teams: &[Vec<usize>; 2], battles: &[(usize, usize, Option<usize>)]) {
         let a = &self.a;
         let l = &a.team;
@@ -2921,16 +3128,33 @@ impl Front {
         // the small digits 0-9 (pictures 115, 104-110, 100, 116) and the big ones (79, 91-99), DRAW's (81, 82-90)
         let small = |n: usize| [115, 104, 105, 106, 107, 108, 109, 110, 100, 116][n % 10];
         let big = |n: u32| if n.is_multiple_of(10) { 79 } else { 90 + (n % 10) as i32 };
+        // (a member's battles in a row joined: its first row's panel wide, the portrait's column under each of its rows,
+        // its portrait in its last: PCSX2 t4eng27 q7)
+        let member = |k: usize, side: usize| battles.get(k).map(|b| if side == 0 { b.0 } else { b.1 });
         for (k, &(p1, p2, w)) in battles.iter().take(3).enumerate() {
             let y = 72.0 * k as f32;
             for (side, r, x) in [(0, p1, 104.0), (1, p2, 534.0)] {
-                put(2015 + side, x, 108.0 + y, Look { image: Some(name(r) + 1), ..Look::default() });
-                let win = w == Some(side as usize);
+                // (nodes 2011-2014's red and blue boxes, 178 and 64 wide, 64 high; their texels' v is garbage in the
+                // layout, so drawn plain; PCSX2's brightness: alpha 0.7 for the nodes' 0.1 .. 0.2)
+                let panel = if side == 0 { Color32::from_rgba_unmultiplied(161, 48, 48, 178) } else { Color32::from_rgba_unmultiplied(48, 48, 161, 178) };
+                let rect = |x0: f32, x1: f32| {
+                    let (x0, x1) = if side == 0 { (x0, x1) } else { (640.0 - x1, 640.0 - x0) };
+                    painter.rect_filled(egui::Rect::from_min_max(at(v, x0, 88.0 + y), at(v, x1, 152.0 + y)), 0.0, panel);
+                };
+                if k == 0 || member(k - 1, side) != Some(r) {
+                    rect(0.0, 178.0);
+                }
+                rect(178.0, 242.0);
+                put(2015 + side as i32, x, 108.0 + y, Look { image: Some(name(r) + 1), ..Look::default() });
+                let win = w == Some(side);
                 let word = if win { 112 } else { 113 };
                 let color = if side == 0 { [0.63, 0.16, 0.16, 0.5] } else { [0.16, 0.16, 0.63, 0.5] };
-                put(2017 + side, x, 132.0 + y, Look { image: Some(word), color: Some(color), ..Look::default() });
-                if !win {
-                    put(2030 + 20 * side, if side == 0 { 211.0 } else { 429.0 }, 120.0 + y, Look { image: Some(4 + cell(r) as i32), ..Look::default() });
+                put(2017 + side as i32, x, 132.0 + y, Look { image: Some(word), color: Some(color), ..Look::default() });
+                if member(k + 1, side) != Some(r) {
+                    // (in its side's frame, as the teams' portraits below)
+                    let (x, frame) = if side == 0 { (211.0, [0.63, 0.19, 0.19, 0.5]) } else { (429.0, [0.19, 0.19, 0.63, 0.5]) };
+                    put(2020 + 20 * side as i32, x, 120.0 + y, Look { color: Some(frame), ..Look::default() });
+                    put(2030 + 20 * side as i32, x, 120.0 + y, Look { image: Some(4 + cell(r) as i32), ..Look::default() });
                 }
             }
             put(3000, 319.0, 112.0 + y, Look::default());
@@ -2984,7 +3208,7 @@ impl Front {
         // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
         let o = l.nodes.get(&120).map_or(3, |n| n.image) - 3;
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { image: look.image.map(|i| i + o), ..look });
-        let sides = &sides[..if mode.ladder() { 1 } else { 2 }];
+        let sides = &sides[..if mode.ladder() && self.team_pick[1].is_none() { 1 } else { 2 }];
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
         let (smoke, bar) = if *mode == Mode::Team { (TEAM_SMOKE, TEAM_BAR) } else { (SELECT_SMOKE, SELECT_BAR) };
         fr(0, Look { color: Some(smoke), ..Look::default() });
@@ -2993,8 +3217,10 @@ impl Front {
             fr(id, Look { color: (id == 3).then_some(bar), ..Look::default() });
         }
         fr(6, Look::default());
-        if let Some(t) = self.team_pick.as_ref().filter(|_| *mode == Mode::Team) {
-            self.draw_team_pick(painter, v, art, t, sides[0], *frame);
+        for (k, t) in self.team_pick.iter().enumerate().filter(|_| *mode == Mode::Team) {
+            if let Some(t) = t {
+                self.draw_team_pick(painter, v, art, t, sides[k], k, *frame);
+            }
         }
         // (the title; TIME ATTACK's picture is node 9's, a node the code places, at ARCADE's)
         let title = (*mode == Mode::TimeAttack).then(|| l.nodes.get(&9).map(|n| n.image)).flatten();
@@ -3009,9 +3235,9 @@ impl Front {
         }
         let cell_at = |id: i32| l.nodes.get(&id).map(|n| [n.m[3][0], n.m[3][1]]).unwrap_or_default();
         // (TEAM BATTLE: the member picked last, its name and SELECTED till the next pick; while its size is set, neither)
-        let team = self.team_pick.as_ref().filter(|_| *mode == Mode::Team);
-        let (picked, counting) = (team.and_then(|t| t.picks.last().copied()), team.is_some_and(|t| !t.counted));
         for (k, sd) in sides.iter().enumerate() {
+            let team = self.team_pick[k].as_ref().filter(|_| *mode == Mode::Team);
+            let (picked, counting) = (team.and_then(|t| t.picks.last().copied()), team.is_some_and(|t| !t.counted));
             let image = 3 + sd.cell as i32;
             // the side's picture and name (its cell's picture; the names 30.. in the roster's cell order)
             s([200, 202][k], Look::default());
@@ -3035,13 +3261,15 @@ impl Front {
             let (dx, base) = (if k == 0 { 0.0 } else { 432.0 }, 300);
             match (sd.phase, *stage) {
                 _ if counting => {}
-                (0, _) if picked.is_some() => s(300, Look { image: Some(59), ..Look::default() }),
+                (0, _) if picked.is_some() => s(300, Look { dx, image: Some(59), ..Look::default() }),
                 (0, _) => {
                     s(base + 20 * k as i32, Look { alpha: Some(blink), ..Look::default() });
                     s(base + 1 + 20 * k as i32, Look { alpha: Some(blink), ..Look::default() });
                 }
                 (1, _) => s(300, Look { dx, image: Some(58), ..Look::default() }),
                 (_, Some((_, false))) => s(300, Look { dx, image: Some(if k == 0 { 56 } else { 57 }), ..Look::default() }),
+                // (TEAM BATTLE's second player: its team set, SELECTED as P1's)
+                _ if team.is_some() => s(300, Look { dx, image: Some(59), ..Look::default() }),
                 _ => s(300, Look { dx, image: Some(if k == 0 { 59 } else { 57 }), ..Look::default() }),
             }
             // the handicap's bar and its 100 %: the frame, the cyan bar (picture 81) whole, over it the red one (80, its
@@ -3155,7 +3383,8 @@ impl Front {
         painter.add(g);
         draw("t4/front/f239_05.png".into(), rect(0.0, 294.0 + drop, 640.0, 448.0 + drop), None, grey, 1.0, false);
         let shown = |sd: &Side| roster_of(&self.fighters, self.open, sd.cell, f);
-        let n_sides = if mode.ladder() { 1 } else { 2 };
+        // (PRACTICE / TRAINING: the CPU's side once P1's own is set)
+        let n_sides = if mode.ladder() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
         // the portraits (244 x 306 at z 750, turned): sliding in over the first 30 frames, out on the exit; ARCADE's
         // other side its frame alone (PCSX2)
         for (k, sd) in sides.iter().enumerate() {
@@ -3434,6 +3663,34 @@ impl Front {
             // shortcut: PRESS P1 START / PLEASE WAIT left out
             Screen::Continue { count, over: None } => vec![line(format!("CONTINUE? {}", (count / 110 + 1).min(9)), 18, 3, 190.0)],
             Screen::Continue { .. } => vec![line("GAME OVER".into(), 20, 3, 190.0)],
+            // (0x1E07B8: printf 0x22C478 type 2, palette 0x16, centred, y 209)
+            Screen::Challenger { .. } => vec![line("A NEW CHALLENGER!!".into(), 22, 2, 209.0)],
+            // GREATEST SURVIVORS' rows (PCSX2 t4eng28 y1): the rank big and its suffix (teal), the wins and WIN (red,
+            // yellow edged), the initials big (grey; the one being entered white, its letters so far)
+            Screen::Survivors { player, place, ref entry, .. } => {
+                let at = |text: String, palette: usize, kind: u32, x: f32, y: f32| kumite_game::t4::Banner { text, palette, kind, x: Some(x), y, s0: 1.0, hold: 1000, age: 8 };
+                let records = self.progress.survival_of(BLOCK.get(player).copied().unwrap_or(0));
+                Self::survivor_rows(place)
+                    .enumerate()
+                    .flat_map(|(k, r)| {
+                        let y = 74.5 * k as f32;
+                        let rank = rank_label(r);
+                        let (n, suffix) = rank.trim().split_at(rank.trim().len() - 2);
+                        let wins = records.get(r).copied().unwrap_or(0).to_string();
+                        let typed = entry.as_ref().filter(|_| r == place).map(|e| e.letters.iter().map(|&c| char::from(b'A' + c)).collect::<String>());
+                        let (name, palette) = match typed {
+                            Some(t) => (t, 24),
+                            None => (self.progress.survivor(player, r), 16),
+                        };
+                        [
+                            at(n.to_string(), 19, 3, 101.0 - 52.0 * n.len() as f32, 81.5 + y),
+                            at(suffix.to_string(), 19, 2, 106.5, 104.0 + y),
+                            at(format!("{wins}WIN"), 20, 2, 310.0 - 27.0 * (wins.len() - 1) as f32, 95.5 + y),
+                            at(name, palette, 3, 471.0, 79.5 + y),
+                        ]
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -3508,7 +3765,7 @@ mod tests {
         // 01 - 02; t4eng28's trace: a winner at 150 of 224 starts the next battle at 164, 0x1973C0)
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
         let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
-        let l = f.new_team(vec![8, 18]);
+        let l = f.new_team(vec![8, 18], None);
         f.ladder = Some(l);
         assert_eq!(Mode::Team.full_health(), 224);
         f.add_time(600, Some(0), [150, 0], 224);
@@ -3522,6 +3779,44 @@ mod tests {
         f.after_match(Mode::Team, Some(1), [18, 0]);
         let Screen::TeamResults { battles, .. } = &f.screen else { panic!("RESULTS") };
         assert_eq!(battles.iter().map(|b| b.2).collect::<Vec<_>>(), [Some(0), Some(1), Some(1)]);
+    }
+
+    #[test]
+    fn a_challenger_brings_both_teams_select_then_a_two_player_ladder() {
+        // (PCSX2 t4eng28 j0-j6: P2's START in a battle, A NEW CHALLENGER!!, each side's size P1's so far)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        assert!(!f.challenger(), "no TEAM BATTLE on");
+        let l = f.new_team(vec![8, 18], None);
+        f.ladder = Some(l);
+        assert!(f.challenger() && f.ladder.is_none());
+        f.boot = BOOT;
+        assert_eq!(f.team_pick.each_ref().map(|t| t.as_ref().map(|t| t.count)), [Some(2), Some(2)]);
+        for _ in 0..150 {
+            f.step([Pad::default(); 2], false);
+        }
+        assert!(matches!(f.screen, Screen::Select { mode: Mode::Team, .. }) && f.team_pick[1].is_some());
+        let l = f.new_team(vec![8, 18], Some(vec![0, 1, 3]));
+        assert_eq!(l.fights.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
+        f.ladder = Some(l);
+        assert!(f.two_players() && !f.challenger());
+    }
+
+    #[test]
+    fn a_placed_survival_run_moves_the_names_below_it_down() {
+        let mut p = Progress::default();
+        assert_eq!(p.survival_record(8, 9), Some(0));
+        p.name_survivor(8, 0, "ABC".into());
+        assert_eq!(p.survival_record(8, 10), Some(0));
+        assert_eq!((p.survivor(8, 0), p.survivor(8, 1)), ("KAZ".into(), "ABC".into()));
+        p.name_survivor(8, 0, "AAA".into());
+        assert_eq!(p.survivor(8, 0), "KAZ");
+        let mut e = Entry { letters: vec![0], left: 100 };
+        let mut se = Vec::new();
+        assert_eq!(e.step((false, true, false), &mut se), None);
+        assert_eq!(e.step((false, false, true), &mut se), None);
+        assert_eq!(e.step((false, false, true), &mut se), None);
+        assert_eq!(e.step((false, false, true), &mut se), Some("BAA".into()));
     }
 
     #[test]

@@ -360,8 +360,9 @@ struct T4Run {
     won: u32,
     /// The front end's pick it plays (None: started by itself, `--screen t4`).
     choice: Option<t4front::Choice>,
-    /// P1's START held on the last step (PRACTICE leaves on a new press).
+    /// P1's START held on the last step (PRACTICE leaves on a new press); P2's (TEAM BATTLE's challenger).
     start_held: bool,
+    p2_start_held: bool,
     /// The frames its rounds were fought (TIME ATTACK's clock: 0x1E8FC8 sums each match's).
     fought: u32,
     /// The effects' atlas (`t4/effects/effects.png`), then each side's own effect's (`t4/effects/attack_<k>.png`), by
@@ -2876,6 +2877,17 @@ impl App {
                 }
                 return;
             }
+            // TEAM BATTLE against the CPU: P2's START (PRESS P2 START) brings A NEW CHALLENGER!! over the battle
+            let p2_start = sp2.unwrap_or(pads[1]).start;
+            if let (Some(run), Some(f)) = (self.t4.as_mut(), self.t4front.as_mut()) {
+                let pressed = p2_start && !run.p2_start_held;
+                run.p2_start_held = p2_start;
+                if pressed && run.fight.phase == kumite_game::t4::Phase::Fight && f.challenger() {
+                    run.fight.show_loser = true;
+                    return;
+                }
+            }
+            let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = pads[0].start;
                 if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
@@ -2883,8 +2895,8 @@ impl App {
                 }
                 // (P2: its script, else a second pad's player, else the CPU)
                 let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
-                // (ARCADE, TIME ATTACK: P2 the CPU)
-                let human = human && run.choice.as_ref().is_none_or(|c| !c.mode.ladder());
+                // (ARCADE, TIME ATTACK: P2 the CPU; a challenger's TEAM BATTLE: P2's pad)
+                let human = two || human && run.choice.as_ref().is_none_or(|c| !c.mode.ladder());
                 let cpu = if demo || self.t4_cpu.is_some() { [true; 2] } else { [false, sp2.is_none() && !practice && !human] };
                 let mode = run.choice.as_ref().map_or(t4front::Mode::Vs, |c| c.mode);
                 let level = self.t4front.as_ref().map(|f| f.cpu_level(mode)).or(self.t4_cpu).unwrap_or(kumite_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 0 });
@@ -5137,7 +5149,7 @@ impl App {
             let e = &fight.effects;
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
             let practice_hud = (fight.practice && fight.drill.is_none()).then(|| t4front::PracticeHud::load(&self.assets.root));
-            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, fought: 0, effects, practice_hud });
+            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, p2_start_held: true, fought: 0, effects, practice_hud });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
             if let Some(a) = self.audio.as_mut() {
@@ -7650,7 +7662,8 @@ impl App {
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
                     let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
-                    let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
+                    // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
+                    let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());
                     Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0)))))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
@@ -7660,6 +7673,9 @@ impl App {
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
                 // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
                 let t4_p2_pad = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
+                // (a challenger's TEAM BATTLE: nothing on P2's side, PCSX2 t4eng28 k5)
+                let t4_challenging = self.t4front.as_ref().is_some_and(|f| f.challenging());
+                let t4_two = t4_challenging || self.t4front.as_ref().is_some_and(|f| f.two_players());
                 // TEAM BATTLE's labels: the frame, whether P1 lost this battle
                 let t4_team = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Team)).map(|r| {
                     use kumite_game::t4::Phase;
@@ -7775,7 +7791,8 @@ impl App {
                         if let Some(todo) = &t4_drill {
                             let v = art::Screen::fit(ctx.content_rect());
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "TRAINING", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
-                            if let Some((k, n, clock, name, cmd)) = todo {
+                            // (its pause hides all but TRAINING: PCSX2 t4eng27 r10)
+                            if let (Some((k, n, clock, name, cmd)), None) = (todo, t4pause) {
                                 let grey = egui::Color32::from_rgba_unmultiplied(200, 200, 200, 200);
                                 // (PCSX2: the number's last digit centred at x 93, 44 high; the rest 25 high, centred 40 down)
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 23, (Some(93.0 - 27.0 * 1.55 / 2.0), 46.5), 1.55, grey);
@@ -7788,10 +7805,12 @@ impl App {
                         }
                         // (PCSX2 t4eng27: TEAM BATTLE over P1's bar, P2's side CREDIT 0 and INSERT COIN in turn as the demo's, PLEASE
                         // WAIT once P1's member is beaten)
-                        if let Some((t, lost)) = t4_team.filter(|_| *shown) {
+                        if let Some((t, lost)) = t4_team.filter(|_| *shown || t4_challenging) {
                             let v = art::Screen::fit(ctx.content_rect());
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
-                            let right = if lost {
+                            let right = if t4_two {
+                                None
+                            } else if lost {
                                 Some("PLEASE WAIT")
                             } else if t4_p2_pad {
                                 Some("PRESS P2 START")
