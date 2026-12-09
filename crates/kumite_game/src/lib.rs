@@ -27,6 +27,7 @@ pub mod sound;
 mod t3pose;
 pub mod t4;
 mod t4cloth;
+pub mod t4debris;
 mod t4ee;
 mod t4face;
 pub mod t4fx;
@@ -441,6 +442,9 @@ pub struct Game {
     /// A Tekken 4 arena: its fight camera's rise, 0 to 60 frames (0x2188E4, camera state +0x34): one up each frame
     /// both fighters stand over the floor's 0x2000 bands ([`kumite_sim::Floor::rise`]), one down otherwise.
     pub t4_rise: u8,
+    /// A Tekken 4 arena's flying debris ([`t4debris`]: the pack's `t4_breaks`), thrown by its breakable objects.
+    /// shortcut: its sounds are left out (Tekken 4's SE bank is not Tekken Tag's); upgrade: the pack's SE files
+    pub t4_debris: t4debris::Debris,
     /// Fly-in settings for [`Game::reset_round`]: (variant, first round).
     intro: Option<(usize, bool)>,
     /// The last frames as shown (the replay ring, 300 frames), newest last.
@@ -1001,6 +1005,7 @@ impl Game {
             camera: FightCamera::new(camera_data, false, 0, true),
             camera_mode: CameraMode::Fight,
             t4_rise: 0,
+            t4_debris: Default::default(),
             intro: None,
             recorded: VecDeque::new(),
             recorded_total: 0,
@@ -1777,6 +1782,16 @@ impl Game {
         if intro {
             self.fight.clock = clock;
         }
+        // a Tekken 4 arena's breakable objects: the debris their scripts threw this frame (100 and over, 0x23FA80), over
+        // the floor under each one (the fight's mm), and the pieces' frame
+        for (k, kind) in self.fight.breaks.fx.clone().into_iter().filter(|f| f.1 >= 100) {
+            let Some(r) = self.fight.breaks.records.get(k) else { continue };
+            let (at, z) = (Vec3::from(r.at), Vec3::from(r.z));
+            let floor = self.fight.floor.as_ref().map_or(0.0, |fl| fl.under(Vec3::new(at.x, 0.0, at.z), 0.0));
+            self.t4_debris.spawn(kind as usize - 100, at, z, floor);
+        }
+        self.t4_debris.step();
+        self.t4_debris.sounds.clear();
         // (Tekken Tag: the blinks (0x362C28) draw before the fight frame's sounds (0x375B60), and those before the CPUs'
         // input and the task runner (0x346608): one rand(), PCSX2's order in a CPU fight)
         if self.fight.data.tag_moves {

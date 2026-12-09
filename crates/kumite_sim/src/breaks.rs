@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 /// A breakable object: its POS record's id, place and z axis (the fight's space, mm: its effects start there along
 /// it), its script's keys (`[command, value]`), the quads of the fight's walls it stands on (`t4_quads` indices) and
-/// those standing at the fighters' height (`t4_walls`).
+/// those standing at the fighters' height (`t4_walls`), and the walk-grid cells it alone blocks (`[column, row]`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 pub struct Record {
@@ -18,6 +18,7 @@ pub struct Record {
     pub keys: Vec<Vec<[u32; 2]>>,
     pub quads: Vec<usize>,
     pub walls: Vec<usize>,
+    pub cells: Vec<[usize; 2]>,
 }
 
 /// The arena's objects as the match left them: each one's script state (the runtime record 0x20 bytes: +0x10 the

@@ -3149,6 +3149,15 @@ pub struct Walls {
 }
 
 impl Walls {
+    /// Cells `[column, row]` walked into from now on (a broken object's, [`breaks::Record::cells`]).
+    pub fn free(&mut self, cells: &[[usize; 2]]) {
+        for &[x, z] in cells {
+            if let Some(b) = self.rows.get_mut(z).and_then(|r| r.get_mut(x / 8)) {
+                *b &= !(1 << (x % 8));
+            }
+        }
+    }
+
     /// Whether a point (game units) is in a blocked cell (off the grid counts as blocked).
     pub fn blocked(&self, p: Vec3) -> bool {
         let x = ((p.x / 1000.0 - self.origin[0]) / self.cell).floor();
@@ -4108,8 +4117,7 @@ impl Fight {
         // a Tekken 4 arena's walls: a reaction against one plays Tekken 4's wall reaction
         // a reaction against a breakable object's wall gives its script frames as Tekken 4's (0x1B7AB0: 4 x the damage,
         // less from the reaction's frame 10 to 40) and the scripts run (0x20D6F8; [`breaks`])
-        // shortcut: the heading's share (+0x208) is taken as 1 and the walk grid keeps a broken object's cells blocked;
-        // upgrade: Tekken 4's wall test for Tekken Tag's fighters
+        // (the damage by the heading's share, +0x208; a broken object's walk-grid cells freed)
         if let Some(w) = self.walls.clone().filter(|w| !w.segments.is_empty()) {
             for (i, a) in anims.iter().enumerate() {
                 let hit = self.hits.iter().find(|h| h.victim == i && !h.blocked);
@@ -4118,12 +4126,18 @@ impl Fight {
                 let gone = |seg: usize| of(seg).is_some_and(|k| b.ended(k));
                 let started = self.fighters[i].t4_wall(&w, hit.is_some(), hit.map_or(0, |h| h.damage), &gone, self.frame, &|n, f| a.root(n, f, false, false));
                 if let Some((k, since, damage)) = started.and_then(|(seg, since, d)| Some((of(seg)?, since, d))) {
-                    let frames = (damage.max(0) as f32 * 4.0 * (1.0 - ((since as f32 - 10.0) / 30.0).clamp(0.0, 1.0))) as u32;
+                    let frames = (damage.max(0.0) * 4.0 * (1.0 - ((since as f32 - 10.0) / 30.0).clamp(0.0, 1.0))) as u32;
                     log::debug!(target: "t4brk", "frame {}: object {k} takes {frames} (reaction frame {since}, damage {damage})", self.frame);
                     self.breaks.hit(k, frames);
                 }
             }
+            let was: Vec<bool> = (0..self.breaks.records.len()).map(|k| self.breaks.ended(k)).collect();
             self.breaks.step();
+            for (_, r) in self.breaks.records.iter().enumerate().filter(|(k, _)| was.get(*k) == Some(&false) && self.breaks.ended(*k)) {
+                if let Some(w) = self.walls.as_mut() {
+                    std::sync::Arc::make_mut(w).free(&r.cells);
+                }
+            }
         }
         // (Tekken 3's fights but Ball's and Force's: after the push and the hit pass, 0x8002B1F4)
         if !gd.tag_moves && self.extra.is_none() && self.ball.is_none() && pair {

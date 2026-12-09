@@ -144,6 +144,9 @@ const TAG_SAVED_AFTER: u32 = 150;
 const STEP: Duration = Duration::from_nanos(16_666_667);
 
 /// GPU resources for a loaded fight.
+/// A debris node's copy: its meshes in `sky` with their vertices in the node's own space (mm), and whether it is drawn.
+type DebrisCopy = (Vec<(usize, Vec<StaticVertex>)>, bool);
+
 struct Scene {
     sky: Vec<StaticMesh>,
     /// The `sky` meshes that move (an arcade stage's carousel, helicopter and flames), and the 60 Hz steps
@@ -160,6 +163,11 @@ struct Scene {
     t4_breaks: serde_json::Value,
     brk: HashMap<usize, (u32, usize, Option<Vec<StaticVertex>>, bool)>,
     broken: std::collections::BTreeSet<u32>,
+    /// The debris models' nodes (`kumite_game::t4debris`): each node's copies, each copy its meshes in `sky` with
+    /// their vertices in the node's own space (mm), and whether it is drawn; the pieces flying now (node, matrix to
+    /// the fight's place mm, alpha).
+    debris: Vec<(u32, Vec<DebrisCopy>)>,
+    flying: Vec<(u32, glam::Mat4, f32)>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -681,6 +689,9 @@ struct App {
     t4_buttons: Option<[u8; 2]>,
     /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
     t4_dummy: usize,
+    /// `--break K:FRAMES:AT,...`: breakable object K given FRAMES at the fight's frame AT (as a PCSX2 session writes the
+    /// record's +0x10), for like-for-like runs (Tekken 4's, and Tekken Tag's on a Tekken 4 arena).
+    t4_break: Vec<[u32; 3]>,
     /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,FRAME,X2,Z2`
     /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2[,RISE]]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's
     /// hips, the fight camera, P2's stance frame and the camera's rise, as a PCSX2 practice state has them in the fight's
@@ -999,6 +1010,28 @@ impl Scene {
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
     fn animate(&mut self, r: &Renderer) {
         let frame = self.frame;
+        // (the flying debris: each node's pieces drawn by their matrices on its copies in turn, the copies left over folded)
+        for (id, copies) in &mut self.debris {
+            let mut fly = self.flying.iter().filter(|f| f.0 == *id);
+            for (meshes, on) in copies {
+                let piece = fly.next();
+                if piece.is_none() && !*on {
+                    continue;
+                }
+                *on = piece.is_some();
+                for (k, local) in meshes.iter() {
+                    let Some(mesh) = self.sky.get_mut(*k) else { continue };
+                    let v: Vec<StaticVertex> = match piece {
+                        Some(&(_, m, alpha)) => local
+                            .iter()
+                            .map(|v| StaticVertex { pos: (m.transform_point3(glam::Vec3::from(v.pos)) / 1000.0).to_array(), color: [v.color[0], v.color[1], v.color[2], v.color[3] * alpha], ..*v })
+                            .collect(),
+                        None => vec![StaticVertex { pos: [0.0; 3], uv: [0.0; 2], color: [0.0; 4], cell: [0.0; 4], normal: [0.0; 4] }; local.len()],
+                    };
+                    r.move_mesh(mesh, &v);
+                }
+            }
+        }
         // (a breakable object's node its script hid: folded to a point; shown again: a still one's vertices back, a
         // moving one's from its next step (a fade's sent again))
         for (&k, (id, n, still, folded)) in &mut self.brk {
@@ -1223,6 +1256,7 @@ impl App {
         let mut scene = self.stage_scene_with(r, stage, hidden, practice, &|p| p);
         game.fight.walls = scene.walls.clone();
         game.fight.breaks = kumite_sim::breaks::Breaks::from_pack(&scene.t4_breaks);
+        game.t4_debris = kumite_game::t4debris::Debris::from_pack(&scene.t4_breaks);
         game.fight.floor = scene.floor.clone();
         game.ground = scene.ground.clone();
         scene.models = skinned_models(r, &game);
@@ -1830,6 +1864,8 @@ impl App {
             t4_breaks: serde_json::Value::Null,
             brk: HashMap::new(),
             broken: Default::default(),
+            debris: vec![],
+            flying: vec![],
             channels: vec![],
             frame: 0,
             ko: None,
@@ -2020,6 +2056,31 @@ impl App {
                 // (the breakable objects' nodes, those of `hidden` folded away till a script shows them)
                 scene.brk = (st.sky.iter().enumerate()).filter_map(|(k, m)| Some((k, (m.brk?, m.vertices.len(), (m.motion.is_none() && m.fade.is_none()).then(|| conv(m)), false)))).collect();
                 scene.broken = kumite_sim::breaks::Breaks::from_pack(&st.t4_breaks).hidden().collect();
+                // (the debris models' nodes: their meshes in each node's own space, copied as many times as may fly)
+                let debris = kumite_game::t4debris::Debris::from_pack(&st.t4_breaks);
+                let mut ids: Vec<u32> = st.sky.iter().filter_map(|m| m.brk).filter(|&id| debris.copies(id) > 0).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                for id in ids {
+                    let meshes: Vec<(&kumite_assets::Mesh, Vec<StaticVertex>)> = (st.sky.iter().filter(|m| m.brk == Some(id)))
+                        .map(|m| {
+                            let local = |v: &kumite_assets::Vertex| debris.local(id, glam::Vec3::from(v.pos) * 1000.0).unwrap_or_default().to_array();
+                            (m, m.vertices.iter().map(|v| StaticVertex { pos: local(v), uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect())
+                        })
+                        .collect();
+                    let copies = (0..debris.copies(id))
+                        .map(|_| {
+                            let copy = (meshes.iter()).filter_map(|(m, local)| {
+                                let mut mesh = r.sorted_mesh(local, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend).t4(true);
+                                r.move_mesh(&mut mesh, &vec![StaticVertex { pos: [0.0; 3], uv: [0.0; 2], color: [0.0; 4], cell: [0.0; 4], normal: [0.0; 4] }; local.len()]);
+                                scene.sky.push(mesh);
+                                Some((scene.sky.len() - 1, local.clone()))
+                            });
+                            (copy.collect(), false)
+                        })
+                        .collect();
+                    scene.debris.push((id, copies));
+                }
                 scene.t4_breaks = st.t4_breaks.clone();
                 // (a Tekken 4 flipbook, however it moves: its pictures in turn)
                 let flips = st.sky.iter().enumerate().filter_map(|(mesh, m)| {
@@ -2965,6 +3026,9 @@ impl App {
                     }
                 });
                 let p1 = if demo { Pad::default() } else { sp1.unwrap_or(pads[0]) };
+                for &[k, frames, _] in self.t4_break.iter().filter(|b| b[2] as u64 == run.fought as u64) {
+                    run.fight.fight.breaks.hit(k as usize, frames);
+                }
                 run.fight.step([p1, p2]);
                 if run.fight.phase == kumite_game::t4::Phase::Fight {
                     run.fought += 1;
@@ -3214,6 +3278,10 @@ impl App {
                 return;
             }
         } else {
+            let frame = fight.bout.game.fight.frame;
+            for &[k, frames, _] in self.t4_break.iter().filter(|b| u64::from(b[2]) == frame) {
+                fight.bout.game.fight.breaks.hit(k as usize, frames);
+            }
             fight.bout.step(pads);
         }
         self.debug.step_ms = t.elapsed().as_secs_f32() * 1000.0;
@@ -5156,6 +5224,7 @@ impl App {
             if let Some((mist, place)) = &scene.t4_mist {
                 fight.effects.set_mist(mist, *place);
             }
+            fight.debris = kumite_game::t4debris::Debris::from_pack(&scene.t4_breaks);
             fight.set_stage(stage - ttt::T4_ARENA);
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
@@ -7379,8 +7448,14 @@ impl App {
             // (what a Tekken 4 node's ghost fade sees: the hips, 0x2C75D0; another game's fighters' 1 m over the root)
             // (the breakable objects' nodes hidden now: Tekken 4's fight's scripts)
             match (self.fight.as_ref(), self.t4.as_ref()) {
-                (Some(f), _) => s.broken = f.bout.game.fight.breaks.hidden().collect(),
-                (None, Some(run)) => s.broken = run.fight.breaks().hidden().collect(),
+                (Some(f), _) => {
+                    s.broken = f.bout.game.fight.breaks.hidden().collect();
+                    s.flying = f.bout.game.t4_debris.pieces().collect();
+                }
+                (None, Some(run)) => {
+                    s.broken = run.fight.breaks().hidden().collect();
+                    s.flying = run.fight.debris.pieces().collect();
+                }
                 _ => {}
             }
             s.fighters = match (self.fight.as_ref(), self.t4.as_ref()) {
@@ -9972,10 +10047,16 @@ fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height
     r.set_settings(kumite_render::RenderSettings { scale: 1.0, ..app.graphics.render() });
     app.egui = Some(EguiLayer::new(r.device(), r.overlay_format(), None));
     app.audio = Some(audio::Audio::capture());
-    // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one)
+    // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one, or with `--screen t4`: the
+    // command line's fight, `--practice`, `--start` and the pads too)
     if id == "t4" {
         app.renderer = Some(r);
-        app.start_t4_front()?;
+        let args: Vec<String> = std::env::args().collect();
+        if args.windows(2).any(|w| w == ["--screen", "t4"]) {
+            app.start_t4()?;
+        } else {
+            app.start_t4_front()?;
+        }
         return record_video(app, total, out, width, height, free_cam);
     }
     let Some(entry) = entry else {
@@ -11197,6 +11278,12 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         tag_models,
         t4_models: arg("--models").map(|_| models),
         t4_dummy: arg("--dummy").and_then(|v| v.parse().ok()).unwrap_or(0),
+        t4_break: (arg("--break").unwrap_or_default().split(','))
+            .filter_map(|b| {
+                let v: Vec<u32> = b.split(':').filter_map(|v| v.parse().ok()).collect();
+                Some([*v.first()?, *v.get(1)?, *v.get(2)?])
+            })
+            .collect(),
         t4_buttons: arg("--buttons").map(|b| {
             let v: Vec<u8> = b.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             [v.first().copied().unwrap_or(1), v.get(1).copied().unwrap_or(1)]
