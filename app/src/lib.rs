@@ -2853,7 +2853,16 @@ impl App {
             let practice = self.t4.as_ref().is_some_and(|r| r.choice.as_ref().map_or(self.t4_practice, |c| matches!(c.mode, t4front::Mode::Practice | t4front::Mode::Training)));
             let p1 = sp1.unwrap_or(pads[0]);
             if practice && self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
+                // (CONTROLLER SETUP edits the save's controls by the buttons the gamepads hold)
+                let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
+                if let Some(f) = self.t4front.as_mut() {
+                    f.controls = self.records.controls.clone();
+                    f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
+                }
                 let action = self.t4front.as_mut().and_then(|f| f.step_pause([p1, pads[1]]));
+                if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
+                    self.outcome(menu::Outcome::Controls(c));
+                }
                 if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
                     f.sounds.iter().for_each(|s| a.sound(s));
                 }
@@ -5146,6 +5155,8 @@ impl App {
             if let Some(spots) = area.and_then(|k| ttt::t4_area(&self.assets.root, stage, k)) {
                 fight.set_area(spots);
             }
+            fight.area = area.unwrap_or(0);
+            fight.survival = choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Survival);
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
             if choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Training) {
                 fight.training();

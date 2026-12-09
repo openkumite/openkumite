@@ -244,6 +244,11 @@ pub struct T4Fight {
     /// The fight's last frames (the replay's) and the replay's camera.
     history: VecDeque<Fight>,
     replay_cam: kumite_sim::t4::ReplayCamera,
+    /// The round result's camera ([`kumite_sim::t4::ResultCamera`]), the fight area (0x1A7430) and SURVIVAL's run
+    /// (its win picks scene state 8, 0x1E05A8).
+    result_cam: Option<kumite_sim::t4::ResultCamera>,
+    pub area: usize,
+    pub survival: bool,
     /// The outcomes' picks (deterministic).
     seed: u32,
     /// A round move's camera (command 0x80B3 0x4000 | k from its first frame, 0x21B328 mode 8): the side, its camera,
@@ -466,6 +471,9 @@ impl T4Fight {
             voice_wait: [0; 2],
             history: VecDeque::new(),
             replay_cam: Default::default(),
+            result_cam: None,
+            area: 0,
+            survival: false,
             seed: 0,
             shot: None,
             practice: false,
@@ -1549,6 +1557,13 @@ impl T4Fight {
                         self.play(w, if won.is_some() { "win" } else { "round_win" });
                         self.play(1 - w, if won.is_some() { "lose" } else { "round_lose" });
                     }
+                    // (0x1BD6xx: the match going on scene state 6, won 7 (0x1BD120), SURVIVAL's 8)
+                    let case = match won {
+                        Some(_) if self.survival => 8,
+                        Some(_) => 7,
+                        None => 6,
+                    };
+                    self.result_cam = kumite_sim::t4::ResultCamera::pick(case, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, self.solo.then_some(0), w);
                 }
                 // (the winner's roster row: its short name, name voice, the frames to the "wins" sound)
                 let r = w.and_then(|w| self.lists[w].roster).map(|r| self.ui["roster"][r].clone()).unwrap_or_default();
@@ -1604,6 +1619,14 @@ impl T4Fight {
             cam.step(self.shown(), [&*self.lists[0], &*self.lists[1]], |p, was| fl.map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + ground)) - ground);
             self.replay_cam = cam;
         }
+        if matches!(self.phase, Phase::Result(..) | Phase::Won(_)) {
+            if let Some(mut cam) = self.result_cam.take() {
+                let ground = self.floor_y(0).min(self.floor_y(1));
+                let fl = self.floor.as_deref();
+                cam.step(&self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, |p, was| fl.map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + ground)) - ground);
+                self.result_cam = (!cam.over).then_some(cam);
+            }
+        }
         if let Some(fl) = self.floor.as_ref().filter(|f| !f.rise.is_empty()) {
             let over = (0..2).all(|k| fl.over_rise(Vec3::new(self.fight.p[k].root[0], 0.0, self.fight.p[k].root[1])));
             self.rise = if over { (self.rise + 1).min(60) } else { self.rise.saturating_sub(1) };
@@ -1625,6 +1648,12 @@ impl T4Fight {
             return (e, t, Some(fov));
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
+        // (the result camera over the fight's by its share, 0x2191C8)
+        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Result(..) | Phase::Won(_))).map(|c| c.view()) {
+            let up = |v: [f32; 3]| Vec3::from(v) / crate::UNITS + Vec3::Y * ground;
+            let (p, a) = (up(p), up(a));
+            return (eye.lerp(p, share), aim.lerp(a, share), None);
+        }
         match self.phase {
             // (a round's result looks at the loser getting up from behind it, the winner beyond: PCSX2 ref_vs 4:47)
             Phase::Result(Some(k), _) if self.wins[k] < self.rounds_to_win => with(self.behind(1 - k)),
@@ -1976,6 +2005,33 @@ mod tests {
         let d = Vec3::from(place).distance(Vec3::from(at));
         eprintln!("replay camera: place {place:?} at {at:?}, {off:.0} degrees off the back, {d:.0} mm");
         assert!((30.0..50.0).contains(&off) && d >= 3999.0 && place[1] < at[1], "place {place:?} at {at:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: the match's winner's result camera (mode 7 shot 6, PCSX2 t4eng30 ps/win1.jsonl:
+    /// TEAM BATTLE, 306 frames) starts 4 m off the winner's point flat, ends 3 m off it a quarter turn on, the eye 400
+    /// under the look-at, which stands 300 over the point.
+    #[test]
+    fn the_match_winners_camera_turns_about_it() {
+        let Some(root) = pack() else { return };
+        let f = T4Fight::load(&root, [16, 0], [1, 1], None, Arc::default()).unwrap();
+        let l = [&*f.lists[0], &*f.lists[1]];
+        let mut fight = Fight::new(l, [0.0; 2], 0, 900.0, true);
+        fight.camera_events = f.camera_events.clone();
+        fight.step(l, [0, 0]);
+        let mut cam = kumite_sim::t4::ResultCamera::pick(7, &fight, l, 5, 0, Some(0), Some(0)).unwrap();
+        let point = kumite_sim::t4::Camera::point(&fight.p[0], l[0]);
+        let flat = |p: [f32; 3]| Vec3::new(p[0] - point[0], 0.0, p[2] - point[2]);
+        cam.step(&fight, l, 5, |_, _| -1.0e9);
+        let first = flat(cam.view().0);
+        for _ in 0..2000 {
+            cam.step(&fight, l, 5, |_, _| -1.0e9);
+        }
+        let (place, at, share) = cam.view();
+        let last = flat(place);
+        eprintln!("result camera: {first:?} .. {last:?}, eye {place:?} at {at:?}");
+        assert!((first.length() - 4000.0).abs() < 1.0 && (last.length() - 3000.0).abs() < 5.0, "{first:?} {last:?}");
+        assert!((first.angle_between(last).to_degrees() - 90.0).abs() < 1.0 && share == 1.0);
+        assert!((at[1] - point[1] - 300.0).abs() < 1.0 && (place[1] - at[1] + 400.0).abs() < 1.0, "{place:?} {at:?}");
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: the hit that K.O.s falls the loser (requirement 0x5E, health 0): Paul on his last
