@@ -98,6 +98,8 @@ struct Assets {
     pause_messages: Vec<String>,
     /// OPTIONS' help lines (file 9: CONTROLLER SETUP's).
     options_messages: Vec<String>,
+    /// OPTIONS (Europe's file 1403) and its pages GAME OPTIONS (1404) and SOUND OPTIONS (1405).
+    options: [Layout; 3],
     /// The records' pages (Europe's file 1409): CHARACTER USAGE, GREATEST SURVIVORS, ..; their portraits and names.
     records: Layout,
     /// The COMMAND LIST page's help lines (file 12).
@@ -150,7 +152,8 @@ fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f
                 x += icon(code, x, y);
                 continue;
             }
-            if c == 0x20 || c == 0x03 {
+            // (0x10: the help texts' padding, SOUND OPTIONS' volume scale; drawn as a space: by eye)
+            if c == 0x20 || c == 0x03 || c == 0x10 {
                 x += 8.0;
                 continue;
             }
@@ -491,7 +494,7 @@ fn shown_stage(i: usize, frame: u32) -> usize {
 }
 
 /// MODE SELECT's items (table 0x30D4C8): name, needs two pads, help text, separator / label / bullet / picture nodes.
-const ITEMS: [(&str, bool, usize, [i32; 4]); 10] = [
+const ITEMS: [(&str, bool, usize, [i32; 4]); 11] = [
     ("STORY BATTLE", false, 0, [100, 200, 400, 500]),
     ("ARCADE", false, 1, [101, 201, 401, 501]),
     ("VS BATTLE", true, 3, [102, 202, 402, 502]),
@@ -501,9 +504,14 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 10] = [
     ("TRAINING", false, 7, [106, 206, 406, 506]),
     ("TEKKEN FORCE", false, 8, [107, 207, 407, 507]),
     ("OPTIONS", false, 9, [108, 208, 408, 508]),
+    // (listed once open, [`Front::theater_open`])
+    ("THEATER", false, 10, [109, 209, 409, 509]),
     // (reached with right on ARCADE)
     ("TIME ATTACK", false, 2, [-1, 211, -1, 511]),
 ];
+/// MODE SELECT's TIME ATTACK and THEATER in [`ITEMS`].
+const TIME_ATTACK_ITEM: usize = 10;
+const THEATER_ITEM: usize = 9;
 /// The cursor's colour 0x32D8F0, the others' 0x32D900, the smoke's and the bar's of scene 2 (0x329C70 set 0).
 const SEL: [f32; 4] = [0.784, 0.376, 0.0, 0.5];
 const NORM: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
@@ -512,17 +520,41 @@ const BAR: [f32; 4] = [0.3125, 0.3125, 0.3125, 0.5];
 /// The select's (by eye on PCSX2: its bars and smoke red).
 const SELECT_SMOKE: [f32; 4] = [0.42, 0.3, 0.3, 0.5];
 const SELECT_BAR: [f32; 4] = [0.5, 0.25, 0.25, 0.5];
+/// OPTIONS' (by eye on PCSX2 t4eng33: its bars and smoke blue).
+const OPTIONS_SMOKE: [f32; 4] = [0.3, 0.3, 0.46, 0.5];
+const OPTIONS_BAR: [f32; 4] = [0.27, 0.27, 0.6, 0.5];
 /// SURVIVAL's RESULTS (by eye on PCSX2: its smoke and bar green).
 const RESULTS_SMOKE: [f32; 4] = [0.3, 0.42, 0.3, 0.5];
 const RESULTS_BAR: [f32; 4] = [0.25, 0.5, 0.25, 0.5];
 /// The records scene's pages (0x1FE190: table 0x311338 from gp-0x624C, 5 its end): TIME ATTACK, GREATEST SURVIVORS,
-/// CHARACTER USAGE, each its title (file 528's pictures 6, 5, 7) and bar (by eye on PCSX2 t4eng32: red, blue grey,
-/// teal; the scene's own bars 2-4 subtracted there).
-const RECORD_PAGES: [(usize, [f32; 4]); 3] = [(6, [0.6, 0.15, 0.17, 0.5]), (5, [0.35, 0.37, 0.5, 0.5]), (7, [0.2, 0.42, 0.35, 0.5])];
+/// CHARACTER USAGE, each its title and subtracted bar (file 528's pictures; 0x1FC508 by gp-0x523C).
+const RECORD_PAGES: [(usize, usize); 3] = [(6, 3), (5, 2), (7, 4)];
 /// The scene's fade in and out (0x1FE128 / 0x1FE1E8: 60 frames).
 const RECORDS_FADE: u32 = 60;
 /// Each character block's portrait in [`RECORD_FACES`] (PAUL .. COMBOT, as [`INITIALS`]).
 const BLOCK_FACE: [usize; 19] = [9, 17, 7, 16, 2, 11, 1, 5, 13, 10, 3, 0, 14, 15, 8, 20, 12, 6, 18];
+/// CHARACTER USAGE's bars' colours by character block (0x32CA40 by 0x24FBE0's index, the block's own here).
+const BAR_COLOURS: [[u8; 3]; 19] = [
+    [150, 20, 16],
+    [154, 154, 0],
+    [26, 103, 171],
+    [10, 142, 101],
+    [0, 112, 30],
+    [130, 15, 129],
+    [18, 10, 240],
+    [200, 22, 130],
+    [121, 91, 0],
+    [164, 19, 26],
+    [172, 54, 6],
+    [146, 146, 21],
+    [114, 145, 192],
+    [128, 128, 128],
+    [225, 30, 24],
+    [90, 0, 220],
+    [15, 30, 175],
+    [39, 97, 13],
+    [57, 120, 0],
+];
 /// TIME ATTACK's fresh record (0x1EA520: 99'00"00).
 const TIME_FRESH: u32 = 99 * 60 * 60;
 /// The records' portraits' characters (file 1409's pictures 2-25; their names 26-48, KUMA's 54).
@@ -664,15 +696,29 @@ fn record_end(rows: usize, placed: bool) -> u32 {
 }
 
 /// A records page's scroll (1/16 pixel, 0x39D5A8 +0xC) and opacity at `t` (0x1FCC70: from rows x 1200 - 0x4F0 down
-/// 40 a frame, held, then (cos + 1) / 2 over 60 frames, +0x1C pi / 60 a frame); a placed run's the five rows about its
-/// place.
-fn record_look(rows: usize, place: Option<usize>, t: u32) -> (f32, f32) {
+/// 40 a frame, held, then (cos + 1) / 2 over 60 frames, +0x1C pi / 60 a frame); a placed run's eased from there over
+/// the scene's first 60 frames (`frame`) till its place's row is the top one (states 4 / 5: +0x18 = -(rows - place) x
+/// 1200, +0x1C from pi).
+fn record_look(rows: usize, place: Option<usize>, t: u32, frame: u32) -> (f32, f32) {
     let fade = |k: u32| ((std::f32::consts::PI * k as f32 / RECORDS_FADE as f32).cos() + 1.0) / 2.0;
     let scroll = rows as u32 * 30;
+    let start = rows as f32 * 1200.0 - 1264.0;
     match place {
-        Some(p) => ((p / 5 * 5 * 1200) as f32 - 1264.0, fade(t)),
-        None => (rows as f32 * 1200.0 - 1264.0 - 40.0 * t.min(scroll) as f32, if t < scroll + 300 { 1.0 } else { fade(t - scroll - 300) }),
+        Some(p) => (start - (rows.saturating_sub(p) * 1200) as f32 * (1.0 - fade(frame.min(RECORDS_FADE))), fade(t)),
+        None => (start - 40.0 * t.min(scroll) as f32, if t < scroll + 300 { 1.0 } else { fade(t - scroll - 300) }),
     }
+}
+
+/// CHARACTER USAGE's row `k`'s count at the page's frame `t` (0x1FD7C4, per mille): 4 more each frame it was drawn
+/// (0x1FD238's seven rows from the scroll's) at least 39 pixels below its top (y 69), shown at most its share.
+fn usage_count(k: usize, rows: usize, t: u32) -> u32 {
+    let start = rows as i32 * 1200 - 1264;
+    let frames = (0..t).filter(|&f| {
+        let s = start - 40 * f.min(rows as u32 * 30) as i32;
+        let first = s / 1200;
+        (first..first + 7).contains(&(k as i32)) && (k as i32 * 1200 - s) / 16 >= 39
+    });
+    4 * frames.count() as u32
 }
 
 /// A place in the records as the HUD writes it (0x2BD6D0's strings: " 1ST", " 2ND", .., "20TH").
@@ -864,6 +910,15 @@ enum Screen {
         open: u32,
         frame: u32,
     },
+    /// OPTIONS (file 1403) and its pages (`page` 1 GAME OPTIONS, 2 SOUND OPTIONS): the cursor's row, the open counter,
+    /// the frames, DEFAULT's question (true: YES) when it asks.
+    Options {
+        page: usize,
+        cursor: usize,
+        open: u32,
+        frame: u32,
+        ask: Option<bool>,
+    },
     /// SURVIVAL lost (0x26CD40, mode 6): RESULTS, the run's character, wins, total and its place in the records, till
     /// START.
     Results {
@@ -982,7 +1037,79 @@ pub struct Progress {
     pub training: Vec<(u32, u32, String)>,
     /// CHARACTER USAGE's counts by character block (0x1EB020: the save's +0x34 counters but the wins).
     pub usage: Vec<u32>,
+    /// GAME OPTIONS and SOUND OPTIONS but the difficulty.
+    pub options: Options,
 }
+
+/// GAME OPTIONS (ROUNDS 1..5, ROUND TIME [`ROUND_TIMES`]' index, GUARD DAMAGE, CHARACTER SELECT CURSOR's HOLD, QUICK
+/// SELECT) and SOUND OPTIONS (SPEAKER OUTPUT's MONO, BGM and SE VOLUME 0..10), DEFAULT's values the ones a fresh save
+/// shows (PCSX2 t4eng33).
+/// shortcut: GUARD DAMAGE, CHARACTER SELECT CURSOR, QUICK SELECT and SOUND OPTIONS are kept in the save, not applied;
+/// upgrade from their readers in the fight, the selects and the sound driver
+#[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub rounds: u32,
+    pub time: usize,
+    pub guard_damage: bool,
+    pub cursor_hold: bool,
+    pub quick: bool,
+    pub mono: bool,
+    pub bgm: u32,
+    pub se: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10 }
+    }
+}
+
+/// GAME OPTIONS' (`page` 1) or SOUND OPTIONS' (2) row `row` a step `d` on (the lists round, the volumes stop at their
+/// ends); whether it changed.
+fn option_change(p: &mut Progress, page: usize, row: usize, d: i32) -> bool {
+    let turn = |v: usize, n: usize| (v as i32 + d).rem_euclid(n as i32) as usize;
+    let o = &mut p.options;
+    let before = (p.difficulty, o.clone());
+    match (page, row) {
+        (1, 0) => p.difficulty = turn(p.difficulty, 5),
+        (1, 1) => o.rounds = turn(o.rounds.clamp(1, 5) as usize - 1, 5) as u32 + 1,
+        (1, 2) => o.time = turn(o.time, ROUND_TIMES.len()),
+        (1, 3) => o.guard_damage = !o.guard_damage,
+        (1, 4) => o.cursor_hold = !o.cursor_hold,
+        (1, 5) => o.quick = !o.quick,
+        (2, 0) => o.mono = !o.mono,
+        (2, 1) => o.bgm = o.bgm.saturating_add_signed(d).min(10),
+        (2, 2) => o.se = o.se.saturating_add_signed(d).min(10),
+        _ => {}
+    }
+    before != (p.difficulty, p.options.clone())
+}
+
+/// DEFAULT's YES: GAME OPTIONS' (`page` 1) or SOUND OPTIONS' (2) values as a fresh save's.
+fn option_defaults(p: &mut Progress, page: usize) {
+    let d = Options::default();
+    let o = &mut p.options;
+    if page == 1 {
+        p.difficulty = DIFFICULTY_DEFAULT;
+        (o.rounds, o.time, o.guard_damage, o.cursor_hold, o.quick) = (d.rounds, d.time, d.guard_damage, d.cursor_hold, d.quick);
+    } else {
+        (o.mono, o.bgm, o.se) = (d.mono, d.bgm, d.se);
+    }
+}
+
+/// ROUND TIME's seconds (help texts 17..22: the last the infinity).
+const ROUND_TIMES: [u32; 6] = [30, 40, 60, 80, 99, u32::MAX];
+/// GAME DIFFICULTY's DEFAULT (MEDIUM, as a fresh save shows it).
+const DIFFICULTY_DEFAULT: usize = 1;
+/// The OPTIONS pages' rows: OPTIONS, GAME OPTIONS, SOUND OPTIONS (their layouts' nodes 100 / 200 / 400 + row).
+const OPTION_ROWS: [usize; 3] = [7, 8, 5];
+/// GAME OPTIONS' value pictures (file 1404): DIFFICULTY LEVEL's EASY .. ULTRA HARD, the digits 0..9, OFF / ON,
+/// DEFAULT / HOLD.
+const GAME_DIFFICULTY_PICS: [i32; 5] = [20, 12, 21, 23, 22];
+const GAME_DIGIT_PICS: [i32; 10] = [14, 26, 13, 27, 28, 29, 15, 30, 31, 32];
+/// The changed values' colour (by eye on PCSX2: yellow; DEFAULT's green the layout's).
+const CHANGED: [f32; 4] = [0.78, 0.78, 0.0, 0.4];
 
 /// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
 /// 0x310720, each a list of (block, costumes) opened in the save's +0x60): Jin, Violet, Nina, Lei, Bryan, Julia, Kuma and
@@ -1134,6 +1261,8 @@ pub struct Front {
     bg: Option<crate::movie::Movie>,
     /// The boot's namco logo (frames shown), before the opening.
     boot: u32,
+    /// The records scene's end took the boot's logo last (gp-0x61FC, 0 at boot): the demo is next.
+    attract_demo: bool,
     /// PRACTICE's pause menu while open, and its settings (they stay for the session).
     pub pause: Option<Pause>,
     pub practice: [usize; 5],
@@ -1248,6 +1377,7 @@ impl Front {
             practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             pause: Layout::load(root, &s("pause")),
             records: Layout::load(root, &s("records")),
+            options: ["options", "game_options", "sound_options"].map(|n| Layout::load(root, &s(n))),
             pause_messages: doc["pause_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             options_messages: doc["options_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -1283,6 +1413,7 @@ impl Front {
             movie: None,
             bg: None,
             boot: 0,
+            attract_demo: false,
             pause: None,
             practice: [0, 0, 0, 1, 0],
             theater: None,
@@ -1314,6 +1445,28 @@ impl Front {
     }
 
     /// MODE SELECT, the cursor on [`ITEMS`]' `cursor`.
+    /// MODE SELECT's rows: THEATER the tenth once open (0x1E0968: the save's +0x75).
+    /// shortcut: open once a STORY BATTLE movie was seen, as +0x75's setter is not traced; upgrade from its writer
+    fn theater_open(&self) -> bool {
+        self.progress.movies != 0
+    }
+
+    fn mode_rows(&self) -> usize {
+        if self.theater_open() {
+            10
+        } else {
+            9
+        }
+    }
+
+    /// The rounds to win and each round's clock GAME OPTIONS set for `mode` (None: the mode's own).
+    /// shortcut: every mode but SURVIVAL, TEAM BATTLE and TRAINING takes them; upgrade once traced per mode
+    pub fn game_rules(&self, mode: Mode) -> Option<(u32, u32)> {
+        let o = &self.progress.options;
+        let secs = ROUND_TIMES.get(o.time).copied().unwrap_or(60);
+        (!matches!(mode, Mode::Survival | Mode::Team | Mode::Training | Mode::Practice)).then_some((o.rounds.clamp(1, 5), secs.saturating_mul(60)))
+    }
+
     fn mode_select_at(&mut self, cursor: usize) {
         self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
@@ -2423,7 +2576,7 @@ impl Front {
                 }
                 None if back[0] || ok[0] && row == 3 => {
                     self.se(8);
-                    return self.mode_select();
+                    return self.mode_select_at(THEATER_ITEM);
                 }
                 None if ok[0] => {
                     self.se(8);
@@ -2461,6 +2614,7 @@ impl Front {
             self.screen = Screen::Theater { row, cell, open, frame };
             return;
         }
+        let mode_rows = self.mode_rows();
         // (the records page's rows, for its timing)
         let rows = match self.screen {
             Screen::Records { player, place, page, .. } => self.record_rows(page, player, place).len(),
@@ -2519,18 +2673,17 @@ impl Front {
                 if *idle >= IDLE + IDLE_FADE {
                     return self.title();
                 }
-                let n = ITEMS.len();
                 let mv = |c: usize, d: isize| -> usize {
-                    let row = if c == n - 1 { 1 } else { c };
-                    (row as isize + d).rem_euclid(n as isize - 1) as usize
+                    let row = if c == TIME_ATTACK_ITEM { 1 } else { c };
+                    (row as isize + d).rem_euclid(mode_rows as isize) as usize
                 };
                 let to = if up[0] {
                     Some(mv(*cursor, -1))
                 } else if down[0] {
                     Some(mv(*cursor, 1))
                 } else if right[0] && *cursor == 1 {
-                    Some(n - 1)
-                } else if left[0] && *cursor == n - 1 {
+                    Some(TIME_ATTACK_ITEM)
+                } else if left[0] && *cursor == TIME_ATTACK_ITEM {
                     Some(1)
                 } else {
                     None
@@ -2542,11 +2695,10 @@ impl Front {
                     se.push(11);
                 } else if ok[0] && *frame > 15 {
                     // (the modes this front end plays; the others stay)
-                    // shortcut: OPTIONS opens THEATER alone (the movies a story played: the openings always), as a plain list, not
-                    // the PS2's (entry 1113's grid, its pages and EMBU); upgrade from 0x213518 / 0x213930
-                    if ITEMS[*cursor].0 == "OPTIONS" {
+                    if matches!(ITEMS[*cursor].0, "OPTIONS" | "THEATER") {
                         se.push(10);
-                        self.screen = Screen::Theater { row: 0, cell: None, open: 6, frame: 0 };
+                        self.screen =
+                            if *cursor == THEATER_ITEM { Screen::Theater { row: 0, cell: None, open: 6, frame: 0 } } else { Screen::Options { page: 0, cursor: 0, open: 6, frame: 0, ask: None } };
                         se.into_iter().for_each(|id| self.se(id));
                         return;
                     }
@@ -2729,6 +2881,51 @@ impl Front {
             // (handled above)
             Screen::Pages { .. } | Screen::StoryStep => {}
             Screen::Theater { .. } => {}
+            Screen::Options { page, cursor, open, frame, ask } => {
+                *frame += 1;
+                *open = open.saturating_sub(1);
+                let n = OPTION_ROWS[*page];
+                if let Some(yes) = ask {
+                    // (DEFAULT's question: left / right YES or NO, a button answers)
+                    if left[0] || right[0] {
+                        *yes = !*yes;
+                        se.push(11);
+                    } else if ok[0] || back[0] {
+                        if *yes && ok[0] {
+                            option_defaults(&mut self.progress, *page);
+                        }
+                        *ask = None;
+                        se.push(8);
+                    }
+                } else if up[0] || down[0] {
+                    *cursor = (*cursor + if up[0] { n - 1 } else { 1 }) % n;
+                    se.push(11);
+                } else if (left[0] || right[0]) && *page > 0 {
+                    if option_change(&mut self.progress, *page, *cursor, if right[0] { 1 } else { -1 }) {
+                        se.push(11);
+                    }
+                } else if back[0] || ok[0] && *cursor == n - 1 {
+                    se.push(8);
+                    if *page == 0 {
+                        se.into_iter().for_each(|id| self.se(id));
+                        return self.mode_select_at(8);
+                    }
+                    self.saved = Some(self.progress.clone());
+                    *cursor = *page - 1;
+                    (*page, *open, *frame) = (0, 6, 0);
+                } else if ok[0] && *page == 0 && *cursor < 2 {
+                    se.push(10);
+                    *page = *cursor + 1;
+                    (*cursor, *open, *frame) = (0, 6, 0);
+                } else if ok[0] && *page > 0 && *cursor == n - 2 {
+                    *ask = Some(false);
+                    se.push(10);
+                } else if ok[0] && *page == 0 {
+                    // shortcut: CONTROLLER SETUP, RECORDS, ADJUST DISPLAY and MEMORY CARD (PS2) are not built (files 1406-1409
+                    // are in the pack); upgrade from their pages
+                    se.push(8);
+                }
+            }
             Screen::TrainingResults { player, place, entry, frame, .. } => {
                 *frame += 1;
                 // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
@@ -2753,7 +2950,6 @@ impl Front {
             }
             // (0x1FCC70: a page waits for the scene's fade in, scrolls, holds and fades; a placed run's waits for its name
             // entry instead; START to MODE SELECT on SURVIVAL, PCSX2 t4eng32; the scene over, the attract demo)
-            // shortcut: 0x1FE2D4 takes turns between the demo and 0x196F60(5); the demo only here
             Screen::Records { player, place, entry, page, t, frame } => {
                 *frame += 1;
                 if let Some(e) = entry {
@@ -2768,8 +2964,16 @@ impl Front {
                     self.mode_select_at(4);
                 } else if *page >= RECORD_PAGES.len() {
                     *t += 1;
+                    // (0x1FE2D4 takes turns: scene 5, the boot's namco and opening then the title (0x196F60(5)), or the
+                    // demo (0x1DDB80); PCSX2 t4eng33)
                     if *t >= RECORDS_FADE {
-                        self.demo();
+                        self.attract_demo = !self.attract_demo;
+                        if self.attract_demo {
+                            self.boot = 0;
+                            self.title();
+                        } else {
+                            self.demo();
+                        }
                     }
                 } else if *frame > RECORDS_FADE {
                     *t += 1;
@@ -2870,6 +3074,7 @@ impl Front {
             Screen::Title { .. } => self.draw_title(painter, v, art),
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
+            Screen::Options { page, cursor, open, frame, ask } => self.draw_options(painter, v, art, *page, *cursor, (*open, *frame), *ask),
         }
         if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
             glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
@@ -3050,34 +3255,20 @@ impl Front {
         let Screen::Mode { cursor, frame, open, phase, leave, pics, diff, .. } = &self.screen else { return };
         let a = &self.a;
         let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
-        // 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter scales the bars and the help box and
-        // slides the title in
-        let f22 = *open as f32 / 6.0;
-        let f21 = 1.0 - f22;
-        s(&a.frame, 0, Look { color: Some(SMOKE), ..Look::default() });
-        s(&a.frame, 1, Look { color: Some(SMOKE), ..Look::default() });
-        for id in [2, 3, 4] {
-            s(&a.frame, id, Look { sy: Some(f21), color: (id == 3).then_some(BAR), ..Look::default() });
-        }
-        if *open == 0 {
-            s(&a.frame, 6, Look::default());
-        }
-        s(&a.mode, 7, Look { sy: Some(f21), ..Look::default() });
-        let title_x = a.mode.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
-        s(&a.mode, 5, Look { dx: title_x * f21 - 204.0 * f22 - title_x, ..Look::default() });
+        self.draw_menu_frame(painter, v, art, &a.mode, *open, [SMOKE, BAR]);
         let pulse = (phase.cos() + 1.0) / 2.0;
         if let Some(d) = diff {
             self.draw_difficulty(painter, v, art, *d, *frame, pulse);
             return;
         }
         // 0x27D310 the list: each row after its delay (2 i frames), the cursor's bar pulsing
-        let row = if *cursor == ITEMS.len() - 1 { 1 } else { *cursor };
+        let row = if *cursor == TIME_ATTACK_ITEM { 1 } else { *cursor };
         let cnt = |i: isize| 2 * i as i32 - *frame as i32;
-        let n = ITEMS.len() as isize;
+        let n = self.mode_rows() as isize + 1;
         if let Some(hl) = a.mode.nodes.get(&110) {
             s(&a.mode, 110, Look { dy: -(124.0 - 24.0 * row as f32) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
         }
-        for (i, it) in ITEMS.iter().enumerate() {
+        for (i, it) in ITEMS.iter().enumerate().filter(|(i, _)| *i != THEATER_ITEM || n > 10) {
             let [sep, label, bullet, _] = it.3;
             if sep >= 0 && cnt(n - (i as isize + 2)) <= 0 {
                 s(&a.mode, sep, Look::default());
@@ -3130,6 +3321,102 @@ impl Front {
         }
         if let Some(n) = leave {
             fill(painter, v, [0, 0, 0], *n as f32 / 30.0);
+        }
+    }
+
+    /// A menu's frame (MODE SELECT's, OPTIONS'): 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter
+    /// scales the bars and the layout's help box (node 7) and slides its title (node 5) in.
+    fn draw_menu_frame(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, l: &Layout, open: u32, [smoke, bar]: [[f32; 4]; 2]) {
+        let a = &self.a;
+        let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        let f22 = open as f32 / 6.0;
+        let f21 = 1.0 - f22;
+        s(&a.frame, 0, Look { color: Some(smoke), ..Look::default() });
+        s(&a.frame, 1, Look { color: Some(smoke), ..Look::default() });
+        for id in [2, 3, 4] {
+            s(&a.frame, id, Look { sy: Some(f21), color: (id == 3).then_some(bar), ..Look::default() });
+        }
+        if open == 0 {
+            s(&a.frame, 6, Look::default());
+        }
+        s(l, 7, Look { sy: Some(f21), ..Look::default() });
+        let title_x = l.nodes.get(&5).map_or(0.0, |n| n.m[3][0]);
+        s(l, 5, Look { dx: title_x * f21 - 204.0 * f22 - title_x, ..Look::default() });
+    }
+
+    /// OPTIONS (file 1403: its rows, bullets and help lines 0..6) and GAME OPTIONS / SOUND OPTIONS (1404 / 1405: the
+    /// cursor's arrow, each row's value in green, changed ones in yellow, the help line of the value): the cursor's
+    /// label orange, its bar pulsing (pi / 40 a frame, as MODE SELECT's).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_options(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, page: usize, cursor: usize, (open, frame): (u32, u32), ask: Option<bool>) {
+        let a = &self.a;
+        let Some(l) = a.options.get(page) else { return };
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        self.draw_menu_frame(painter, v, art, l, open, [OPTIONS_SMOKE, OPTIONS_BAR]);
+        let pulse = ((frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
+        s(110, Look { dy: 24.0 * cursor as f32, alpha: Some(pulse), ..Look::default() });
+        let n = OPTION_ROWS[page] as i32;
+        for i in 0..n {
+            s(100 + i, Look::default());
+            let label = l.nodes.get(&(200 + i)).map(|x| x.verts[0].rgba);
+            s(200 + i, Look { color: if i as usize == cursor { Some(SEL) } else { label }, ..Look::default() });
+            if page == 0 {
+                s(400 + i, Look::default());
+            }
+        }
+        if page > 0 {
+            s(300, Look { dy: 24.0 * cursor as f32, ..Look::default() });
+            s(400, Look::default());
+        }
+        let (p, d) = (&self.progress, Options::default());
+        let o = &p.options;
+        let value = |id: i32, image: i32, changed: bool| s(id, Look { image: Some(image), color: changed.then_some(CHANGED), ..Look::default() });
+        let digit = |k: u32| GAME_DIGIT_PICS.get(k as usize).copied().unwrap_or(14);
+        // (SOUND OPTIONS' digits: pictures 17 and 18 the 0 and 1, 9.. the 2..9)
+        let sound_digit = |k: u32| if k < 2 { 17 + k as i32 } else { 7 + k as i32 };
+        let help = match page {
+            1 => {
+                value(500, GAME_DIFFICULTY_PICS.get(p.difficulty).copied().unwrap_or(12), p.difficulty != DIFFICULTY_DEFAULT);
+                value(510, digit(o.rounds), o.rounds != d.rounds);
+                // shortcut: the infinity's pictures (1404's 33 and 34, an O each) by eye; upgrade from 0x27F0E0's table
+                let (tens, units) = match ROUND_TIMES.get(o.time) {
+                    Some(&t) if t < 100 => (digit(t / 10), digit(t % 10)),
+                    _ => (33, 34),
+                };
+                value(521, tens, o.time != d.time);
+                value(520, units, o.time != d.time);
+                value(530, if o.guard_damage { 24 } else { 16 }, o.guard_damage != d.guard_damage);
+                value(540, if o.cursor_hold { 25 } else { 17 }, o.cursor_hold != d.cursor_hold);
+                value(550, if o.quick { 24 } else { 16 }, o.quick != d.quick);
+                [7 + p.difficulty.min(4), 11 + o.rounds.clamp(1, 5) as usize, 17 + o.time.min(5), 23 + usize::from(o.guard_damage), 25 + usize::from(o.cursor_hold), 27 + usize::from(o.quick), 29, 30]
+                    .get(cursor)
+                    .copied()
+            }
+            2 => {
+                value(700, if o.mono { 20 } else { 19 }, o.mono != d.mono);
+                for (id, vol, def) in [(610, o.bgm, d.bgm), (620, o.se, d.se)] {
+                    if vol >= 10 {
+                        value(id + 1, sound_digit(vol / 10), vol != def);
+                    }
+                    value(id, sound_digit(vol % 10), vol != def);
+                }
+                let volume = |vol: u32, ten: usize, first: usize| if vol >= 10 { ten } else { first + 9 - vol.min(9) as usize };
+                [31 + usize::from(o.mono), volume(o.bgm, 33, 59), volume(o.se, 34, 69), 35, 36].get(cursor).copied()
+            }
+            _ => Some(cursor),
+        };
+        // (DEFAULT's question over its help line: YES and NO, the answer's lit)
+        let help = match ask {
+            Some(yes) => {
+                let [y, no] = if page == 1 { [560, 561] } else { [710, 711] };
+                s(y, Look { color: Some(if yes { SEL } else { NORM }), ..Look::default() });
+                s(no, Look { color: Some(if yes { NORM } else { SEL }), ..Look::default() });
+                Some(if page == 1 { 57 } else { 79 } + usize::from(yes))
+            }
+            None => help,
+        };
+        if open == 0 {
+            self.text(painter, v, art, help.and_then(|k| a.options_messages.get(k)).map_or("", String::as_str), 36.0, 361.0);
         }
     }
 
@@ -3384,19 +3671,41 @@ impl Front {
     /// (0x1FB500 sprite kind 9: file 528's band, additive, 32 high under it; the rank big and its suffix teal, the
     /// portrait in its teal frame and name, the value red edged yellow, the initials big grey, the one being entered
     /// white), the scene's fade.
-    /// shortcut: a placed run's page shows the five rows about its place at once (0x1FCC70's states 4 / 5 ease it there
-    /// over 60 frames); upgrade from them
     fn draw_records(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, place, entry): (usize, Option<usize>, Option<&Entry>), page: usize, t: u32, frame: u32) {
         let a = &self.a;
         let (title, bar) = RECORD_PAGES.get(page).copied().unwrap_or(RECORD_PAGES[2]);
         let rows = self.record_rows(page, player, place);
-        let (scroll, alpha) = record_look(rows.len(), place, t);
+        let (scroll, alpha) = record_look(rows.len(), place, t, frame);
         let mut p = painter.clone();
         p.multiply_opacity(alpha);
+        // (the header 0x1FC508 at the page's opacity: file 528's band 0 additive, the page's bar subtracted at 0.7 of it
+        // (gp-0x7784), the swoosh 8 at 0xCC / 256 of its size additive at 0.7, the logo, the title additive; GS dump t4eng33)
         if page < RECORD_PAGES.len() {
-            // (a row hidden under the header, its sprites' Z: PCSX2 t4eng32, by eye 77)
-            let p = p.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 77.0), at(v, 640.0, 448.0)));
+            let pic = |k: usize| format!("t4/front/f528_{k:02}.png");
+            let sprite = |k: usize, (x, y): (f32, f32), scale: f32, strength: f32, blend: &str| {
+                let f = pic(k);
+                let Some((_, [w, h])) = art.pic_linear(&self.a.root.join(&f).to_string_lossy()) else { return };
+                let (w, h) = (w as f32, h as f32);
+                let (x0, y0, x1, y1) = (x - (w * scale / 2.0).floor(), y - (h * scale / 2.0).floor(), x + (w * scale / 2.0).floor(), y + (h * scale / 2.0).floor());
+                if blend == "subtract" {
+                    crate::subtract::quad(painter, egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), self.a.root.join(&f), strength * alpha);
+                } else {
+                    quad(&p, v, art, &self.a.root, Some((&f, [w, h])), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, w, h], [128.0; 3], strength, blend);
+                }
+            };
+            sprite(0, (320.0, 57.0), 1.0, 1.0, "additive");
+            sprite(bar, (320.0, 32.0), 1.0, 0.68, "subtract");
+            sprite(8, (240.0, 52.0), 204.0 / 256.0, 0.68, "additive");
+            sprite(title, (208.0, 36.0), 1.0, 1.0, "additive");
+        }
+        sprite(&p, v, art, &self.a.root, &self.a.frame, 6, Look::default());
+        if page < RECORD_PAGES.len() {
+            // (a row hidden under the header: its rows' Z under an invisible quad over y 0..78, GS dump t4eng33)
+            let p = p.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 78.0), at(v, 640.0, 448.0)));
             let mut text = vec![];
+            // (a share "n.d%" per mille)
+            let permille = |v: &str| v.trim_end_matches('%').replace('.', "").parse::<u32>().unwrap_or(0);
+            let top = rows.first().map_or(0, |r| permille(&r.1));
             for (k, (face, value, name)) in rows.iter().enumerate() {
                 // (the row's centre: 0x39D5A8 +0xC in 1/16 pixel, 1200 a row)
                 let y = (k as f32 * 1200.0 - scroll) / 16.0 + 30.0;
@@ -3431,7 +3740,29 @@ impl Front {
                 let mut piece = |t: &str, x: f32| text.push(at(t.to_string(), 20, 2, x, y - 13.5));
                 match value.split(['\'', '"', '.']).collect::<Vec<_>>()[..] {
                     [m, s, c] => [(m, 255.0), ("'", 299.0), (s, 321.0), ("\"", 371.0), (c, 393.0)].into_iter().for_each(|(t, x)| piece(t, x)),
-                    [n, d] => [(n, 323.0 - 27.0 * n.len() as f32), (".", 316.0), (d, 335.0)].into_iter().for_each(|(t, x)| piece(t, x)),
+                    [_, _] => {
+                        let share = permille(value);
+                        let shown = share.min(usage_count(k, rows.len(), t));
+                        // (its bar 0x1FD880: a box of three Gouraud quads added, white at the front's top left corner, its
+                        // width 186 x the count / the top row's share, the block's colour 0x32CA40)
+                        let w = (shown * 186).checked_div(top).map_or(0.0, |w| w.min(186) as f32);
+                        let rgb = face.and_then(|f| BLOCK_FACE.iter().position(|&x| x == f)).and_then(|b| BAR_COLOURS.get(b)).copied().unwrap_or([128; 3]);
+                        let (c, white) = (art::additive(Color32::from_rgb(rgb[0], rgb[1], rgb[2])), art::additive(Color32::WHITE));
+                        let (l, m) = (620.0 - w, 604.0 - w);
+                        let mut mesh = Mesh::default();
+                        for q in [
+                            [([m, y - 22.0], c), ([604.0, y - 22.0], c), ([l, y - 14.0], white), ([620.0, y - 14.0], c)],
+                            [([m, y - 22.0], c), ([l, y - 14.0], white), ([m, y + 18.0], c), ([l, y + 26.0], c)],
+                            [([l, y - 14.0], white), ([620.0, y - 14.0], c), ([l, y + 26.0], c), ([620.0, y + 26.0], c)],
+                        ] {
+                            let i = mesh.vertices.len() as u32;
+                            mesh.vertices.extend(q.map(|(pt, color)| Vertex { pos: crate::t4front::at(v, pt[0], pt[1]), uv: egui::epaint::WHITE_UV, color }));
+                            mesh.indices.extend([0, 1, 2, 1, 3, 2].map(|j| i + j));
+                        }
+                        p.add(mesh);
+                        let (n, d) = ((shown / 10).to_string(), format!("{}%", shown % 10));
+                        [(n.as_str(), 323.0 - 27.0 * n.len() as f32), (".", 316.0), (d.as_str(), 335.0)].into_iter().for_each(|(t, x)| piece(t, x));
+                    }
                     _ => piece(value, 256.0),
                 }
             }
@@ -3442,21 +3773,6 @@ impl Front {
                 self.text(painter, v, art, &(e.left / 60).to_string(), 436.0, y + 20.0);
                 let x = 471.0 + 52.0 * (e.letters.len() - 1) as f32;
                 painter.rect_filled(egui::Rect::from_min_max(at(v, x, y + 31.0), at(v, x + 47.0, y + 40.0)), 0.0, Color32::from_rgb(150, 95, 45));
-            }
-        }
-        // (the frame over the rows, a row scrolled under it hidden: PCSX2 t4eng32)
-        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(bar), ..Look::default() });
-        }
-        fr(6, Look::default());
-        // (the title additive, centred at 208, y 24: the GS's sprite)
-        if page < RECORD_PAGES.len() {
-            let f = format!("t4/front/f528_{title:02}.png");
-            if let Some((_, [w, h])) = art.pic_linear(&a.root.join(&f).to_string_lossy()) {
-                let (w, h) = (w as f32, h as f32);
-                let x = 208.0 - (w / 2.0).floor();
-                quad(&p, v, art, &a.root, Some((&f, [w, h])), [[x, 24.0], [x + w, 24.0], [x, 24.0 + h], [x + w, 24.0 + h]], [0.0, 0.0, w, h], [128.0; 3], 1.0, "additive");
             }
         }
         // (the scene's fade in from black and out to it)
@@ -4160,6 +4476,12 @@ mod tests {
         rest(&mut f, RECORDS_FADE + rows - 1);
         assert!(matches!(f.screen, Screen::Records { page: 2, .. }), "the last page still");
         rest(&mut f, 1 + RECORDS_FADE);
+        // (0x1FE2D4: scene 5 first, the boot's namco and opening then the title; the demo the next time)
+        assert!(matches!(f.screen, Screen::Title { .. }) && f.boot == 0, "the boot's logo");
+        f.boot = BOOT;
+        f.screen = results();
+        f.step([start, Pad::default()], false);
+        rest(&mut f, RECORDS_FADE + rows + RECORDS_FADE);
         assert!(matches!(f.screen, Screen::Vs { .. }), "the demo's VS screen");
         f.screen = results();
         f.step([start, Pad::default()], false);
@@ -4173,6 +4495,68 @@ mod tests {
         assert!(matches!(f.screen, Screen::Records { page: 1, entry: Some(_), .. }));
         rest(&mut f, SURVIVORS_ENTRY_FRAMES + RECORDS_FADE);
         assert!(matches!(f.screen, Screen::Records { page: 2, place: None, entry: None, .. }));
+    }
+
+    #[test]
+    fn options_open_from_mode_select_and_set_the_fights_rules() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        let press = |f: &mut Front, p: Pad| {
+            (0..20).for_each(|_| f.step([Pad::default(); 2], false));
+            f.step([p, Pad::default()], false);
+        };
+        let (ok, down, right, back) = (Pad { buttons: 1, ..Pad::default() }, Pad { down: true, ..Pad::default() }, Pad { right: true, ..Pad::default() }, Pad { buttons: 4, ..Pad::default() });
+        // (no movie seen: THEATER unlisted, OPTIONS the last row)
+        f.mode_select_at(0);
+        (0..9).for_each(|_| press(&mut f, down));
+        assert!(matches!(f.screen, Screen::Mode { cursor: 0, .. }), "nine rows");
+        f.mode_select_at(8);
+        press(&mut f, ok);
+        assert!(matches!(f.screen, Screen::Options { page: 0, cursor: 0, .. }));
+        press(&mut f, ok);
+        press(&mut f, down);
+        press(&mut f, right);
+        assert!(matches!(f.screen, Screen::Options { page: 1, cursor: 1, .. }));
+        press(&mut f, back);
+        assert!(matches!(f.screen, Screen::Options { page: 0, cursor: 0, .. }));
+        assert_eq!(f.saved.as_ref().map(|p| p.options.rounds), Some(3));
+        assert_eq!(f.game_rules(Mode::Arcade), Some((3, 3600)));
+        assert_eq!(f.game_rules(Mode::Survival), None);
+        press(&mut f, back);
+        assert!(matches!(f.screen, Screen::Mode { cursor: 8, .. }));
+        // (a movie seen: THEATER the tenth row)
+        f.progress.movies = 1;
+        press(&mut f, down);
+        assert!(matches!(f.screen, Screen::Mode { cursor: THEATER_ITEM, .. }));
+    }
+
+    #[test]
+    fn game_options_turn_round_and_default_back() {
+        // (PCSX2 t4eng33: a fresh save's MEDIUM, 2 rounds, 60 s, OFF, DEFAULT, OFF; ROUND TIME 30 .. 99, the infinity)
+        let mut p = Progress { difficulty: DIFFICULTY_DEFAULT, ..Progress::default() };
+        assert!(option_change(&mut p, 1, 2, 1) && option_change(&mut p, 1, 2, 1) && option_change(&mut p, 1, 2, 1));
+        assert_eq!(ROUND_TIMES[p.options.time], u32::MAX);
+        assert!(option_change(&mut p, 1, 2, 1));
+        assert_eq!(ROUND_TIMES[p.options.time], 30);
+        assert!(option_change(&mut p, 1, 1, -1) && option_change(&mut p, 1, 1, -1));
+        assert_eq!(p.options.rounds, 5);
+        assert!(!option_change(&mut p, 2, 1, 1), "BGM VOLUME stops at 10");
+        assert!(option_change(&mut p, 1, 0, -1));
+        assert_eq!(p.difficulty, 0);
+        option_defaults(&mut p, 1);
+        assert_eq!((p.difficulty, &p.options), (DIFFICULTY_DEFAULT, &Options::default()));
+    }
+
+    #[test]
+    fn character_usage_counts_up_once_a_row_is_below_the_header() {
+        // (0x1FD7C4: the first of ten rows reaches 39 pixels down at frame 284, then 4 per mille a frame)
+        assert_eq!(usage_count(0, 10, 284), 0);
+        assert_eq!(usage_count(0, 10, 285), 4);
+        assert_eq!(usage_count(0, 10, 410), 504);
+        // (a placed run's page eases its place's row to the top over the scene's first 60 frames)
+        assert_eq!(record_look(20, Some(7), 0, 0).0, 20.0 * 1200.0 - 1264.0);
+        assert_eq!(record_look(20, Some(7), 0, 60).0, 7.0 * 1200.0 - 1264.0);
     }
 
     #[test]

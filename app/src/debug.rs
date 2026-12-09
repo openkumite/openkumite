@@ -925,8 +925,11 @@ impl EguiLayer {
         let state = window.map(|w| egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, w, Some(w.scale_factor() as f32), None, None));
         #[cfg(target_arch = "wasm32")]
         let _ = window;
-        let renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
-        let under_renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        let mut renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        let mut under_renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        for r in [&mut renderer, &mut under_renderer] {
+            r.callback_resources.insert(crate::subtract::Subtract::new(device, format));
+        }
         Self {
             ctx,
             #[cfg(not(target_arch = "wasm32"))]
