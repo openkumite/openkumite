@@ -1581,7 +1581,9 @@ impl Stage {
                     .flat_map(|m| m.indices.as_chunks::<3>().0.iter().filter_map(|t| Some([pos(m, t[0])?, pos(m, t[1])?, pos(m, t[2])?])))
                     .filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y.abs() > 0.8 && [a, b, c].iter().all(|v| v.y.abs() < 3.0))
             };
-            st.ground = faces(true).collect();
+            // (the shadow receivers' faces, [`Stage::t4_nodes`], solid)
+            let receivers = std::mem::take(&mut st.ground);
+            st.ground = faces(true).chain(receivers.into_iter().filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y.abs() > 0.8 && [a, b, c].iter().all(|v| v.y.abs() < 3.0))).collect();
             st.ground_solid = st.ground.len();
             st.ground.extend(faces(false).collect::<Vec<_>>());
             return Ok(st);
@@ -1805,9 +1807,13 @@ impl Stage {
                         mesh.motion = Some(Motion::Track(vec![]));
                     }
                 }
-                // (the PS2's runtime shadow quad, not drawn: Hon-Maru's floor-sized one, its picture stale VRAM)
+                // (a shadow receiver, not drawn: the PS2 draws only the fighters' shadow on it (Hon-Maru's floor-sized quad,
+                // Jungle's grey ribbon); its faces stay ground, [`Stage::ground`])
                 if ex["ps2_shadow_only"] == true {
-                    meshes.clear();
+                    for m in meshes.drain(..) {
+                        let at = |i: u32| m.vertices.get(i as usize).map(|v| Vec3::from(v.pos));
+                        st.ground.extend(m.indices.as_chunks::<3>().0.iter().filter_map(|t| Some([at(t[0])?, at(t[1])?, at(t[2])?])));
+                    }
                 }
                 // (the masks and the passes reading them in the gallery's order: an effect node's by its number, the
                 // others' masks before them, their passes after)
