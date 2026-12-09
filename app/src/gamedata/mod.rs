@@ -392,7 +392,8 @@ impl Screen {
             scroll: 0.0,
             ppp: 1.0,
             input_scale: None,
-            device: Device::Keys,
+            // (a phone starts with touch: no key hints until a key or a pad is used)
+            device: if cfg!(target_os = "android") { Device::Touch } else { Device::Keys },
             started: Instant::now(),
             hovering: false,
             drops: Vec::new(),
