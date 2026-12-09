@@ -774,6 +774,16 @@ pub struct Fighter {
     contact: [u8; 6],
     wall: u16,
     wall_off: [f32; 2],
+    /// The breakable object each wall quad stands for ([`Fight::set_breaks`], `walls`' order), how head-on this pose's
+    /// contacts came (+0x208, 0x1B8668), the objects my move already broke into (+0xE8 / +0xEC: 3 kept, a switch
+    /// clears them), the damage my last hit took (+0x166), effect 0x5C's break at once (+0x192) and what this pose
+    /// gave the objects (0x1B7AB0: object, frames).
+    wall_brk: std::sync::Arc<[Option<usize>]>,
+    head_on: f32,
+    broke: Vec<usize>,
+    took: u16,
+    smash: bool,
+    brk_hits: Vec<(usize, u32)>,
     /// The walls move me with my throw's partner (+0x188: set by each switch 0x1A2A2C, effect 0x4D), or with the
     /// opponent whatever the throw (+0x193: cleared by each switch 0x1A2A9C, effect 0x4E).
     with_pair: (bool, bool),
@@ -817,17 +827,39 @@ struct WallHit {
 /// (`heading` - 0x8000 within 50 degrees of the normal): bits 1, 2, 4, 8 by the wall's angle to the body turn `yaw` in
 /// quarters of [-5, 95], [85, 185], [175, 275], [265, 365] degrees. None: no wall moved it (ok_tekken4_converter's
 /// `fight::wall_point`).
-/// shortcut: every quad is tested (the PS2 picks them by 0x1952B0 round the path first), moving walls (0x1B7AB0) and
-/// the lying fighter's test (0x1B8C40) are left out, the hips' height is the rules' (floor 0); upgrade with arenas that
-/// have them.
-fn wall_point(walls: &[Wall], p: [f32; 3], last: [f32; 3], r: f32, hips: [f32; 3], yaw: u16, heading: u16) -> Option<WallHit> {
+/// A contact raises `head_on` (+0x208) to 1.3 less the heading's angle off the wall / 9104, 1 at most (0x1B85FC);
+/// the breakable objects (`brk`: each quad's) whose quads moved the point in a pass go to `touched` with `head_on` as
+/// it was then (0x1B8924: 0x1B7AB0 after each object's quads).
+/// shortcut: every quad is tested (the PS2 picks them by 0x1952B0 round the path first) and the lying fighter's test
+/// (0x1B8C40) is left out, the hips' height is taken within the quad; upgrade with arenas that have them.
+fn wall_point(
+    walls: &[Wall],
+    brk: &[Option<usize>],
+    p: [f32; 3],
+    last: [f32; 3],
+    r: f32,
+    hips: [f32; 3],
+    yaw: u16,
+    heading: u16,
+    head_on: &mut f32,
+    touched: &mut Vec<(usize, f32)>,
+) -> Option<WallHit> {
     use std::f32::consts::TAU;
     let units = |a: f32| (a.rem_euclid(TAU) * 65535.0 / TAU) as i32 as i16;
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let (mut out, mut hit) = (WallHit { point: p, bits: 0, wall: None }, false);
     for _ in 0..100 {
         let mut moved = false;
-        for (q, normal) in walls {
+        // (the object whose quads come now, and whether they moved the point this pass)
+        let mut object: (Option<usize>, bool) = (None, false);
+        for (k, (q, normal)) in walls.iter().enumerate() {
+            let rec = brk.get(k).copied().flatten();
+            if rec != object.0 {
+                if let (Some(o), true) = object {
+                    touched.push((o, *head_on));
+                }
+                object = (rec, false);
+            }
             let (now, was) = ([out.point[0], 100.0, out.point[2]], [last[0], 100.0, last[2]]);
             // (0x1B7E28) n into the wall; the quad moved out by r
             let len = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
@@ -877,15 +909,22 @@ fn wall_point(walls: &[Wall], p: [f32; 3], last: [f32; 3], r: f32, hips: [f32; 3
             let wall = units((-normal[2]).datan2(normal[0])).wrapping_add(0x4000);
             let off = (heading.wrapping_sub(0x8000) as i16).wrapping_sub(wall);
             let off = if off < 0 { !off } else { off };
-            let inside = in_quad(&wide, n, [hips[0] + delta[0], hips[1], hips[2] + delta[2]]);
+            // (the hips' height within the quad: the game's fighter heights always are (MHO's walls span +-5000 mm
+            // of the arena's space); the fight's space lowers them by the start's floor, Parking Area's 4 m)
+            let mid = (q.iter().map(|c| c[1]).fold(f32::MAX, f32::min) + q.iter().map(|c| c[1]).fold(f32::MIN, f32::max)) * 0.5;
+            let inside = in_quad(&wide, n, [hips[0] + delta[0], mid, hips[2] + delta[2]]);
             if inside && (off as u16) < 0x2390 {
                 let s = side as u32;
                 let within = |lo: u32, w: u32| s.wrapping_sub(lo) < w;
                 out.bits |= u8::from(!(0x4390..=0xFC6F).contains(&s)) | u8::from(within(0x3C71, 0x471F)) << 1 | u8::from(within(0x7C71, 0x471F)) << 2 | u8::from(!(0x390..=0xBC70).contains(&s)) << 3;
                 out.wall.get_or_insert(wall as u16);
+                *head_on = head_on.max((1.3 - off as f32 / 9104.0).min(1.0));
             }
             out.point = [x[0], out.point[1], x[2]];
-            moved = true;
+            (moved, object.1) = (true, true);
+        }
+        if let (Some(o), true) = object {
+            touched.push((o, *head_on));
         }
         hit |= moved;
         if !moved {
@@ -916,6 +955,11 @@ fn in_quad(q: &[[f32; 3]; 4], n: [f32; 3], p: [f32; 3]) -> bool {
 pub const HEALTH: i32 = 165;
 
 impl Fighter {
+    /// The walls' quads I stand against now ([`Fight::set_walls`] less the broken objects').
+    pub fn walls_len(&self) -> usize {
+        self.walls.len()
+    }
+
     /// The camera's mode +0x168 (its event cameras' code).
     pub fn camera_code(&self) -> u16 {
         self.view
@@ -1060,7 +1104,7 @@ impl Fighter {
     // (k < 6: the six points' arrays)
     #[allow(clippy::indexing_slicing)]
     fn hold_off(&mut self, l: &MoveList, bones: &Bones) -> [f32; 2] {
-        self.contact = [0; 6];
+        (self.contact, self.head_on) = ([0; 6], 0.0);
         if self.walls.is_empty() {
             return [0.0; 2];
         }
@@ -1073,12 +1117,19 @@ impl Fighter {
         };
         let damage = l.hit_record(self.mv, |c, p| self.test(l, c, p)).is_some_and(|h| h.0 & 0x3FFF != 0);
         let heading = if damage && !self.thrown { self.yaw } else { self.pushed_to };
-        let walls = std::sync::Arc::clone(&self.walls);
+        let (walls, brk) = (std::sync::Arc::clone(&self.walls), std::sync::Arc::clone(&self.wall_brk));
         let (mut p, mut first) = (start, true);
+        let mut touched = vec![];
         for _ in 0..100 {
             let mut moved = false;
             for k in 0..6 {
-                let Some(h) = wall_point(&walls, p[k], last[k], WALL_RADII[k], start[0], self.yaw, heading) else { continue };
+                let h = wall_point(&walls, &brk, p[k], last[k], WALL_RADII[k], start[0], self.yaw, heading, &mut self.head_on, &mut touched);
+                for (o, head_on) in touched.drain(..) {
+                    if let Some(f) = self.wall_break(l, o, head_on) {
+                        self.brk_hits.push((o, f));
+                    }
+                }
+                let Some(h) = h else { continue };
                 moved = true;
                 self.contact[k] |= h.bits;
                 if let Some(w) = h.wall.filter(|_| first) {
@@ -1093,6 +1144,32 @@ impl Fighter {
         }
         self.wall_last = p.to_vec();
         [p[0][0] - start[0][0], p[0][2] - start[0][2]]
+    }
+
+    /// What breakable object `o`'s walls moving me give it (0x1B7AB0, `head_on` my +0x208 then): with my move's damage
+    /// (+0x152) x 1.5 or my last hit's (+0x166), whichever is larger, 4 x that x `head_on`, less as my reaction goes on
+    /// (frames 10-40: by (frame - 10) / 30), none while my own move is active; once a move for each object (+0xEC, 3
+    /// kept). Effect 0x5C's break at once (+0x192) gives 100000 when the rest gives none. None: nothing given.
+    /// shortcut: the log of its hits (0x1B7A30: +0x110) and the sound 0x700D (gp-0x6A9C) are left out; upgrade with them.
+    fn wall_break(&mut self, l: &MoveList, o: usize, head_on: f32) -> Option<u32> {
+        let at_once = self.smash.then_some(100_000);
+        let d = ((self.dmg as f32 * 1.5) as i32).max(i32::from(self.took));
+        if d == 0 || self.broke.contains(&o) {
+            return at_once;
+        }
+        let frames = (d as f32 * 4.0 * head_on) as u32;
+        let act = l.word(self.mv, 12).unwrap_or(0);
+        let k = if self.took != 0 {
+            (self.frame as f32 - 10.0) / 30.0
+        } else if (act & 0xFF..=act >> 8 & 0xFF).contains(&self.frame) {
+            1.0
+        } else {
+            0.0
+        };
+        if self.broke.len() < 3 {
+            self.broke.push(o);
+        }
+        Some((frames as f32 * (1.0 - k.clamp(0.0, 1.0))) as u32)
     }
 
     /// The look-at (0x18B5E8, in the pose before the walls; game modes 4-6, 8, 9, 0xE-0x10, 0x12-0x14, 0x18). The head
@@ -1954,6 +2031,8 @@ impl Fighter {
         (self.timed, self.time, self.ticks, self.switched, self.down) = (frame - 1, (0, 1), 1, true, false);
         self.level = l.word(to, 2).unwrap_or(0) as u16;
         (self.other, self.view, self.with_pair) = ((None, 1, 1), 0, (true, false));
+        // (0x1A2A7C, 0x1A2A94)
+        (self.broke, self.smash) = (vec![], false);
         // (0x1A4360) +0xAC / +0xB4 from the frame and the time, +0xCC = +0x14A x 4096
         (self.dir, self.speed, self.clock[0], self.clock[1]) = (dir, dir * 0x1000, frame as i32 * 0x1000, 0x1000);
         self.mark = [self.opp_hips[0] as i32, self.opp_hips[2] as i32];
@@ -1968,7 +2047,7 @@ impl Fighter {
         self.reacting = self.struck_now;
         // +0x173 and +0x15A last until a switch on a frame without a hit (0x1A2BF0); class 0x2000 counts +0x15A
         if !self.struck_now {
-            (self.struck, self.juggle) = (false, 0);
+            (self.struck, self.juggle, self.took) = (false, 0, 0);
         }
         // (+0x17F: 1 by a class 0x1400 entry, 0x1A30F8)
         (self.rooted, self.guard_win) = (u8::from(opt & 0x3C00 == 0x2000), u8::from(opt & 0x3C00 == 0x1400));
@@ -2956,6 +3035,8 @@ impl Fighter {
             0x4A => return self.evade = p,
             // (0x1C23C8) the walls' heading +0x2B4 = my body turn +0x20 (as 0x1A568C reads it) + p: King's 1070 (0x8000)
             // takes 1071 at the wall it is swung into
+            // (0x1C2450) +0x192: a wall breaks at once
+            0x5C => return self.smash = p as u8 != 0,
             0x5B => {
                 let t = if self.turn20 < 0.0 { self.turn20 + std::f32::consts::TAU } else { self.turn20 };
                 return self.pushed_to = ((t * 10430.378) as i32 as u16).wrapping_add(p);
@@ -3102,6 +3183,9 @@ pub struct Fight {
     /// Each side's damage taken this frame (+0x29A: the hits' dealt and the throws') and the same undiluted (+0x298:
     /// the hits' slot damage +0x24), both cleared every frame (0x1A6E60): practice's DAMAGE line (0x1ACBA0).
     pub taken: [[i32; 2]; 2],
+    /// The arena's walls whole ([`Fight::set_walls`]) and its breakable objects ([`Fight::set_breaks`]).
+    walls: std::sync::Arc<[Wall]>,
+    pub breaks: crate::breaks::Breaks,
 }
 
 impl Fight {
@@ -3152,13 +3236,40 @@ impl Fight {
             camera_events: Default::default(),
             event: None,
             taken: [[0; 2]; 2],
+            walls: std::sync::Arc::new([]),
+            breaks: crate::breaks::Breaks::default(),
         }
     }
 
     /// The arena's walls (fight space, mm) for both fighters.
     pub fn set_walls(&mut self, walls: std::sync::Arc<[Wall]>) {
         for f in &mut self.p {
-            (f.walls, f.wall_last) = (std::sync::Arc::clone(&walls), Vec::new());
+            f.wall_last = Vec::new();
+        }
+        self.walls = walls;
+        self.stand_walls();
+    }
+
+    /// The arena's breakable objects (`t4_breaks`): their quads in the walls till they break.
+    pub fn set_breaks(&mut self, breaks: crate::breaks::Breaks) {
+        self.breaks = breaks;
+        self.stand_walls();
+    }
+
+    /// Both fighters' walls: the arena's, less the quads of the objects broken (0x206D28: their walls' +0x5C &= ~1).
+    fn stand_walls(&mut self) {
+        let mut of = vec![None; self.walls.len()];
+        for (k, r) in self.breaks.records.iter().enumerate() {
+            for &q in &r.quads {
+                if let Some(o) = of.get_mut(q) {
+                    *o = Some(k);
+                }
+            }
+        }
+        let (walls, brk): (Vec<Wall>, Vec<Option<usize>>) = (self.walls.iter().zip(of)).filter(|(_, o)| !o.is_some_and(|k| self.breaks.ended(k))).map(|(w, o)| (*w, o)).unzip();
+        let (walls, brk): (std::sync::Arc<[Wall]>, std::sync::Arc<[Option<usize>]>) = (walls.into(), brk.into());
+        for f in &mut self.p {
+            (f.walls, f.wall_brk) = (std::sync::Arc::clone(&walls), std::sync::Arc::clone(&brk));
         }
     }
 
@@ -3363,6 +3474,20 @@ impl Fight {
             f.bones.iter_mut().for_each(|b| (b[0], b[2]) = (b[0] + o[0], b[2] + o[1]));
             f.mats.iter_mut().for_each(|m| (m[3][0], m[3][2]) = (m[3][0] + o[0], m[3][2] + o[1]));
         }
+        // the frames the walls gave the breakable objects (0x1B7AB0: +0x10, the last write wins), their scripts
+        // (0x20D6F8) and the walls of those that broke (0x206D28)
+        for f in &mut self.p {
+            for (o, frames) in std::mem::take(&mut f.brk_hits) {
+                log::debug!(target: "t4brk", "frame {}: object {o} takes {frames} (move {} frame {}, +0x166 {}, +0x208 {:.3})", self.count, f.mv, f.frame, f.took, f.head_on);
+                self.breaks.hit(o, frames);
+            }
+        }
+        let broken = |b: &crate::breaks::Breaks| (0..b.records.len()).filter(|&k| b.ended(k)).count();
+        let was = broken(&self.breaks);
+        self.breaks.step();
+        if broken(&self.breaks) != was {
+            self.stand_walls();
+        }
         // 0x1B0FE0: the hips' rise since the last frame (+0x644)
         for f in &mut self.p {
             (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);
@@ -3460,6 +3585,8 @@ impl Fight {
                 d
             };
             o.health -= d as i32;
+            // (0x1A61D4: +0x166, what the walls I am thrown into take)
+            o.took = d as u16;
             dealt[i] = Some((d, guarded));
             self.taken[1 - i][0] += d as i32;
             self.taken[1 - i][1] += (damage & 0x3FFF) as i32;
@@ -5076,8 +5203,12 @@ mod tests {
         let wall: Wall = ([[-1000.0, -500.0, -2000.0], [-1000.0, -500.0, 2000.0], [-1000.0, 3000.0, 2000.0], [-1000.0, 3000.0, -2000.0]], [1.0, 0.0, 0.0]);
         let walls = [wall, (wall.0.map(|c| [c[0], c[1], -c[2]]), wall.1)];
         let hips = [-800.0, 900.0, 0.0];
-        let test = |p: [f32; 3], last: [f32; 3], heading: u16| walls.iter().find_map(|w| wall_point(std::slice::from_ref(w), p, last, 150.0, hips, 0x4000, heading));
+        let test = |p: [f32; 3], last: [f32; 3], heading: u16| walls.iter().find_map(|w| wall_point(std::slice::from_ref(w), &[], p, last, 150.0, hips, 0x4000, heading, &mut 0.0, &mut vec![]));
         let hit = test([-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 0xC000).unwrap();
+        // (a breakable object's quad: what moved the point, head-on; 0x1B8668 / 0x1B8924)
+        let (mut head_on, mut touched) = (0.0, vec![]);
+        wall_point(&walls, &[Some(3), Some(3)], [-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 150.0, hips, 0x4000, 0xC000, &mut head_on, &mut touched);
+        assert_eq!((head_on, touched), (1.0, vec![(3, 1.0)]));
         assert!((hit.point[0] + 849.0).abs() < 0.01 && hit.point[2].abs() < 0.01, "{:?}", hit.point);
         assert_eq!((hit.bits, hit.wall), (4, Some(0x4000)));
         assert!(test([-900.0, 900.0, 0.0], [-800.0, 900.0, 0.0], 0x4000).is_some_and(|h| h.bits == 0 && h.wall.is_none()));

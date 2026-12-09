@@ -1437,14 +1437,14 @@ impl Game {
         let [a, b] = &self.fight.fighters;
         let (ma, mb) = (a.moveset.clone(), b.moveset.clone());
         let guard_input = [a.guard_input, b.guard_input];
-        let (walls, floor) = (self.fight.walls.take(), self.fight.floor.take());
+        let (walls, floor, breaks) = (self.fight.walls.take(), self.fight.floor.take(), std::mem::take(&mut self.fight.breaks));
         // (the one rand() and Tekken 3's blinks run on from round to round, Tekken Tag's with its main loop's counts)
         let (seed, blinks) = (self.fight.objects.seed, self.fight.blinks);
         let o = &self.fight.objects;
         let counts = (o.vblanks, o.reseed, o.loops);
         self.fight = Fight::new(self.fight.data.clone(), ma, mb);
         (self.fight.ko_collapse, self.fight.guard_damage) = (self.ko_collapse, self.guard_damage);
-        (self.fight.walls, self.fight.floor) = (walls, floor);
+        (self.fight.walls, self.fight.floor, self.fight.breaks) = (walls, floor, breaks);
         if !self.fight.data.tag_moves {
             (self.fight.objects.seed, self.fight.blinks) = (seed, blinks);
         } else {

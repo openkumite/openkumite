@@ -60,6 +60,8 @@ pub struct WallHit {
 pub struct State {
     pub since: Option<u32>,
     pub hit: Option<WallHit>,
+    /// The last hit's damage (what a breakable wall takes, [`crate::breaks`]).
+    pub damage: i32,
 }
 
 impl WallHit {
@@ -113,12 +115,12 @@ fn kind(airborne: bool, pushed: bool, since: u32) -> Option<Kind> {
     }
 }
 
-/// The nearest wall within [`CONTACT`] of `p` (game units) that `p` stands before: the way to it (unit, x and z), and
-/// the wall (a point, its outward normal; m).
-fn touching(walls: &Walls, p: Vec3) -> Option<(Vec2, (Vec2, Vec2))> {
+/// The nearest wall within [`CONTACT`] of `p` (game units) that `p` stands before, but those `gone`: the way to it
+/// (unit, x and z), the wall (a point, its outward normal; m) and its segment.
+fn touching(walls: &Walls, p: Vec3, gone: &dyn Fn(usize) -> bool) -> Option<(Vec2, (Vec2, Vec2), usize)> {
     let p = Vec2::new(p.x, p.z) / 1000.0;
-    let mut best: Option<(f32, Vec2, (Vec2, Vec2))> = None;
-    for s in &walls.segments {
+    let mut best: Option<(f32, Vec2, (Vec2, Vec2), usize)> = None;
+    for (k, s) in walls.segments.iter().enumerate().filter(|(k, _)| !gone(*k)) {
         let (a, b, n) = (Vec2::new(s[0], s[1]), Vec2::new(s[2], s[3]), Vec2::new(s[4], s[5]));
         let ab = b - a;
         let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
@@ -128,9 +130,9 @@ fn touching(walls: &Walls, p: Vec3) -> Option<(Vec2, (Vec2, Vec2))> {
         if (p - a).dot(n) < 0.0 || d * 1000.0 > CONTACT || d == 0.0 || best.is_some_and(|b| b.0 <= d) {
             continue;
         }
-        best = Some((d, to / d, (a, n)));
+        best = Some((d, to / d, (a, n), k));
     }
-    best.map(|b| (b.1, b.2))
+    best.map(|b| (b.1, b.2, b.3))
 }
 
 /// The wall's side to a fighter facing `yaw` (0 = +z) with the wall `w` away: behind, in front, then its sides.
@@ -154,9 +156,11 @@ impl Fighter {
     /// A Tekken 4 arena's wall, after the hit pass (`struck`: a hit, not a block, landed on it this frame): a reaction
     /// in its window that touches a wall plays the wall's reaction, laid from where it stands (`at`: the fight's frame,
     /// for the log). `clip_root`: a clip's
-    /// root at a frame (game units, the clip's axes).
-    pub(crate) fn t4_wall(&mut self, walls: &Walls, struck: bool, at: u64, clip_root: &dyn Fn(&str, u32) -> Option<Vec3>) {
+    /// root at a frame (game units, the clip's axes). `damage`: the hit's, `gone`: the segments of broken objects. The
+    /// segment a reaction started against, its frame and the hit's damage.
+    pub(crate) fn t4_wall(&mut self, walls: &Walls, struck: bool, damage: i32, gone: &dyn Fn(usize) -> bool, at: u64, clip_root: &dyn Fn(&str, u32) -> Option<Vec3>) -> Option<(usize, u32, i32)> {
         if struck {
+            self.t4wall.damage = damage;
             // (struck in a wall reaction: the hit's reaction takes over from where it stands)
             if self.t4wall.hit.take().is_some() {
                 self.position += Vec3::new(self.offset.x, 0.0, self.offset.z);
@@ -164,11 +168,11 @@ impl Fighter {
             }
             self.t4wall.since = Some(0);
         }
-        let Some(since) = self.t4wall.since.map(|s| s + 1) else { return };
+        let since = self.t4wall.since.map(|s| s + 1)?;
         self.t4wall.since = (since <= 25 && !self.locked && self.t4wall.hit.is_none()).then_some(since);
-        let Some(kind) = kind(self.air.is_some(), self.pushback.is_some(), since).filter(|_| self.t4wall.since.is_some()) else { return };
+        let kind = kind(self.air.is_some(), self.pushback.is_some(), since).filter(|_| self.t4wall.since.is_some())?;
         let root = self.root();
-        let Some((w, wall)) = touching(walls, root) else { return };
+        let (w, wall, segment) = touching(walls, root, gone)?;
         let side = side(self.yaw, w);
         // (an airborne one laid so its clip's wall is the wall: Tekken 4 turns the motion's way to the wall, 0x8074)
         let along = w.x.datan2(w.y) - side.wall.x.datan2(side.wall.y);
@@ -180,10 +184,11 @@ impl Fighter {
         log::info!("wall {kind:?}: {} at {:.0} {:.0} (reaction frame {since}, fight frame {at})", name(motion), root.x, root.z);
         let start = clip_root(name(motion), 0).unwrap_or_default();
         let hit = WallHit { motion, frame: 0, anchor: root - turned(start, turn), turn, then, wall };
-        self.t4wall = State { since: None, hit: Some(hit) };
+        self.t4wall = State { since: None, hit: Some(hit), damage: self.t4wall.damage };
         (self.yaw, self.root_yaw) = (turn, turn);
         (self.air, self.pushback, self.queued) = (None, None, None);
         self.place_on_wall(clip_root);
+        Some((segment, since, self.t4wall.damage))
     }
 
     /// One frame of a wall reaction (its moves held meanwhile); false when none plays.
@@ -304,14 +309,14 @@ mod tests {
     #[test]
     fn a_wall_behind_is_touched_and_its_side_is_behind() {
         let walls = Walls { origin: [0.0; 2], cell: 1.0, size: [0, 0], rows: vec![], segments: vec![[-5.0, -0.3, 5.0, -0.3, 0.0, 1.0]] };
-        let (w, _) = touching(&walls, Vec3::ZERO).expect("touching");
+        let (w, _, _) = touching(&walls, Vec3::ZERO, &|_| false).expect("touching");
         assert!((w - Vec2::new(0.0, -1.0)).length() < 1e-6);
         assert_eq!(side(0.0, w).hit, 672);
         // in front, then the sides
         assert_eq!(side(std::f32::consts::PI, w).hit, 675);
-        assert!(touching(&walls, Vec3::new(0.0, 0.0, 500.0)).is_none(), "0.8 m off: not touching");
-        assert!(touching(&walls, Vec3::new(0.0, 0.0, 350.0)).is_some(), "0.65 m off: touching");
-        assert!(touching(&walls, Vec3::new(0.0, 0.0, -400.0)).is_none(), "behind the wall: not its free side");
+        assert!(touching(&walls, Vec3::new(0.0, 0.0, 500.0), &|_| false).is_none(), "0.8 m off: not touching");
+        assert!(touching(&walls, Vec3::new(0.0, 0.0, 350.0), &|_| false).is_some(), "0.65 m off: touching");
+        assert!(touching(&walls, Vec3::new(0.0, 0.0, -400.0), &|_| false).is_none(), "behind the wall: not its free side");
     }
 
     /// A person behind a wall pushes no one before it (the crowd behind Tekken 4's walls); one before it still does.

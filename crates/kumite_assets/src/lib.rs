@@ -745,6 +745,9 @@ pub struct Mesh {
     /// material extras `ps2_frames`, `ps2_fps`; the game uploads one picture at a time over the texture), whatever
     /// moves it.
     pub frames: Option<(usize, u32)>,
+    /// A Tekken 4 node's a breakable object's script shows or hides: its id (node extras `ps2_brk`; drawn while
+    /// `kumite_sim::breaks::Breaks::shown`).
+    pub brk: Option<u32>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1096,6 +1099,9 @@ pub struct Stage {
     /// ... and all its wall quads whole for Tekken 4's own rules (scene extras `t4_quads`, mm): the four corners x, y, z
     /// in order, then the outward normal x, y, z.
     pub t4_quads: Vec<[f32; 15]>,
+    /// ... and its breakable objects (scene extras `t4_breaks`: `kumite_sim::breaks::Breaks::from_pack`), Null when it
+    /// has none.
+    pub t4_breaks: serde_json::Value,
 }
 
 /// A Tekken 4 arena's still solid meshes' free-standing pieces, a metre tall or more on a footprint of 2 m or less
@@ -1104,7 +1110,7 @@ pub struct Stage {
 /// `Scene::ghosts`). Pieces: triangles sharing corners (to the mm). Their count.
 fn split_pieces(sky: &mut Vec<Mesh>) -> usize {
     let mut pieces = vec![];
-    for m in sky.iter_mut().filter(|m| m.blend == 0 && m.motion.is_none() && m.fade.is_none() && m.frames.is_none()) {
+    for m in sky.iter_mut().filter(|m| m.blend == 0 && m.motion.is_none() && m.fade.is_none() && m.frames.is_none() && m.brk.is_none()) {
         let tris: Vec<[u32; 3]> = m.indices.as_chunks::<3>().0.iter().copied().filter(|t| t.iter().all(|&i| (i as usize) < m.vertices.len())).collect();
         // (each corner's place, mm, its piece by union-find)
         let mut ids: HashMap<[i32; 3], usize> = HashMap::new();
@@ -1356,7 +1362,7 @@ impl Stage {
                     Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
-                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames });
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None });
             }
             Ok(out)
         };
@@ -1403,6 +1409,7 @@ impl Stage {
             t4_cam: vec![],
             t4_walls: vec![],
             t4_quads: vec![],
+            t4_breaks: serde_json::Value::Null,
         };
         for t in doc.textures() {
             let s = t.sampler();
@@ -1517,6 +1524,7 @@ impl Stage {
                 }
             }
             st.t4_walls = (v["t4_walls"].as_array().into_iter().flatten()).filter_map(|w| w.as_array().filter(|a| a.len() == 6).map(|a| std::array::from_fn(|k| a.get(k).map_or(0.0, f)))).collect();
+            st.t4_breaks = v["t4_breaks"].clone();
             st.t4_quads = (v["t4_quads"].as_array().into_iter().flatten()).filter_map(|w| w.as_array().filter(|a| a.len() == 15).map(|a| std::array::from_fn(|k| a.get(k).map_or(0.0, f)))).collect();
             st.camera_walls = grid(&v["camera_walls"]).or_else(|| st.walls.clone());
             st.floor_shading =
@@ -1705,6 +1713,8 @@ impl Stage {
             let (translations, rotations) = keys.remove(&n.index()).unwrap_or_default();
             let face = ex["ps2_billboard"] == true;
             let moving = moving || face || !translations.is_empty() || !rotations.is_empty();
+            // (a node a breakable object's script shows or hides)
+            let brk = ex["ps2_brk"].as_u64().and_then(|v| u32::try_from(v).ok());
             let under = under || ex["ps2_underlay"] == true;
             // (its fades, `ps2_fx`, in the arena's place: the placing root's turn and shift)
             let fx = &ex["ps2_fx"];
@@ -1765,6 +1775,7 @@ impl Stage {
                 }
                 let moving = moving || fading;
                 for mesh in &mut meshes {
+                    mesh.brk = brk;
                     // (an underlay: an opaque one drawn first without depth (8, 7 once its picture is made opaque), a
                     // blended one 50 cm lower, under the floors it fills in for)
                     if under && mesh.blend == 5 {

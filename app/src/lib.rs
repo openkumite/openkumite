@@ -154,6 +154,12 @@ struct Scene {
     ghosts: Vec<Ghost>,
     /// The fighters' hips as they were last drawn (m, in the arena's axes: what a node's ghost fade, 0x1816EC, sees).
     fighters: Vec<glam::Vec3>,
+    /// A Tekken 4 arena's breakable objects as the pack has them (`t4_breaks`), the `sky` meshes of the nodes their
+    /// scripts show and hide (node id, a still one's vertices, folded away now) and the node ids hidden now
+    /// (`kumite_sim::breaks::Breaks::hidden`).
+    t4_breaks: serde_json::Value,
+    brk: HashMap<usize, (u32, usize, Option<Vec<StaticVertex>>, bool)>,
+    broken: std::collections::BTreeSet<u32>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -990,6 +996,24 @@ impl Scene {
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
     fn animate(&mut self, r: &Renderer) {
         let frame = self.frame;
+        // (a breakable object's node its script hid: folded to a point; shown again: a still one's vertices back, a
+        // moving one's from its next step (a fade's sent again))
+        for (&k, (id, n, still, folded)) in &mut self.brk {
+            let hide = self.broken.contains(id);
+            if hide == *folded {
+                continue;
+            }
+            *folded = hide;
+            let Some(mesh) = self.sky.get_mut(k) else { continue };
+            match still {
+                Some(v) if !hide => r.move_mesh(mesh, v),
+                _ if hide => r.move_mesh(mesh, &vec![StaticVertex { pos: [0.0; 3], uv: [0.0; 2], color: [0.0; 4], cell: [0.0; 4], normal: [0.0; 4] }; *n]),
+                _ => {}
+            }
+            if let Some(MovingKind::Fade { shown, .. }) = self.moving.iter_mut().find(|m| m.mesh == k).map(|m| &mut m.kind) {
+                *shown = None;
+            }
+        }
         // (the camera's turn about y: what King's clouds turn from)
         let inv = self.view_proj.inverse();
         let to = inv.project_point3(glam::Vec3::Z) - inv.project_point3(glam::Vec3::ZERO);
@@ -1010,6 +1034,9 @@ impl Scene {
             }
         }
         for m in &mut self.moving {
+            if self.brk.get(&m.mesh).is_some_and(|b| b.3) {
+                continue;
+            }
             let Some(mesh) = self.sky.get_mut(m.mesh) else { continue };
             match &mut m.kind {
                 MovingKind::Spin { vertices, pivot, axis, rate, period } => {
@@ -1192,6 +1219,7 @@ impl App {
         let practice = self.roster.ttt.is_some() && setup.as_ref().is_some_and(|s| s.mode == Mode::Practice);
         let mut scene = self.stage_scene_with(r, stage, hidden, practice, &|p| p);
         game.fight.walls = scene.walls.clone();
+        game.fight.breaks = kumite_sim::breaks::Breaks::from_pack(&scene.t4_breaks);
         game.fight.floor = scene.floor.clone();
         game.ground = scene.ground.clone();
         scene.models = skinned_models(r, &game);
@@ -1796,6 +1824,9 @@ impl App {
             moving: vec![],
             ghosts: vec![],
             fighters: vec![],
+            t4_breaks: serde_json::Value::Null,
+            brk: HashMap::new(),
+            broken: Default::default(),
             channels: vec![],
             frame: 0,
             ko: None,
@@ -1944,7 +1975,7 @@ impl App {
                 // (a Tekken 4 arena's solid still meshes of no node standing up (their box 0.3 m tall or more), each with
                 // its ghost, hidden: the room's shells around the fighters are left out where they show (`Scene::ghosts`))
                 if ttt::t4_file(stage).is_some() {
-                    for (k, m) in st.sky.iter().enumerate().filter(|(_, m)| m.blend == 0 && m.motion.is_none() && m.fade.is_none()) {
+                    for (k, m) in st.sky.iter().enumerate().filter(|(_, m)| m.blend == 0 && m.motion.is_none() && m.fade.is_none() && m.brk.is_none()) {
                         let used = m.indices.iter().filter_map(|&i| m.vertices.get(i as usize)).map(|v| glam::Vec3::from(v.pos));
                         let bounds = used.fold([glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)], |[lo, hi], p| [lo.min(p), hi.max(p)]);
                         if bounds[1].y - bounds[0].y < 0.3 {
@@ -1981,6 +2012,10 @@ impl App {
                     Some(Moving { mesh, kind })
                 };
                 scene.moving = st.sky.iter().enumerate().filter_map(moving).collect();
+                // (the breakable objects' nodes, those of `hidden` folded away till a script shows them)
+                scene.brk = (st.sky.iter().enumerate()).filter_map(|(k, m)| Some((k, (m.brk?, m.vertices.len(), (m.motion.is_none() && m.fade.is_none()).then(|| conv(m)), false)))).collect();
+                scene.broken = kumite_sim::breaks::Breaks::from_pack(&st.t4_breaks).hidden().collect();
+                scene.t4_breaks = st.t4_breaks.clone();
                 // (a Tekken 4 flipbook, however it moves: its pictures in turn)
                 let flips = st.sky.iter().enumerate().filter_map(|(mesh, m)| {
                     let (frames, step) = m.frames?;
@@ -5103,6 +5138,7 @@ impl App {
             for &(kind, at, out) in &scene.t4_emitters {
                 fight.effects.start(kind, at * kumite_game::UNITS, out);
             }
+            fight.set_breaks(kumite_sim::breaks::Breaks::from_pack(&scene.t4_breaks));
             fight.set_stage(stage - ttt::T4_ARENA);
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
@@ -7322,6 +7358,12 @@ impl App {
             s.view_proj = cam.projection(r.aspect()) * cam.view() * glam::Mat4::from_translation(s.arena);
             s.place_people(r, s.arena, hud, people_cut);
             // (what a Tekken 4 node's ghost fade sees: the hips, 0x2C75D0; another game's fighters' 1 m over the root)
+            // (the breakable objects' nodes hidden now: Tekken 4's fight's scripts)
+            match (self.fight.as_ref(), self.t4.as_ref()) {
+                (Some(f), _) => s.broken = f.bout.game.fight.breaks.hidden().collect(),
+                (None, Some(run)) => s.broken = run.fight.breaks().hidden().collect(),
+                _ => {}
+            }
             s.fighters = match (self.fight.as_ref(), self.t4.as_ref()) {
                 (Some(f), _) => (0..2).map(|i| f.bout.game.display.map_or(f.bout.game.fight.fighters[i].root(), |d| d[i].root) / kumite_game::UNITS + glam::Vec3::Y - s.arena).collect(),
                 (None, Some(run)) => run.fight.hips().into_iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, p)| p - s.arena).collect(),

@@ -526,6 +526,7 @@ impl T4Fight {
         fight.camera_events = self.camera_events.clone();
         fight.practice_camera();
         fight.set_walls(self.walls.clone());
+        fight.set_breaks(self.fight.breaks.clone());
         (self.fight, self.phase, self.practice) = (fight, Phase::Fight, true);
     }
 
@@ -631,6 +632,7 @@ impl T4Fight {
         let l = [&*self.lists[0], &*self.lists[1]];
         let mut f = Fight::new(l, at, facing, dist, true);
         f.set_walls(self.walls.clone());
+        f.set_breaks(self.fight.breaks.clone());
         f.practice_camera();
         f.camera_events = self.camera_events.clone();
         // (rand() runs on through the rounds; a new CPU's from the outcomes' seed)
@@ -681,6 +683,17 @@ impl T4Fight {
     pub fn set_walls(&mut self, walls: Arc<[kumite_sim::t4::Wall]>) {
         self.fight.set_walls(walls.clone());
         self.walls = walls;
+    }
+
+    /// The arena's breakable objects (the pack's `t4_breaks`), whole: as each round leaves them for the next (PCSX2,
+    /// VS: a broken column stays broken in round 2).
+    pub fn set_breaks(&mut self, breaks: kumite_sim::breaks::Breaks) {
+        self.fight.set_breaks(breaks);
+    }
+
+    /// The breakable objects as the fight shown has them.
+    pub fn breaks(&self) -> &kumite_sim::breaks::Breaks {
+        &self.shown().breaks
     }
 
     /// The list side `k` plays now (its own, or its opponent's lent to it).
@@ -1139,6 +1152,12 @@ impl T4Fight {
                 let facing = f32::from(f.facing) * std::f32::consts::TAU / 65536.0;
                 let wind = self.wind.at(toes[0].x, toes[0].z, 1.0);
                 self.effects.feet(k, toes, under.map(|u| u.0), under.map(|u| u.1), facing, wind, self.stage);
+            }
+            // the breakable objects' effects (0x20D9E0: under 100 the particles at the record's place, along its z)
+            // shortcut: the debris models and their sounds (100 and over, 0x23FA80) are left out; upgrade with them
+            let fx: Vec<([f32; 3], [f32; 3], u32)> = (self.shown().breaks.fx.iter()).filter_map(|&(k, kind)| self.shown().breaks.records.get(k).map(|r| (r.at, r.z, kind))).collect();
+            for (at, z, kind) in fx.into_iter().filter(|f| f.2 < 100) {
+                self.effects.spawn(kind as usize, Vec3::from(at), z.map(|v| (v * 1000.0) as i32), 0.0);
             }
             self.sparked = count;
         }
@@ -2269,6 +2288,35 @@ mod tests {
             seen.push((f.damage, f.lines[0]));
         }
         assert_eq!(seen[23], ((6, 120), 119), "record 24: {:?}", &seen[20..]);
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: Shinjuku's phone booth (POS record 2) breaks as PCSX2's does: Lei's hits throw
+    /// Steve into it (practice, Steve's back to its glass: PCSX2 Shinjuku x -6650, z -1700), its waits spent crack its
+    /// glass (node 204 shown, 203 hidden), then break it whole (its nodes hidden) and take its walls away; the other
+    /// booths stay whole.
+    #[test]
+    fn a_phone_booth_cracks_then_breaks() {
+        let Some(root) = pack() else { return };
+        let stage = kumite_assets::Stage::load(&root.join("t4/stage_04.glb")).unwrap();
+        let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
+        f.set_walls(stage.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        f.set_breaks(kumite_sim::breaks::Breaks::from_pack(&stage.t4_breaks));
+        let walls = f.fight.p[0].walls_len();
+        assert_eq!((f.breaks().records.len(), f.breaks().shown(204), f.breaks().shown(203)), (5, false, true));
+        f.practice(Some(Start { root: [1877.9, -1865.8], facing: 24554, frame: 1, hips: [2622.0, -2606.7], camera: None, frame2: 0 }));
+        let pads = crate::parse_script("1*2,n*20,1*2,n*20,2*2,n*20,4*3,n*40,1+2*3,n*60,3+4*3,n*60,4*3,n*40").unwrap();
+        let mut cracked = None;
+        for (t, p) in pads.iter().enumerate() {
+            f.step([*p, Pad::default()]);
+            if cracked.is_none() && f.breaks().shown(204) {
+                cracked = Some(t);
+            }
+        }
+        let b = f.breaks();
+        assert!(cracked.is_some_and(|t| t < 160) && !b.shown(203), "cracked at {cracked:?}");
+        assert!(b.ended(1) && !b.shown(204) && !b.shown(201), "broken whole");
+        assert!((0..5).filter(|&k| k != 1).all(|k| !b.ended(k)), "the others whole");
+        assert_eq!(f.fight.p[0].walls_len(), walls - 4, "its four quads out of the walls");
     }
 
     /// PRACTICE's mark (0x24E970): the ring at 1.2 by frame 2 and gone by 60, the burst at 2.4, the label at half alpha
