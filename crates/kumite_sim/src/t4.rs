@@ -4120,6 +4120,7 @@ impl EventCamera {
                 let (x, z) = (if self.flags & 0x100 != 0 { -g(0) } else { g(0) }, if self.flags & 0x200 != 0 { -g(2) } else { g(2) });
                 [self.base[0] + x * cs - z * sn, self.base[1] + g(1), self.base[2] + x * sn + z * cs]
             };
+            let was = (self.place, self.at, self.fov);
             self.place = at_base(&v[0..3]);
             let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
             let between = || {
@@ -4134,6 +4135,11 @@ impl EventCamera {
                 at_base(&v[3..6])
             };
             self.fov = f32::from(v[6]) * 0.95 * 0.01;
+            // (then eased a tenth of the way from where it stood, its distance kept: 0x21E320) [V PCSX2 hei43, slot +0x60 /
+            // +0x70 within 0.01 mm]
+            if self.frames > 0 {
+                (self.place, self.at, self.fov) = blend(was, (self.place, self.at, self.fov), 0.1);
+            }
             let mut share = 1.0 - f32::from(v[7]) * 0.000_125;
             // (0x219710: on its first frame with the thrower's count past 1, a camera looking the fight camera's way
             // (+0x20) eases in over 60 frames)
