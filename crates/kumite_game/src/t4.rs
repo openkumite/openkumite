@@ -774,7 +774,7 @@ impl T4Fight {
         let to_model = place.inverse() * Mat4::from_scale(Vec3::splat(1.0 / crate::UNITS)) * Mat4::from_translation(Vec3::Y * y);
         let old = pose.clone();
         let mut ruled = vec![false; pose.len()];
-        for (&n, m) in self.bones[k].iter().zip(f.mats().iter().skip(1)) {
+        for (&n, m) in self.bones[k].iter().zip(f.drawn_mats(self.list(k)).iter().skip(1)) {
             if let (Some(p), Some(r)) = (pose.get_mut(n), ruled.get_mut(n)) {
                 (*p, *r) = (to_model * Mat4::from_cols_array_2d(m), true);
             }
@@ -2409,6 +2409,36 @@ mod tests {
         }
         let at = hit.expect("the jab hits");
         assert!((at[0] + 17464).abs() <= 5 && (at[1] - 1366).abs() <= 2 && (at[2] - 5962).abs() <= 5, "{at:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: the same jab as drawn: the arm reaches its aim too (0x186D78 on upper and lower
+    /// arm), the hand 30-45 mm over the rules' pose at the hit as PCSX2's (t4fx16 s60_hit), the other limbs as posed.
+    #[test]
+    fn the_jabs_drawn_hand_is_aimed_up() {
+        let Some(root) = pack() else { return };
+        let start = Start {
+            root: [-16307.5, 5705.2],
+            facing: 50379,
+            frame: 70,
+            hips: [-17311.7, 6012.9],
+            camera: Some(([-16871.1, 1000.1, 1859.8], [-16791.0, 1026.2, 5858.9], 32977, 68)),
+            frame2: 80,
+            rise: 0.0,
+        };
+        let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
+        f.practice(Some(start));
+        for t in 0..30 {
+            let p1 = Pad { buttons: u8::from((11..14).contains(&t)), ..Default::default() };
+            f.step([p1, Pad::default()]);
+            if f.fight.p[1].sparks.iter().any(|s| s.kind == 0) {
+                break;
+            }
+        }
+        let p = &f.fight.p[0];
+        let (posed, drawn) = (p.mats(), p.drawn_mats(f.list(0)));
+        let rise = |k: usize| drawn[k][3][1] - posed[k][3][1];
+        assert!([8, 12].iter().any(|&k| (25.0..50.0).contains(&rise(k))), "{:?}", [rise(8), rise(12)]);
+        assert!([16, 20].iter().all(|&k| rise(k).abs() < 1e-3), "{:?}", [rise(16), rise(20)]);
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's Underground state (t4fx15's sess15 und_guard, GUARD ALL): Christie guards

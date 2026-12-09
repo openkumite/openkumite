@@ -1131,6 +1131,44 @@ impl Fighter {
         &self.mats
     }
 
+    /// The game bones' matrices as drawn: [`Self::mats`] with each limb's attack aim reached by its two bones (0x187808:
+    /// 0x1873B8's end plus the aim, 0x186D78 bending thigh and shin, upper and lower arm; the hand's and foot's turn kept).
+    /// shortcut: the IK's spring and floor offsets are left out, as in [`Self::point`].
+    pub fn drawn_mats(&self, l: &MoveList) -> Vec<M> {
+        let mut parent = vec![None];
+        parent.extend(l.skeleton.iter().enumerate().take(self.mats.len().saturating_sub(1)).map(|(i, b)| Some(b.0.filter(|&p| p < i).map_or(0, |p| p + 1))));
+        let world = self.mats.clone();
+        let local = (0..world.len()).map(|k| parent[k].and_then(|p| world.get(p)).map_or(world[k], |w| mul4(&inverse(w), &world[k]))).collect();
+        let mut bones = Bones { local, world, parent, base: UNIT };
+        let len = |g: usize| l.skeleton.get(g - 1).map_or(0.0, |b| b.1[0]);
+        // (limbs 0-3: the feet under bone 13, bent as legs; the hands under 9 and 5)
+        for (limb, top, up, bend, lens) in [(0, 14, 13, true, (15, 16)), (1, 18, 13, true, (15, 16)), (2, 6, 5, false, (7, 8)), (3, 10, 9, false, (7, 8))] {
+            let aim = self.limb_aim[limb];
+            let end = top + 2;
+            if dot4(aim, aim) < 1.0 || end >= bones.world.len() {
+                continue;
+            }
+            let old = bones.world(end);
+            let target = [old[3][0] + aim[0], old[3][1] + aim[1], old[3][2] + aim[2], 1.0];
+            let (mut a, mut b) = (bones.local(top), bones.local(top + 1));
+            two_bone(&bones.world(up), &mut a, &mut b, target, bend, len(lens.0), len(lens.1));
+            bones.set_local(top, a);
+            bones.set_local(top + 1, b);
+            bones.update(top);
+            bones.update(top + 1);
+            let mut f = bones.local(end);
+            let inv = inverse(&bones.world(top + 1));
+            for (o, r) in f.iter_mut().zip(old).take(3) {
+                *o = apply(&inv, [r[0], r[1], r[2], 0.0]);
+            }
+            bones.set_local(end, f);
+            for k in 0..bones.world.len() {
+                bones.update(k);
+            }
+        }
+        bones.world
+    }
+
     fn bone(&self, g: usize) -> [f32; 3] {
         self.bones.get(g).copied().unwrap_or(self.hips)
     }
