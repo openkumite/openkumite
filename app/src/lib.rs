@@ -2902,6 +2902,7 @@ impl App {
                         if winner == Some(0) || matches!(c.mode, t4front::Mode::Survival | t4front::Mode::Team) {
                             f.add_time(run.fought, winner, run.fight.ended, run.fight.max_health);
                         }
+                        f.count_usage(c.mode, winner, c.rosters);
                         f.after_match(c.mode, winner, c.rosters);
                     }
                     // (CONTINUE? over the lost match: its loser kept on the screen)
