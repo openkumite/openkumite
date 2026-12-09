@@ -2766,9 +2766,10 @@ impl App {
                     };
                     if let Some(c) = &run.choice {
                         // (0x1E8FC8: a won match's time to the total)
-                        // (SURVIVAL: the lost fight's too, PCSX2 t4eng27: TOTAL 00:00:29 after a 6 s win and a 24 s loss)
-                        if winner == Some(0) || c.mode == t4front::Mode::Survival {
-                            f.add_time(run.fought, run.fight.ended[0], run.fight.max_health);
+                        // (SURVIVAL: the lost fight's too, PCSX2 t4eng27: TOTAL 00:00:29 after a 6 s win and a 24 s loss; TEAM
+                        // BATTLE: every battle's, for the winner's health)
+                        if winner == Some(0) || matches!(c.mode, t4front::Mode::Survival | t4front::Mode::Team) {
+                            f.add_time(run.fought, winner, run.fight.ended, run.fight.max_health);
                         }
                         f.after_match(c.mode, winner, c.rosters);
                     }
@@ -5098,11 +5099,11 @@ impl App {
                 }
             }
             fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
-            // (the mode's rounds and full health, P1's carried health: SURVIVAL)
+            // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
                 (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
-                let carry = self.t4front.as_ref().and_then(|f| f.carry());
-                fight.start_health = [carry.unwrap_or(fight.max_health), fight.max_health];
+                let carry = self.t4front.as_ref().map_or([None; 2], |f| f.carry());
+                fight.start_health = carry.map(|h| h.unwrap_or(fight.max_health));
             }
             let models = fight.characters.iter().map(|c| skinned_character(&r, c, usize::MAX, true)).collect();
             log::info!("Tekken 4: {} vs {} on stage {stage}", fight.lists[0].name, fight.lists[1].name);
@@ -7625,7 +7626,9 @@ impl App {
                 // Tekken 4's fight HUD
                 let t4_hud = self.t4.as_ref().and_then(|r| {
                     let f = &r.fight;
-                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins: f.wins, rounds: f.rounds_to_win, practice: f.practice };
+                    // (TEAM BATTLE: a mark a member, lit for each battle won)
+                    let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
+                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
                     Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0)))))
@@ -7635,6 +7638,12 @@ impl App {
                 let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.fought, label));
                 let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
+                // TEAM BATTLE's labels: the frame, whether P1 lost this battle
+                let t4_team = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Team)).map(|r| {
+                    use kumite_game::t4::Phase;
+                    let lost = matches!(r.fight.phase, Phase::Over(Some(1), ..) | Phase::Replay(Some(1), _) | Phase::Result(Some(1), _) | Phase::Won(1));
+                    (r.frame as u32, lost)
+                });
                 // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
                 let t4_survival = self.t4front.as_ref().and_then(|f| f.survival()).zip(self.t4.as_ref()).map(|(n, r)| {
                     use kumite_game::t4::Phase;
@@ -7715,6 +7724,24 @@ impl App {
                                 let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
                                 let mid = 34.0 + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
+                            }
+                        }
+                        // (PCSX2 t4eng27: TEAM BATTLE over P1's bar, P2's side CREDIT 0 and INSERT COIN in turn as the demo's, PLEASE
+                        // WAIT once P1's member is beaten)
+                        if let Some((t, lost)) = t4_team.filter(|_| *shown) {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
+                            let right = if lost {
+                                Some("PLEASE WAIT")
+                            } else {
+                                match t % 120 {
+                                    0..40 => Some("INSERT COIN"),
+                                    60..100 => Some("CREDIT 0"),
+                                    _ => None,
+                                }
+                            };
+                            if let Some(text) = right {
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(486.0), 11.0), 0.52, egui::Color32::WHITE);
                             }
                         }
                         // (PCSX2: CONTINUE? and GAME OVER with PLEASE WAIT, or STORY BATTLE, on P2's side)
