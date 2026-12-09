@@ -10047,10 +10047,16 @@ fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height
     r.set_settings(kumite_render::RenderSettings { scale: 1.0, ..app.graphics.render() });
     app.egui = Some(EguiLayer::new(r.device(), r.overlay_format(), None));
     app.audio = Some(audio::Audio::capture());
-    // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one)
+    // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one, or with `--screen t4`: the
+    // command line's fight, `--practice`, `--start` and the pads too)
     if id == "t4" {
         app.renderer = Some(r);
-        app.start_t4_front()?;
+        let args: Vec<String> = std::env::args().collect();
+        if args.windows(2).any(|w| w == ["--screen", "t4"]) {
+            app.start_t4()?;
+        } else {
+            app.start_t4_front()?;
+        }
         return record_video(app, total, out, width, height, free_cam);
     }
     let Some(entry) = entry else {
