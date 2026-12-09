@@ -673,9 +673,8 @@ struct App {
     /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
     t4_dummy: usize,
     /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,FRAME,X2,Z2`
-    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2[,RISE]]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's
-    /// hips, the fight camera, P2's stance frame and the camera's rise, as a PCSX2 practice state has them in the fight's
-    /// frame.
+    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's hips, the
+    /// fight camera and P2's stance frame, as a PCSX2 practice state has them in the fight's frame.
     t4_practice: bool,
     t4_start: Option<kumite_game::t4::Start>,
     /// `--trace FILE` with `--practice`: a PCSX2 trace's start (t4eng14's ps/placed.py: the area's spots, each side's
@@ -2757,6 +2756,24 @@ impl App {
             // (the scripts run on through the fights as through the front end: a pad a step)
             let sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
             let sp2 = (!self.p2_script.is_empty()).then(|| self.p2_script.remove(0));
+            // TRAINING's drill done: RESULTS 3 s later (PCSX2 t4eng28: the fighters standing, the HUD's counts gone)
+            let drill = self.t4.as_ref().and_then(|r| Some((r.fight.drill.as_ref()?.time?, r.fight.lists[0].roster?, r.won)));
+            if let (Some((time, roster, _)), Some(f)) = (drill.filter(|d| d.2 >= 180), self.t4front.as_mut()) {
+                f.training_done(roster, time);
+                // (RESULTS over the arena: the fight goes on behind it till MODE SELECT)
+                if let Some(r) = self.t4.as_mut() {
+                    r.fight.show_loser = true;
+                }
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                }
+                return;
+            }
+            if drill.is_some() {
+                if let Some(r) = self.t4.as_mut() {
+                    r.won += 1;
+                }
+            }
             // the match won: after its pose, back to the front end's select (PCSX2: VS, 5 s after the WINS)
             let over = self.t4front.is_some() && self.t4.as_ref().is_some_and(|r| r.won > 300);
             if over {
@@ -2811,7 +2828,7 @@ impl App {
             }
             // PRACTICE: START opens its pause menu (FREESTYLE) over the frozen fight; its CHARACTER SELECT leaves for the
             // select, RETURN TO MODE SELECT for MODE SELECT
-            let practice = self.t4.as_ref().is_some_and(|r| r.choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice));
+            let practice = self.t4.as_ref().is_some_and(|r| r.choice.as_ref().map_or(self.t4_practice, |c| matches!(c.mode, t4front::Mode::Practice | t4front::Mode::Training)));
             let p1 = sp1.unwrap_or(pads[0]);
             if practice && self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
                 let action = self.t4front.as_mut().and_then(|f| f.step_pause([p1, pads[1]]));
@@ -2849,7 +2866,7 @@ impl App {
                 };
                 let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (list(r), r.fight.lists[0].roster));
                 if let Some(f) = self.t4front.as_mut() {
-                    f.open_pause(rows, roster);
+                    f.open_pause(rows, roster, self.t4.as_ref().is_some_and(|r| r.fight.drill.is_some()));
                     if let Some(a) = self.audio.as_mut() {
                         f.sounds.iter().for_each(|s| a.sound(s));
                     }
@@ -5093,7 +5110,9 @@ impl App {
                 fight.set_area(spots);
             }
             // (or `--practice`: the fight's at once, PCSX2's practice traces replayed)
-            if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
+            if choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Training) {
+                fight.training();
+            } else if choice.as_ref().map_or(self.t4_practice, |c| c.mode == t4front::Mode::Practice) {
                 match self.t4_trace {
                     Some((spots, frames)) => fight.practice_trace(spots, frames),
                     None => fight.practice(self.t4_start),
@@ -5117,7 +5136,7 @@ impl App {
             let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(&r, &self.assets.root.join(p), true));
             let e = &fight.effects;
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
-            let practice_hud = fight.practice.then(|| t4front::PracticeHud::load(&self.assets.root));
+            let practice_hud = (fight.practice && fight.drill.is_none()).then(|| t4front::PracticeHud::load(&self.assets.root));
             self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, fought: 0, effects, practice_hud });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
@@ -7632,20 +7651,15 @@ impl App {
                     let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some());
-                    Some((
-                        r.hud.as_ref()?,
-                        r.plates,
-                        h,
-                        f.hud_shown() && !demo && !paused,
-                        &f.banners,
-                        r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0), &f.combo, f.said().collect::<Vec<_>>())),
-                    ))
+                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0)))))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
                 let t4_ta = self.t4front.as_ref().and_then(|f| f.time_attack()).zip(self.t4.as_ref()).map(|((st, t, label), r)| (st, t + r.fought, label));
                 let t4_demo = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo)).map(|r| r.frame as u32);
                 let t4_wait = self.t4front.as_ref().and_then(|f| f.continue_label());
+                // (a second pad plugged: PCSX2 t4eng28's TEAM BATTLE shows PRESS P2 START on its side)
+                let t4_p2_pad = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
                 // TEAM BATTLE's labels: the frame, whether P1 lost this battle
                 let t4_team = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Team)).map(|r| {
                     use kumite_game::t4::Phase;
@@ -7666,6 +7680,27 @@ impl App {
                     let won = matches!(r.fight.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_));
                     let n = n + if won { r.fight.wins[0] as usize } else { 0 };
                     (n, after, matches!(r.fight.phase, Phase::Replay(..)), self.t4front.as_ref().and_then(|f| f.survival_rank(n)))
+                });
+                // TRAINING's drill (0x1D4318): the row to do (its number, the drill's rows), the clock (mm:ss:cc from 150
+                // frames on, 0x1E9FC0; 99:59:99 at most) and the row's name and commands (a chain's rows' first: +0x2C's list),
+                // none once done
+                let t4_drill = self.t4.as_ref().and_then(|r| r.fight.drill.as_ref().map(|d| (r, d))).map(|(r, d)| {
+                    let l = &r.fight.lists[0];
+                    let t = &l.training;
+                    let row = |i: u16| l.rows.get(usize::from(i)).map(|w| if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() });
+                    let now = t.at(d.at);
+                    // (PCSX2: TRAINING alone through the intros)
+                    let intro = matches!(r.fight.phase, kumite_game::t4::Phase::Intro(..));
+                    let todo = l.rows.get(usize::from(now)).filter(|_| d.time.is_none() && now != 0 && !intro).map(|w| {
+                        let chain = t.rows.get(usize::from(now)).map(|c| c[0]).filter(|&c| c >= 0 && w.kind != 9);
+                        let first: Vec<String> = chain.into_iter().flat_map(|c| (c as usize..).map(|k| t.at(k)).take_while(|&i| i != 0)).filter_map(row).collect();
+                        let cmd = first.into_iter().chain(row(now)).collect::<Vec<_>>().join(" ");
+                        let n = (d.start..).take_while(|&k| t.at(k) != 0).count();
+                        let f = d.frames.saturating_sub(kumite_game::t4::DRILL_LEAD);
+                        let clock = if f / 3600 >= 100 { "99:59:99".to_string() } else { format!("{:02}:{:02}:{:02}", f / 3600, f / 60 % 60, f % 60 * 100 / 60) };
+                        (d.at - d.start + 1, n, clock, w.name.clone(), cmd)
+                    });
+                    todo
                 });
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
@@ -7690,13 +7725,13 @@ impl App {
                         // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
                         // close around the timer)
                         let v = art::Screen::fit(ctx.content_rect());
-                        if *shown {
+                        // (TRAINING: no bars, names nor clock, PCSX2)
+                        if *shown && t4_drill.is_none() {
                             hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
-                            if let Some((p, damage, marks, lines, combo, said)) = practice {
+                            if let Some((p, damage, marks, lines)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
                                 p.marks(&painter, &v, art, t4_root, marks, project);
                                 p.draw(&painter, &v, art, t4_root, *damage, *lines);
-                                p.combo(&painter, &v, art, t4_root, combo, said);
                             }
                         }
                         let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
@@ -7735,6 +7770,22 @@ impl App {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &big, 23, (Some(mid), 398.0), 0.9, egui::Color32::from_rgba_unmultiplied(160, 200, 205, 200));
                             }
                         }
+                        // (PCSX2 t4eng28: TRAINING where SURVIVAL is; the row's number big and its drill's rows top left, the clock
+                        // top right, the row's box at the bottom; only TRAINING once the drill is done)
+                        if let Some(todo) = &t4_drill {
+                            let v = art::Screen::fit(ctx.content_rect());
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, "TRAINING", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
+                            if let Some((k, n, clock, name, cmd)) = todo {
+                                let grey = egui::Color32::from_rgba_unmultiplied(200, 200, 200, 200);
+                                // (PCSX2: the number's last digit centred at x 93, 44 high; the rest 25 high, centred 40 down)
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &format!("{k:2}"), 23, (Some(93.0 - 27.0 * 1.55 / 2.0), 46.5), 1.55, grey);
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &format!("/{n}"), 23, (Some(164.0), 40.5), 1.0, grey);
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, clock, 23, (Some(486.0), 40.5), 1.0, grey);
+                                if let Some(f) = self.t4front.as_ref() {
+                                    f.draw_drill(&painter, &v, art, name, cmd);
+                                }
+                            }
+                        }
                         // (PCSX2 t4eng27: TEAM BATTLE over P1's bar, P2's side CREDIT 0 and INSERT COIN in turn as the demo's, PLEASE
                         // WAIT once P1's member is beaten)
                         if let Some((t, lost)) = t4_team.filter(|_| *shown) {
@@ -7742,6 +7793,8 @@ impl App {
                             t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
                             let right = if lost {
                                 Some("PLEASE WAIT")
+                            } else if t4_p2_pad {
+                                Some("PRESS P2 START")
                             } else {
                                 match t % 120 {
                                     0..40 => Some("INSERT COIN"),
@@ -11066,7 +11119,6 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
                     _ => None,
                 },
                 frame2: cam.get(8).map_or(0, |&f| f as u32),
-                rise: cam.get(9).copied().unwrap_or(0.0),
             }),
             _ => None,
         }),

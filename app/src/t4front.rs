@@ -85,6 +85,8 @@ struct Assets {
     survival: Layout,
     /// TEAM BATTLE's select and its RESULTS page (Europe's file 1394).
     team: Layout,
+    /// TRAINING's select and RESULTS (Europe's file 1397).
+    training: Layout,
     /// THEATER (Europe's file 1402, NTSC 1113).
     theater: Layout,
     /// PRACTICE's pause menu (Europe's file 1401, FREESTYLE) and its help lines (file 11).
@@ -115,44 +117,6 @@ impl Layout {
 /// The 640 x 448 screen's point on the window.
 fn at(v: &art::Screen, x: f32, y: f32) -> Pos2 {
     v.pos(x * art::SCREEN_W / 640.0, y * art::SCREEN_H / 448.0)
-}
-
-/// Text `msg` in the help font `f` (front.json's `font`: font 6, 0x234CA8 / 0x2350E0's pen, colour 7, 20-pixel lines)
-/// from the pen (x0, y0) at `alpha`; `icon` draws an icon 0xF0 xx at the pen and gives its advance.
-#[allow(clippy::too_many_arguments)]
-fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f: &Value, msg: &str, (x0, y0): (f32, f32), alpha: f32, mut icon: impl FnMut(u32, f32, f32) -> f32) {
-    let Some(image) = f["image"].as_str() else { return };
-    let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
-    let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
-    let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
-    let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
-    let mut y = y0;
-    for line in msg.split('\n') {
-        let mut x = x0;
-        let cs: Vec<u32> = line.chars().map(u32::from).collect();
-        let mut i = 0;
-        while i < cs.len() {
-            let c = cs[i];
-            i += 1;
-            if c == 0xF0 {
-                let code = cs.get(i).copied().unwrap_or(0);
-                i += 1;
-                x += icon(code, x, y);
-                continue;
-            }
-            if c == 0x20 || c == 0x03 {
-                x += 8.0;
-                continue;
-            }
-            let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
-            let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
-            let yo = num(&f["yoff"][c as usize]);
-            let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
-            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
-            x += num(&f["advance"][c as usize]);
-        }
-        y += num(&f["line_pitch"]).max(20.0);
-    }
 }
 
 /// A quad of picture `file` (`size` texels) at the corners `q` (top left, top right, bottom left, bottom right, 640 x 448),
@@ -368,42 +332,13 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
-/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line, WALL HIT, the
-/// combo's line and the move names (in the help font, front.json's `font`).
-/// shortcut: its other lines (+0x294's modes, the command's) are left out; upgrade with 0x24E120's rest
-pub struct PracticeHud(Layout, Value, std::path::PathBuf);
+/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line and WALL HIT.
+/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
+pub struct PracticeHud(Layout);
 
 impl PracticeHud {
     pub fn load(root: &Path) -> Self {
-        let front: Value = kumite_sim::data::load(&root.join("t4/front/front.json")).unwrap_or_default();
-        Self(Layout::load(root, "t4/front/practice_hud.json"), front["font"].clone(), root.to_path_buf())
-    }
-
-    /// The combo's line while it shows (0x24E120 with +0x2EC): from 2 hits the hits' digits (nodes 180, 181: units first,
-    /// the tens while what is left is not 0) and HITS (182), then the damage's (190-192) and DAMAGE (193), each digit a
-    /// picture of the offscreen strip 300-309 (0x1CE8A50). P1's move names (0x1AAD98): its rows' names in the help font
-    /// from the pen (50, 328 - (120 - frames left) / 2), alpha (frames left - 1) x 254 / 120 within 127 of 128.
-    pub fn combo(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, combo: &kumite_sim::t4::Combo, said: &[(u32, &str)]) {
-        let l = &self.0;
-        if combo.frames > 0 {
-            let (hits, damage) = combo.shown;
-            let lines: &[(i32, u32, i32, usize)] = if hits >= 2 { &[(180, hits, 182, 2), (190, damage, 193, 3)] } else { &[(190, damage, 193, 3)] };
-            for &(first, mut n, word, digits) in lines {
-                for k in 0..digits {
-                    if k == 0 || n != 0 {
-                        let image = l.nodes.get(&(300 + (n % 10) as i32)).map(|d| d.image);
-                        sprite(painter, v, art, root, l, first + k as i32, Look { image, ..Look::default() });
-                    }
-                    n /= 10;
-                }
-                sprite(painter, v, art, root, l, word, Look::default());
-            }
-        }
-        for &(n, name) in said {
-            let y = (328 - (120 - n as i32) / 2) as f32;
-            let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
-            font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, |_, _, _| 0.0);
-        }
+        Self(Layout::load(root, "t4/front/practice_hud.json"))
     }
 
     /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
@@ -508,6 +443,10 @@ const RESULTS_BAR: [f32; 4] = [0.25, 0.5, 0.25, 0.5];
 /// TEAM BATTLE's select and RESULTS (by eye on PCSX2: its smoke and bar brown).
 const TEAM_SMOKE: [f32; 4] = [0.44, 0.35, 0.29, 0.5];
 const TEAM_BAR: [f32; 4] = [0.51, 0.26, 0.17, 0.5];
+/// TRAINING's RESULTS bar (PCSX2 t4eng28: purple).
+const TRAINING_BAR: [f32; 4] = [0.36, 0.25, 0.55, 0.5];
+/// TRAINING's RESULTS initials' blue (PCSX2, by eye).
+const INITIALS_BLUE: [f32; 4] = [0.2, 0.2, 0.9, 0.5];
 /// TEAM BATTLE's blue (its PLAYERS ON TEAM line, the layout's nodes 1200 / 1202).
 const TEAM_BLUE: [f32; 4] = [0.0, 0.38, 0.78, 0.5];
 
@@ -526,6 +465,8 @@ pub enum Mode {
     Survival,
     /// TEAM BATTLE (0x2A9878 = 4): P1's team of 1-8 against the CPU's as many, one round a battle, the winner staying.
     Team,
+    /// TRAINING (0x2A9878 = 8): PRACTICE's select and dummy, P1 doing its drill's COMMAND LIST rows against the clock.
+    Training,
     /// The attract demo: the CPU on both sides.
     Demo,
 }
@@ -543,6 +484,8 @@ impl Mode {
         let percent = match self {
             Mode::Survival => 112,
             Mode::Team => 136,
+            // (PCSX2 t4eng28: 264)
+            Mode::Training => 160,
             _ => 100,
         };
         kumite_sim::t4::HEALTH * percent / 100
@@ -586,6 +529,16 @@ pub fn survival_carry(health: i32, full: i32, frames: u32) -> i32 {
         return health;
     }
     (health + full * B[k] / 256).min(full)
+}
+
+/// The winner's health carried into TEAM BATTLE's next battle (0x1973C0): its health + full / 256 x 0x30AB28's by
+/// health x 8 / full, at most full (PCSX2 t4eng28: 150 of 224 into battle 2 as 164).
+pub fn team_carry(health: i32, full: i32) -> i32 {
+    const A: [i32; 8] = [64, 51, 41, 32, 23, 16, 16, 16];
+    if health <= 0 || full <= 0 {
+        return health;
+    }
+    (health + full * A[(health * 8 / full).min(7) as usize] / 256).min(full)
 }
 
 /// A place in the records as the HUD writes it (0x2BD6D0's strings: " 1ST", " 2ND", .., "20TH").
@@ -771,6 +724,15 @@ enum Screen {
         place: Option<usize>,
         frame: u32,
     },
+    /// TRAINING's drill done: RESULTS (file 1397's page below its select), its character's four best times, a placed one's
+    /// name entry, till START.
+    TrainingResults {
+        player: usize,
+        time: u32,
+        place: Option<usize>,
+        entry: Option<Entry>,
+        frame: u32,
+    },
     /// TEAM BATTLE over: RESULTS (file 1394's page below its select), each team and each battle, till START.
     TeamResults {
         teams: [Vec<usize>; 2],
@@ -783,6 +745,23 @@ enum Screen {
         over: Option<u32>,
     },
 }
+
+/// A record's name entry (PCSX2 t4eng28, TRAINING's RESULTS): three letters, each from A, left / right through the
+/// alphabet, a button setting it; the count (30 s) ends it as it stands.
+/// shortcut: the alphabet's symbols past Z and the count's start are by eye; upgrade from 0x1FC230.
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    letters: Vec<u8>,
+    left: u32,
+}
+
+/// The name entry's count (PCSX2 t4eng28: 31 shown as it opens).
+const ENTRY_FRAMES: u32 = 31 * 60;
+/// Each character block's three letters (TIME ATTACK's and TRAINING's fresh records, PCSX2: PAU, LAW, KIN .. KAZ).
+const INITIALS: [&str; 19] = ["PAU", "LAW", "LEI", "KIN", "YOS", "NIN", "HWO", "XIA", "CHR", "JIN", "JUL", "KUM", "BRY", "HEI", "KAZ", "VIO", "STE", "MAR", "COM"];
+/// TRAINING's records a character (PCSX2 t4eng28: four, a fresh one 03:00:00).
+const TRAINING_RECORDS: usize = 4;
+const TRAINING_FRESH: u32 = 3 * 3600;
 
 /// What the front end chose: the mode, each side's fighter (the pack's number) and costume button, the arena's id.
 pub struct Choice {
@@ -812,6 +791,8 @@ pub struct Progress {
     pub movies: u32,
     /// SURVIVAL's records (0x36FED0: each character block's best 20 runs' wins, best first), the blocks run so far.
     pub survival: Vec<(u32, u32)>,
+    /// TRAINING's records: each character block's fastest drills (frames, name), fastest first, the blocks done so far.
+    pub training: Vec<(u32, u32, String)>,
 }
 
 /// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
@@ -842,6 +823,34 @@ impl Progress {
         self.survival.retain(|r| r.0 != b);
         self.survival.extend(list.into_iter().map(|w| (b, w)));
         Some(place)
+    }
+
+    /// `roster`'s TRAINING records (a fresh one 03:00:00 by its block's initials).
+    fn training_of(&self, roster: usize) -> Vec<(u32, String)> {
+        let b = BLOCK.get(roster).copied().unwrap_or(0);
+        let fresh = (TRAINING_FRESH, INITIALS.get(b as usize).copied().unwrap_or("AAA").to_string());
+        self.training.iter().filter(|r| r.0 == b).map(|r| (r.1, r.2.clone())).chain(std::iter::repeat(fresh)).take(TRAINING_RECORDS).collect()
+    }
+
+    /// A drill done by `roster` in `frames`: its place among its four fastest, put there unnamed, if one.
+    pub fn training_record(&mut self, roster: usize, frames: u32) -> Option<usize> {
+        let b = *BLOCK.get(roster)?;
+        let mut list = self.training_of(roster);
+        let place = list.iter().position(|r| frames < r.0)?;
+        list.insert(place, (frames, String::new()));
+        list.truncate(TRAINING_RECORDS);
+        self.training.retain(|r| r.0 != b);
+        self.training.extend(list.into_iter().map(|(f, n)| (b, f, n)));
+        Some(place)
+    }
+
+    /// Record `place` of `roster`'s named (AAA, as left: its block's initials, PCSX2 t4eng28).
+    fn name_training(&mut self, roster: usize, place: usize, name: String) {
+        let b = BLOCK.get(roster).copied().unwrap_or(0);
+        let name = if name == "AAA" { INITIALS.get(b as usize).copied().unwrap_or("AAA").to_string() } else { name };
+        if let Some(r) = self.training.iter_mut().filter(|r| r.0 == b).nth(place) {
+            r.2 = name;
+        }
     }
 
     /// A TIME ATTACK clear by `roster` in `frames`: its place among its character's 20 fastest (0x1EA520), if one.
@@ -931,6 +940,8 @@ pub struct Pause {
     rows: Vec<(String, String)>,
     roster: Option<usize>,
     list: Option<usize>,
+    /// Its rows (FREESTYLE's: [`PAUSE_ROWS`]; TRAINING's [`TRAINING_ROWS`]).
+    shown: &'static [usize],
 }
 
 /// What the pause menu chose.
@@ -944,6 +955,10 @@ pub enum PauseAction {
 /// FREESTYLE's rows' separators (nodes 100 + k) and the settings' rows (TRAINING DUMMY, COUNTER ATTACK, COMMAND
 /// CAPTURE, ATTACK DATA, HIT ANALYSIS: their value nodes 500 + k), each value's picture and help line (file 11).
 const PAUSE_ROWS: usize = 10;
+const ALL_ROWS: [usize; PAUSE_ROWS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+/// TRAINING's pause (PCSX2 t4eng27 r10: CANCEL, COMMAND LIST, CONTROLLER SETUP, RETURN TO MODE SELECT).
+/// shortcut: CONTROLLER SETUP is left out (its picture's file is not exported); upgrade with the fight pause's layout.
+const TRAINING_ROWS: [usize; 3] = [1, 2, 9];
 const SETTING_ROWS: [usize; 5] = [3, 4, 5, 6, 7];
 const VALUES: [&[(i32, usize)]; 5] = [
     &[(18, 3), (20, 4), (21, 5), (22, 6), (23, 7), (24, 8), (25, 9), (26, 10), (27, 11), (28, 12), (29, 13)],
@@ -970,6 +985,7 @@ impl Front {
             Mode::Story => 4,
             Mode::TimeAttack => 5,
             Mode::Practice => 7,
+            Mode::Training => 8,
             Mode::Survival => 6,
             Mode::Team => 4,
             Mode::Arcade | Mode::Vs => 2,
@@ -995,6 +1011,7 @@ impl Front {
             practice: Layout::load(root, &s("practice_select")),
             survival: Layout::load(root, &s("survival_select")),
             team: Layout::load(root, &s("team_select")),
+            training: Layout::load(root, &s("training")),
             freestyle: Layout::load(root, &s("freestyle")),
             theater: Layout::load(root, &s("theater")),
             practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -1181,11 +1198,111 @@ impl Front {
     }
 
     /// PRACTICE's START: the pause menu over the frozen fight, on MODE SELECT; `rows`: P1's COMMAND LIST (name, command).
-    pub fn open_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>) {
-        self.pause = Some(Pause { cursor: 0, frame: 0, rows, roster, list: None });
+    pub fn open_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>, training: bool) {
+        let shown: &'static [usize] = if training { &TRAINING_ROWS } else { &ALL_ROWS };
+        self.pause = Some(Pause { cursor: shown[0], frame: 0, rows, roster, list: None, shown });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }, Pad::default()];
         self.se(10);
+    }
+
+    /// TRAINING's drill done by P1 (`roster`) in `frames` (0x24F108): RESULTS, a placed time's name entry first.
+    pub fn training_done(&mut self, roster: usize, frames: u32) {
+        let place = self.progress.training_record(roster, frames);
+        if place.is_some() {
+            self.saved = Some(self.progress.clone());
+        }
+        let entry = place.map(|_| Entry { letters: vec![0], left: ENTRY_FRAMES });
+        self.screen = Screen::TrainingResults { player: roster, time: frames, place, entry, frame: 0 };
+        self.pause = None;
+    }
+
+    /// TRAINING's RESULTS (file 1397's page 448 below its select, PCSX2 t4eng28): the purple bars and RESULTS, four rows
+    /// 69 apart: the rank (2011-2013 by row), the portrait in its frame, the time mm:ss:cc (2040-2047's places, big digits
+    /// 2800-2809), the initials (the blue letters 10300-10325 at 2050's place); the name entry's letters lit with its
+    /// count; the drill's time big at the bottom, START EXIT left of it once named.
+    /// shortcut: the rows' name plates under the portraits, the cursor's underline and the screen's entrance are by eye /
+    /// left out; upgrade from 0x24F108's draw.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_training_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, time_done): (usize, u32), place: Option<usize>, entry: Option<&Entry>, frame: u32) {
+        let a = &self.a;
+        let l = &a.training;
+        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
+        // (over the arena dimmed, TRAINING still top right)
+        fill(painter, v, [0, 0, 0], 0.6);
+        for id in [2, 3, 4] {
+            fr(id, Look { color: (id == 3).then_some(TRAINING_BAR), ..Look::default() });
+        }
+        fr(6, Look::default());
+        glyphs(painter, v, art, &a.root, &self.hud, "TRAINING", 23, (Some(479.0), 11.0), 0.52, Color32::WHITE);
+        // (the bottom box, purple: PCSX2)
+        painter.rect_filled(egui::Rect::from_min_max(at(v, 32.0, 373.0), at(v, 607.0, 428.0)), 0.0, Color32::from_rgba_unmultiplied(70, 45, 130, 150));
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
+        let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
+        s(2005, Look::default());
+        let records = self.progress.training_of(player);
+        let cell = CELL_ROSTER.iter().position(|&c| c == Some(player)).unwrap_or(9);
+        let big = |d: u32| pic(2800 + d as i32 % 10);
+        let clock = |f: u32| {
+            let f = f.min(99 * 3600 + 59 * 60 + 59);
+            let (m, sec, cs) = (f / 3600, f / 60 % 60, f % 60 * 100 / 60);
+            [m / 10, m % 10, sec / 10, sec % 10, cs / 10, cs % 10]
+        };
+        for (k, (time, name)) in records.iter().enumerate() {
+            let dy = 69.0 * k as f32;
+            s(2000 + 100 * k as i32, Look::default());
+            for id in 11..14 {
+                s(2000 + 100 * k as i32 + id, Look::default());
+            }
+            s(2020, Look { dy, ..Look::default() });
+            if let Some(n) = l.nodes.get(&2020) {
+                let (x, y) = (320.0 + n.m[3][0], 224.0 - n.m[3][1] - 448.0 + dy);
+                sprite_picture(painter, v, art, &a.root, &a.select, 3 + cell as i32, [x - 26.0, y - 24.0, x + 26.0, y + 24.0]);
+                // (its name plate under it in blue, PCSX2)
+                if let Some(plate) = self.hud["plate_of_roster"][player].as_u64().and_then(|k| self.hud["plates"][k as usize]["file"].as_str()) {
+                    let q = [[x - 58.0, y + 15.0], [x + 58.0, y + 15.0], [x - 58.0, y + 33.0], [x + 58.0, y + 33.0]];
+                    quad(painter, v, art, &a.root, Some((plate, [128.0, 18.0])), q, [0.0, 0.0, 128.0, 18.0], [70.0, 60.0, 255.0], 1.0, "alpha");
+                }
+            }
+            // (the time's digits at 2047, 2046 | 2045, 2044 | 2043, 2042 from the left, its colons 2041 / 2040)
+            // (the small digits: 0 the time nodes' own, 1-9 2500-2508's)
+            let small = |d: u32| if d == 0 { pic(2042) } else { pic(2499 + d as i32) };
+            for (d, id) in clock(*time).into_iter().zip([2047, 2046, 2045, 2044, 2043, 2042]) {
+                s(id, Look { dy, image: small(d), ..Look::default() });
+            }
+            s(2041, Look { dy, ..Look::default() });
+            s(2040, Look { dy, ..Look::default() });
+            let shown: Vec<u8> = match (entry, place) {
+                (Some(e), Some(p)) if p == k => e.letters.clone(),
+                _ => name.bytes().map(|c| c.wrapping_sub(b'A')).collect(),
+            };
+            // (the initials: the rank's letters 2600-2625 in blue, PCSX2)
+            for (j, c) in shown.iter().enumerate().take(3) {
+                s(2050, Look { dx: 24.0 * j as f32, dy, image: pic(2600 + i32::from(*c).min(25)), color: Some(INITIALS_BLUE), ..Look::default() });
+            }
+            if let (Some(e), Some(p)) = (entry, place) {
+                if p == k {
+                    // (the letter set now underlined in orange, the count small right of the initials)
+                    let x = 532.0 + 24.0 * (e.letters.len() - 1) as f32;
+                    painter.rect_filled(egui::Rect::from_min_max(at(v, x - 10.0, 142.0 + dy), at(v, x + 10.0, 145.0 + dy)), 0.0, Color32::from_rgb(255, 150, 0));
+                    glyphs(painter, v, art, &a.root, &self.hud, &format!("{}", e.left / 60), 23, (Some(609.0), 134.0 + dy), 0.4, Color32::WHITE);
+                }
+            }
+        }
+        // the drill's time big at the bottom right (PCSX2: mm:ss:cc from x 413 to 597, 400 down), its colons the small ones
+        let time = place.and_then(|p| records.get(p)).map_or(time_done, |r| r.0);
+        let (x0, y0) = l.nodes.get(&2800).map_or((0.0, 0.0), |n| (320.0 + n.m[3][0], 224.0 - n.m[3][1] - 448.0));
+        let c = clock(time);
+        for (k, ch) in [Some(c[0]), Some(c[1]), None, Some(c[2]), Some(c[3]), None, Some(c[4]), Some(c[5])].into_iter().enumerate() {
+            let x = 425.0 + 23.0 * k as f32;
+            match ch {
+                Some(d) => s(2800, Look { dx: x - x0, dy: 400.0 - y0, image: big(d), ..Look::default() }),
+                None => s(2040, Look { dx: x - 320.0 - 126.0, dy: 400.0 - 131.0, sy: Some(1.3), ..Look::default() }),
+            }
+        }
+        if entry.is_none() && frame % 80 < 60 {
+            self.text(painter, v, art, "\u{f0}v EXIT", 134.0, 391.0);
+        }
     }
 
     /// The pause menu's step: up / down the rows, left / right the settings, a button the row's own, START back.
@@ -1222,10 +1339,11 @@ impl Front {
                 }
                 None => {
                     if up || down {
-                        p.cursor = (p.cursor + if up { PAUSE_ROWS - 1 } else { 1 }) % PAUSE_ROWS;
+                        let (n, at) = (p.shown.len(), p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0));
+                        p.cursor = p.shown[(at + if up { n - 1 } else { 1 }) % n];
                         se = Some(11);
                     } else if left || right {
-                        if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor) {
+                        if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor && p.shown.contains(&r)) {
                             let n = VALUES[k].len();
                             self.practice[k] = (self.practice[k] + if left { n - 1 } else { 1 }) % n;
                             se = Some(11);
@@ -1277,20 +1395,22 @@ impl Front {
         s(l, 7, Look::default());
         let pulse = ((p.frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
         let sep_y = |r: usize| l.nodes.get(&(100 + r as i32)).map_or(0.0, |n| n.m[3][1]);
+        // (a row's place: its turn among the shown ones; TRAINING's rows from the top)
+        let at = |r: usize| p.shown.iter().position(|&x| x == r).unwrap_or(r);
         if let Some(hl) = l.nodes.get(&110) {
-            s(l, 110, Look { dy: -(sep_y(p.cursor) + 3.0) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
+            s(l, 110, Look { dy: -(sep_y(at(p.cursor)) + 3.0) + hl.m[3][1], alpha: Some(pulse), ..Look::default() });
         }
-        for r in 0..PAUSE_ROWS {
-            s(l, 100 + r as i32, Look::default());
-            s(l, 200 + r as i32, Look { color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
+        for (i, &r) in p.shown.iter().enumerate() {
+            s(l, 100 + i as i32, Look::default());
+            s(l, 200 + r as i32, Look { dy: sep_y(r) - sep_y(i), color: Some(if r == p.cursor { SEL } else { NORM }), ..Look::default() });
         }
-        for (k, b) in [1, 2, 8, 9].iter().enumerate() {
-            s(l, 400 + k as i32, Look { alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
+        for (k, b) in [1, 2, 8, 9].iter().enumerate().filter(|b| p.shown.contains(b.1)) {
+            s(l, 400 + k as i32, Look { dy: sep_y(*b) - sep_y(at(*b)), alpha: Some(if *b == p.cursor { 1.0 } else { 0.6 }), ..Look::default() });
         }
         if let Some(arrow) = l.nodes.get(&300) {
-            s(l, 300, Look { dy: -(sep_y(p.cursor) + 11.0) + arrow.m[3][1], ..Look::default() });
+            s(l, 300, Look { dy: -(sep_y(at(p.cursor)) + 11.0) + arrow.m[3][1], ..Look::default() });
         }
-        for (k, &row) in SETTING_ROWS.iter().enumerate() {
+        for (k, &row) in SETTING_ROWS.iter().enumerate().filter(|r| p.shown.contains(r.1)) {
             let (pic, _) = VALUES[k][self.practice[k].min(VALUES[k].len() - 1)];
             s(l, 500 + k as i32, Look { image: Some(pic), color: Some(if row == p.cursor { SEL } else { VALUE }), ..Look::default() });
         }
@@ -1357,6 +1477,15 @@ impl Front {
         self.text(painter, v, art, help, 320.0 - self.command_width(help) / 2.0, 403.0);
     }
 
+    /// TRAINING's row to do (0x1D45F8 -> 0x24B208, PCSX2 t4eng28): a red box at the bottom, the row's name at its top left,
+    /// its command's pictures at its bottom right (a chain's rows' commands first, each then an arrow).
+    /// shortcut: 0x24B208's line breaks and the chain's arrow picture are by eye; upgrade from its layout code.
+    pub fn draw_drill(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, name: &str, command: &str) {
+        painter.rect_filled(egui::Rect::from_min_max(at(v, 100.0, 346.0), at(v, 540.0, 424.0)), 0.0, Color32::from_rgba_unmultiplied(150, 30, 30, 110));
+        self.text(painter, v, art, name, 122.0, 350.0);
+        self.text(painter, v, art, command, 522.0 - self.command_width(command), 398.0);
+    }
+
     /// A command's width: its pictures' advances (0xF0 xx) and its glyphs'.
     fn command_width(&self, cmd: &str) -> f32 {
         let f = &self.a.font;
@@ -1385,17 +1514,17 @@ impl Front {
 
     /// Is this screen drawn over the lost match (CONTINUE?, GAME OVER: PCSX2, the loser in its lose move)?
     pub fn over_fight(&self) -> bool {
-        matches!(self.screen, Screen::Continue { .. })
+        matches!(self.screen, Screen::Continue { .. } | Screen::TrainingResults { .. })
     }
 
     /// A won ladder match's fought frames to its total; the health (of `full`) carried over: SURVIVAL's P1's, TEAM
-    /// BATTLE's winner's as it ended (PCSX2 t4eng27: 214 of 224 into the next battle), the loser's next member full.
+    /// BATTLE's winner's by [`team_carry`], the loser's next member full.
     pub fn add_time(&mut self, frames: u32, winner: Option<usize>, health: [i32; 2], full: i32) {
         if let Some(l) = self.ladder.as_mut() {
             l.time += frames;
             l.carry = match l.mode {
                 Mode::Survival => [Some(survival_carry(health[0], full, frames)), None],
-                Mode::Team => [0, 1].map(|k| (winner == Some(k)).then_some(health[k])),
+                Mode::Team => [0, 1].map(|k| (winner == Some(k)).then_some(team_carry(health[k], full))),
                 _ => [None; 2],
             };
         }
@@ -1518,7 +1647,7 @@ impl Front {
 
     /// The line over P2's side during CONTINUE? (PCSX2: PLEASE WAIT in ARCADE, the mode's name in STORY BATTLE).
     pub fn continue_label(&self) -> Option<&'static str> {
-        self.over_fight().then(|| if self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Story) { "STORY BATTLE" } else { "PLEASE WAIT" })
+        matches!(self.screen, Screen::Continue { .. }).then(|| if self.ladder.as_ref().is_some_and(|l| l.mode == Mode::Story) { "STORY BATTLE" } else { "PLEASE WAIT" })
     }
 
     /// A number below `n` from the front end's seed (a 32-bit LCG).
@@ -1926,6 +2055,7 @@ impl Front {
                             "ARCADE" => Mode::Arcade,
                             "TIME ATTACK" => Mode::TimeAttack,
                             "PRACTICE" => Mode::Practice,
+                            "TRAINING" => Mode::Training,
                             "SURVIVAL" => Mode::Survival,
                             "TEAM BATTLE" => Mode::Team,
                             _ => Mode::Vs,
@@ -1984,7 +2114,7 @@ impl Front {
                         return;
                     }
                     let story = ITEMS[*cursor].0 == "STORY BATTLE" && !self.a.story["stories"].is_null();
-                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "TEAM BATTLE" | "PRACTICE" | "SURVIVAL") {
+                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "TEAM BATTLE" | "PRACTICE" | "TRAINING" | "SURVIVAL") {
                         se.push(10);
                         *leave = Some(0);
                     } else {
@@ -2148,6 +2278,35 @@ impl Front {
             // (handled above)
             Screen::Pages { .. } | Screen::StoryStep => {}
             Screen::Theater { .. } => {}
+            Screen::TrainingResults { player, place, entry, frame, .. } => {
+                *frame += 1;
+                // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
+                if let Some(e) = entry {
+                    e.left = e.left.saturating_sub(1);
+                    let n = e.letters.len() - 1;
+                    if left[0] || right[0] {
+                        e.letters[n] = (e.letters[n] + if left[0] { 25 } else { 1 }) % 26;
+                        se.push(11);
+                    } else if ok[0] && !start {
+                        se.push(10);
+                        if e.letters.len() < 3 {
+                            e.letters.push(0);
+                        } else {
+                            e.left = 0;
+                        }
+                    }
+                    if e.left == 0 {
+                        let name: String = e.letters.iter().map(|&c| char::from(b'A' + c)).collect();
+                        let (r, p) = (*player, place.unwrap_or(0));
+                        *entry = None;
+                        self.progress.name_training(r, p, name);
+                        self.saved = Some(self.progress.clone());
+                    }
+                } else if start {
+                    se.push(10);
+                    self.mode_select();
+                }
+            }
             Screen::Results { frame, .. } | Screen::TeamResults { frame, .. } => {
                 *frame += 1;
                 if start {
@@ -2227,6 +2386,7 @@ impl Front {
             Screen::Continue { .. } | Screen::StoryStep => {}
             Screen::Results { player, wins, time, place, frame } => self.draw_results(painter, v, art, *player, (*wins, *time), *place, *frame),
             Screen::TeamResults { teams, battles, .. } => self.draw_team_results(painter, v, art, teams, battles),
+            Screen::TrainingResults { player, time, place, entry, frame } => self.draw_training_results(painter, v, art, (*player, *time), *place, entry.as_ref(), *frame),
             Screen::Title { .. } => self.draw_title(painter, v, art),
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
@@ -2536,7 +2696,39 @@ impl Front {
     /// [`Self::text`] at `alpha`.
     #[allow(clippy::too_many_arguments)]
     fn text_at(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32, alpha: f32) {
-        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, |code, x, y| self.icon(painter, v, art, code, x, y));
+        let f = &self.a.font;
+        let Some(image) = f["image"].as_str() else { return };
+        let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
+        let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
+        let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+        let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
+        let mut y = y0;
+        for line in msg.split('\n') {
+            let mut x = x0;
+            let cs: Vec<u32> = line.chars().map(u32::from).collect();
+            let mut i = 0;
+            while i < cs.len() {
+                let c = cs[i];
+                i += 1;
+                if c == 0xF0 {
+                    let code = cs.get(i).copied().unwrap_or(0);
+                    i += 1;
+                    x += self.icon(painter, v, art, code, x, y);
+                    continue;
+                }
+                if c == 0x20 || c == 0x03 {
+                    x += 8.0;
+                    continue;
+                }
+                let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
+                let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
+                let yo = num(&f["yoff"][c as usize]);
+                let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
+                quad(painter, v, art, &self.a.root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
+                x += num(&f["advance"][c as usize]);
+            }
+            y += num(&f["line_pitch"]).max(20.0);
+        }
     }
 
     /// Icon `code` (0xF0 xx: a pad's buttons and directions, 0x1DC7E8) at the pen (x, y) from file 7's pictures by the
@@ -2787,7 +2979,7 @@ impl Front {
             Mode::Vs | Mode::Demo => &a.select,
             Mode::Team => &a.team,
             Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival => &a.arcade,
-            Mode::Practice => &a.practice,
+            Mode::Practice | Mode::Training => &a.practice,
         };
         // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
         let o = l.nodes.get(&120).map_or(3, |n| n.image) - 3;
@@ -3190,6 +3382,21 @@ impl Front {
             spr(8, 380.0, 224.0, 1.0, kv, "alpha", false);
             spr(4, 545.0, 406.0, 1.0, kv, "alpha", false);
         }
+        // TEAM BATTLE: each team's members small at the bottom with the VS (PCSX2 t4eng28: P1's from x 37, the CPU's from
+        // 429, 43 apart, 346-389 down; the one fighting framed red, a CPU member not met yet "?")
+        if let Some((l, t)) = self.ladder.as_ref().and_then(|l| Some((l, l.team.as_ref()?))).filter(|_| kv > 0.0) {
+            let cpu: Vec<usize> = l.fights.iter().map(|f| f.0).collect();
+            for (k, (list, x0, now)) in [(&t.members, 37.0, l.player), (&cpu, 429.0, cpu.get(l.at).copied().unwrap_or(usize::MAX))].into_iter().enumerate() {
+                for (j, &r) in list.iter().enumerate() {
+                    let x = x0 + 43.0 * j as f32;
+                    let met = k == 0 || j <= l.at;
+                    let pic = if met { 3 + CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9) as i32 } else { 23 };
+                    let edge = if r == now && met { Color32::from_rgba_unmultiplied(230, 40, 40, (255.0 * kv) as u8) } else { Color32::from_white_alpha((200.0 * kv) as u8) };
+                    painter.rect_filled(egui::Rect::from_min_max(at(v, x - 1.5, 344.5), at(v, x + 41.5, 390.5)), 0.0, edge);
+                    sprite_picture(painter, v, art, &self.a.root, &self.a.select, pic, [x, 346.0, x + 40.0, 389.0]);
+                }
+            }
+        }
         // the white flash, then black
         let white = if f < 81.0 {
             0.0
@@ -3213,6 +3420,8 @@ impl Front {
             Screen::Vs { .. } => match (self.picked.as_ref().map(|c| c.mode), self.ladder.as_ref()) {
                 // (PCSX2: SURVIVAL's FIGHT n where ARCADE has its stage; TEAM BATTLE's BATTLE and its number as VS BATTLE's)
                 (Some(Mode::Survival), Some(l)) => vec![line(format!("FIGHT {}", l.at + 1), 6, 2, 44.0)],
+                // (PCSX2 t4eng28: TRAINING)
+                (Some(Mode::Training), _) => vec![line("TRAINING".into(), 6, 2, 44.0)],
                 (Some(Mode::Team), Some(l)) => {
                     let n = l.team.as_ref().map_or(0, |t| t.battles.len()) + 1;
                     vec![line("BATTLE".into(), 6, 2, 44.0), line(n.to_string(), 6, 3, 70.0)]
@@ -3238,6 +3447,9 @@ mod tests {
     fn survival_carries_health_by_the_fights_length() {
         // (PCSX2 t4eng24 surv: 60 of 184 after a 4 s fight -> 140)
         assert_eq!(survival_carry(60, Mode::Survival.full_health(), 240), 140);
+        // (PCSX2 t4eng28: TEAM BATTLE's winner at 150 of 224 starts battle 2 at 164)
+        assert_eq!(team_carry(150, Mode::Team.full_health()), 164);
+        assert_eq!(team_carry(214, 224), 224);
         assert_eq!(survival_carry(170, 184, 100), 184);
         assert_eq!(survival_carry(60, 184, 2100), 60 + 184 * 27 / 256);
         assert_eq!(survival_carry(60, 184, 1999), 60 + 184 * 27 / 256);
@@ -3292,19 +3504,19 @@ mod tests {
 
     #[test]
     fn team_battle_brings_the_losers_next_member_and_ends_in_results() {
-        // (PCSX2 t4eng27: Kazuya and Paul against two; Kazuya wins battle 1 keeping 214 of 224, loses battle 2, Paul
-        // loses battle 3: RESULTS 01 - 02)
+        // (PCSX2 t4eng27: Kazuya and Paul against two; Kazuya wins battle 1, loses battle 2, Paul loses battle 3: RESULTS
+        // 01 - 02; t4eng28's trace: a winner at 150 of 224 starts the next battle at 164, 0x1973C0)
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
         let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
         let l = f.new_team(vec![8, 18]);
         f.ladder = Some(l);
         assert_eq!(Mode::Team.full_health(), 224);
-        f.add_time(600, Some(0), [214, 0], 224);
-        assert_eq!(f.carry(), [Some(214), None]);
+        f.add_time(600, Some(0), [150, 0], 224);
+        assert_eq!(f.carry(), [Some(164), None]);
         f.after_match(Mode::Team, Some(0), [8, 0]);
         assert_eq!(f.team_marks(), Some(([1, 0], 2)));
         f.add_time(600, Some(1), [0, 100], 224);
-        assert_eq!(f.carry(), [None, Some(100)]);
+        assert_eq!(f.carry(), [None, Some(100 + 224 * 32 / 256)]);
         f.after_match(Mode::Team, Some(1), [8, 0]);
         assert_eq!(f.ladder.as_ref().map(|l| l.player), Some(18));
         f.after_match(Mode::Team, Some(1), [18, 0]);
