@@ -10,6 +10,7 @@
 //! out; the select's tints and timings are by eye on PCSX2 (t4eng7's VS session). Upgrade from scene 6's code.
 
 use crate::art::{self, Art};
+use crate::controls::{Command, Controls, PadButton};
 use egui::{epaint::Vertex, Color32, Mesh, Pos2};
 use kumite_game::sound::{Sound, Track};
 use kumite_sim::input::Pad;
@@ -95,6 +96,8 @@ struct Assets {
     /// The fight's pause menu (Europe's file 1400; TRAINING's) and its help lines (file 10).
     pause: Layout,
     pause_messages: Vec<String>,
+    /// OPTIONS' help lines (file 9: CONTROLLER SETUP's).
+    options_messages: Vec<String>,
     /// The records' pages (Europe's file 1409): CHARACTER USAGE, GREATEST SURVIVORS, ..; their portraits and names.
     records: Layout,
     /// The COMMAND LIST page's help lines (file 12).
@@ -990,6 +993,10 @@ pub struct Front {
     pub done: Option<Choice>,
     /// This frame's sounds and the music wanted (None: silence).
     pub sounds: Vec<Sound>,
+    /// The save's controls (the app's, CONTROLLER SETUP changes them: the app keeps them) and the buttons each
+    /// player's gamepad holds (CONTROLLER SETUP's SETTINGS).
+    pub controls: Controls,
+    pub held: [Vec<PadButton>; 2],
     pub music: Option<Track>,
     music_new: bool,
     /// The save's progress, and a copy to keep once changed (taken by the app).
@@ -1037,7 +1044,19 @@ pub struct Pause {
     list: Option<usize>,
     /// Its rows (FREESTYLE's: [`PAUSE_ROWS`]; TRAINING's [`TRAINING_ROWS`]).
     shown: &'static [usize],
+    /// CONTROLLER SETUP's page open: each player's row (SETTINGS, VIBRATION, DEFAULT, EXIT) and DEFAULT's question
+    /// (Some(true): YES picked).
+    setup: Option<[(usize, Option<bool>); 2]>,
 }
+
+/// CONTROLLER SETUP's buttons in the page's order (nodes 1401-1408: L2, L1, R2, R1, triangle, square, circle, cross)
+/// and a button's commands in the order right steps through them (PCSX2 t4eng30 shots/cyc: (OFF), RP+LK, LP+RK, RP+RK,
+/// LP+LK, LK+RK, LP+RP, RK, LK, RP, LP; buttons 1-4 LP, RP, LK, RK), each with its picture (file 1400's 33-43).
+const SETUP_BUTTONS: [PadButton; 8] = [PadButton::L2, PadButton::L1, PadButton::R2, PadButton::R1, PadButton::North, PadButton::West, PadButton::East, PadButton::South];
+const SETUP_COMMANDS: [(u8, i32); 11] = [(0, 33), (6, 41), (9, 40), (10, 42), (5, 39), (12, 43), (3, 38), (8, 36), (4, 37), (2, 34), (1, 35)];
+/// CONTROLLER SETUP's help lines (OPTIONS', file 9) by row: SETTINGS, VIBRATION off / on, DEFAULT, its question NO /
+/// YES, EXIT (the pause's).
+const SETUP_HELP: [usize; 7] = [37, 39, 38, 40, 41, 42, 128];
 
 /// What the pause menu chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1115,6 +1134,7 @@ impl Front {
             pause: Layout::load(root, &s("pause")),
             records: Layout::load(root, &s("records")),
             pause_messages: doc["pause_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            options_messages: doc["options_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             font: doc["font"].clone(),
             messages: doc["messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -1139,6 +1159,8 @@ impl Front {
             picked: None,
             done: None,
             sounds: Vec::new(),
+            controls: Controls::default(),
+            held: Default::default(),
             music: None,
             music_new: false,
             wins: [0; 3],
@@ -1300,7 +1322,7 @@ impl Front {
     /// PRACTICE's START: the pause menu over the frozen fight, on MODE SELECT; `rows`: P1's COMMAND LIST (name, command).
     pub fn open_pause(&mut self, rows: Vec<(String, String)>, roster: Option<usize>, training: bool) {
         let shown: &'static [usize] = if training { &TRAINING_ROWS } else { &ALL_ROWS };
-        self.pause = Some(Pause { cursor: shown[0], frame: 0, rows, roster, list: None, shown });
+        self.pause = Some(Pause { cursor: shown[0], frame: 0, rows, roster, list: None, shown, setup: None });
         // (the START that opened it is held)
         self.prev = [Pad { start: true, ..Pad::default() }, Pad::default()];
         self.se(10);
@@ -1407,7 +1429,8 @@ impl Front {
 
     /// The pause menu's step: up / down the rows, left / right the settings, a button the row's own, START back.
     pub fn step_pause(&mut self, pads: [Pad; 2]) -> Option<PauseAction> {
-        let hit = |f: fn(&Pad) -> bool| f(&pads[0]) && !f(&self.prev[0]);
+        let prev = self.prev;
+        let hit = |f: fn(&Pad) -> bool| f(&pads[0]) && !f(&prev[0]);
         let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
         let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
         self.prev = pads;
@@ -1416,54 +1439,113 @@ impl Front {
         let mut out = None;
         if let Some(p) = self.pause.as_mut() {
             p.frame += 1;
-            match p.list.as_mut() {
-                // the COMMAND LIST page: up / down a row, left / right four, a button or START back to the menu
-                Some(top) => {
-                    let last = p.rows.len().saturating_sub(1);
-                    // (left / right a page of four)
-                    if up || down || left || right {
-                        *top = if up {
-                            top.saturating_sub(1)
-                        } else if down {
-                            (*top + 1).min(last)
-                        } else if left {
-                            top.saturating_sub(LIST_ROWS)
-                        } else {
-                            (*top + LIST_ROWS).min(last)
-                        };
-                        se = Some(11);
-                    } else if ok || back || start {
-                        p.list = None;
-                        se = Some(8);
-                    }
-                }
-                None => {
-                    if up || down {
-                        let (n, at) = (p.shown.len(), p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0));
-                        p.cursor = p.shown[(at + if up { n - 1 } else { 1 }) % n];
-                        se = Some(11);
-                    } else if left || right {
-                        if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor && p.shown.contains(&r)) {
-                            let n = VALUES[k].len();
-                            self.practice[k] = (self.practice[k] + if left { n - 1 } else { 1 }) % n;
+            if let Some(setup) = p.setup.as_mut() {
+                // CONTROLLER SETUP: each player's panel by its own pad
+                let mut exit = false;
+                for (k, (row, ask)) in setup.iter_mut().enumerate() {
+                    let hit = |f: fn(&Pad) -> bool| f(&pads[k]) && !f(&prev[k]);
+                    let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
+                    let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
+                    let pad = &mut self.controls.pads[k];
+                    match (*row, *ask) {
+                        (_, Some(yes)) if left || right => {
+                            *ask = Some(!yes);
                             se = Some(11);
                         }
-                    } else if start || back {
-                        out = Some(PauseAction::Resume);
-                    } else if ok {
-                        out = match p.cursor {
-                            1 => Some(PauseAction::Resume),
-                            2 => {
-                                p.list = Some(0);
-                                None
+                        (_, Some(yes)) if ok || back => {
+                            if yes && ok {
+                                *pad = Default::default();
                             }
-                            8 => Some(PauseAction::CharacterSelect),
-                            9 => Some(PauseAction::ModeSelect),
-                            // shortcut: CONTROLLER SETUP's page (file 1400's, 448 below) is not drawn: its row does
-                            // nothing; upgrade with the page's button rows
-                            _ => None,
-                        };
-                        se = Some(10);
+                            *ask = None;
+                            se = Some(if yes && ok { 10 } else { 8 });
+                        }
+                        (_, Some(_)) => {}
+                        _ if up || down => {
+                            *row = (*row + if up { 3 } else { 1 }) % 4;
+                            se = Some(11);
+                        }
+                        // SETTINGS: the button held steps through its commands
+                        // shortcut: a gamepad's buttons only (a keyboard changes its keys in OPTION > KEYBOARD);
+                        // upgrade with KEY CONFIGURATION's keyboard lists
+                        (0, None) if left || right => {
+                            let held = self.held.get(k).map_or(&[][..], Vec::as_slice);
+                            if let Some(&b) = SETUP_BUTTONS.iter().find(|b| held.contains(b)) {
+                                let at = SETUP_COMMANDS.iter().position(|c| pad.command(b) == Command::Buttons(c.0)).unwrap_or(0);
+                                let n = SETUP_COMMANDS.len();
+                                let c = SETUP_COMMANDS[(at + if right { 1 } else { n - 1 }) % n].0;
+                                pad.set(b, if c == 0 { Command::None } else { Command::Buttons(c) });
+                                se = Some(11);
+                            }
+                        }
+                        (1, None) if left || right => {
+                            pad.vibration = !pad.vibration;
+                            se = Some(11);
+                        }
+                        (2, None) if ok => {
+                            *ask = Some(false);
+                            se = Some(10);
+                        }
+                        (3, None) if ok => exit = true,
+                        _ if start || back => exit = true,
+                        _ => {}
+                    }
+                }
+                if exit {
+                    p.setup = None;
+                    se = Some(8);
+                }
+            } else {
+                match p.list.as_mut() {
+                    // the COMMAND LIST page: up / down a row, left / right four, a button or START back to the menu
+                    Some(top) => {
+                        let last = p.rows.len().saturating_sub(1);
+                        // (left / right a page of four)
+                        if up || down || left || right {
+                            *top = if up {
+                                top.saturating_sub(1)
+                            } else if down {
+                                (*top + 1).min(last)
+                            } else if left {
+                                top.saturating_sub(LIST_ROWS)
+                            } else {
+                                (*top + LIST_ROWS).min(last)
+                            };
+                            se = Some(11);
+                        } else if ok || back || start {
+                            p.list = None;
+                            se = Some(8);
+                        }
+                    }
+                    None => {
+                        if up || down {
+                            let (n, at) = (p.shown.len(), p.shown.iter().position(|&r| r == p.cursor).unwrap_or(0));
+                            p.cursor = p.shown[(at + if up { n - 1 } else { 1 }) % n];
+                            se = Some(11);
+                        } else if left || right {
+                            if let Some(k) = SETTING_ROWS.iter().position(|&r| r == p.cursor && p.shown.contains(&r)) {
+                                let n = VALUES[k].len();
+                                self.practice[k] = (self.practice[k] + if left { n - 1 } else { 1 }) % n;
+                                se = Some(11);
+                            }
+                        } else if start || back {
+                            out = Some(PauseAction::Resume);
+                        } else if ok {
+                            out = match p.cursor {
+                                1 => Some(PauseAction::Resume),
+                                2 => {
+                                    p.list = Some(0);
+                                    None
+                                }
+                                8 => Some(PauseAction::CharacterSelect),
+                                9 => Some(PauseAction::ModeSelect),
+                                10 => {
+                                    p.setup = Some([(0, None); 2]);
+                                    None
+                                }
+                                _ => None,
+                            };
+                            se = Some(10);
+                        }
                     }
                 }
             }
@@ -1493,6 +1575,9 @@ impl Front {
         let l = if training { &a.pause } else { &a.freestyle };
         if let Some(cursor) = p.list {
             return self.draw_command_list(painter, v, art, p, cursor);
+        }
+        if let Some(setup) = &p.setup {
+            return self.draw_setup(painter, v, art, setup, p.frame);
         }
         s(l, 5, Look::default());
         s(l, 7, Look::default());
@@ -1535,6 +1620,62 @@ impl Front {
         let line = if training { TRAINING_HELP.get(at(p.cursor)).and_then(|&h| a.pause_messages.get(h)) } else { a.practice_messages.get(help) };
         // (its box 24 lower than MODE SELECT's: PCSX2)
         self.text(painter, v, art, line.map_or("", String::as_str), 36.0, 361.0);
+    }
+
+    /// CONTROLLER SETUP (the fight pause's page 448 below, file 1400; PCSX2 t4eng30 shots c2-c13, d0-d4): its title, a
+    /// panel a player (1P nodes 1xxx, 2P 2xxx): the eight buttons and each one's command, the rows SETTINGS,
+    /// VIBRATION (OFF green, ON orange), DEFAULT (green; its YES / NO asked), EXIT with its square, the cursor's arrow
+    /// and pulsing orange bar, the box split in two with each player's help line.
+    fn draw_setup(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, setup: &[(usize, Option<bool>); 2], frame: u32) {
+        let (a, l) = (&self.a, &self.a.pause);
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
+        for id in [1005, 1007, 1008] {
+            s(id, Look::default());
+        }
+        let pulse = ((frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
+        for (k, &(row, ask)) in setup.iter().enumerate() {
+            let n = 1000 * (k as i32 + 1);
+            let pad = &self.controls.pads[k];
+            let dy = 24.0 * row as f32;
+            s(n + 400, Look::default());
+            for (i, &b) in SETUP_BUTTONS.iter().enumerate() {
+                s(n + 401 + i as i32, Look::default());
+                let pic = SETUP_COMMANDS.iter().find(|c| pad.command(b) == Command::Buttons(c.0)).map_or(33, |c| c.1);
+                let held = row == 0 && self.held.get(k).is_some_and(|h| h.contains(&b));
+                s(n + 601 + i as i32, Look { image: Some(pic), color: Some(if held { SEL } else { NORM }), ..Look::default() });
+            }
+            for i in 0..4 {
+                s(n + 100 + i, Look::default());
+            }
+            s(n + 110, Look { dy, color: Some(SEL), alpha: Some(pulse), ..Look::default() });
+            s(n + 300, Look { dy, ..Look::default() });
+            // (P1's rows are nodes 1200, 1201, 1203, 1204; P2's 2200-2203)
+            let rows = if k == 0 { [200, 201, 203, 204] } else { [200, 201, 202, 203] };
+            for (i, id) in rows.into_iter().enumerate() {
+                let color = if i == 2 {
+                    VALUE
+                } else if i == row {
+                    SEL
+                } else {
+                    NORM
+                };
+                s(n + id, Look { color: Some(color), ..Look::default() });
+            }
+            s(n + 500, Look { image: Some(if pad.vibration { 30 } else { 29 }), color: Some(if pad.vibration { SEL } else { VALUE }), ..Look::default() });
+            if let Some(yes) = ask {
+                s(n + 510, Look { color: Some(if yes { SEL } else { NORM }), ..Look::default() });
+                s(n + 511, Look { color: Some(if yes { NORM } else { SEL }), ..Look::default() });
+            }
+            s(n + 409, Look { alpha: Some(if row == 3 { 1.0 } else { 0.6 }), ..Look::default() });
+            let help = match (row, ask) {
+                (2, Some(yes)) => SETUP_HELP[4 + usize::from(yes)],
+                (1, _) => SETUP_HELP[1 + usize::from(pad.vibration)],
+                (2, _) => SETUP_HELP[3],
+                (3, _) => SETUP_HELP[6],
+                _ => SETUP_HELP[0],
+            };
+            self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0 + 304.0 * k as f32, 361.0);
+        }
     }
 
     /// The COMMAND LIST page (0x1AB240 / 0x24BAA8 / 0x24C6F0, entry 18's nodes): its title, the counter (the cursor's row
@@ -3078,8 +3219,8 @@ impl Front {
             fr(id, Look { color: (id == 3).then_some(SURVIVORS_BAR), ..Look::default() });
         }
         fr(6, Look::default());
-        // (the page 3 x 640 to the left; its title further left and up than the other screens': PCSX2)
-        sprite(painter, v, art, &a.root, &a.records, 20005, Look { dx: 1920.0 - 40.0, dy: -9.0, ..Look::default() });
+        // (the title, picture 131, 1.1 times its size from the screen's left: PCSX2 t4eng28 y1, by eye)
+        sprite_picture(painter, v, art, &a.root, &a.records, 131, [-4.0, 21.0, 471.0, 56.0]);
         let face = ROSTER.get(player).and_then(|n| RECORD_FACES.iter().position(|f| n.split(' ').any(|w| w.eq_ignore_ascii_case(f))));
         for (k, _) in Self::survivor_rows(place).enumerate() {
             let y = 109.0 + 74.5 * k as f32;

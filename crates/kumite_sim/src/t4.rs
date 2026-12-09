@@ -3786,7 +3786,7 @@ impl Camera {
     /// (0x21E980).
     /// shortcut: the floor's height taken as 0 (the fight's floor is the game's); the table 0x31A418 of characters +0x42
     /// = 0x12 is left out (no PAL fighter has it)
-    fn point(f: &Fighter, l: &MoveList) -> [f32; 3] {
+    pub fn point(f: &Fighter, l: &MoveList) -> [f32; 3] {
         let b = f.bone(0);
         let stance = f.mv == l.stance();
         let tall = STANCE_Y.get(usize::from(l.character)).copied().unwrap_or(1000.0);
@@ -4043,6 +4043,187 @@ pub struct CameraEvents {
     pub stage: usize,
     #[serde(skip)]
     pub floor: Option<std::sync::Arc<crate::Floor>>,
+    /// The round result camera's tables (none in an older pack: [`ResultCamera::pick`] picks nothing).
+    #[serde(default)]
+    pub result: ResultTables,
+}
+
+/// The round result camera's tables (`t4/camera.json`'s `result`): its shots' 9 key tables (0x31C688 + 0x40 k: 10
+/// keys x, y, z mm), the held shots' place and look-at offsets (0x31C2E8 + 0x18 k), the win poses by character
+/// (0x31C400: a move's +0x14, -1 none) and each arena's word +4 of 0x31ABB0 (bit k: fight area k has the win poses' shots).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ResultTables {
+    pub keys: Vec<[[i16; 3]; 10]>,
+    pub offsets: Vec<[f32; 6]>,
+    pub wins: Vec<u32>,
+    pub stages: Vec<u16>,
+}
+
+/// The round result camera: the camera manager's slot in mode 7 (0x2CB280 + 0x270, picked by 0x21FE90, run a frame by
+/// 0x2201A0): its shot id +0x04, frames +0x08 of +0x0C, the side it turns with (s3) and the side whose point it looks
+/// at (s6, none: between the two), its key table, its turn +0x50 (the side's body turn +0x20 on the first frame), its
+/// place +0x60 and look-at +0x70 as shown the frame before (+0x90 / +0xA0) and its share of the picture +0x88.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResultCamera {
+    id: u16,
+    frames: u32,
+    count: u32,
+    turn_by: Option<usize>,
+    at_by: Option<usize>,
+    table: usize,
+    turn: u16,
+    place: [f32; 3],
+    at: [f32; 3],
+    shown: ([f32; 3], [f32; 3]),
+    share: f32,
+    /// Shots 0-2 and 0x11 end at their last frame (+0x00 = 0: the fight camera again).
+    pub over: bool,
+}
+
+impl ResultCamera {
+    /// 0x21FE90's pick for scene state `case` (0x198F68: 6 a round's result with the match going on, 7 the match won,
+    /// 8 / 0x15 SURVIVAL's win; 2 / 3 a side's shot), `player` the human's side (0x2A98A4 - 1), `area` the arena's fight
+    /// area (0x1A7430): ids 3 / 4 by side, 5, 6, and for 8 / 0x15 on an arena whose word +4 of 0x31ABB0 has the area's
+    /// bit, the player's win pose found in 0x31C400 (by its move +0x14): its index % 9 picks shot 8 + that, else 7;
+    /// `winner` the side whose +0x90 is 1.
+    /// shortcut: the other cases (4's random shots 0-2 by gp-0x5E60, 0x11, 0x12 / 0x14, 0x16) are left out; upgrade
+    /// with their scene states.
+    pub fn pick(case: u8, f: &Fight, l: [&MoveList; 2], stage: usize, area: usize, player: Option<usize>, won: Option<usize>) -> Option<Self> {
+        let r = &f.camera_events.result;
+        if r.keys.len() < 9 || r.offsets.len() < 5 {
+            return None;
+        }
+        let id = match case {
+            2 => 3,
+            3 => 4,
+            6 => 5,
+            7 => 6,
+            8 | 0x15 => {
+                let bit = r.stages.get(stage).is_some_and(|&b| b >> area.min(15) & 1 != 0);
+                match player.filter(|_| bit) {
+                    Some(s) => {
+                        let m = l[s].word(f.p[s].mv, 5).unwrap_or(0) & 0xFFFF;
+                        8 + (r.wins.iter().position(|&w| w == m).unwrap_or(r.wins.len()) % 9) as u16
+                    }
+                    None => 7,
+                }
+            }
+            _ => return None,
+        };
+        // (0x2201A0's head: the side it turns with, the side it looks at, the key table, the frames)
+        // shortcut: +0x19B (the winner's side before 0x2A98A4's) is taken as the winner flag +0x90
+        let len = |s: usize| f32::from(l[s].len(f.p[s].mv) as u8);
+        let (turn_by, table, count) = match id {
+            0..=2 => (Some(1), usize::from(id), 60),
+            3 | 4 => (Some(usize::from(id - 3)), 5, (len(usize::from(id - 3)) * 250.0 / 150.0) as u32),
+            5 => match won {
+                Some(w) => (Some(1 - w), 4 - w, (len(1 - w) * 200.0 / 150.0) as u32),
+                None => (None, 3, 200),
+            },
+            6 => match won {
+                Some(w) => (Some(w), 5, (len(w) * 300.0 / 250.0) as u32),
+                None => (Some(0), 5, 300),
+            },
+            _ => (Some(won.unwrap_or(1)), if matches!(id, 9 | 0xA | 0xF | 0x10) { 8 } else { 7 }, 1500),
+        };
+        let at_by = if id <= 2 || id == 5 && won.is_none() { None } else { turn_by };
+        Some(Self { id, count, turn_by, at_by, table, share: 1.0, ..Self::default() })
+    }
+
+    /// One frame of 0x2201A0 on the fight, `under` the floor's height under a place (given the last; the fight's
+    /// floor at 0): t = frames / count on the 9th degree curve of its 10 keys (0x21D610 / 0x21D6E8), turned by
+    /// 0x8000 - the turn about its point (0x21E0B0: the side's camera point, 300 up for shots 3, 4 and 6; between the
+    /// two, 0x21EBC0) and put by height (shots 3 / 4 / 6: the key's y + the point's - 400; 5 / 7 the key's y + the
+    /// point's, 7's point halfway from the side's (at least 968) to 1000); at least 200 over its floor (0x21E6E8; 7 at
+    /// most 4280, 0x21E8B0; none for shot 1 off arena 10, shot 0 on arena 6), eased 0.05 a frame after the first
+    /// (0x21E320); shots 9, 0xA, 0xF and 0x10 look 1 m over the eye; 8, 0xB-0xE hold their first frame's camera moved
+    /// by their offsets (0x31C2E8); shots 0-2 fade out of the picture over their 60 frames (0x21D508: 1 - sin t 90).
+    /// shortcut: the ceiling (0x21DBF8) is left out, as the replay's
+    pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], stage: usize, under: impl Fn([f32; 3], f32) -> f32) {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let r = &f.camera_events.result;
+        let (Some(keys), Some(_)) = (r.keys.get(self.table), r.offsets.get(4)) else { return };
+        // (0x21E008: the points, character 4's at most 1000 over its floor)
+        let pt = |s: usize| {
+            let mut p = Camera::point(&f.p[s], l[s]);
+            if l[s].character == 4 {
+                p[1] = p[1].min(1000.0);
+            }
+            p
+        };
+        let pts = [pt(0), pt(1)];
+        let t = self.frames as f32 / self.count.max(1) as f32;
+        let (mut b, u) = ([0.0f32; 10], 1.0 - t);
+        for (i, w) in b.iter_mut().enumerate() {
+            *w = [1.0, 9.0, 36.0, 84.0, 126.0, 126.0, 84.0, 36.0, 9.0, 1.0][i] * (0..i).fold(1.0, |a, _| a * t) * (i..9).fold(1.0, |a, _| a * u);
+        }
+        let k = [0, 1, 2].map(|c| keys.iter().zip(b).map(|(key, w)| f32::from(key[c]) * w).sum::<f32>());
+        if self.frames == 0 {
+            if let Some(s) = self.turn_by {
+                self.turn = (f.p[s].turn20 * 65536.0 / TAU) as i32 as u16;
+            }
+        }
+        let mut base = match self.at_by {
+            Some(s) => pts[s],
+            None => mix(pts[0], pts[1], 0.5),
+        };
+        if self.at_by.is_some() && matches!(self.id, 3 | 4 | 6) {
+            base[1] += 300.0;
+        }
+        if self.id == 5 {
+            base[1] = mix(pts[0], pts[1], 0.5)[1];
+        }
+        if let (7, Some(s)) = (self.id, self.at_by) {
+            base[1] = (pts[s][1].max(968.0) + 1000.0) * 0.5;
+        }
+        let (sn, cs) = if self.turn_by.is_some() { angle(0x8000u16.wrapping_sub(self.turn)).dsin_cos() } else { (1.0, 0.0) };
+        let mut place = [base[0] + k[0] * cs - k[2] * sn, k[1] + 500.0, base[2] + k[0] * sn + k[2] * cs];
+        if self.turn_by.is_some() && matches!(self.id, 3 | 4 | 6) {
+            place[1] += base[1] - 900.0;
+        } else if matches!(self.id, 5 | 7) {
+            place[1] += base[1] - 500.0;
+        }
+        self.share = if self.id <= 2 { 1.0 - (t * FRAC_PI_2).dsin() } else { 1.0 };
+        if !(self.id == 1 && stage != 10 || self.id == 0 && stage == 6) {
+            if self.id == 7 && self.turn_by.is_some() {
+                place[1] = place[1].min(4280.0);
+            }
+            place[1] = place[1].max(under(place, f32::NEG_INFINITY) + 200.0);
+        }
+        let (mut place, mut at) = if self.frames > 0 {
+            let (p, a, _) = blend((self.shown.0, self.shown.1, 0.0), (place, base, 0.0), 0.05);
+            (p, a)
+        } else {
+            (place, base)
+        };
+        if matches!(self.id, 9 | 0xA | 0xF | 0x10) {
+            at[1] = place[1] + 1000.0;
+        }
+        let held = (8..=0xE).contains(&self.id) && !matches!(self.id, 9 | 0xA);
+        if held && self.frames > 0 {
+            (place, at) = self.shown;
+        }
+        self.shown = (place, at);
+        if held {
+            let o = r.offsets[if self.id == 8 { 0 } else { usize::from(self.id) - 0xA }];
+            let (sn, cs) = angle(0x8000u16.wrapping_sub(self.turn)).dsin_cos();
+            place = [place[0] + o[0] * cs - o[2] * sn, place[1] + o[1], place[2] + o[0] * sn + o[2] * cs];
+            at = [at[0] + o[3] * cs - o[5] * sn, at[1] + o[4], at[2] + o[3] * sn + o[5] * cs];
+        }
+        (self.place, self.at) = (place, at);
+        self.frames += 1;
+        if matches!(self.id, 0..=2 | 0x11) {
+            self.over = self.frames >= self.count;
+        } else {
+            self.frames = self.frames.min(self.count);
+        }
+    }
+
+    /// The place, the point it looks at (mm, the fight's floor at 0) and its share of the picture over the fight
+    /// camera's (0x2191C8; the field of view the fight's 50).
+    pub fn view(&self) -> ([f32; 3], [f32; 3], f32) {
+        (self.place, self.at, self.share)
+    }
 }
 
 /// A throw's event camera: the camera manager's slot in mode 3 (0x2CB280 + 0x270, set by 0x219B18, run a frame by
