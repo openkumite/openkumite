@@ -2766,7 +2766,8 @@ impl App {
                     };
                     if let Some(c) = &run.choice {
                         // (0x1E8FC8: a won match's time to the total)
-                        if winner == Some(0) {
+                        // (SURVIVAL: the lost fight's too, PCSX2 t4eng27: TOTAL 00:00:29 after a 6 s win and a 24 s loss)
+                        if winner == Some(0) || c.mode == t4front::Mode::Survival {
                             f.add_time(run.fought, run.fight.ended[0], run.fight.max_health);
                         }
                         f.after_match(c.mode, winner, c.rosters);
@@ -7637,10 +7638,17 @@ impl App {
                 // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
                 let t4_survival = self.t4front.as_ref().and_then(|f| f.survival()).zip(self.t4.as_ref()).map(|(n, r)| {
                     use kumite_game::t4::Phase;
-                    let after = matches!(r.fight.phase, Phase::Over(..) | Phase::Result(..) | Phase::Won(_)) || (n > 0 && matches!(r.fight.phase, Phase::Start(_)));
-                    // (PCSX2: the count goes up at the result, YOU WIN; the K.O. still shows the old one)
-                    let won = matches!(r.fight.phase, Phase::Result(..) | Phase::Won(_));
-                    (n + if won { r.fight.wins[0] as usize } else { 0 }, after, matches!(r.fight.phase, Phase::Replay(..)))
+                    // (PCSX2 t4eng27: through the next fight too; gone once P1 is K.O.'d)
+                    let after = match r.fight.phase {
+                        Phase::Over(w, ..) | Phase::Result(w, _) => w == Some(0) || n > 0 && w.is_none(),
+                        Phase::Won(w) => w == 0,
+                        Phase::Start(_) | Phase::Fight => n > 0,
+                        _ => false,
+                    };
+                    // (PCSX2: the count goes up by the replay (t4eng27: WIN:1 over it), the K.O. still shows the old one)
+                    let won = matches!(r.fight.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_));
+                    let n = n + if won { r.fight.wins[0] as usize } else { 0 };
+                    (n, after, matches!(r.fight.phase, Phase::Replay(..)), self.t4front.as_ref().and_then(|f| f.survival_rank(n)))
                 });
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
@@ -7688,15 +7696,21 @@ impl App {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
                             }
                         }
-                        // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result too, and
-                        // the count big bottom left from the K.O. to the next fight's start; none in the replay)
-                        if let Some((n, after, replay)) = t4_survival.filter(|s| *shown || s.1) {
+                        // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result and the
+                        // replay too (t4eng27), and the count big bottom left from a won K.O. through the next fight, none in the
+                        // replay)
+                        if let Some((n, after, replay, rank)) = t4_survival.filter(|s| *shown || s.1 || s.2) {
                             let v = art::Screen::fit(ctx.content_rect());
                             let wins = if n == 1 { "WIN:1".to_string() } else { format!("WINS:{n}") };
-                            if !replay {
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
-                                t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
+                            // (0x1EB4C0: the run's place in the records, +0x4C, " 1ST" .. "20TH" in colour 6, 0x40 left of WINS;
+                            // PCSX2 t4eng27: 1ST's 1 62 px left of WIN:1's W, yellow)
+                            if let Some(r) = rank {
+                                let (adv, label) = (27.0 * 0.52, t4front::rank_label(r));
+                                let mid = 166.0 - wins.chars().count() as f32 * adv / 2.0 - 62.0 - adv + label.chars().count() as f32 * adv / 2.0;
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, &label, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(255, 255, 112));
                             }
+                            t4front::glyphs(&painter, &v, art, t4_root, doc, "SURVIVAL", 23, (Some(479.0), 11.0), 0.52, egui::Color32::WHITE);
                             if after && !replay {
                                 let big = if n == 1 { "WIN: 1".to_string() } else { format!("WINS:{n}") };
                                 let mid = 34.0 + big.chars().count() as f32 * 27.0 * 0.9 / 2.0;

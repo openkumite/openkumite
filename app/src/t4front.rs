@@ -81,6 +81,8 @@ struct Assets {
     /// portrait and name bar, the IPU background), not this layout; upgrade by porting t4conv's `select.js`.
     arcade: Layout,
     practice: Layout,
+    /// SURVIVAL's select and its RESULTS page (Europe's file 1395).
+    survival: Layout,
     /// THEATER (Europe's file 1402, NTSC 1113).
     theater: Layout,
     /// PRACTICE's pause menu (Europe's file 1401, FREESTYLE) and its help lines (file 11).
@@ -431,6 +433,9 @@ const BAR: [f32; 4] = [0.3125, 0.3125, 0.3125, 0.5];
 /// The select's (by eye on PCSX2: its bars and smoke red).
 const SELECT_SMOKE: [f32; 4] = [0.42, 0.3, 0.3, 0.5];
 const SELECT_BAR: [f32; 4] = [0.5, 0.25, 0.25, 0.5];
+/// SURVIVAL's RESULTS (by eye on PCSX2: its smoke and bar green).
+const RESULTS_SMOKE: [f32; 4] = [0.3, 0.42, 0.3, 0.5];
+const RESULTS_BAR: [f32; 4] = [0.25, 0.5, 0.25, 0.5];
 
 /// The modes this front end plays (the others are listed, not entered yet: PLAN.md phase 8).
 /// shortcut: TIME ATTACK plays ARCADE's ladder without its clock and records (file 1409's RESULTS); upgrade from
@@ -500,6 +505,18 @@ pub fn survival_carry(health: i32, full: i32, frames: u32) -> i32 {
         return health;
     }
     (health + full * B[k] / 256).min(full)
+}
+
+/// A place in the records as the HUD writes it (0x2BD6D0's strings: " 1ST", " 2ND", .., "20TH").
+pub fn rank_label(place: usize) -> String {
+    let r = place + 1;
+    let suffix = match r {
+        1 => "ST",
+        2 => "ND",
+        3 => "RD",
+        _ => "TH",
+    };
+    format!("{r:>2}{suffix}")
 }
 
 /// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
@@ -647,6 +664,15 @@ enum Screen {
         open: u32,
         frame: u32,
     },
+    /// SURVIVAL lost (0x26CD40, mode 6): RESULTS, the run's character, wins, total and its place in the records, till
+    /// START.
+    Results {
+        player: usize,
+        wins: usize,
+        time: u32,
+        place: Option<usize>,
+        frame: u32,
+    },
     /// ARCADE lost: CONTINUE? counting down (START goes on), then GAME OVER (`over`: its frames).
     Continue {
         count: u32,
@@ -680,6 +706,8 @@ pub struct Progress {
     pub records: Vec<(u32, u32)>,
     /// The movies a STORY BATTLE played (bits by movie number), THEATER's to replay.
     pub movies: u32,
+    /// SURVIVAL's records (0x36FED0: each character block's best 20 runs' wins, best first), the blocks run so far.
+    pub survival: Vec<(u32, u32)>,
 }
 
 /// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
@@ -690,6 +718,28 @@ const REWARDS: [u32; 9] = [1 << 6, 1 << 21, 1 << 17, 1 << 14, 1 << 2, 1 << 7, 1 
 const BLOCK: [u32; 24] = [16, 17, 12, 8, 6, 13, 9, 10, 14, 3, 11, 11, 1, 15, 2, 18, 18, 5, 0, 7, 4, 15, 8, 7];
 
 impl Progress {
+    /// Block `b`'s 20 SURVIVAL records (0x1EA2C0: a fresh save's all 7 wins).
+    fn survival_of(&self, b: u32) -> Vec<u32> {
+        self.survival.iter().filter(|r| r.0 == b).map(|r| r.1).chain(std::iter::repeat(7)).take(20).collect()
+    }
+
+    /// The place SURVIVAL's `wins` by `roster` would take (0x1EA7A8: the first record it beats), if one.
+    pub fn survival_place(&self, roster: usize, wins: u32) -> Option<usize> {
+        self.survival_of(*BLOCK.get(roster)?).iter().position(|&w| w < wins)
+    }
+
+    /// A SURVIVAL run lost by `roster` after `wins`: its place in the records, put there (0x1EA6C0), if one.
+    pub fn survival_record(&mut self, roster: usize, wins: u32) -> Option<usize> {
+        let b = *BLOCK.get(roster)?;
+        let place = self.survival_place(roster, wins)?;
+        let mut list = self.survival_of(b);
+        list.insert(place, wins);
+        list.truncate(20);
+        self.survival.retain(|r| r.0 != b);
+        self.survival.extend(list.into_iter().map(|w| (b, w)));
+        Some(place)
+    }
+
     /// A TIME ATTACK clear by `roster` in `frames`: its place among its character's 20 fastest (0x1EA520), if one.
     pub fn record(&mut self, roster: usize, frames: u32) -> Option<usize> {
         let b = *BLOCK.get(roster)?;
@@ -836,6 +886,7 @@ impl Front {
             select: Layout::load(root, &s("vs_select")),
             arcade: Layout::load(root, &s("arcade_select")),
             practice: Layout::load(root, &s("practice_select")),
+            survival: Layout::load(root, &s("survival_select")),
             freestyle: Layout::load(root, &s("freestyle")),
             theater: Layout::load(root, &s("theater")),
             practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -940,13 +991,13 @@ impl Front {
         if mode == Mode::Story && winner == Some(0) {
             return self.story_next();
         }
-        // SURVIVAL: won, the next fight; lost, MODE SELECT
-        // shortcut: PCSX2 shows RESULTS after a lost run (file 1409: the portrait, n WINS, a rating line such as YOU NEED
-        // MORE PRACTICE, TOTAL time, START EXIT) and keeps the records (1ST); left out, upgrade with file 1409's export
+        // SURVIVAL: won, the next fight; lost, RESULTS (0x1E9D78: the run into the records)
+        // shortcut: a record's name entry (0x1FC230) is left out; upgrade from it
         if mode == Mode::Survival {
             match self.ladder.as_ref().map(|l| l.player).filter(|_| winner == Some(0)) {
-                Some(player) => {
-                    let next = self.survival_fight(player);
+                Some(_) => {
+                    let fights = self.ladder.as_ref().map(|l| l.fights.clone()).unwrap_or_default();
+                    let next = self.survival_fight(&fights);
                     if let Some(l) = self.ladder.as_mut() {
                         l.fights.push(next);
                         l.at += 1;
@@ -955,8 +1006,15 @@ impl Front {
                     self.arcade_vs();
                 }
                 None => {
-                    self.ladder = None;
-                    self.mode_select();
+                    if let Some(l) = self.ladder.take() {
+                        let place = self.progress.survival_record(l.player, l.at as u32);
+                        if place.is_some() {
+                            self.saved = Some(self.progress.clone());
+                        }
+                        self.screen = Screen::Results { player: l.player, wins: l.at, time: l.time, place, frame: 0 };
+                    } else {
+                        self.mode_select();
+                    }
                 }
             }
             return;
@@ -1217,14 +1275,43 @@ impl Front {
         self.ladder.as_ref().filter(|l| l.mode == Mode::Survival).map(|l| l.at)
     }
 
-    /// SURVIVAL's next opponent and stage.
-    /// shortcut: drawn from the open roster and the ten stages at random (PCSX2: stages 1 2 4 5 9 0 6 3 5 4 7 1 2 9 3
-    /// in a run); upgrade from the mode's own pick
-    fn survival_fight(&mut self, player: usize) -> (usize, usize) {
-        let open: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| self.open & 1 << r != 0 && self.fighters.get(r).copied().flatten().is_some()).collect();
-        let k = self.rand(open.len());
-        let st = STAGES[self.rand(STAGES.len())].0;
-        (open.get(k).copied().unwrap_or(player), st)
+    /// SURVIVAL's place in the records with `wins` (its HUD's 1ST, +0x4C), None in the other modes or below them.
+    pub fn survival_rank(&self, wins: usize) -> Option<usize> {
+        self.ladder.as_ref().filter(|l| l.mode == Mode::Survival).and_then(|l| self.progress.survival_place(l.player, wins as u32))
+    }
+
+    /// SURVIVAL's next opponent and stage after `fights` (all won): the stage (0x1E88E8) of stages 0-5 (0-9 after four
+    /// wins), not one of the last four, drawn from the ones played at most twice more than the least played (sorted by
+    /// plays, stable); the opponent's block (0x1E86F8) of the ten first blocks (all 19 after seven wins), not one of the
+    /// last four, drawn from the least beaten (after 20 wins up to four more), its costume at random.
+    /// shortcut: a block's costumes are its roster entries the pack has (the open ones first), not 0x1E7A00's checks
+    fn survival_fight(&mut self, fights: &[(usize, usize)]) -> (usize, usize) {
+        let wins = fights.len();
+        let recent = &fights[wins.saturating_sub(4)..];
+        let draw = |me: &mut Self, mut c: Vec<(usize, usize)>, more: usize| {
+            c.sort_by_key(|e| e.1);
+            let n = c.iter().filter(|e| e.1 <= c.first().map_or(0, |f| f.1) + more).count();
+            c.get(me.rand(n)).map(|e| e.0)
+        };
+        let stages = if wins > 3 { 10 } else { 6 };
+        let c = (0..stages).filter(|s| !recent.iter().any(|f| f.1 == *s)).map(|s| (s, fights.iter().filter(|f| f.1 == s).count())).collect();
+        let st = draw(self, c, 2).unwrap_or(0);
+        let block_of = |r: usize| BLOCK.get(r).map(|&b| b as usize);
+        let rosters = |me: &Self, b: usize| (0..ROSTER.len()).filter(|&r| block_of(r) == Some(b) && me.fighters.get(r).copied().flatten().is_some()).collect::<Vec<_>>();
+        const FIRST: u32 = 0x341DB;
+        let c = (0..19)
+            .filter(|&b| (wins > 7 || FIRST & 1 << b != 0) && !rosters(self, b).is_empty() && !recent.iter().any(|f| block_of(f.0) == Some(b)))
+            .map(|b| (b, fights.iter().filter(|f| block_of(f.0) == Some(b)).count()))
+            .collect();
+        let more = if wins >= 20 { 4 } else { 0 };
+        let opp = draw(self, c, more).map_or(0, |b| {
+            let all = rosters(self, b);
+            let open: Vec<usize> = all.iter().copied().filter(|&r| self.open & 1 << r != 0).collect();
+            let pick = if open.is_empty() { &all } else { &open };
+            let k = self.rand(pick.len());
+            pick.get(k).copied().unwrap_or(0)
+        });
+        (opp, st)
     }
 
     /// SURVIVAL's CPU for the fight now ([`SURVIVAL_CPU`] by the wins).
@@ -1275,7 +1362,7 @@ impl Front {
         let boss = if self.fighters.get(BOSS).copied().flatten().is_some() { BOSS } else { player };
         fights.push((boss, FINAL_STAGE));
         if mode == Mode::Survival {
-            fights = vec![self.survival_fight(player)];
+            fights = vec![self.survival_fight(&[])];
         }
         Ladder { mode, player, button, fights, at: 0, time: 0, carry: None, level: None, story: None }
     }
@@ -1841,6 +1928,13 @@ impl Front {
             // (handled above)
             Screen::Pages { .. } | Screen::StoryStep => {}
             Screen::Theater { .. } => {}
+            Screen::Results { frame, .. } => {
+                *frame += 1;
+                if start {
+                    se.push(10);
+                    self.mode_select();
+                }
+            }
             Screen::Continue { count, over } => match over {
                 Some(n) => {
                     *n += 1;
@@ -1911,6 +2005,7 @@ impl Front {
             Screen::Select { .. } => self.draw_select(painter, v, art),
             Screen::Vs { .. } => self.draw_vs(painter, v, art),
             Screen::Continue { .. } | Screen::StoryStep => {}
+            Screen::Results { player, wins, time, place, frame } => self.draw_results(painter, v, art, *player, (*wins, *time), *place, *frame),
             Screen::Title { .. } => self.draw_title(painter, v, art),
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
@@ -2285,6 +2380,96 @@ impl Front {
             quad(painter, v, art, &self.a.root, Some((file, [pw as f32, ph as f32])), [[x0, y0], [x0 + uw, y0], [x0, y0 + vh], [x0 + uw, y0 + vh]], [u, w, u + uw, w + vh], [128.0; 3], 1.0, "alpha");
         }
         adv
+    }
+
+    /// SURVIVAL's RESULTS (0x26CD40, mode 6; file 1395's page 448 below its select): the frame, RESULTS, the panels, the
+    /// character's picture, n WINS, a placed run's rank (0x26D710: 1ST .. 20TH; NEW RECORD and YOU ARE THE GREATEST
+    /// SURVIVOR at 1ST, YOU ARE THE nTH GREATEST SURVIVOR below) or YOU NEED MORE PRACTICE, TOTAL and START EXIT.
+    /// shortcut: n WINS's and START EXIT's places and START EXIT's blink are PCSX2's picture's (t4eng25's end/), not 0x249438's
+    #[allow(clippy::too_many_arguments)]
+    fn draw_results(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, player: usize, (wins, time): (usize, u32), place: Option<usize>, frame: u32) {
+        let a = &self.a;
+        let l = &a.survival;
+        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
+        fr(0, Look { color: Some(RESULTS_SMOKE), ..Look::default() });
+        fr(1, Look { color: Some(RESULTS_SMOKE), ..Look::default() });
+        for id in [2, 3, 4] {
+            fr(id, Look { color: (id == 3).then_some(RESULTS_BAR), ..Look::default() });
+        }
+        fr(6, Look::default());
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
+        // (a node's picture: the one of the node standing for it, as 0x2371C8 copies)
+        let pic = |id: i32| l.nodes.get(&id).map(|n| n.image);
+        let at = |id: i32, x: f32, image: Option<i32>| s(id, Look { dx: x - l.nodes.get(&id).map_or(x, |n| n.m[3][0]), image, ..Look::default() });
+        for id in [3005, 3007, 3010, 3020, 4030, 4031, 4032] {
+            s(id, Look::default());
+        }
+        let cell = CELL_ROSTER.iter().position(|&c| c == Some(player)).unwrap_or(9);
+        s(3201, Look { image: Some(3 + cell as i32), ..Look::default() });
+        // TOTAL: hours, minutes, seconds (units first; PCSX2 t4eng27: 00:00:29 after 30 s of fights), each a digit
+        // node's picture (0x3114D0: 0 is 4040's)
+        let digit = |d: u32| pic([4040, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079][d as usize % 10]);
+        let t = [time / 60 % 60, time / 3600 % 60, (time / 216_000).min(99)];
+        for (k, id) in (4040..4046).enumerate() {
+            let n = t[k / 2];
+            s(id, Look { image: digit(if k % 2 == 0 { n % 10 } else { n / 10 }), ..Look::default() });
+        }
+        // n WINS (the small letters W I N S, the digits' units at the panel's right; PCSX2 t4eng27: WIN right-aligned
+        // where WINS ends)
+        let small = |d: usize| pic([2045, 2500, 2501, 2502, 2503, 2504, 2505, 2506, 2507, 2508][d % 10]);
+        let mut n = wins;
+        for k in 0..3 {
+            if k == 0 || n != 0 {
+                s(2045, Look { dx: 141.0 - 252.0 - 22.0 * k as f32, image: small(n), ..Look::default() });
+            }
+            n /= 10;
+        }
+        let letters = if wins == 1 { &[2040, 2041, 2042][..] } else { &[2040, 2041, 2042, 2043][..] };
+        for (k, &id) in letters.iter().enumerate() {
+            let x = [186.0, 207.0, 221.0, 238.0][k] + if wins == 1 { 17.0 } else { 0.0 };
+            s(id, Look { dx: x - l.nodes.get(&id).map_or(0.0, |n| n.m[3][0]), ..Look::default() });
+        }
+        // a placed run's rank at the panel's left (nodes 2010-2013: PCSX2 t4eng27's "1 ST"), its suffix's letters the
+        // alphabet's (2600 A .. 2625 Z)
+        let rank = place.map(|p| {
+            let r = p + 1;
+            let suffix = match r {
+                1 => [2618, 2619],
+                2 => [2613, 2603],
+                3 => [2617, 2603],
+                _ => [2619, 2607],
+            };
+            if r >= 10 {
+                s(2010, Look { image: digit(r as u32 / 10), ..Look::default() });
+            }
+            s(2011, Look { image: digit(r as u32 % 10), ..Look::default() });
+            s(2012, Look { image: pic(suffix[0]), ..Look::default() });
+            s(2013, Look { image: pic(suffix[1]), ..Look::default() });
+            (r / 10, r % 10, suffix)
+        });
+        match (place, rank) {
+            // (0x26DC10: 1ST: no rank in the line, its halves at -156 and 100, NEW RECORD)
+            (Some(0), _) => {
+                s(2030, Look::default());
+                at(4010, -156.0, None);
+                at(4011, 100.0, None);
+            }
+            (Some(_), Some((tens, units, suffix))) => {
+                let xs = if tens == 0 { [-94.0, -71.0, -45.0, -23.0] } else { [-86.0, -63.0, -37.0, -15.0] };
+                if tens != 0 {
+                    at(4020, xs[0], digit(tens as u32));
+                }
+                at(4021, xs[1], digit(units as u32));
+                at(4023, xs[2], pic(suffix[0]));
+                at(4024, xs[3], pic(suffix[1]));
+                at(4010, -204.0, None);
+                at(4011, 148.0, None);
+            }
+            _ => s(4012, Look::default()),
+        }
+        if frame % 80 < 60 {
+            self.text(painter, v, art, "\u{f0}v EXIT", 134.0, 391.0);
+        }
     }
 
     fn draw_select(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
@@ -2758,6 +2943,36 @@ mod tests {
         }
         assert_eq!(p.given, 0x1FF);
         assert_eq!(START | p.earned, (1 << 24) - 1 - (1 << 22) - (1 << 23));
+    }
+
+    #[test]
+    fn survival_records_rank_a_run_as_pcsx2() {
+        // (PCSX2 t4eng27: Kazuya's records set to 0 wins, a won fight shows 1ST; a fresh save's are all 7)
+        let mut p = Progress { survival: vec![(14, 0); 20], ..Progress::default() };
+        assert_eq!(p.survival_place(8, 0), None);
+        assert_eq!(p.survival_place(8, 1), Some(0));
+        assert_eq!(rank_label(0), " 1ST");
+        assert_eq!(rank_label(12), "13TH");
+        assert_eq!(p.survival_record(8, 1), Some(0));
+        assert_eq!(p.survival_place(8, 1), Some(1));
+        assert_eq!(Progress::default().survival_place(8, 7), None);
+        assert_eq!(Progress::default().survival_place(8, 8), Some(0));
+    }
+
+    #[test]
+    fn survival_draws_stages_and_opponents_by_its_rule() {
+        // (0x1E88E8 / 0x1E86F8: stages 0-5 for the first four fights, then 0-9, none of the last four; no block of the
+        // last four again; PCSX2's run: 1 2 4 5 9 0 6 3 5 4 7 1 2 9 3)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        let mut fights = Vec::new();
+        for _ in 0..40 {
+            let (opp, st) = f.survival_fight(&fights);
+            let recent = &fights[fights.len().saturating_sub(4)..];
+            assert!(st < if fights.len() > 3 { 10 } else { 6 });
+            assert!(!recent.iter().any(|x: &(usize, usize)| x.1 == st || BLOCK.get(x.0) == BLOCK.get(opp)));
+            fights.push((opp, st));
+        }
     }
 
     #[test]
