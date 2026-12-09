@@ -515,8 +515,16 @@ const SELECT_BAR: [f32; 4] = [0.5, 0.25, 0.25, 0.5];
 /// SURVIVAL's RESULTS (by eye on PCSX2: its smoke and bar green).
 const RESULTS_SMOKE: [f32; 4] = [0.3, 0.42, 0.3, 0.5];
 const RESULTS_BAR: [f32; 4] = [0.25, 0.5, 0.25, 0.5];
-/// GREATEST SURVIVORS' bar (PCSX2 t4eng28: purple).
-const SURVIVORS_BAR: [f32; 4] = [0.3, 0.25, 0.5, 0.5];
+/// The records scene's pages (0x1FE190: table 0x311338 from gp-0x624C, 5 its end): TIME ATTACK, GREATEST SURVIVORS,
+/// CHARACTER USAGE, each its title (file 528's pictures 6, 5, 7) and bar (by eye on PCSX2 t4eng32: red, blue grey,
+/// teal; the scene's own bars 2-4 subtracted there).
+const RECORD_PAGES: [(usize, [f32; 4]); 3] = [(6, [0.6, 0.15, 0.17, 0.5]), (5, [0.35, 0.37, 0.5, 0.5]), (7, [0.2, 0.42, 0.35, 0.5])];
+/// The scene's fade in and out (0x1FE128 / 0x1FE1E8: 60 frames).
+const RECORDS_FADE: u32 = 60;
+/// Each character block's portrait in [`RECORD_FACES`] (PAUL .. COMBOT, as [`INITIALS`]).
+const BLOCK_FACE: [usize; 19] = [9, 17, 7, 16, 2, 11, 1, 5, 13, 10, 3, 0, 14, 15, 8, 20, 12, 6, 18];
+/// TIME ATTACK's fresh record (0x1EA520: 99'00"00).
+const TIME_FRESH: u32 = 99 * 60 * 60;
 /// The records' portraits' characters (file 1409's pictures 2-25; their names 26-48, KUMA's 54).
 const RECORD_FACES: [&str; 24] = [
     "KUMA",
@@ -643,6 +651,28 @@ pub fn team_carry(health: i32, full: i32) -> i32 {
         return health;
     }
     (health + full * A[(health * 8 / full).min(7) as usize] / 256).min(full)
+}
+
+/// A records page's end (0x1FCC70, `t` from 0): its rows' scroll at 30 frames a row, 300 held, the 60 of its fade; a
+/// placed run's page its fade alone after the name.
+fn record_end(rows: usize, placed: bool) -> u32 {
+    if placed {
+        RECORDS_FADE
+    } else {
+        rows as u32 * 30 + 300 + RECORDS_FADE
+    }
+}
+
+/// A records page's scroll (1/16 pixel, 0x39D5A8 +0xC) and opacity at `t` (0x1FCC70: from rows x 1200 - 0x4F0 down
+/// 40 a frame, held, then (cos + 1) / 2 over 60 frames, +0x1C pi / 60 a frame); a placed run's the five rows about its
+/// place.
+fn record_look(rows: usize, place: Option<usize>, t: u32) -> (f32, f32) {
+    let fade = |k: u32| ((std::f32::consts::PI * k as f32 / RECORDS_FADE as f32).cos() + 1.0) / 2.0;
+    let scroll = rows as u32 * 30;
+    match place {
+        Some(p) => ((p / 5 * 5 * 1200) as f32 - 1264.0, fade(t)),
+        None => (rows as f32 * 1200.0 - 1264.0 - 40.0 * t.min(scroll) as f32, if t < scroll + 300 { 1.0 } else { fade(t - scroll - 300) }),
+    }
 }
 
 /// A place in the records as the HUD writes it (0x2BD6D0's strings: " 1ST", " 2ND", .., "20TH").
@@ -852,12 +882,15 @@ enum Screen {
         entry: Option<Entry>,
         frame: u32,
     },
-    /// SURVIVAL's GREATEST SURVIVORS after a placed run's RESULTS (file 1409's page): its character's five records
-    /// about the new one, its name entry, till START.
-    Survivors {
+    /// The records scene after SURVIVAL's RESULTS (0x1FE0E4 .. 0x1FE2A4, scene 11) over the last stage's fly-through:
+    /// its pages [`RECORD_PAGES`] from `page` (a placed run's GREATEST SURVIVORS first: its character's records about
+    /// the new one and its name entry), `t` the page's frame (0x1FCC70's counter), till START or the scene's end.
+    Records {
         player: usize,
-        place: usize,
+        place: Option<usize>,
         entry: Option<Entry>,
+        page: usize,
+        t: u32,
         frame: u32,
     },
     /// TEAM BATTLE over: RESULTS (file 1394's page below its select), each team and each battle, till START.
@@ -947,6 +980,8 @@ pub struct Progress {
     pub survival_names: Vec<(u32, usize, String)>,
     /// TRAINING's records: each character block's fastest drills (frames, name), fastest first, the blocks done so far.
     pub training: Vec<(u32, u32, String)>,
+    /// CHARACTER USAGE's counts by character block (0x1EB020: the save's +0x34 counters but the wins).
+    pub usage: Vec<u32>,
 }
 
 /// The rewards a character's first ARCADE / TIME ATTACK clear gives, the first not given yet (0x1EC530: table
@@ -1275,7 +1310,12 @@ impl Front {
 
     /// Back to MODE SELECT (STORY BATTLE under the cursor).
     pub fn mode_select(&mut self) {
-        self.screen = Screen::Mode { cursor: 0, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(0, 2, 0)], diff: None };
+        self.mode_select_at(0);
+    }
+
+    /// MODE SELECT, the cursor on [`ITEMS`]' `cursor`.
+    fn mode_select_at(&mut self, cursor: usize) {
+        self.screen = Screen::Mode { cursor, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(cursor, 2, 0)], diff: None };
         (self.music, self.music_new, self.bg) = (None, true, None);
     }
 
@@ -1397,6 +1437,27 @@ impl Front {
         }
         let cell = |r: usize| CELL_ROSTER.iter().position(|&c| c == Some(r)).unwrap_or(9);
         self.select(mode, [cell(last[0]), cell(last[1])]);
+    }
+
+    /// A match over (0x1E8E30 / 0x1E9298 / 0x1E92E4: the save's +0x34 counters by 0x1EADD8, 0x1EB020 CHARACTER USAGE's
+    /// sum of all but the wins): its loser's count up, both on a draw.
+    /// shortcut: 0x1EAEB8's lone count (0x1E96A8) is left out; upgrade from its caller's mode
+    pub fn count_usage(&mut self, mode: Mode, winner: Option<usize>, rosters: [usize; 2]) {
+        if matches!(mode, Mode::Demo | Mode::Practice | Mode::Training) {
+            return;
+        }
+        let losers = match winner {
+            Some(w) => [rosters.get(1 ^ w).copied(), None],
+            None => rosters.map(Some),
+        };
+        for b in losers.into_iter().flatten().filter_map(|r| BLOCK.get(r)) {
+            let b = *b as usize;
+            if self.progress.usage.len() <= b {
+                self.progress.usage.resize(b + 1, 0);
+            }
+            self.progress.usage[b] = self.progress.usage[b].saturating_add(1);
+        }
+        self.saved = Some(self.progress.clone());
     }
 
     /// PRACTICE's START: the pause menu over the frozen fight, on MODE SELECT; `rows`: P1's COMMAND LIST (name, command).
@@ -1975,7 +2036,7 @@ impl Front {
     /// t4eng28 y1-y8).
     pub fn flyby(&self) -> Option<u32> {
         match self.screen {
-            Screen::Survivors { frame, .. } => Some(frame),
+            Screen::Records { frame, .. } => Some(frame),
             _ => None,
         }
     }
@@ -2400,6 +2461,11 @@ impl Front {
             self.screen = Screen::Theater { row, cell, open, frame };
             return;
         }
+        // (the records page's rows, for its timing)
+        let rows = match self.screen {
+            Screen::Records { player, place, page, .. } => self.record_rows(page, player, place).len(),
+            _ => 0,
+        };
         match &mut self.screen {
             Screen::Mode { cursor, frame, open, phase, idle, leave, pics, diff } => {
                 // (0x24CF44 / 0x27D6FC: the open counter and the rows' delays; the pulse pi / 40 a frame)
@@ -2678,23 +2744,38 @@ impl Front {
                     self.mode_select();
                 }
             }
-            // (SURVIVAL's RESULTS: a placed run's GREATEST SURVIVORS next, PCSX2 t4eng28)
-            Screen::Results { player, place: Some(place), .. } if start => {
+            // (SURVIVAL's RESULTS: the records scene next, a placed run's from its GREATEST SURVIVORS: PCSX2 t4eng28 /
+            // t4eng32)
+            Screen::Results { player, place, .. } if start => {
                 se.push(10);
-                self.screen = Screen::Survivors { player: *player, place: *place, entry: Some(Entry { letters: vec![0], left: SURVIVORS_ENTRY_FRAMES }), frame: 0 };
+                let entry = place.map(|_| Entry { letters: vec![0], left: SURVIVORS_ENTRY_FRAMES });
+                self.screen = Screen::Records { player: *player, place: *place, entry, page: usize::from(place.is_some()), t: 0, frame: 0 };
             }
-            Screen::Survivors { player, place, entry, frame } => {
+            // (0x1FCC70: a page waits for the scene's fade in, scrolls, holds and fades; a placed run's waits for its name
+            // entry instead; START to MODE SELECT on SURVIVAL, PCSX2 t4eng32; the scene over, the attract demo)
+            // shortcut: 0x1FE2D4 takes turns between the demo and 0x196F60(5); the demo only here
+            Screen::Records { player, place, entry, page, t, frame } => {
                 *frame += 1;
                 if let Some(e) = entry {
                     if let Some(name) = e.step((left[0], right[0], ok[0] && !start), &mut se) {
-                        let (r, p) = (*player, *place);
+                        let (r, p) = (*player, place.unwrap_or(0));
                         *entry = None;
                         self.progress.name_survivor(r, p, name);
                         self.saved = Some(self.progress.clone());
                     }
                 } else if start {
                     se.push(10);
-                    self.mode_select();
+                    self.mode_select_at(4);
+                } else if *page >= RECORD_PAGES.len() {
+                    *t += 1;
+                    if *t >= RECORDS_FADE {
+                        self.demo();
+                    }
+                } else if *frame > RECORDS_FADE {
+                    *t += 1;
+                    if *t >= record_end(rows, place.is_some()) {
+                        (*page, *t, *place) = (*page + 1, 0, None);
+                    }
                 }
             }
             Screen::Results { frame, .. } | Screen::TeamResults { frame, .. } => {
@@ -2785,7 +2866,7 @@ impl Front {
             Screen::Results { player, wins, time, place, frame } => self.draw_results(painter, v, art, *player, (*wins, *time), *place, *frame),
             Screen::TeamResults { teams, battles, .. } => self.draw_team_results(painter, v, art, teams, battles),
             Screen::TrainingResults { player, time, place, entry, frame } => self.draw_training_results(painter, v, art, (*player, *time), *place, entry.as_ref(), *frame),
-            Screen::Survivors { player, place, entry, .. } => self.draw_survivors(painter, v, art, *player, *place, entry.as_ref()),
+            Screen::Records { player, place, entry, page, t, frame } => self.draw_records(painter, v, art, (*player, *place, entry.as_ref()), *page, *t, *frame),
             Screen::Title { .. } => self.draw_title(painter, v, art),
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
@@ -3261,42 +3342,126 @@ impl Front {
         s(1203, Look { dx: ox - 218.0 - x(1203), dy: y(1203) + 161.0, ..blue });
     }
 
-    /// GREATEST SURVIVORS' five rows shown (the five about `place`, by five).
-    fn survivor_rows(place: usize) -> std::ops::Range<usize> {
-        let top = place / 5 * 5;
-        top..top + 5
+    /// A records page's rows (0x1FDA68): portrait, value, name. TIME ATTACK's and GREATEST SURVIVORS' each open
+    /// character's best (the blocks 0x1E3168 lets, in block order, sorted by 0x22BF50 keeping ties' order), CHARACTER
+    /// USAGE's each used or open character's share (0x1EBB80: per mille of all, 0x1EAD60); a placed run's its
+    /// character's 20 SURVIVAL records.
+    fn record_rows(&self, page: usize, player: usize, place: Option<usize>) -> Vec<(Option<usize>, String, String)> {
+        let p = &self.progress;
+        let initials = |b: u32| INITIALS.get(b as usize).copied().unwrap_or("AAA").to_string();
+        if place.is_some() {
+            let face = ROSTER.get(player).and_then(|n| RECORD_FACES.iter().position(|f| n.split(' ').any(|w| w.eq_ignore_ascii_case(f))));
+            let records = p.survival_of(BLOCK.get(player).copied().unwrap_or(0));
+            return records.iter().enumerate().map(|(r, w)| (face, format!("{w:>3}WIN"), p.survivor(player, r))).collect();
+        }
+        let open = |b: u32| BLOCK.iter().enumerate().any(|(r, &rb)| rb == b && self.open & 1 << r != 0 && self.fighters.get(r).copied().flatten().is_some());
+        let used = |b: u32| p.usage.get(b as usize).copied().unwrap_or(0);
+        let total: u32 = p.usage.iter().take(INITIALS.len()).sum();
+        let mut rows: Vec<(i64, u32, String, String)> = (0..INITIALS.len() as u32)
+            .filter(|&b| open(b) || page == 2 && used(b) > 0)
+            .map(|b| match page {
+                0 => {
+                    let f = p.records.iter().find(|r| r.0 == b).map_or(TIME_FRESH, |r| r.1);
+                    let cs = u64::from(f) * 100 / 60;
+                    (i64::from(f), b, format!("{:02}'{:02}\"{:02}", cs / 6000, cs / 100 % 60, cs % 100), initials(b))
+                }
+                1 => {
+                    let w = p.survival_of(b).first().copied().unwrap_or(0);
+                    let name = p.survival_names.iter().find(|n| n.0 == b && n.1 == 0).map_or_else(|| initials(b), |n| n.2.clone());
+                    (-i64::from(w), b, format!("{w:>3}WINS"), name)
+                }
+                _ => {
+                    let share = if total == 0 { 0 } else { u64::from(used(b)) * 1000 / u64::from(total) };
+                    (-i64::from(used(b)), b, format!("{}.{}%", share / 10, share % 10), String::new())
+                }
+            })
+            .collect();
+        rows.sort_by_key(|r| r.0);
+        rows.into_iter().map(|(_, b, value, name)| (BLOCK_FACE.get(b as usize).copied(), value, name)).collect()
     }
 
-    /// GREATEST SURVIVORS (file 1409's page, PCSX2 t4eng28 y1): the frame with its purple bar, the title, each row's
-    /// portrait and name; the rank, wins and initials are [`Front::banners`]'.
-    /// shortcut: the moving attract scene behind it and the rows' lines are left out, the rows' places are PCSX2's
-    /// picture's; upgrade from the records scene's draw
-    fn draw_survivors(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, player: usize, place: usize, entry: Option<&Entry>) {
+    /// The records scene's page (file 1409's, PCSX2 t4eng28 y1 / t4eng32): the frame with its bar, the title, each row
+    /// (0x1FB500 sprite kind 9: file 528's band, additive, 32 high under it; the rank big and its suffix teal, the
+    /// portrait in its teal frame and name, the value red edged yellow, the initials big grey, the one being entered
+    /// white), the scene's fade.
+    /// shortcut: a placed run's page shows the five rows about its place at once (0x1FCC70's states 4 / 5 ease it there
+    /// over 60 frames); upgrade from them
+    fn draw_records(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, (player, place, entry): (usize, Option<usize>, Option<&Entry>), page: usize, t: u32, frame: u32) {
         let a = &self.a;
-        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(SURVIVORS_BAR), ..Look::default() });
-        }
-        fr(6, Look::default());
-        // (the title, picture 131, 1.1 times its size from the screen's left: PCSX2 t4eng28 y1, by eye)
-        sprite_picture(painter, v, art, &a.root, &a.records, 131, [-4.0, 21.0, 471.0, 56.0]);
-        let face = ROSTER.get(player).and_then(|n| RECORD_FACES.iter().position(|f| n.split(' ').any(|w| w.eq_ignore_ascii_case(f))));
-        for (k, _) in Self::survivor_rows(place).enumerate() {
-            let y = 109.0 + 74.5 * k as f32;
-            if let Some(f) = face {
-                // (in its teal frame, picture 53)
-                sprite_picture(painter, v, art, &a.root, &a.records, 53, [175.0, y - 27.5, 229.0, y + 25.5]);
-                sprite_picture(painter, v, art, &a.root, &a.records, 2 + f as i32, [177.0, y - 25.5, 227.0, y + 23.5]);
-                sprite_picture(painter, v, art, &a.root, &a.records, if f == 0 { 54 } else { 25 + f as i32 }, [145.0, y + 14.0, 281.0, y + 38.0]);
+        let (title, bar) = RECORD_PAGES.get(page).copied().unwrap_or(RECORD_PAGES[2]);
+        let rows = self.record_rows(page, player, place);
+        let (scroll, alpha) = record_look(rows.len(), place, t);
+        let mut p = painter.clone();
+        p.multiply_opacity(alpha);
+        if page < RECORD_PAGES.len() {
+            // (a row hidden under the header, its sprites' Z: PCSX2 t4eng32, by eye 77)
+            let p = p.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 77.0), at(v, 640.0, 448.0)));
+            let mut text = vec![];
+            for (k, (face, value, name)) in rows.iter().enumerate() {
+                // (the row's centre: 0x39D5A8 +0xC in 1/16 pixel, 1200 a row)
+                let y = (k as f32 * 1200.0 - scroll) / 16.0 + 30.0;
+                if !(-40.0..490.0).contains(&y) {
+                    continue;
+                }
+                quad(
+                    &p,
+                    v,
+                    art,
+                    &a.root,
+                    Some(("t4/front/f528_09.png", [640.0, 32.0])),
+                    [[0.0, y + 4.0], [640.0, y + 4.0], [0.0, y + 36.0], [640.0, y + 36.0]],
+                    [0.0, 0.0, 640.0, 32.0],
+                    [128.0; 3],
+                    1.0,
+                    "additive",
+                );
+                if let Some(f) = *face {
+                    sprite_picture(&p, v, art, &a.root, &a.records, 53, [175.0, y - 27.5, 229.0, y + 25.5]);
+                    sprite_picture(&p, v, art, &a.root, &a.records, 2 + f as i32, [177.0, y - 25.5, 227.0, y + 23.5]);
+                    sprite_picture(&p, v, art, &a.root, &a.records, if f == 0 { 54 } else { 25 + f as i32 }, [145.0, y + 14.0, 281.0, y + 38.0]);
+                }
+                let at = |text: String, palette: usize, kind: u32, x: f32, y: f32| kumite_game::t4::Banner { text, palette, kind, x: Some(x), y, s0: 1.0, hold: 1000, age: 8 };
+                let rank = rank_label(k);
+                let (n, suffix) = rank.trim().split_at(rank.trim().len() - 2);
+                let typed = entry.filter(|_| Some(k) == place).map(|e| e.letters.iter().map(|&c| char::from(b'A' + c)).collect::<String>());
+                let (name, palette) = typed.map_or((name.clone(), 16), |t| (t, 24));
+                text.extend([at(n.to_string(), 19, 3, 101.0 - 52.0 * n.len() as f32, y - 27.5), at(suffix.to_string(), 19, 2, 106.5, y - 5.0), at(name, palette, 3, 471.0, y - 29.5)]);
+                // (TIME ATTACK's time in its pieces 0x311230..0x311250 and CHARACTER USAGE's share about its point, the
+                // marks narrow: PCSX2 t4eng32, by eye)
+                let mut piece = |t: &str, x: f32| text.push(at(t.to_string(), 20, 2, x, y - 13.5));
+                match value.split(['\'', '"', '.']).collect::<Vec<_>>()[..] {
+                    [m, s, c] => [(m, 255.0), ("'", 299.0), (s, 321.0), ("\"", 371.0), (c, 393.0)].into_iter().for_each(|(t, x)| piece(t, x)),
+                    [n, d] => [(n, 323.0 - 27.0 * n.len() as f32), (".", 316.0), (d, 335.0)].into_iter().for_each(|(t, x)| piece(t, x)),
+                    _ => piece(value, 256.0),
+                }
+            }
+            crate::hud::t4_banners(&p, v, art, &a.root, &self.hud, &text);
+            // the count beside the entry's row, the bar under the letter being set (PCSX2: brown)
+            if let (Some(e), Some(r)) = (entry, place) {
+                let y = (r as f32 * 1200.0 - scroll) / 16.0 + 30.0;
+                self.text(painter, v, art, &(e.left / 60).to_string(), 436.0, y + 20.0);
+                let x = 471.0 + 52.0 * (e.letters.len() - 1) as f32;
+                painter.rect_filled(egui::Rect::from_min_max(at(v, x, y + 31.0), at(v, x + 47.0, y + 40.0)), 0.0, Color32::from_rgb(150, 95, 45));
             }
         }
-        // the count beside the entry's row, the bar under the letter being set (PCSX2: brown)
-        if let Some(e) = entry {
-            let y = 109.0 + 74.5 * (place % 5) as f32;
-            self.text(painter, v, art, &(e.left / 60).to_string(), 436.0, y + 20.0);
-            let x = 471.0 + 52.0 * (e.letters.len() - 1) as f32;
-            painter.rect_filled(egui::Rect::from_min_max(at(v, x, y + 31.0), at(v, x + 47.0, y + 40.0)), 0.0, Color32::from_rgb(150, 95, 45));
+        // (the frame over the rows, a row scrolled under it hidden: PCSX2 t4eng32)
+        let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
+        for id in [2, 3, 4] {
+            fr(id, Look { color: (id == 3).then_some(bar), ..Look::default() });
         }
+        fr(6, Look::default());
+        // (the title additive, centred at 208, y 24: the GS's sprite)
+        if page < RECORD_PAGES.len() {
+            let f = format!("t4/front/f528_{title:02}.png");
+            if let Some((_, [w, h])) = art.pic_linear(&a.root.join(&f).to_string_lossy()) {
+                let (w, h) = (w as f32, h as f32);
+                let x = 208.0 - (w / 2.0).floor();
+                quad(&p, v, art, &a.root, Some((&f, [w, h])), [[x, 24.0], [x + w, 24.0], [x, 24.0 + h], [x + w, 24.0 + h]], [0.0, 0.0, w, h], [128.0; 3], 1.0, "additive");
+            }
+        }
+        // (the scene's fade in from black and out to it)
+        let fade = if page < RECORD_PAGES.len() { 1.0 - frame as f32 / RECORDS_FADE as f32 } else { t as f32 / RECORDS_FADE as f32 };
+        fill(painter, v, [0, 0, 0], fade);
     }
 
     /// TEAM BATTLE's RESULTS (file 1394's page below its select, PCSX2 t4eng27): RESULTS, a row a battle (each side's
@@ -3865,32 +4030,6 @@ impl Front {
             Screen::Continue { .. } => vec![line("GAME OVER".into(), 20, 3, 190.0)],
             // (0x1E07B8: printf 0x22C478 type 2, palette 0x16, centred, y 209)
             Screen::Challenger { .. } => vec![line("A NEW CHALLENGER!!".into(), 22, 2, 209.0)],
-            // GREATEST SURVIVORS' rows (PCSX2 t4eng28 y1): the rank big and its suffix (teal), the wins and WIN (red,
-            // yellow edged), the initials big (grey; the one being entered white, its letters so far)
-            Screen::Survivors { player, place, ref entry, .. } => {
-                let at = |text: String, palette: usize, kind: u32, x: f32, y: f32| kumite_game::t4::Banner { text, palette, kind, x: Some(x), y, s0: 1.0, hold: 1000, age: 8 };
-                let records = self.progress.survival_of(BLOCK.get(player).copied().unwrap_or(0));
-                Self::survivor_rows(place)
-                    .enumerate()
-                    .flat_map(|(k, r)| {
-                        let y = 74.5 * k as f32;
-                        let rank = rank_label(r);
-                        let (n, suffix) = rank.trim().split_at(rank.trim().len() - 2);
-                        let wins = records.get(r).copied().unwrap_or(0).to_string();
-                        let typed = entry.as_ref().filter(|_| r == place).map(|e| e.letters.iter().map(|&c| char::from(b'A' + c)).collect::<String>());
-                        let (name, palette) = match typed {
-                            Some(t) => (t, 24),
-                            None => (self.progress.survivor(player, r), 16),
-                        };
-                        [
-                            at(n.to_string(), 19, 3, 101.0 - 52.0 * n.len() as f32, 81.5 + y),
-                            at(suffix.to_string(), 19, 2, 106.5, 104.0 + y),
-                            at(format!("{wins}WIN"), 20, 2, 310.0 - 27.0 * (wins.len() - 1) as f32, 95.5 + y),
-                            at(name, palette, 3, 471.0, 79.5 + y),
-                        ]
-                    })
-                    .collect()
-            }
             _ => Vec::new(),
         }
     }
@@ -4000,6 +4139,40 @@ mod tests {
         assert_eq!(l.fights.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
         f.ladder = Some(l);
         assert!(f.two_players() && !f.challenger());
+    }
+
+    #[test]
+    fn survival_results_go_through_the_records_pages() {
+        // (PCSX2 t4eng32: an unplaced run's START, the scene's 60 frames in, TIME ATTACK, GREATEST SURVIVORS and CHARACTER
+        // USAGE each its rows x 30 + 300 + 60, 60 out, then the demo; START in it MODE SELECT on SURVIVAL; a lost match
+        // its loser's usage)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), None).expect("the pack's front end");
+        f.boot = BOOT;
+        f.count_usage(Mode::Arcade, Some(1), [8, 18]);
+        assert_eq!(f.record_rows(2, 0, None).first().map(|r| (r.0, r.1.as_str())), Some((BLOCK_FACE.get(14).copied(), "100.0%")));
+        let start = Pad { start: true, ..Pad::default() };
+        let rest = |f: &mut Front, n: u32| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
+        let results = || Screen::Results { player: 8, wins: 0, time: 0, place: None, frame: 0 };
+        f.screen = results();
+        f.step([start, Pad::default()], false);
+        let rows = (0..3).map(|p| f.record_rows(p, 8, None).len() as u32 * 30 + 360).sum::<u32>();
+        rest(&mut f, RECORDS_FADE + rows - 1);
+        assert!(matches!(f.screen, Screen::Records { page: 2, .. }), "the last page still");
+        rest(&mut f, 1 + RECORDS_FADE);
+        assert!(matches!(f.screen, Screen::Vs { .. }), "the demo's VS screen");
+        f.screen = results();
+        f.step([start, Pad::default()], false);
+        rest(&mut f, 200);
+        f.step([start, Pad::default()], false);
+        assert!(matches!(f.screen, Screen::Mode { cursor: 4, .. }));
+        // (a placed run's: its GREATEST SURVIVORS and name entry, then CHARACTER USAGE)
+        f.screen = Screen::Results { player: 8, wins: 9, time: 0, place: Some(0), frame: 0 };
+        rest(&mut f, 1);
+        f.step([start, Pad::default()], false);
+        assert!(matches!(f.screen, Screen::Records { page: 1, entry: Some(_), .. }));
+        rest(&mut f, SURVIVORS_ENTRY_FRAMES + RECORDS_FADE);
+        assert!(matches!(f.screen, Screen::Records { page: 2, place: None, entry: None, .. }));
     }
 
     #[test]
