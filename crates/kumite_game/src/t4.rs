@@ -247,6 +247,8 @@ pub struct T4Fight {
     /// The round result's camera ([`kumite_sim::t4::ResultCamera`]), the fight area (0x1A7430) and SURVIVAL's run
     /// (its win picks scene state 8, 0x1E05A8).
     result_cam: Option<kumite_sim::t4::ResultCamera>,
+    /// The round start's shot to come (gp-0x5E60, [`kumite_sim::t4::ResultCamera::ready`]).
+    ko_shot: i32,
     pub area: usize,
     pub survival: bool,
     /// The outcomes' picks (deterministic).
@@ -481,6 +483,7 @@ impl T4Fight {
             history: VecDeque::new(),
             replay_cam: Default::default(),
             result_cam: None,
+            ko_shot: 0,
             area: 0,
             survival: false,
             seed: 0,
@@ -1521,6 +1524,11 @@ impl T4Fight {
             }
             Phase::Start(n) => {
                 let last = 2 * self.rounds_to_win - 1;
+                // (each round's READY? opens on a shot drawn by rand(), 0x21FE90 case 4 at scene state 4: PCSX2 t4eng31)
+                if n == 0 {
+                    let draw = Some(self.fight.rand.rand());
+                    self.result_cam = kumite_sim::t4::ResultCamera::ready(draw, &mut self.ko_shot, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area);
+                }
                 if n == t("round_voice") {
                     let v = if self.round == last { self.ui["voices"]["final_round"].as_u64() } else { self.ui["voices"]["round_base"].as_u64().map(|b| b + u64::from(self.round) - 1) };
                     v.into_iter().for_each(|v| self.say(v));
@@ -1567,6 +1575,7 @@ impl T4Fight {
                     }
                     self.ended = health;
                     log::info!("Tekken 4 round {} over: winner {w:?}, health {health:?}, {} s left", self.round, self.clock / 60);
+
                     e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
                     e["se"].as_u64().into_iter().for_each(|v| self.se(v));
                 }
@@ -1601,12 +1610,9 @@ impl T4Fight {
                         self.play(w, if won.is_some() { "win" } else { "round_win" });
                         self.play(1 - w, if won.is_some() { "lose" } else { "round_lose" });
                     }
-                    // (0x1BD6xx: the match going on scene state 6, won 7 (0x1BD120), SURVIVAL's 8)
-                    let case = match won {
-                        Some(_) if self.survival => 8,
-                        Some(_) => 7,
-                        None => 6,
-                    };
+                    // (0x1BD6xx: the match going on case 6, won 7 (0x1BD120), SURVIVAL's won fight too: PCSX2 t4eng31 sv1, shot 6,
+                    // then the win pose's own camera)
+                    let case = if won.is_some() { 7 } else { 6 };
                     self.result_cam = kumite_sim::t4::ResultCamera::pick(case, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, self.solo.then_some(0), w);
                 }
                 // (the winner's roster row: its short name, name voice, the frames to the "wins" sound)
@@ -1663,7 +1669,7 @@ impl T4Fight {
             cam.step(self.shown(), [&*self.lists[0], &*self.lists[1]], |p, was| fl.map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + ground)) - ground);
             self.replay_cam = cam;
         }
-        if matches!(self.phase, Phase::Result(..) | Phase::Won(_)) {
+        if matches!(self.phase, Phase::Start(_) | Phase::Result(..) | Phase::Won(_)) {
             if let Some(mut cam) = self.result_cam.take() {
                 let ground = self.floor_y(0).min(self.floor_y(1));
                 let fl = self.floor.as_deref();
@@ -1693,7 +1699,7 @@ impl T4Fight {
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
         // (the result camera over the fight's by its share, 0x2191C8)
-        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Result(..) | Phase::Won(_))).map(|c| c.view()) {
+        if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Start(_) | Phase::Result(..) | Phase::Won(_))).map(|c| c.view()) {
             let up = |v: [f32; 3]| Vec3::from(v) / crate::UNITS + Vec3::Y * ground;
             let (p, a) = (up(p), up(a));
             return (eye.lerp(p, share), aim.lerp(a, share), None);

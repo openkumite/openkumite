@@ -801,6 +801,10 @@ struct App {
     t4: Option<T4Run>,
     /// Tekken 4's front end (the main game's menus between its matches).
     t4front: Option<t4front::Front>,
+    /// The records page's stage fly-through (its arena the scene): per frame eye, look-at (m), roll, field of view; and
+    /// the arena it plays on: the last fight's (0x35A45C as it stands, PCSX2 t4eng31: Shinjuku's after a fight there).
+    t4_flyby: Option<Vec<[f32; 8]>>,
+    t4_last_stage: usize,
     /// Tekken Tag's ending playing.
     ttt_ending: Option<EndingRun>,
     /// Tekken Bowl, while it plays.
@@ -2808,6 +2812,23 @@ impl App {
                 Some(r) if self.t4front.as_ref().is_some_and(|f| f.over_fight()) => r.fight.step([Pad::default(); 2]),
                 Some(_) => (self.t4, self.scene) = (None, None),
                 None => {}
+            }
+            // (the records page's arena and its fly-through behind it, while it shows)
+            match (self.t4front.as_ref().and_then(|f| f.flyby()), self.t4_flyby.is_some()) {
+                (Some(_), false) if self.t4.is_none() => {
+                    let stage = self.t4_last_stage;
+                    let keys = ttt::t4_entry(&self.assets.root, stage)
+                        .and_then(|e| kumite_fs::read(&self.assets.root.join(e["flyby"].as_str()?)).ok())
+                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                        .and_then(|v| serde_json::from_value::<Vec<[f32; 8]>>(v["keys"].clone()).ok())
+                        .filter(|k| !k.is_empty());
+                    if let (Some(keys), Some(r)) = (keys, self.renderer.as_ref()) {
+                        self.scene = Some(self.stage_scene(r, stage));
+                        self.t4_flyby = Some(keys);
+                    }
+                }
+                (None, true) => (self.t4_flyby, self.scene) = (None, None),
+                _ => {}
             }
             // a movie (the opening, an ending), then the front end again; where it does not load, the front end goes on
             if let Some(n) = self.t4front.as_mut().and_then(|f| f.movie.take()) {
@@ -5204,6 +5225,7 @@ impl App {
         let result = (|| -> Result<()> {
             let stage = choice.as_ref().map_or(self.stage, |c| c.stage);
             let stage = if ttt::t4_file(stage).is_some() { stage } else { ttt::T4_ARENA };
+            self.t4_last_stage = stage;
             let mut scene = self.stage_scene(&r, stage);
             // (Tekken 4's camera fades its floor nodes by the angle too, `Fade::floors`)
             for m in &mut scene.moving {
@@ -5243,7 +5265,8 @@ impl App {
                     None => fight.practice(self.t4_start),
                 }
             }
-            fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder());
+            // (one player against the CPU, 0x2A9878 +0x27 = 1: YOU WIN / YOU LOSE; a challenger's TEAM BATTLE names the winner)
+            fight.solo = choice.as_ref().is_some_and(|c| c.mode.ladder()) && !self.t4front.as_ref().is_some_and(|f| f.two_players());
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
                 (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
@@ -7409,6 +7432,16 @@ impl App {
                 (cam, Vec::new())
             }
             // the records screen: the stage alone, the eye circling its centre
+            // Tekken 4's records page: its arena on the fly-through's camera (looped)
+            (None, Some(scene)) if self.t4_flyby.is_some() => {
+                let (Some(keys), Some(n)) = (self.t4_flyby.as_ref(), self.t4front.as_ref().and_then(|f| f.flyby())) else { return };
+                let Some(k) = keys.get(n as usize % keys.len().max(1)) else { return };
+                let at = glam::Vec3::new(k[3], k[4], k[5]);
+                let mut cam = Camera::new(glam::Vec3::new(k[0], k[1], k[2]), at, k[7].to_radians());
+                stage_view(&mut cam, scene, [at; 2], false);
+                scene_lighting(&mut cam, scene);
+                (cam, Vec::new())
+            }
             (None, Some(scene)) if matches!(self.screen, Some(Screen::Records(_))) => {
                 let Some(Screen::Records(rs)) = self.screen.as_ref() else { unreachable!() };
                 let (e, t) = rs.eye();
@@ -7496,6 +7529,7 @@ impl App {
                 let mate = run.scene.partner_pose().and(run.partners.get(k)).and_then(Option::as_ref);
                 (s.sky.iter().collect(), s.statics.iter().collect(), run.models.get(k).into_iter().chain(mate).collect())
             }
+            (Some(s), None) if self.t4_flyby.is_some() => (s.sky.iter().collect(), s.statics.iter().collect(), vec![]),
             (Some(s), None) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_ref() else { return };
                 (s.sky.iter().collect(), s.statics.iter().collect(), run.models.iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, m)| m).collect())
@@ -7780,11 +7814,15 @@ impl App {
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());
+                    // (the mode's labels over the bars stay through the K.O., its replay and the result: 0x1EB938 draws them each
+                    // frame of the fight's scene, PCSX2 t4eng30's TEAM BATTLE win)
+                    let labels = !demo && !paused;
                     Some((
                         r.hud.as_ref()?,
                         r.plates,
                         h,
-                        f.hud_shown() && !demo && !paused,
+                        f.hud_shown() && labels,
+                        labels,
                         &f.banners,
                         r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0), &f.combo, f.said().collect::<Vec<_>>())),
                     ))
@@ -7799,11 +7837,11 @@ impl App {
                 // (a challenger's TEAM BATTLE: nothing on P2's side, PCSX2 t4eng28 k5)
                 let t4_challenging = self.t4front.as_ref().is_some_and(|f| f.challenging());
                 let t4_two = t4_challenging || self.t4front.as_ref().is_some_and(|f| f.two_players());
-                // TEAM BATTLE's labels: the frame, whether P1 lost this battle
-                let t4_team = self.t4.as_ref().filter(|r| r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Team)).map(|r| {
+                // TEAM BATTLE's and ARCADE's labels: the frame, whether P1 lost this battle, TEAM BATTLE's
+                let t4_team = self.t4.as_ref().and_then(|r| Some((r, r.choice.as_ref().map(|c| c.mode).filter(|m| matches!(m, t4front::Mode::Team | t4front::Mode::Arcade))?))).map(|(r, m)| {
                     use kumite_game::t4::Phase;
                     let lost = matches!(r.fight.phase, Phase::Over(Some(1), ..) | Phase::Replay(Some(1), _) | Phase::Result(Some(1), _) | Phase::Won(1));
-                    (r.frame as u32, lost)
+                    (r.frame as u32, lost, m == t4front::Mode::Team)
                 });
                 // SURVIVAL's wins (this fight's from its result on) and whether the round is between its K.O. and the next fight
                 let t4_survival = self.t4front.as_ref().and_then(|f| f.survival()).zip(self.t4.as_ref()).map(|(n, r)| {
@@ -7847,8 +7885,9 @@ impl App {
                 let mut frame = egui.run(self.window.as_deref(), size, |ctx| {
                     if let Some(f) = t4front {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_front")));
-                        // (the 4:3 screen on black, as the fight's barred sides; CONTINUE? over the lost match)
-                        if !f.over_fight() {
+                        // (the 4:3 screen on black, as the fight's barred sides; CONTINUE? over the lost match, the records
+                        // over their fly-through)
+                        if !f.over_fight() && f.flyby().is_none() {
                             painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::BLACK);
                         }
                         let v = art::Screen::fit(ctx.content_rect());
@@ -7859,7 +7898,7 @@ impl App {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("t4_pause")));
                         f.draw_pause(&painter, &art::Screen::fit(ctx.content_rect()), art);
                     }
-                    if let Some((doc, plates, h, shown, banners, practice)) = &t4_hud {
+                    if let Some((doc, plates, h, shown, labels, banners, practice)) = &t4_hud {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
                         // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
                         // close around the timer)
@@ -7880,11 +7919,14 @@ impl App {
                         // PCSX2 recording; upgrade from the attract scene's draw
                         // (PCSX2: "STAGE  n" in cyan, the total as mm:ss:cc, TIME ATTACK in white, the glyph font at about half
                         // its type 2 over the bars)
-                        if let Some((st, t, label)) = t4_ta.filter(|_| *shown) {
+                        // (the stage and total go with the bars, 0x1EB2A0 under 0x35A458 / 0x35A48C; the mode's name stays: PCSX2
+                        // t4eng31's ARCADE replay and YOU WIN)
+                        if let Some((st, t, label)) = t4_ta.filter(|_| *labels) {
                             let v = art::Screen::fit(ctx.content_rect());
                             let adv = 27.0 * 0.52;
                             let clock = format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60);
-                            for (text, x, rgb) in [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210]), (label.into(), 405.0, [255, 255, 255])] {
+                            let stage = [(format!("STAGE  {st}"), 22.0, [58, 255, 255]), (clock, 22.0 + 10.0 * adv, [110, 255, 210])].into_iter().filter(|_| *shown);
+                            for (text, x, rgb) in stage.chain(label.map(|l| (l.to_string(), 405.0, [255, 255, 255]))) {
                                 let mid = x + text.chars().count() as f32 * adv / 2.0;
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, &text, 23, (Some(mid), 11.0), 0.52, egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
                             }
@@ -7892,7 +7934,7 @@ impl App {
                         // (PCSX2: SURVIVAL's WINS:n (WIN:1) in green and SURVIVAL over the bars, through the result and the
                         // replay too (t4eng27), and the count big bottom left from a won K.O. through the next fight, none in the
                         // replay)
-                        if let Some((n, after, replay, rank)) = t4_survival.filter(|s| *shown || s.1 || s.2) {
+                        if let Some((n, after, replay, rank)) = t4_survival.filter(|s| *labels || s.1) {
                             let v = art::Screen::fit(ctx.content_rect());
                             let wins = if n == 1 { "WIN:1".to_string() } else { format!("WINS:{n}") };
                             t4front::glyphs(&painter, &v, art, t4_root, doc, &wins, 23, (Some(166.0), 11.0), 0.52, egui::Color32::from_rgb(55, 230, 150));
@@ -7927,23 +7969,19 @@ impl App {
                                 }
                             }
                         }
-                        // (PCSX2 t4eng27: TEAM BATTLE over P1's bar, P2's side CREDIT 0 and INSERT COIN in turn as the demo's, PLEASE
-                        // WAIT once P1's member is beaten)
-                        if let Some((t, lost)) = t4_team.filter(|_| *shown || t4_challenging) {
+                        // (PCSX2 t4eng27: TEAM BATTLE over P1's bar; P2's side, ARCADE's too, the prompt in turn with the credits,
+                        // PLEASE WAIT once P1's member is beaten)
+                        if let Some((t, lost, team)) = t4_team.filter(|_| *labels || t4_challenging) {
                             let v = art::Screen::fit(ctx.content_rect());
-                            t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
+                            if team {
+                                t4front::glyphs(&painter, &v, art, t4_root, doc, "TEAM BATTLE", 23, (Some(142.0), 11.0), 0.52, egui::Color32::WHITE);
+                            }
                             let right = if t4_two {
                                 None
                             } else if lost {
                                 Some("PLEASE WAIT")
-                            } else if t4_p2_pad {
-                                Some("PRESS P2 START")
                             } else {
-                                match t % 120 {
-                                    0..40 => Some("INSERT COIN"),
-                                    60..100 => Some("CREDIT 0"),
-                                    _ => None,
-                                }
+                                t4front::p2_prompt(t, t4_p2_pad)
                             };
                             if let Some(text) = right {
                                 t4front::glyphs(&painter, &v, art, t4_root, doc, text, 23, (Some(486.0), 11.0), 0.52, egui::Color32::WHITE);
@@ -11235,6 +11273,8 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         embu: None,
         t4: None,
         t4front: None,
+        t4_flyby: None,
+        t4_last_stage: ttt::T4_ARENA,
         ttt_ending: None,
         bowl: None,
         posers: Default::default(),

@@ -657,6 +657,19 @@ pub fn rank_label(place: usize) -> String {
     format!("{r:>2}{suffix}")
 }
 
+/// The line over the side no one plays (0x1E9F10 by the frame count gp-0x6460): none 16 frames of every 64, else 64
+/// frames each the prompt (0x1EA0A8: PRESS P2 START with a pad in its port, INSERT COIN without) and the credits
+/// (0x1E9E70: FREE PLAY with the pad, CREDIT 0 without; PCSX2 t4eng31 ARCADE, t4eng27 TEAM BATTLE).
+pub fn p2_prompt(t: u32, pad: bool) -> Option<&'static str> {
+    match (t & 0x30 != 0, t & 0x40 != 0, pad) {
+        (false, ..) => None,
+        (true, true, true) => Some("FREE PLAY"),
+        (true, true, false) => Some("CREDIT 0"),
+        (true, false, true) => Some("PRESS P2 START"),
+        (true, false, false) => Some("INSERT COIN"),
+    }
+}
+
 /// The VS select's cells (4 x 5, nodes 120 + k with pictures 3 + k): the roster index each shows (8: RANDOM).
 const CELL_ROSTER: [Option<usize>; 20] =
     [Some(10), Some(4), Some(20), Some(7), Some(13), Some(19), Some(1), Some(14), None, Some(8), Some(18), Some(6), Some(17), Some(0), Some(3), Some(2), Some(5), Some(9), Some(12), Some(15)];
@@ -1958,6 +1971,15 @@ impl Front {
         matches!(self.screen, Screen::Challenger { .. })
     }
 
+    /// The records page's frames so far while one shows (GREATEST SURVIVORS: a stage's fly-through behind it, PCSX2
+    /// t4eng28 y1-y8).
+    pub fn flyby(&self) -> Option<u32> {
+        match self.screen {
+            Screen::Survivors { frame, .. } => Some(frame),
+            _ => None,
+        }
+    }
+
     /// TEAM BATTLE between two players (P2 a player's pad, not the CPU).
     pub fn two_players(&self) -> bool {
         self.ladder.as_ref().and_then(|l| l.team.as_ref()).is_some_and(|t| t.two)
@@ -1982,11 +2004,13 @@ impl Front {
     }
 
     /// TIME ATTACK's line over the fight (PCSX2): the stage and the total so far.
-    /// STORY BATTLE's too (PCSX2 t4eng11: its stage, the total and STORY BATTLE).
-    pub fn time_attack(&self) -> Option<(usize, u32, &'static str)> {
+    /// STORY BATTLE's too (PCSX2 t4eng11: its stage, the total and STORY BATTLE), and ARCADE's (PCSX2 t4eng31).
+    pub fn time_attack(&self) -> Option<(usize, u32, Option<&'static str>)> {
         let label = |m: Mode| match m {
-            Mode::TimeAttack => Some("TIME ATTACK"),
-            Mode::Story => Some("STORY BATTLE"),
+            Mode::TimeAttack => Some(Some("TIME ATTACK")),
+            Mode::Story => Some(Some("STORY BATTLE")),
+            // (ARCADE: P2's side the prompt, [`p2_prompt`])
+            Mode::Arcade => Some(None),
             _ => None,
         };
         self.ladder.as_ref().and_then(|l| Some((l.at + 1, l.time, label(l.mode)?)))
@@ -2739,8 +2763,8 @@ impl Front {
     pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
         // (the PS2's 4:3 screen: what lies past it, the 3D select's turned portraits, is not shown)
         let painter = &painter.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)));
-        // (CONTINUE? and GAME OVER over the lost match's scene)
-        if !self.over_fight() {
+        // (CONTINUE? and GAME OVER over the lost match's scene, the records over their fly-through)
+        if !self.over_fight() && self.flyby().is_none() {
             fill(painter, v, [0, 0, 0], 1.0);
         }
         // (the boot's namco in red at its own size where PCSX2 shows it, fading in and out over 20 frames)
@@ -3993,6 +4017,12 @@ mod tests {
         assert_eq!(e.step((false, false, true), &mut se), None);
         assert_eq!(e.step((false, false, true), &mut se), None);
         assert_eq!(e.step((false, false, true), &mut se), Some("BAA".into()));
+    }
+
+    #[test]
+    fn p2_prompt_turns_every_64_frames() {
+        assert_eq!([0, 16, 64, 80].map(|t| p2_prompt(t, true)), [None, Some("PRESS P2 START"), None, Some("FREE PLAY")]);
+        assert_eq!([16, 80].map(|t| p2_prompt(t, false)), [Some("INSERT COIN"), Some("CREDIT 0")]);
     }
 
     #[test]

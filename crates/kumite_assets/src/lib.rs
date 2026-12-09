@@ -1805,7 +1805,8 @@ impl Stage {
                         mesh.motion = Some(Motion::Track(vec![]));
                     }
                 }
-                // (the PS2's runtime shadow quad, not drawn: Hon-Maru's floor-sized one, its picture stale VRAM)
+                // (a shadow receiver, not drawn: the PS2 draws only the fighters' shadow on it (Hon-Maru's floor-sized quad,
+                // Jungle's grey ribbon))
                 if ex["ps2_shadow_only"] == true {
                     meshes.clear();
                 }

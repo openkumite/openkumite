@@ -4387,6 +4387,9 @@ pub struct ResultTables {
     pub offsets: Vec<[f32; 6]>,
     pub wins: Vec<u32>,
     pub stages: Vec<u16>,
+    /// Each arena's word +6 of 0x31ABB0 (bit k: fight area k's round start shot 1 is shot 2; none in an older pack).
+    #[serde(default)]
+    pub ready_stages: Vec<u16>,
 }
 
 /// The round result camera: the camera manager's slot in mode 7 (0x2CB280 + 0x270, picked by 0x21FE90, run a frame by
@@ -4416,7 +4419,7 @@ impl ResultCamera {
     /// area (0x1A7430): ids 3 / 4 by side, 5, 6, and for 8 / 0x15 on an arena whose word +4 of 0x31ABB0 has the area's
     /// bit, the player's win pose found in 0x31C400 (by its move +0x14): its index % 9 picks shot 8 + that, else 7;
     /// `winner` the side whose +0x90 is 1.
-    /// shortcut: the other cases (4's random shots 0-2 by gp-0x5E60, 0x11, 0x12 / 0x14, 0x16) are left out; upgrade
+    /// shortcut: the other cases (0x11, 0x12 / 0x14, 0x16; the round start's 4 / 5 are [`Self::ready`]) are left out; upgrade
     /// with their scene states.
     pub fn pick(case: u8, f: &Fight, l: [&MoveList; 2], stage: usize, area: usize, player: Option<usize>, won: Option<usize>) -> Option<Self> {
         let r = &f.camera_events.result;
@@ -4440,7 +4443,35 @@ impl ResultCamera {
             }
             _ => return None,
         };
-        // (0x2201A0's head: the side it turns with, the side it looks at, the key table, the frames)
+        Some(Self::shot(id, f, l, won))
+    }
+
+    /// 0x21FE90's round start shots (case 4 at each round's READY?, scene state 4; case 5 the next): case 4 draws the
+    /// shot `next` (gp-0x5E60) = rand() x 2^-31 x 3, case 5 takes it as it stands; shot 1 is shot 2 on an arena whose
+    /// word +6 of 0x31ABB0 has the fight area's bit; `next` goes on to the shot after (mod 3, after shot 2 0).
+    pub fn ready(rand: Option<i32>, next: &mut i32, f: &Fight, l: [&MoveList; 2], stage: usize, area: usize) -> Option<Self> {
+        let r = &f.camera_events.result;
+        if r.keys.len() < 9 || r.offsets.len() < 5 {
+            return None;
+        }
+        if let Some(v) = rand {
+            *next = (v as f32 * 2f32.powi(-31) * 3.0) as i32;
+        }
+        let id = match *next {
+            1 if r.ready_stages.get(stage).is_some_and(|&b| b >> area.min(15) & 1 != 0) => 2,
+            s @ 0..=2 => s as u16,
+            // (rand() 0x7FFFFFFF draws 3: no shot, the next 1)
+            s => {
+                *next = (s + 1) % 3;
+                return None;
+            }
+        };
+        *next = (i32::from(id) + 1) % 3;
+        Some(Self::shot(id, f, l, None))
+    }
+
+    /// Shot `id` (0x2201A0's head: the side it turns with, the side it looks at, the key table, the frames).
+    fn shot(id: u16, f: &Fight, l: [&MoveList; 2], won: Option<usize>) -> Self {
         // shortcut: +0x19B (the winner's side before 0x2A98A4's) is taken as the winner flag +0x90
         let len = |s: usize| f32::from(l[s].len(f.p[s].mv) as u8);
         let (turn_by, table, count) = match id {
@@ -4457,7 +4488,7 @@ impl ResultCamera {
             _ => (Some(won.unwrap_or(1)), if matches!(id, 9 | 0xA | 0xF | 0x10) { 8 } else { 7 }, 1500),
         };
         let at_by = if id <= 2 || id == 5 && won.is_none() { None } else { turn_by };
-        Some(Self { id, count, turn_by, at_by, table, share: 1.0, ..Self::default() })
+        Self { id, count, turn_by, at_by, table, share: 1.0, ..Self::default() }
     }
 
     /// One frame of 0x2201A0 on the fight, `under` the floor's height under a place (given the last; the fight's
@@ -5768,5 +5799,25 @@ mod tests {
         // the facing turns (x, z) as glam's turn about y
         let t = turn([0.0, 1000.0], 0x4000);
         assert!((t[0] - 1000.0).abs() < 0.01 && t[1].abs() < 0.01, "{t:?}");
+    }
+
+    /// The round start's shots (0x21FE90 case 4): rand() picks one of three, shot 1 is shot 2 where the arena's word +6
+    /// has the area's bit, the next goes on (PCSX2 t4eng31: ARCADE on Beach drew 1 then 2, SURVIVAL 0 twice).
+    #[test]
+    fn round_start_shots() {
+        let mut f = Fight::default();
+        let mut ev = CameraEvents::default();
+        (ev.result.keys, ev.result.offsets, ev.result.ready_stages) = (vec![[[0; 3]; 10]; 9], vec![[0.0; 6]; 5], vec![5]);
+        f.camera_events = std::sync::Arc::new(ev);
+        let l = MoveList::default();
+        let mut next = 0;
+        let shot = |c: Option<ResultCamera>| c.map(|c| (c.id, c.count));
+        assert_eq!(shot(ResultCamera::ready(Some(0x3000_0000), &mut next, &f, [&l, &l], 1, 0)), Some((1, 60)));
+        assert_eq!(next, 2);
+        assert_eq!(shot(ResultCamera::ready(Some(0x3000_0000), &mut next, &f, [&l, &l], 0, 0)), Some((2, 60)));
+        assert_eq!(next, 0);
+        assert_eq!(shot(ResultCamera::ready(None, &mut next, &f, [&l, &l], 0, 1)), Some((0, 60)));
+        assert_eq!(shot(ResultCamera::ready(Some(0x7FFF_FFFF), &mut next, &f, [&l, &l], 0, 1)), None);
+        assert_eq!(next, 1);
     }
 }
