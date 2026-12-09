@@ -416,9 +416,9 @@ impl Effects {
         self.feet = Default::default();
     }
 
-    /// 0x1D48A8: 0..1.
+    /// 0x1D48A8: 0x2A3178's draw over its whole range (/ 2^31): 0..1.
     fn rand(&mut self) -> f32 {
-        (self.rand_int() & 0xFFFF) as f32 / 65536.0
+        self.rand_int() as f32 / 32768.0
     }
 
     /// 0x2A3178.
