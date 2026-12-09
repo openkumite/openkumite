@@ -729,7 +729,7 @@ pub struct Mesh {
     /// it; 4 its texels of full alpha drawn over it, the others blended (Tekken Tag's floor cells); 5 the frame before
     /// in place of its texture, its texture coordinates across that frame's 4:3 picture (its material named
     /// `previous_frame`: Tekken 2's Devil stage's window); 7 drawn first, without depth (a Tekken 4
-    /// underlay); 10 only its alpha written to the frame's (a Tekken 4 mask, `ps2_alpha_only`), 11 added by that
+    /// underlay), 21-23 1-3 among the underlays (a Tekken 4 batch at Z 0, `ps2_z0`); 10 only its alpha written to the frame's (a Tekken 4 mask, `ps2_alpha_only`), 11 added by that
     /// alpha (`ps2_dst_alpha`: Cs x Ad + Cd), 13 blended over it by that alpha (an `alpha` pass's: Cs x Ad + Cd x (1 -
     /// Ad)), all after the other strips; 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer).
     pub blend: u8,
@@ -1081,8 +1081,8 @@ pub struct Stage {
     /// height): what the feet stand on and the fighters' shadows fall on.
     pub ground: Vec<[Vec3; 3]>,
     /// A Tekken 4 arena's turn about y in its place (radians; the pack's placing root): its reflections are of its own
-    /// axes.
-    pub env_turn: f32,
+    /// axes (None: not a Tekken 4 arena).
+    pub env_turn: Option<f32>,
     /// How many of [`Self::ground`]'s faces, first, are solid (the others blended: Lab's see-through floor, Jungle's
     /// water).
     pub ground_solid: usize,
@@ -1270,6 +1270,9 @@ impl Stage {
                 let gs_alpha = if extras["gs_alpha"].as_f64().is_some_and(|f| f > 0.0) || extras["ps2_alpha_raw"] == true { 255.0 / 128.0 } else { 1.0 };
                 // (Tekken 4's fogged materials, `ps2_fog`)
                 let w = if t4 && extras["ps2_fog"] == true { env + 16.0 } else { w };
+                // (Tekken 4's batches at Z 0, `ps2_z0`: 64 more, laid at the far plane, hiding nothing)
+                let z0 = t4 && extras["ps2_z0"] == true;
+                let w = if z0 { w + 64.0 } else { w };
                 // (Tekken 4's vertex colours are (v / 128)^2.2, three.js multiplying linear texels: the arena is drawn on
                 // the frame's sRGB bytes (`sky_floor_depth`, Camera::gamma), the GS's v / 128)
                 let gamma = |c: f32| if t4 { c.max(0.0).powf(1.0 / 2.2) } else { c };
@@ -1330,6 +1333,9 @@ impl Stage {
                     (true, Some("multiply"), _) => 2,
                     (true, Some(_), _) => 3,
                     (true, None, _) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend => 3,
+                    // (opaque at Z 0: drawn first without depth, as an underlay)
+                    (true, None, _) if z0 && prim.material().alpha_mode() == gltf::material::AlphaMode::Opaque => 8,
+                    (true, None, _) if z0 => 7,
                     // (opaque: its picture's alpha unread, as three.js draws an OPAQUE material; 5 until `t4_nodes`
                     // gives it an opaque copy of its picture)
                     (true, None, _) if prim.material().alpha_mode() == gltf::material::AlphaMode::Opaque => 5,
@@ -1349,6 +1355,8 @@ impl Stage {
                     (_, _, None) if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend && cells.iter().any(|c| c[3] > 0.0) => 4,
                     _ => 0,
                 };
+                // (a pass at Z 0 painted among the underlays, in its order)
+                let blend = if z0 && matches!(blend, 1..=3) { 20 + blend } else { blend };
                 // (a Tekken 4 material of both sides: its triangles again the other way round, the arena's model being
                 // drawn one side only)
                 let mut indices = indices;
@@ -1407,7 +1415,7 @@ impl Stage {
             emitters: Vec::new(),
             mist: None,
             ground: vec![],
-            env_turn: 0.0,
+            env_turn: None,
             ground_solid: 0,
             floor: vec![],
             t4_rise: vec![],
@@ -1552,8 +1560,7 @@ impl Stage {
                 }
                 m.blend = match m.blend {
                     8 => 7,
-                    12 => 12,
-                    3 => 3,
+                    b @ (3 | 12 | 21..=23) => b,
                     _ => 0,
                 };
                 if let Some(&k) = copies.get(&m.texture) {
@@ -1667,7 +1674,7 @@ impl Stage {
         st.fighter_light = v.get("fighter_light").cloned();
         // (the effects it starts: the way out the record's z turned by its YXZ angles, in the arena's place)
         let root = scene.nodes().next().map_or(Mat4::IDENTITY, |n| Mat4::from_cols_array_2d(&n.transform().matrix()));
-        st.env_turn = (-root.x_axis.z).atan2(root.x_axis.x);
+        st.env_turn = Some((-root.x_axis.z).atan2(root.x_axis.x));
         let num = |a: &serde_json::Value, k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
         let emitters = v["ps2_emitters"].as_array().into_iter().flatten();
         st.emitters = emitters
