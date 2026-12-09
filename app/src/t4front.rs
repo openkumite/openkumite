@@ -495,7 +495,7 @@ fn shown_stage(i: usize, frame: u32) -> usize {
 }
 
 /// MODE SELECT's items (table 0x30D4C8): name, needs two pads, help text, separator / label / bullet / picture nodes.
-const ITEMS: [(&str, bool, usize, [i32; 4]); 11] = [
+const ITEMS: [(&str, bool, usize, [i32; 4]); 12] = [
     ("STORY BATTLE", false, 0, [100, 200, 400, 500]),
     ("ARCADE", false, 1, [101, 201, 401, 501]),
     ("VS BATTLE", true, 3, [102, 202, 402, 502]),
@@ -509,10 +509,31 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 11] = [
     ("THEATER", false, 10, [109, 209, 409, 509]),
     // (reached with right on ARCADE)
     ("TIME ATTACK", false, 2, [-1, 211, -1, 511]),
+    // (OpenKumite's own, reached with right on VS BATTLE: its picture and help)
+    ("TAG BRAWL", false, 3, [-1, -1, -1, 502]),
 ];
 /// MODE SELECT's TIME ATTACK and THEATER in [`ITEMS`].
 const TIME_ATTACK_ITEM: usize = 10;
 const THEATER_ITEM: usize = 9;
+/// TAG BRAWL (OpenKumite's own mode: Tekken 3's four slots, [`crate::tagrun::TagSelect`], with Tekken 4's fighters) in
+/// [`ITEMS`], beside VS BATTLE as TIME ATTACK is beside ARCADE.
+const BRAWL_ITEM: usize = 11;
+/// MODE SELECT's row of an item (TIME ATTACK ARCADE's, TAG BRAWL VS BATTLE's).
+fn mode_row(item: usize) -> usize {
+    match item {
+        TIME_ATTACK_ITEM => 1,
+        BRAWL_ITEM => 2,
+        c => c,
+    }
+}
+/// TAG BRAWL's slash a row below TIME ATTACK's and its name's middle (640 x 448, by eye after VS BATTLE's).
+const BRAWL_DY: f32 = 24.0;
+const BRAWL_X: f32 = 262.0;
+const BRAWL_Y: f32 = 141.0;
+/// The top of TAG BRAWL's setup's slots (640 x 448, below the menu frame's bar).
+const SLOT_Y: f32 = 76.0;
+/// TAG BRAWL's modes.
+const BRAWL_MODES: [crate::tagrun::TagMode; 2] = [crate::tagrun::TagMode::Teams, crate::tagrun::TagMode::Free];
 /// The cursor's colour 0x32D8F0, the others' 0x32D900, the smoke's and the bar's of scene 2 (0x329C70 set 0).
 const SEL: [f32; 4] = [0.784, 0.376, 0.0, 0.5];
 const NORM: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
@@ -874,6 +895,13 @@ struct Side {
 }
 
 enum Screen {
+    /// TAG BRAWL's modes (OpenKumite's own): TWO ON TWO, FREE FOR ALL.
+    BrawlModes {
+        cursor: usize,
+        frame: u32,
+    },
+    /// TAG BRAWL's setup.
+    Brawl(Box<crate::tagrun::TagSelect>),
     /// MODE SELECT; `diff`: a fresh save's SET GAME DIFFICULTY prompt over it first (its row).
     Mode {
         cursor: usize,
@@ -1342,6 +1370,10 @@ pub struct Front {
     pub practice: [usize; 5],
     /// THEATER's command list under way (0x210000: a page set, a movie) and its cell to come back to.
     theater: Option<(usize, std::collections::VecDeque<Show>)>,
+    /// TAG BRAWL's setup done (taken by the app), 3P's and 4P's pads (the app's, each step) and their last.
+    pub brawl: Option<crate::tagrun::TagSetup>,
+    pub more: [Pad; 2],
+    more_prev: [Pad; 2],
 }
 
 /// What THEATER's command list shows next: a page set (0 / 1), a movie (2).
@@ -1549,6 +1581,9 @@ impl Front {
             pause: None,
             practice: [0, 0, 0, 1, 0],
             theater: None,
+            brawl: None,
+            more: [Pad::default(); 2],
+            more_prev: [Pad::default(); 2],
         };
         f.mode_select();
         if progress.is_none() {
@@ -1619,6 +1654,105 @@ impl Front {
     /// which set 0x197C28(0)).
     pub fn guard_damage(&self, mode: Mode) -> bool {
         self.progress.options.guard_damage && !matches!(mode, Mode::TimeAttack | Mode::Survival)
+    }
+
+    /// TAG BRAWL's roster: the open characters (ids their roster indices), two costumes each.
+    /// shortcut: two costumes each (the move lists' costumes are not read here); upgrade with the manifest's counts.
+    pub fn brawl_roster(&self) -> crate::menu::Roster {
+        let characters = (0..ROSTER.len())
+            .filter(|&r| self.fighters.get(r).copied().flatten().is_some() && self.open & 1 << r != 0)
+            .map(|r| crate::menu::Character { id: r, name: ROSTER[r].to_uppercase(), costumes: vec![0, 1], extra: false, prefix: String::new(), face: None })
+            .collect();
+        crate::menu::Roster { characters, ..Default::default() }
+    }
+
+    /// The pack's fighter of TAG BRAWL roster index `c`'s character.
+    pub fn brawl_fighter(&self, roster: &crate::menu::Roster, c: usize) -> Option<usize> {
+        self.fighters.get(roster.characters.get(c)?.id).copied().flatten()
+    }
+
+    /// TAG BRAWL's match from its setup: the main fight's choice (slots 1 and 3, each team's first, on one of VS's
+    /// arenas at random), each slot's pack fighter and costume button (costume c: button 1 + 2 c by
+    /// [`kumite_game::t4::costume`]'s table).
+    pub fn brawl_match(&self, setup: &crate::tagrun::TagSetup) -> Option<(Choice, [usize; 4], [u8; 4])> {
+        let roster = self.brawl_roster();
+        let ids = setup.slots.map(|s| self.brawl_fighter(&roster, s.character));
+        let ids = [ids[0]?, ids[1]?, ids[2]?, ids[3]?];
+        let buttons = setup.slots.map(|s| 1 + 2 * s.costume.min(1) as u8);
+        let rosters = setup.slots.map(|s| roster.characters.get(s.character).map_or(0, |c| c.id));
+        let st = STAGES[self.seed as usize % STAGES.len()].0;
+        let choice = Choice { mode: Mode::Vs, rosters: [rosters[0], rosters[2]], fighters: [ids[0], ids[2]], buttons: [buttons[0], buttons[2]], stage: 200 + st, area: None };
+        Some((choice, ids, buttons))
+    }
+
+    /// TAG BRAWL's setup again with the last match's picks.
+    pub fn brawl_again(&mut self, setup: crate::tagrun::TagSetup) {
+        let roster = self.brawl_roster();
+        self.screen = Screen::Brawl(Box::new(crate::tagrun::TagSelect::with(setup, &roster)));
+        (self.music, self.music_new, self.bg) = (None, true, None);
+    }
+
+    /// TAG BRAWL's screens a step (true: one is up): its modes' list (1P's), then the setup's keys by player, 1P's and
+    /// 2P's from `pads`, 3P's and 4P's from [`Front::more`] (a press each: the directions, START, buttons 1, 2 and 4 a
+    /// pick, button 3 back as the menus' cross).
+    fn step_brawl(&mut self, pads: [Pad; 2], prev: [Pad; 2]) -> bool {
+        use crate::menu::{Key, Outcome};
+        let all = [pads[0], pads[1], self.more[0], self.more[1]];
+        let was = [prev[0], prev[1], self.more_prev[0], self.more_prev[1]];
+        self.more_prev = self.more;
+        let hit = |k: usize, f: &dyn Fn(&Pad) -> bool| f(&all[k]) && !f(&was[k]);
+        if let Screen::BrawlModes { cursor, frame } = self.screen {
+            let frame = frame + 1;
+            self.screen = Screen::BrawlModes { cursor, frame };
+            if hit(0, &|p| p.up) || hit(0, &|p| p.down) {
+                self.screen = Screen::BrawlModes { cursor: 1 - cursor, frame };
+                self.se(11);
+            } else if hit(0, &|p| p.buttons & 4 != 0) {
+                self.se(9);
+                self.mode_select_at(BRAWL_ITEM);
+            } else if frame > 15 && hit(0, &|p| p.buttons & 1 != 0 || p.start) {
+                self.se(10);
+                let roster = self.brawl_roster();
+                self.screen = Screen::Brawl(Box::new(crate::tagrun::TagSelect::new(&roster, self.progress.difficulty, self.seed, BRAWL_MODES[cursor])));
+            }
+            return true;
+        }
+        let roster = self.brawl_roster();
+        let Screen::Brawl(t) = &mut self.screen else { return false };
+        t.tick();
+        let mut out = Outcome::None;
+        for p in 0..4 {
+            let keys = [
+                (Key::Up, hit(p, &|q| q.up)),
+                (Key::Down, hit(p, &|q| q.down)),
+                (Key::Left, hit(p, &|q| q.left)),
+                (Key::Right, hit(p, &|q| q.right)),
+                (Key::Start, hit(p, &|q| q.start)),
+                (Key::Button(0), hit(p, &|q| q.buttons & 1 != 0)),
+                (Key::Button(2), hit(p, &|q| q.buttons & 2 != 0)),
+                (Key::Button(3), hit(p, &|q| q.buttons & 8 != 0)),
+                (Key::Back, hit(p, &|q| q.buttons & 4 != 0)),
+            ];
+            for (key, _) in keys.into_iter().filter(|k| k.1) {
+                match t.key(p, key, &roster) {
+                    Outcome::None => {}
+                    o => out = o,
+                }
+            }
+        }
+        match out {
+            Outcome::StartTag(setup) => {
+                self.se(10);
+                self.brawl = Some(setup);
+            }
+            Outcome::Quit => {
+                let cursor = BRAWL_MODES.iter().position(|&m| m == t.mode).unwrap_or(0);
+                self.se(9);
+                self.screen = Screen::BrawlModes { cursor, frame: 16 };
+            }
+            _ => {}
+        }
+        true
     }
 
     fn mode_select_at(&mut self, cursor: usize) {
@@ -2663,6 +2797,9 @@ impl Front {
             }
             return;
         }
+        if self.step_brawl(pads, prev) {
+            return;
+        }
         let mut se = vec![];
         if let Some(m) = self.bg.as_mut() {
             m.tick();
@@ -2822,7 +2959,7 @@ impl Front {
                     return self.title();
                 }
                 let mv = |c: usize, d: isize| -> usize {
-                    let row = if c == TIME_ATTACK_ITEM { 1 } else { c };
+                    let row = mode_row(c);
                     (row as isize + d).rem_euclid(mode_rows as isize) as usize
                 };
                 let to = if up[0] {
@@ -2833,6 +2970,10 @@ impl Front {
                     Some(TIME_ATTACK_ITEM)
                 } else if left[0] && *cursor == TIME_ATTACK_ITEM {
                     Some(1)
+                } else if right[0] && *cursor == 2 {
+                    Some(BRAWL_ITEM)
+                } else if left[0] && *cursor == BRAWL_ITEM {
+                    Some(2)
                 } else {
                     None
                 };
@@ -2843,6 +2984,12 @@ impl Front {
                     se.push(11);
                 } else if ok[0] && *frame > 15 {
                     // (the modes this front end plays; the others stay)
+                    if *cursor == BRAWL_ITEM {
+                        se.push(10);
+                        self.screen = Screen::BrawlModes { cursor: 0, frame: 0 };
+                        se.into_iter().for_each(|id| self.se(id));
+                        return;
+                    }
                     if matches!(ITEMS[*cursor].0, "OPTIONS" | "THEATER") {
                         se.push(10);
                         self.screen =
@@ -3155,6 +3302,8 @@ impl Front {
                     self.screen = Screen::Options { page: 0, cursor: 5, open: 6, frame: 0, ask: None };
                 }
             }
+            // (stepped by step_brawl)
+            Screen::BrawlModes { .. } | Screen::Brawl(_) => {}
             Screen::TrainingResults { player, place, entry, frame, .. } => {
                 *frame += 1;
                 // (the name entry: left / right the letter, a button sets it, the third or the count's end the name)
@@ -3311,6 +3460,8 @@ impl Front {
             Screen::Rankings { heading, cursor, top, by } => self.draw_rankings(painter, v, art, *heading, (*cursor, *top), *by),
             Screen::Display { help } => self.draw_display(painter, v, art, *help),
             Screen::Card { cursor, frame } => self.draw_card(painter, v, art, *cursor, *frame),
+            Screen::BrawlModes { cursor, .. } => self.draw_brawl_modes(painter, v, art, *cursor),
+            Screen::Brawl(t) => self.draw_brawl(painter, v, art, t),
         }
         if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
             glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
@@ -3512,7 +3663,7 @@ impl Front {
             return self.draw_notice(painter, v, art);
         }
         // 0x27D310 the list: each row after its delay (2 i frames), the cursor's bar pulsing
-        let row = if *cursor == TIME_ATTACK_ITEM { 1 } else { *cursor };
+        let row = mode_row(*cursor);
         let cnt = |i: isize| 2 * i as i32 - *frame as i32;
         let n = self.mode_rows() as isize + 1;
         if let Some(hl) = a.mode.nodes.get(&110) {
@@ -3532,6 +3683,11 @@ impl Front {
             if label == 201 && cnt(1) <= 0 {
                 s(&a.mode, 210, Look::default());
                 s(&a.mode, 410, Look { color: Some(if i == row { SEL } else { NORM }), ..Look::default() });
+                // (OpenKumite's TAG BRAWL beside VS BATTLE as TIME ATTACK beside ARCADE: its slash a row down, its name
+                // in the banners' font)
+                s(&a.mode, 210, Look { dy: BRAWL_DY, ..Look::default() });
+                let tint = if *cursor == BRAWL_ITEM { SEL } else { NORM }.map(|c| (c * 2.0 * 255.0).min(255.0) as u8);
+                glyphs(painter, v, art, &a.root, &self.hud, "TAG BRAWL", 23, (Some(BRAWL_X), BRAWL_Y), 0.52, Color32::from_rgb(tint[0], tint[1], tint[2]));
             }
         }
         // 0x27C550 the pictures: the old one dims out, the new one slides in (its edges and texels together)
@@ -3572,6 +3728,92 @@ impl Front {
         if let Some(n) = leave {
             fill(painter, v, [0, 0, 0], *n as f32 / 30.0);
         }
+    }
+
+    /// TAG BRAWL's modes (OpenKumite's own): MODE SELECT's frame, the rows in the banners' font, the cursor's orange.
+    fn draw_brawl_modes(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cursor: usize) {
+        self.draw_menu_frame(painter, v, art, &Layout::default(), 0, [SMOKE, BAR]);
+        glyphs(painter, v, art, &self.a.root, &self.hud, "TAG BRAWL", 23, (None, 120.0), 0.9, Color32::WHITE);
+        for (i, name) in ["TWO ON TWO", "FREE FOR ALL"].into_iter().enumerate() {
+            let c = if i == cursor { Color32::from_rgb(255, 192, 0) } else { Color32::from_gray(200) };
+            glyphs(painter, v, art, &self.a.root, &self.hud, name, 23, (None, 200.0 + 50.0 * i as f32), 0.7, c);
+        }
+    }
+
+    /// TAG BRAWL's setup in Tekken 4's look (Tekken 3's layout, [`crate::tagrun::TagSelect`]): the select's smoke and
+    /// bars, each slot's portrait framed in its team's colour (the select's red and blue), name plate, costume and who
+    /// plays it; the grid's tiles below, the players' cursors in their colours.
+    fn draw_brawl(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, t: &crate::tagrun::TagSelect) {
+        use crate::tagrun::{Cursor, TagMode, PLAYER_COLOURS};
+        let root = &self.a.root;
+        self.draw_menu_frame(painter, v, art, &Layout::default(), 0, [SELECT_SMOKE, SELECT_BAR]);
+        let roster = self.brawl_roster();
+        let img = |c: usize| roster.characters.get(c).and_then(|ch| ROSTER_IMG.get(ch.id)).copied().unwrap_or(24);
+        let rect = |x: f32, y: f32, w: f32, h: f32| egui::Rect::from_min_max(at(v, x, y), at(v, x + w, y + h));
+        let full = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let pic = |file: String, r: egui::Rect, c: Color32| {
+            if let Some((tex, _)) = art.pic_linear(&root.join(file).to_string_lossy()) {
+                painter.image(tex.id(), r, full, c);
+            }
+        };
+        let frame = |r: egui::Rect, c: Color32| painter.rect_stroke(r, 0.0, egui::Stroke::new(2.0, c), egui::StrokeKind::Outside);
+        let blink = t.frame & 0x10 != 0;
+        let title = format!("TAG BRAWL  {}", if t.mode == TagMode::Free { "FREE FOR ALL" } else { "TWO ON TWO" });
+        glyphs(painter, v, art, root, &self.hud, &title, 23, (Some(200.0), 52.0), 0.55, Color32::WHITE);
+        let teams = t.mode.teams();
+        let team_col = |k: usize| match (t.mode, teams[k]) {
+            (TagMode::Free, n) => [Color32::from_rgb(200, 50, 50), Color32::from_rgb(50, 70, 200), Color32::from_rgb(40, 170, 70), Color32::from_rgb(200, 170, 40)][n.min(3)],
+            (_, 0) => Color32::from_rgb(200, 50, 50),
+            _ => Color32::from_rgb(50, 70, 200),
+        };
+        // the slots: portrait (the select's 244 x 306 at 0.42), name plate, costume, player
+        for (k, slot) in t.slots.iter().enumerate() {
+            let x = 22.0 + 156.0 * k as f32;
+            let r = rect(x, SLOT_Y, 102.0, 128.0);
+            painter.rect_filled(r, 0.0, team_col(k).gamma_multiply(0.35));
+            pic(format!("t4/front/portraits_{:02}.png", img(slot.character)), r, Color32::WHITE);
+            frame(r, team_col(k));
+            if k == t.current {
+                frame(rect(x - 4.0, SLOT_Y - 4.0, 110.0, 136.0), Color32::from_rgb(0xF0, 0xC0, 0x20));
+            }
+            if t.cursor == Cursor::Slot(k) && blink {
+                frame(rect(x - 7.0, SLOT_Y - 7.0, 116.0, 142.0), Color32::WHITE);
+            }
+            pic(format!("t4/front/f240_{:02}.png", img(slot.character)), rect(x - 10.0, SLOT_Y + 134.0, 122.0, 15.0), Color32::WHITE);
+            self.text(painter, v, art, &format!("COSTUME {}", slot.costume + 1), x + 51.0 - self.text_width(&format!("COSTUME {}", slot.costume + 1)) / 2.0, SLOT_Y + 154.0);
+            let who = slot.player.map_or("CPU".to_string(), |p| format!("{}P", p + 1));
+            let c = slot.player.map_or(Color32::from_gray(170), |p| PLAYER_COLOURS[p.min(3)]);
+            glyphs(painter, v, art, root, &self.hud, &who, 23, (Some(x + 51.0), SLOT_Y + 186.0), 0.55, c);
+        }
+        if t.mode != TagMode::Free {
+            glyphs(painter, v, art, root, &self.hud, "VS", 23, (None, SLOT_Y + 64.0), 0.7, Color32::from_rgb(255, 192, 0));
+        }
+        // the grid: the select's tiles (48 x 50 in the frame 54 x 56, additive), its columns as the cursor moves
+        let cols = t.cols().max(1);
+        let (cw, ch) = (58.0, 60.0);
+        let x0 = 320.0 - cw * cols.min(t.faces.len()) as f32 / 2.0;
+        let place = |f: usize| (x0 + cw * (f % cols) as f32, SLOT_Y + 212.0 + ch * (f / cols) as f32);
+        for (f, &c) in t.faces.iter().enumerate() {
+            let (x, y) = place(f);
+            pic("t4/front/f241_26.png".into(), rect(x, y, 54.0, 56.0), crate::art::additive(Color32::from_gray(160)));
+            pic(format!("t4/front/f241_{:02}.png", img(c)), rect(x + 3.0, y + 3.0, 48.0, 50.0), Color32::WHITE);
+        }
+        let mut cursors: Vec<(usize, Cursor)> = vec![(0, t.cursor)];
+        cursors.extend((1..4).filter_map(|p| Some((p, t.guests[p]?))).filter(|&(p, _)| t.seat_of(p).is_some()));
+        for (p, c) in cursors {
+            let col = if blink || p > 0 { PLAYER_COLOURS[p] } else { PLAYER_COLOURS[p].gamma_multiply(0.6) };
+            if let Cursor::Face(f) = c {
+                let (x, y) = place(f);
+                let d = p as f32 * 2.0;
+                frame(rect(x + d, y + d, 54.0 - 2.0 * d, 56.0 - 2.0 * d), col);
+                self.text(painter, v, art, &format!("{}P", p + 1), x + 4.0, y + 2.0 + 12.0 * p as f32);
+            }
+        }
+        let hint = match t.cursor {
+            Cursor::Face(_) => format!("PICK FOR SLOT {}   START: FIGHT   2P-4P: START TO JOIN", t.current + 1),
+            Cursor::Slot(_) => "BUTTON: CPU / 1P / 2P / 3P / 4P   START: FIGHT".to_string(),
+        };
+        self.text(painter, v, art, &hint, 320.0 - self.text_width(&hint) / 2.0, 428.0);
     }
 
     /// A menu's frame (MODE SELECT's, OPTIONS'): 0x24CC60 the smoke, 0x24CDE8 the bars and the logo; the open counter
@@ -4830,6 +5072,37 @@ mod tests {
         assert_eq!(l.fights.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
         f.ladder = Some(l);
         assert!(f.two_players() && !f.challenger());
+    }
+
+    #[test]
+    fn tag_brawl_is_right_of_vs_battle_and_starts_with_four() {
+        // (OpenKumite's own: right on VS BATTLE TAG BRAWL, its modes, the setup; START a match of the four slots, 3P
+        // joining with START on its own pad)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        f.mode_select_at(2);
+        let press = |f: &mut Front, p: Pad| {
+            f.step([p, Pad::default()], false);
+            f.step([Pad::default(); 2], false);
+        };
+        let rest = |f: &mut Front, n: u32| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
+        rest(&mut f, 20);
+        press(&mut f, Pad { right: true, ..Pad::default() });
+        assert!(matches!(f.screen, Screen::Mode { cursor: BRAWL_ITEM, .. }));
+        press(&mut f, Pad { buttons: 1, ..Pad::default() });
+        assert!(matches!(f.screen, Screen::BrawlModes { cursor: 0, .. }));
+        rest(&mut f, 20);
+        press(&mut f, Pad { buttons: 1, ..Pad::default() });
+        assert!(matches!(f.screen, Screen::Brawl(_)));
+        f.more = [Pad { start: true, ..Pad::default() }, Pad::default()];
+        rest(&mut f, 1);
+        f.more = [Pad::default(); 2];
+        press(&mut f, Pad { start: true, ..Pad::default() });
+        let setup = f.brawl.take().expect("the match");
+        assert_eq!(setup.slots.iter().filter_map(|s| s.player).collect::<Vec<_>>(), vec![0, 2]);
+        let (choice, ids, _) = f.brawl_match(&setup).expect("the four's fighters");
+        assert_eq!(choice.fighters, [ids[0], ids[2]]);
     }
 
     #[test]

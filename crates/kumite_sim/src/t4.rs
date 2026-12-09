@@ -25,6 +25,7 @@ mod ps2;
 use crate::detmath::DetMath;
 use serde::Deserialize;
 pub mod crossover;
+pub mod melee;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -3924,32 +3925,7 @@ impl Fight {
             let l = lists(&self.p);
             let [a, b] = &mut self.p;
             let (f, o, lf, lo) = if i == 0 { (a, b, l[0], l[1]) } else { (b, a, l[1], l[0]) };
-            (f.opp_hips, f.opp_place) = places.get(1 - i).copied().unwrap_or_default();
-            // (the thrower sees its partner as the partner's step left it)
-            if thrower == Some(i) {
-                f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw, o.taken(lo, None));
-            }
-            f.start_points(lf);
-            // (the partner's given move, in its own step before its motion's end entry: King 133's dummy takes 1070, not
-            // its 1068's end entry first, ok_tekken4_converter 9203bd7)
-            let (lo, to) = resolve(lo, due[1 - i].unwrap_or(0));
-            let throw = (thrower == Some(1 - i)).then(|| lo.hit_record(to, |c, p| o.test(lo, c, p))).flatten();
-            let given = throw.and_then(|h| lo.moves.reactions.get(h.1 as usize)).and_then(|r| r.get(0x34..0x36)).map(|b| u16::from_le_bytes([b[0], b[1]]));
-            let given = given.map(|m| {
-                // (0x1A19E4: a move of the thrower's list, a shortcut my own)
-                f.borrowed = m & 0x8000 == 0 && !o.borrowed;
-                (
-                    if m & 0x8000 != 0 {
-                        own[i]
-                    } else if f.borrowed {
-                        lent[i]
-                    } else {
-                        lf
-                    },
-                    m,
-                )
-            });
-            f.advance(lf, given);
+            move_step(f, o, [lf, lo], own[i], lent[i], places.get(1 - i).copied().unwrap_or_default(), [thrower == Some(i), thrower == Some(1 - i)], due[1 - i]);
         }
         let l = lists(&self.p);
         // the updates (0x1B0E78: P1's, then P2's, which reads P1's hips as P1's update moved them, before its pose); then
@@ -4054,109 +4030,12 @@ impl Fight {
         self.taken = [[0; 2]; 2];
         for i in [0, 1] {
             let [a, b] = &mut self.p;
-            let (s, o, ls) = if i == 0 { (a, b, l[0]) } else { (b, a, l[1]) };
-            let Some(seg) = (!s.done).then(|| s.touches(ls, o)).flatten() else { continue };
-            (s.hit, s.done) = (true, true);
-            let (counter, state) = (o.counter, o.state());
-            let pass = |c: u16, p: u16| if matches!(c, 0xE8 | 0xE9) { counter || state & 0x400 != 0 } else { s.test(ls, c, p) };
-            let Some((damage, rx, counter_record, clean)) = ls.hit_record(s.mv, pass) else { continue };
-            s.dmg = damage & 0x3FFF;
-            let guarded = o.guards(u32::from(s.level));
-            let at = [seg[3], seg[4], seg[5]];
-            // a hit of no damage (+0x2F, the attacker's +0x152 = 0: a grab's): kinds 7 and 8 at the segment's end, along
-            // the attacker's body (0x1A479C: its turn +0x20 on (0, 0, 1000)); 0x1A4914 tests +0x152 before the guard, so a
-            // standing (guarding) defender takes them too
-            if damage & 0x3FFF == 0 {
-                let (sn, cs) = angle(s.yaw).dsin_cos();
-                o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32], hit: true }));
+            let (s, o, ls, lo) = if i == 0 { (a, b, l[0], l[1]) } else { (b, a, l[1], l[0]) };
+            if let Some((d, guarded, raw)) = strike(s, o, ls, lo, self.guard_damage) {
+                dealt[i] = Some((d, guarded));
+                self.taken[1 - i][0] += d as i32;
+                self.taken[1 - i][1] += raw as i32;
             }
-            // (a grab, 0x4000: the throw's own moves and their damage effects follow)
-            if damage == 0x4000 {
-                continue;
-            }
-            // (0x1A63B8 -> 0x1A1AE0, after the hit tests, before the reactions and the damage) the defender's parry or
-            // reversal: the first entry of its move with a code 0xEB-0x7FFF at its frame (0x1A0888) waits as its entry
-            // and cancels the hit (+0x254 .. and my +0x258, 0x1A4DD8)
-            // (each hit's defender walks at its hit, not both after all hit tests: the same, as no move of any list
-            // parries while it attacks, the converter's `no_parry_while_attacking`)
-            let lo = l[1 - i];
-            o.att = Some(Att { level: s.level, no_parry: s.no_parry, off: s.off, limbs: ls.word(s.mv, 11).unwrap_or(0), id: ls.word(s.mv, 5).unwrap_or(0) & 0xFFFF, dmg: s.dmg });
-            let parry = o.walk_list(lo, o.mv, o.frame, false, false);
-            o.att = None;
-            if parry.is_some() {
-                (o.pend, o.pend_end, s.hit) = (parry, None, false);
-                continue;
-            }
-            s.late = s.frame == ls.word(s.mv, 12).unwrap_or(0) >> 8 & 0xFF;
-            s.blocked = guarded;
-            // the damage 0x1A4A18 (slot flags 0x1A48F8): the defender inside its counter window (+0x261) or with +0xC8 &
-            // 0x400 takes 80 % (+0x2E), 40 % after a class 0x2000 entry (+0x15A); the 1.5 of +0x2D is never set by
-            // 0x1A48F8; guarded: the chip only with +0x2A; the strong side (+0x2C -> +0x25A: the defender in its attack's
-            // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that x 3 / 10
-            // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64)
-            let d = damage & 0x3FFF;
-            let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
-            let own = o.dmg;
-            let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || s.nog > 0);
-            let d = if strong {
-                let fr = if act == 0 || act < o.frame { o.frame } else { act };
-                let b = own * 3 / 10;
-                d * 12 / 10 + if o.nog > 0 || s.nog > 0 { b } else { b * 3 / 10 * o.frame / fr.max(1) }
-            } else {
-                d
-            };
-            let k = if o.juggle != 0 { 40 } else { 80 };
-            // (guarded: the chip +0x2A with GUARD DAMAGE (0x197C38) or the attacker's +0x2C8, d / 10 + 2, 0x1A4A5C; PCSX2
-            // t4eng34: Kazuya's 30 guarded took 5)
-            let d = if guarded {
-                if self.guard_damage || s.nog > 0 {
-                    d / 10 + 2
-                } else {
-                    0
-                }
-            } else if counter || state & 0x400 != 0 {
-                d * k / 100
-            } else {
-                d
-            };
-            o.health -= d as i32;
-            // (0x1A61D4: +0x166, what the walls I am thrown into take)
-            o.took = d as u16;
-            dealt[i] = Some((d, guarded));
-            self.taken[1 - i][0] += d as i32;
-            self.taken[1 - i][1] += (damage & 0x3FFF) as i32;
-            // the effects (0x1A46D0): a hit kinds 0 and 1, then at 21 damage or more (the larger of the slot's +0x24,
-            // the attacker's +0x152 (0x1A4A58), and its +0x26, the damage dealt (0x1A4C48, summed by 0x1A60D4): a strong
-            // side's x 1.2 reaches it) the attacker's own (0x23C978) and 2; guarded 5 and 6; at the segment's end, along it
-            let kinds: &[u8] = if guarded {
-                &[5, 6]
-            } else if (damage & 0x3FFF).max(d) >= 21 {
-                &[0, 1, Spark::ATTACK, 2]
-            } else if damage & 0x3FFF != 0 {
-                &[0, 1]
-            } else {
-                &[]
-            };
-            let dir = [seg[3].wrapping_sub(seg[0]), seg[4].wrapping_sub(seg[1]), seg[5].wrapping_sub(seg[2])];
-            o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir, hit: true }));
-            if o.down {
-                log::debug!(target: "t4hit", "P{}'s move {} hits P{} lying (move {}): {d}", i + 1, s.mv, 2 - i, o.mv);
-            }
-            // the reaction record is the attacker's (block 0 of its list); its moves and pushbacks the defender's (the
-            // lists share their low reaction moves and the pushbacks' first records)
-            let rec = ls.moves.reactions.get(rx as usize).cloned().unwrap_or_default();
-            if !guarded && d != 0 {
-                (s.nog, o.nog) = (0, 0);
-            }
-            (o.strong, o.clean) = (strong, clean);
-            // (each side's: the walk picks by its side then; the slot's damage +0x286, the attack's rise +0x690)
-            let react = [0, 1, 2, 3].map(|side| reaction(&rec, guarded, strong, counter, state, side, counter_record).map(|(r, class)| (u32::from(r), u32::from(class))));
-            o.struck_by = d as i16;
-            o.swing = s.attack[0][4] - s.attack[0][1];
-            o.counter_rec = counter_record;
-            o.react = Some(react);
-            o.rec = rec;
-            (o.struck, o.struck_now) = (true, true);
         }
         // a throw's damage (0x1A5F68 -> 0x1A4880): my own (kind 2) less what heals me (3), as a partner the thrower's
         // kind 1; an amount of 0 is +0x152
@@ -4242,20 +4121,7 @@ impl Fight {
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
-            // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
-            s.throw_dmg = (0, 0);
-            // (0x1A6588: the reaction a move of the hitter's list, a shortcut my own)
-            // (the side the walk picks it by: 0x1A5660 after the push-out)
-            s.look(if s.borrowed { lent[i] } else { own[i] }, o.hips);
-            if let Some((r, _)) = s.react.and_then(|r| r.get(usize::from(s.side)).copied().flatten()) {
-                s.borrowed = r & 0x8000 == 0 && !o.borrowed;
-            }
-            let ls = if s.borrowed { lent[i] } else { own[i] };
-            s.look(ls, o.hips);
-            (s.opp_side, s.opp_state, s.opp_strong) = (o.side, o.state(), o.strong && !o.counter);
-            s.see(o, if o.borrowed { lent[1 - i] } else { own[1 - i] });
-            s.step(ls, pads.get(i).copied().unwrap_or(0));
-            give(s, o, own[1 - i], ls);
+            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0));
         }
     }
 }
@@ -5126,6 +4992,165 @@ fn record(l: &MoveList, b3: u32) -> (Vec<f32>, usize) {
         })
         .collect();
     (pushback, usize::from(count))
+}
+
+/// What a fighter keeps of its opponent's place (+0x7C..): root, anchor, facing, throw count, yaw, taken frames.
+type OppPlace = ([f32; 2], [f32; 2], u16, i16, u16, [u8; 2]);
+
+/// Side `f`'s move step at the frame's start (0x1A6B50 -> 0x1A2740) against `o` (`l` their lists as played now; `own` /
+/// `lent` mine): `place` the opponent's hips and place before the steps, `throws` whether I / it throw this step, `due`
+/// its throw's move.
+#[allow(clippy::too_many_arguments)]
+fn move_step(f: &mut Fighter, o: &Fighter, [lf, lo]: [&MoveList; 2], own: &MoveList, lent: &MoveList, place: ([f32; 3], OppPlace), throws: [bool; 2], due: Option<u32>) {
+    (f.opp_hips, f.opp_place) = place;
+    // (the thrower sees its partner as the partner's step left it)
+    if throws[0] {
+        f.opp_place = (o.root, o.anchor, o.facing, o.pair, o.yaw, o.taken(lo, None));
+    }
+    f.start_points(lf);
+    // (the partner's given move, in its own step before its motion's end entry: King 133's dummy takes 1070, not
+    // its 1068's end entry first, ok_tekken4_converter 9203bd7)
+    let (lo, to) = resolve(lo, due.unwrap_or(0));
+    let throw = throws[1].then(|| lo.hit_record(to, |c, p| o.test(lo, c, p))).flatten();
+    let given = throw.and_then(|h| lo.moves.reactions.get(h.1 as usize)).and_then(|r| r.get(0x34..0x36)).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let given = given.map(|m| {
+        // (0x1A19E4: a move of the thrower's list, a shortcut my own)
+        f.borrowed = m & 0x8000 == 0 && !o.borrowed;
+        (
+            if m & 0x8000 != 0 {
+                own
+            } else if f.borrowed {
+                lent
+            } else {
+                lf
+            },
+            m,
+        )
+    });
+    f.advance(lf, given);
+}
+
+/// Side `s`'s walk (0x1A6970's per side, 0x1A6508 / 0x1A5660) against `o` with its pad: `own` / `lent` its lists then
+/// the opponent's.
+fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16) {
+    // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
+    s.throw_dmg = (0, 0);
+    // (0x1A6588: the reaction a move of the hitter's list, a shortcut my own)
+    // (the side the walk picks it by: 0x1A5660 after the push-out)
+    s.look(if s.borrowed { lent[0] } else { own[0] }, o.hips);
+    if let Some((r, _)) = s.react.and_then(|r| r.get(usize::from(s.side)).copied().flatten()) {
+        s.borrowed = r & 0x8000 == 0 && !o.borrowed;
+    }
+    let ls = if s.borrowed { lent[0] } else { own[0] };
+    s.look(ls, o.hips);
+    (s.opp_side, s.opp_state, s.opp_strong) = (o.side, o.state(), o.strong && !o.counter);
+    s.see(o, if o.borrowed { lent[1] } else { own[1] });
+    s.step(ls, pad);
+    give(s, o, own[1], ls);
+}
+
+/// Attacker `s`'s hit test on `o` (0x1A6F80 -> 0x1A5C08), the hit record (0x1A4458), the damage (0x1A4A18) and the
+/// reaction (0x1A2368): the damage dealt, whether it was guarded and the undiluted damage (+0x24).
+fn strike(s: &mut Fighter, o: &mut Fighter, ls: &MoveList, lo: &MoveList, guard_damage: bool) -> Option<(u32, bool, u32)> {
+    let seg = (!s.done).then(|| s.touches(ls, o)).flatten()?;
+    (s.hit, s.done) = (true, true);
+    let (counter, state) = (o.counter, o.state());
+    let pass = |c: u16, p: u16| if matches!(c, 0xE8 | 0xE9) { counter || state & 0x400 != 0 } else { s.test(ls, c, p) };
+    let (damage, rx, counter_record, clean) = ls.hit_record(s.mv, pass)?;
+    s.dmg = damage & 0x3FFF;
+    let guarded = o.guards(u32::from(s.level));
+    let at = [seg[3], seg[4], seg[5]];
+    // a hit of no damage (+0x2F, the attacker's +0x152 = 0: a grab's): kinds 7 and 8 at the segment's end, along
+    // the attacker's body (0x1A479C: its turn +0x20 on (0, 0, 1000)); 0x1A4914 tests +0x152 before the guard, so a
+    // standing (guarding) defender takes them too
+    if damage & 0x3FFF == 0 {
+        let (sn, cs) = angle(s.yaw).dsin_cos();
+        o.sparks.extend([7, 8].map(|kind| Spark { kind, at, dir: [(sn * 1000.0) as i32, 0, (cs * 1000.0) as i32], hit: true }));
+    }
+    // (a grab, 0x4000: the throw's own moves and their damage effects follow)
+    if damage == 0x4000 {
+        return None;
+    }
+    // (0x1A63B8 -> 0x1A1AE0, after the hit tests, before the reactions and the damage) the defender's parry or
+    // reversal: the first entry of its move with a code 0xEB-0x7FFF at its frame (0x1A0888) waits as its entry
+    // and cancels the hit (+0x254 .. and my +0x258, 0x1A4DD8)
+    // (each hit's defender walks at its hit, not both after all hit tests: the same, as no move of any list
+    // parries while it attacks, the converter's `no_parry_while_attacking`)
+    o.att = Some(Att { level: s.level, no_parry: s.no_parry, off: s.off, limbs: ls.word(s.mv, 11).unwrap_or(0), id: ls.word(s.mv, 5).unwrap_or(0) & 0xFFFF, dmg: s.dmg });
+    let parry = o.walk_list(lo, o.mv, o.frame, false, false);
+    o.att = None;
+    if parry.is_some() {
+        (o.pend, o.pend_end, s.hit) = (parry, None, false);
+        return None;
+    }
+    s.late = s.frame == ls.word(s.mv, 12).unwrap_or(0) >> 8 & 0xFF;
+    s.blocked = guarded;
+    // the damage 0x1A4A18 (slot flags 0x1A48F8): the defender inside its counter window (+0x261) or with +0xC8 &
+    // 0x400 takes 80 % (+0x2E), 40 % after a class 0x2000 entry (+0x15A); the 1.5 of +0x2D is never set by
+    // 0x1A48F8; guarded: the chip only with +0x2A; the strong side (+0x2C -> +0x25A: the defender in its attack's
+    // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that x 3 / 10
+    // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64)
+    let d = damage & 0x3FFF;
+    let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
+    let own = o.dmg;
+    let strong = !guarded && (own != 0 && o.frame < act || o.nog > 0 || s.nog > 0);
+    let d = if strong {
+        let fr = if act == 0 || act < o.frame { o.frame } else { act };
+        let b = own * 3 / 10;
+        d * 12 / 10 + if o.nog > 0 || s.nog > 0 { b } else { b * 3 / 10 * o.frame / fr.max(1) }
+    } else {
+        d
+    };
+    let k = if o.juggle != 0 { 40 } else { 80 };
+    // (guarded: the chip +0x2A with GUARD DAMAGE (0x197C38) or the attacker's +0x2C8, d / 10 + 2, 0x1A4A5C; PCSX2
+    // t4eng34: Kazuya's 30 guarded took 5)
+    let d = if guarded {
+        if guard_damage || s.nog > 0 {
+            d / 10 + 2
+        } else {
+            0
+        }
+    } else if counter || state & 0x400 != 0 {
+        d * k / 100
+    } else {
+        d
+    };
+    o.health -= d as i32;
+    // (0x1A61D4: +0x166, what the walls I am thrown into take)
+    o.took = d as u16;
+    // the effects (0x1A46D0): a hit kinds 0 and 1, then at 21 damage or more (the larger of the slot's +0x24,
+    // the attacker's +0x152 (0x1A4A58), and its +0x26, the damage dealt (0x1A4C48, summed by 0x1A60D4): a strong
+    // side's x 1.2 reaches it) the attacker's own (0x23C978) and 2; guarded 5 and 6; at the segment's end, along it
+    let kinds: &[u8] = if guarded {
+        &[5, 6]
+    } else if (damage & 0x3FFF).max(d) >= 21 {
+        &[0, 1, Spark::ATTACK, 2]
+    } else if damage & 0x3FFF != 0 {
+        &[0, 1]
+    } else {
+        &[]
+    };
+    let dir = [seg[3].wrapping_sub(seg[0]), seg[4].wrapping_sub(seg[1]), seg[5].wrapping_sub(seg[2])];
+    o.sparks.extend(kinds.iter().map(|&kind| Spark { kind, at, dir, hit: true }));
+    if o.down {
+        log::debug!(target: "t4hit", "move {} hits one lying (move {}): {d}", s.mv, o.mv);
+    }
+    // the reaction record is the attacker's (block 0 of its list); its moves and pushbacks the defender's (the
+    // lists share their low reaction moves and the pushbacks' first records)
+    let rec = ls.moves.reactions.get(rx as usize).cloned().unwrap_or_default();
+    if !guarded && d != 0 {
+        (s.nog, o.nog) = (0, 0);
+    }
+    (o.strong, o.clean) = (strong, clean);
+    // (each side's: the walk picks by its side then; the slot's damage +0x286, the attack's rise +0x690)
+    let react = [0, 1, 2, 3].map(|side| reaction(&rec, guarded, strong, counter, state, side, counter_record).map(|(r, class)| (u32::from(r), u32::from(class))));
+    o.struck_by = d as i16;
+    o.swing = s.attack[0][4] - s.attack[0][1];
+    o.counter_rec = counter_record;
+    o.react = Some(react);
+    o.rec = rec;
+    (o.struck, o.struck_now) = (true, true);
+    Some((d, guarded, damage & 0x3FFF))
 }
 
 /// Effects 0x29-0x2B (0x1C1FF0..) set the opponent's +0x2D6 / +0x2D8 / +0x2DA, 0x3E-0x40 its +0x2DC (= += -=), 0x41-0x45

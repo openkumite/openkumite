@@ -387,6 +387,11 @@ struct T4Run {
     effects: [Option<Arc<kumite_render::Texture>>; 3],
     /// PRACTICE's own HUD layout (its DAMAGE line).
     practice_hud: Option<t4front::PracticeHud>,
+    /// TAG BRAWL's setup (OpenKumite's own mode, [`kumite_game::t4::brawl`]): its setup screen again after the match;
+    /// the mates' effect pictures as `effects`.
+    brawl: Option<tagrun::TagSetup>,
+    mate_effects: [Option<Arc<kumite_render::Texture>>; 3],
+    mate_plates: [Option<usize>; 2],
 }
 
 /// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
@@ -2814,9 +2819,18 @@ impl App {
             let pick = self.t4front.as_mut().and_then(|f| {
                 f.controls = self.records.controls.clone();
                 f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
+                f.more = [pads[2], pads[3]];
                 f.step([p1, p2], cpu);
                 f.take()
             });
+            if let Some(setup) = self.t4front.as_mut().and_then(|f| f.brawl.take()) {
+                if let Err(e) = self.start_t4_brawl(setup) {
+                    log::error!("Tekken 4 TAG BRAWL: {e:#}");
+                    self.debug.say(format!("Tekken 4 TAG BRAWL: {e:#}"));
+                    self.t4 = None;
+                }
+                return;
+            }
             if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
                 self.outcome(menu::Outcome::Controls(c));
             }
@@ -2871,6 +2885,10 @@ impl App {
                     self.debug.say(format!("Tekken 4: {e:#}"));
                 }
             }
+            return;
+        }
+        if self.t4.as_ref().is_some_and(|r| r.brawl.is_some()) {
+            self.step_t4_brawl();
             return;
         }
         if self.t4.is_some() {
@@ -5305,7 +5323,23 @@ impl App {
             let e = &fight.effects;
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
             let practice_hud = (fight.practice && fight.drill.is_none()).then(|| t4front::PracticeHud::load(&self.assets.root));
-            self.t4 = Some(T4Run { fight, models, hud, plates, frame: 0, won: 0, choice, start_held: true, p2_start_held: true, fought: 0, effects, practice_hud });
+            self.t4 = Some(T4Run {
+                fight,
+                models,
+                hud,
+                plates,
+                frame: 0,
+                won: 0,
+                choice,
+                start_held: true,
+                p2_start_held: true,
+                fought: 0,
+                effects,
+                practice_hud,
+                brawl: None,
+                mate_effects: Default::default(),
+                mate_plates: [None; 2],
+            });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
             if let Some(a) = self.audio.as_mut() {
@@ -5316,6 +5350,62 @@ impl App {
         })();
         self.renderer = Some(r);
         result
+    }
+
+    /// TAG BRAWL in Tekken 4 (OpenKumite's own mode): the first members' fight as VS's (its arena, music, HUD), the other
+    /// two loaded beside it, the four in the melee; each slot nobody plays the CPU's at VS's level.
+    fn start_t4_brawl(&mut self, setup: tagrun::TagSetup) -> Result<()> {
+        let f = self.t4front.as_ref().context("no Tekken 4 front end")?;
+        let (choice, ids, buttons) = f.brawl_match(&setup).context("a TAG BRAWL slot without its fighter")?;
+        let level = f.cpu_level(t4front::Mode::Vs);
+        self.start_t4_with(Some(choice))?;
+        let (Some(run), Some(scene), Some(r)) = (self.t4.as_mut(), self.scene.as_ref(), self.renderer.as_ref()) else { anyhow::bail!("Tekken 4's fight did not start") };
+        let mates = kumite_game::t4::T4Fight::load(&self.assets.root, [ids[1], ids[3]], [buttons[1], buttons[3]], scene.floor.clone(), scene.ground.clone())?;
+        run.models.extend(mates.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true)));
+        let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(r, &self.assets.root.join(p), true));
+        let e = &mates.effects;
+        run.mate_effects = [run.effects[0].clone(), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
+        run.mate_plates = [0, 1].map(|k| run.hud.as_ref()?.get("plate_of_roster")?.get(mates.lists[k].roster?)?.as_u64().map(|p| p as usize));
+        run.fight.brawl(mates, setup.mode.teams(), setup.slots.map(|s| s.player.is_none().then_some(level)));
+        log::info!("Tekken 4 TAG BRAWL: fighters {ids:?}, {:?}", setup.mode);
+        run.brawl = Some(setup);
+        Ok(())
+    }
+
+    /// One TAG BRAWL step in Tekken 4: each slot its player's pad (the keyboard split once 2P plays, the gamepads by
+    /// player; `--p1` 1P's), the match; after the match won, its setup again.
+    fn step_t4_brawl(&mut self) {
+        let Some(setup) = self.t4.as_ref().and_then(|r| r.brawl.clone()) else { return };
+        let two = setup.slots.iter().any(|s| s.player == Some(1));
+        let kb = self.keyboard_pads(two);
+        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
+        let mut by_player: [Pad; 4] = std::array::from_fn(|p| {
+            let k = kb.get(p).copied().unwrap_or_default();
+            gp[p].map_or(k, |g| controls::merge(k, g))
+        });
+        if !self.script.is_empty() {
+            by_player[0] = self.script.remove(0);
+        }
+        self.tapped.clear();
+        let Some(run) = self.t4.as_mut() else { return };
+        run.fight.step_brawl(setup.pads(by_player));
+        run.frame += 1;
+        if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
+            run.won += 1;
+        }
+        if let Some(a) = self.audio.as_mut() {
+            run.fight.sounds.iter().for_each(|s| a.sound(s));
+        }
+        // (the match's win pose held 5 s, as VS's: then its setup with the same picks)
+        if run.won > 300 {
+            (self.t4, self.scene) = (None, None);
+            if let Some(f) = self.t4front.as_mut() {
+                f.brawl_again(setup);
+            }
+            if let Some(a) = self.audio.as_mut() {
+                a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+            }
+        }
     }
 
     /// One embu frame; at its end the title (picture under fading white).
@@ -7378,11 +7468,13 @@ impl App {
             // Tekken 4's fight: its two fighters, side-on
             (None, Some(scene)) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_ref() else { return };
-                for (k, model) in run.models.iter().enumerate() {
-                    let (pose, place) = run.fight.pose(k);
-                    let skin = run.fight.characters[k].skin_matrices(&pose, place);
+                // (TAG BRAWL: the mates' two after them)
+                for (m, model) in run.models.iter().enumerate() {
+                    let Some((f, k)) = run.fight.body(m) else { continue };
+                    let (pose, place) = f.pose(k);
+                    let skin = f.characters[k].skin_matrices(&pose, place);
                     r.update_bones(model, &skin);
-                    if let Some((first, v)) = run.fight.cloth_vertices(k, &skin) {
+                    if let Some((first, v)) = f.cloth_vertices(k, &skin) {
                         let v: Vec<SkinVertex> = v.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look }).collect();
                         r.update_vertices(model, first, &v);
                     }
@@ -7552,7 +7644,7 @@ impl App {
             (Some(s), None) if self.t4_flyby.is_some() => (s.sky.iter().collect(), s.statics.iter().collect(), vec![]),
             (Some(s), None) if self.t4.is_some() => {
                 let Some(run) = self.t4.as_ref() else { return };
-                (s.sky.iter().collect(), s.statics.iter().collect(), run.models.iter().enumerate().filter(|&(k, _)| run.fight.visible(k)).map(|(_, m)| m).collect())
+                (s.sky.iter().collect(), s.statics.iter().collect(), run.models.iter().enumerate().filter(|&(m, _)| run.fight.body(m).is_some_and(|(f, k)| f.visible(k))).map(|(_, m)| m).collect())
             }
             (Some(s), None) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
@@ -7672,9 +7764,11 @@ impl App {
             }
         }
         // Tekken 4's hits, guards and the moves' sparks ([`kumite_game::t4fx`])
-        if let Some((t, data, sprites)) = self.t4.as_ref().and_then(|t| Some((t, t.fight.effects.data.as_ref()?, t.fight.effects.sprites(cam.eye, (cam.fov_y * 0.5).tan() / cam.y_stretch)))) {
-            let e = &t.fight.effects;
-            for (sheet, texture) in t.effects.iter().enumerate() {
+        // (TAG BRAWL: the mates' too, with their attack sheets)
+        let halves = self.t4.as_ref().map(|t| std::iter::once((&t.fight, &t.effects)).chain(t.fight.brawl.as_ref().map(|b| (&b.mates, &t.mate_effects)))).into_iter().flatten();
+        for (f, textures, data, sprites) in halves.filter_map(|(f, x)| Some((f, x, f.effects.data.as_ref()?, f.effects.sprites(cam.eye, (cam.fov_y * 0.5).tan() / cam.y_stretch)))) {
+            let e = &f.effects;
+            for (sheet, texture) in textures.iter().enumerate() {
                 let Some(texture) = texture else { continue };
                 let grid = match sheet {
                     0 => (data.columns, data.rows),
@@ -7685,7 +7779,7 @@ impl App {
                 // (the arena's floor mist: VU1's sprites, blended by their alpha)
                 if sheet == 0 {
                     let forward = (cam.target - cam.eye).normalize_or_zero();
-                    let (behind, before): (Vec<_>, Vec<_>) = e.mist_sprites(cam.eye, forward, (cam.fov_y * 0.5).tan() / cam.y_stretch, &t.fight.hips()).into_iter().partition(|s| s.behind);
+                    let (behind, before): (Vec<_>, Vec<_>) = e.mist_sprites(cam.eye, forward, (cam.fov_y * 0.5).tan() / cam.y_stretch, &f.hips()).into_iter().partition(|s| s.behind);
                     let mut quads = Vec::new();
                     mist_quads(&behind, grid, &cam, &mut quads);
                     under.push((texture.clone(), quads));
@@ -7830,7 +7924,12 @@ impl App {
                     let f = &r.fight;
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
-                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice };
+                    // (TAG BRAWL: its teams' rounds won, the first two teams')
+                    let (wins, mates) = match &f.brawl {
+                        Some(b) => ([0, 1].map(|t| b.wins.get(t).copied().unwrap_or(0)), Some(([0, 1].map(|k| b.mates.fight.p[k].health.max(0)), r.mate_plates))),
+                        None => (wins, None),
+                    };
+                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, mates };
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());

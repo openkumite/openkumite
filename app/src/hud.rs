@@ -1046,6 +1046,8 @@ pub struct T4Hud {
     pub rounds: u32,
     /// Practice: the timer's infinity, no round markers.
     pub practice: bool,
+    /// TAG BRAWL (OpenKumite's own): the mates' health and name plates, their bars and plates a row below.
+    pub mates: Option<([i32; 2], [Option<usize>; 2])>,
 }
 
 /// Tekken 4's fight HUD (0x1F1628, drawn by 0x1F1EF0 after the world; t4conv's gallery `fightui.js`): the timer plate,
@@ -1108,8 +1110,8 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         ..=0 => 0.0,
         _ => (((hp * 3808) / h.max.max(1)) as f32 - 3808.0 + full).min(full),
     };
-    let bar = |side: usize, a3: f32| -> ([[f32; 2]; 4], [[f32; 2]; 4]) {
-        let (h16, top) = (bh * 16.0, ((0x24 - (bh as i32 >> 1)) * 16) as f32);
+    let bar = |side: usize, a3: f32, dy: f32| -> ([[f32; 2]; 4], [[f32; 2]; 4]) {
+        let (h16, top) = (bh * 16.0, ((0x24 - (bh as i32 >> 1)) * 16) as f32 + dy);
         let bot = top + h16 - 8.0;
         if side == 0 {
             let r = (((bw as i32 >> 1) + 0x9B) * 16) as f32;
@@ -1137,7 +1139,7 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
         cell(pic("atlas", 0), 4864.0 + 464.0, 544.0, secs % 10.0, 30.0, 32.0);
     }
     sprite(back.clone(), 1, 2480.0, 576.0);
-    sprite(back, 9, 7712.0, 576.0);
+    sprite(back.clone(), 9, 7712.0, 576.0);
     // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
     for p in 0..2 {
         let (mut x, mut y) = ([255.0, 382.0][p], 59.0);
@@ -1154,16 +1156,25 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
             y -= 1.0;
         }
     }
-    for (p, &hp) in h.health.iter().enumerate() {
-        let a3 = fill(hp);
-        if a3 > 0.0 {
-            let (xy, uv) = bar(p, a3);
-            strip(pic("atlas", 4), xy, uv);
+    // (TAG BRAWL: the mates' backs, strips and plates 48 px lower)
+    const MATES_DY: f32 = 48.0 * 16.0;
+    let rows = std::iter::once((h.health, plates, 0.0)).chain(h.mates.map(|(health, plates)| (health, plates, MATES_DY)));
+    for (health, plates, dy) in rows {
+        if dy > 0.0 {
+            sprite(back.clone(), 1, 2480.0, 576.0 + dy);
+            sprite(back.clone(), 9, 7712.0, 576.0 + dy);
         }
-    }
-    for (p, x) in [(0, 1376.0), (1, 8912.0)] {
-        if let Some(k) = plates[p] {
-            sprite(pic("plates", k), 1, x, 912.0);
+        for (p, &hp) in health.iter().enumerate() {
+            let a3 = fill(hp);
+            if a3 > 0.0 {
+                let (xy, uv) = bar(p, a3, dy);
+                strip(pic("atlas", 4), xy, uv);
+            }
+        }
+        for (p, x) in [(0, 1376.0), (1, 8912.0)] {
+            if let Some(k) = plates[p] {
+                sprite(pic("plates", k), 1, x, 912.0 + dy);
+            }
         }
     }
 }

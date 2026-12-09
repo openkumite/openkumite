@@ -147,7 +147,7 @@ impl TagSetup {
 
 /// Where the cursor is: on a slot's panel (the top row) or a face of the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cursor {
+pub enum Cursor {
     Slot(usize),
     Face(usize),
 }
@@ -166,13 +166,13 @@ pub struct TagSelect {
     pub mode: TagMode,
     seed: u32,
     /// The slot the next pick fills.
-    current: usize,
-    cursor: Cursor,
+    pub current: usize,
+    pub cursor: Cursor,
     /// Roster indices in the grid's order.
-    faces: Vec<usize>,
-    frame: u32,
+    pub faces: Vec<usize>,
+    pub frame: u32,
     /// The cursors of the players who joined (2P..4P; index = player).
-    guests: [Option<Cursor>; 4],
+    pub guests: [Option<Cursor>; 4],
     /// Ball 2 ON 2: the ball type, and whether 1P is choosing it (after START).
     pub ball_kind: usize,
     choosing_ball: bool,
@@ -240,7 +240,7 @@ impl TagSelect {
         self.frame += 1;
     }
 
-    fn cols(&self) -> usize {
+    pub fn cols(&self) -> usize {
         grid_layout(self.faces.len()).0
     }
 
@@ -284,7 +284,7 @@ impl TagSelect {
     }
 
     /// The slot player `p` plays, if any.
-    fn seat_of(&self, p: usize) -> Option<usize> {
+    pub fn seat_of(&self, p: usize) -> Option<usize> {
         (0..self.picked()).find(|&k| self.slots[k].player == Some(p))
     }
 
