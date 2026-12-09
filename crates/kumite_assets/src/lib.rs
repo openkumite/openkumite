@@ -826,6 +826,9 @@ pub struct Joint {
     pub rotations: Vec<Quat>,
     /// Turned about y to face the eye, its other turns kept (node extras `"face": "camera"`: Xiaoyu's lamps).
     pub face: bool,
+    /// Kept under the eye in x and z, its height kept (node extras `ps2_eye`: a Tekken 4 set of type 3, 0x23E1D8 with
+    /// +0x50 set laying its copy at the eye; PCSX2 RAM, Beach: the env plane under the sea at the eye's x, z).
+    pub eye: bool,
     /// Its node's name (`object_K`: what the engine moves itself, `kumite_game::arena_motion`).
     pub name: String,
     /// A Tekken 4 effect node's fades (its alpha times [`Fade::at`]).
@@ -980,6 +983,10 @@ impl Joint {
     pub fn chain_with(chain: &[Joint], frame: u64, place: Mat4, eye: Vec3, over: &dyn Fn(&str) -> Option<Mat4>) -> Mat4 {
         chain.iter().fold(place, |m, j| {
             let local = over(&j.name).unwrap_or_else(|| j.at(frame));
+            if j.eye {
+                let w = m * local;
+                return Mat4::from_translation(Vec3::new(eye.x - w.w_axis.x, 0.0, eye.z - w.w_axis.z)) * w;
+            }
             if !j.face {
                 return m * local;
             }
@@ -1618,7 +1625,7 @@ impl Stage {
                 let (t, r, s) = n.transform().decomposed();
                 let (translations, rotations) = keys.remove(&n.index()).unwrap_or_default();
                 let face = n.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).is_some_and(|x| x["face"] == "camera");
-                chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: name.to_string(), fade: None });
+                chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, eye: false, name: name.to_string(), fade: None });
                 if let Some(m) = n.mesh() {
                     st.sky.extend(mesh_data(m, Mat4::IDENTITY)?.into_iter().map(|mesh| Mesh { motion: Some(Motion::Track(chain.clone())), ..mesh }));
                 }
@@ -1729,7 +1736,8 @@ impl Stage {
             let (t, r, s) = n.transform().decomposed();
             let (translations, rotations) = keys.remove(&n.index()).unwrap_or_default();
             let face = ex["ps2_billboard"] == true;
-            let moving = moving || face || !translations.is_empty() || !rotations.is_empty();
+            let eye = ex["ps2_eye"] == true;
+            let moving = moving || face || eye || !translations.is_empty() || !rotations.is_empty();
             // (a node a breakable object's script shows or hides)
             let brk = ex["ps2_brk"].as_u64().and_then(|v| u32::try_from(v).ok());
             let under = under || ex["ps2_underlay"] == true;
@@ -1756,7 +1764,7 @@ impl Stage {
                 gain: num("gain"),
                 radius: num("radius"),
             });
-            chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, name: n.name().unwrap_or_default().to_string(), fade });
+            chain.push(Joint { rest: (Vec3::from(t), Quat::from_array(r).normalize(), Vec3::from(s)), translations, rotations, face, eye, name: n.name().unwrap_or_default().to_string(), fade });
             if let Some(m) = n.mesh() {
                 let xf = Joint::chain(&chain, 0, Mat4::IDENTITY, Vec3::ZERO);
                 let mut meshes = mesh_data(m.clone(), if moving { Mat4::IDENTITY } else { xf })?;

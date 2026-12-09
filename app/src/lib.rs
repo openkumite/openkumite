@@ -1115,11 +1115,12 @@ impl Scene {
                     // (a fading object: its colours times its brightness)
                     let k = chain.last().and_then(|j| fades.get(&j.name)).copied().unwrap_or(1.0);
                     // (a Tekken 4 effect node's: by the view's angle and the eye's distance, from where it is now
-                    // (Jungle's flowing stream tiles); a flying one's (Building's helicopters' beams) by its z now, as
-                    // 0x181108 takes it from the node's matrix)
+                    // (Jungle's and Beach's sliding tiles, from their rest: hidden ones start 1 km down); a flying
+                    // one's (Building's helicopters' beams) by its z now, as 0x181108 takes it from the node's matrix)
                     let flying = chain.iter().any(|j| !j.translations.is_empty() || !j.rotations.is_empty());
                     let k = k * chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
-                        let moved = m * kumite_assets::Joint::chain_with(chain, 0, *place, self.eye, &|name| over.get(name).copied()).inverse();
+                        let rest = chain.iter().fold(*place, |r, j| r * over.get(&j.name).copied().unwrap_or_else(|| glam::Mat4::from_scale_rotation_translation(j.rest.2, j.rest.1, j.rest.0)));
+                        let moved = m * rest.inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
                         kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
                     });
