@@ -62,7 +62,7 @@ ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_convert
 ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
 ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
-ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "e47eae17e291d24edb7257feeae013fce5aa5186" }
+ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "bd4e7dd08769c08025eb3a92edf9ef1954a7e51d" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs4 = "1"
 

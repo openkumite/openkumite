@@ -1261,6 +1261,10 @@ impl App {
         game.fight.walls = scene.walls.clone();
         game.fight.breaks = kumite_sim::breaks::Breaks::from_pack(&scene.t4_breaks);
         game.t4_debris = kumite_game::t4debris::Debris::from_pack(&scene.t4_breaks);
+        if !scene.t4_breaks.is_null() {
+            let se = kumite_sim::data::load::<HashMap<u16, (String, f32)>>(&self.assets.root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default();
+            game.t4_se = se.into_iter().map(|(id, (f, v))| (id, (self.assets.root.join(f), v))).collect();
+        }
         game.fight.floor = scene.floor.clone();
         game.ground = scene.ground.clone();
         scene.models = skinned_models(r, &game);
