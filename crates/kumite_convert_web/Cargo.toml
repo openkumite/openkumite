@@ -20,7 +20,7 @@ ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_convert
 ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
 ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
-ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "575fb94bbb548cd720ffa6d55cb1588a6262722b" }
+ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "f022d9d055cf5cf7559100d96e295f24dabe90c9" }
 # (the version of wasm-bindgen-cli web/build.sh runs)
 wasm-bindgen = "=0.2.129"
 

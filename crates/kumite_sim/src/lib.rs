@@ -10,6 +10,7 @@ use crate::detmath::DetMath;
 pub mod ai;
 pub mod ball;
 pub mod bowl;
+pub mod breaks;
 pub mod camera;
 pub mod crossover;
 pub mod data;
@@ -3116,6 +3117,8 @@ pub struct Fight {
     pub coop: Option<Box<melee::Melee>>,
     /// An arena with walls (OpenKumite's extra levels): the fighters stay on its free cells.
     pub walls: Option<Arc<Walls>>,
+    /// A Tekken 4 arena's breakable objects (its `t4_breaks`; their segments the `walls`' `segments`).
+    pub breaks: breaks::Breaks,
     /// A Tekken 4 arena's floor (its UNDNEW polygons): each fighter stands on it ([`Fighter::floor`]).
     pub floor: Option<Arc<Floor>>,
     /// Where the player turns while no one is there to fight (fighter 1 and the extra out of play): Force's
@@ -3520,6 +3523,7 @@ impl Fight {
             partner: None,
             coop: None,
             walls: None,
+            breaks: breaks::Breaks::default(),
             floor: None,
             idle_target: None,
             teams: None,
@@ -4102,11 +4106,24 @@ impl Fight {
             }
         }
         // a Tekken 4 arena's walls: a reaction against one plays Tekken 4's wall reaction
+        // a reaction against a breakable object's wall gives its script frames as Tekken 4's (0x1B7AB0: 4 x the damage,
+        // less from the reaction's frame 10 to 40) and the scripts run (0x20D6F8; [`breaks`])
+        // shortcut: the heading's share (+0x208) is taken as 1 and the walk grid keeps a broken object's cells blocked;
+        // upgrade: Tekken 4's wall test for Tekken Tag's fighters
         if let Some(w) = self.walls.clone().filter(|w| !w.segments.is_empty()) {
             for (i, a) in anims.iter().enumerate() {
-                let struck = self.hits.iter().any(|h| h.victim == i && !h.blocked);
-                self.fighters[i].t4_wall(&w, struck, self.frame, &|n, f| a.root(n, f, false, false));
+                let hit = self.hits.iter().find(|h| h.victim == i && !h.blocked);
+                let b = &self.breaks;
+                let of = |seg: usize| b.records.iter().position(|r| r.walls.contains(&seg));
+                let gone = |seg: usize| of(seg).is_some_and(|k| b.ended(k));
+                let started = self.fighters[i].t4_wall(&w, hit.is_some(), hit.map_or(0, |h| h.damage), &gone, self.frame, &|n, f| a.root(n, f, false, false));
+                if let Some((k, since, damage)) = started.and_then(|(seg, since, d)| Some((of(seg)?, since, d))) {
+                    let frames = (damage.max(0) as f32 * 4.0 * (1.0 - ((since as f32 - 10.0) / 30.0).clamp(0.0, 1.0))) as u32;
+                    log::debug!(target: "t4brk", "frame {}: object {k} takes {frames} (reaction frame {since}, damage {damage})", self.frame);
+                    self.breaks.hit(k, frames);
+                }
             }
+            self.breaks.step();
         }
         // (Tekken 3's fights but Ball's and Force's: after the push and the hit pass, 0x8002B1F4)
         if !gd.tag_moves && self.extra.is_none() && self.ball.is_none() && pair {
