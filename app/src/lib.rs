@@ -218,8 +218,8 @@ struct Scene {
     cutaway: bool,
     /// A Tekken 4 arena's ground (kumite_assets::Stage::ground): the fighters drawn standing on it.
     ground: Arc<Vec<glam::Vec3>>,
-    /// A Tekken 4 arena's steam: its puffs' picture and each vent's place and way out.
-    steam: Option<(Arc<kumite_render::Texture>, Vec<(glam::Vec3, glam::Vec3)>)>,
+    /// The effects a Tekken 4 arena starts at once ([`kumite_assets::Stage::emitters`]): kind, place (m), way out.
+    t4_emitters: Vec<(usize, glam::Vec3, glam::Vec3)>,
     /// A level laid along a route: its surfaces above the floor beyond this z (the camera's side) are not drawn.
     near_cut: Option<f32>,
     /// The stage's light for the fighters (the original's table; None: the plain light).
@@ -1832,7 +1832,7 @@ impl App {
             camera_walls: None,
             cutaway: false,
             ground: Arc::default(),
-            steam: None,
+            t4_emitters: Vec::new(),
             near_cut: None,
             light,
             shadow: Some(shadow),
@@ -1906,21 +1906,7 @@ impl App {
                         (toward.y > 0.0).then(|| kumite_render::Shadow { toward, floor: 0.0, colour: glam::Vec3::ZERO, alpha: Some(art::num(&l["shadow_alpha"]).clamp(0.0, 1.0)), around: None });
                 }
                 scene.ground = Arc::new(st.ground.iter().flatten().copied().collect());
-                // (its steam's picture as the gallery draws a puff: soft at the edge, its alpha in its colour)
-                scene.steam = st.steam.as_ref().and_then(|(t, vents)| {
-                    let t = st.textures.get(*t)?;
-                    let rgba: Vec<u8> = (t.rgba.as_chunks::<4>().0.iter().enumerate())
-                        .flat_map(|(i, p)| {
-                            let (x, y) = ((i as u32 % t.width) as f32 + 0.5, (i as u32 / t.width) as f32 + 0.5);
-                            let d = ((x / t.width as f32 - 0.5).hypot(y / t.height as f32 - 0.5) * 2.0).min(1.0);
-                            // (its radial gradient: white, #888 halfway, black at the edge)
-                            let soft = if d < 0.5 { 1.0 - d * 0.934 } else { (1.0 - d) * 1.067 };
-                            let k = f32::from(p[3]) / 255.0 * soft;
-                            [p[0], p[1], p[2]].map(|c| (f32::from(c) * k.clamp(0.0, 1.0)) as u8).into_iter().chain([255])
-                        })
-                        .collect();
-                    Some((r.texture(t.width, t.height, &rgba), vents.clone()))
-                });
+                scene.t4_emitters = st.emitters.clone();
                 let walls = |w: &kumite_assets::StageWalls, segments: &[[f32; 6]]| {
                     Arc::new(kumite_sim::Walls { origin: w.origin, cell: w.cell, size: w.size, rows: w.rows.clone(), segments: segments.to_vec() })
                 };
@@ -5114,6 +5100,9 @@ impl App {
             let (ids, buttons) = choice.as_ref().map_or((sandbox, self.t4_buttons.unwrap_or([1, 1])), |c| (c.fighters, c.buttons));
             let mut fight = kumite_game::t4::T4Fight::load(&self.assets.root, ids, buttons, scene.floor.clone(), scene.ground.clone())?;
             fight.set_walls(scene.t4_quads.clone());
+            for &(kind, at, out) in &scene.t4_emitters {
+                fight.effects.start(kind, at * kumite_game::UNITS, out);
+            }
             fight.set_stage(stage - ttt::T4_ARENA);
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
@@ -7491,25 +7480,6 @@ impl App {
                 behind.extend(w.snow(cam.eye, forward));
                 effect_quads(&behind, v.atlas(), &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
             }
-        }
-        // (a Tekken 4 arena's steam, as t4conv's gallery estimates it: 14 puffs a vent, each 4.5 s out of it, slowing,
-        // sinking to 35 cm, growing; added)
-        if let Some(((texture, vents), frame)) = self.scene.as_ref().and_then(|s| Some((s.steam.as_ref()?, s.frame))) {
-            let sprites: Vec<kumite_game::vfx::Sprite> = (vents.iter())
-                .flat_map(|&(p, out)| {
-                    (0..14).map(move |i| {
-                        let a = ((frame as f32 / 60.0 + i as f32 * 4.5 / 14.0) % 4.5) / 4.5;
-                        let mut pos = p + out * (0.3 + 2.2 * (1.0 - (1.0 - a) * (1.0 - a)));
-                        pos.y = p.y + (0.35 - p.y) * (a * 1.6).min(1.0);
-                        let k = (std::f32::consts::PI * (a * 1.15).min(1.0)).sin() * 0.38;
-                        let color = [0.55 * k, 0.6 * k, 0.75 * k, 1.0];
-                        kumite_game::vfx::Sprite { pos, size: 0.5 + 4.0 * a, cell: 0, color, blend: kumite_game::vfx::Blend::Add, mirror: false, nearer: 0.0, sheet: 0, flat: None }
-                    })
-                })
-                .collect();
-            let mut add = Vec::new();
-            effect_quads(&sprites, (1, 1), &cam, &mut Vec::new(), &mut add, &mut Vec::new());
-            sheets.push((texture.clone(), Vec::new(), add, Vec::new()));
         }
         // Tekken 4's hits, guards and the moves' sparks ([`kumite_game::t4fx`])
         if let Some((t, data, sprites)) = self.t4.as_ref().and_then(|t| Some((t, t.fight.effects.data.as_ref()?, t.fight.effects.sprites(cam.eye, (cam.fov_y * 0.5).tan() / cam.y_stretch)))) {

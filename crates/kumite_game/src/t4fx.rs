@@ -25,6 +25,7 @@ pub struct Kind {
     pub depth: i16,
     pub size: i16,
     pub z: i16,
+    pub bounds: i16,
     pub count: i16,
     pub life: i16,
     pub spread: [u8; 3],
@@ -38,6 +39,8 @@ pub struct Kind {
     pub cone: u8,
     pub life_var: u8,
     pub size_var: u8,
+    /// Type 5's kind (+0x32).
+    pub next: u8,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -133,6 +136,9 @@ struct Particle {
     phase: f32,
     phase_step: f32,
     dir: [f32; 4],
+    /// Type 5 (an emitter): its pitch, the emissions left (+0x6E, 0 for ever), the frames to the next (+0x64) and
+    /// whether it waits (+0x1C).
+    emitter: Option<(f32, i32, i32, bool)>,
 }
 
 /// A foot's floor effects (0x2429C4's points 0 / 1): its count (+0x60: down to -6 a frame in water, up to 6 on the
@@ -238,8 +244,8 @@ impl Effects {
     /// 0x23CAF8(kind, at): the strike's direction `dir` (0: none) to a pitch and a yaw (the guard's kinds 5 / 6 back
     /// toward the attacker; a flat kind's (flags 0x40) yaw the record's +0x18, `turn`), then the kind's particles
     /// (0x23C3F0).
-    /// shortcut: types 5-7 (their functions 0x239420, 0x239690, 0x238D28), flag 1's count by the picture, the picture's
-    /// mirroring (flags 0x8000000 / 0x10000000) and blends 2 / 3 (taken off, multiplied) are left out.
+    /// shortcut: type 6 (0x239690, Mall's kind 28), flag 1's count by the picture, the picture's mirroring (flags
+    /// 0x8000000 / 0x10000000) and blends 2 / 3 (taken off, multiplied) are left out.
     pub fn spawn(&mut self, kind: usize, at: Vec3, dir: [i32; 3], turn: f32) {
         let Some(mut row) = self.data.as_ref().and_then(|d| d.kinds.get(kind)).cloned() else { return };
         // (the row's rest is read with flag 2 only: 0x23C6A8; the pool's objects start cleared)
@@ -256,11 +262,12 @@ impl Effects {
                 size: row.size,
                 count: row.count,
                 life: row.life,
+                bounds: row.bounds,
                 ..Kind::default()
             };
         }
         let frames = self.data.as_ref().and_then(|d| d.slots.get(row.slot.max(0) as usize)).map_or(1, |s| s.frames.max(1));
-        if !matches!(row.kind, 2..=4) {
+        if !matches!(row.kind, 2..=5 | 7) {
             return;
         }
         log::debug!(target: "t4fx", "kind {kind} (type {}, slot {}) at {at} along {dir:?}", row.kind, row.slot);
@@ -289,11 +296,26 @@ impl Effects {
             match row.kind {
                 2 => self.sparks(&mut p, &row, pitch, frames),
                 3 => self.embers(&mut p, &row, pitch, frames),
+                // (its first call emits: 0x239420)
+                5 => {
+                    // (kept until its last emission ages it past its life: its row's life is its wait)
+                    (p.emitter, p.life) = (Some((pitch, i32::from(row.bounds), 0, false)), 0);
+                    self.live.push(p);
+                    continue;
+                }
+                // (type 7: type 4's first call, 0x238D28)
                 _ => self.general(&mut p, &row, pitch, frames, size_to),
             }
             p.age = 1;
             self.live.push(p);
         }
+    }
+
+    /// The arena's script starting kind `kind` at `at` (mm) along `out` (0x20D9E8: 0x23CAF8 at the record's place along
+    /// its z).
+    pub fn start(&mut self, kind: usize, at: Vec3, out: Vec3) {
+        let d = out * 10000.0;
+        self.spawn(kind, at, [d.x as i32, d.y as i32, d.z as i32], 0.0);
     }
 
     /// 0x242458(at): six puffs on the floor under `at`, each along its sixth of a turn (at random within it: x its
@@ -481,7 +503,34 @@ impl Effects {
     /// A frame of every particle (their later calls), the dead ones gone.
     pub fn step(&mut self) {
         let kinds: Vec<u8> = self.live.iter().map(|p| self.data.as_ref().and_then(|d| d.kinds.get(p.kind)).map_or(4, |k| k.kind)).collect();
+        let mut emitted = Vec::new();
+        for i in 0..self.live.len() {
+            // (type 5, 0x239420: emits its kind along its pitch and yaw, then waits its life + 0 to its life_var frames, its
+            // count of times or for ever)
+            let Some((pitch, count, wait, waits)) = self.live[i].emitter else { continue };
+            let Some(row) = self.data.as_ref().and_then(|d| d.kinds.get(self.live[i].kind)) else { continue };
+            let (base, var, next) = (i32::from(row.life), u32::from(row.life_var), usize::from(row.next));
+            let p = &self.live[i];
+            if waits {
+                let wait = wait - 1;
+                self.live[i].emitter = Some((pitch, count, wait, wait > 0));
+                continue;
+            }
+            let (sy, cy) = p.yaw.sin_cos();
+            let (sp, cp) = pitch.sin_cos();
+            let at = Vec3::new(p.at.x.trunc(), p.at.y.trunc(), p.at.z.trunc());
+            emitted.push((next, at, [(sy * cp * 10000.0) as i32, (sp * 10000.0) as i32, (cy * cp * 10000.0) as i32]));
+            if count > 0 && count - 1 <= 0 {
+                self.live[i].age = 1;
+                continue;
+            }
+            let wait = base + (self.rand_int() % (var + 1)) as i32;
+            self.live[i].emitter = Some((pitch, count - i32::from(count > 0), wait, true));
+        }
         for (p, kind) in self.live.iter_mut().zip(kinds) {
+            if p.emitter.is_some() {
+                continue;
+            }
             if let Some((side, k, _)) = p.attack {
                 // (a picture on while it shows: type 0 holds the last, type 1 starts again; 0x237D98)
                 let Some(a) = self.attacks.get(side).and_then(Option::as_ref) else { continue };
@@ -530,6 +579,9 @@ impl Effects {
             p.age += 1;
         }
         self.live.retain(|p| p.age <= p.life);
+        for (kind, at, dir) in emitted {
+            self.spawn(kind, at, dir, 0.0);
+        }
     }
 
     /// The particles as sprites (m): a square of the PS2's pixels on the screen, half side size x factor x Z / 4 /
@@ -551,10 +603,18 @@ impl Effects {
                         let s = a.slots.get(k)?;
                         (&a.row, Slot { cell: s.cell, frames: s.frames }, 1 + side)
                     }
+                    None if p.emitter.is_some() => return None,
                     None => {
                         let row = d.kinds.get(p.kind)?;
                         (row, d.slots.get(row.slot.max(0) as usize)?.clone(), 0)
                     }
+                };
+                // (type 7 at its start within 5 m of the camera (x / z): faded to none at 1.7 m, 0x239354)
+                let near = (p.at - eye * crate::UNITS).with_y(0.0).length_squared();
+                let alpha = match row.kind {
+                    7 if near < 2.89e6 => return None,
+                    7 if near < 2.5e7 => p.alpha * (near.sqrt() - 1700.0) / 3300.0,
+                    _ => p.alpha,
                 };
                 let (s, c) = p.yaw.sin_cos();
                 let off = Vec3::new(c * p.off.x + s * p.off.z, p.off.y, -s * p.off.x + c * p.off.z);
@@ -565,7 +625,7 @@ impl Effects {
                 // (the GS: the picture x the colour, 128 = 1, on the frame's bytes; added x FIX = alpha, or blended
                 // by the picture's alpha x the alpha)
                 let [r, g, b, _] = row.rgba.map(|v| f32::from(v) / 128.0);
-                let color = [r, g, b, p.alpha / 128.0];
+                let color = [r, g, b, alpha / 128.0];
                 let blend = match row.blend {
                     1 => Blend::Add,
                     2 => Blend::Sub,
@@ -705,5 +765,52 @@ mod tests {
             assert!((p.at - Vec3::new(0.0, 770.0, 0.0)).length() > 459.0 && (p.at - Vec3::new(0.0, 770.0, 0.0)).length() < 461.0, "{}", p.at);
             assert!(p.at.z.abs() < 1e-3, "{}", p.at);
         }
+    }
+
+    /// Laboratory's vents (PCSX2 t4fx15 lab_mist): emitter 49 starts a burst of 33 at once, which emits a puff of 22
+    /// (type 7) every third frame 80 times, out of the vent and down by the tilt; none drawn within 1.7 m of the camera.
+    #[test]
+    fn a_vent_bursts_eighty_puffs_out_and_down() {
+        let emitter = |life, bounds, next| Kind { kind: 5, flags: 2, scale: [100; 3], count: 1, life, bounds, life_var: if next == 33 { 255 } else { 0 }, next, ..Kind::default() };
+        let puff = Kind {
+            kind: 7,
+            slot: 0,
+            flags: 0xA,
+            scale: [100; 3],
+            rgba: [134, 147, 240, 0],
+            alpha: 180,
+            depth: 200,
+            size: 300,
+            z: 40,
+            count: 1,
+            life: 110,
+            gravity: 11,
+            alpha_to: 20,
+            size_to: 300,
+            speed: 150,
+            speed_var: 60,
+            tilt: 18,
+            cone: 5,
+            life_var: 20,
+            size_var: 20,
+            ..Kind::default()
+        };
+        let mut kinds = vec![Kind::default(); 50];
+        (kinds[22], kinds[33], kinds[49]) = (puff, emitter(2, 80, 22), emitter(360, 0, 33));
+        let mut e = Effects::new(Some(Data { picture: String::new(), columns: 1, rows: 1, slots: vec![Slot { cell: 0, frames: 1 }], kinds, ..Data::default() }));
+        let vent = Vec3::new(4975.0, 2398.0, 5252.0);
+        e.start(49, vent, Vec3::NEG_X);
+        let bursts = |e: &Effects| e.live.iter().filter(|p| p.kind == 33).count();
+        let mut puffs = 0;
+        for f in 1..=240 {
+            e.step();
+            puffs += e.live.iter().filter(|p| p.kind == 22 && p.age == 1).count();
+            assert_eq!(bursts(&e), usize::from(f < 239), "frame {f}");
+        }
+        assert_eq!(puffs, 80);
+        let eye = Vec3::new(0.0, 1.5, 5.0);
+        let drawn = e.sprites(eye, 0.5);
+        assert!(!drawn.is_empty() && drawn.iter().all(|s| s.pos.x * 1000.0 < vent.x && s.pos.y * 1000.0 < vent.y), "out of the vent, down");
+        assert!(e.sprites(vent / 1000.0, 0.5).is_empty(), "faded near the camera");
     }
 }
