@@ -443,8 +443,9 @@ pub struct Game {
     /// both fighters stand over the floor's 0x2000 bands ([`kumite_sim::Floor::rise`]), one down otherwise.
     pub t4_rise: u8,
     /// A Tekken 4 arena's flying debris ([`t4debris`]: the pack's `t4_breaks`), thrown by its breakable objects.
-    /// shortcut: its sounds are left out (Tekken 4's SE bank is not Tekken Tag's); upgrade: the pack's SE files
     pub t4_debris: t4debris::Debris,
+    /// Tekken 4's global SE by id (the Tekken 4 layer's `t4/sound/se.json`: file, volume): the debris' break sounds.
+    pub t4_se: std::collections::HashMap<u16, (std::path::PathBuf, f32)>,
     /// Fly-in settings for [`Game::reset_round`]: (variant, first round).
     intro: Option<(usize, bool)>,
     /// The last frames as shown (the replay ring, 300 frames), newest last.
@@ -1006,6 +1007,7 @@ impl Game {
             camera_mode: CameraMode::Fight,
             t4_rise: 0,
             t4_debris: Default::default(),
+            t4_se: Default::default(),
             intro: None,
             recorded: VecDeque::new(),
             recorded_total: 0,
@@ -1791,7 +1793,6 @@ impl Game {
             self.t4_debris.spawn(kind as usize - 100, at, z, floor);
         }
         self.t4_debris.step();
-        self.t4_debris.sounds.clear();
         // (Tekken Tag: the blinks (0x362C28) draw before the fight frame's sounds (0x375B60), and those before the CPUs'
         // input and the task runner (0x346608): one rand(), PCSX2's order in a CPU fight)
         if self.fight.data.tag_moves {
@@ -1911,10 +1912,14 @@ impl Game {
 
     /// The fighters' sound player (0x8002B4C4, Tekken Tag's 0x375B60) on the fight's rand().
     fn step_sound(&mut self) {
+        let broke = self.t4_debris.take_sounds();
         if let Some(mut s) = self.sound.take() {
             s.state.seed = self.fight.objects.seed;
             s.step(self);
             self.fight.objects.seed = s.state.seed;
+            // (a Tekken 4 arena's debris: its kind's sound, Tekken 4's SE 0x2276E0)
+            let se = broke.iter().filter_map(|id| self.t4_se.get(id));
+            s.heard.extend(se.map(|(file, volume)| sound::Sound { file: file.clone(), volume: *volume, speed: 1.0, voice: None, loop_at: None }));
             self.sound = Some(s);
         }
     }
