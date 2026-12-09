@@ -178,6 +178,7 @@ fn joint_keys_go_round() {
         translations: (0..4).map(|k| Vec3::X * k as f32).collect(),
         rotations: vec![],
         face: false,
+        eye: false,
         name: String::new(),
         fade: None,
     };
@@ -190,4 +191,8 @@ fn joint_keys_go_round() {
     let lamp = kumite_assets::Joint { rest: (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE), face: true, ..Default::default() };
     let m = kumite_assets::Joint::chain(&[parent, lamp], 0, glam::Mat4::IDENTITY, Vec3::new(10.0, 1.0, 0.0));
     assert!((m.transform_vector3(Vec3::Z).normalize() - Vec3::X).length() < 1e-5);
+    // a joint kept under the eye: its x and z the eye's, its height its own
+    let plane = kumite_assets::Joint { rest: (Vec3::new(5.0, 0.3, 5.0), Quat::IDENTITY, Vec3::ONE), eye: true, ..Default::default() };
+    let m = kumite_assets::Joint::chain(&[plane], 0, glam::Mat4::IDENTITY, Vec3::new(-4.0, 1.4, -18.0));
+    assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(-4.0, 0.3, -18.0));
 }
