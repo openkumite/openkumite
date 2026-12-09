@@ -2310,17 +2310,21 @@ mod tests {
     fn steves_jab_hits_and_is_guarded() {
         let Some(root) = pack() else { return };
         let jab = Pad { buttons: 1, ..Default::default() };
-        let dealt = |p2: Pad| {
+        let dealt_with = |p2: Pad, guard_damage: bool| {
             let mut f = T4Fight::load(&root, [16, 0], [1, 1], None, Arc::default()).unwrap();
             let g = &f;
             let fight = Fight::new([&*g.lists[0], &*g.lists[1]], [0.0; 2], 0x4000, 900.0, true);
             (f.fight, f.phase) = (fight, Phase::Fight);
+            f.fight.guard_damage = guard_damage;
             for t in 0..60 {
                 f.step([if t > 10 && t < 13 { jab } else { Pad::default() }, p2]);
             }
             (HEALTH - f.fight.p[1].health, f.damage)
         };
+        let dealt = |p2: Pad| dealt_with(p2, false);
         assert_eq!(dealt(Pad::default()), (0, (0, 0)), "Paul standing still guards the high");
+        // (GUARD DAMAGE: the guarded jab's chip, its damage / 10 + 2: 0x1A4A5C)
+        assert_eq!(dealt_with(Pad::default(), true).0, 2, "GUARD DAMAGE's chip");
         // (Paul on the right: forward is left)
         let (d, line) = dealt(Pad { left: true, ..Default::default() });
         assert!(d > 0 && line == (d as u32, 100), "Paul walking in takes it: {d}, DAMAGE {line:?}");

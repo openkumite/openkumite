@@ -3658,6 +3658,8 @@ pub struct Fight {
     /// The arena's walls whole ([`Fight::set_walls`]) and its breakable objects ([`Fight::set_breaks`]).
     walls: std::sync::Arc<[Wall]>,
     pub breaks: crate::breaks::Breaks,
+    /// GAME OPTIONS' GUARD DAMAGE (0x35A46C, 0x197C28 from the save's +3 at the mode's start).
+    pub guard_damage: bool,
 }
 
 impl Fight {
@@ -3710,6 +3712,7 @@ impl Fight {
             taken: [[0; 2]; 2],
             walls: std::sync::Arc::new([]),
             breaks: crate::breaks::Breaks::default(),
+            guard_damage: false,
         }
     }
 
@@ -4091,7 +4094,6 @@ impl Fight {
             // 0x1A48F8; guarded: the chip only with +0x2A; the strong side (+0x2C -> +0x25A: the defender in its attack's
             // start-up, or either one's +0x2C8) deals d x 12 / 10 plus 3 / 10 of the defender's own damage, that x 3 / 10
             // by its frame over its first active one (or the frame past it) without a +0x2C8 (DIV1 at 0x1A4B64)
-            // shortcut: chip (+0x2A) is left out
             let d = damage & 0x3FFF;
             let act = lo.word(o.mv, 12).unwrap_or(0) & 0xFF;
             let own = o.dmg;
@@ -4104,8 +4106,14 @@ impl Fight {
                 d
             };
             let k = if o.juggle != 0 { 40 } else { 80 };
+            // (guarded: the chip +0x2A with GUARD DAMAGE (0x197C38) or the attacker's +0x2C8, d / 10 + 2, 0x1A4A5C; PCSX2
+            // t4eng34: Kazuya's 30 guarded took 5)
             let d = if guarded {
-                0
+                if self.guard_damage || s.nog > 0 {
+                    d / 10 + 2
+                } else {
+                    0
+                }
             } else if counter || state & 0x400 != 0 {
                 d * k / 100
             } else {

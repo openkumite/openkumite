@@ -2540,8 +2540,9 @@ impl App {
             (None, Some(d)) => format!("recording: {} steps", d.len()),
             (None, None) => "demo: not recording".into(),
         };
-        // Tekken Tag's BGM / SE VOLUME and SPEAKER OUT on OpenKumite's levels
-        if let (Some((bgm, se, mono)), Some(audio)) = (self.roster.ttt.as_deref().and_then(|d| ttt::volumes(d, &ttt::progress())), self.audio.as_mut()) {
+        // Tekken Tag's (or Tekken 4's) BGM / SE VOLUME and SPEAKER OUT on OpenKumite's levels
+        let volumes = self.t4front.as_ref().map(|f| f.volumes()).or_else(|| self.roster.ttt.as_deref().and_then(|d| ttt::volumes(d, &ttt::progress())));
+        if let (Some((bgm, se, mono)), Some(audio)) = (volumes, self.audio.as_mut()) {
             (audio.music_volume, audio.sfx_volume, audio.mono) = (0.55 * bgm, 0.9 * se, mono);
             // (paused: the music to half and back over 120 frames, 0x36E0F0)
             audio.pause_level = (0.5, 120);
@@ -2808,10 +2809,17 @@ impl App {
                 self.p2_script.remove(0)
             };
             let cpu = !human && self.p2_script.is_empty();
+            // (OPTIONS' CONTROLLER SETUP edits the save's controls as the pause's does)
+            let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
             let pick = self.t4front.as_mut().and_then(|f| {
+                f.controls = self.records.controls.clone();
+                f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
                 f.step([p1, p2], cpu);
                 f.take()
             });
+            if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
+                self.outcome(menu::Outcome::Controls(c));
+            }
             // the lost match behind CONTINUE? goes on, and goes once the screen does
             match self.t4.as_mut() {
                 Some(r) if self.t4front.as_ref().is_some_and(|f| f.over_fight()) => r.fight.step([Pad::default(); 2]),
@@ -2846,7 +2854,8 @@ impl App {
                     Err(e) => log::warn!("Tekken 4 movie {n}: {e:#}"),
                 }
             }
-            if let Some(p) = self.t4front.as_mut().and_then(|f| f.saved.take()) {
+            // (MEMORY CARD's AUTO SAVE off: only its SAVE DATA writes)
+            if let Some(p) = self.t4front.as_mut().and_then(|f| f.written()) {
                 self.records.t4 = Some(p);
                 self.records.save();
             }
@@ -5280,6 +5289,7 @@ impl App {
                 if let Some((rounds, frames)) = self.t4front.as_ref().and_then(|f| f.game_rules(c.mode)) {
                     (fight.rounds_to_win, fight.round_frames, fight.clock) = (rounds, frames, frames);
                 }
+                fight.fight.guard_damage = self.t4front.as_ref().is_some_and(|f| f.guard_damage(c.mode));
                 let carry = self.t4front.as_ref().map_or([None; 2], |f| f.carry());
                 fight.start_health = carry.map(|h| h.unwrap_or(fight.max_health));
             }

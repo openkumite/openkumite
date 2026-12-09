@@ -99,7 +99,8 @@ struct Assets {
     /// OPTIONS' help lines (file 9: CONTROLLER SETUP's).
     options_messages: Vec<String>,
     /// OPTIONS (Europe's file 1403) and its pages GAME OPTIONS (1404) and SOUND OPTIONS (1405).
-    options: [Layout; 3],
+    /// OPTIONS, GAME OPTIONS, SOUND OPTIONS, CONTROLLER SETUP, ADJUST DISPLAY, MEMORY CARD (files 1403-1408).
+    options: [Layout; 6],
     /// The records' pages (Europe's file 1409): CHARACTER USAGE, GREATEST SURVIVORS, ..; their portraits and names.
     records: Layout,
     /// The COMMAND LIST page's help lines (file 12).
@@ -722,6 +723,12 @@ fn usage_count(k: usize, rows: usize, t: u32) -> u32 {
 }
 
 /// A place in the records as the HUD writes it (0x2BD6D0's strings: " 1ST", " 2ND", .., "20TH").
+/// A time in frames as the records show it: mm'ss"cc.
+fn frames_clock(f: u32) -> String {
+    let cs = u64::from(f) * 100 / 60;
+    format!("{:02}'{:02}\"{:02}", cs / 6000, cs / 100 % 60, cs % 100)
+}
+
 pub fn rank_label(place: usize) -> String {
     let r = place + 1;
     let suffix = match r {
@@ -919,6 +926,31 @@ enum Screen {
         frame: u32,
         ask: Option<bool>,
     },
+    /// OPTIONS' CONTROLLER SETUP (file 1406): each player's row and DEFAULT's question, as the fight pause's page.
+    Controller {
+        setup: [(usize, Option<bool>); 2],
+        frame: u32,
+    },
+    /// OPTIONS' RECORDS (PCSX2 t4eng33 m_h / t4eng34 r*): the heading ([`RANKINGS`]), the cursor's row, the top row shown,
+    /// one character block's records when chosen (by character).
+    Rankings {
+        heading: usize,
+        cursor: usize,
+        top: usize,
+        by: Option<u32>,
+    },
+    /// OPTIONS' ADJUST DISPLAY (file 1407): the help line of the last key (options' 49 at first).
+    Display {
+        help: usize,
+    },
+    /// OPTIONS' MEMORY CARD (PS2) (file 1408): the cursor's row (LOAD DATA, SAVE DATA, AUTO SAVE, EXIT), our save
+    /// standing for the card.
+    /// shortcut: no card checks nor their messages (PCSX2 t4eng34 m2: a card without the data says so); LOAD and SAVE
+    /// act at once
+    Card {
+        cursor: usize,
+        frame: u32,
+    },
     /// SURVIVAL lost (0x26CD40, mode 6): RESULTS, the run's character, wins, total and its place in the records, till
     /// START.
     Results {
@@ -1039,13 +1071,16 @@ pub struct Progress {
     pub usage: Vec<u32>,
     /// GAME OPTIONS and SOUND OPTIONS but the difficulty.
     pub options: Options,
+    /// THEATER open (the save's +0x75: a STORY BATTLE cleared) and MODE SELECT's replay notice still to show (+0x38).
+    pub theater: bool,
+    pub notice: bool,
+    /// Each side's last picked cell (the save's +0x33, 0x1E2630), where CHARACTER SELECT CURSOR's HOLD opens the select.
+    pub cells: Option<[usize; 2]>,
 }
 
 /// GAME OPTIONS (ROUNDS 1..5, ROUND TIME [`ROUND_TIMES`]' index, GUARD DAMAGE, CHARACTER SELECT CURSOR's HOLD, QUICK
 /// SELECT) and SOUND OPTIONS (SPEAKER OUTPUT's MONO, BGM and SE VOLUME 0..10), DEFAULT's values the ones a fresh save
 /// shows (PCSX2 t4eng33).
-/// shortcut: GUARD DAMAGE, CHARACTER SELECT CURSOR, QUICK SELECT and SOUND OPTIONS are kept in the save, not applied;
-/// upgrade from their readers in the fight, the selects and the sound driver
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -1057,11 +1092,16 @@ pub struct Options {
     pub mono: bool,
     pub bgm: u32,
     pub se: u32,
+    /// MEMORY CARD's AUTO SAVE; ADJUST DISPLAY's SOFT (flicker-free) and the screen's place (pixels right / down).
+    pub auto_save: bool,
+    pub soft: bool,
+    pub display: [i32; 2],
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10 }
+        // shortcut: AUTO SAVE on (a fresh PS2 card's is off) so that nothing is lost by default; SOFT has no picture filter
+        Options { rounds: 2, time: 2, guard_damage: false, cursor_hold: false, quick: false, mono: false, bgm: 10, se: 10, auto_save: true, soft: true, display: [0, 0] }
     }
 }
 
@@ -1104,6 +1144,22 @@ const ROUND_TIMES: [u32; 6] = [30, 40, 60, 80, 99, u32::MAX];
 const DIFFICULTY_DEFAULT: usize = 1;
 /// The OPTIONS pages' rows: OPTIONS, GAME OPTIONS, SOUND OPTIONS (their layouts' nodes 100 / 200 / 400 + row).
 const OPTION_ROWS: [usize; 3] = [7, 8, 5];
+/// OPTIONS > RECORDS' headings in right's order (PCSX2 t4eng34): CHARACTER USAGE, GREATEST SURVIVORS, TIME ATTACK,
+/// TRAINING; each its title (file 1409's picture), its rows ([`Front::record_rows`]' page), its initials' HUD glyph
+/// palette and name plates' tint (by eye), its help lines all and by character (OPTIONS' file 9; None: no by character).
+/// shortcut: TEKKEN FORCE's heading is left out (its records are not kept); upgrade with FORCE's scores
+const RANKINGS: [(i32, usize, usize, [f32; 4], usize, Option<usize>); 4] = [
+    (0, 2, 16, [0.55, 0.12, 0.12, 0.5], 44, None),
+    (131, 1, 1, [0.12, 0.45, 0.12, 0.5], 46, Some(122)),
+    (132, 0, 6, [0.12, 0.2, 0.6, 0.5], 45, Some(121)),
+    (133, 3, 2, [0.35, 0.12, 0.6, 0.5], 48, Some(123)),
+];
+/// The records' rows shown (69 pixels apart from y 109, PCSX2 t4eng34 r4).
+const RANKING_ROWS: usize = 4;
+const RANKING_GAP: f32 = 69.0;
+/// ADJUST DISPLAY's reach of the screen's place (pixels).
+/// shortcut: by eye (PCSX2 draws no shift); upgrade from 0x2373xx's display offsets
+const DISPLAY_REACH: [i32; 2] = [32, 16];
 /// GAME OPTIONS' value pictures (file 1404): DIFFICULTY LEVEL's EASY .. ULTRA HARD, the digits 0..9, OFF / ON,
 /// DEFAULT / HOLD.
 const GAME_DIFFICULTY_PICS: [i32; 5] = [20, 12, 21, 23, 22];
@@ -1244,6 +1300,9 @@ pub struct Front {
     /// The save's progress, and a copy to keep once changed (taken by the app).
     progress: Progress,
     pub saved: Option<Progress>,
+    /// The progress as last written (MEMORY CARD's LOAD DATA takes it back) and SAVE DATA's write asked.
+    disk: Progress,
+    save_now: bool,
     /// The ARCADE run under way.
     ladder: Option<Ladder>,
     /// TEAM BATTLE's select's team.
@@ -1301,6 +1360,62 @@ const SETUP_COMMANDS: [(u8, i32); 11] = [(0, 33), (6, 41), (9, 40), (10, 42), (5
 /// CONTROLLER SETUP's help lines (OPTIONS', file 9) by row: SETTINGS, VIBRATION off / on, DEFAULT, its question NO /
 /// YES, EXIT (the pause's).
 const SETUP_HELP: [usize; 7] = [37, 39, 38, 40, 41, 42, 128];
+
+/// CONTROLLER SETUP's frame (the fight pause's page and OPTIONS'): each player's panel by its own pad (`prev` the last
+/// frame's); whether it was left, and its sound.
+fn setup_step(controls: &mut Controls, held: &[Vec<PadButton>; 2], setup: &mut [(usize, Option<bool>); 2], pads: [Pad; 2], prev: [Pad; 2]) -> (bool, Option<u16>) {
+    let mut se = None;
+    let mut exit = false;
+    for (k, (row, ask)) in setup.iter_mut().enumerate() {
+        let hit = |f: fn(&Pad) -> bool| f(&pads[k]) && !f(&prev[k]);
+        let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
+        let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
+        let pad = &mut controls.pads[k];
+        match (*row, *ask) {
+            (_, Some(yes)) if left || right => {
+                *ask = Some(!yes);
+                se = Some(11);
+            }
+            (_, Some(yes)) if ok || back => {
+                if yes && ok {
+                    *pad = Default::default();
+                }
+                *ask = None;
+                se = Some(if yes && ok { 10 } else { 8 });
+            }
+            (_, Some(_)) => {}
+            _ if up || down => {
+                *row = (*row + if up { 3 } else { 1 }) % 4;
+                se = Some(11);
+            }
+            // SETTINGS: the button held steps through its commands
+            // shortcut: a gamepad's buttons only (a keyboard changes its keys in OPTION > KEYBOARD);
+            // upgrade with KEY CONFIGURATION's keyboard lists
+            (0, None) if left || right => {
+                let held = held.get(k).map_or(&[][..], Vec::as_slice);
+                if let Some(&b) = SETUP_BUTTONS.iter().find(|b| held.contains(b)) {
+                    let at = SETUP_COMMANDS.iter().position(|c| pad.command(b) == Command::Buttons(c.0)).unwrap_or(0);
+                    let n = SETUP_COMMANDS.len();
+                    let c = SETUP_COMMANDS[(at + if right { 1 } else { n - 1 }) % n].0;
+                    pad.set(b, if c == 0 { Command::None } else { Command::Buttons(c) });
+                    se = Some(11);
+                }
+            }
+            (1, None) if left || right => {
+                pad.vibration = !pad.vibration;
+                se = Some(11);
+            }
+            (2, None) if ok => {
+                *ask = Some(false);
+                se = Some(10);
+            }
+            (3, None) if ok => exit = true,
+            _ if start || back => exit = true,
+            _ => {}
+        }
+    }
+    (exit, if exit { Some(8) } else { se })
+}
 
 /// What the pause menu chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1377,7 +1492,7 @@ impl Front {
             practice_messages: doc["practice_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             pause: Layout::load(root, &s("pause")),
             records: Layout::load(root, &s("records")),
-            options: ["options", "game_options", "sound_options"].map(|n| Layout::load(root, &s(n))),
+            options: ["options", "game_options", "sound_options", "controller", "display", "memory_card"].map(|n| Layout::load(root, &s(n))),
             pause_messages: doc["pause_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             options_messages: doc["options_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
             command_messages: doc["command_messages"].as_array().map(|m| m.iter().map(|s| s.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
@@ -1398,6 +1513,8 @@ impl Front {
             open: START | progress.map_or(0, |p| p.earned),
             progress: progress.cloned().unwrap_or_default(),
             saved: None,
+            disk: progress.cloned().unwrap_or_default(),
+            save_now: false,
             ladder: None,
             team_pick: [None, None],
             seed: 0x1234_5678,
@@ -1445,10 +1562,9 @@ impl Front {
     }
 
     /// MODE SELECT, the cursor on [`ITEMS`]' `cursor`.
-    /// MODE SELECT's rows: THEATER the tenth once open (0x1E0968: the save's +0x75).
-    /// shortcut: open once a STORY BATTLE movie was seen, as +0x75's setter is not traced; upgrade from its writer
+    /// MODE SELECT's rows: THEATER the tenth once open (0x1EC820: the save's +0x75).
     fn theater_open(&self) -> bool {
-        self.progress.movies != 0
+        self.progress.theater
     }
 
     fn mode_rows(&self) -> usize {
@@ -1459,12 +1575,35 @@ impl Front {
         }
     }
 
+    /// The progress to write now, if any: a change with MEMORY CARD's AUTO SAVE on, or its SAVE DATA.
+    pub fn written(&mut self) -> Option<Progress> {
+        let changed = self.saved.take().is_some();
+        if !(std::mem::take(&mut self.save_now) || changed && self.progress.options.auto_save) {
+            return None;
+        }
+        self.disk = self.progress.clone();
+        Some(self.disk.clone())
+    }
+
     /// The rounds to win and each round's clock GAME OPTIONS set for `mode` (None: the mode's own).
     /// shortcut: every mode but SURVIVAL, TEAM BATTLE and TRAINING takes them; upgrade once traced per mode
     pub fn game_rules(&self, mode: Mode) -> Option<(u32, u32)> {
         let o = &self.progress.options;
         let secs = ROUND_TIMES.get(o.time).copied().unwrap_or(60);
         (!matches!(mode, Mode::Survival | Mode::Team | Mode::Training | Mode::Practice)).then_some((o.rounds.clamp(1, 5), secs.saturating_mul(60)))
+    }
+
+    /// SOUND OPTIONS' BGM and SE VOLUME (0..1) and SPEAKER OUTPUT's MONO.
+    /// shortcut: the volumes are linear in the 0..10 steps; upgrade from the sound driver's table
+    pub fn volumes(&self) -> (f32, f32, bool) {
+        let o = &self.progress.options;
+        (o.bgm.min(10) as f32 / 10.0, o.se.min(10) as f32 / 10.0, o.mono)
+    }
+
+    /// GUARD DAMAGE in `mode` (0x1DDB80: the save's +3 for every mode but TIME ATTACK, SURVIVAL and TEKKEN FORCE, 5 / 6 / 9,
+    /// which set 0x197C28(0)).
+    pub fn guard_damage(&self, mode: Mode) -> bool {
+        self.progress.options.guard_damage && !matches!(mode, Mode::TimeAttack | Mode::Survival)
     }
 
     fn mode_select_at(&mut self, cursor: usize) {
@@ -1510,6 +1649,12 @@ impl Front {
             return self.title();
         }
         if mode == Mode::Story && winner == Some(0) {
+            // (0x1E99F8: the last fight won, 0x1EC7E0 opens THEATER, the save's +0x75, and the first time +0x38 asks for
+            // MODE SELECT's notice; PCSX2 t4eng34, the bytes set at that win, before the ending)
+            if self.ladder.as_ref().is_some_and(|l| l.at + 1 >= l.fights.len()) && !self.progress.theater {
+                (self.progress.theater, self.progress.notice) = (true, true);
+                self.saved = Some(self.progress.clone());
+            }
             return self.story_next();
         }
         // SURVIVAL: won, the next fight; lost, RESULTS (0x1E9D78: the run into the records)
@@ -1734,59 +1879,10 @@ impl Front {
         if let Some(p) = self.pause.as_mut() {
             p.frame += 1;
             if let Some(setup) = p.setup.as_mut() {
-                // CONTROLLER SETUP: each player's panel by its own pad
-                let mut exit = false;
-                for (k, (row, ask)) in setup.iter_mut().enumerate() {
-                    let hit = |f: fn(&Pad) -> bool| f(&pads[k]) && !f(&prev[k]);
-                    let (ok, back, start) = (hit(|p| p.buttons & 1 != 0), hit(|p| p.buttons & 4 != 0), hit(|p| p.start));
-                    let (up, down, left, right) = (hit(|p| p.up), hit(|p| p.down), hit(|p| p.left), hit(|p| p.right));
-                    let pad = &mut self.controls.pads[k];
-                    match (*row, *ask) {
-                        (_, Some(yes)) if left || right => {
-                            *ask = Some(!yes);
-                            se = Some(11);
-                        }
-                        (_, Some(yes)) if ok || back => {
-                            if yes && ok {
-                                *pad = Default::default();
-                            }
-                            *ask = None;
-                            se = Some(if yes && ok { 10 } else { 8 });
-                        }
-                        (_, Some(_)) => {}
-                        _ if up || down => {
-                            *row = (*row + if up { 3 } else { 1 }) % 4;
-                            se = Some(11);
-                        }
-                        // SETTINGS: the button held steps through its commands
-                        // shortcut: a gamepad's buttons only (a keyboard changes its keys in OPTION > KEYBOARD);
-                        // upgrade with KEY CONFIGURATION's keyboard lists
-                        (0, None) if left || right => {
-                            let held = self.held.get(k).map_or(&[][..], Vec::as_slice);
-                            if let Some(&b) = SETUP_BUTTONS.iter().find(|b| held.contains(b)) {
-                                let at = SETUP_COMMANDS.iter().position(|c| pad.command(b) == Command::Buttons(c.0)).unwrap_or(0);
-                                let n = SETUP_COMMANDS.len();
-                                let c = SETUP_COMMANDS[(at + if right { 1 } else { n - 1 }) % n].0;
-                                pad.set(b, if c == 0 { Command::None } else { Command::Buttons(c) });
-                                se = Some(11);
-                            }
-                        }
-                        (1, None) if left || right => {
-                            pad.vibration = !pad.vibration;
-                            se = Some(11);
-                        }
-                        (2, None) if ok => {
-                            *ask = Some(false);
-                            se = Some(10);
-                        }
-                        (3, None) if ok => exit = true,
-                        _ if start || back => exit = true,
-                        _ => {}
-                    }
-                }
+                let (exit, sound) = setup_step(&mut self.controls, &self.held, setup, pads, prev);
+                se = sound;
                 if exit {
                     p.setup = None;
-                    se = Some(8);
                 }
             } else {
                 match p.list.as_mut() {
@@ -1871,7 +1967,7 @@ impl Front {
             return self.draw_command_list(painter, v, art, p, cursor);
         }
         if let Some(setup) = &p.setup {
-            return self.draw_setup(painter, v, art, setup, p.frame);
+            return self.draw_setup(painter, v, art, setup, p.frame, false);
         }
         s(l, 5, Look::default());
         s(l, 7, Look::default());
@@ -1920,9 +2016,12 @@ impl Front {
     /// panel a player (1P nodes 1xxx, 2P 2xxx): the eight buttons and each one's command, the rows SETTINGS,
     /// VIBRATION (OFF green, ON orange), DEFAULT (green; its YES / NO asked), EXIT with its square, the cursor's arrow
     /// and pulsing orange bar, the box split in two with each player's help line.
-    fn draw_setup(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, setup: &[(usize, Option<bool>); 2], frame: u32) {
-        let (a, l) = (&self.a, &self.a.pause);
-        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
+    /// OPTIONS' (`options`) is file 1406's page: the same nodes on the screen, its pictures 12 before the pause's, P1's rows
+    /// 1200-1203 and EXIT's help OPTIONS' (PCSX2 t4eng33 m_p).
+    fn draw_setup(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, setup: &[(usize, Option<bool>); 2], frame: u32, options: bool) {
+        let a = &self.a;
+        let (l, page, shift) = if options { (&a.options[3], 0.0, 12) } else { (&a.pause, 448.0, 0) };
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - page, image: look.image.map(|k| k - shift), ..look });
         for id in [1005, 1007, 1008] {
             s(id, Look::default());
         }
@@ -1932,10 +2031,16 @@ impl Front {
             let pad = &self.controls.pads[k];
             let dy = 24.0 * row as f32;
             s(n + 400, Look::default());
+            // (OPTIONS': the commands' bars and the pad, its button lit while held, where the pause names the buttons)
+            if options {
+                (411..419).chain([410]).for_each(|id| s(n + id, Look::default()));
+            }
             for (i, &b) in SETUP_BUTTONS.iter().enumerate() {
-                s(n + 401 + i as i32, Look::default());
-                let pic = SETUP_COMMANDS.iter().find(|c| pad.command(b) == Command::Buttons(c.0)).map_or(33, |c| c.1);
                 let held = row == 0 && self.held.get(k).is_some_and(|h| h.contains(&b));
+                if !options || held {
+                    s(n + 401 + i as i32, Look::default());
+                }
+                let pic = SETUP_COMMANDS.iter().find(|c| pad.command(b) == Command::Buttons(c.0)).map_or(33, |c| c.1);
                 s(n + 601 + i as i32, Look { image: Some(pic), color: Some(if held { SEL } else { NORM }), ..Look::default() });
             }
             for i in 0..4 {
@@ -1944,7 +2049,7 @@ impl Front {
             s(n + 110, Look { dy, color: Some(SEL), alpha: Some(pulse), ..Look::default() });
             s(n + 300, Look { dy, ..Look::default() });
             // (P1's rows are nodes 1200, 1201, 1203, 1204; P2's 2200-2203)
-            let rows = if k == 0 { [200, 201, 203, 204] } else { [200, 201, 202, 203] };
+            let rows = if k == 0 && !options { [200, 201, 203, 204] } else { [200, 201, 202, 203] };
             for (i, id) in rows.into_iter().enumerate() {
                 let color = if i == 2 {
                     VALUE
@@ -1965,6 +2070,7 @@ impl Front {
                 (2, Some(yes)) => SETUP_HELP[4 + usize::from(yes)],
                 (1, _) => SETUP_HELP[1 + usize::from(pad.vibration)],
                 (2, _) => SETUP_HELP[3],
+                (3, _) if options => 43,
                 (3, _) => SETUP_HELP[6],
                 _ => SETUP_HELP[0],
             };
@@ -2479,18 +2585,27 @@ impl Front {
         doc["subtitles"].as_array().into_iter().flatten().map(|c| (n(&c["start"]) as u32, n(&c["end"]) as u32, n(&c["flags"]) as u16, c["text"].as_str().unwrap_or("").to_string())).collect()
     }
 
+    /// Whether `mode`'s select is the flat one (scene 7): VS and TEAM BATTLE's, the others' with GAME OPTIONS' QUICK
+    /// SELECT (0x1DE1D0: scene 7, not 6; PCSX2 t4eng34 q*).
+    fn flat_select(&self, mode: Mode) -> bool {
+        matches!(mode, Mode::Vs | Mode::Team) || self.progress.options.quick
+    }
+
     fn select(&mut self, mode: Mode, cells: [usize; 2]) {
         self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, phase: 0, since: 0 }), stage: None, frame: 0, exit: None };
         self.team_pick = [(mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() }), None];
         // (the 3D select's sky: file 246's IPU movie)
-        self.bg = (!matches!(mode, Mode::Vs | Mode::Team))
-            .then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok())
-            .flatten();
+        self.bg = (!self.flat_select(mode)).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
         if let Some(m) = self.bg.as_mut() {
             m.looped = true;
         }
         self.music = self.a.music["select_2p"]["file"].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
         self.music_new = true;
+    }
+
+    /// The select's cursors as it opens (0x1E5278): the last picks with CHARACTER SELECT CURSOR's HOLD, else cells 9 / 10.
+    fn first_cells(&self) -> [usize; 2] {
+        self.progress.cells.filter(|_| self.progress.options.cursor_hold).unwrap_or([9, 10])
     }
 
     fn se(&mut self, id: u16) {
@@ -2513,6 +2628,13 @@ impl Front {
         let back = [0, 1].map(|k| hit(k, |p| p.buttons & 4 != 0));
         let start = hit(0, |p| p.start);
         let face = hit(0, |p| p.buttons & 0xF != 0);
+        // (the PS2's own buttons where a page names them: square 1, triangle 2, cross 4, circle 8)
+        let (square, triangle, cross, circle) = (hit(0, |p| p.buttons & 1 != 0), hit(0, |p| p.buttons & 2 != 0), hit(0, |p| p.buttons & 4 != 0), hit(0, |p| p.buttons & 8 != 0));
+        let prev = self.prev;
+        let ranking = match self.screen {
+            Screen::Rankings { heading, by, .. } => self.ranking_rows(heading, by),
+            _ => vec![],
+        };
         // (THEATER's rows by button as its panel draws them: circle, cross, square, triangle)
         let pressed = [8u8, 4, 1, 2].iter().position(|&b| pads[0].buttons & b != 0 && self.prev[0].buttons & b == 0);
         self.seed = self.seed.wrapping_add(1);
@@ -2651,7 +2773,7 @@ impl Front {
                             "TEAM BATTLE" => Mode::Team,
                             _ => Mode::Vs,
                         };
-                        self.select(mode, [9, 10]);
+                        self.select(mode, self.first_cells());
                     }
                     return;
                 }
@@ -2665,6 +2787,17 @@ impl Front {
                         self.progress.difficulty = *d;
                         self.saved = Some(self.progress.clone());
                         (*diff, *frame, *open, *phase, *idle) = (None, 0, 6, 0.0, 0);
+                        se.push(8);
+                    }
+                    se.into_iter().for_each(|id| self.se(id));
+                    return;
+                }
+                // (+0x38's notice over the list (message 16) till START, PCSX2 t4eng34)
+                if self.progress.notice {
+                    if start {
+                        self.progress.notice = false;
+                        self.saved = Some(self.progress.clone());
+                        *idle = 0;
                         se.push(8);
                     }
                     se.into_iter().for_each(|id| self.se(id));
@@ -2830,6 +2963,7 @@ impl Front {
                                 se.push(8);
                             } else if ok[k] || alt[k] {
                                 (s.phase, s.since) = (after_pick, 0);
+                                self.progress.cells.get_or_insert([9, 10])[k] = s.cell;
                                 se.push(9);
                             }
                         }
@@ -2921,9 +3055,89 @@ impl Front {
                     *ask = Some(false);
                     se.push(10);
                 } else if ok[0] && *page == 0 {
-                    // shortcut: CONTROLLER SETUP, RECORDS, ADJUST DISPLAY and MEMORY CARD (PS2) are not built (files 1406-1409
-                    // are in the pack); upgrade from their pages
+                    se.push(10);
+                    self.screen = match *cursor {
+                        2 => Screen::Controller { setup: [(0, None); 2], frame: 0 },
+                        3 => Screen::Rankings { heading: 0, cursor: 0, top: 0, by: None },
+                        4 => Screen::Display { help: 49 },
+                        _ => Screen::Card { cursor: 0, frame: 0 },
+                    };
+                }
+            }
+            Screen::Controller { setup, frame } => {
+                *frame += 1;
+                let (exit, sound) = setup_step(&mut self.controls, &self.held, setup, pads, prev);
+                se.extend(sound);
+                if exit {
+                    self.screen = Screen::Options { page: 0, cursor: 2, open: 6, frame: 0, ask: None };
+                }
+            }
+            // (left / right the heading, up / down the cursor's row, cross one character's records and back, triangle out)
+            Screen::Rankings { heading, cursor, top, by } => {
+                let n = ranking.len();
+                if left[0] || right[0] {
+                    *heading = (*heading + if right[0] { 1 } else { RANKINGS.len() - 1 }) % RANKINGS.len();
+                    (*cursor, *top, *by) = (0, 0, None);
+                    se.push(11);
+                } else if (up[0] && *cursor > 0) || (down[0] && *cursor + 1 < n) {
+                    *cursor = if up[0] { *cursor - 1 } else { *cursor + 1 };
+                    *top = (*top).clamp((*cursor + 1).saturating_sub(RANKING_ROWS), *cursor);
+                    se.push(11);
+                } else if cross && RANKINGS[*heading].5.is_some() {
+                    *by = match *by {
+                        Some(_) => None,
+                        None => ranking.get(*cursor).and_then(|r| r.0).and_then(|f| BLOCK_FACE.iter().position(|&x| x == f)).map(|b| b as u32),
+                    };
+                    (*cursor, *top) = (0, 0);
+                    se.push(10);
+                } else if triangle {
                     se.push(8);
+                    self.screen = Screen::Options { page: 0, cursor: 3, open: 6, frame: 0, ask: None };
+                }
+            }
+            // (arrows the screen's place, square SOFT / SHARP, triangle all back, circle sets and leaves)
+            Screen::Display { help } => {
+                let o = &mut self.progress.options;
+                let d = [i32::from(right[0]) - i32::from(left[0]), i32::from(down[0]) - i32::from(up[0])];
+                if d != [0, 0] {
+                    for k in 0..2 {
+                        o.display[k] = (o.display[k] + 2 * d[k]).clamp(-DISPLAY_REACH[k], DISPLAY_REACH[k]);
+                    }
+                    *help = 125;
+                    se.push(11);
+                } else if square {
+                    o.soft = !o.soft;
+                    *help = if o.soft { 51 } else { 50 };
+                    se.push(11);
+                } else if triangle {
+                    (o.soft, o.display) = (true, [0, 0]);
+                    *help = 124;
+                    se.push(10);
+                } else if circle || start {
+                    se.push(8);
+                    self.saved = Some(self.progress.clone());
+                    self.screen = Screen::Options { page: 0, cursor: 4, open: 6, frame: 0, ask: None };
+                }
+            }
+            Screen::Card { cursor, frame } => {
+                *frame += 1;
+                if up[0] || down[0] {
+                    *cursor = (*cursor + if up[0] { 3 } else { 1 }) % 4;
+                    se.push(11);
+                } else if (left[0] || right[0]) && *cursor == 2 {
+                    self.progress.options.auto_save = !self.progress.options.auto_save;
+                    se.push(11);
+                } else if ok[0] && *cursor == 0 {
+                    // LOAD DATA: the progress as last written
+                    self.progress = self.disk.clone();
+                    se.push(10);
+                } else if ok[0] && *cursor == 1 {
+                    self.save_now = true;
+                    se.push(10);
+                } else if back[0] || ok[0] && *cursor == 3 {
+                    se.push(8);
+                    self.saved = Some(self.progress.clone());
+                    self.screen = Screen::Options { page: 0, cursor: 5, open: 6, frame: 0, ask: None };
                 }
             }
             Screen::TrainingResults { player, place, entry, frame, .. } => {
@@ -2993,7 +3207,7 @@ impl Front {
                 *frame += 1;
                 if *frame >= 150 {
                     let picks = std::mem::take(&mut self.team_pick);
-                    self.select(Mode::Team, [9, 10]);
+                    self.select(Mode::Team, self.first_cells());
                     self.team_pick = picks;
                 }
             }
@@ -3075,6 +3289,13 @@ impl Front {
             Screen::Pages { .. } => self.draw_pages(painter, v, art),
             Screen::Theater { row, cell, open, frame } => self.draw_theater(painter, v, art, *row, *cell, *open, *frame),
             Screen::Options { page, cursor, open, frame, ask } => self.draw_options(painter, v, art, *page, *cursor, (*open, *frame), *ask),
+            Screen::Controller { setup, frame } => {
+                self.draw_menu_frame(painter, v, art, &self.a.options[3], 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
+                self.draw_setup(painter, v, art, setup, *frame, true);
+            }
+            Screen::Rankings { heading, cursor, top, by } => self.draw_rankings(painter, v, art, *heading, (*cursor, *top), *by),
+            Screen::Display { help } => self.draw_display(painter, v, art, *help),
+            Screen::Card { cursor, frame } => self.draw_card(painter, v, art, *cursor, *frame),
         }
         if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
             glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
@@ -3251,6 +3472,17 @@ impl Front {
         fill(painter, v, [0, 0, 0], shade);
     }
 
+    /// The replay notice (message 16 on a navy box from (32, 100) to (608, 420), lines 23 apart from (71, 116), the ones
+    /// marked 0x03 centred; PCSX2 t4eng34 e2, by eye).
+    fn draw_notice(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
+        painter.rect_filled(egui::Rect::from_min_max(at(v, 32.0, 100.0), at(v, 608.0, 420.0)), 0.0, Color32::from_rgb(14, 14, 100));
+        let msg = self.a.messages.get(16).map_or("", String::as_str);
+        for (k, line) in msg.split('\n').enumerate() {
+            let x = if line.contains('\u{3}') { 320.0 - self.text_width(line.trim()) / 2.0 } else { 71.0 };
+            self.text(painter, v, art, line, x, 116.0 + 23.0 * k as f32);
+        }
+    }
+
     fn draw_mode(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
         let Screen::Mode { cursor, frame, open, phase, leave, pics, diff, .. } = &self.screen else { return };
         let a = &self.a;
@@ -3260,6 +3492,9 @@ impl Front {
         if let Some(d) = diff {
             self.draw_difficulty(painter, v, art, *d, *frame, pulse);
             return;
+        }
+        if self.progress.notice {
+            return self.draw_notice(painter, v, art);
         }
         // 0x27D310 the list: each row after its delay (2 i frames), the cursor's bar pulsing
         let row = if *cursor == TIME_ATTACK_ITEM { 1 } else { *cursor };
@@ -3631,8 +3866,8 @@ impl Front {
 
     /// A records page's rows (0x1FDA68): portrait, value, name. TIME ATTACK's and GREATEST SURVIVORS' each open
     /// character's best (the blocks 0x1E3168 lets, in block order, sorted by 0x22BF50 keeping ties' order), CHARACTER
-    /// USAGE's each used or open character's share (0x1EBB80: per mille of all, 0x1EAD60); a placed run's its
-    /// character's 20 SURVIVAL records.
+    /// USAGE's each used or open character's share (0x1EBB80: per mille of all, 0x1EAD60), TRAINING's (3, OPTIONS >
+    /// RECORDS) each open character's fastest drill; a placed run's its character's 20 SURVIVAL records.
     fn record_rows(&self, page: usize, player: usize, place: Option<usize>) -> Vec<(Option<usize>, String, String)> {
         let p = &self.progress;
         let initials = |b: u32| INITIALS.get(b as usize).copied().unwrap_or("AAA").to_string();
@@ -3649,13 +3884,17 @@ impl Front {
             .map(|b| match page {
                 0 => {
                     let f = p.records.iter().find(|r| r.0 == b).map_or(TIME_FRESH, |r| r.1);
-                    let cs = u64::from(f) * 100 / 60;
-                    (i64::from(f), b, format!("{:02}'{:02}\"{:02}", cs / 6000, cs / 100 % 60, cs % 100), initials(b))
+                    (i64::from(f), b, frames_clock(f), initials(b))
                 }
                 1 => {
                     let w = p.survival_of(b).first().copied().unwrap_or(0);
                     let name = p.survival_names.iter().find(|n| n.0 == b && n.1 == 0).map_or_else(|| initials(b), |n| n.2.clone());
                     (-i64::from(w), b, format!("{w:>3}WINS"), name)
+                }
+                3 => {
+                    let r = BLOCK.iter().position(|&x| x == b).unwrap_or(0);
+                    let (f, name) = p.training_of(r).into_iter().next().unwrap_or_default();
+                    (i64::from(f), b, frames_clock(f), name)
                 }
                 _ => {
                     let share = if total == 0 { 0 } else { u64::from(used(b)) * 1000 / u64::from(total) };
@@ -3665,6 +3904,102 @@ impl Front {
             .collect();
         rows.sort_by_key(|r| r.0);
         rows.into_iter().map(|(_, b, value, name)| (BLOCK_FACE.get(b as usize).copied(), value, name)).collect()
+    }
+
+    /// OPTIONS > RECORDS' rows under `heading` ([`RANKINGS`]): all characters' bests, or block `by`'s own records.
+    fn ranking_rows(&self, heading: usize, by: Option<u32>) -> Vec<(Option<usize>, String, String)> {
+        let page = RANKINGS.get(heading).map_or(2, |h| h.1);
+        let Some(b) = by else { return self.record_rows(page, 0, None) };
+        let (p, r) = (&self.progress, BLOCK.iter().position(|&x| x == b).unwrap_or(0));
+        let face = BLOCK_FACE.get(b as usize).copied();
+        let initials = INITIALS.get(b as usize).copied().unwrap_or("AAA");
+        match page {
+            0 => p.records.iter().filter(|x| x.0 == b).map(|x| x.1).chain(std::iter::repeat(TIME_FRESH)).take(20).map(|f| (face, frames_clock(f), initials.to_string())).collect(),
+            1 => p.survival_of(b).into_iter().enumerate().map(|(k, w)| (face, format!("{w:>3}WINS"), p.survivor(r, k))).collect(),
+            _ => p.training_of(r).into_iter().map(|(f, name)| (face, frames_clock(f), name)).collect(),
+        }
+    }
+
+    /// OPTIONS > RECORDS (file 1409's page, PCSX2 t4eng34 r4): the heading's title, four rows 69 apart (the rank, the
+    /// portrait in its frame over the name plate, the cursor's bracket, the value, the name), the arrows, the help line
+    /// naming the cursor's character.
+    fn draw_rankings(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, heading: usize, (cursor, top): (usize, usize), by: Option<u32>) {
+        let a = &self.a;
+        let Some(&(title, _, palette, plate, all, by_help)) = RANKINGS.get(heading) else { return };
+        // (the page's nodes sit 2560 left of the screen)
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.records, id, Look { dx: look.dx + 2560.0, ..look });
+        self.draw_menu_frame(painter, v, art, &a.records, 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
+        s(7, Look::default());
+        s(5, Look { image: Some(title), ..Look::default() });
+        let rows = self.ranking_rows(heading, by);
+        for (j, (k, (face, value, name))) in rows.iter().enumerate().skip(top).take(RANKING_ROWS).enumerate() {
+            let dy = RANKING_GAP * j as f32;
+            s(2000, Look { dy, ..Look::default() });
+            s(2030, Look { dy, ..Look::default() });
+            if let Some(f) = *face {
+                s(2020, Look { dy, ..Look::default() });
+                s(2021, Look { dy, image: Some(2 + f as i32), ..Look::default() });
+                s(2022, Look { dy, image: Some(if f == 0 { 54 } else { 25 + f as i32 }), color: Some(plate), ..Look::default() });
+            }
+            if k == cursor {
+                s(2023, Look { dy, ..Look::default() });
+            }
+            let glyph = |t: &str, palette: usize, x: f32, y: f32, scale: f32| glyphs(painter, v, art, &a.root, &self.hud, t, palette, (Some(x), y + dy), scale, Color32::WHITE);
+            let rank = rank_label(k);
+            let (n, suffix) = rank.trim().split_at(rank.trim().len() - 2);
+            glyph(n, 16, 96.0 - 13.0 * n.len() as f32, 127.0, 0.95);
+            glyph(suffix, 16, 125.0, 131.0, 0.7);
+            glyph(&value.replace(['\'', '"'], ":"), 16, 419.0, 130.0, 0.7);
+            glyph(name, palette, 556.0, 130.0, 0.7);
+        }
+        (10000..10004).for_each(|id| s(id, Look::default()));
+        // (the help names the cursor's character, OPTIONS' 101 + its block, inside the line's brackets)
+        let help = a.options_messages.get(if by.is_some() { by_help.unwrap_or(all) } else { all }).map_or("", String::as_str);
+        let block = by.or_else(|| rows.get(cursor).and_then(|r| r.0).and_then(|f| BLOCK_FACE.iter().position(|&x| x == f)).map(|b| b as u32));
+        let name = block.and_then(|b| a.options_messages.get(101 + b as usize)).and_then(|n| n.strip_prefix('(')).unwrap_or_default();
+        self.text(painter, v, art, &help.replacen("(\n", &format!("({name}\n"), 1), 36.0, 361.0);
+    }
+
+    /// ADJUST DISPLAY (file 1407, PCSX2 t4eng34 d1): the frame lines and cross, the buttons' labels (DEFAULT, SOFT or
+    /// SHARP, SET & EXIT), the help line; the whole page at the screen's place set.
+    /// shortcut: the place moves this page only (the PS2 moves its whole picture; OpenKumite fits it to the window),
+    /// SOFT / SHARP is kept but filters nothing; upgrade with the renderer's viewport
+    fn draw_display(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, help: usize) {
+        let (a, o) = (&self.a, &self.progress.options);
+        let k = v.rect.width() / 640.0;
+        let v = &art::Screen { rect: v.rect.translate(egui::vec2(o.display[0] as f32 * k, o.display[1] as f32 * k)), wide: v.wide };
+        let l = &a.options[4];
+        self.draw_menu_frame(painter, v, art, l, 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
+        for id in (100..107).chain(200..203).chain(300..303).chain([if o.soft { 304 } else { 303 }]) {
+            sprite(painter, v, art, &a.root, l, id, Look::default());
+        }
+        self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
+    }
+
+    /// MEMORY CARD (PS2) (file 1408, PCSX2 t4eng34 m0): the rows (the cursor's orange, its bar pulsing), the bullets of
+    /// LOAD DATA, SAVE DATA and EXIT, AUTO SAVE's value and arrow, the row's help line.
+    fn draw_card(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, cursor: usize, frame: u32) {
+        let a = &self.a;
+        let l = &a.options[5];
+        let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
+        self.draw_menu_frame(painter, v, art, l, 0, [OPTIONS_SMOKE, OPTIONS_BAR]);
+        let pulse = ((frame as f32 * std::f32::consts::PI / 40.0).cos() + 1.0) / 2.0;
+        s(110, Look { dy: 24.0 * cursor as f32, alpha: Some(pulse), ..Look::default() });
+        for i in 0..4 {
+            s(100 + i, Look::default());
+            let label = l.nodes.get(&(200 + i)).map(|x| x.verts[0].rgba);
+            s(200 + i, Look { color: if i as usize == cursor { Some(SEL) } else { label }, ..Look::default() });
+        }
+        for id in 400..403 {
+            s(id, Look::default());
+        }
+        if cursor == 2 {
+            s(300, Look::default());
+        }
+        let on = self.progress.options.auto_save;
+        s(600, Look { image: on.then_some(9), ..Look::default() });
+        let help = [52, 53, if on { 54 } else { 55 }, 56].get(cursor).copied().unwrap_or(56);
+        self.text(painter, v, art, a.options_messages.get(help).map_or("", String::as_str), 36.0, 361.0);
     }
 
     /// The records scene's page (file 1409's, PCSX2 t4eng28 y1 / t4eng32): the frame with its bar, the title, each row
@@ -3872,7 +4207,7 @@ impl Front {
     fn draw_select(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
         let Screen::Select { mode, sides, stage, frame, exit } = &self.screen else { return };
         // (ARCADE, TIME ATTACK and PRACTICE: scene 6's 3D select on PCSX2)
-        if !matches!(mode, Mode::Vs | Mode::Team) {
+        if !self.flat_select(*mode) {
             self.draw_select3d(painter, v, art, *mode, sides, *frame, *exit);
             if let Some(st) = stage {
                 self.draw_stage_panel(painter, v, art, *st, *frame, exit.map_or(1.0, |e| (1.0 - e as f32 / 30.0).max(0.0)));
@@ -4507,7 +4842,7 @@ mod tests {
             f.step([p, Pad::default()], false);
         };
         let (ok, down, right, back) = (Pad { buttons: 1, ..Pad::default() }, Pad { down: true, ..Pad::default() }, Pad { right: true, ..Pad::default() }, Pad { buttons: 4, ..Pad::default() });
-        // (no movie seen: THEATER unlisted, OPTIONS the last row)
+        // (no STORY BATTLE cleared: THEATER unlisted, OPTIONS the last row)
         f.mode_select_at(0);
         (0..9).for_each(|_| press(&mut f, down));
         assert!(matches!(f.screen, Screen::Mode { cursor: 0, .. }), "nine rows");
@@ -4525,8 +4860,8 @@ mod tests {
         assert_eq!(f.game_rules(Mode::Survival), None);
         press(&mut f, back);
         assert!(matches!(f.screen, Screen::Mode { cursor: 8, .. }));
-        // (a movie seen: THEATER the tenth row)
-        f.progress.movies = 1;
+        // (a STORY BATTLE cleared, save +0x75: THEATER the tenth row)
+        f.progress.theater = true;
         press(&mut f, down);
         assert!(matches!(f.screen, Screen::Mode { cursor: THEATER_ITEM, .. }));
     }
@@ -4546,6 +4881,80 @@ mod tests {
         assert_eq!(p.difficulty, 0);
         option_defaults(&mut p, 1);
         assert_eq!((p.difficulty, &p.options), (DIFFICULTY_DEFAULT, &Options::default()));
+    }
+
+    #[test]
+    fn options_pages_open_their_screens_and_memory_card_gates_the_save() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        let press = |f: &mut Front, p: Pad| {
+            (0..20).for_each(|_| f.step([Pad::default(); 2], false));
+            f.step([p, Pad::default()], false);
+        };
+        let pad = |buttons: u8| Pad { buttons, ..Pad::default() };
+        let (ok, triangle, cross, circle) = (pad(1), pad(2), pad(4), pad(8));
+        let (up, down, right) = (Pad { up: true, ..Pad::default() }, Pad { down: true, ..Pad::default() }, Pad { right: true, ..Pad::default() });
+        let options = |cursor: usize| Screen::Options { page: 0, cursor, open: 0, frame: 0, ask: None };
+        // (CONTROLLER SETUP: EXIT back to its row)
+        f.screen = options(2);
+        press(&mut f, ok);
+        assert!(matches!(f.screen, Screen::Controller { .. }));
+        (0..3).for_each(|_| press(&mut f, down));
+        press(&mut f, ok);
+        assert!(matches!(f.screen, Screen::Options { cursor: 2, .. }));
+        // (RECORDS: right a heading, cross one character's 20 TIME ATTACK records, triangle out)
+        f.screen = options(3);
+        press(&mut f, ok);
+        press(&mut f, right);
+        press(&mut f, right);
+        press(&mut f, down);
+        assert!(matches!(f.screen, Screen::Rankings { heading: 2, cursor: 1, by: None, .. }));
+        press(&mut f, cross);
+        let Screen::Rankings { heading, by: Some(b), .. } = f.screen else { panic!("by character") };
+        assert_eq!(f.ranking_rows(heading, Some(b)).len(), 20);
+        (0..5).for_each(|_| press(&mut f, down));
+        assert!(matches!(f.screen, Screen::Rankings { cursor: 5, top: 2, .. }), "four rows shown");
+        press(&mut f, triangle);
+        assert!(matches!(f.screen, Screen::Options { cursor: 3, .. }));
+        // (ADJUST DISPLAY: the place within its reach, circle sets)
+        f.screen = options(4);
+        press(&mut f, ok);
+        (0..40).for_each(|_| press(&mut f, right));
+        press(&mut f, up);
+        press(&mut f, circle);
+        assert_eq!(f.progress.options.display, [DISPLAY_REACH[0], -2]);
+        assert!(matches!(f.screen, Screen::Options { cursor: 4, .. }));
+        // (MEMORY CARD: AUTO SAVE off keeps changes off the disk till SAVE DATA; LOAD DATA takes the written back)
+        assert!(f.written().is_some(), "AUTO SAVE on: written");
+        f.screen = options(5);
+        press(&mut f, ok);
+        press(&mut f, down);
+        press(&mut f, down);
+        press(&mut f, right);
+        assert!(!f.progress.options.auto_save);
+        (0..2).for_each(|_| press(&mut f, up));
+        f.progress.options.quick = true;
+        f.saved = Some(f.progress.clone());
+        assert!(f.written().is_none(), "AUTO SAVE off");
+        press(&mut f, ok);
+        assert!(!f.progress.options.quick && f.progress.options.auto_save, "LOAD DATA: the written progress");
+        f.progress.options.quick = true;
+        press(&mut f, down);
+        press(&mut f, ok);
+        assert!(f.written().is_some_and(|p| p.options.quick), "SAVE DATA");
+        // (QUICK SELECT: ARCADE's select flat; HOLD opens it where the last pick was)
+        assert!(f.flat_select(Mode::Arcade));
+        f.progress.options.cursor_hold = true;
+        f.progress.cells = Some([3, 4]);
+        assert_eq!(f.first_cells(), [3, 4]);
+        f.progress.options.cursor_hold = false;
+        assert_eq!(f.first_cells(), [9, 10]);
+        // (THEATER's notice at MODE SELECT till START)
+        f.progress.notice = true;
+        f.mode_select_at(0);
+        press(&mut f, Pad { start: true, ..Pad::default() });
+        assert!(!f.progress.notice && matches!(f.screen, Screen::Mode { cursor: 0, .. }));
     }
 
     #[test]
