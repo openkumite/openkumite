@@ -5,7 +5,7 @@
 //! row's RGBA (128 = 1), added or blended. Places are the fight's (mm, y up); drawing only, nothing feeds the rules.
 
 use crate::vfx::{Blend, Sprite};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use serde::Deserialize;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::path::Path;
@@ -164,6 +164,192 @@ pub struct Effects {
     frames: u32,
     /// Each side's own effect ([`Attack`]).
     pub attacks: [Option<Attack>; 2],
+    /// The arena's floor mist ([`Mist`]).
+    pub mist: Option<Mist>,
+}
+
+/// A layer of an arena's floor mist (a record of 0x70 bytes, ok_tekken4_converter `effects::mist`).
+#[derive(Clone, Debug, Default, Deserialize)]
+struct MistLayer {
+    count: u32,
+    period: u32,
+    rgb: [i32; 3],
+    alpha: i32,
+    fade_in: i32,
+    fade_out: i32,
+    size: [i32; 2],
+    speed: [i32; 3],
+    speed_var: [i32; 3],
+    x: [i32; 2],
+    y: [i32; 2],
+    z: [i32; 2],
+    wave: [i32; 3],
+    wave_period: u32,
+    near: i32,
+    far: i32,
+}
+
+/// The pack's scene extras `ps2_mist`.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct MistData {
+    slot: usize,
+    step: f32,
+    layers: Vec<MistLayer>,
+}
+
+/// A mist particle (0x2400A8, 4 halfwords x 4): its phase (+4), its start (+8, mm) and speed (+0x10, 1/16 mm a frame;
+/// +0x16 the alpha's, 1/16 a frame).
+#[derive(Clone, Copy, Debug)]
+struct MistDot {
+    phase: u32,
+    at: [i16; 3],
+    speed: [i16; 4],
+}
+
+/// An arena's floor mist (Laboratory's: 0x240AE8 at the fight's start, two layers of `count` x 8 particles), drawn by VU1
+/// code 0x4D5 each frame from the frame count (gp-0x50F8): each particle lives its layer's period from its phase,
+/// fading in, held, fading out, moving at its speed and waving up and down; it draws 4 sprites round it.
+#[derive(Clone, Debug)]
+pub struct Mist {
+    data: MistData,
+    /// The arena's place (m: the pack's placing root).
+    place: Mat4,
+    dots: Vec<Vec<MistDot>>,
+    frames: u32,
+}
+
+/// A mist sprite: a rectangle on the screen (half sides in m at `pos`) of the atlas' `cell`, flipped across u / v,
+/// coloured (128 = 1), blended by its alpha; `behind` the fighters (drawn before them) or before them (after).
+#[derive(Clone, Copy, Debug)]
+pub struct MistSprite {
+    pub pos: Vec3,
+    pub behind: bool,
+    pub half: [f32; 2],
+    pub cell: u32,
+    pub flip: [bool; 2],
+    pub color: [f32; 4],
+}
+
+impl Effects {
+    /// The arena's floor mist (scene extras `ps2_mist`, its place `place`): 0x2400A8's particles, each from 0x1D48A8's
+    /// x, y, z, the speed's three and 0x2A3178's phase.
+    pub fn set_mist(&mut self, extras: &serde_json::Value, place: Mat4) {
+        let Ok(data) = MistData::deserialize(extras).map_err(|e| log::warn!("Tekken 4's mist: {e}")) else { return };
+        let mut dots = Vec::new();
+        for l in &data.layers {
+            let mut layer = Vec::new();
+            // (at most 64 x 8: the VU1's packet)
+            for _ in 0..l.count.min(64) * 8 {
+                let range = |r: [i32; 2]| r[1] as f32 - r[0] as f32;
+                let x = ((self.rand() - 0.5) * range(l.x)) as i16;
+                let y = (self.rand() * range(l.y) + l.y[0] as f32) as i16;
+                let z = ((self.rand() - 0.5) * range(l.z)) as i16;
+                let v: [i16; 3] = std::array::from_fn(|k| ((self.rand() - 0.5) * 2.0 * l.speed_var[k] as f32 + l.speed[k] as f32) as i16);
+                let fade = (l.alpha.saturating_mul(16) / l.fade_in.max(1)) as i16;
+                let phase = self.rand_int() & l.period.saturating_sub(1);
+                layer.push(MistDot { phase, at: [x, y, z], speed: [v[0], v[1], v[2], fade] });
+            }
+            dots.push(layer);
+        }
+        self.mist = Some(Mist { data, place, dots, frames: 0 });
+    }
+
+    /// The floor mist's sprites ([`Mist`]), of its picture slot's first frame.
+    pub fn mist_sprites(&self, eye: Vec3, forward: Vec3, tan: f32, hips: &[Vec3]) -> Vec<MistSprite> {
+        let (Some(m), Some(d)) = (&self.mist, &self.data) else { return Vec::new() };
+        d.slots.get(m.data.slot).map_or_else(Vec::new, |s| m.sprites(eye, forward, tan, hips, s.cell))
+    }
+}
+
+impl Mist {
+    /// The frame count (0x240BA8: gp-0x50F8 + 1 a frame of the fight).
+    pub fn step(&mut self) {
+        self.frames = self.frames.wrapping_add(1);
+    }
+
+    /// The sprites, for the eye at `eye` looking along `forward` (m) with the half height `tan`, the fighters' hips at
+    /// `hips` (m): VU1 0x4D5's, of the picture slot's first frame `cell`. Their Z (x 16, ftoi4) is past any of the
+    /// arena's: 0x240CD0 draws them twice, those beyond the fighters' mean Z (0x240BA8: gp-0x57F4, of those between 0 and
+    /// 196600; mem 39 y 0xFFFF) before the fighters, the others (0x7FFF) after them, the arena hiding none.
+    /// shortcut: the fighters' Z is their hips' (+0xDAC: a point the pose projects); the guard band's clipping is the
+    /// GPU's.
+    fn sprites(&self, eye: Vec3, forward: Vec3, tan: f32, hips: &[Vec3], cell: u32) -> Vec<MistSprite> {
+        let depth = |p: Vec3| (p - eye).dot(forward) * crate::UNITS;
+        let zs: Vec<f32> = hips.iter().map(|&h| depth(h)).filter(|&w| w > 0.0).map(|w| z_times_w(w) / w).filter(|z| (0.0..=196_600.0).contains(z)).collect();
+        let fighters = if zs.is_empty() { 0.0 } else { zs.iter().sum::<f32>() / zs.len() as f32 };
+        let mut out = Vec::new();
+        for (l, dots) in self.data.layers.iter().zip(&self.dots) {
+            let period = l.period.max(1);
+            let hold = (l.period as i32).saturating_sub(l.fade_in).saturating_sub(l.fade_out);
+            let lens = [l.fade_in, hold, l.fade_out];
+            let (wx, wz) = (l.x[1] as f32 - l.x[0] as f32, l.z[1] as f32 - l.z[0] as f32);
+            let wy = l.y[1] as f32 - l.y[0] as f32;
+            let s = self.data.step;
+            let off = [Vec3::new(s * wx, s * wy, 0.0), Vec3::new(0.0, 0.0, s * wz), Vec3::new(-s * wx, 0.0, 0.0), Vec3::new(0.0, -s * wy, -s * wz)];
+            let wp = l.wave_period.max(4);
+            let alpha_max = l.alpha as f32;
+            for (i, d) in dots.iter().enumerate() {
+                // (VU1's 16-bit count: the phase plus the frames)
+                let t = d.phase.wrapping_add(self.frames) & 0xFFFF;
+                // (the wave: |t & (P - 1) - (P - 1) / 2| - (P - 1) / 4 of P turns, its sine)
+                let a = ((t & (wp - 1)) as i32 - ((wp - 1) >> 1) as i32).abs() - ((wp - 1) >> 2) as i32;
+                let wave = (a as f32 * (TAU / wp as f32)).sin();
+                // (its age's stages: each one's speed for its frames, then the next's: the alpha's held, then falling by
+                // the alpha over the fade-out's frames)
+                let mut rem = (t & (period - 1)) as i32;
+                let mut v = [d.speed[0], d.speed[1], d.speed[2], d.speed[3]].map(|x| f32::from(x) / 16.0);
+                let (mut at, mut alpha) = (Vec3::new(d.at[0].into(), d.at[1].into(), d.at[2].into()), 0.0);
+                for (k, &len) in lens.iter().enumerate() {
+                    if rem <= len {
+                        break;
+                    }
+                    at += Vec3::new(v[0], v[1], v[2]) * len as f32;
+                    alpha += v[3] * len as f32;
+                    rem -= len;
+                    v[3] = match k {
+                        0 => 0.0,
+                        1 => -alpha_max / l.fade_out.max(1) as f32,
+                        _ => v[3],
+                    };
+                }
+                at += Vec3::new(v[0], v[1], v[2]) * rem as f32;
+                alpha += v[3] * rem as f32;
+                // (into the box from its start: x and z on from x1 / z1 by the box's width / depth, 0x51A..0x524)
+                let wrap = |p: f32, start: f32, hi: i32, w: f32| {
+                    let d = hi as f32 - start;
+                    p + w * (d / w).trunc() - if d < 0.0 { w } else { 0.0 }
+                };
+                at.x = wrap(at.x, d.at[0].into(), l.x[1], wx);
+                at.z = wrap(at.z, d.at[2].into(), l.z[1], wz);
+                let at = at + Vec3::new(l.wave[0] as f32, l.wave[1] as f32, l.wave[2] as f32) * wave;
+                for (k, o) in off.iter().enumerate() {
+                    let pos = self.place.transform_point3((at + *o) / crate::UNITS);
+                    let w = depth(pos);
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    // (faded by the depth: the alpha less alpha x w / far and alpha x near / w; none below 0, 0x548)
+                    let a = (alpha - alpha_max * w / l.far.max(1) as f32 - alpha_max * l.near as f32 / w).trunc();
+                    if a < 0.0 {
+                        continue;
+                    }
+                    // (VU1's ST corners turn once a particle and once a sprite from (0, 0, 1, 1): 0 both flipped, 1 u, 3 v)
+                    let n = (i + k + 2) % 4;
+                    let px = |size: i32| size as f32 * 800.0 / 224.0 * tan / crate::UNITS;
+                    let [r, g, b] = l.rgb.map(|c| c as f32 / 128.0);
+                    out.push(MistSprite {
+                        pos,
+                        behind: z_times_w(w) / w < fighters,
+                        half: [px(l.size[0]), px(l.size[1])],
+                        cell,
+                        flip: [n == 0 || n == 1, n == 0 || n == 3],
+                        color: [r, g, b, a / 128.0],
+                    });
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The fight camera's Z at w mm (its projection 0x1CCBE70: 1.31203e7 / w - 66.74), times w: 0x23B820 sizes a square
@@ -502,6 +688,9 @@ impl Effects {
 
     /// A frame of every particle (their later calls), the dead ones gone.
     pub fn step(&mut self) {
+        if let Some(m) = &mut self.mist {
+            m.step();
+        }
         let kinds: Vec<u8> = self.live.iter().map(|p| self.data.as_ref().and_then(|d| d.kinds.get(p.kind)).map_or(4, |k| k.kind)).collect();
         let mut emitted = Vec::new();
         for i in 0..self.live.len() {
@@ -812,5 +1001,37 @@ mod tests {
         let drawn = e.sprites(eye, 0.5);
         assert!(!drawn.is_empty() && drawn.iter().all(|s| s.pos.x * 1000.0 < vent.x && s.pos.y * 1000.0 < vent.y), "out of the vent, down");
         assert!(e.sprites(vent / 1000.0, 0.5).is_empty(), "faded near the camera");
+    }
+
+    /// Laboratory's mist (VU1 0x4D5): a particle 5 m before the eye fades in by 11/16 a frame, its sprites by the depth
+    /// (alpha x w / 30000 and x 1250 / w less), the nearest one (2.6 m) gone below 0; held at 88, then falling by 90/128.
+    #[test]
+    fn a_mist_particle_fades_in_holds_and_fades_out() {
+        let layer = MistLayer {
+            count: 1,
+            period: 512,
+            rgb: [180, 210, 255],
+            alpha: 90,
+            fade_in: 128,
+            fade_out: 128,
+            size: [900, 450],
+            x: [-3500, 3500],
+            z: [-8000, 4000],
+            wave_period: 128,
+            near: 1250,
+            far: 30000,
+            ..MistLayer::default()
+        };
+        let dot = MistDot { phase: 0, at: [0, 0, -5000], speed: [0, 0, 0, 11] };
+        let mut m = Mist { data: MistData { slot: 13, step: 0.2, layers: vec![layer] }, place: Mat4::IDENTITY, dots: vec![vec![dot]], frames: 64 };
+        let alphas = |m: &Mist| m.sprites(Vec3::ZERO, Vec3::NEG_Z, 0.5, &[], 0).iter().map(|s| (s.color[3] * 128.0).round() as i32).collect::<Vec<_>>();
+        assert_eq!(alphas(&m), [6, 6, 6]);
+        let s = m.sprites(Vec3::ZERO, Vec3::NEG_Z, 0.5, &[], 0);
+        assert_eq!((s[0].pos, s[0].flip, s[1].flip, s[2].flip), (Vec3::new(1.4, 0.0, -5.0), [false, false], [true, true], [true, false]));
+        assert!((s[0].half[0] - 900.0 * 800.0 / 224.0 * 0.5 / 1000.0).abs() < 1e-6 && s[0].half[1] * 2.0 == s[0].half[0]);
+        m.frames = 300;
+        assert_eq!(alphas(&m), [50, 36, 50, 50]);
+        m.frames = 448;
+        assert_eq!(alphas(&m)[0], 5);
     }
 }

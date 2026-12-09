@@ -65,6 +65,9 @@ pub struct Particles<'a> {
     /// More pictures' soft quads (Tekken Tag's characters' sheets): each texture's blended, added and taken-off ones
     /// (the frame less the texture times the colour: Tekken 4's footprints).
     pub sheets: &'a [(Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>, Vec<StaticVertex>)],
+    /// Soft quads blended before the fighters, over whatever the arena drew (Tekken 4's floor mist beyond the fighters:
+    /// the PS2's Z of its sprites is past the arena's): each texture's.
+    pub under: &'a [(Arc<Texture>, Vec<StaticVertex>)],
 }
 
 /// A captured frame: tightly packed RGBA8.
@@ -408,6 +411,7 @@ struct Pipes {
     soft_alpha: wgpu::RenderPipeline,
     soft_add: wgpu::RenderPipeline,
     soft_sub: wgpu::RenderPipeline,
+    soft_under: wgpu::RenderPipeline,
     /// Anti-aliased: the resolved picture drawn back into the samples (after the HUD under the fighters).
     reload: wgpu::RenderPipeline,
 }
@@ -1107,6 +1111,7 @@ impl Renderer {
             let soft_add = make("particles soft add", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
             let taken = wgpu::BlendComponent { operation: wgpu::BlendOperation::ReverseSubtract, ..add };
             let soft_sub = make("particles soft sub", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: taken, alpha: keep }));
+            let soft_under = make("particles soft under", &static_layout, "vs_particle", "fs_particle_soft_alpha", &static_vb, false, Always, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
             // shadows: opaque, depth-tested against the stage (the original sorts them behind what stands nearer), never
             // written
             let shade = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
@@ -1198,6 +1203,7 @@ impl Renderer {
                 soft_alpha,
                 soft_add,
                 soft_sub,
+                soft_under,
                 reload,
             }
         };
@@ -2101,6 +2107,9 @@ impl Renderer {
                 out
             })
             .unwrap_or_default();
+        let under_bufs: Vec<(&Texture, wgpu::Buffer, u32)> = particles
+            .map(|p| p.under.iter().filter(|(_, v)| !v.is_empty()).map(|(t, v)| (&**t, self.buffer(bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX), v.len() as u32)).collect())
+            .unwrap_or_default();
         let overlay_view = || -> Result<wgpu::TextureView> {
             let desc = wgpu::TextureViewDescriptor { format: Some(self.overlay_format()), ..Default::default() };
             Ok(match &frame {
@@ -2378,6 +2387,14 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*n, 0..1);
                 stats.draw_calls += 1;
+            }
+            pass.set_pipeline(&pipes.soft_under);
+            for (texture, buf, n) in &under_bufs {
+                pass.set_bind_group(1, &texture.bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..*n, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += n / 3;
             }
             draw_skinned(&mut pass, &front, &mut stats);
             // Water composites after the bodies: submerged limbs come from
