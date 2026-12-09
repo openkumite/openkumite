@@ -223,8 +223,9 @@ pub struct Camera {
     pub light: Option<StageLight>,
     /// The fighters' shadows on the floor (None: none).
     pub shadow: Option<Shadow>,
-    /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it.
-    pub env_turn: f32,
+    /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it (None: not
+    /// a Tekken 4 arena).
+    pub env_turn: Option<f32>,
     /// The near and far clip distances (None: 0.05 and 400; Virtua Fighter 4's nlPerspective 0.1 and 1000).
     pub clip: Option<(f32, f32)>,
 }
@@ -287,7 +288,7 @@ impl Camera {
             scenery_cut: 0.0,
             light: None,
             shadow: None,
-            env_turn: 0.0,
+            env_turn: None,
             clip: None,
         }
     }
@@ -358,7 +359,7 @@ struct Globals {
     // (Camera::floor_shades)
     floor_grid: [f32; 4],
     floor_shades: [[f32; 4]; 31],
-    // a Tekken 4 arena's turn in its place: cos, sin (Camera::env_turn)
+    // a Tekken 4 arena's turn in its place: cos, sin (Camera::env_turn); 1 on one; the picture's aspect
     env_turn: [f32; 4],
 }
 
@@ -532,7 +533,8 @@ pub struct StaticMesh {
     /// 0 drawn over what is behind it; 1 added to it, 2 multiplying it, 3 blended over it (Tekken Tag's lights and
     /// gloss, its painted shadows, its fades: drawn after the stage, depth-tested, never written); 4 its texels of full
     /// alpha drawn with the stage, the others blended with the strips (Tekken Tag's grass); 6 only the shadows'
-    /// darkening (`shadowed`), 9 the same, its depth not written; 7 drawn first, without depth (a Tekken 4 underlay); 10 only its alpha into the frame's,
+    /// darkening (`shadowed`), 9 the same, its depth not written; 7 drawn first, without depth (a Tekken 4 underlay), 21-23
+    /// 1-3 among them (a Tekken 4 batch at Z 0); 10 only its alpha into the frame's,
     /// 11 added by the frame's alpha (a Tekken 4 mask and the pass reading it: after all the strips, in their order);
     /// 12 drawn over, a hair nearer (a Tekken 4 effect node's opaque layer);
     /// 14 alpha blended after fighters, 15 additive beams (both depth-tested and sorted).
@@ -1999,7 +2001,7 @@ impl Renderer {
             enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
-            env_turn: [cam.env_turn.cos(), cam.env_turn.sin(), 0.0, 0.0],
+            env_turn: cam.env_turn.map_or([1.0, 0.0, 0.0, 0.0], |t| [t.cos(), t.sin(), 1.0, proj.y_axis.y / proj.x_axis.x]),
         };
         self.reflect(cam, &g, statics, models);
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
@@ -2203,9 +2205,12 @@ impl Renderer {
             }
             // the drum goes after the floor without depth (the game's OT 1010 vs 1021), or first on the stage
             // stages.json names; a model with depth after the floor, against its depth
-            // (a Tekken 4 underlay first, without depth: the floors drawn after cover it)
-            pass.set_pipeline(&pipes.sky_pipeline);
-            for m in sky.iter().filter(|m| m.blend == 7) {
+            // (a Tekken 4 underlay first, without depth: the floors drawn after cover it; its batches at Z 0 with it,
+            // in their order: the GS's GEQUAL passes them only under what has depth)
+            for m in sky.iter().filter(|m| matches!(m.blend, 7 | 21..=23)) {
+                let pipeline = if m.blend == 7 { Some(&pipes.sky_pipeline) } else { pipes.stage_blends.get(usize::from(m.blend) - 12) };
+                let Some(pipeline) = pipeline else { continue };
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(1, m.texture.group(smooth), &[]);
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
                 pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);

@@ -60,7 +60,7 @@ struct Globals {
     // of 11 from the least x, the rows from the greatest z
     floor_grid: vec4<f32>,
     floor_shades: array<vec4<f32>, 31>,
-    // a Tekken 4 arena's turn in its place: cos, sin
+    // a Tekken 4 arena's turn in its place: cos, sin; z 1 on a Tekken 4 arena, w the picture's aspect
     env_turn: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -405,7 +405,7 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
 // 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped (Virtua Fighter 4's at its floor: STAGE_FOG's
 // density)
 fn fog_of(normal: vec4<f32>, w: f32) -> f32 {
-    if (g.fog_line.w < 0.5 || normal.w < 15.5) { return 0.0; }
+    if (g.fog_line.w < 0.5 || normal.w % 64.0 < 15.5) { return 0.0; }
     return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, g.fog_line.z, 255.0) / 255.0;
 }
 
@@ -534,6 +534,15 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
         o.clip.z = r.z / r.w * o.clip.w;
     }
     o.dropped = select(0.0, 1.0, cut_near(o.clip.w, cell));
+    // (a Tekken 4 arena's planar reflection (VU1 mode 1, env 6) is not clipped: CLIP flags each corner behind the eye or
+    // outside the GS's 4096-pixel window about the picture's centre (320 + 686.24 X / Z, 224 + 640.49 Y / Z: 240 x the
+    // aspect and 224 a unit of NDC) and the ADC bit drops its triangle (GS dump of Beach: node 303's plane under the sand
+    // drawn only beyond the fighters; Airport's other floors near the eye are drawn whole)
+    let s = o.clip.xy / o.clip.w * vec2(240.0 * g.env_turn.w, 224.0);
+    let reflection = abs(normal.w % 16.0 - 6.0) < 0.5;
+    if (g.env_turn.z > 0.5 && reflection && (o.clip.w <= 0.0 || max(abs(s.x), abs(s.y)) > 2048.0)) { o.dropped = 1.0; }
+    // (a Tekken 4 batch at Z 0 (normal.w 64 more): the GS's GEQUAL passes it only where nothing with depth lies yet)
+    if (normal.w > 63.5) { o.clip.z = o.clip.w; }
     o.uv = env_uv(uv, normal, pos, g.sky_eye.xyz);
     o.fog = fog_of(normal, o.clip.w);
     o.color = color;

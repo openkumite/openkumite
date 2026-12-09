@@ -194,7 +194,7 @@ struct Scene {
     /// ... and its scenery is cut before the fighters in a fight (0x341E0C: every arena but 12).
     z_guard: bool,
     /// A Tekken 4 arena's turn in its place (Camera::env_turn).
-    env_turn: f32,
+    env_turn: Option<f32>,
     sky_picture: Option<(kumite_assets::SkyPicture, Arc<kumite_render::Texture>, [f32; 2], Arc<kumite_render::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     background: [u8; 3],
@@ -1887,7 +1887,7 @@ impl App {
             sky_cull: false,
             sky_floor_depth: false,
             z_guard: false,
-            env_turn: 0.0,
+            env_turn: None,
             sky_picture: None,
             background: [0; 3],
             strip: None,
