@@ -1,0 +1,379 @@
+//! TAG BRAWL in Tekken 4 (OpenKumite's own mode, not in the original; Tekken 3's and Tekken Tag's is [`crate::tag`]):
+//! four of Tekken 4's fighters on its arena at once ([`kumite_sim::t4::melee`]), two on two or each for themselves,
+//! each a player or Tekken 4's CPU, in Tekken 4's rounds (its banners, announcer and K.O. table).
+//!
+//! The main [`T4Fight`] shows the first members (actors 0 and 2: each team's first), [`Brawl::mates`] the other two
+//! (actors 1 and 3); each keeps its pair's models, attachments, cloth, sounds and effects as a fight of two does.
+//!
+//! shortcut: no intros, K.O. replay nor result camera (the fight camera stays on); the winners' poses play where they
+//! stand. Upgrade with cameras made for four.
+
+use super::*;
+use kumite_sim::t4::melee::Melee;
+
+/// The members of a team stand this far apart beside their spot at a round's start (mm).
+const BESIDE: f32 = 1400.0;
+/// A body's width past the nearest one before the camera's pair (mm).
+const BODY: f32 = 800.0;
+
+pub struct Brawl {
+    /// Actors 1 and 3 as a fight of their own (its sides 0 and 1).
+    pub mates: T4Fight,
+    pub melee: Melee,
+    /// Each actor's team and CPU (None: a player).
+    pub teams: Vec<usize>,
+    cpus: [Option<Level>; 4],
+    /// Rounds won by team.
+    pub wins: Vec<u32>,
+    /// `lent[i][j]`: the list actor `i` plays as actor `j`'s ([`MoveList::lent`]).
+    lent: Vec<Vec<Arc<MoveList>>>,
+}
+
+/// Actor `a`'s fight (0 the main one, 1 the mates') and side there.
+fn half(a: usize) -> (usize, usize) {
+    (a % 2, a / 2)
+}
+
+impl Brawl {
+    /// Actor `a`'s own list.
+    fn own<'a>(&'a self, main: &'a T4Fight, a: usize) -> &'a Arc<MoveList> {
+        let (h, k) = half(a);
+        if h == 0 {
+            &main.lists[k]
+        } else {
+            &self.mates.lists[k]
+        }
+    }
+
+    /// Team `t`'s actors.
+    pub fn members(&self, t: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..self.teams.len()).filter(move |&a| self.teams[a] == t)
+    }
+}
+
+impl T4Fight {
+    /// TAG BRAWL: this fight's two (the first members: actor 0 its side 0, actor 2 its side 1) and `mates`' (actors 1, 3)
+    /// in `teams` (two: 0, 0, 1, 1; each for themselves 0, 1, 2, 3), each actor the CPU at its level or a player; the
+    /// arena as this fight's (its walls, breakable objects, stage and area: set before).
+    pub fn brawl(&mut self, mut mates: T4Fight, teams: Vec<usize>, cpus: [Option<Level>; 4]) {
+        mates.set_walls(self.walls.clone());
+        mates.phase = Phase::Fight;
+        mates.set_stage(self.stage);
+        (mates.centre, mates.facing, mates.spots, mates.area) = (self.centre, self.facing, self.spots, self.area);
+        (mates.rounds_to_win, mates.max_health, mates.solo) = (self.rounds_to_win, self.max_health, false);
+        let lists: [Arc<MoveList>; 4] = [self.lists[0].clone(), mates.lists[0].clone(), self.lists[1].clone(), mates.lists[1].clone()];
+        let lent = (0..4).map(|i| (0..4).map(|j| if lists[i].character == lists[j].character { lists[j].clone() } else { Arc::new(lists[j].lent(lists[i].clone())) }).collect()).collect();
+        let wins = vec![0; teams.iter().max().map_or(1, |t| t + 1)];
+        self.solo = false;
+        self.brawl = Some(Box::new(Brawl { mates, melee: Melee::default(), teams, cpus, wins, lent }));
+        self.brawl_round();
+    }
+
+    /// A round's start: each team at its spot (the arena area's), its two side by side, everyone in the stance.
+    fn brawl_round(&mut self) {
+        let Some(mut b) = self.brawl.take() else { return };
+        let (mut one, mut two) = (self.start_fight(), b.mates.start_fight());
+        let u = self.forward();
+        for (f, s) in [(&mut one, -0.5), (&mut two, 0.5)] {
+            for p in &mut f.p {
+                p.shift([u[1] * BESIDE * s, -u[0] * BESIDE * s]);
+            }
+        }
+        let [a0, a2] = std::mem::take(&mut one.p);
+        let [a1, a3] = std::mem::take(&mut two.p);
+        let rand = one.rand.clone();
+        b.melee = Melee::new(one, vec![a0, a1, a2, a3], b.teams.clone());
+        b.melee.fight.rand = rand;
+        // the CPU (0x1C3800 at the round's start) of each one it plays, against its first foe
+        for a in 0..4 {
+            let Some(level) = b.cpus[a] else { continue };
+            let o = b.melee.facing(a);
+            let mut cpu = Cpu { data: self.cpu_data.clone(), ..Default::default() };
+            let l = [b.own(self, a).clone(), b.own(self, o).clone()];
+            let m = &mut b.melee;
+            cpu.start(&mut m.fight.rand, [&m.actors[a], &m.actors[o]], [&l[0], &l[1]], level);
+            b.melee.cpu[a] = Some(cpu);
+            b.melee.cpu_mode = level.mode;
+        }
+        let (x, y) = b.melee.framed;
+        let l = [b.own(self, x).clone(), b.own(self, y).clone()];
+        let under = self.brawl_under(&b.melee);
+        b.melee.restart_camera([&l[0], &l[1]], under);
+        self.show_brawl(&mut b);
+        (self.phase, self.clock) = (Phase::Start(0), self.round_frames);
+        self.brawl = Some(b);
+    }
+
+    /// The floor's height (mm) under the camera's pair, lowest.
+    fn brawl_ground(&self, m: &Melee) -> f32 {
+        let (x, y) = m.framed;
+        let fl = self.floor.as_deref();
+        [x, y].iter().filter_map(|&a| m.actors.get(a)).map(|p| fl.map_or(0.0, |fl| fl.under(Vec3::new(p.hips[0], 0.0, p.hips[2]), 0.0))).fold(f32::INFINITY, f32::min)
+    }
+
+    /// The floor under the fight camera's eye over [`Self::brawl_ground`] (as [`eye_floor`]'s).
+    fn brawl_under(&self, m: &Melee) -> impl Fn([f32; 3], f32) -> f32 {
+        let (fl, g) = (self.floor.clone(), self.brawl_ground(m));
+        move |p: [f32; 3], was: f32| fl.as_deref().map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
+    }
+
+    /// The fight camera's eye and aim (m) on the floor under its pair, the eye drawn back along its line by how far
+    /// the nearest of the others stands before the pair (and a body's width), so that all four stay in the picture.
+    /// (the picture's only: the melee's sides keep the fight camera's own place)
+    pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3, Option<f32>) {
+        let g = self.brawl_ground(&b.melee);
+        let ground = Vec3::Y * (if g.is_finite() { g } else { 0.0 }) / crate::UNITS;
+        let (place, at) = b.melee.camera();
+        let (place, at) = (Vec3::from(place), Vec3::from(at));
+        let back = (place - at).normalize_or_zero();
+        let flat = Vec3::new(back.x, 0.0, back.z).normalize_or_zero();
+        let before = b.melee.actors.iter().map(|a| (Vec3::from(a.hips) - at).dot(flat)).fold(0.0, f32::max);
+        let place = place + back * if before > 0.0 { before + BODY } else { 0.0 };
+        (place / crate::UNITS + ground, at / crate::UNITS + ground, None)
+    }
+
+    /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
+    pub fn body(&self, m: usize) -> Option<(&T4Fight, usize)> {
+        match (m, &self.brawl) {
+            (0 | 1, _) => Some((self, m)),
+            (2 | 3, Some(b)) => Some((&b.mates, m - 2)),
+            _ => None,
+        }
+    }
+
+    /// The four as the melee has them into the two fights that draw them (their frame count, the main one the objects).
+    fn show_brawl(&mut self, b: &mut Brawl) {
+        let m = &b.melee;
+        let a = &m.actors;
+        self.fight = m.fight.clone();
+        self.fight.p = [a[0].clone(), a[2].clone()];
+        b.mates.fight = m.fight.clone();
+        (b.mates.fight.p, b.mates.fight.breaks) = ([a[1].clone(), a[3].clone()], Default::default());
+    }
+
+    /// Is the round on for actor `a` (standing in a running fight)?
+    fn brawl_live(&self, b: &Brawl, a: usize) -> bool {
+        self.phase == Phase::Fight && b.melee.standing(a)
+    }
+
+    /// TAG BRAWL's frame: the four's pads (slot order), the melee, each pair's sounds and effects, the round's flow.
+    pub fn step_brawl(&mut self, pads: [Pad; 4]) {
+        let Some(mut b) = self.brawl.take() else { return };
+        self.sounds.clear();
+        b.mates.sounds.clear();
+        self.banners.iter_mut().for_each(|x| x.age += 1);
+        self.banners.retain(|x| x.age < 2 * FADE + x.hold);
+        let held = matches!(self.phase, Phase::Won(_));
+        if !held {
+            let pads: Vec<Pad> = (0..4).map(|a| if self.brawl_live(&b, a) && b.cpus[a].is_none() { pads[a] } else { Pad::default() }).collect();
+            b.melee.cpu_control = self.phase == Phase::Fight;
+            // (a CPU down plays no more)
+            for a in 0..4 {
+                if !b.melee.standing(a) {
+                    b.melee.cpu[a] = None;
+                }
+            }
+            let own: Vec<Arc<MoveList>> = (0..4).map(|a| b.own(self, a).clone()).collect();
+            let own: Vec<&MoveList> = own.iter().map(|l| &**l).collect();
+            let lent = &b.lent;
+            let lent = |i: usize, j: usize| -> &MoveList { lent.get(i).and_then(|r| r.get(j)).map_or(own[i], |l| &**l) };
+            let mut melee = std::mem::take(&mut b.melee);
+            melee.fight.eye_floor(self.brawl_under(&melee));
+            melee.step(&own, &lent, &pads);
+            b.melee = melee;
+            self.show_brawl(&mut b);
+            self.move_sounds();
+            b.mates.move_sounds();
+            for &(s, v, d, guarded) in &b.melee.hits.clone() {
+                let ((hs, ks), (hv, kv)) = (half(s), half(v));
+                let mut hits = [None; 2];
+                hits[ks] = Some((d, guarded));
+                if hs == 0 {
+                    self.hit_sounds(hits);
+                } else {
+                    b.mates.hit_sounds(hits);
+                }
+                if !guarded {
+                    if hv == 0 {
+                        self.damage_voice(kv, d);
+                    } else {
+                        b.mates.damage_voice(kv, d);
+                    }
+                }
+            }
+        }
+        let next = self.brawl_flow(&mut b);
+        for f in [&mut *self, &mut b.mates] {
+            f.step_chains();
+            f.step_effects();
+        }
+        self.sounds.append(&mut b.mates.sounds);
+        self.brawl = Some(b);
+        if next {
+            self.round += 1;
+            self.brawl_round();
+        }
+    }
+
+    /// The round's flow (as [`T4Fight::step_round`]'s by the fight UI's `timeline`): a team is out once both (each for
+    /// themselves: its one) are down; time up, the most health left wins.
+    fn brawl_flow(&mut self, b: &mut Brawl) -> bool {
+        let mut next = false;
+        let timeline = self.ui["timeline"].clone();
+        let t = |k: &str| timeline[k].as_u64().unwrap_or(0) as u32;
+        let teams = b.wins.len();
+        let health = |t: usize| b.members(t).map(|a| b.melee.actors[a].health.max(0)).sum::<i32>();
+        let last = teams as u32 * (self.rounds_to_win - 1) + 1;
+        self.phase = match self.phase {
+            Phase::Start(n) => {
+                if n == t("round_voice") {
+                    let v = if self.round == last { self.ui["voices"]["final_round"].as_u64() } else { self.ui["voices"]["round_base"].as_u64().map(|b| b + u64::from(self.round) - 1) };
+                    v.into_iter().for_each(|v| self.say(v));
+                }
+                if n == t("round_banner") {
+                    if self.round == last {
+                        self.banner("final_round", "FINAL ROUND".into(), None, None);
+                    } else {
+                        self.banner("round", format!("ROUND {}", self.round), None, None);
+                    }
+                    self.banner("ready", "READY?".into(), None, None);
+                }
+                if n == t("fight_banner") {
+                    self.banner("fight", "FIGHT!".into(), None, None);
+                }
+                if n == t("fight_voice") {
+                    self.se(0xCA);
+                }
+                if n + 1 >= t("control") {
+                    Phase::Fight
+                } else {
+                    Phase::Start(n + 1)
+                }
+            }
+            Phase::Fight => {
+                self.clock = self.clock.saturating_sub(1);
+                let up: Vec<usize> = (0..teams).filter(|&t| health(t) > 0).collect();
+                // the K.O. table 0x30B998: 0 K.O., 1 TIME UP, 2 DOUBLE K.O., 3 PERFECT (the winners untouched)
+                let full = |t: usize| b.members(t).all(|a| b.melee.actors[a].health >= self.max_health);
+                match up[..] {
+                    [] => Phase::Over(None, 2, 0),
+                    [w] => Phase::Over(Some(w), if full(w) { 3 } else { 0 }, 0),
+                    _ if self.clock == 0 => {
+                        let best = up.iter().map(|&t| health(t)).max().unwrap_or(0);
+                        let top: Vec<usize> = up.into_iter().filter(|&t| health(t) == best).collect();
+                        Phase::Over((top.len() == 1).then(|| top[0]), 1, 0)
+                    }
+                    _ => Phase::Fight,
+                }
+            }
+            Phase::Over(w, ko, n) => {
+                let e = self.ui["ko_table"][ko].clone();
+                if n == 0 {
+                    match w {
+                        Some(w) => b.wins[w] += 1,
+                        // (a draw: a round to both teams; each for themselves, to nobody)
+                        None if teams == 2 => b.wins.iter_mut().for_each(|w| *w += 1),
+                        None => {}
+                    }
+                    log::info!("Tekken 4 TAG BRAWL round {} over: team {w:?}, wins {:?}", self.round, b.wins);
+                    e["voice"].as_u64().into_iter().for_each(|v| self.say(v));
+                    e["se"].as_u64().into_iter().for_each(|v| self.se(v));
+                }
+                if n == t("ko_banner") {
+                    self.banner("ko", e["text"].as_str().unwrap_or("K.O.").into(), e["palette"].as_u64(), None);
+                }
+                if n + 1 >= t("replay") {
+                    Phase::Result(w, 0)
+                } else {
+                    Phase::Over(w, ko, n + 1)
+                }
+            }
+            Phase::Result(w, n) => {
+                let won = w.filter(|&w| b.wins[w] >= self.rounds_to_win);
+                // the winners standing to their round moves where they stand
+                if n == 0 {
+                    for a in w.map(|w| b.members(w).collect::<Vec<_>>()).unwrap_or_default() {
+                        if !b.melee.standing(a) {
+                            continue;
+                        }
+                        let (h, k) = half(a);
+                        let f = if h == 0 { &mut *self } else { &mut b.mates };
+                        f.play(k, if won.is_some() { "win" } else { "round_win" });
+                        f.shot = None;
+                        b.melee.actors[a] = f.fight.p[k].clone();
+                    }
+                }
+                if n == t("result_text") {
+                    let res = self.ui["banners"]["result"].clone();
+                    match w {
+                        None => {
+                            self.banner("result", "DRAW".into(), res["palette_draw"].as_u64(), None);
+                            self.se(0xD2);
+                        }
+                        Some(w) => {
+                            // (the winners' short names, the roster's: one a line)
+                            let names: Vec<String> = b.members(w).filter_map(|a| b.own(self, a).roster).map(|r| self.ui["roster"][r]["short"].as_str().unwrap_or("").to_string()).collect();
+                            let (y, pal) = (self.ui["banners"]["wins"]["y"].clone(), res["palette_win"].as_u64());
+                            let first = y[0].as_f64().unwrap_or(194.0);
+                            let step = y[1].as_f64().unwrap_or(first + 40.0) - first;
+                            for (i, name) in names.iter().enumerate() {
+                                self.banner("wins", name.clone(), pal, Some(first + step * i as f64 - step * (names.len() as f64 - 1.0)));
+                            }
+                            self.banner("wins", "WINS".into(), pal, y[1].as_f64());
+                            self.se(0xC8);
+                        }
+                    }
+                }
+                match (n + 1 >= t("round_end"), won) {
+                    (false, _) => Phase::Result(w, n + 1),
+                    (true, Some(w)) => Phase::Won(w),
+                    (true, None) => {
+                        next = true;
+                        Phase::Result(w, n)
+                    }
+                }
+            }
+            p => p,
+        };
+        next
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests: a failure stops them
+mod tests {
+    use super::*;
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: two on two with the CPU in all four slots (Paul and Law against Lei and King)
+    /// plays the same twice over, frame by frame, the four land hits on the other team only, and a round ends.
+    #[test]
+    fn two_on_two_is_deterministic() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let run = || {
+            let mut f = T4Fight::load(&root, [0, 2], [1, 1], None, Arc::default()).unwrap();
+            let mates = T4Fight::load(&root, [1, 3], [1, 1], None, Arc::default()).unwrap();
+            let level = Some(Level { mode: 2, difficulty: 2, stage: 0 });
+            f.brawl(mates, vec![0, 0, 1, 1], [level; 4]);
+            let (mut trace, mut hits, mut over) = (Vec::new(), Vec::new(), false);
+            for _ in 0..60 * 60 {
+                f.step_brawl([Pad::default(); 4]);
+                let b = f.brawl.as_ref().unwrap();
+                hits.extend(b.melee.hits.iter().map(|h| (h.0, h.1)));
+                over |= matches!(f.phase, Phase::Over(..));
+                trace.push(format!("{:?}", b.melee.actors.iter().map(|a| (a.hips, a.health, a.mv, a.frame)).collect::<Vec<_>>()));
+            }
+            (trace, hits, over)
+        };
+        let (a, hits, over) = run();
+        let (b, ..) = run();
+        assert!(a == b, "the runs part at frame {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+        let team = |a: usize| a / 2;
+        assert!(!hits.is_empty(), "nobody landed a hit");
+        assert!(hits.iter().all(|&(s, v)| team(s) != team(v)), "a hit within a team: {hits:?}");
+        assert!(over, "no round ended in a minute");
+    }
+}

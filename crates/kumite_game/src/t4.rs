@@ -191,6 +191,7 @@ pub fn costume(list: &MoveList, c: usize, button: u8, other: Option<usize>) -> u
     k
 }
 
+pub mod brawl;
 mod cross_scale;
 
 pub struct T4Fight {
@@ -305,6 +306,9 @@ pub struct T4Fight {
     pub stage: usize,
     /// The arena's wind ([`crate::t4wind`], [`T4Fight::set_stage`]).
     wind: crate::t4wind::Wind,
+    /// TAG BRAWL (OpenKumite's own mode, [`brawl`]): the other two and the four's rules; this fight shows the first
+    /// members.
+    pub brawl: Option<Box<brawl::Brawl>>,
 }
 
 /// The floor under the fight camera's eye `p` over the lower one under `f`'s fighters (the camera's frame: its view is
@@ -513,6 +517,7 @@ impl T4Fight {
             sparked: 0,
             stage: 0,
             wind: Default::default(),
+            brawl: None,
         };
         f.fight = f.start_fight();
         f
@@ -1285,6 +1290,9 @@ impl T4Fight {
     /// Is side `k` drawn (an intro shows its fighter alone, the match's result its winner alone: PCSX2, VS Steve vs
     /// Paul on Airport, the loser's bones not posed from the result's first frame on and never on the screen)?
     pub fn visible(&self, k: usize) -> bool {
+        if self.brawl.is_some() {
+            return true;
+        }
         match self.phase {
             Phase::Intro(j, _) => j == k,
             Phase::Won(w) if self.show_loser => w != k,
@@ -1689,6 +1697,9 @@ impl T4Fight {
     /// The camera's eye and aim (m): the fight camera's ([`Fight::camera`]) over the lower floor under the two; risen
     /// by r = rise / 60: the eye 1.2 r m up, the aim 9 r mm down, the eye put back at its distance (0x218B8C).
     pub fn camera(&self) -> (Vec3, Vec3, Option<f32>) {
+        if let Some(b) = &self.brawl {
+            return self.brawl_camera(b);
+        }
         let floor = [0, 1].map(|k| self.floor_y(k) / crate::UNITS);
         let r = f32::from(self.rise) / 60.0;
         let ground = floor[0].min(floor[1]);

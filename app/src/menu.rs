@@ -600,6 +600,7 @@ impl Ui {
     }
 }
 
+#[derive(Default)]
 pub struct Roster {
     /// Home stage by (character id, costume) (roster.json selections `home_stage`).
     pub homes: std::collections::HashMap<(usize, usize), usize>,
