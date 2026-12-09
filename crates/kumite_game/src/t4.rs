@@ -223,6 +223,8 @@ pub struct T4Fight {
     /// The rounds to win ([`ROUNDS_TO_WIN`]; SURVIVAL's one), full health +0x6C0 by the mode (0x1972D8) and each side's
     /// health at the fight's start (+0x6C4 carried over, 0x1989D8).
     pub rounds_to_win: u32,
+    /// Each round's clock (GAME OPTIONS' ROUND TIME; u32::MAX its infinity).
+    pub round_frames: u32,
     pub max_health: i32,
     pub start_health: [i32; 2],
     /// Each side's health as the last round ended (its K.O. or time up), before the result puts both back.
@@ -468,6 +470,7 @@ impl T4Fight {
             wins: [0; 2],
             clock: ROUND_FRAMES,
             rounds_to_win: ROUNDS_TO_WIN,
+            round_frames: ROUND_FRAMES,
             max_health: kumite_sim::t4::HEALTH,
             start_health: [kumite_sim::t4::HEALTH; 2],
             ended: [0; 2],
@@ -1648,7 +1651,7 @@ impl T4Fight {
                     (true, Some(w)) => Phase::Won(w),
                     (true, None) => {
                         self.round += 1;
-                        self.clock = ROUND_FRAMES;
+                        self.clock = self.round_frames;
                         self.fight = self.start_fight();
                         Phase::Start(0)
                     }

@@ -93,6 +93,7 @@ mod room;
 #[cfg(target_os = "macos")]
 mod rumble_mac;
 mod save;
+mod subtract;
 mod t4front;
 mod tagrun;
 mod theater;
@@ -5275,6 +5276,10 @@ impl App {
             // (the mode's rounds and full health, the carried health: SURVIVAL's P1's, TEAM BATTLE's winner's)
             if let Some(c) = &choice {
                 (fight.rounds_to_win, fight.max_health) = (c.mode.rounds(), c.mode.full_health());
+                // (GAME OPTIONS' ROUNDS and ROUND TIME)
+                if let Some((rounds, frames)) = self.t4front.as_ref().and_then(|f| f.game_rules(c.mode)) {
+                    (fight.rounds_to_win, fight.round_frames, fight.clock) = (rounds, frames, frames);
+                }
                 let carry = self.t4front.as_ref().map_or([None; 2], |f| f.carry());
                 fight.start_health = carry.map(|h| h.unwrap_or(fight.max_health));
             }
