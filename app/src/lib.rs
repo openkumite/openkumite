@@ -680,8 +680,9 @@ struct App {
     /// `--dummy N`: practice's TRAINING DUMMY setting without the front end (0x2AFF48's value).
     t4_dummy: usize,
     /// `--practice` with `--screen t4`: the fight as PRACTICE plays it (P2 the dummy); `--start X,Z,FACING,FRAME,X2,Z2`
-    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's hips, the
-    /// fight camera and P2's stance frame, as a PCSX2 practice state has them in the fight's frame.
+    /// `[,CX,CY,CZ,AX,AY,AZ,YAW,PITCH[,FRAME2[,RISE]]]`: P1's root (mm), facing (65536 a turn) and stance frame, P2's
+    /// hips, the fight camera, P2's stance frame and the camera's rise, as a PCSX2 practice state has them in the fight's
+    /// frame.
     t4_practice: bool,
     t4_start: Option<kumite_game::t4::Start>,
     /// `--trace FILE` with `--practice`: a PCSX2 trace's start (t4eng14's ps/placed.py: the area's spots, each side's
@@ -7687,7 +7688,14 @@ impl App {
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());
-                    Some((r.hud.as_ref()?, r.plates, h, f.hud_shown() && !demo && !paused, &f.banners, r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0)))))
+                    Some((
+                        r.hud.as_ref()?,
+                        r.plates,
+                        h,
+                        f.hud_shown() && !demo && !paused,
+                        &f.banners,
+                        r.practice_hud.as_ref().map(|p| (p, f.damage, &f.marks, f.lines.map(|n| n > 0), &f.combo, f.said().collect::<Vec<_>>())),
+                    ))
                 });
                 // the attract demo's lines (PCSX2): GAME OVER faint in the middle, the sides' labels in turn
                 // TIME ATTACK's stage and total so far (this match's fought frames on it)
@@ -7767,10 +7775,11 @@ impl App {
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
                             hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
-                            if let Some((p, damage, marks, lines)) = practice {
+                            if let Some((p, damage, marks, lines, combo, said)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
                                 p.marks(&painter, &v, art, t4_root, marks, project);
                                 p.draw(&painter, &v, art, t4_root, *damage, *lines);
+                                p.combo(&painter, &v, art, t4_root, combo, said);
                             }
                         }
                         let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
@@ -11161,6 +11170,7 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
                     _ => None,
                 },
                 frame2: cam.get(8).map_or(0, |&f| f as u32),
+                rise: cam.get(9).copied().unwrap_or(0.0),
             }),
             _ => None,
         }),

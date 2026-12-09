@@ -127,6 +127,44 @@ fn at(v: &art::Screen, x: f32, y: f32) -> Pos2 {
     v.pos(x * art::SCREEN_W / 640.0, y * art::SCREEN_H / 448.0)
 }
 
+/// Text `msg` in the help font `f` (front.json's `font`: font 6, 0x234CA8 / 0x2350E0's pen, colour 7, 20-pixel lines)
+/// from the pen (x0, y0) at `alpha`; `icon` draws an icon 0xF0 xx at the pen and gives its advance.
+#[allow(clippy::too_many_arguments)]
+fn font_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, f: &Value, msg: &str, (x0, y0): (f32, f32), alpha: f32, mut icon: impl FnMut(u32, f32, f32) -> f32) {
+    let Some(image) = f["image"].as_str() else { return };
+    let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
+    let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
+    let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+    let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
+    let mut y = y0;
+    for line in msg.split('\n') {
+        let mut x = x0;
+        let cs: Vec<u32> = line.chars().map(u32::from).collect();
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            i += 1;
+            if c == 0xF0 {
+                let code = cs.get(i).copied().unwrap_or(0);
+                i += 1;
+                x += icon(code, x, y);
+                continue;
+            }
+            if c == 0x20 || c == 0x03 {
+                x += 8.0;
+                continue;
+            }
+            let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
+            let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
+            let yo = num(&f["yoff"][c as usize]);
+            let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
+            quad(painter, v, art, root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
+            x += num(&f["advance"][c as usize]);
+        }
+        y += num(&f["line_pitch"]).max(20.0);
+    }
+}
+
 /// A quad of picture `file` (`size` texels) at the corners `q` (top left, top right, bottom left, bottom right, 640 x 448),
 /// texels `uv`, the GS's colour (128 = 1.0), alpha and blend.
 #[allow(clippy::too_many_arguments)]
@@ -340,13 +378,42 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
-/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line and WALL HIT.
-/// shortcut: its other lines (+0x294's modes, the combo's hits, the command's) are left out; upgrade with 0x24E120's rest
-pub struct PracticeHud(Layout);
+/// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line, WALL HIT, the
+/// combo's line and the move names (in the help font, front.json's `font`).
+/// shortcut: its other lines (+0x294's modes, the command's) are left out; upgrade with 0x24E120's rest
+pub struct PracticeHud(Layout, Value, std::path::PathBuf);
 
 impl PracticeHud {
     pub fn load(root: &Path) -> Self {
-        Self(Layout::load(root, "t4/front/practice_hud.json"))
+        let front: Value = kumite_sim::data::load(&root.join("t4/front/front.json")).unwrap_or_default();
+        Self(Layout::load(root, "t4/front/practice_hud.json"), front["font"].clone(), root.to_path_buf())
+    }
+
+    /// The combo's line while it shows (0x24E120 with +0x2EC): from 2 hits the hits' digits (nodes 180, 181: units first,
+    /// the tens while what is left is not 0) and HITS (182), then the damage's (190-192) and DAMAGE (193), each digit a
+    /// picture of the offscreen strip 300-309 (0x1CE8A50). P1's move names (0x1AAD98): its rows' names in the help font
+    /// from the pen (50, 328 - (120 - frames left) / 2), alpha (frames left - 1) x 254 / 120 within 127 of 128.
+    pub fn combo(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, combo: &kumite_sim::t4::Combo, said: &[(u32, &str)]) {
+        let l = &self.0;
+        if combo.frames > 0 {
+            let (hits, damage) = combo.shown;
+            let lines: &[(i32, u32, i32, usize)] = if hits >= 2 { &[(180, hits, 182, 2), (190, damage, 193, 3)] } else { &[(190, damage, 193, 3)] };
+            for &(first, mut n, word, digits) in lines {
+                for k in 0..digits {
+                    if k == 0 || n != 0 {
+                        let image = l.nodes.get(&(300 + (n % 10) as i32)).map(|d| d.image);
+                        sprite(painter, v, art, root, l, first + k as i32, Look { image, ..Look::default() });
+                    }
+                    n /= 10;
+                }
+                sprite(painter, v, art, root, l, word, Look::default());
+            }
+        }
+        for &(n, name) in said {
+            let y = (328 - (120 - n as i32) / 2) as f32;
+            let alpha = ((n as i32 - 1) * 254 / 120).min(127) as f32 / 128.0;
+            font_text(painter, v, art, &self.2, &self.1, name, (50.0, y), alpha, |_, _, _| 0.0);
+        }
     }
 
     /// DAMAGE (node 140, its brackets 141), the damage's digits (160-162, units first) and the percent's (150-152), each
@@ -3004,39 +3071,7 @@ impl Front {
     /// [`Self::text`] at `alpha`.
     #[allow(clippy::too_many_arguments)]
     fn text_at(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, msg: &str, x0: f32, y0: f32, alpha: f32) {
-        let f = &self.a.font;
-        let Some(image) = f["image"].as_str() else { return };
-        let (cell, cols, first) = (f["cell"].as_f64().unwrap_or(20.0) as f32, f["cols"].as_u64().unwrap_or(16) as u32, f["first"].as_u64().unwrap_or(32) as u32);
-        let col = f["colours"][7].as_array().map_or([112.0; 3], |c| [0, 1, 2].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(112.0) as f32));
-        let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
-        let (sw, sh) = (cols as f32 * cell, 13.0 * cell);
-        let mut y = y0;
-        for line in msg.split('\n') {
-            let mut x = x0;
-            let cs: Vec<u32> = line.chars().map(u32::from).collect();
-            let mut i = 0;
-            while i < cs.len() {
-                let c = cs[i];
-                i += 1;
-                if c == 0xF0 {
-                    let code = cs.get(i).copied().unwrap_or(0);
-                    i += 1;
-                    x += self.icon(painter, v, art, code, x, y);
-                    continue;
-                }
-                if c == 0x20 || c == 0x03 {
-                    x += 8.0;
-                    continue;
-                }
-                let g = c.checked_sub(first).and_then(|k| f["glyph"].get(k as usize)).and_then(Value::as_u64).unwrap_or(0) as u32;
-                let (gx, gy) = ((g % cols) as f32 * cell, (g / cols) as f32 * cell);
-                let yo = num(&f["yoff"][c as usize]);
-                let q = [[x, y + yo], [x + cell, y + yo], [x, y + yo + cell], [x + cell, y + yo + cell]];
-                quad(painter, v, art, &self.a.root, Some((image, [sw, sh])), q, [gx, gy, gx + cell, gy + cell], col, alpha, "alpha");
-                x += num(&f["advance"][c as usize]);
-            }
-            y += num(&f["line_pitch"]).max(20.0);
-        }
+        font_text(painter, v, art, &self.a.root, &self.a.font, msg, (x0, y0), alpha, |code, x, y| self.icon(painter, v, art, code, x, y));
     }
 
     /// Icon `code` (0xF0 xx: a pad's buttons and directions, 0x1DC7E8) at the pen (x, y) from file 7's pictures by the

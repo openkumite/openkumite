@@ -270,6 +270,11 @@ pub struct T4Fight {
     /// at a move's effect 0xA8 (0x1AC720, 0x1ADE3C).
     pub marks: Vec<Mark>,
     pub lines: [u32; 3],
+    /// PRACTICE's combo line ([`kumite_sim::t4::Combo`]: N HITS, N DAMAGE) and P1's move names (0x2AF2F8 + 0x34C: 8
+    /// slots of frames left and COMMAND LIST row, 0x1AAC20; one less a frame as drawn, 0x1AAD98).
+    /// shortcut: the dummy's names (shown with its settings 2 / 10) are left out; upgrade with the dummy's settings.
+    pub combo: kumite_sim::t4::Combo,
+    pub said: [(u32, usize); 8],
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
@@ -314,6 +319,8 @@ pub struct Start {
     pub camera: Option<([f32; 3], [f32; 3], u16, i32)>,
     /// P2's stance frame (0: its first).
     pub frame2: u32,
+    /// The fight camera's rise (+0x38) as the state had it.
+    pub rise: f32,
 }
 
 /// A level shown at a hit in PRACTICE (0x24ED58: a copy of the practice HUD's group 240 + 10 `kind`, its ring, burst
@@ -482,6 +489,8 @@ impl T4Fight {
             damage: (0, 0),
             marks: Vec::new(),
             lines: [0; 3],
+            combo: Default::default(),
+            said: [(0, 0); 8],
             show_loser: false,
             solo: false,
             walls: Arc::new([]),
@@ -509,7 +518,7 @@ impl T4Fight {
             match start {
                 // (a PCSX2 state: P1 at its root in its stance's frame, whose drift puts the hips a metre off on state
                 // 60; P2's hips where the state has them, in its stance's frame; its camera, else one restarted on them)
-                Some(Start { root, facing, frame, hips, camera, frame2 }) => {
+                Some(Start { root, facing, frame, hips, camera, frame2, rise }) => {
                     let mut f = Fight::new(l, root, facing, START, false);
                     f.p[0].at_frame(frame);
                     let p = &mut f.p[1];
@@ -519,7 +528,7 @@ impl T4Fight {
                     }
                     p.shift([hips[0] - p.hips[0], hips[1] - p.hips[2]]);
                     match camera {
-                        Some((place, at, yaw, pitch)) => f.set_camera(place, at, yaw, pitch),
+                        Some((place, at, yaw, pitch)) => f.set_camera(place, at, yaw, pitch, rise),
                         None => f.restart_camera(l, eye_floor(this.floor.as_deref(), &f)),
                     }
                     f
@@ -1028,6 +1037,8 @@ impl T4Fight {
 
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.sounds.clear();
+        // (the names drawn last frame, one less: 0x1AAD98)
+        self.said.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(1));
         self.banners.iter_mut().for_each(|b| b.age += 1);
         self.banners.retain(|b| b.age < 2 * FADE + b.hold);
         // (the replay shows the past; the fight waits, and holds once the match's win move has run once: PCSX2 holds both
@@ -1042,16 +1053,7 @@ impl T4Fight {
             let control = matches!(self.phase, Phase::Fight);
             // (as from each side of the start: the fight reads them by its camera's screen side)
             let bits = [0, 1].map(|k| if control { pad_bits(pads[k], k == 0) } else { 0 });
-            let mut fight = std::mem::take(&mut self.fight);
-            fight.cpu_control = control;
-            fight.eye_floor(eye_floor(self.floor.as_deref(), &fight));
-            let hits;
-            {
-                let this = &*self;
-                let l = [&*this.lists[0], &*this.lists[1]];
-                hits = fight.step_lent(l, [&*this.lent[0], &*this.lent[1]], bits);
-            }
-            self.fight = fight;
+            // PRACTICE's lines (0x1ACBA0) at the frame's start, on the frame before's hits (PCSX2: a frame after them)
             let [d, base] = self.fight.taken[1].map(|v| v.unsigned_abs() as f32);
             if d != 0.0 {
                 let mut percent = if base != 0.0 { d * 100.0 / base } else { 0.0 };
@@ -1071,6 +1073,30 @@ impl T4Fight {
                     };
                 }
                 self.damage = (d as u32, percent as u32);
+            }
+            if self.practice {
+                self.fight.combo([&*self.lists[0], &*self.lists[1]], [&*self.lent[0], &*self.lent[1]], &mut self.combo);
+            }
+            let mut fight = std::mem::take(&mut self.fight);
+            fight.cpu_control = control;
+            fight.eye_floor(eye_floor(self.floor.as_deref(), &fight));
+            let hits;
+            {
+                let this = &*self;
+                let l = [&*this.lists[0], &*this.lists[1]];
+                hits = fight.step_lent(l, [&*this.lent[0], &*this.lent[1]], bits);
+            }
+            self.fight = fight;
+            if self.practice {
+                // (0x1AAC20) a name takes a free slot for 120 frames, the others cut to 84 at most
+                for i in 0..self.fight.p[0].named.len() {
+                    let row = self.fight.p[0].named[i];
+                    if let Some(k) = self.said.iter().position(|s| s.0 == 0) {
+                        let cut = self.said.iter().map(|s| s.0.saturating_sub(84)).max().unwrap_or(0);
+                        self.said.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(cut));
+                        self.said[k] = (120, row);
+                    }
+                }
             }
             self.move_sounds();
             for (k, hit) in hits.iter().enumerate() {
@@ -1112,6 +1138,11 @@ impl T4Fight {
         }
         self.step_chains();
         self.step_effects();
+    }
+
+    /// P1's move names shown in PRACTICE: frames left and the row's name.
+    pub fn said(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.said.iter().filter(|s| s.0 > 0).filter_map(|&(n, row)| Some((n, self.lists[0].rows.get(row)?.name.as_str())))
     }
 
     /// The effects a frame: the shown frame's new ones (the replay's again as it shows them), then each particle.
@@ -1861,10 +1892,14 @@ mod tests {
         let Some(root) = pack() else { return };
         let mut f = T4Fight::load(&root, [0, 0], [1, 2], None, Arc::default()).unwrap();
         f.training();
-        while !matches!(f.phase, Phase::Fight) {
+        // (no drill: practice without a round, which never reaches the fight)
+        let Some(d) = f.drill.clone() else { return eprintln!("skipped: the pack has no TRAINING drills (format < 16)") };
+        // (the intros, 900 frames a side at most, and the round's start)
+        let started = (0..2000).any(|_| {
             f.step([Pad::default(); 2]);
-        }
-        let d = f.drill.clone().unwrap();
+            matches!(f.phase, Phase::Fight)
+        });
+        assert!(started, "TRAINING never reached the fight: {:?}", f.phase);
         let t = f.lists[0].training.clone();
         let rows: Vec<u16> = (d.start..).map(|k| t.at(k)).take_while(|&r| r != 0).collect();
         for _ in 0..DRILL_LEAD {
@@ -2296,8 +2331,15 @@ mod tests {
     #[test]
     fn state_60_plays_as_pcsx2() {
         let Some(root) = pack() else { return };
-        let start =
-            Start { root: [-16348.85, 5907.54], facing: 50379, frame: 155, hips: [-17248.5, 5954.7], camera: Some(([-17283.5, 1000.4, 2009.5], [-17203.5, 1027.2, 6008.6], 32977, 70)), frame2: 19 };
+        let start = Start {
+            root: [-16348.85, 5907.54],
+            facing: 50379,
+            frame: 155,
+            hips: [-17248.5, 5954.7],
+            camera: Some(([-17283.5, 1000.4, 2009.5], [-17203.5, 1027.2, 6008.6], 32977, 70)),
+            frame2: 19,
+            rise: 0.0,
+        };
         let run = |button: u8, down: bool, guard: bool, frames: usize| {
             let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
             f.practice(Some(start));
@@ -2327,12 +2369,87 @@ mod tests {
         assert_eq!(dust, [(74, 48)], "the landing's dust at PCSX2's record 74, the fall's frame 48");
     }
 
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's state 60 (t4fx13's sess13 s60_hit): Lei's jab hits Steve, who is taller,
+    /// so its hand is aimed up (0x187808): the hit's point is the attack segment's end PCSX2 had at record 19 (y 1366
+    /// over the floor; 1327 without the aim).
+    #[test]
+    fn the_jab_hits_where_pcsx2s_does() {
+        let Some(root) = pack() else { return };
+        // (sess13's record 0 as t4fx15's ours15.py places it)
+        let start = Start {
+            root: [-16307.5, 5705.2],
+            facing: 50379,
+            frame: 70,
+            hips: [-17311.7, 6012.9],
+            camera: Some(([-16871.1, 1000.1, 1859.8], [-16791.0, 1026.2, 5858.9], 32977, 68)),
+            frame2: 80,
+            rise: 0.0,
+        };
+        let mut f = T4Fight::load(&root, [2, 16], [3, 1], None, Arc::default()).unwrap();
+        f.practice(Some(start));
+        let mut hit = None;
+        for t in 0..30 {
+            // (the tables' pad k at step k + 1)
+            let p1 = Pad { buttons: u8::from((11..14).contains(&t)), ..Default::default() };
+            f.step([p1, Pad::default()]);
+            hit = hit.or(f.fight.p[1].sparks.iter().find(|s| s.kind == 0).map(|s| s.at));
+        }
+        let at = hit.expect("the jab hits");
+        assert!((at[0] + 17464).abs() <= 5 && (at[1] - 1366).abs() <= 2 && (at[2] - 5962).abs() <= 5, "{at:?}");
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's Underground state (t4fx15's sess15 und_guard, GUARD ALL): Christie guards
+    /// Christie's 1 (594's 30 frames), turning toward her (turn mode 8 to the motion's end, the file's +0x1C being 0),
+    /// then her stance's drift goes where PCSX2's does: her hips within 2 mm of PCSX2's to record 83 (207 mm off without
+    /// the turn).
+    #[test]
+    fn the_guard_turns_as_pcsx2s() {
+        let Some(root) = pack() else { return };
+        // (sess15's record 0 as t4fx15's ours15.py places it)
+        let start = Start {
+            root: [-986.91, 0.0],
+            facing: 16385,
+            frame: 84,
+            hips: [197.06, 373.03],
+            camera: Some(([-640.30, 1081.63, 4013.57], [-516.61, 1047.86, 15.62], 64699, 104)),
+            frame2: 84,
+            rise: 95.0,
+        };
+        let mut f = T4Fight::load(&root, [8, 8], [3, 1], None, Arc::default()).unwrap();
+        f.practice(Some(start));
+        f.fight.dummy_guards = true;
+        // (PCSX2's P2 hips x / z at records in the guard, at its end and along the drift after it)
+        let ps2 = [(26, 607.5, 585.6), (51, 687.4, 664.3), (60, 797.7, 545.7), (70, 946.2, 549.1), (83, 998.8, 527.7)];
+        let mut off = vec![];
+        for t in 1..=83 {
+            let p1 = Pad { buttons: u8::from((11..14).contains(&t)), ..Default::default() };
+            let back = Pad { left: f.on_left(1), right: !f.on_left(1), ..Default::default() };
+            let level = f.fight.p[0].level();
+            let p2 = if level & 0x10 != 0 {
+                back
+            } else if level & 8 != 0 {
+                Pad { down: true, ..back }
+            } else {
+                Pad::default()
+            };
+            f.step([p1, p2]);
+            let h = f.fight.p[1].hips;
+            if let Some(&(_, x, z)) = ps2.iter().find(|r| r.0 == t) {
+                off.push((t, (h[0] - x).hypot(h[2] - z)));
+            }
+        }
+        assert_eq!(f.fight.p[1].mv, 122, "Christie back in her stance");
+        assert!(off.iter().all(|o| o.1 <= 2.0), "P2's hips off PCSX2's (record, mm): {off:?}");
+    }
+
     /// `OK_T4_PACK=<a Tekken 4 pack>`: PCSX2's Laboratory state 61 (t4fx13's sess13 lab_counter: Hwoarang's jab into Jin's
-    /// d/f+1): the counter hit's 6 (120 %) and COUNTER from record 24 (119 frames left), as PCSX2's HUD.
+    /// d/f+1): the counter hit's 6 (120 %) and COUNTER from record 24 (119 frames left), as PCSX2's HUD (this run is a
+    /// step behind the records: Jin's reaction starts at its step 25, PCSX2's record 24).
     #[test]
     fn a_counter_hit_shows_counter() {
         let Some(root) = pack() else { return };
-        let start = Start { root: [-2107.9, 1.2], facing: 16381, frame: 42, hips: [-1081.8, 7.5], camera: Some(([-1602.3, 1000.3, 4000.5], [-1601.9, 1047.5, 0.8], 65535, 123)), frame2: 102 };
+        let start =
+            Start { root: [-2107.9, 1.2], facing: 16381, frame: 42, hips: [-1081.8, 7.5], camera: Some(([-1602.3, 1000.3, 4000.5], [-1601.9, 1047.5, 0.8], 65535, 123)), frame2: 102, rise: 0.0 };
         let mut f = T4Fight::load(&root, [6, 9], [3, 1], None, Arc::default()).unwrap();
         f.practice(Some(start));
         let mut seen = Vec::new();
@@ -2341,9 +2458,11 @@ mod tests {
             let p1 = Pad { buttons: u8::from((13..16).contains(&t)), ..Default::default() };
             let p2 = Pad { down: (9..13).contains(&t), left: (9..13).contains(&t), buttons: u8::from((11..13).contains(&t)), ..Default::default() };
             f.step([p1, p2]);
-            seen.push((f.damage, f.lines[0]));
+            seen.push((f.damage, f.lines[0], f.fight.p[1].frame));
         }
-        assert_eq!(seen[23], ((6, 120), 119), "record 24: {:?}", &seen[20..]);
+        // (PCSX2's record 24, the step where Jin's counter reaction is at its frame 1: the HUD a frame after the hit)
+        assert_eq!(seen[24], ((6, 120), 119, 1), "record 24: {:?}", &seen[20..]);
+        assert_eq!(seen[23].0, (0, 0), "nothing at the hit's own frame: {:?}", &seen[20..]);
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: Shinjuku's phone booth (POS record 2) breaks as PCSX2's does: Lei's hits throw
@@ -2359,7 +2478,7 @@ mod tests {
         f.set_breaks(kumite_sim::breaks::Breaks::from_pack(&stage.t4_breaks));
         let walls = f.fight.p[0].walls_len();
         assert_eq!((f.breaks().records.len(), f.breaks().shown(204), f.breaks().shown(203)), (5, false, true));
-        f.practice(Some(Start { root: [1877.9, -1865.8], facing: 24554, frame: 1, hips: [2622.0, -2606.7], camera: None, frame2: 0 }));
+        f.practice(Some(Start { root: [1877.9, -1865.8], facing: 24554, frame: 1, hips: [2622.0, -2606.7], camera: None, frame2: 0, rise: 0.0 }));
         let pads = crate::parse_script("1*2,n*20,1*2,n*20,2*2,n*20,4*3,n*40,1+2*3,n*60,3+4*3,n*60,4*3,n*40").unwrap();
         let mut cracked = None;
         for (t, p) in pads.iter().enumerate() {
