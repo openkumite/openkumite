@@ -14,7 +14,7 @@
 //! updates (turn modes, homing, pushback, the juggle's height 0x1AFB20), the poses, push-out and hits (the launch
 //! 0x1B17C8, the throws' classes by the side +0x88), the walks at its end (the break presses).
 //!
-//! shortcut: no body on the floor (0x187808), no chip or start-up damage bonus;
+//! shortcut: no chip or start-up damage bonus;
 //! the trigonometry in host f32 through `detmath` (the PS2's FPU rounds toward zero: within 0.05 mm on the converter's
 //! traces). Upgrade with the rules the Tekken 4 RE decodes (PLAN.md phase 3).
 
@@ -916,6 +916,22 @@ pub struct Fighter {
     seen_at: u8,
     pub row: i16,
     pub costume: u8,
+    /// 0x187808's body on the floor: the arena's floor (fight space, mm: the camera events', [`Fight::step_lent`]), the
+    /// limbs' springs (0x1CE8DB0 + 0x310 p + 0x70 k: the feet 0 / 1, the hands 2 / 3) and the ground record (0x1CE93D0 +
+    /// 0x14 p: the body's drop and its speed; None until the first pose on a floor, gp-0x5738).
+    floor: Option<std::sync::Arc<crate::Floor>>,
+    springs: [Spring; 4],
+    ground: Option<[f32; 2]>,
+}
+
+/// A limb's record of 0x187808 (0x1CE8DB0 + 0x310 p + 0x70 k): the spring offset +0x00 and its step +0x10, where its end
+/// was last (+0x40 x / z, +0x44 its floor) and the toe's floor (+0x4C).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Spring {
+    off: [f32; 4],
+    vel: [f32; 4],
+    last: [f32; 4],
+    toe: f32,
 }
 
 /// The hands' poses at a fight's start and after command 0xB0: left 2, right 1.
@@ -1133,7 +1149,7 @@ impl Fighter {
 
     /// The game bones' matrices as drawn: [`Self::mats`] with each limb's attack aim reached by its two bones (0x187808:
     /// 0x1873B8's end plus the aim, 0x186D78 bending thigh and shin, upper and lower arm; the hand's and foot's turn kept).
-    /// shortcut: the IK's spring and floor offsets are left out, as in [`Self::point`].
+    /// (the springs and the floor are in [`Self::mats`] already: [`Self::on_floor`])
     pub fn drawn_mats(&self, l: &MoveList) -> Vec<M> {
         let mut parent = vec![None];
         parent.extend(l.skeleton.iter().enumerate().take(self.mats.len().saturating_sub(1)).map(|(i, b)| Some(b.0.filter(|&p| p < i).map_or(0, |p| p + 1))));
@@ -1181,7 +1197,7 @@ impl Fighter {
     /// The pose (0x1833D0): the motion at +0xA8 - 1 (ok_tekken4_converter ae2499a) with the blend (0x253F30) on the pelvis and the bones' turns
     /// (0x183170), the look-at's body turn, the hips +0xE00 and +0x14 (the root plus track 0).
     /// The walls (0x1B8A10) hold the body off after the look-at ([`Fighter::hold_off`]).
-    /// shortcut: the body on the floor (0x187808) is left out.
+    /// The body on the floor (0x187808) after the walls ([`Self::on_floor`]).
     pub fn pose(&mut self, l: &MoveList) {
         let (fr, turns) = l.sample_at(self.motion_move(), self.frame_f(l) - 1.0);
         let s = l.scale / 100.0;
@@ -1246,6 +1262,7 @@ impl Fighter {
         self.look_body(l, &mut bones, flags);
         self.aim_step(l, y);
         self.wall_off = self.hold_off(l, &bones);
+        self.on_floor(l, &mut bones);
         self.bones = bones.world.iter().take(22).map(|m| [m[3][0], m[3][1], m[3][2]]).collect();
         self.hips = self.bone(0);
         self.mats = bones.world;
@@ -1300,6 +1317,186 @@ impl Fighter {
         }
         self.wall_last = p.to_vec();
         [p[0][0] - start[0][0], p[0][2] - start[0][2]]
+    }
+
+    /// The body on the arena's floor (0x187808 after the aim, ok_tekken4_converter `ik::State::run`): the body dropped
+    /// onto the floor under its lowest points (the feet, hands and chest within 150 mm of the lowest; the root's in my
+    /// counter window) with gravity (6.53 mm a frame faster) or eased 0.8 up, held 140 over the floor under the hips;
+    /// each foot (with its toe and heel) and hand (|its x row's y| x 100 + 50 over it) kept on / above the floor by its
+    /// two-bone limb (0x1873B8, 0x186D78) with a spring that gives 0.3 back a frame, the toes bent up a slope (0x188FE4).
+    /// In a move of +0x28 bit 27 (in the air) the body is not dropped. Heights are the floor's less the floor under the
+    /// hips (the fight's frame stands each fighter on that, as it is drawn).
+    /// shortcut: the limbs' aim (`limb_aim`) is tested with the floor but left to [`Self::drawn_mats`] / [`Self::point`];
+    /// the tilt while down, limbs 4 / 5 and the flag 0x400 floors are left out, as in the converter.
+    // (k < 4, the limbs')
+    #[allow(clippy::indexing_slicing)]
+    fn on_floor(&mut self, l: &MoveList, bones: &mut Bones) {
+        let Some(floor) = self.floor.clone() else { return };
+        let v = |p: [f32; 4]| crate::Vec3::new(p[0], 0.0, p[2]);
+        let place = |b: &Bones, k: usize| b.world(k)[3];
+        let hips = place(bones, 0);
+        let base = floor.under(v(hips), 0.0);
+        let under = |p: [f32; 4]| floor.top(v(p)).map_or(f32::MIN, |y| y - base);
+        let len = |g: usize| l.skeleton.get(g - 1).map_or(0.0, |b| b.1[0]);
+        let drop = if l.word(self.mv, 10).unwrap_or(0) & 0x800_0000 != 0 {
+            0.0
+        } else {
+            let mut h = if self.counter {
+                under([self.anchor[0], 0.0, self.anchor[1], 1.0])
+            } else {
+                let mut pts = [16, 20, 8, 12, 3].map(|k| place(bones, k));
+                pts.sort_by(|a, b| a[1].total_cmp(&b[1]));
+                let mut h = under(pts[0]);
+                for p in &pts[1..4] {
+                    if p[1] - pts[0][1] < 150.0 {
+                        h = h.min(under(*p));
+                    }
+                }
+                h
+            };
+            if h == f32::MIN {
+                h = under(place(bones, 16));
+                if h == f32::MIN {
+                    h = under(place(bones, 20)).max(0.0);
+                }
+            }
+            let g = self.ground.get_or_insert([h, 0.0]);
+            if h < g[0] {
+                g[1] -= 6.533_333_3;
+                if g[0] + g[1] < h {
+                    g[1] = h - g[0];
+                }
+                g[0] += g[1];
+            } else {
+                (g[0], g[1]) = (g[0] * 0.2 + h * 0.8, 0.0);
+            }
+            let need = under(hips) - hips[1] + 140.0;
+            if 0.0 < need && g[0] < need {
+                (g[0], g[1]) = (need, -6.533_333_3);
+            }
+            g[0]
+        };
+        bones.base[3][1] += drop;
+        for k in 0..bones.world.len() {
+            bones.update(k);
+        }
+        let turn_rows = |b: &mut Bones, k: usize, rows: M, of: M| {
+            let mut m = b.local(k);
+            let inv = inverse(&of);
+            for (o, r) in m.iter_mut().zip(rows).take(3) {
+                *o = apply(&inv, [r[0], r[1], r[2], 0.0]);
+            }
+            b.set_local(k, m);
+        };
+        // the legs: each foot (b16 / b20, toe b24 / b26, heel b23 / b25) on the floor by thigh and shin
+        for (limb, (top, foot, toe, heel, next)) in [(14, 16, 24, 23, 17), (18, 20, 26, 25, 21)].into_iter().enumerate() {
+            if bones.world.len() <= toe {
+                continue;
+            }
+            let old = place(bones, foot);
+            let mut p = old;
+            if self.spring(limb, &mut p, place(bones, toe), Some(place(bones, heel)), 0.0, &under) {
+                bones.world[foot][3] = p;
+                let (mut a, mut b) = (bones.local(top), bones.local(top + 1));
+                two_bone(&bones.world(13), &mut a, &mut b, p, true, len(15), len(16));
+                bones.set_local(top, a);
+                bones.set_local(top + 1, b);
+                bones.update(top);
+                bones.update(top + 1);
+                let w = bones.world(foot);
+                turn_rows(bones, foot, w, bones.world(top + 1));
+                for k in [next, toe] {
+                    let q = place(bones, k);
+                    bones.world[k][3] = [q[0] - old[0] + p[0], q[1] - old[1] + p[1], q[2] - old[2] + p[2], q[3]];
+                }
+            }
+            // the toe bent up where its point (120, 0, +-60 in the toe's frame) would go under the floor
+            let mut tw = bones.world(toe);
+            tw[3][1] += place(bones, foot)[1] - old[1];
+            bones.world[toe] = tw;
+            let mut q = apply(&tw, [120.0, 0.0, if limb == 0 { 60.0 } else { -60.0 }, 1.0]);
+            let h = under(q);
+            if q[1] < h {
+                q[1] = h;
+                let t = apply(&inverse(&tw), q);
+                let a = (t[1] / -bones.world(foot)[0][1]).datan2((t[0] * t[0] + t[2] * t[2]).sqrt());
+                let (s, c) = a.dsin_cos();
+                let n = bones.local(next);
+                bones.set_local(next, mul4(&n, &[[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]));
+            }
+        }
+        // the arms: each hand (b8 / b12) kept over the floor
+        for k in 1..13 {
+            bones.update(k);
+        }
+        for (limb, top, hand) in [(3, 10, 12), (2, 6, 8)] {
+            let clear = bones.world(hand)[0][1].abs() * 100.0 + 50.0;
+            let mut p = place(bones, hand);
+            if self.spring(limb, &mut p, place(bones, hand), None, clear, &under) {
+                bones.world[hand][3] = p;
+                let (mut a, mut b) = (bones.local(top), bones.local(top + 1));
+                two_bone(&bones.world(top - 1), &mut a, &mut b, p, false, len(7), len(8));
+                bones.set_local(top, a);
+                bones.set_local(top + 1, b);
+                bones.update(top);
+                bones.update(top + 1);
+                let w = bones.world(hand);
+                turn_rows(bones, hand, w, bones.world(top + 1));
+            }
+        }
+    }
+
+    /// 0x1873B8: limb `k`'s end `p` (its toe / heel points `a`, `b`) moved by its spring and kept `clear` mm over the
+    /// floor (`under`), its aim's place tested too; whether the end moved 1 mm or more (then `p` holds its new place).
+    #[allow(clippy::indexing_slicing)]
+    fn spring(&mut self, k: usize, p: &mut [f32; 4], a: [f32; 4], b: Option<[f32; 4]>, clear: f32, under: &dyn Fn([f32; 4]) -> f32) -> bool {
+        let add = |x: [f32; 4], y: [f32; 4]| [x[0] + y[0], x[1] + y[1], x[2] + y[2], x[3] + y[3]];
+        let aim = self.limb_aim[k];
+        let s = &mut self.springs[k];
+        let t = *p;
+        let save = [t[0] + aim[0], t[1] + aim[1], t[2] + aim[2], t[3]];
+        let mut q = add(save, s.off);
+        let a = add(a, s.off);
+        let mut b = b.map(|b| add(b, s.off));
+        s.vel = scale4(s.off, -0.3);
+        s.off = add(s.off, s.vel);
+        let mut h = under(a) + clear;
+        // (the end stayed within 10 mm and its floor moved more than 10 mm: the last floor is kept)
+        let held = (q[0] - s.last[0]).powi(2) + (q[2] - s.last[2]).powi(2) < 100.0 && 10.0 < (h - s.last[1]).abs();
+        if held {
+            h = s.last[1];
+        } else {
+            (s.last[0], s.last[2], s.last[1]) = (q[0], q[2], h);
+        }
+        let back = |q: [f32; 4]| [(q[0] - save[0]) * 0.4, (q[1] - save[1]) * 0.4, (q[2] - save[2]) * 0.4, (q[3] - save[3]) * 0.4];
+        if a[1] < h {
+            q[1] += h - a[1];
+            if let Some(b) = &mut b {
+                b[1] += h - a[1];
+            }
+            s.vel[1] = 0.0;
+            s.off = back(q);
+        }
+        if let Some(b) = b {
+            let mut h2 = under(b) + clear;
+            if held && 10.0 < (h2 - s.last[1]).abs() {
+                h2 = s.toe;
+            } else {
+                s.toe = h2;
+            }
+            if b[1] < h2 {
+                q[1] += h2 - b[1];
+                s.vel[1] = 0.0;
+                s.off = back(q);
+            }
+        }
+        // (the aim is the drawn limbs' and the volumes' own)
+        let q = [q[0] - aim[0], q[1] - aim[1], q[2] - aim[2], q[3]];
+        if (t[0] - q[0]).powi(2) + (t[1] - q[1]).powi(2) + (t[2] - q[2]).powi(2) < 1.0 {
+            return false;
+        }
+        *p = q;
+        true
     }
 
     /// What breakable object `o`'s walls moving me give it (0x1B7AB0, `head_on` my +0x208 then): with my move's damage
@@ -1672,8 +1869,7 @@ impl Fighter {
     /// 0x6F and 0x72 on leave the pointer where it was. Bones 8, 12, 16, 20 are where 0x187808's hand and foot took
     /// them, by their limb's aim (the hands' and feet's IK reach it), then 0x1B4488 takes the aim's x / z back off when it
     /// points up, else on again: a point aimed up only rises.
-    /// shortcut: the IK's spring and floor offsets are left out (the aim alone moves a limb in the air); upgrade with the
-    /// body on the floor (0x187808).
+    /// (the springs and the floor are in the bones already: [`Self::on_floor`])
     pub fn point(&self, l: &MoveList, b: u8, last: [i32; 3]) -> [i32; 3] {
         let place = |p: [f32; 3]| p.map(|v| v as i32);
         match b {
@@ -3700,6 +3896,7 @@ impl Fight {
         for f in &mut self.p {
             f.sparks.clear();
             f.named.clear();
+            f.floor.clone_from(&self.camera_events.floor);
         }
         let l0 = lists(&self.p);
         // the cameras (0x217268, before the move steps): the fight camera on the points of the frame before, then the

@@ -748,6 +748,9 @@ pub struct Mesh {
     /// A Tekken 4 node's a breakable object's script shows or hides: its id (node extras `ps2_brk`; drawn while
     /// `kumite_sim::breaks::Breaks::shown`).
     pub brk: Option<u32>,
+    /// A Tekken 4 mask's or the pass reading its alpha: its first batch's place in the arena's draw (primitive extras
+    /// `ps2_order`).
+    pub order: Option<u32>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1297,6 +1300,7 @@ impl Stage {
                 if indices.iter().any(|&i| i as usize >= pos.len()) {
                     bail!("an index past the vertices");
                 }
+                let order = prim.extras().as_ref().and_then(|e| serde_json::from_str::<serde_json::Value>(e.get()).ok()).and_then(|v| v["ps2_order"].as_u64()).and_then(|o| u32::try_from(o).ok());
                 let motion = match prim.extras() {
                     Some(e) => {
                         let v: serde_json::Value = serde_json::from_str(e.get())?;
@@ -1364,7 +1368,7 @@ impl Stage {
                     Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
-                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None });
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order });
             }
             Ok(out)
         };
@@ -1815,13 +1819,15 @@ impl Stage {
                         st.ground.extend(m.indices.as_chunks::<3>().0.iter().filter_map(|t| Some([at(t[0])?, at(t[1])?, at(t[2])?])));
                     }
                 }
-                // (the masks and the passes reading them in the gallery's order: an effect node's by its number, the
-                // others' masks before them, their passes after)
+                // (the masks and the passes reading them in the PS2's batch order (`ps2_order`); an older pack's in the
+                // gallery's: an effect node's by its number, the others' masks before them, their passes after)
                 let number = n.name().and_then(|s| s.rsplit("node").next()?.parse::<u32>().ok()).unwrap_or(0);
                 let (late, meshes): (Vec<Mesh>, Vec<Mesh>) = meshes.into_iter().partition(|m| m.blend >= 10);
                 masked.extend(late.into_iter().map(|m| {
                     (
-                        if fx.is_object() {
+                        if let Some(o) = m.order {
+                            o
+                        } else if fx.is_object() {
                             100 + number
                         } else if m.blend == 10 {
                             98
