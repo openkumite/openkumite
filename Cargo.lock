@@ -3962,7 +3962,7 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken4_converter?rev=bd4e7dd08769c08025eb3a92edf9ef1954a7e51d#bd4e7dd08769c08025eb3a92edf9ef1954a7e51d"
+source = "git+https://github.com/openkumite/ok_tekken4_converter?rev=25f500214de5c0cc6c18ecfaf6af3f305ff1bae7#25f500214de5c0cc6c18ecfaf6af3f305ff1bae7"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",

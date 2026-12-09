@@ -3202,6 +3202,11 @@ impl Floor {
         self.water.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
     }
 
+    /// The highest triangle's height under `p` (x, z), any height (0x189D18 on the flag 1 groups: -FLT_MAX for none).
+    pub fn top(&self, p: Vec3) -> Option<f32> {
+        self.triangles.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
+    }
+
     /// Whether `p` (x, z) lies over one of [`Floor::rise`]'s polygons.
     pub fn over_rise(&self, p: Vec3) -> bool {
         self.rise.iter().any(|t| height_at(t, p).is_some())
