@@ -180,6 +180,19 @@ pub struct Item {
     pub age: u16,
 }
 
+/// A popup: kind 0 a struck soldier's 10 points at `at` (FM+0x1B50's list, 20 at most with the time bonuses:
+/// 0x25D158; rising 20 mm a frame, 30 frames, 0x25D1B8), 1 a TIME BONUS of `value` seconds on line 100 + 20 x (`row`
+/// % 8) (0x25F6A8, 64 frames), 2 + k an item of kind k taken at `at` (0x25DB40 state 1: LIFE UP of `value`,
+/// CHARGE, BONUS; rising 20 mm a frame, 60 frames).
+#[derive(Clone, Debug)]
+pub struct Popup {
+    pub kind: u8,
+    pub value: u16,
+    pub at: [f32; 3],
+    pub left: u16,
+    pub row: u16,
+}
+
 pub struct Force {
     pub stage: Arc<Stage>,
     /// The five soldier types' models and lists.
@@ -201,9 +214,13 @@ pub struct Force {
     pub score: u32,
     /// The floor under the lead at its level (mm): the fight camera's 0.
     ground: f32,
-    /// The CHAIN (gp-0x536c) and its frames left (gp-0x5368, 0x80 at each link).
+    /// The CHAIN (gp-0x536c) and its frames left (gp-0x5368 / FM+0x1DE0, 0x80 at each link); its line's slide
+    /// (FM+0x1DE4: 240 at the start, in and out 20 a frame) and white flash (FM+0x1DE6: 0x80 at each link, 8 off a
+    /// frame once in), 0x25D1B8.
     pub chain: u32,
-    chain_left: u32,
+    pub chain_left: u32,
+    pub chain_x: i16,
+    pub chain_flash: i16,
     pub look: [f32; 3],
     yaw: f32,
     /// Where the last soldier fell (FM+0x1760).
@@ -215,8 +232,9 @@ pub struct Force {
     pub boss: bool,
     /// The stage's end: cleared or lost.
     pub over: Option<bool>,
-    /// The popups (TIME BONUS seconds, LIFE UP ...) of the last step.
-    pub popups: Vec<String>,
+    pub popups: Vec<Popup>,
+    /// The TIME BONUS popups shown (FM+0x1B58: their next line; 0 once the last is gone).
+    bonuses: u16,
     /// The players' actors: 1P's 0, then 2P..4P's as they join (OpenKumite's own co-op, after the records).
     pub players: Vec<usize>,
     /// Each [`Stage::objects`]' state, the closes waiting (FM+0x1DE8: id, frames + 1; four at most) and the walls with
@@ -281,6 +299,14 @@ impl Force {
     }
 
     /// Object `id` asked to open (0) or close (1) (+0x5D; 0x201B48's table: a shut one opens, an open one closes).
+    /// A TIME BONUS popup of `secs` (0x25F6A8: 20 at most with the points').
+    fn bonus(&mut self, secs: u16) {
+        if self.popups.iter().filter(|p| p.kind < 2).count() < 20 {
+            self.popups.push(Popup { kind: 1, value: secs, at: [0.0; 3], left: 64, row: self.bonuses });
+            self.bonuses += 1;
+        }
+    }
+
     fn door_to(&mut self, id: i16, to: u8) {
         let Some(k) = self.stage.objects.iter().position(|o| o.id == id) else { return };
         let (Some(o), Some(d)) = (self.stage.objects.get(k), self.doors.get_mut(k)) else { return };
@@ -337,6 +363,8 @@ impl T4Fight {
             chain: 0,
             ground: 0.0,
             chain_left: 0,
+            chain_x: 240,
+            chain_flash: 0,
             look: [0.0; 3],
             yaw: 0.0,
             fell: [0.0; 3],
@@ -345,6 +373,7 @@ impl T4Fight {
             boss: false,
             over: None,
             popups: vec![],
+            bonuses: 0,
             players: vec![0],
             doors,
             closing: vec![],
@@ -569,7 +598,7 @@ impl T4Fight {
                 let s = u32::from(e.at(4)) * 60;
                 f.timer = if e.at(6) == 1 { (f.timer + s).min(TIME_CAP) } else { s.min(TIME_CAP) };
                 if e.at(6) == 1 {
-                    f.popups.push(format!("TIME BONUS +{}", e.at(4)));
+                    f.bonus(e.at(4));
                 }
             }
             15 | 19 => {
@@ -658,7 +687,6 @@ impl T4Fight {
     pub fn step_force(&mut self, pads: &[Pad]) {
         let Some(mut f) = self.force.take() else { return };
         self.sounds.clear();
-        f.popups.clear();
         let n = f.melee.actors.len();
         if f.over.is_none() {
             let lists: Vec<Arc<MoveList>> = (0..n).map(|a| Self::force_list(&f, self, a)).collect();
@@ -772,29 +800,59 @@ impl T4Fight {
                 let bonus = u32::from(e.event.at(0x1C));
                 if bonus > 0 {
                     f.timer = (f.timer + bonus * 60).min(TIME_CAP);
-                    f.popups.push(format!("TIME BONUS +{bonus} SEC"));
+                    f.bonus(bonus as u16);
                 }
             } else if e.event.at(0x14) == 1 && e.score > (e.event.at(0x12) / 10).max(1) {
                 e.score -= 1;
             }
         }
-        // (each placed soldier's and the boss' hit frames (+0x257): 10 points, 0x2616A0 / 0x25D750; a hit by the one
-        // move of kind 0x0A (+0x170) links the CHAIN, 0x1A5E20 -> 0x1B42B8: its nth link n x 100 points, 1000 from the
-        // tenth (0x25D590), lost 0x80 frames after the last (0x1B4410))
-        let hit: Vec<usize> = (1..2 + RECORDS)
+        // (each placed soldier's and the boss' hit frames (+0x257): 10 points, 0x2616A0 / 0x25D750. +0x257 is cleared
+        // every frame (0x1A6DD8 -> 0x1A6398) and set by a hit that lands unguarded (slot +0x2B, 0x1A48F8 -> 0x1A4D90),
+        // so a guarded hit, a grab and a throw's damage (0x1A4880, no slot) score nothing. A hit by the one move of kind
+        // 0x0A (+0x170) links the CHAIN on contact, guarded or not, 0x1A5E20 -> 0x1B42B8: its nth link n x 100 points,
+        // 1000 from the tenth (0x25D590), lost 0x80 frames after the last (0x1B4410))
+        let hit: Vec<(usize, bool)> = (1..2 + RECORDS)
             .filter(|&a| if a == 1 { f.boss } else { f.enemies.get(a - 2).is_some_and(|e| e.as_ref().is_some_and(|e| e.placed)) })
             .filter(|&a| f.melee.actors.get(a).is_some_and(Fighter::struck_now))
+            .map(|a| (a, f.melee.hits.iter().any(|h| h.1 == a && !h.3)))
             .collect();
-        f.chain_left = f.chain_left.saturating_sub(1);
-        if f.chain_left == 0 {
-            f.chain = 0;
+        // (the popups' frame and the CHAIN line's, 0x25D1B8)
+        let last = f.bonuses;
+        f.popups.retain_mut(|p| {
+            p.left -= 1;
+            if p.kind != 1 {
+                p.at[1] += 20.0;
+            } else if p.left == 0 && p.row + 1 >= last {
+                f.bonuses = 0;
+            }
+            p.left > 0
+        });
+        if f.chain_left > 0 {
+            f.chain_left -= 1;
+            if f.chain_left < 12 {
+                f.chain_x -= 20;
+            } else {
+                f.chain_x += 20;
+                if f.chain_x > 0 {
+                    f.chain_x = 0;
+                    f.chain_flash = (f.chain_flash - 8).max(0);
+                }
+            }
+            if f.chain_left == 0 {
+                f.chain = 0;
+            }
         }
-        for a in hit {
-            f.score += 10;
+        for (a, clean) in hit {
+            if clean {
+                f.score += 10;
+                if f.popups.iter().filter(|p| p.kind < 2).count() < 20 {
+                    f.popups.push(Popup { kind: 0, value: 10, at: f.melee.actors[a].hips, left: 30, row: 0 });
+                }
+            }
             let by = f.melee.facing(a);
             if Self::force_list(f, self, by).word(f.melee.actors[by].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A) {
                 f.chain += 1;
-                f.chain_left = 0x80;
+                (f.chain_left, f.chain_flash) = (0x80, 0x80);
                 f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
             }
         }
@@ -814,16 +872,12 @@ impl T4Fight {
             });
             if let Some(by) = by {
                 f.taken[usize::from(it.kind).min(4)] += 1;
-                match it.kind {
-                    0..=2 => {
-                        let a = &mut f.melee.actors[by];
-                        a.health = (a.health + i32::from(it.amount)).min(max);
-                        f.score = (f.score + u32::from(it.amount)).min(999_999);
-                        f.popups.push("LIFE UP".into());
-                    }
-                    3 => f.popups.push("CHARGE".into()),
-                    _ => f.popups.push("BONUS".into()),
+                if it.kind < 3 {
+                    let a = &mut f.melee.actors[by];
+                    a.health = (a.health + i32::from(it.amount)).min(max);
+                    f.score = (f.score + u32::from(it.amount)).min(999_999);
                 }
+                f.popups.push(Popup { kind: 2 + it.kind.min(4) as u8, value: it.amount, at: it.at, left: 60, row: 0 });
                 continue;
             }
             it.age = it.age.wrapping_add(1);
@@ -1208,10 +1262,22 @@ mod tests {
                 let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
                 f.force_join(c, l, true);
             }
-            let (mut trace, mut close) = (Vec::new(), 0);
+            let (mut trace, mut close, mut guarded) = (Vec::new(), 0, 0);
             for _ in 0..60 * 90 {
+                let g = f.force.as_ref().unwrap();
+                let was = (g.kills, g.chain, g.score, g.taken);
                 f.step_force(&[Pad::default(); 4]);
                 let g = f.force.as_ref().unwrap();
+                // (a step felling none, linking no CHAIN and taking no item scores 10 a foe struck unguarded only)
+                let foe = |a: usize| if a == 1 { g.boss } else { g.enemies.get(a.wrapping_sub(2)).is_some_and(|e| e.as_ref().is_some_and(|e| e.placed)) };
+                let clean = (0..g.melee.actors.len()).filter(|&a| foe(a) && g.melee.hits.iter().any(|h| h.1 == a && !h.3)).count() as u32;
+                guarded += g.melee.hits.iter().filter(|h| foe(h.1) && h.3).count();
+                if (g.kills, g.taken) == (was.0, was.3) && g.chain <= was.1 {
+                    assert_eq!(g.score - was.2, 10 * clean, "hits {:?}", g.melee.hits);
+                }
+                // (each scored hit pops its 10, twenty at most with the TIME BONUS ones)
+                assert!(clean == 0 || g.popups.iter().any(|p| p.kind == 0 && p.left == 30), "no popup for a hit");
+                assert!(g.popups.iter().filter(|p| p.kind < 2).count() <= 20);
                 trace.push(format!("{:?}", g.melee.actors.iter().map(|a| (a.hips, a.health)).collect::<Vec<_>>()));
                 // (two standing bodies out of a throw with their hips 200 mm apart: through each other; not the phantom foe)
                 let up = |a: usize| (a != 1 || g.boss) && g.melee.actors[a].health > 0 && g.melee.actors[a].hips[0] < PARKED - 1000.0 && !g.melee.links.iter().any(|l| l.0 == a || l.1 == a);
@@ -1225,6 +1291,7 @@ mod tests {
                 }
             }
             let g = f.force.take().unwrap();
+            assert!(guarded > 0, "no guarded hit on a foe to check");
             (trace, g.players.clone(), g.pairs.len(), (g.kills, g.score, close), g.over, g.players.iter().all(|&a| g.melee.actors[a].health <= 0), g.timer)
         };
         let (a, players, pairs, kills, over, all_down, timer) = run();

@@ -178,6 +178,8 @@ struct Scene {
     doors_drawn: HashMap<usize, glam::Mat4>,
     /// TEKKEN FORCE's name line: 1P's target's name and its pen (640 x 448).
     force_name: Option<(String, [f32; 2])>,
+    /// TEKKEN FORCE's popups over the scene ([`hud::T4Force::texts`]).
+    force_texts: Vec<(String, u8, [f32; 2])>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -1923,6 +1925,7 @@ impl App {
             broken: Default::default(),
             debris: vec![],
             force_name: None,
+            force_texts: vec![],
             flying: vec![],
             doors: vec![],
             doors_drawn: HashMap::new(),
@@ -7874,6 +7877,38 @@ impl App {
                         let p = cam.projection(r.aspect()).project_point3(eye);
                         (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
                     });
+                    // (Force's popups over the scene, 0x25D300 / 0x25DEC8 / 0x2616A0: a struck one's 10 at its hips and a
+                    // fallen one's points 16 px over its hips, yellow; an item taken's LIFE UP (white, grey each other 4
+                    // frames) over its +n in green, CHARGE and BONUS in colour (frames left / 2) % 8, at its height)
+                    s.force_texts = run.fight.force.as_deref().map_or_else(Vec::new, |f| {
+                        let at = |p: glam::Vec3| {
+                            let q = cam.projection(r.aspect()).project_point3(cam.view().transform_point3(p / 1000.0 + s.arena));
+                            (q.z > 0.0 && q.z < 1.0).then_some([(q.x + 1.0) * 320.0, (1.0 - q.y) * 224.0])
+                        };
+                        let mut out = vec![];
+                        for p in &f.popups {
+                            let up = [150.0, 200.0, 300.0, 250.0, 150.0].get(usize::from(p.kind.saturating_sub(2))).copied().unwrap_or(0.0);
+                            let Some([x, y]) = at(glam::Vec3::from(p.at) + glam::Vec3::Y * if p.kind >= 2 { up } else { 0.0 }) else { continue };
+                            let cycle = (p.left >> 1 & 7) as u8;
+                            match p.kind {
+                                0 => out.push((p.value.to_string(), 6, [x, y])),
+                                2..=4 => {
+                                    out.push(("LIFE UP".into(), if p.left & 4 == 0 { 10 } else { 7 }, [x - 34.0, y]));
+                                    out.push((format!("+{}", p.value), 2, [x - if p.value < 10 { 14.0 } else { 21.0 }, y + 16.0]));
+                                }
+                                5 => out.push(("CHARGE".into(), cycle, [x - 42.0, y])),
+                                6 => out.push(("BONUS".into(), cycle, [x, y])),
+                                _ => {}
+                            }
+                        }
+                        for (k, e) in f.enemies.iter().enumerate() {
+                            let (Some(e), Some(a)) = (e.as_ref().filter(|e| e.dead), f.melee.actors.get(2 + k)) else { continue };
+                            if let Some([x, y]) = at(glam::Vec3::from(a.hips)) {
+                                out.push((e.score.to_string(), 6, [x, y - 16.0]));
+                            }
+                        }
+                        out
+                    });
                     // (Force's items: their models where they lie, turned, blinking their last 120 frames: 0x25DEC8)
                     if let Some(f) = run.fight.force.as_deref() {
                         s.doors = (f.stage.objects.iter().zip(&f.doors)).flat_map(|(o, d)| o.nodes.iter().map(move |&n| (n, d.place(o)))).collect();
@@ -8225,7 +8260,10 @@ impl App {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
                         // (under STAGE n CLEAR the score and the clock as its bonuses count)
                         let (score, clock) = self.t4front.as_ref().and_then(|f| f.force_clear_hud()).unwrap_or((fo.score, fo.timer));
-                        (h.clock, h.force) = (clock, Some((score, more)));
+                        let bonuses = fo.popups.iter().filter(|p| p.kind == 1).map(|p| (p.value, p.left, p.row)).collect();
+                        let chain = (fo.chain_left > 0).then_some((fo.chain, fo.chain_x, fo.chain_flash));
+                        let texts = self.scene.as_ref().map(|s| s.force_texts.clone()).unwrap_or_default();
+                        (h.clock, h.force) = (clock, Some(hud::T4Force { score, more, kills: fo.kills, chain, bonuses, texts }));
                         // (P2's bar: 1P's target's health, a soldier's of its full (0x2626E0 on FM+0x1DD0))
                         h.health[1] = fo
                             .melee
@@ -8349,8 +8387,8 @@ impl App {
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
                             match &h.force {
-                                Some((score, more)) => {
-                                    hud::t4_force(&painter, &v, art, t4_root, doc, h, *score, more);
+                                Some(fh) => {
+                                    hud::t4_force(&painter, &v, art, t4_root, doc, h, fh);
                                     if let (Some(f), Some((name, at))) = (self.t4front.as_ref(), self.scene.as_ref().and_then(|s| s.force_name.as_ref())) {
                                         f.draw_force_name(&painter, &v, art, name, *at);
                                     }

@@ -1048,8 +1048,20 @@ pub struct T4Hud {
     pub practice: bool,
     /// TAG BRAWL (OpenKumite's own): its second row a row below.
     pub brawl: Option<T4Brawl>,
-    /// TEKKEN FORCE: its score and 2P..4P's health ([`t4_force`] draws the HUD).
-    pub force: Option<(u32, Vec<i32>)>,
+    /// TEKKEN FORCE ([`t4_force`] draws the HUD).
+    pub force: Option<T4Force>,
+}
+
+/// TEKKEN FORCE's HUD this frame: the score, 2P..4P's health, the soldiers felled (FM+0x79C), the CHAIN line while
+/// shown (links, slide, flash: [`kumite_game::t4::force::Force::chain`]), the TIME BONUS popups (seconds, frames left,
+/// line) and the texts over the scene (text, colour id, its pen's top left on 640 x 448).
+pub struct T4Force {
+    pub score: u32,
+    pub more: Vec<i32>,
+    pub kills: u32,
+    pub chain: Option<(u32, i16, i16)>,
+    pub bonuses: Vec<(u16, u16, u16)>,
+    pub texts: Vec<(String, u8, [f32; 2])>,
 }
 
 /// TAG BRAWL's second row of bars (two on two: each team's second member; each for themselves: 3P's and 4P's slots)
@@ -1213,11 +1225,14 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     }
 }
 
-/// TEKKEN FORCE's HUD (the pack's `force` pictures, entry 1101): SCORE and six digits, each side's frame and health bar
-/// (P2's the boss's, mirrored), the clock's digits in the fight HUD's font between them; places on the 640 x 448 screen.
-/// shortcut: the places and scales are measured on a PCSX2 still (job t4force1, run1 f0005); the gold figures and the
-/// CHAIN count (0x25D590, 0x2645xx: HUD models 0x32D2C0's 400-410 the converter has not) left out; upgrade with them
-pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, h: &T4Hud, score: u32, more: &[i32]) {
+/// TEKKEN FORCE's HUD (the pack's `force` pictures, entry 1101; 0x263130): SCORE and six digits, each side's frame and
+/// health bar (P2's the boss's, mirrored), the clock's digits in the fight HUD's font between them, the gold figures
+/// (a big one each ten felled, a small one each one more), the CHAIN line over SCORE, the popups (0x25D300: TIME
+/// BONUS, the points over the struck and the fallen, the items taken); places on the 640 x 448 screen.
+/// shortcut: the places and scales are measured on PCSX2 stills (job t4force1, run1 f0005 / f0047, late), as drawn
+/// with 1P on the left (0x263130 mirrors the figures and the CHAIN line for 1P on the right); upgrade from the HUD
+/// models' own places (0x2DDB48's)
+pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, h: &T4Hud, f: &T4Force) {
     use egui::{Pos2, Rect};
     let pic = |list: &str, k: usize| -> Option<(egui::TextureHandle, [f32; 2])> {
         let e = doc.get(list)?.get(k)?;
@@ -1244,7 +1259,7 @@ pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::
     // SCORE (picture 15) and its digits (5..14: 0..9), 15.6 px apart, their white tinted blue (PCSX2: 127, 143, 255)
     let (sx, sy, blue) = (0.917, 0.8, Color32::from_rgb(128, 144, 255));
     whole("force", 15, 34.0, 381.8, sx, sy, false, blue);
-    for (i, c) in format!("{:06}", score.min(999_999)).bytes().enumerate() {
+    for (i, c) in format!("{:06}", f.score.min(999_999)).bytes().enumerate() {
         whole("force", 5 + usize::from(c - b'0'), 113.3 + 15.6 * i as f32, 385.2, sx, sy, false, blue);
     }
     // the frames (picture 4) and the bars (1: yellow to red, cut from the outer end), P1's ending 10 px inside its
@@ -1259,7 +1274,7 @@ pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::
     }
     // (co-op, OpenKumite's own: 2P..4P's frames and bars at half size up the left over SCORE, each named in its
     // colour)
-    for (j, &hp) in more.iter().enumerate() {
+    for (j, &hp) in f.more.iter().enumerate() {
         let y = 368.0 - 14.0 * j as f32;
         whole("force", 4, 24.0, y, 0.5, 0.5, false, Color32::WHITE);
         let f = (hp as f32 / h.max.max(1) as f32).clamp(0.0, 1.0);
@@ -1288,6 +1303,46 @@ pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::
                 Color32::WHITE,
             );
         }
+    }
+    // the gold figures right to left from x 598 (their middles), a big one 16 apart each ten felled, then 4 back a
+    // small one 12 apart each one more, standing on y 401.5 (PCSX2 late: 53 felled, 5 and 3)
+    let mut x = 598.3;
+    for (k, n, (w, ht), step) in [(2, f.kills / 10, (24.0, 48.0), 16.0), (3, f.kills % 10, (16.0, 32.0), 12.0)] {
+        for _ in 0..n {
+            whole("force", k, x - w / 2.0, 401.5 - ht * 0.933, 1.0, 0.933, false, Color32::WHITE);
+            x -= step;
+        }
+        x += 4.0;
+    }
+    // CHAIN + and its two digits (picture 16's 30-wide cells) over SCORE, slid by FM+0x1DE4, white at each link fading
+    // to orange (0x32D2A0's (0.784, 0.251, 0) by FM+0x1DE6 / 128, doubled as the GS does)
+    if let Some((links, dx, flash)) = f.chain {
+        let t = f32::from(flash.clamp(0, 128)) / 128.0;
+        let tint = Color32::from_rgb(255, (128.0 + 127.0 * t) as u8, (255.0 * t) as u8);
+        let dx = f32::from(dx);
+        whole("force", 17, 34.0 + dx, 362.3, sx, sy, false, tint);
+        let links = links.min(99) as usize;
+        for (d, x) in [(links / 10, 124.3), (links % 10, 140.9)] {
+            put(pic("force", 16), [x + dx, 365.0, 16.5, 16.0], [d as f32 * 30.0 / 360.0, 0.0, (d as f32 + 1.0) * 30.0 / 360.0, 1.0], false, tint);
+        }
+    }
+    // TIME BONUS at (468, 80) over each +n SEC. on its line, ending at x 608, sliding in and out 20 px a frame its first
+    // 9 and last 12 of 64 frames; each with its shadow 2 px down right in colour 3
+    let line = |text: &str, x: f32, y: f32, colour: u8| {
+        for (d, c) in [(2.0, 3), (0.0, colour)] {
+            crate::t4front::force_text(painter, v, art, root, doc, text, (x + d, y + d), c);
+        }
+    };
+    for &(secs, left, row) in &f.bonuses {
+        let text = format!("+{secs} SEC.");
+        let slide = 20.0 * (f32::from(left.saturating_sub(0x37)) + f32::from(13u16.saturating_sub(left)));
+        line(&text, 608.0 - crate::t4front::force_text_w(&text) + slide, 100.0 + 20.0 * f32::from(row % 8), 7);
+    }
+    if !f.bonuses.is_empty() {
+        line("TIME BONUS", 468.0, 80.0, 7);
+    }
+    for (text, colour, [x, y]) in &f.texts {
+        crate::t4front::force_text(painter, v, art, root, doc, text, (*x, *y), *colour);
     }
 }
 

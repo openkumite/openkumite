@@ -224,6 +224,43 @@ pub fn glyphs(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, 
     }
 }
 
+/// The text printer's colours (0x22C478's %C: 0x3109D0's RGBAQ, 0x80 a texel's own), doubled as the GS does.
+pub fn text_colour(id: u8) -> Color32 {
+    const RGB: [[u8; 3]; 17] = [
+        [0, 0, 0],
+        [0, 0, 0x70],
+        [0, 0x70, 0],
+        [0x70, 0, 0],
+        [0, 0x70, 0x70],
+        [0x70, 0, 0x70],
+        [0x70, 0x70, 0],
+        [0x70, 0x70, 0x70],
+        [0x70, 0x38, 0],
+        [0x70, 0x2A, 0x2A],
+        [0x30, 0x30, 0x30],
+        [0x48, 0x48, 0x48],
+        [0x70, 0x38, 0x38],
+        [0x4D, 0x57, 0x57],
+        [0x4D, 0x4E, 0x57],
+        [0, 0x40, 0x40],
+        [0xC8, 0x60, 0],
+    ];
+    let [r, g, b] = RGB.get(usize::from(id)).copied().unwrap_or([0x70; 3]).map(|c| c.saturating_mul(2));
+    Color32::from_rgb(r, g, b)
+}
+
+/// TEKKEN FORCE's popup font (0x22C478's font 1): the glyph font at 0.515, palette 23 in text colour `colour`, its pen
+/// at (`x`, `y`) its top left.
+#[allow(clippy::too_many_arguments)]
+pub fn force_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, (x, y): (f32, f32), colour: u8) {
+    glyphs(painter, v, art, root, hud, text, 23, (Some(x + force_text_w(text) / 2.0), y + 8.0), 0.515, text_colour(colour));
+}
+
+/// [`force_text`]'s width of `text`.
+pub fn force_text_w(text: &str) -> f32 {
+    text.chars().count() as f32 * 27.0 * 0.515
+}
+
 /// Scene 6's 3D: the projection 0x1D5EE0 (sx = 320 + 686.2423 X / Z, sy = 224 + 640.4928 Y / Z), row-vector matrices
 /// (0x1D5A20 Rz Ry Rx T, the name bars' Rx Ry Rz) and the engine's sincos 0x1D4C60, whose sine has the wrong sign past pi
 /// (P2's portrait turned -3.534 is so the mirror of P1's).
@@ -4655,8 +4692,6 @@ impl Front {
     /// half size from 2 s after the K.O., a line a second, ADVANCE TO THE NEXT STAGE blinking).
     /// shortcut: the items' rows lack their pictures, the timer and the score are not counted up; the tints by eye;
     /// upgrade with the items' models and 0x1979A0's clear state
-    /// shortcut: ADVANCE TO THE NEXT STAGE blinks its blue; the PS2 cycles its 8 colours ((frame / 2) % 8), upgrade
-    /// once the font's colour ids are mapped to the glyphs' palettes
     fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (left, got): ([u32; 7], [u32; 7]), (state, frame): (u8, u32)) {
         self.draw_scene_header(painter, v, art, RECORD_PAGES[FORCE_PAGE], 1.0);
         sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
@@ -4676,8 +4711,9 @@ impl Front {
                 self.force_line(painter, v, art, line, (*x, *y), *tint);
             }
         }
-        if state > 11 && (frame / 30).is_multiple_of(2) && stage + 1 < FORCE_STAGES.len() {
-            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", (146.0, 354.0), FORCE_BLUE);
+        // (ADVANCE in text colour (frame / 2) % 8, 0x2649E8)
+        if state > 11 && stage + 1 < FORCE_STAGES.len() {
+            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", (146.0, 354.0), text_colour((frame / 2 % 8) as u8));
         }
     }
 
