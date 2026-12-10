@@ -10,9 +10,9 @@
 //! the records, drawn as more pairs; the camera and the triggers follow the first player standing, the stage is lost
 //! once all are down.
 //!
-//! shortcut: the items (event 4) only score and heal where they fall, never drawn; the stage objects (events 5, 6, 11,
-//! 12, 20, 24: doors and lifts), events 14, 17, 18, 22, 23 and conditions 5 and 7 are left out (5 and 7 never hold);
-//! the boss's character is the main fight's P2. Upgrade with their decoding.
+//! shortcut: the items (event 4) only heal and count where they fall, never drawn; the stage objects (events 5, 6, 11,
+//! 12, 20, 24: doors and lifts), events 14, 17, 18, 22, 23 and conditions 5 and 7 are left out (5 and 7 never hold).
+//! Upgrade with their decoding.
 
 use super::*;
 use kumite_sim::detmath::DetMath;
@@ -146,6 +146,9 @@ pub struct Force {
     /// Where the last soldier fell (FM+0x1760).
     fell: [f32; 3],
     pub items: Vec<Item>,
+    /// The items' points picked up, scored at the stage's clear (PCSX2 t4force1: STAGE 1 CLEAR's TOTAL holds them, the
+    /// score unchanged by a pickup).
+    pub item_points: u32,
     /// The boss placed (FM+0x1758).
     pub boss: bool,
     /// The stage's end: cleared or lost.
@@ -257,6 +260,7 @@ impl T4Fight {
             yaw: 0.0,
             fell: [0.0; 3],
             items: vec![],
+            item_points: 0,
             boss: false,
             over: None,
             popups: vec![],
@@ -313,6 +317,16 @@ impl T4Fight {
         if cpu {
             self.force_seat(self.force.as_ref().map_or(0, |f| f.players.len() - 1));
         }
+    }
+
+    /// The stage's boss placed at once (`--boss`: its script's event 3, the soldiers before it skipped).
+    pub fn force_boss(&mut self) {
+        let Some(mut f) = self.force.take() else { return };
+        let stage = f.stage.clone();
+        if let Some(e) = stage.start.iter().chain(&stage.triggers).flat_map(|n| &n.subs).flat_map(|s| &s.events).find(|e| e.kind == 3) {
+            self.event(&mut f, e);
+        }
+        self.force = Some(f);
     }
 
     /// Player `j` (0 1P) played by the CPU (an AI seat, `--ai`).
@@ -595,8 +609,8 @@ impl T4Fight {
         }
     }
 
-    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals and scores its amount, BONUS
-    /// scores it), the timed ones gone.
+    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals its amount; each's amount to
+    /// [`Force::item_points`]), the timed ones gone.
     fn force_items(&mut self, f: &mut Force) {
         let max = self.max_health;
         let mut kept = vec![];
@@ -607,18 +621,15 @@ impl T4Fight {
                 f.melee.actors[a].health > 0 && flat2(it.at[0] - p[0], it.at[2] - p[2]) <= PICKUP
             });
             if let Some(by) = by {
+                f.item_points += u32::from(it.amount);
                 match it.kind {
                     0..=2 => {
                         let a = &mut f.melee.actors[by];
                         a.health = (a.health + i32::from(it.amount)).min(max);
-                        f.score = (f.score + u32::from(it.amount)).min(999_999);
                         f.popups.push("LIFE UP".into());
                     }
                     3 => f.popups.push("CHARGE".into()),
-                    _ => {
-                        f.score = (f.score + u32::from(it.amount)).min(999_999);
-                        f.popups.push("BONUS".into());
-                    }
+                    _ => f.popups.push("BONUS".into()),
                 }
                 continue;
             }
