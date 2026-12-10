@@ -772,10 +772,41 @@ impl T4Fight {
     }
 
     /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the player.
+    /// shortcut: the eye is held inside the stage's walls (OpenKumite's own: the fight camera framing a group, or a
+    /// fight along a corridor, stood behind them and showed the wall's back): the fight camera's eye, else one as far
+    /// behind the lead along the yaw, whichever the walls leave further off, the distance lost given back in height;
+    /// upgrade with 0x25CC18's 0x189D18 test
     pub(super) fn force_view(&self, f: &Force) -> (Vec3, Vec3, Option<f32>) {
         let g = self.floor_y(0) / crate::UNITS;
         let (place, at) = f.melee.fight.camera();
-        (Vec3::from(place) / crate::UNITS + Vec3::Y * g, Vec3::from(at) / crate::UNITS + Vec3::Y * g, None)
+        let (side, aim) = (Vec3::from(place), Vec3::from(at));
+        let dist = side.distance(aim);
+        // (each wall the aim is before and the eye behind: the eye 200 mm before where the line crosses its quad)
+        let held = |mut eye: Vec3| {
+            for (q, n) in self.walls.iter() {
+                let (n, p0) = (Vec3::from(*n), Vec3::from(q[0]));
+                let (da, de) = ((aim - p0).dot(n), (eye - p0).dot(n));
+                if da <= 0.0 || de >= 0.0 {
+                    continue;
+                }
+                let hit = aim + (eye - aim) * (da / (da - de));
+                let (lo, hi) = q.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), c| (lo.min(Vec3::from(*c)), hi.max(Vec3::from(*c))));
+                if hit.cmpge(lo - 1.0).all() && hit.cmple(hi + 1.0).all() {
+                    eye = hit + n * 200.0;
+                }
+            }
+            eye
+        };
+        let mut eye = held(side);
+        if eye.distance(aim) < dist - 1.0 {
+            let back = aim - Vec3::new(f.yaw.sin(), 0.0, f.yaw.cos()) * dist + Vec3::Y * (side[1] - aim[1]);
+            let behind = held(back);
+            if behind.distance(aim) > eye.distance(aim) {
+                eye = behind;
+            }
+        }
+        let eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.7;
+        (eye / crate::UNITS + Vec3::Y * g, aim / crate::UNITS + Vec3::Y * g, None)
     }
 }
 

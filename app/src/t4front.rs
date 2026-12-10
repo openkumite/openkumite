@@ -2086,7 +2086,8 @@ impl Front {
     /// The HUD's score and clock under STAGE n CLEAR: the score with the bonuses counted so far, the seconds still to
     /// count (0x2649E8 adds each count's points to +0x1780 and takes 60 frames off the clock a second counted).
     pub fn force_clear_hud(&self) -> Option<(u32, u32)> {
-        let Screen::ForceClear { left, got, base, .. } = self.screen else { return None };
+        // (state 14: the next stage's fight under way, its own clock and score)
+        let Screen::ForceClear { left, got, base, state: ..=13, .. } = self.screen else { return None };
         Some(((base + got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>()).min(999_999), left[0] * 60))
     }
 
@@ -5465,6 +5466,9 @@ mod tests {
         // (counted up a count a frame: the HUD's score 011541 to 030051 as the PS2's, the clock to 0)
         (0..500).for_each(|_| f.step([Pad::default(); 2], true));
         assert_eq!(f.force_clear_hud(), Some((30051, 0)));
+        // (the next stage's fight: the HUD its own again)
+        (0..600).for_each(|_| f.step([Pad::default(); 2], true));
+        assert_eq!(f.force_clear_hud(), None);
         let mut bosses = vec![];
         for stage in 1..4 {
             (0..1000).for_each(|_| f.step([Pad::default(); 2], true));
