@@ -50,6 +50,7 @@ pub fn game_root(root: &Path, game: Game) -> PathBuf {
         Game::T3 => root.to_path_buf(),
         Game::Ttt | Game::T4 => dir(Part::Ttt, root).join(kumite_packs::ASSETS),
         Game::Vf4 => dir(Part::Vf4, root).join(kumite_packs::ASSETS),
+        Game::Doa2 => dir(Part::Doa2, root).join(kumite_packs::ASSETS),
     }
 }
 
@@ -59,6 +60,7 @@ pub fn game() -> Game {
         Some(k) if k == Part::Ttt.kind() => Game::Ttt,
         Some(k) if k == Part::T4.kind() => Game::T4,
         Some(k) if k == Part::Vf4.kind() => Game::Vf4,
+        Some(k) if k == Part::Doa2.kind() => Game::Doa2,
         _ => Game::T3,
     }
 }
@@ -83,7 +85,8 @@ pub struct State {
 impl State {
     pub fn of(root: &Path, game: Game) -> Self {
         let m = |p: Part| p.manifest(&StdFs(dir(p, root)));
-        let manifests = kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt), t4: m(Part::T4), vf4: m(Part::Vf4) };
+        let manifests =
+            kumite_packs::Manifests { t3: m(Part::T3), t2: m(Part::T2), cs: m(Part::Cs), arcade: m(Part::Arcade), ttt: m(Part::Ttt), t4: m(Part::T4), vf4: m(Part::Vf4), doa2: m(Part::Doa2) };
         let installed = manifests.installed(&StdFs(root.join(EXTRAS)));
         let ttt_installed = kumite_packs::ttt_installed(&StdFs(game_root(root, Game::Ttt)), &StdFs(root.to_path_buf()), &StdFs(dir(Part::Ttt, root).join(EXTRAS)));
         Self { manifests, installed, game, ttt_assets: game_root(root, Game::Ttt).is_dir(), vf4_assets: game_root(root, Game::Vf4).is_dir(), ttt_installed }
@@ -106,6 +109,8 @@ impl State {
             // (its fighters: a pack of format 6 on)
             Game::T4 => self.manifests.ttt.is_some() && self.ttt_assets && self.manifests.t4.as_ref().is_some_and(|m| m["fighters"].as_array().is_some_and(|f| !f.is_empty())),
             Game::Vf4 => self.manifests.vf4.is_some() && self.vf4_assets,
+            // shortcut: listed and chosen, not started: no fight of its own yet (the work's PLAN.md phase 6 adds it)
+            Game::Doa2 => false,
         }
     }
 
@@ -146,7 +151,7 @@ pub fn activate(root: &Path) -> State {
         Game::T3 if state.installed => layers(root, &state),
         Game::T3 => Vec::new(),
         Game::Ttt | Game::T4 => ttt_layers(root, &state),
-        Game::Vf4 => Vec::new(),
+        Game::Vf4 | Game::Doa2 => Vec::new(),
     };
     kumite_fs::set_layers(&game_root(root, state.game), layers);
     state
@@ -270,6 +275,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                 }
                 // (its own disc reading: an image, an archive of one or a folder of its files)
                 Part::Vf4 => ok_vf4_converter::pack::convert(&ctx, from).inspect_err(|_| drop(remove(&dir(Part::Vf4, root))))?,
+                // (converted outside the game; listed once installed)
+                Part::Doa2 => anyhow::bail!("Dead or Alive 2 is converted by ok_doa2_converter: doa2conv pack <disc image> {}", dir(Part::Doa2, root).display()),
             }
         }
         Job::Remove(Part::T3) => {
@@ -286,8 +293,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
     if matches!(job, Job::Convert(Part::T3 | Part::Ttt, ..) | Job::Remove(Part::T3 | Part::Ttt) | Job::Install) {
         install_ttt(root, log, cancel)?;
     }
-    // (the arcade, Tekken Tag Tournament, Tekken 4 and Virtua Fighter 4 packs are not installed: nothing of the extras changes with them)
-    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4, ..) | Job::Remove(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4)) {
+    // (the arcade, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 and Dead or Alive 2 packs are not installed: nothing of the extras changes with them)
+    if matches!(job, Job::Convert(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Doa2, ..) | Job::Remove(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Doa2)) {
         return Ok(());
     }
     install(root, log, cancel)
@@ -325,6 +332,20 @@ pub fn size_of(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An installed Dead or Alive 2 pack is found (the Game data screen lists it) but does not start yet.
+    #[test]
+    fn doa2_pack_is_found_not_started() {
+        let root = std::env::temp_dir().join(format!("ok_doa2_found_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(game_root(&root, Game::Doa2)).unwrap();
+        std::fs::write(dir(Part::Doa2, &root).join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":[],"stages":[]}"#).unwrap();
+        let state = State::of(&root, Game::Doa2);
+        assert!(state.get(Part::Doa2).is_some() && !state.playable());
+        let e = run(&root, &Job::Convert(Part::Doa2, root.clone(), Vec::new()), &|_| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(format!("{e}").contains("doa2conv pack"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn vf4_is_standalone_without_tekken_data() {

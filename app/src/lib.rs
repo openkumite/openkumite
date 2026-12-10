@@ -11308,6 +11308,8 @@ pub fn main() -> Result<()> {
     }
     let game_root = packs::game_root(&root, state.game);
     anyhow::ensure!(game_root.is_dir(), "{}: its pack has no {}", gamedata::NOT_YET, game_root.display());
+    // shortcut: Dead or Alive 2 is listed, not played: no fight of its own yet (the work's PLAN.md phase 6)
+    anyhow::ensure!(state.game != packs::Game::Doa2, "Dead or Alive 2 Hardcore (alpha) is not playable yet: choose another MAIN GAME on the Game data screen");
     // (Virtua Fighter 4: a game of its own, its own front end)
     if state.game == packs::Game::Vf4 {
         return match args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)) {

@@ -2829,6 +2829,7 @@ name = "kumite_packs"
 version = "0.7.7"
 dependencies = [
  "anyhow",
+ "kumite_doa2",
  "ok_converter_common",
  "ok_hl_cs_converter",
  "ok_tekken2_converter",
