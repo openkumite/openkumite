@@ -1,0 +1,109 @@
+//! Dead or Alive 2 Hardcore's front (alpha): two costumes on a stage, headless (`--shot FILE.png --frames N`).
+//! Options: `--p1 kas00 --p2 aya00 --stage stage12`, `--size WxH`; `--ee DUMP.jsonl:K` poses both fighters and the
+//! camera as the game's own code had them on line K of a `doa2conv game --dump` (bone world matrices 0x48C4E0 +
+//! 0x5C0 per player, camera 0x64E480 in SLUS_200.71), to compare our drawing with the game's.
+
+use anyhow::{Context, Result};
+use glam::{Mat4, Quat, Vec3};
+use kumite_assets::{Character, Stage};
+use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
+use std::path::Path;
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// A costume as drawn: one skinned model a picture (its primitives' vertices only).
+fn body(r: &Renderer, ch: &Character) -> Vec<SkinnedModel> {
+    let tex: Vec<_> = ch.textures.iter().map(|t| r.texture(t.width, t.height, &t.rgba)).collect();
+    let mut models = Vec::new();
+    for &[picture, start, end] in &ch.parts {
+        let (Some(t), Some(used)) = (tex.get(picture), ch.indices.get(start..end)) else { continue };
+        let mut at = std::collections::BTreeMap::new();
+        let mut vertices: Vec<SkinVertex> = Vec::new();
+        let indices: Vec<u32> = used
+            .iter()
+            .filter_map(|&i| {
+                let v = ch.vertices.get(i as usize)?;
+                let v = SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look };
+                Some(*at.entry(i).or_insert_with(|| {
+                    vertices.push(v);
+                    vertices.len() as u32 - 1
+                }))
+            })
+            .collect();
+        // (the pack's materials are all blended: the costume's pictures' alpha cuts its hair and edges)
+        let blended = if start >= ch.blend_from { 0 } else { indices.len() };
+        models.push(r.skinned(&vertices, &indices, blended, [blended; 2], t.clone()));
+    }
+    models
+}
+
+fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
+    let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
+    (st.sky.iter().chain(&st.meshes))
+        .filter_map(|m| {
+            let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+            Some(r.sorted_mesh(&v, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend))
+        })
+        .collect()
+}
+
+/// Line `k` of an ee dump: both fighters' 23 bone world matrices and the camera (eye, target, fov degrees).
+fn ee_frame(spec: &str) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
+    let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
+    let k: usize = k.parse().context("--ee: the line number")?;
+    let text = kumite_fs::read(Path::new(file))?;
+    let line = text.split(|&b| b == b'\n').nth(k).context("--ee: the dump has no such line")?;
+    let f: serde_json::Value = serde_json::from_slice(line)?;
+    let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
+    let bones = |p: usize| -> Vec<Mat4> {
+        (0..23)
+            .map(|b| {
+                let m: Vec<f32> = (0..16).map(|i| f["bones"][p][b][i].as_f64().unwrap_or(0.0) as f32).collect();
+                // (row vectors in the game: its rows are glam's columns)
+                Mat4::from_cols_slice(&m)
+            })
+            .collect()
+    };
+    anyhow::ensure!(f["bones"].as_array().is_some_and(|b| b.len() == 2), "--ee: that line is not in a fight");
+    Ok(([bones(0), bones(1)], v3(&f["cam"]["eye"]), v3(&f["cam"]["tgt"]), f["cam"]["fov"].as_f64().unwrap_or(35.5) as f32))
+}
+
+pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
+    let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((640, 448));
+    let (p1, p2, st) = (arg(args, "--p1").unwrap_or("kas00".into()), arg(args, "--p2").unwrap_or("aya00".into()), arg(args, "--stage").unwrap_or("stage12".into()));
+    let setup = kumite_doa2::setup(root, [&p1, &p2], &st)?;
+    let mut r = Renderer::headless(size.0, size.1)?;
+    let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
+    let bodies = [body(&r, &chars[0]), body(&r, &chars[1])];
+    let scenery = stage(&r, &Stage::load(&setup.stage)?);
+    let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
+    let (poses, places, eye, target, fov) = match arg(args, "--ee") {
+        Some(spec) => {
+            let (bones, eye, target, fov) = ee_frame(&spec)?;
+            // the game's matrices are the bones' world places already
+            let node = |ch: &Character, b: &[Mat4]| -> Vec<Mat4> { ch.nodes.iter().enumerate().map(|(k, _)| b.get(k).copied().unwrap_or(Mat4::IDENTITY)).collect() };
+            ([node(&chars[0], &bones[0]), node(&chars[1], &bones[1])], [Mat4::IDENTITY; 2], eye, target, fov)
+        }
+        None => {
+            // shortcut: the stance (each costume's first move) facing each other 2 m apart, a fixed eye; upgrade: the
+            // game's camera and start positions from the fight data (PLAN.md phase 3)
+            let stance = |ch: &Character| ch.pose(ch.clip("move 000").unwrap_or(0), frame, true);
+            let place = |x: f32, turn: f32| Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(x, 0.0, 0.0));
+            let places = [place(-1.0, std::f32::consts::FRAC_PI_2), place(1.0, -std::f32::consts::FRAC_PI_2)];
+            ([stance(&chars[0]), stance(&chars[1])], places, Vec3::new(0.0, 1.2, 4.0), Vec3::new(0.0, 1.0, 0.0), 35.5)
+        }
+    };
+    for k in 0..2 {
+        let skin = chars[k].skin_matrices(&poses[k], places[k]);
+        for m in &bodies[k] {
+            r.update_bones(m, &skin);
+        }
+    }
+    let cam = Camera::new(eye, target, fov.to_radians());
+    let statics: Vec<&StaticMesh> = scenery.iter().collect();
+    let models: Vec<&SkinnedModel> = bodies.iter().flatten().collect();
+    r.render_with(&cam, &[], &statics, &models, None, &[], None)?;
+    crate::write_png(out, &r.capture()?)
+}

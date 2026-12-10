@@ -4056,6 +4056,7 @@ dependencies = [
  "jni",
  "js-sys",
  "kumite_assets",
+ "kumite_doa2",
  "kumite_fs",
  "kumite_game",
  "kumite_net",

@@ -220,6 +220,10 @@ pub struct Character {
     /// `blend_from`, the additive ones (Cs x As + Cd, 0x48) from `layers[0]`, the ordinary ones from `layers[1]`.
     pub layers: [usize; 2],
     pub texture: Image,
+    /// A file of several pictures (Dead or Alive 2's costumes: one a material): each picture, and each primitive's
+    /// picture and its indices' range (`[picture, start, end)`, in `indices`' order); both empty with one picture.
+    pub textures: Vec<Image>,
+    pub parts: Vec<[usize; 3]>,
     /// The texture's sampler asks for linear filtering (Tekken Tag's fighters: TEX1 0x61, 0x521CE0); else its texels
     /// are sharp.
     pub filtered: bool,
@@ -394,6 +398,8 @@ impl Character {
         let (mut vertices, mut particles) = (Vec::new(), Vec::new());
         // the opaque primitives, and the blended ones by kind: multiplying (`shade`), `additive`, ordinary
         let (mut indices, mut blended) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
+        // each primitive's picture, list (0 opaque, 1.. blended[k - 1]), start in it and count
+        let mut prims: Vec<[usize; 4]> = Vec::new();
         let mesh = if motions_only { None } else { Some(doc.meshes().next().context("no mesh")?) };
         for prim in mesh.iter().flat_map(|m| m.primitives()) {
             let r = prim.reader(get);
@@ -420,16 +426,26 @@ impl Character {
             if prim_indices.iter().any(|&i| i as usize >= pos.len()) {
                 bail!("an index past the vertices");
             }
-            let to = match (prim.material().alpha_mode(), prim.material().name()) {
-                (gltf::material::AlphaMode::Blend, Some("shade")) => &mut blended[0],
-                (gltf::material::AlphaMode::Blend, Some("additive")) => &mut blended[1],
-                (gltf::material::AlphaMode::Blend, _) => &mut blended[2],
-                _ => &mut indices,
+            let list = match (prim.material().alpha_mode(), prim.material().name()) {
+                (gltf::material::AlphaMode::Blend, Some("shade")) => 1,
+                (gltf::material::AlphaMode::Blend, Some("additive")) => 2,
+                (gltf::material::AlphaMode::Blend, _) => 3,
+                _ => 0,
             };
+            let to = if list == 0 { &mut indices } else { &mut blended[list - 1] };
+            let picture = prim.material().pbr_metallic_roughness().base_color_texture().map_or(0, |t| t.texture().source().index());
+            prims.push([picture, list, to.len(), prim_indices.len()]);
             to.extend(prim_indices.into_iter().map(|i| i + base));
         }
         let blend_from = indices.len();
         let layers = [blend_from + blended[0].len(), blend_from + blended[0].len() + blended[1].len()];
+        let parts: Vec<[usize; 3]> = if images.len() > 1 {
+            let at = [0, blend_from, layers[0], layers[1]];
+            prims.iter().map(|&[picture, list, start, n]| [picture, at[list] + start, at[list] + start + n]).collect()
+        } else {
+            Vec::new()
+        };
+        let textures = if images.len() > 1 { images.iter().map(to_image).collect::<Result<Vec<_>>>()? } else { Vec::new() };
         for b in &mut blended {
             indices.append(b);
         }
@@ -510,7 +526,30 @@ impl Character {
         let slots: Vec<[i32; 3]> = extras.as_ref().and_then(|e| serde_json::from_value(e["slots"].clone()).ok()).filter(|s: &Vec<[i32; 3]>| s.len() == 18).unwrap_or_default();
         let cloth: Vec<ClothNode> = extras.and_then(|e| serde_json::from_value(e["cloth"].clone()).ok()).unwrap_or_default();
         let cloth = cloth.into_iter().filter(|c| nodes.get(c.node).is_some_and(|n| n.parent.is_some())).collect();
-        Ok(Self { name, nodes, order, joints, inverse_bind, vertices, indices, blend_from, layers, texture, filtered, mark, wings, clips, clip_index, cloth, particles, follow, blades, slots })
+        Ok(Self {
+            name,
+            nodes,
+            order,
+            joints,
+            inverse_bind,
+            vertices,
+            indices,
+            blend_from,
+            layers,
+            texture,
+            textures,
+            parts,
+            filtered,
+            mark,
+            wings,
+            clips,
+            clip_index,
+            cloth,
+            particles,
+            follow,
+            blades,
+            slots,
+        })
     }
 
     /// The wings at their track's `frame` (clamped to its end): each wing node turned and scaled so in its parent, its
@@ -654,6 +693,8 @@ impl Character {
             blend_from: self.blend_from,
             layers: self.layers,
             texture: self.texture.clone(),
+            textures: self.textures.clone(),
+            parts: self.parts.clone(),
             filtered: self.filtered,
             mark: self.mark,
             wings: self.wings.clone(),
