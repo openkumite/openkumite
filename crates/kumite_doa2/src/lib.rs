@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// The pack's kind (its folder under packs/, its manifest's "pack"): ok_doa2_converter's `pack::KIND`.
 pub const KIND: &str = "doa2";
 /// The pack format this engine reads: ok_doa2_converter's `pack::FORMAT`.
-pub const FORMAT: i64 = 1;
+pub const FORMAT: i64 = 2;
 
 /// The pack's manifest (its game root's parent holds it; a folder given as the assets may hold it itself).
 pub fn manifest(root: &Path) -> Result<Value> {
@@ -55,7 +55,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kumite_doa2_setup_{}", std::process::id()));
         let root = dir.join("assets");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(dir.join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":["kas00","aya00"],"stages":["stage05"]}"#).unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"pack":"doa2","format":2,"fighters":["kas00","aya00"],"stages":["stage05"]}"#).unwrap();
         let s = setup(&root, ["kas00", "aya00"], "stage05").unwrap();
         assert_eq!(s.stage, root.join("models/stage/stage05.glb"));
         assert!(setup(&root, ["kas00", "zac00"], "stage05").is_err());
