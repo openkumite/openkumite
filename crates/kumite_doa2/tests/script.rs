@@ -55,13 +55,13 @@ fn the_motion_steps_do_what_the_game_does() {
 }
 
 /// The motion task 0x29AA40 (re/utrace.py at 0x29AA40 / 0x29A624 + 0x29A62C + 0x29B23C; seeds as above; re/chain.py
-/// calls 3260..3324 (pose blends) and 250..322 (op 0x4D's target pose); the whole runs of seeds 21, 31, 41 equal: 13498
+/// calls 3260..3324 (pose blends), 250..322 (op 0x4D's target pose) and 1480..1492 (the head's look kept); the whole runs of seeds 21, 31, 41 equal: 13498
 /// calls; DOA2_TRACE=<utrace file> checks another): the clock, the script, the motion's start and frames, the curves,
-/// the pose cache, blends and turns, the root's steps, the fixed stances, op 0x4D's target pose. Calls that reach the
-/// unported head look (0x295D1C) or between-frame poses (0x297D90) are skipped.
+/// the pose cache, blends and turns, the root's steps, the fixed stances, op 0x4D's target pose, the head's look kept.
+/// Calls that reach the unported between-frame poses (0x297D90) are skipped.
 #[test]
 fn the_motion_task_does_what_the_game_does() {
-    let skip = ["295d1c", "297d90"];
+    let skip = ["297d90"];
     if let Ok(f) = std::env::var("DOA2_TRACE") {
         let (run, _) = lockstep_skipping(&std::fs::read_to_string(f).unwrap(), motion::frame, &skip);
         eprintln!("{run} calls checked");
@@ -77,7 +77,7 @@ fn the_motion_task_does_what_the_game_does() {
 /// calls 600, 2606 (into [64E4E1] 3), 3210 (into 4), 3876 (out of it); the whole runs of seeds 21 and 31 equal: 10000
 /// calls; DOA2_TRACE=<utrace file> checks another): the position jump, the
 /// body's matrix, the limbs' ends on the ground, the pelvis and chest, the limbs' roots and IK bones, hit shape 15.
-/// The head's bones (1, 15, 16) are taken from the game's until 0x295A90 is ported.
+/// The head 0x295A90 too.
 #[test]
 fn the_skeleton_task_does_what_the_game_does() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
@@ -108,8 +108,7 @@ fn lockstep_skipping(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize
     lockstep_with(t, &|f: &mut Fight, d: [&Fighter; 2], c: &Common, _: &fields::Ram, p: usize| step(f, d, c, p), skip)
 }
 
-/// As lockstep_skipping, `step` given the unit's RAM too; the head's bones (1, 15, 16) and the head look's taken from
-/// the game's after the step (not ported yet).
+/// As lockstep_skipping, `step` given the unit's RAM too.
 type Step<'a> = dyn Fn(&mut Fight, [&Fighter; 2], &Common, &fields::Ram, usize) + 'a;
 fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
@@ -134,16 +133,19 @@ fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
         if u["callees"].as_array().is_some_and(|c| c.iter().any(|c| skip.contains(&c.as_str().unwrap_or("")))) {
             continue;
         }
-        let mut f = fight(&ram);
+        let code = d.each_ref().map(|d| d.look_code.len() as u32);
+        let mut f = fight(&ram, code);
         let mut out = fields::Ram(ram.0.clone());
         out.put(&u["out"]);
-        let want = fight(&out);
+        let want = fight(&out, code);
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common, &ram, u["a0"].as_u64().unwrap() as usize);
-        for (s, w) in f.sides.iter_mut().zip(&want.sides) {
-            for b in [1, 15, 16] {
-                s.sk.bones[b] = w.sk.bones[b];
-            }
+        if let Some(file) = std::env::var_os("DOA2_STILL") {
+            // our bones after each step, one JSON line ({"step", "p", "bones": 23 row-major 4x4}), for app --ee stills
+            let p = u["a0"].as_u64().unwrap() as usize;
+            let bones: Vec<Vec<f32>> = f.sides[p].sk.bones.iter().map(|m| m.0.concat()).collect();
+            let line = serde_json::json!({"step": u["step"], "p": p, "bones": bones}).to_string() + "\n";
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap(), line.as_bytes()).unwrap();
         }
         if f != want {
             if let Some(dir) = std::env::var_os("DOA2_DUMP") {
@@ -161,8 +163,8 @@ fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
     (run, changed)
 }
 
-/// commands::Fight with the script state the RAM holds.
-fn fight(r: &fields::Ram) -> Fight {
+/// commands::Fight with the script state the RAM holds (`code`: the players' look_code lengths).
+fn fight(r: &fields::Ram, code: [u32; 2]) -> Fight {
     let mut f = r.fight();
     (f.lang, f.f314, f.f35a, f.f35b) = (r.u8(0x491158), r.u8(0x64F314), r.u8(0x64F35A), r.u8(0x64F35B));
     (f.f0d2, f.e3c8, f.e4e2, f.e4e4) = (r.u8(0x64F0D2), r.u8(0x64E3C8), r.u8(0x64E4E2), r.u8(0x64E4E4));
@@ -205,21 +207,24 @@ fn fight(r: &fields::Ram) -> Fight {
         let sq = 0x531870 + 0x28 * p;
         (c.sn, c.sounds, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
         (c.e440, c.e590, c.e438, c.fcb0, c.fb10, c.x0818) = (h(0x64E440) as i16, h(0x64E590), b(0x64E438), b(0x64FCB0), b(0x64FB10), b(0x650818));
-        (c.x2fe38, c.x2fe3a, c.fx4c) = (r.u8(0x52FE38 + 0x1C * p), r.u8(0x52FE3A + 0x1C * p), r.u16(0x52FCDC + 0x60 * p));
+        (c.x2fe38, c.x2fe3a) = (r.u8(0x52FE38 + 0x1C * p), r.u8(0x52FE3A + 0x1C * p));
         (c.f0d8, c.f140, c.f148, c.f228, c.f238, c.f288, c.f2e0, c.f2e8) = (b(0x64F0D8), b(0x64F140), h(0x64F148), b(0x64F228), wf(0x64F238), b(0x64F288), h(0x64F2E0), b(0x64F2E8));
         (c.f308, c.f378, c.f3b0, c.f3b8, c.f3c0) = (b(0x64F308) as i8, b(0x64F378), h(0x64F3B0) as i16, h(0x64F3B8), h(0x64F3C0));
         c.f3d0 = wf(0x64F3D0);
         (c.m8, c.m10, c.m20, c.s4) = (mf(8), r.u32(m + 0x10) as i32, r.u16(m + 0x20) as i16, r.u32(sq + 4));
         (c.f120, c.f1f8, c.f1e0, c.f1e8, c.f248, c.f3c8, c.f1a8) = (h(0x64F120), h(0x64F1F8), wf(0x64F1E0), h(0x64F1E8), h(0x64F248), wf(0x64F3C8), w(0x64F1A8));
         s.mp = play(r, p);
-        s.sk = body(r, p);
+        s.sk = body(r, p, code);
     }
     (f.e4df, f.e312, f.e570, f.e574) = (r.u8(0x64E4DF), r.u8(0x64E312), f32::from_bits(r.u32(0x64E570)), f32::from_bits(r.u32(0x64E574)));
+    (f.ef62, f.e35b, f.e308, f.f0d1, f.ee3b) = (r.u8(0x64EF62), r.u8(0x64E35B), r.u8(0x64E308), r.u8(0x64F0D1) as i8, r.u8(0x64EE3B));
+    let f4 = |a: u32| f32::from_bits(r.u32(a));
+    f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     f
 }
 
 /// Player `p`'s skeleton (crate::skeleton::Body) as the RAM holds it.
-fn body(r: &fields::Ram, p: u32) -> skeleton::Body {
+fn body(r: &fields::Ram, p: u32, code: [u32; 2]) -> skeleton::Body {
     let f = |a: u32| f32::from_bits(r.u32(a));
     let v4 = |a: u32| [f(a), f(a + 4), f(a + 8), f(a + 12)];
     let mat = |a: u32| Mat([0, 0x10, 0x20, 0x30].map(|o| v4(a + o)));
@@ -262,6 +267,29 @@ fn body(r: &fields::Ram, p: u32) -> skeleton::Body {
         }),
         cap_radius: std::array::from_fn(|i| f(0x48BBB0 + 0x40 * p + 4 * i as u32)),
         x8f304: f(0x48F304 + 0x110 * p),
+        look: {
+            let a = 0x52FC90 + 0x60 * p;
+            skeleton::Look {
+                target: [f(a), f(a + 4), f(a + 8)],
+                dist: f(a + 0x10),
+                height: f(a + 0x14),
+                on: r.u32(a + 0x18) != 0,
+                // (offsets from the program's bytes, which end at the points +0x18)
+                pc: Some(r.u32(a + 0x1C)).filter(|&q| q != 0).map(|q| (q + code[p as usize]).wrapping_sub(r.u32(a + 0x18)) as u16),
+                src: [0x20, 0x28].map(|o| {
+                    let (m, q) = (r.u32(a + o), r.u32(a + o + 4));
+                    let k = [0, 0x48C3E0 + 0x40 * p, 0x48C4E0 + 0x5C0 * p, 0x48C520 + 0x5C0 * p, 0x48C560 + 0x5C0 * p, 0x48AE20].iter().position(|&x| x == m).map_or(0xFF, |k| k as u8);
+                    (k, Some(q).filter(|&q| q != 0).map(|q| (q.wrapping_sub(r.u32(a + 0x18)) / 12) as u16))
+                }),
+                time: f(a + 0x44),
+                dur: f(a + 0x48),
+                h4c: r.u16(a + 0x4C),
+                ang: std::array::from_fn(|i| r.u16(a + 0x30 + 2 * i as u32)),
+                kind: r.u8(a + 0x4E) as i8,
+                side: r.u8(a + 0x4F) as i8,
+                held: r.u8(a + 0x50),
+            }
+        },
     }
 }
 

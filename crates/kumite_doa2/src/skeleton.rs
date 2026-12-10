@@ -44,6 +44,32 @@ pub struct Body {
     pub cap_radius: [f32; 16],
     /// f32 [48F304 + 0x110p] (the tilt's side compares the pelvis's z axis's y with it)
     pub x8f304: f32,
+    /// 0x52FC90 + 0x60p: the head's look
+    pub look: Look,
+}
+
+/// The head's look record (0x60 bytes): the point looked at (+0), its distance (+0x10, at least 1), the eyes' height
+/// (+0x14), the move's look program (op 0x5A, 0x296A00: +0x18 the points (`on`: non-zero), +0x1C where it is (an
+/// offset in the fighter's look_code), the point it looks from and to (+0x20 / +0x28: a matrix (`src` .0: none, the
+/// root, bones 0, 1, 2, the camera's) and a point (.1: an index in look_points; None: the record's own)), +0x44 the
+/// time and +0x48 the frames of the step, +0x4C the move it is for), the angles +0x30.. (`ang`: the head's x2, z, x, y
+/// (+0x30..+0x36), the chest's x, y (+0x38, +0x3A), the eyes' x, y (+0x3C, +0x3E; +0x40, +0x42)), the kind (+0x4E,
+/// 0x295DA0), the side turned to (+0x4F: 1 / 2), +0x50 (1: held at a limit).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub target: [f32; 3],
+    pub dist: f32,
+    pub height: f32,
+    pub on: bool,
+    pub pc: Option<u16>,
+    pub src: [(u8, Option<u16>); 2],
+    pub time: f32,
+    pub dur: f32,
+    pub h4c: u16,
+    pub ang: [u16; 10],
+    pub kind: i8,
+    pub side: i8,
+    pub held: u8,
 }
 
 /// A limb's IK record (0x80 bytes): the end's distance from the root (+4) and its square (+8), the two bones' lengths
@@ -122,7 +148,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground, p: usize) 
         }
     }
     s.sk.root = m;
-    bones(f, c, g, p, m);
+    bones(f, d[p], c, g, p, m);
     if (1..=2).contains(&f.e4df) && f.e4e1 != 5 && f.e4e1 != 3 {
         let sk = &f.sides[p].sk;
         let mut m = sk.root;
@@ -226,7 +252,7 @@ fn story_hold(f: &Fight, p: usize) -> bool {
 /// 0x299E48: the pelvis (pose rotation C) and chest (A, at the bone offset 0) bones, the head (0x295A90), the tilt of
 /// the feet's ground, the limbs' roots (with the reference skeleton's turned along when a move's first frame turned
 /// the body, [64F110]), then the limbs' bones (0x29CED8).
-fn bones(f: &mut Fight, c: &Common, g: &Ground, p: usize, mut m: Mat) {
+fn bones(f: &mut Fight, d: &Fighter, c: &Common, g: &Ground, p: usize, mut m: Mat) {
     let (e4e1, e452) = (f.e4e1, f.e452);
     let s = &mut f.sides[p];
     let off = c.bones.get(usize::from(s.chr)).copied().unwrap_or_default();
@@ -243,7 +269,9 @@ fn bones(f: &mut Fight, c: &Common, g: &Ground, p: usize, mut m: Mat) {
     m.rot_y(rot[0][1]);
     m.rot_x(rot[0][0]);
     s.sk.bones[0] = m;
-    // shortcut: the head 0x295A90 (bone 1 and the eyes 15 / 16, the look record 0x52FC90) is not ported yet: next.
+    m.translate(off[1]);
+    head(f, d, c, p, m);
+    let s = &mut f.sides[p];
     let tilts = if e4e1 == 3 {
         s.sk.f118
     } else {
@@ -277,6 +305,459 @@ fn bones(f: &mut Fight, c: &Common, g: &Ground, p: usize, mut m: Mat) {
         }
     }
     ik(f, g, p);
+}
+
+/// 0x295A90: the head (bone 1) on the chest's matrix `m` moved to the neck, by the look's kind (0x295DA0): fixed angles
+/// (-1, 0x296080), the pose's (0 / 2, 0x296130) or turned to the point (1 / 3, 0x296308; 5 counts as 0, 4 as 3); then
+/// the eyes (0x297010).
+fn head(f: &mut Fight, d: &Fighter, c: &Common, p: usize, mut m: Mat) {
+    let kind = look_kind(f, p);
+    let s = &mut f.sides[p];
+    let k = if kind == -1 {
+        m.0[..3].copy_from_slice(&Mat::IDENTITY.0[..3]);
+        if s.sc.f2c0 != 0 {
+            m.scale([s.sc.f2c8, 1.0, s.sc.f2c8]);
+        }
+        let a = s.sk.look.ang.map(|a| i32::from(a as i16));
+        m.rot_y(a[3]);
+        m.rot_x(a[2]);
+        m.rot_z(a[1]);
+        m.rot_x(a[0]);
+        s.sk.bones[1] = m;
+        i32::from(s.sk.look.kind)
+    } else {
+        s.sk.look.kind = kind as i8;
+        let k = match kind {
+            5 => 0,
+            4 => 3,
+            k => k,
+        };
+        if k == 1 || k == 3 {
+            look_at(f, c, p, m);
+        } else {
+            follow(s, m);
+        }
+        k
+    };
+    eyes(f, d, c, p, k);
+}
+
+/// 0x295DA0: the look's kind: -1 at the K.O. ([64E4E1] 3) or paused; 0 (none) unless the fight is on ([64E4DF] 1 / 2,
+/// [64F0D1] >= 4); 4 / 5 in the fight's intro ([64E4E1] 0 with [64E308]: 5 in the modes 9, 0xD, 0xF, 0x12); else 3 (look
+/// at the foe) in neutral and the steps, the ducks 0xC6..0xC9, some moves, 2 (the pose's) otherwise; [64F398] 1 / 4
+/// force 3 / 0; +0x50 set by some.
+fn look_kind(f: &mut Fight, p: usize) -> i32 {
+    let (e4e1, e452, e4df, ef60, ef62, e35b, f0d1, e308, e2e2) = (f.e4e1, f.e452, f.e4df, f.ef60, f.ef62, f.e35b, f.f0d1, f.e308, f.e2e2);
+    let s = &mut f.sides[p];
+    let lk = &mut s.sk.look;
+    if e4e1 == 3 {
+        return -1;
+    }
+    if lk.kind == -1 {
+        return 0;
+    }
+    if e452 != 0 {
+        return -1;
+    }
+    if !(1..=2).contains(&e4df) {
+        return 0;
+    }
+    let action = s.action;
+    if ef60 != 0 {
+        if ef62 != 0 {
+            lk.held = 0;
+        } else if e35b == 0x2D || e35b == 0x33 {
+            return 2;
+        } else {
+            lk.held = 1;
+        }
+    } else {
+        lk.held = 0;
+    }
+    if f0d1 < 4 {
+        return 0;
+    }
+    if e4e1 == 0 && e308 != 0 {
+        return if [9, 0xD, 0xF, 0x12].contains(&e2e2) { 5 } else { 4 };
+    }
+    if lk.kind == 5 {
+        return 0;
+    }
+    let mut k = 2;
+    match s.state {
+        0 => {
+            let a = action;
+            if a == 0 || a == 0xA || a == 0x14 || (0xC6..0xCA).contains(&a) {
+                k = 3;
+            } else if a < 0x12 && a != 5 && a != 6 {
+                if e4e1 != 4 || a != 0xD {
+                    k = 3;
+                }
+            } else if (s.chr == 0xD && a == 0xE7) || (s.chr == 7 && (0xE4..0xF5).contains(&a) && a != 0xED) {
+                k = 3;
+            } else if (0x15..0x30).contains(&a) {
+                (k, lk.held) = (3, 1);
+            }
+        }
+        0xD => {
+            let a = action;
+            if (0x12..0x14).contains(&a) || (s.chr == 7 && a == 0xEC && e4e1 != 4) {
+                (k, lk.held) = (3, 1);
+            } else if s.chr == 7 && (a == 0xF5 || (a == 0xEB && e4e1 != 4)) {
+                k = 3;
+            } else if e4e1 == 4 {
+                k = 0;
+            }
+        }
+        _ => {}
+    }
+    match s.sc.f398 as i8 {
+        1 => k = 3,
+        4 => k = 0,
+        _ => {}
+    }
+    if s.sc.f3a0 != 0 {
+        lk.held = 1;
+    }
+    k
+}
+
+/// 0x296130: the head at the pose's rotation B; its angles kept (as the chest's), the side it is turned to.
+fn follow(s: &mut crate::commands::Side, mut m: Mat) {
+    let rot = s.mp.poses[usize::from(s.mp.cur)].rot[1];
+    m.rot_z(rot[2]);
+    m.rot_y(rot[1]);
+    m.rot_x(rot[0]);
+    s.sk.bones[1] = m;
+    let b = &m.0;
+    let (mut z, mut y) = (i32::from(atan2(b[0][1], b[1][1])), i32::from(atan2(b[2][0], b[2][2])));
+    let h = (b[2][0] * b[2][0] + b[2][2] * b[2][2]).abs().sqrt();
+    let mut x = i32::from(atan2(-b[2][1], h));
+    if b[1][1] < 0.0 {
+        (x, y, z) = (0x8000 - x, y + 0x8000, z + 0x8000);
+    }
+    let lk = &mut s.sk.look;
+    let ch = &s.sk.bones[0].0;
+    (lk.ang[3], lk.ang[2], lk.ang[1], lk.ang[0]) = (y as u16, x as u16, z as u16, 0);
+    (lk.ang[4], lk.ang[5]) = (atan2(-ch[2][1], ch[1][1]), atan2(-ch[0][2], ch[0][0]));
+    let d = (y - i32::from(lk.ang[5] as i16)) & 0xFFFF;
+    lk.side = 0;
+    if ((d - 0x2AAA) as u32) < 0x4001 {
+        lk.side = 1;
+    }
+    if ((d - 0x9555) as u32) < 0x4001 {
+        lk.side = 2;
+    }
+    if (d - 0x6AAA) as u32 > 0x2AAB {
+        return;
+    }
+    lk.side = if s.b3a != 0 { 1 } else { 2 };
+}
+
+/// A signed s16 angle of a u16.
+fn s16(a: u16) -> i32 {
+    i32::from(a as i16)
+}
+
+/// Integer division truncating like the game's (x + 2^k - 1 when negative, then shifted).
+fn div_pow2(x: i32, k: u32) -> i32 {
+    (if x < 0 { x + (1 << k) - 1 } else { x }) >> k
+}
+
+/// 0x296308: the head turned to the look's point (from the neck point `m` moves (0, height, 0) to), relative to the
+/// chest, kept out of the back (+0x4F: the side it went round), offset and held within the character's limits
+/// (0x52FAF8 records: [64E440] mirrors the yaw), a roll and a lean by the yaw; then eased: the pitch an 8th and the yaw
+/// a quarter / 8th of the way a frame (capped), the roll a quarter, the lean a half.
+fn look_at(f: &mut Fight, c: &Common, p: usize, mut m: Mat) {
+    let (ef60, ef62, e35b) = (f.ef60, f.ef62, f.e35b);
+    let s = &mut f.sides[p];
+    let head = c.head.get(usize::from(s.chr)).copied().unwrap_or_default();
+    let lim = if ef60 != 0 && ef62 == 0 && e35b == 0x28 {
+        c.look_limits_ef60
+    } else if s.chr == 7 && ((s.state == 0 && (0xE4..0xF2).contains(&s.action) && s.action != 0xED) || (s.state == 0xD && s.action == 0xF5)) {
+        head.limits[2]
+    } else {
+        head.limits[usize::from(s.b34 != 0)]
+    }
+    .map(|v| v as u16);
+    let lk = &mut s.sk.look;
+    let pt = m.apply([0.0, lk.height, 0.0], 1.0);
+    let (dx, dz) = (lk.target[0] - pt[0], lk.target[2] - pt[2]);
+    let h = (dx * dx + dz * dz).abs().sqrt();
+    let mut yaw = i32::from(atan2(dx, dz));
+    let mut pitch = i32::from(atan2(-(lk.target[1] - pt[1]), h));
+    let ch = &s.sk.bones[0].0;
+    let (cx, cy) = (i32::from(atan2(-ch[2][1], ch[1][1])), i32::from(atan2(-ch[0][2], ch[0][0])));
+    pitch = (pitch - cx) & 0xFFFF;
+    yaw = (yaw - cy) & 0xFFFF;
+    if ((yaw - 0x6AAA) as u32) < 0x2AAC {
+        yaw = match lk.side {
+            1 => 0x6AAA,
+            2 => 0x9555,
+            _ if s.b3a != 0 => {
+                lk.side = 1;
+                0x6AAA
+            }
+            _ => {
+                lk.side = 2;
+                0x9555
+            }
+        };
+    } else if ((yaw - 0x2AAA) as u32) < 0x4001 {
+        if lk.side == 2 {
+            (lk.side, yaw) = (0, 0);
+        } else {
+            lk.side = 1;
+        }
+    } else if ((yaw - 0x9555) as u32) < 0x4001 {
+        if lk.side == 1 {
+            (lk.side, yaw) = (0, 0);
+        } else {
+            lk.side = 2;
+        }
+    } else {
+        lk.side = 0;
+    }
+    let one = s.sc.e440 == 1;
+    pitch = (pitch + i32::from(lim[4])) & 0xFFFF;
+    yaw = (if one { yaw + i32::from(lim[5]) } else { yaw - i32::from(lim[5]) }) & 0xFFFF;
+    if yaw <= 0x7FFF {
+        let l = if one { i32::from(lim[2]) } else { 0x10000 - i32::from(lim[3]) };
+        if l < yaw {
+            (yaw, lk.held) = (l, 1);
+        }
+    } else {
+        let l = if one { i32::from(lim[3]) } else { 0x10000 - i32::from(lim[2]) };
+        if yaw < l {
+            (yaw, lk.held) = (l, 1);
+        }
+    }
+    if pitch > 0x7FFF {
+        if pitch < i32::from(lim[0]) {
+            (pitch, lk.held) = (i32::from(lim[0]), 1);
+        }
+    } else if i32::from(lim[1]) < pitch {
+        (pitch, lk.held) = (i32::from(lim[1]), 1);
+    }
+    let y = if yaw > 0x8000 { yaw - 0x10000 } else { yaw };
+    let roll = div_pow2(y.wrapping_mul(s16(lim[7])), 8);
+    let lean = div_pow2(y.abs().wrapping_mul(s16(lim[6])), 8);
+    let a = &mut lk.ang;
+    let (h36, h3a) = (a[3], a[5]);
+    match lk.held as i8 {
+        0 => {
+            pitch = (pitch + cx - s16(a[2])) & 0xFFFF;
+            yaw = (yaw + cy - s16(a[3])) & 0xFFFF;
+        }
+        1 => {
+            pitch = (pitch - (s16(a[2]) - s16(a[4]))) & 0xFFFF;
+            yaw = (yaw - (s16(a[3]) - s16(h3a))) & 0xFFFF;
+        }
+        _ => {}
+    }
+    pitch = if pitch <= 0x7FFF { (pitch >> 3).min(0x2D7 + 1) } else { div_pow2(pitch - 0x10000, 3).max(-0x2D8) };
+    yaw = if ((s16(h36) - s16(h3a)) & 0xFFFF) > 0x7FFF {
+        if yaw <= 0x7FFF {
+            (yaw >> 2).min(0x888)
+        } else {
+            div_pow2(yaw - 0x10000, 3).max(-0x444)
+        }
+    } else if yaw <= 0x7FFF {
+        (yaw >> 3).min(0x444)
+    } else {
+        div_pow2(yaw - 0x10000, 2).max(-0x888)
+    };
+    match lk.held as i8 {
+        0 => {
+            (pitch, yaw) = ((pitch + s16(a[2])) & 0xFFFF, (yaw + s16(h36)) & 0xFFFF);
+            (a[2], a[3]) = (pitch as u16, yaw as u16);
+        }
+        1 => {
+            pitch = (pitch + cx + (s16(a[2]) - s16(a[4]))) & 0xFFFF;
+            yaw = (yaw + cy + (s16(h36) - s16(h3a))) & 0xFFFF;
+            (a[2], a[3]) = (pitch as u16, yaw as u16);
+        }
+        _ => {}
+    }
+    let mut r = (roll - s16(a[1])) & 0xFFFF;
+    let mut l = (lean - s16(a[0])) & 0xFFFF;
+    r = if r <= 0x7FFF { (r >> 2).min(0x2D8) } else { div_pow2(r - 0x10000, 2).max(-0x2D8) };
+    l = if l <= 0x7FFF { (l >> 1).min(0xB6) } else { div_pow2(l - 0x10000, 1).max(-0xB6) };
+    r = (r + s16(a[1])) & 0xFFFF;
+    l = (l + s16(a[0])) & 0xFFFF;
+    (a[4], a[1], a[0], a[5]) = (cx as u16, r as u16, l as u16, cy as u16);
+    m.0[..3].copy_from_slice(&Mat::IDENTITY.0[..3]);
+    m.rot_y(yaw);
+    m.rot_x(pitch);
+    m.rot_z(r);
+    m.rot_x(l);
+    s.sk.bones[1] = m;
+}
+
+/// 0x297010: the look's point kept at least 1 away from the head; the eyes (bones 15, 16 at their offsets on the head)
+/// turned to it in kinds 2 / 3 (or with a script's look), within the character's eye polygon (the right eye mirrored).
+fn eyes(f: &mut Fight, d: &Fighter, c: &Common, p: usize, kind: i32) {
+    let (ef60, ef62, ee3b, points, e452, e3cc) = (f.ef60, f.ef62, f.ee3b, f.x4f1b90, f.e452, f.e3cc);
+    let s = &mut f.sides[p];
+    let chr = usize::from(s.chr);
+    let (off, poly) = (c.bones.get(chr).copied().unwrap_or_default(), c.head.get(chr).copied().unwrap_or_default().eyes);
+    let lk = &mut s.sk.look;
+    let hd = s.sk.bones[1];
+    let v = [lk.target[0] - hd.0[3][0], lk.target[1] - hd.0[3][1], lk.target[2] - hd.0[3][2]];
+    let len = ((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).abs().sqrt();
+    if len != 0.0 {
+        if 1.0 < len {
+            lk.dist = len;
+        } else {
+            let k = 1.0 / len;
+            lk.dist = 1.0;
+            lk.target = [hd.0[3][0] + v[0] * k, hd.0[3][1] + v[1] * k, hd.0[3][2] + v[2] * k];
+        }
+    }
+    let mut mode = kind;
+    if ef60 != 0 && ef62 == 0 {
+        mode &= !2;
+        if ee3b & (1 << p) != 0 {
+            mode |= 2;
+            lk.target = points[p];
+        }
+    }
+    if lk.on {
+        mode |= 2;
+        if lk.h4c != s.b2c {
+            lk.on = false;
+        } else if e452 == 0 {
+            look_program(s, d, e3cc);
+        }
+    }
+    let mode = mode - 2;
+    for (bone, first) in [(15, true), (16, false)] {
+        let mut m = hd;
+        m.translate(off[bone]);
+        s.sk.bones[bone] = m;
+        if mode as u32 >= 2 {
+            continue;
+        }
+        let lk = &mut s.sk.look;
+        let t = m.0[3];
+        let v = hd.transpose().apply([lk.target[0] - t[0], lk.target[1] - t[1], lk.target[2] - t[2]], 0.0);
+        let mut yaw = i32::from(atan2(v[0], v[2]));
+        let h = (v[0] * v[0] + v[2] * v[2]).abs().sqrt();
+        let mut pitch = i32::from(atan2(-v[1], h));
+        if yaw > 0x8000 {
+            yaw -= 0x10000;
+        }
+        if pitch > 0x8000 {
+            pitch -= 0x10000;
+        }
+        if !first && s16(lk.ang[7]) < -0x71C && yaw >= 0xE39 {
+            yaw = s16(lk.ang[7]);
+        }
+        let mut t0 = 0x400;
+        for e in poly.windows(2) {
+            let ([x0, y0], [x1, y1]) = (e[0].map(i32::from), e[1].map(i32::from));
+            let (mut dy, mut y) = (y0 - y1, y0);
+            let dx = x0 - x1;
+            if !first {
+                (dy, y) = (-dy, -y);
+            }
+            let den = div_pow2(dx.wrapping_mul(yaw).wrapping_sub(dy.wrapping_mul(pitch)), 10);
+            if den != 0 {
+                let t = dx.wrapping_mul(y).wrapping_sub(dy.wrapping_mul(x0)).wrapping_div(den);
+                if ((t - 1) as u32) < 0x3FF && t < t0 {
+                    t0 = t;
+                }
+            }
+        }
+        if ((t0 - 1) as u32) < 0x3FF {
+            (pitch, yaw) = (div_pow2(pitch.wrapping_mul(t0), 10), div_pow2(yaw.wrapping_mul(t0), 10));
+        }
+        let at = if first { 6 } else { 8 };
+        (lk.ang[at], lk.ang[at + 1]) = (pitch as u16, yaw as u16);
+        let mut m = s.sk.bones[bone];
+        m.rot_y(yaw);
+        m.rot_x(pitch);
+        s.sk.bones[bone] = m;
+    }
+}
+
+/// 0x296B20 (the move unchanged, 0x296BB8 / 0x296E38): the look program's step: when its frames are up the next point
+/// (op 1 n: wait n frames; 0: the end; 0x10 / any: from point; 0x11 n: on to point over n frames; the point 0x80 + k,
+/// i: point i on matrix k), the point looked at then (between the two by the time), the time on by [64E3CC].
+fn look_program(s: &mut crate::commands::Side, d: &Fighter, e3cc: f32) {
+    let lk = &mut s.sk.look;
+    if let Some(mut pc) = lk.pc.filter(|_| lk.dur <= lk.time) {
+        (lk.time, lk.dur) = (0.0, 0.0);
+        if lk.src[1].1.is_some() {
+            lk.src[0] = lk.src[1];
+        }
+        lk.src[1] = (0, None);
+        let at = |i: u16| d.look_code.get(usize::from(i)).copied();
+        while lk.dur == 0.0 {
+            let Some(op) = at(pc) else {
+                // (past the bytes: ended, as no program does)
+                (lk.dur, lk.pc) = (1.0, None);
+                break;
+            };
+            let to = match op {
+                0 => {
+                    (lk.dur, lk.pc) = (1.0, None);
+                    break;
+                }
+                1 => {
+                    lk.dur = f32::from(at(pc + 1).unwrap_or(0));
+                    pc += 2;
+                    lk.pc = Some(pc);
+                    continue;
+                }
+                0x11 => {
+                    lk.dur = f32::from(at(pc + 1).unwrap_or(0));
+                    pc += 2;
+                    1
+                }
+                _ => {
+                    pc += 1;
+                    0
+                }
+            };
+            // 0x296D38: (the game reads on with a kind past 0x85; no program has one)
+            let (k, i) = (at(pc).unwrap_or(0).wrapping_sub(0x80), at(pc + 1).unwrap_or(0));
+            if k < 6 {
+                lk.src[to].0 = k;
+                pc += 2;
+            }
+            lk.src[to].1 = Some(u16::from(i));
+            lk.pc = Some(pc);
+        }
+    }
+    // 0x296E38 / 0x296F18
+    let mirror = s.sc.e440 == -1;
+    let bones = &s.sk;
+    let point = |(k, i): (u8, Option<u16>), target: [f32; 3]| {
+        let v = i.map_or(target, |i| d.look_points.get(usize::from(i)).copied().unwrap_or_default());
+        let m = match k {
+            1 => bones.root,
+            2..=4 => bones.bones[usize::from(k) - 2],
+            // shortcut: the camera's matrix 0x48AE20 (kind 5, inverted) is not in the simulation: the point as is
+            _ => return v,
+        };
+        let r = m.apply([if mirror { -v[0] } else { v[0] }, v[1], v[2]], 1.0);
+        [r[0], r[1], r[2]]
+    };
+    let lk = &s.sk.look;
+    let a = point(lk.src[0], lk.target);
+    let target = if lk.src[1].1.is_some() {
+        let b = point(lk.src[1], lk.target);
+        let t = lk.time / (lk.dur + 1.0);
+        std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t)
+    } else {
+        a
+    };
+    let lk = &mut s.sk.look;
+    lk.target = target;
+    if lk.pc.is_some() {
+        lk.time += e3cc;
+    }
 }
 
 /// The tilt of 0x299E48: the ground's heights under the head and the pelvis (their bones' origins) give a tilt about

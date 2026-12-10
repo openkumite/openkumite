@@ -128,10 +128,9 @@ pub struct Script {
     pub fcb0: u8,
     pub fb10: u8,
     pub x0818: u8,
-    /// 0x52FE20 + 0x1C p +0x18 / +0x1A (op 0x57), 0x52FC90 + 0x60 p +0x4C (op 0x5A: the move)
+    /// 0x52FE20 + 0x1C p +0x18 / +0x1A (op 0x57)
     pub x2fe38: u8,
     pub x2fe3a: u8,
-    pub fx4c: u16,
     /// the motion set's (crate::motion): [64F0D8 + p] (1 once 0x294258 ran since the set), [64F140 + p] / [64F148 + 2p]
     /// (Kasumi's move 0x101 turned around: the foe's +0x18), [64F228 + p] [64F220]'s before, f32 [64F238 + 4p] (the
     /// guard turn's fraction of a step),
@@ -449,9 +448,15 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             }
             0x59 => s.sc.f360 = w1 as u16,
             0x5A => {
-                // 0x296A00; shortcut: the record's bin [23] pointers +0x18 / +0x1C are not kept (nothing ported reads them)
+                // 0x296A00: the look's program w1 (bin [23]) for this move
+                let lk = &mut s.sk.look;
+                (lk.on, lk.pc, lk.time, lk.dur) = (false, None, 0.0, 0.0);
                 if w1 > 0 {
-                    s.sc.fx4c = s.b2c;
+                    lk.h4c = s.b2c;
+                    if !d[p].look_programs.is_empty() {
+                        lk.on = true;
+                        lk.pc = d[p].look_programs.get(w1 as usize - 1).copied().flatten();
+                    }
                 }
             }
             0x5B => s.sc.f3a0 = w1 as u8,

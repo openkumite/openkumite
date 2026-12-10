@@ -386,6 +386,14 @@ pub struct Fight {
     pub e312: u8,
     pub e570: f32,
     pub e574: f32,
+    /// the head's (crate::skeleton): [64EF62], [64E35B], [64E308] (the intro), s8 [64F0D1] (the look from 4), [64EE3B]
+    /// (bit p: player p's eyes on 0x4F1B90 + 12p)
+    pub ef62: u8,
+    pub e35b: u8,
+    pub e308: u8,
+    pub f0d1: i8,
+    pub ee3b: u8,
+    pub x4f1b90: [[f32; 3]; 2],
 }
 
 /// No action ([64DC28] when nothing matched).

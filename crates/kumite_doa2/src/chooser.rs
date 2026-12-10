@@ -41,8 +41,41 @@ pub struct Fighter {
     /// bin [16] the hit spheres (x, y, z, radius), bin [14] the capsules (x, y, z, x2, y2, z2, radius) (0x292440)
     pub spheres: Vec<[f32; 4]>,
     pub capsules: Vec<[f32; 7]>,
+    /// bin [23] the head's look programs (0x296A00, 0x296BB8): the bytes, program n's offset in them ([n - 1]; None:
+    /// none), the points they look at
+    pub look_code: Vec<u8>,
+    pub look_programs: Vec<Option<u16>>,
+    pub look_points: Vec<[f32; 3]>,
     /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
     pub mot: crate::mot::Mot,
+}
+
+/// A character's head tables (0x52FAF8 + 16 chr): its look limits (3 records: the usual, with +0x34, Hitomi's
+/// special moves'; s16 pitch min / max, yaw max / min, pitch / yaw offsets, lean / roll per yaw, 0x296308), its eyes'
+/// limit polygon (9 points, 0x297010) and f32 +0xC.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Head {
+    pub limits: [[i16; 8]; 3],
+    pub eyes: [[i16; 2]; 9],
+    pub k: f32,
+}
+
+fn i16s(v: &Value) -> Option<Vec<i16>> {
+    v.as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect()
+}
+
+impl Head {
+    fn from_json(v: &Value) -> Option<Head> {
+        if v.is_null() {
+            return Some(Head::default());
+        }
+        let eyes = i16s(&v["eyes"])?;
+        Some(Head {
+            limits: v["limits"].as_array()?.iter().map(|l| i16s(l)?.try_into().ok()).collect::<Option<Vec<_>>>()?.try_into().ok()?,
+            eyes: std::array::from_fn(|i| [eyes.get(2 * i).copied().unwrap_or(0), eyes.get(2 * i + 1).copied().unwrap_or(0)]),
+            k: v["k"].as_f64()? as f32,
+        })
+    }
 }
 
 /// A list of lists of `N` floats.
@@ -89,6 +122,13 @@ impl Fighter {
             hit_parts: triples(&v["hit_parts"])?,
             spheres: float_lists(&v["spheres"])?,
             capsules: float_lists(&v["capsules"])?,
+            look_code: if v["look"].is_null() { Vec::new() } else { bytes(&v["look"]["code"])? },
+            look_programs: if v["look"].is_null() {
+                Vec::new()
+            } else {
+                v["look"]["programs"].as_array()?.iter().map(|x| if x.is_null() { Some(None) } else { Some(Some(u16::try_from(x.as_u64()?).ok()?)) }).collect::<Option<_>>()?
+            },
+            look_points: if v["look"].is_null() { Vec::new() } else { float_lists(&v["look"]["points"])? },
             mot: Default::default(),
         })
     }
@@ -200,6 +240,9 @@ pub struct Common {
     pub script: ScriptTables,
     /// 0x52ED40: per character the 23 bone offsets (x, y, z) the skeleton task builds the bones with (none: 0)
     pub bones: Vec<[[f32; 3]; 23]>,
+    /// 0x52FAF8: per character the head's look limits and eye polygon; 0x52F980 the look limits when [64EF60]
+    pub head: Vec<Head>,
+    pub look_limits_ef60: [i16; 8],
     /// motion/comon.mot: the motions >= 0x2000 and those of the moves >= 0x2000 (loaded apart from the JSON)
     pub mot: crate::mot::Mot,
 }
@@ -296,6 +339,8 @@ impl Common {
             scripts: scripts(&v["scripts"])?,
             script: ScriptTables::from_json(&v["script"])?,
             bones: v["skeleton"]["offsets"].as_array()?.iter().map(|o| if o.is_null() { Some([[0.0; 3]; 23]) } else { float_lists(o)?.try_into().ok() }).collect::<Option<_>>()?,
+            head: v["skeleton"]["head"].as_array()?.iter().map(Head::from_json).collect::<Option<_>>()?,
+            look_limits_ef60: i16s(&v["skeleton"]["look_limits_ef60"])?.try_into().ok()?,
             mot: Default::default(),
         })
     }

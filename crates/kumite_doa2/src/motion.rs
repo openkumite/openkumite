@@ -972,7 +972,13 @@ fn slow(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
         }
         (q.rot[2][1], q.rot[2][2]) = (q.rot[2][1].wrapping_add(0x8000), q.rot[2][2].wrapping_neg());
     }
-    // shortcut: 0x295C58 (the head looks at the foe by the bone matrices) is not ported yet; lockstep skips it
+    // 0x295C58: a head that looked (kind 1 / 3) keeps the angles it has on the chest (last frame's bones) as rotation B
+    let lk = s.sk.look.kind;
+    if sc.f398 as i8 != 3 && !(s.action == 0x8D && s.state == 3 && s.chr == 5) && (lk == 1 || lk == 3) {
+        let m = s.sk.bones[1].mul(&s.sk.bones[0].transpose()).0;
+        let h = (m[1][2] * m[1][2] + m[2][2] * m[2][2]).abs().sqrt();
+        q.rot[1] = [atan2(m[1][2], m[2][2]), atan2(-m[0][2], h), atan2(m[0][1], m[0][0])].map(i32::from);
+    }
     (q.root[0], q.root[2]) = (0.0, 0.0);
     let k = usize::from(mp.slots[1]);
     let t = i32::from(sc.f1e8 as i16);
