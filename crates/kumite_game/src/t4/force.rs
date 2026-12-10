@@ -563,7 +563,7 @@ impl T4Fight {
             // on toward it rather than toward the fallen)
             if !f.boss {
                 let p = f.melee.actors[f.lead()].hips;
-                let near = (2..f.melee.actors.len()).any(|k| {
+                let near = (2..2 + RECORDS).any(|k| {
                     f.melee.standing(k) && {
                         let q = f.melee.actors[k].hips;
                         flat2(q[0] - p[0], q[2] - p[2]) < 3000.0 * 3000.0
