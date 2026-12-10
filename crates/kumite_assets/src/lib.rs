@@ -748,8 +748,8 @@ pub struct Mesh {
     /// A Tekken 4 node's a breakable object's script shows or hides: its id (node extras `ps2_brk`; drawn while
     /// `kumite_sim::breaks::Breaks::shown`).
     pub brk: Option<u32>,
-    /// A Tekken 4 mask's or the pass reading its alpha: its first batch's place in the arena's draw (primitive extras
-    /// `ps2_order`).
+    /// A Tekken 4 mask's, the pass reading its alpha's or a batch at Z 0's: its first batch's place in the arena's draw
+    /// (primitive extras `ps2_order`).
     pub order: Option<u32>,
 }
 
@@ -1589,6 +1589,16 @@ impl Stage {
                 st.textures.push(copy);
                 copies.insert(m.texture, st.textures.len() - 1);
                 m.texture = st.textures.len() - 1;
+            }
+            // (the batches at Z 0 in the PS2's draw order, `ps2_order`: later ones cover earlier ones, Underground's
+            // stands its far city)
+            let at: Vec<usize> = (0..st.sky.len()).filter(|&i| st.sky.get(i).is_some_and(|m| matches!(m.blend, 7 | 21..=23))).collect();
+            let mut under: Vec<Mesh> = at.iter().filter_map(|&i| st.sky.get_mut(i).map(std::mem::take)).collect();
+            under.sort_by_key(|m| m.order.unwrap_or(u32::MAX));
+            for (&i, m) in at.iter().zip(under) {
+                if let Some(s) = st.sky.get_mut(i) {
+                    *s = m;
+                }
             }
             // (the pieces not ground: shown as ghosts, a shadow's depth on them would hide the fighters)
             let pieces = split_pieces(&mut st.sky);

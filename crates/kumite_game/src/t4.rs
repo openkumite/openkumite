@@ -414,13 +414,12 @@ impl T4Fight {
         };
         let a = one(ids[0], buttons[0])?;
         let b = one(ids[1], buttons[1])?;
-        // (the water's surface is drawn, not stood on: the feet go through it to the floor, 0x18AC68's flag 1)
+        // (the water's surface is drawn, not stood on: the feet go through it to the floor, 0x18AC68's flag 1; none of
+        // what is drawn in the water: Jungle's waves 10..70 mm over its water's 160, its bed under P2's floor, the PS2
+        // standing both on theirs, GS dump t4fx23)
         let ground = match &floor {
             Some(fl) if !fl.water.is_empty() => {
-                let dry = |t: &&[Vec3; 3]| {
-                    let c = (t[0] + t[1] + t[2]) * (crate::UNITS / 3.0);
-                    fl.water(c).is_none_or(|w| (c.y - w).abs() > 5.0)
-                };
+                let dry = |t: &&[Vec3; 3]| fl.water((t[0] + t[1] + t[2]) * (crate::UNITS / 3.0)).is_none();
                 Arc::new(ground.as_chunks::<3>().0.iter().filter(dry).flatten().copied().collect())
             }
             _ => ground,
