@@ -101,6 +101,12 @@ pub struct Side {
     pub b4a: u8,
     /// +0x20
     pub health: u16,
+    /// +0x26 (0x202BF8: the down timer after states 9..11)
+    pub b26: u16,
+    /// [64DD40 + 2 side] the action before (the down timers' key)
+    pub gd40: u16,
+    /// [64FB90 + side] (1: a down lasts 60 frames longer)
+    pub fb90: u8,
     /// +1 the character (char_index: 5 Kasumi, 6 Gen Fu, ...), +2
     pub chr: u8,
     pub b2: u8,
@@ -190,6 +196,9 @@ pub struct Fight {
     /// [64DC28] the action the chooser picked (NONE)
     pub action: u16,
     pub x5b1a10: u8,
+    /// [64EF60], [64DB90]: when either is set the wake-ups ignore the side switch (0x2032E8)
+    pub ef60: u8,
+    pub db90: u32,
 }
 
 /// No action ([64DC28] when nothing matched).

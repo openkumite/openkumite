@@ -14,13 +14,25 @@ pub struct Fighter {
     pub commands: Vec<Vec<Vec<u8>>>,
     /// per action its input mode (the action record's byte 3)
     pub modes: Vec<u8>,
+    /// the down timers 0x202BF8 reads: (action, frames) of bin sections [25] (own), [26] (the foe's, by its throw),
+    /// [29] (the foe's, added)
+    pub down_time: Vec<(u16, u16)>,
+    pub down_time_thrown: Vec<(u16, u16)>,
+    pub down_time_foe: Vec<(u16, u16)>,
 }
 
 impl Fighter {
     /// From the pack's `gameplay/<fighter>.json`; None when it is not that shape.
     pub fn from_json(v: &Value) -> Option<Fighter> {
         let modes = v["actions"].as_array()?.iter().map(|a| u8::try_from(a.get(2)?.as_u64()?).ok()).collect::<Option<_>>()?;
-        Some(Fighter { commands: commands::lists(&v["commands"])?, modes })
+        let pairs = |v: &Value| v.as_array()?.iter().map(|p| Some((*u16s(p)?.first()?, *u16s(p)?.get(1)?))).collect::<Option<Vec<_>>>();
+        Some(Fighter {
+            commands: commands::lists(&v["commands"])?,
+            modes,
+            down_time: pairs(&v["down_time"])?,
+            down_time_thrown: pairs(&v["down_time_thrown"])?,
+            down_time_foe: pairs(&v["down_time_foe"])?,
+        })
     }
 }
 
@@ -42,6 +54,8 @@ pub struct Common {
     pub step_turned: Vec<u16>,
     /// 0x3B52D8: per character the foe's moves (+0x50) 0x203408 looks for
     pub foe_moves: Vec<Vec<u16>>,
+    /// 0x3B5280: the wake-up actions by direction (x8), +0x35 (x4) and +0x37 (0x2032E8)
+    pub wake_ups: Vec<u16>,
 }
 
 fn u16s(v: &Value) -> Option<Vec<u16>> {
@@ -64,6 +78,7 @@ impl Common {
             step_actions: u16s(&fs["actions"])?,
             step_turned: u16s(&fs["actions_turned"])?,
             foe_moves: by_chr(&i["foe_moves_by_character"])?,
+            wake_ups: u16s(&i["wake_ups"])?,
         })
     }
 }
@@ -743,6 +758,167 @@ impl Ch<'_> {
         self.set(0xF);
     }
 
+    /// 0x20F508: input mode 0xC (down). Going down sets the timer (0x202BF8); while [64DCC8] is 0 it runs out
+    /// (0x20F878, taps speed it up) and opens the wake-ups ([64DCC8] 1 for [64DCC0] = 20 frames, not while the foe's
+    /// [64FC00] is 1); then a button picks sets 0xB..0xE by +0x35 / +0x37, or with the held direction a wake-up
+    /// (0x2032E8), and when [64DCC0] runs out the newest entry's direction picks one.
+    fn down(&mut self) {
+        let s = self.s();
+        if s.state != s.gd30 {
+            self.down_timer();
+            let m = self.me();
+            (m.gf8, m.gc00) = (0, 180);
+        }
+        match self.s().gcc8 {
+            0 => {
+                self.down_count();
+                if self.s().gcb8 <= 0 && self.f.sides[self.side ^ 1].fc00 != 1 {
+                    let m = self.me();
+                    (m.gcc8, m.gcc0) = (1, 20);
+                }
+            }
+            1 => {
+                if self.press(1) != 0 {
+                    let s = self.s();
+                    self.set(match (s.b35 != 0, s.b37 != 0) {
+                        (false, false) => 0xB,
+                        (false, true) => 0xC,
+                        (true, false) => 0xD,
+                        (true, true) => 0xE,
+                    });
+                }
+                self.pop();
+                if self.f.action != NONE {
+                    return;
+                }
+                let b = self.press(1) & 0xF;
+                if b != 0 {
+                    let d = self.wake_dir(self.held(1));
+                    let dir = if b & 1 == 0 {
+                        if d & 0x40 != 0 {
+                            1
+                        } else {
+                            d >> 7 << 1
+                        }
+                    } else if d & 0x40 != 0 {
+                        1
+                    } else if d & 0x80 != 0 {
+                        2
+                    } else if d & 0x20 != 0 {
+                        4
+                    } else if d & 0x10 != 0 {
+                        3
+                    } else {
+                        0
+                    };
+                    let a = self.wake_up(dir);
+                    self.me().next = a;
+                    return;
+                }
+                if self.f.e452 == 0 {
+                    let m = self.me();
+                    m.gcc0 = m.gcc0.wrapping_sub(1);
+                }
+                if self.s().gcc0 < 0 {
+                    // 0x20F770: the newest entry's direction
+                    let r = self.s().ring;
+                    let d = self.wake_dir(r.at[usize::from(r.newest & 15)].new);
+                    let a = self.wake_up(if d & 0x40 != 0 { 1 } else { d >> 7 << 1 });
+                    self.me().next = a;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The direction nibble of `v`, forward / back swapped when [64E45A] is not this side.
+    fn wake_dir(&self, v: u16) -> u16 {
+        let d = v & 0xF0;
+        if self.f.e45a == self.side as u8 {
+            d
+        } else {
+            d & 0x3F | (d & 0x80) >> 1 | (d & 0x40) << 1
+        }
+    }
+
+    /// 0x202BF8: the down timer [64DCB8] by the state before ([64DD30]): 9 +0x26 - 14 (at least 1; + 60 when
+    /// [64FB90] is 1); 10 / 11 +0x26 + the foe's [29] for the action before; 15 the foe's [26] for its throw; else my
+    /// [25] for the action before. Run out already: the wake-ups open.
+    fn down_timer(&mut self) {
+        let s = self.s();
+        let find = |l: &[(u16, u16)], k: u16| l.iter().find(|p| p.0 == k).map_or(0, |p| p.1);
+        let (mine, foe) = (self.d[self.side], self.d[self.side ^ 1]);
+        let t = match s.gd30 {
+            9 => {
+                let mut t = s.b26.wrapping_sub(14);
+                if t as i16 <= 0 {
+                    t = 1;
+                }
+                if s.fb90 == 1 {
+                    t = t.wrapping_add(60);
+                }
+                t
+            }
+            10 | 11 => s.b26.wrapping_add(find(&foe.down_time_foe, s.gd40)),
+            15 => find(&foe.down_time_thrown, u16::from(s.gcd0)),
+            _ => find(&mine.down_time, s.gd40),
+        };
+        let m = self.me();
+        m.gcb8 = t as i16;
+        if m.gcb8 <= 0 {
+            (m.gcc8, m.gcc0) = (1, 20);
+        } else {
+            m.gcc8 = 0;
+        }
+    }
+
+    /// 0x20F878: a frame of the down timer [64DCB8]; [64DBF8] counts the input changes (each takes 4 frames off),
+    /// [64DC00] (180) ends it.
+    fn down_count(&mut self) {
+        let e452 = self.f.e452;
+        let r = self.s().ring;
+        let m = self.me();
+        if e452 == 0 {
+            m.gcb8 = m.gcb8.wrapping_sub(1);
+        }
+        if m.gf8 & i32::from(m.gcb8) == 0 {
+            m.gcb8 = 1;
+            if e452 == 0 {
+                m.gc00 = m.gc00.wrapping_sub(1);
+            }
+            if m.gc00 == 0 {
+                m.gcb8 = 0;
+            }
+        }
+        if r.at[usize::from(r.newest & 15)].frames == 1 {
+            m.gcb8 = m.gcb8.wrapping_sub(4);
+            m.gf8 = m.gf8.wrapping_add(1);
+        }
+        if m.gcb8 < 0 {
+            m.gcb8 = 0;
+        }
+    }
+
+    /// 0x2032E8: the wake-up action for direction `dir` (0 none, 1 forward, 2 back, 3 down, 4 up; 3 / 4 swap when
+    /// turned) by +0x35 and +0x37 (0x3B5280).
+    fn wake_up(&self, dir: u16) -> u16 {
+        let s = self.s();
+        let t = if self.f.ef60 != 0 || self.f.db90 != 0 { 0 } else { self.f.e45a ^ self.side as u8 };
+        let mut dir = usize::from(dir & 0xFF);
+        if i32::from(s.b3a) ^ i32::from(t) == 1 {
+            dir = match dir {
+                4 => 3,
+                3 => 4,
+                d => d,
+            };
+        }
+        let mut b37 = usize::from(s.b37);
+        if (2..=3).contains(&b37) && s.b3a == 1 {
+            b37 ^= 1;
+        }
+        self.c.wake_ups.get(dir * 8 + usize::from(s.b35) * 4 + b37).copied().unwrap_or(0)
+    }
+
     /// 0x203408: the foe's move +0x50 is in its character's list 0x3B52D8.
     fn foe_move_listed(&self) -> bool {
         let foe = self.f.sides[self.side ^ 1];
@@ -1011,9 +1187,7 @@ impl Ch<'_> {
                 }
             }
             0xA | 0xB => self.mode_ab(),
-            0xC => {
-                // shortcut: input mode 0xC (down: wake-ups, 0x20F508 with 0x202BF8 / 0x2032E8) is not ported yet
-            }
+            0xC => self.down(),
             0xD => {
                 if self.s().gc40 == 1 {
                     let a = self.s().action;

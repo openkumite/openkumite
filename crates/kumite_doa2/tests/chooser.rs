@@ -7,9 +7,9 @@ use kumite_doa2::chooser::{self, Common, Fighter};
 use kumite_doa2::commands::{Fight, Input, Ring, Side};
 use serde_json::Value;
 
-/// Callees not ported yet (the CPU, tag battles, the down state's wake-ups, Hitomi's and character 24's specials):
-/// calls that reach them are skipped.
-const UNPORTED: [&str; 7] = ["20e528", "20ed18", "20f508", "212c88", "212d60", "203c48", "20d9a0"];
+/// Callees not ported yet (the CPU, tag battles, Hitomi's and character 24's specials): calls that reach them are
+/// skipped.
+const UNPORTED: [&str; 5] = ["20e528", "20ed18", "212c88", "212d60", "203c48"];
 
 fn side(names: &[String], v: &[Value], ring: Ring) -> Side {
     let mut s = Side { ring, ..Side::default() };
@@ -19,6 +19,9 @@ fn side(names: &[String], v: &[Value], ring: Ring) -> Side {
             "chr" => s.chr = n as u8,
             "b2" => s.b2 = n as u8,
             "health" => s.health = n as u16,
+            "b26" => s.b26 = n as u16,
+            "gd40" => s.gd40 = n as u16,
+            "fb90" => s.fb90 = n as u8,
             "action" => s.action = n as u16,
             "next" => s.next = n as u16,
             "b32" => s.b32 = n as u8,
@@ -103,6 +106,8 @@ fn fight(names: &[String], v: &[Value], sides: [Side; 2]) -> Fight {
             "dbf4" => f.dbf4 = n as i32,
             "action" => f.action = n as u16,
             "x5b1a10" => f.x5b1a10 = n as u8,
+            "ef60" => f.ef60 = n as u8,
+            "db90" => f.db90 = n as u32,
             other => panic!("field {other}"),
         }
     }
