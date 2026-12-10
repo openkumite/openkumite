@@ -2,6 +2,7 @@
 //! ok_doa2_converter writes (kind [`KIND`], its `src/pack.rs`). Pure: no drawing, no sound, no clock.
 //! So far the pack and a fight's setup; the rules come with the fight data (the work's PLAN.md phases 3-5).
 
+pub mod chooser;
 pub mod commands;
 
 use anyhow::{bail, Context, Result};

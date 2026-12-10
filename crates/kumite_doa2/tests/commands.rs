@@ -49,10 +49,11 @@ fn the_matcher_picks_what_the_game_picks() {
                 gbe0: v[22] as u32,
                 queue: [v[23] as u16, v[24] as u16, v[25] as u16, v[26] as u16],
                 count: v[27] as i8,
+                ..Side::default()
             }
         };
         let s = c["sides"].as_array().unwrap();
-        let mut fight = Fight { sides: [side(&s[0]), side(&s[1])], c84: n(&c["c84"]) as u8, mode: n(&c["mode"]) as u8 };
+        let mut fight = Fight { sides: [side(&s[0]), side(&s[1])], c84: n(&c["c84"]) as u8, mode: n(&c["mode"]) as u8, ..Fight::default() };
         let (who, set) = (c["list"][0].as_str().unwrap(), n(&c["list"][1]) as usize);
         let mut action = n(&c["in"]) as u16;
         commands::run(&lists[who][set], &ring, &mut fight, n(&c["side"]) as usize, n(&c["from"]) as u8, &mut action);

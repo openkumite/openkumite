@@ -1,0 +1,1089 @@
+//! The set chooser 0x20CEF0 (SLUS_200.71), run per player each frame after its input ring: by the player's input
+//! mode [64DC58] (the action's byte 3, 0x2BDA40) it picks which command sets the matcher 0x210268 tries (the
+//! fighter's list, then the common one), the walk / crouch / guard / free-step actions the held directions give, pops
+//! the action queue into +0x30 (0x2125B0) and sets the guard +0x41 (0x20FBA8). Read op by op from the executable
+//! (doa2core RE.md "The set chooser"); names say what the code tests, `bNN` / `gNNN` fields are commands::Side's.
+
+use crate::commands::{self, Fight, Side, NONE, WALK};
+use serde_json::Value;
+
+/// A fighter's tables the chooser reads (the pack's `gameplay/<fighter>.json`).
+#[derive(Debug, Default)]
+pub struct Fighter {
+    /// per command set its entries (the matcher's bytecode)
+    pub commands: Vec<Vec<Vec<u8>>>,
+    /// per action its input mode (the action record's byte 3)
+    pub modes: Vec<u8>,
+}
+
+impl Fighter {
+    /// From the pack's `gameplay/<fighter>.json`; None when it is not that shape.
+    pub fn from_json(v: &Value) -> Option<Fighter> {
+        let modes = v["actions"].as_array()?.iter().map(|a| u8::try_from(a.get(2)?.as_u64()?).ok()).collect::<Option<_>>()?;
+        Some(Fighter { commands: commands::lists(&v["commands"])?, modes })
+    }
+}
+
+/// The executable's tables (the pack's `gameplay/common.json`: "commands", "input").
+#[derive(Debug, Default)]
+pub struct Common {
+    pub commands: Vec<Vec<Vec<u8>>>,
+    /// 0x3B7FB0: actions a queued action may stay (0x203480)
+    pub keep: Vec<u16>,
+    /// 0x3B80D8: per character, more of them
+    pub keep_by_character: Vec<Vec<u16>>,
+    /// 0x3B8178: (set, set) pairs the chooser swaps when [48F9A2 + side] is set
+    pub set_remap: Vec<(u16, u16)>,
+    /// free step 0x212B40: per action 0x1D.. its direction code (0x3B8268) and numpad direction (0x3B8248); per numpad
+    /// direction the action facing one way (0x3B81E8) or the other (0x3B8200)
+    pub step_codes: Vec<u16>,
+    pub step_numpad: Vec<u32>,
+    pub step_actions: Vec<u16>,
+    pub step_turned: Vec<u16>,
+    /// 0x3B52D8: per character the foe's moves (+0x50) 0x203408 looks for
+    pub foe_moves: Vec<Vec<u16>>,
+}
+
+fn u16s(v: &Value) -> Option<Vec<u16>> {
+    v.as_array()?.iter().map(|x| u16::try_from(x.as_u64()?).ok()).collect()
+}
+
+impl Common {
+    /// From the pack's `gameplay/common.json`; None when it is not that shape (or the disc's tables are not known).
+    pub fn from_json(v: &Value) -> Option<Common> {
+        let i = &v["input"];
+        let by_chr = |v: &Value| v.as_array()?.iter().map(u16s).collect::<Option<Vec<_>>>();
+        let fs = &i["free_step"];
+        Some(Common {
+            commands: commands::lists(&v["commands"])?,
+            keep: u16s(&i["keep"])?,
+            keep_by_character: by_chr(&i["keep_by_character"])?,
+            set_remap: i["set_remap"].as_array()?.iter().map(|p| Some((u16s(p)?.first().copied()?, u16s(p)?.get(1).copied()?))).collect::<Option<_>>()?,
+            step_codes: u16s(&fs["codes"])?,
+            step_numpad: fs["numpad"].as_array()?.iter().map(|x| u32::try_from(x.as_u64()?).ok()).collect::<Option<_>>()?,
+            step_actions: u16s(&fs["actions"])?,
+            step_turned: u16s(&fs["actions_turned"])?,
+            foe_moves: by_chr(&i["foe_moves_by_character"])?,
+        })
+    }
+}
+
+/// The jump tables 0x612820 / 0x612840 / 0x612880: a button nibble 1..7 (F 1, P 2, K 4) -> the set's offset.
+const BY_BUTTONS: [u16; 7] = [0, 1, 3, 2, 4, 5, 6];
+
+struct Ch<'a> {
+    f: &'a mut Fight,
+    d: [&'a Fighter; 2],
+    c: &'a Common,
+    side: usize,
+}
+
+impl Ch<'_> {
+    fn me(&mut self) -> &mut Side {
+        &mut self.f.sides[self.side]
+    }
+    fn s(&self) -> Side {
+        self.f.sides[self.side]
+    }
+    fn held(&self, n: i16) -> u16 {
+        self.f.sides[self.side].ring.held_ago(n)
+    }
+    fn press(&self, n: i16) -> u16 {
+        self.f.sides[self.side].ring.press_ago(n)
+    }
+    fn merged(&self, n: i16) -> u16 {
+        self.f.sides[self.side].ring.merged_ago(n)
+    }
+    /// 0x2107B8 forward / back by the side's facing.
+    fn remap(&self, c: u16) -> u16 {
+        if self.s().facing == 1 {
+            c & 0xFF3F | (c & 0x80) >> 1 | (c & 0x40) << 1
+        } else {
+            c
+        }
+    }
+    /// [64DD91] when [64DD92] is 1, else 1: where the ring is read from
+    fn from(&self) -> u8 {
+        if self.f.d92 == 1 {
+            self.f.d91
+        } else {
+            1
+        }
+    }
+    /// The inline queue push: `a` at the end of the side's queue when it has room.
+    fn push(&mut self, a: u16) {
+        let s = self.me();
+        if s.count < 4 {
+            if let Some(q) = s.queue.get_mut(s.count as u8 as usize) {
+                *q = a;
+            }
+            s.count += 1;
+        }
+    }
+    /// push the picked action unless it is NONE
+    fn push_picked(&mut self) {
+        if self.f.action != NONE {
+            self.push(self.f.action);
+        }
+    }
+    fn run(&mut self, list: Option<&Vec<Vec<u8>>>) {
+        let ring = self.s().ring;
+        let from = self.from();
+        let mut a = self.f.action;
+        commands::run(list.map_or(&[][..], |l| &l[..]), &ring, self.f, self.side, from, &mut a);
+        self.f.action = a;
+    }
+    /// 0x20FF88: command set `n`, the fighter's list then the common one.
+    fn set(&mut self, n: u16) {
+        // shortcut: tag battles first pick the partner's side (0x203B68); port with tag
+        let mut n = n;
+        if self.s().f9a2 != 0 {
+            if let Some(&(_, to)) = self.c.set_remap.iter().find(|p| p.0 == n) {
+                n = to;
+            }
+        }
+        (self.f.dbe8, self.f.dbec, self.f.dbf0) = (i32::from(n), 0, 0);
+        let d = self.d[self.side];
+        self.run(d.commands.get(usize::from(n)));
+        if self.f.action == NONE {
+            self.f.dbf0 = 1;
+            let c = self.c;
+            self.run(c.commands.get(usize::from(n)));
+        }
+    }
+    /// 0x2101B8: command set `n` of the foe's list (against my ring), then the common one.
+    fn foe_set(&mut self, n: u16) {
+        (self.f.dbe8, self.f.dbec, self.f.dbf0) = (i32::from(n), 2, 0);
+        let d = self.d[self.side ^ 1];
+        self.run(d.commands.get(usize::from(n)));
+        if self.f.action == NONE {
+            self.f.dbf0 = 1;
+            let c = self.c;
+            self.run(c.commands.get(usize::from(n)));
+        }
+    }
+    /// 0x2BDA40: the input mode of action `a` (from the foe's tables when I am thrown, +0x32 == 1).
+    fn mode_of(&self, a: u16) -> u8 {
+        let bin = if self.s().b32 == 1 { self.side ^ 1 } else { self.side };
+        self.d[bin].modes.get(usize::from(a)).copied().unwrap_or(0)
+    }
+    /// 0x203480 on 0x3B7FB0 / on 0x3B80D8[character]
+    fn keeps(&self, a: u16) -> bool {
+        self.c.keep.contains(&a)
+    }
+    fn keeps_mine(&self, a: u16) -> bool {
+        self.c.keep_by_character.get(usize::from(self.s().chr)).is_some_and(|l| l.contains(&a))
+    }
+    /// 0x212548 empties the queue.
+    fn clear(&mut self) {
+        let s = self.me();
+        s.queue = [NONE; 4];
+        s.count = 0;
+    }
+    /// [64E45A] ^ side ^ [652E78 + side] ^ +0x3A: the free step's and the wake-ups' facing switch
+    fn turned(&self) -> bool {
+        let s = self.s();
+        (i32::from(self.f.e45a ^ self.side as u8 ^ s.x2e78) ^ i32::from(s.b3a)) != 0
+    }
+
+    /// 0x2125B0: the queue's head into +0x30 when +0x30 is free.
+    fn pop(&mut self) {
+        let s = self.s();
+        if s.next != NONE || s.count <= 0 {
+            return;
+        }
+        if s.queue[0] == 0xC3 && (2..=3).contains(&s.state) && s.b39 != 2 {
+            return;
+        }
+        {
+            let s = self.me();
+            s.next = s.queue[0];
+            s.queue = [s.queue[1], s.queue[2], s.queue[3], NONE];
+            s.count -= 1;
+        }
+        let s = self.s();
+        if (0x1D..0x25).contains(&s.next) && s.gbd0 == 0 {
+            let m = self.me();
+            m.gbd0 = 1;
+            m.gbe0 = u32::MAX;
+            self.free_step();
+            let a = self.f.action;
+            self.me().next = a;
+        }
+        // shortcut: Hitomi's 0xF3 / 0xF7 (0x212C88) and character 24's 0xE2 / 0xE3 (0x212D60) are not ported yet
+        let s = self.s();
+        if s.next == 0xC3 {
+            // shortcut: in tag battles 0xC3 is the tag (0x26D6A0, 0x203F10); outside them it becomes the stance below
+            let m = self.me();
+            m.next = if (2..=3).contains(&s.state) {
+                NONE
+            } else if s.ga0 != 0 {
+                u16::from(s.b34) * 2 + 0x8A
+            } else {
+                u16::from(s.b34) * 2 + 0x84
+            };
+        }
+    }
+
+    /// 0x212B40: a free step starts (+0x30 in 0x1D..0x24): its direction, and the action facing that way.
+    fn free_step(&mut self) {
+        let s = self.s();
+        let k = usize::from(s.next.wrapping_sub(0x1D));
+        let code = self.c.step_codes.get(k).copied().unwrap_or(0);
+        let numpad = self.c.step_numpad.get(k).copied().unwrap_or(0);
+        let turned = self.turned();
+        let gd8 = self.remap(code);
+        self.me().gd8 = gd8;
+        let t = if turned { &self.c.step_turned } else { &self.c.step_actions };
+        let a = t.get(numpad as usize).copied().unwrap_or(0);
+        if a != 0 {
+            self.f.action = a;
+        } else {
+            self.f.action = NONE;
+            self.me().gbd0 = 0;
+        }
+        let m = self.me();
+        m.gbe0 = numpad;
+        let n = usize::try_from(m.count).unwrap_or(0);
+        for q in m.queue.iter_mut().take(n) {
+            if (0x1D..0x25).contains(q) {
+                *q = NONE;
+            }
+        }
+    }
+
+    /// 0x212F38: F held starts the guard (0xC6 standing, 0xC7 crouching, +2 in the low stance).
+    fn guard(&mut self) {
+        let s = self.s();
+        if s.gbd0 != 0 || matches!(s.action, 0xC8 | 0xC9) || self.f.action != NONE || matches!(s.action, 0xC6 | 0xC7) {
+            return;
+        }
+        if s.b62 != 0xFF {
+            if s.chr == 7 && self.held(1) & 1 != 0 {
+                self.f.action = 0xF1;
+                self.push(0xF1);
+                self.pop();
+            }
+            return;
+        }
+        if self.held(1) & 1 == 0 {
+            return;
+        }
+        self.f.action = if self.held(1) & 0x10 != 0 { 0xC7 } else { 0xC6 };
+        if s.ga0 != 0 {
+            self.f.action += 2;
+        }
+        self.push(self.f.action);
+        self.pop();
+    }
+
+    /// 0x212E98: a free step ends into its stop action.
+    fn step_end(&mut self) {
+        let a = self.s().action;
+        self.f.action = NONE;
+        if (0x15..0x25).contains(&a) {
+            self.f.action = if a < 0x1D { a + 0x10 } else { a + 8 };
+        } else if (0x2D..=0x2E).contains(&a) {
+            self.f.action = 0x2F;
+        }
+        self.push_picked();
+    }
+
+    /// 0x212880: during a free step the held direction (numpad) picks the next step action.
+    fn step_dir(&mut self) {
+        let h = self.held(i16::from(self.from()));
+        let dir = h & 0xF0;
+        let s = self.s();
+        let was = s.gbe0;
+        let turned = self.turned();
+        let n: u32 = if dir == s.gd8 && dir != 0 && (was as i32) > 0 {
+            was
+        } else {
+            match self.remap(h) & 0xF0 {
+                0x20 => 8,
+                0x10 => 2,
+                0x40 => 6,
+                0x80 => 4,
+                0x50 => 3,
+                0x90 => 1,
+                0xA0 => 7,
+                0x60 => 9,
+                _ => 0,
+            }
+        };
+        self.me().gd8 = dir;
+        let t = if turned { &self.c.step_turned } else { &self.c.step_actions };
+        let a = t.get(n as usize).copied().unwrap_or(0);
+        if n == was {
+            if n == 0 {
+                if self.f.e452 == 0 {
+                    self.me().gc10 -= 1;
+                }
+                if self.s().gc10 > 0 {
+                    self.me().gbd0 = u32::MAX;
+                }
+            }
+        } else {
+            self.me().gc10 = 4;
+            if a != 0 {
+                self.f.action = if was == u32::MAX { a } else { a.wrapping_sub(8) };
+            } else {
+                let act = self.s().action;
+                if (0x15..0x25).contains(&act) && act < 0x1D {
+                    self.f.action = act + 0x10;
+                }
+            }
+        }
+        self.me().gbe0 = n;
+    }
+
+    /// 0x2130C0: L with a direction starts a free step; then set 0 (with 0x212880's step actions).
+    fn step_or_set0(&mut self) {
+        let h = self.remap(self.held(i16::from(self.from())));
+        self.f.action = NONE;
+        let s = self.s();
+        if s.count > 0 || s.next != NONE || s.ga0 != 0 {
+            return;
+        }
+        if h & 0xF0 != 0 && h & 0x200 != 0 {
+            if s.state != 0 || s.action < 0x15 || s.action >= 0x30 {
+                self.me().gbe0 = u32::MAX;
+            }
+            self.me().gbd0 = 0;
+            self.guard();
+            if h & 1 == 0 {
+                self.me().gbd0 = 1;
+            }
+        }
+        if self.s().gbd0 == 1 && self.f.action == NONE {
+            self.set(0);
+            if self.f.action == NONE {
+                self.step_dir();
+                let s = self.s();
+                if s.state == 0 {
+                    match (s.action, self.f.action) {
+                        (5 | 3, 0x1D) => self.f.action = 1,
+                        (4, 0x1E) => self.f.action = 2,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // (a match is queued twice: by the matcher or 0x212F38, then here)
+        self.push_picked();
+    }
+
+    /// 0x20FBA8: the guard this frame, +0x41 (1 standing, 2 crouching), from the held direction and the action.
+    fn guard_flag(&mut self) {
+        let s = self.s();
+        if s.ga0 != 0 {
+            return;
+        }
+        let dir = s.ring.at[usize::from(s.ring.newest & 15)].held & 0xF0;
+        let back = if usize::from(self.f.e45a) == self.side { [0x80, 0xA0] } else { [0x40, 0x60] };
+        let low = if usize::from(self.f.e45a) == self.side { 0x90 } else { 0x50 };
+        if back.contains(&dir) {
+            self.me().b41 = 1;
+        } else if dir == low || dir == 0x10 {
+            self.me().b41 = 2;
+        }
+        let s = self.s();
+        let v = match s.action {
+            0xC6 => Some(1),
+            0xC7 => Some(2),
+            0xC8 if s.g48 >= 8 => Some(1),
+            0xC9 if s.g48 >= 8 => Some(2),
+            0xF0 if s.chr == 7 && s.g48 >= 6 => Some(1),
+            0xF1 if s.chr == 7 && s.g48 != 0 => Some(2),
+            _ => None,
+        };
+        if let Some(v) = v {
+            self.me().b41 = v;
+        }
+        let s = self.s();
+        if s.b41 == 0 {
+            match s.next {
+                0xC6 => self.me().b41 = 1,
+                0xC7 => self.me().b41 = 2,
+                _ => {}
+            }
+        }
+    }
+
+    /// A walk / crouch / jump action from the held direction (0x20DCC8's table, standing; `low`: the low stance's).
+    fn by_direction(&self, low: bool) -> u16 {
+        match (self.remap(self.held(1)) & 0xF0, low) {
+            (0x50, _) => 0xB,
+            (0x20, false) => 0x31,
+            (0x20, true) => 0x32,
+            (0x10, _) => 0xA,
+            (0x40, _) => 1,
+            (0x80, false) | (0xA0, false) => 2,
+            (0x80, true) | (0xA0, true) => 0x12,
+            (0x60, false) => 0x30,
+            (0x60, true) => 1,
+            (0x90, false) => 0xC,
+            (0x90, true) => 0x13,
+            _ => NONE,
+        }
+    }
+
+    /// 0x20DCC8: the neutral chooser of a human player.
+    fn neutral(&mut self) {
+        let a = self.s().action;
+        if self.s().ga0 != 0 {
+            self.neutral_low(a);
+        } else if self.press(1) & 0xF != 0 {
+            let m = self.merged(1);
+            match m & 0xF {
+                n @ 1..=7 => self.set(0x13 + BY_BUTTONS[usize::from(n - 1)]),
+                _ if m & 0x200 != 0 => self.step_or_set0(),
+                _ => {}
+            }
+        } else if self.held(1) != 0 {
+            if a == 0xC6 || a == 0xC7 {
+                // (a match is queued twice: by the matcher, then here)
+                self.set(0x12);
+                if self.f.action == NONE {
+                    let down = self.held(1) & 0x10 != 0;
+                    let f = self.held(1) & 1 != 0;
+                    self.f.action = match (a, down, f) {
+                        (0xC6, true, true) => 0xC7,
+                        (_, true, false) => 0xA,
+                        (0xC6, false, true) | (_, true, true) => NONE,
+                        (_, false, true) => 0xC6,
+                        (_, false, false) => 0,
+                    };
+                }
+                self.push_picked();
+            } else {
+                self.step_or_set0();
+                if self.f.action == NONE {
+                    if self.s().gbd0 == 0 {
+                        let s = self.s();
+                        if s.state != 0 || matches!(s.action, 0xC8 | 0xC9) {
+                            self.set(0);
+                        } else {
+                            self.guard();
+                            if self.f.action == NONE {
+                                self.set(0);
+                            }
+                        }
+                    }
+                    if self.f.action == NONE && self.s().gbd0 == 0 {
+                        if !matches!(self.s().action, 0xC8 | 0xC9) {
+                            self.f.action = self.by_direction(false);
+                        }
+                        self.push_picked();
+                    }
+                }
+            }
+        } else if a == 0xC6 || a == 0xC7 {
+            self.f.action = if a == 0xC6 { 0 } else { 0xA };
+            self.push(self.f.action);
+        }
+        self.neutral_end();
+    }
+
+    /// 0x20E158..: the neutral chooser in the low stance ([64DCA0] set).
+    fn neutral_low(&mut self, a: u16) {
+        if self.press(1) & 0xF != 0 {
+            if !matches!(self.s().action, 0xC8 | 0xC9) {
+                self.set(3);
+            }
+            return;
+        }
+        if self.held(1) != 0 {
+            if self.s().state == 0 {
+                self.guard();
+                if !matches!(a, 0xC6 | 0xC7) && self.f.action == NONE {
+                    self.set(2);
+                }
+            } else {
+                self.set(2);
+            }
+            if self.f.action != NONE {
+                return;
+            }
+            if !matches!(a, 0xC6..=0xC9) {
+                self.f.action = self.by_direction(true);
+                self.push(self.f.action);
+            }
+        }
+        if self.f.action != NONE || !matches!(a, 0xC6 | 0xC7) {
+            return;
+        }
+        let f = self.held(1) & 1 != 0;
+        let down = self.held(1) & 0x10 != 0;
+        match (a, f, down) {
+            (0xC6, false, _) => self.f.action = 0,
+            (_, false, _) => self.f.action = 0xA,
+            (0xC6, true, true) => self.f.action = 0xC9,
+            (0xC7, true, false) => self.f.action = 0xC8,
+            _ => {}
+        }
+        self.push_picked();
+    }
+
+    /// 0x20E418..: the neutral chooser's end: a free step that stopped, the queue pop, the guard flag.
+    fn neutral_end(&mut self) {
+        let s = self.s();
+        if s.gbd0 == u32::MAX {
+            self.me().gbd0 = 0;
+            if s.count <= 0 && s.next == NONE {
+                self.step_end();
+            }
+        }
+        // shortcut: tag battles queue the tag 0xC3 here when the partner may come in (0x203C48); port with tag
+        self.pop();
+        self.guard_flag();
+    }
+
+    /// 0x20E660: back to neutral: an input buffered in the last 12 frames (7 after a guard) starts the next action.
+    fn buffered(&mut self) {
+        let s = self.s();
+        let mut lim = 12;
+        if matches!(s.action, 0xC8 | 0xC9) {
+            lim = 7;
+        } else if i32::from(s.g50) <= 12 && s.gd30 != 1 {
+            lim = i32::from(s.g50);
+        }
+        {
+            let m = self.me();
+            m.gc68 = m.gc60;
+            m.gc60 = m.gc58;
+            m.gc58 = 0;
+        }
+        self.f.d92 = 1;
+        self.f.c8a = 1;
+        let ring = s.ring;
+        let (idx, k) = ring.walk(2);
+        let t4 = ring.at[idx].frames.wrapping_add(1).wrapping_sub(k as u16) as u8;
+        self.f.d91 = t4;
+        let mut found = 0;
+        if lim >= i32::from(t4) {
+            let mut i = idx;
+            for _ in 0..WALK {
+                if ring.at[i].new & 0xF0F != 0 {
+                    found = 2;
+                    let p = i.wrapping_sub(1) & 15;
+                    if ring.at[p].frames == 1 && ring.at[p].new & 0xF0F != 0 {
+                        self.f.d91 = self.f.d91.wrapping_add(1);
+                    }
+                    break;
+                }
+                i = i.wrapping_sub(1) & 15;
+                self.f.d91 = self.f.d91.wrapping_add(ring.at[i].frames as u8);
+                if lim < i32::from(self.f.d91) {
+                    break;
+                }
+            }
+        }
+        if found == 0 {
+            self.f.d91 = t4;
+            if lim >= i32::from(t4) {
+                let mut i = idx;
+                for _ in 0..WALK {
+                    if ring.at[i].new & 0xF0 != 0 {
+                        found = 1;
+                        break;
+                    }
+                    i = i.wrapping_sub(1) & 15;
+                    self.f.d91 = self.f.d91.wrapping_add(ring.at[i].frames as u8);
+                    if lim < i32::from(self.f.d91) {
+                        break;
+                    }
+                }
+            }
+        }
+        self.f.action = NONE;
+        if found == 0 {
+            return;
+        }
+        let back = i16::from(self.f.d91);
+        if found == 2 {
+            if self.s().ga0 != 0 {
+                self.set(3);
+            } else {
+                let m = self.merged(back);
+                match m & 0xF {
+                    n @ 1..=7 => self.set(0x13 + BY_BUTTONS[usize::from(n - 1)]),
+                    _ if m & 0x200 != 0 => self.step_or_set0(),
+                    _ => {}
+                }
+            }
+        } else if self.s().ga0 == 0 {
+            self.step_or_set0();
+            if self.f.action == NONE {
+                if self.s().gbd0 == 0 {
+                    self.set(0);
+                }
+                if self.f.action == NONE {
+                    if self.s().gbd0 != 0 {
+                        return;
+                    }
+                    self.f.action = match self.remap(self.held(back)) & 0xF0 {
+                        0x20 => 0x31,
+                        0x60 => 0x30,
+                        _ => return,
+                    };
+                    self.push(self.f.action);
+                }
+            }
+        } else {
+            self.set(2);
+            if self.f.action == NONE {
+                if self.remap(self.held(back)) & 0xF0 == 0x20 {
+                    self.f.action = 0x32;
+                }
+                if self.f.action == NONE {
+                    return;
+                }
+                self.push(self.f.action);
+            }
+        }
+        if self.f.action == NONE {
+            return;
+        }
+        let a = self.f.action;
+        let m = self.mode_of(a);
+        self.me().gc58 = m;
+        let s = self.s();
+        let t3 = self.f.d91;
+        let special = m != 0 || matches!(a, 3 | 4 | 0x10 | 0x11 | 0x1D..=0x24) || (a == 0xE2 && s.chr == 0xD) || (a == 0xED && s.chr == 7);
+        let cancel = !special || ((0x30..0x40).contains(&a) && self.held(1) & 1 != 0) || (s.chr == 7 && s.action == 0x12 && (0x30..=0x31).contains(&a) && t3 >= 7);
+        let mut t1 = a;
+        if cancel {
+            self.f.action = NONE;
+            let m = self.me();
+            if m.count > 0 {
+                m.count -= 1;
+                if let Some(q) = m.queue.get_mut(m.count as u8 as usize) {
+                    *q = NONE;
+                }
+            }
+            t1 = NONE;
+        } else if matches!(s.gc58, 2 | 3 | 0xD) {
+            self.me().gc40 = 1;
+        }
+        let d91 = self.f.d91;
+        let m = self.me();
+        m.g80 = t1;
+        m.g98 = i16::from(d91);
+        m.gc60 = m.gc58;
+        if t3 != 2 {
+            m.gc68 = m.gc58;
+        }
+    }
+
+    /// 0x20F438: input mode 1 (rising?): +0x42 / +0x44 pick sets 7..10.
+    fn mode1(&mut self) {
+        let s = self.s();
+        if s.b42 < 3 {
+            if s.b42 == 0 {
+                if self.press(1) != 0 {
+                    self.step_or_set0();
+                    if self.f.action == NONE {
+                        self.set(7);
+                    }
+                }
+            } else {
+                match s.b44 {
+                    0 => self.set(9),
+                    1 => self.set(8),
+                    2 => self.set(0xA),
+                    _ => {}
+                }
+            }
+        }
+        self.pop();
+    }
+
+    /// 0x20F980: input mode 8: every new input entry speeds +0x10 up by [64AA18] (to 2.0), else it slows by [64AA1C]
+    /// (to 1.0).
+    fn mash(&mut self) {
+        if self.s().b5a == 1 {
+            self.me().gdd0 = 1.0;
+        }
+        if self.f.e452 == 0 {
+            let s = self.s();
+            let m = self.me();
+            if s.ring.at[usize::from(s.ring.newest & 15)].frames == 1 {
+                m.gdd0 += 0.03;
+                if 2.0 < m.gdd0 {
+                    m.gdd0 = 2.0;
+                }
+            } else {
+                m.gdd0 -= 0.01;
+                if m.gdd0 < 1.0 {
+                    m.gdd0 = 1.0;
+                }
+            }
+        }
+        let m = self.me();
+        m.f10 = m.gdd0;
+    }
+
+    /// 0x20F7F0: input mode 0xD in actions 0x40..0x67 (0x2033A0's groups other than 2): a button after state 0xC
+    /// picks set 0xF.
+    fn mode_d(&mut self) {
+        let a = self.s().action;
+        let group = match a {
+            0x40..=0x47 => 0,
+            0x48..=0x4F => 1,
+            0x50..=0x57 => 2,
+            0x58..=0x5F => 3,
+            0x60..=0x67 => 4,
+            _ => 0xFF,
+        };
+        if group == 0xFF || group == 2 || self.s().gd78 != 0xC || self.press(1) & 0xF == 0 {
+            return;
+        }
+        self.me().next = NONE;
+        self.set(0xF);
+    }
+
+    /// 0x203408: the foe's move +0x50 is in its character's list 0x3B52D8.
+    fn foe_move_listed(&self) -> bool {
+        let foe = self.f.sides[self.side ^ 1];
+        self.c.foe_moves.get(usize::from(foe.chr)).is_some_and(|l| l.contains(&foe.b50))
+    }
+
+    /// 0x20F1F8: a button tapped twice within [5B1A10] frames while down sets +0x5B (| 0x80: the roll's direction).
+    fn taps(&mut self) {
+        let s = self.s();
+        let mut t4 = i32::from(self.f.x5b1a10);
+        if s.g48 == 1 {
+            if i32::from(s.g50) + 1 < t4 {
+                t4 = i32::from((s.g50 as u8).wrapping_add(1));
+            }
+        } else if i32::from(s.g48) < t4 {
+            t4 = i32::from(s.g48 as u8);
+        }
+        self.me().b5b = 0;
+        let r = s.ring;
+        let mut t1 = usize::from(r.newest & 15);
+        let mut a2 = t1.wrapping_sub(1) & 15;
+        let mut a1 = r.at[t1].frames as i16;
+        for _ in 0..WALK {
+            if t4 < i32::from(a1) {
+                break;
+            }
+            let v = if r.at[a2].frames == 1 && i32::from(a1) < t4 {
+                a1 = (a1 as u16).wrapping_add(r.at[a2].frames) as i16;
+                let v = r.at[t1].new | r.at[a2].new;
+                a2 = a2.wrapping_sub(1) & 15;
+                v
+            } else {
+                r.at[t1].new
+            };
+            if v & 0xF0F != 0 {
+                if self.s().b5b == 1 {
+                    self.me().b5b = 0;
+                    break;
+                }
+                self.me().b5b = 1;
+            }
+            t1 = a2;
+            a2 = a2.wrapping_sub(1) & 15;
+            a1 = (a1 as u16).wrapping_add(r.at[t1].frames) as i16;
+        }
+        if self.s().b5b != 1 {
+            return;
+        }
+        let s = self.s();
+        let a0 = if s.state == 0xA || s.gd30 == 0xA || s.state == 0xB || s.gd30 == 0xB || self.foe_move_listed() {
+            2
+        } else {
+            let mut h = self.held(1) & 0xF0;
+            if usize::from(self.f.e45a) != self.side {
+                h = h & 0x3F | (h & 0x80) >> 1 | (h & 0x40) << 1;
+            }
+            if h & 0x80 != 0 {
+                2
+            } else if h & 0x20 != 0 {
+                4
+            } else {
+                3
+            }
+        };
+        self.me().b5b = a0 | 0x80;
+    }
+
+    /// 0x20F140: actions 0x23B / 0x23C: up or down picks 0xCA..0xCD (0x2032A8).
+    fn sway(&mut self) {
+        let turned = self.turned();
+        if self.s().next != NONE {
+            return;
+        }
+        let h = self.held(1) & 0xF0;
+        let up = if turned { 4 } else { 3 };
+        let k = if h & 0x20 != 0 {
+            up
+        } else if h & 0x10 != 0 {
+            7 - up
+        } else {
+            return;
+        };
+        let a = self.s().action;
+        self.me().next = match (a == 0x23C, k == 4) {
+            (true, true) => 0xCD,
+            (true, false) => 0xCC,
+            (false, true) => 0xCB,
+            (false, false) => 0xCA,
+        };
+    }
+
+    /// Input modes 2, 3, 0xE (0x20D2DC): a button picks sets 0x1A..0x20, else set 4.
+    fn mode2(&mut self) {
+        let s = self.s();
+        if s.gc40 != 1 {
+            if self.merged(1) & 0xF == 7 {
+                self.set(0x20);
+            }
+            return;
+        }
+        let go = if s.gc58 == s.gc60 && s.gc58 == s.gc68 { true } else { (2..=3).contains(&s.gc68) };
+        if !go {
+            return;
+        }
+        if self.press(1) & 0xF == 0 || self.press(2) & 0xF != 0 {
+            self.set(4);
+            return;
+        }
+        let n = self.merged(1) & 0xF;
+        if (1..=7).contains(&n) {
+            self.set(0x1A + BY_BUTTONS[usize::from(n - 1)]);
+            if n == 1 && self.f.action == NONE {
+                let m = self.me();
+                m.gc40 = 0;
+                m.gc38 = 0;
+            }
+        }
+    }
+
+    /// Input modes 4 / 6 (0x20D500): a button within the 15-frame window [64DD80] picks set 5 / 6.
+    fn mode46(&mut self, set: u16) {
+        let s = self.s();
+        if s.gc58 != s.gc60 || s.gc58 != s.gc68 || self.press(1) & 0xF == 0 || s.gc38 != 1 || s.next != NONE {
+            return;
+        }
+        self.window(|c| c.set(set));
+    }
+
+    /// The window test of modes 4, 6, 0xA, 0xB: [64DD80] running and the action's frame [64DC48] before
+    /// [64DD98] + 20 holds the input back ([64DDA0] = 1, the window to 15); else `pick`, and none: the same.
+    fn window(&mut self, pick: impl FnOnce(&mut Self)) -> bool {
+        let s = self.s();
+        if s.gd80 > 0 && i32::from(s.g48) < i32::from(s.gd98) + 0x14 {
+            let m = self.me();
+            m.gda0 = 1;
+            if m.gd80 < 0xF {
+                m.gd80 = 0xF;
+            }
+            return true;
+        }
+        pick(self);
+        if self.f.action == NONE {
+            let m = self.me();
+            m.gda0 = 1;
+            m.gd80 = 0xF;
+        }
+        false
+    }
+
+    /// Input modes 0xA / 0xB (0x20D7E4): a button picks the foe's set 0x10 (a reversal?), then down / roll taps.
+    fn mode_ab(&mut self) {
+        let s = self.s();
+        if s.action == 0x7F {
+            if self.press(1) & 0xF != 0 {
+                self.foe_set(0x10);
+            }
+        } else if self.merged(1) & 0xF != 0 && s.gc38 == 1 && s.next == NONE && self.window(|c| c.foe_set(0x10)) {
+            self.foe_set(0x10);
+        }
+        self.pop();
+        self.down_taps();
+    }
+
+    /// 0x20D8F8..: down (+0x4B == 1, [64DD70] != 1) taps; actions 0x23B / 0x23C sway.
+    fn down_taps(&mut self) {
+        let s = self.s();
+        if s.b4b == 1 && s.gd70 != 1 {
+            self.taps();
+        } else if (0x23B..=0x23C).contains(&s.action) {
+            self.sway();
+        }
+    }
+}
+
+/// 0x20CEF0: the chooser for side `side` of `f`, with both sides' fighter tables `d` (by side) and the common ones.
+pub fn choose(f: &mut Fight, d: [&Fighter; 2], c: &Common, side: usize) {
+    let mut ch = Ch { f, d, c, side: side & 1 };
+    ch.run_chooser();
+}
+
+impl Ch<'_> {
+    fn run_chooser(&mut self) {
+        self.me().b41 = 0;
+        self.f.dbf4 = i32::from(self.s().b62);
+        let s = self.s();
+        if s.state != s.gd30 && ((7..=12).contains(&s.state) || s.state == 15 || s.state == 0) {
+            self.clear();
+            self.me().next = NONE;
+        }
+        // the free step's state [64DBD0]: 1 while L is held in it, -1 when it ends, 0 out of it
+        let s = self.s();
+        if s.gbd0 != 0 && (s.state != 0 || s.action < 0x15 || s.action >= 0x30) {
+            self.me().gbd0 = 0;
+        } else {
+            if s.gbd0 == 1 && self.held(1) & 0x201 == 0 {
+                self.me().gbd0 = u32::MAX;
+            } else if s.gbd0 == 0 && (0x15..0x1D).contains(&s.action) {
+                self.me().gbd0 = 1;
+            }
+        }
+        let s = self.s();
+        if (s.count <= 0 && s.next == NONE) || (s.gc58 == 0 && s.state != 0) {
+            self.me().gc58 = s.state;
+        }
+        let s = self.s();
+        let c8c9 = matches!(s.action, 0xC8 | 0xC9);
+        if (s.gc58 != s.gc60 && s.gc58 == 0 && !c8c9) || (c8c9 && s.g48 == 8 && s.ga0 == 0) {
+            self.f.c84 = 1;
+            self.me().g80 = NONE;
+            if s.b62 == 0xFF {
+                self.buffered();
+                if matches!(self.s().next, 0xC6..=0xC9) {
+                    self.me().next = NONE;
+                }
+            }
+            // shortcut: the CPU's 0x20ED18 (+0x62 != 0xFF) is not ported yet
+            self.pop();
+            self.f.action = NONE;
+        }
+        self.f.c8a = 0;
+        self.f.d92 = 0;
+        match self.s().gc58 {
+            0 => self.mode0(),
+            1 => {
+                if self.f.c84 == 1 {
+                    self.step_or_set0();
+                    if self.f.action == NONE {
+                        self.set(7);
+                    }
+                    self.pop();
+                } else if self.s().next == NONE {
+                    self.mode1();
+                }
+            }
+            2 | 3 | 0xE => {
+                self.mode2();
+                // shortcut: tag battles queue the tag 0xC3 here (0x20D464..); port with tag
+                self.pop();
+            }
+            4 => {
+                self.mode46(5);
+                self.pop();
+            }
+            6 => {
+                self.mode46(6);
+                self.pop();
+            }
+            5 | 0x10 => self.pop(),
+            7 => {
+                if self.s().b48 == 1 {
+                    self.neutral();
+                } else {
+                    self.guard_flag();
+                }
+            }
+            8 => {
+                self.set(1);
+                self.pop();
+                self.mash();
+            }
+            9 => {
+                if self.s().b48 == 1 {
+                    self.neutral();
+                } else {
+                    self.down_taps();
+                }
+            }
+            0xA | 0xB => self.mode_ab(),
+            0xC => {
+                // shortcut: input mode 0xC (down: wake-ups, 0x20F508 with 0x202BF8 / 0x2032E8) is not ported yet
+            }
+            0xD => {
+                if self.s().gc40 == 1 {
+                    let a = self.s().action;
+                    if (0x40..0x68).contains(&a) {
+                        self.mode_d();
+                    } else {
+                        self.set(0x11);
+                    }
+                    self.pop();
+                } else {
+                    self.pop();
+                }
+            }
+            0xF => {
+                let s = self.s();
+                if s.state != s.gd30 {
+                    self.me().gcd0 = self.f.sides[self.side ^ 1].action as u8;
+                }
+            }
+            _ => {}
+        }
+        self.f.c84 = 0;
+        if self.f.e4e1 != 0 {
+            return;
+        }
+        let next = self.s().next;
+        if next == NONE || self.keeps(next) || self.keeps_mine(next) {
+            return;
+        }
+        // a queued action other than a movement is dropped for the movement the held direction gives
+        self.f.action = NONE;
+        self.clear();
+        self.guard();
+        if self.f.action == NONE {
+            let dir = self.held(1) & 0xF0;
+            let s = self.s();
+            if s.state == 0 && dir != 0 && s.b62 == 0xFF && !matches!(s.action, 0xC6..=0xC9) {
+                self.f.action = self.by_direction(s.ga0 != 0);
+            }
+        }
+        if !self.keeps(self.f.action) {
+            self.f.action = NONE;
+        }
+        let a = self.f.action;
+        self.me().next = a;
+    }
+
+    /// Input mode 0 (0x20D1C4): the neutral chooser, then the picked action's input mode.
+    fn mode0(&mut self) {
+        let s = self.s();
+        if s.b62 != 0xFF {
+            // shortcut: the CPU's neutral 0x20E528 is not ported yet
+        } else if !matches!(s.action, 0xC8 | 0xC9) {
+            self.neutral();
+        } else if s.ga0 == 0 && s.g48 >= 8 {
+            self.neutral();
+            if matches!(self.s().next, 0xC6..=0xC9) {
+                self.me().next = NONE;
+            }
+        }
+        let a = self.f.action;
+        if a == NONE {
+            return;
+        }
+        let m = self.mode_of(a);
+        self.me().gc58 = m;
+        if self.f.c84 != 1 || m == 0 || self.s().count <= 0 {
+            return;
+        }
+        self.me().next = NONE;
+        self.pop();
+    }
+}

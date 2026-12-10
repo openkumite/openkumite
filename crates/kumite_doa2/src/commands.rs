@@ -40,11 +40,51 @@ impl Ring {
             e.frames += 1;
         }
     }
+    /// 0x20FD70: the entry `n` frames back from the newest, and how many frames into it.
+    pub fn walk(&self, n: i16) -> (usize, i16) {
+        let (mut n, mut i) = (n, usize::from(self.newest & 15));
+        for _ in 0..WALK {
+            let f = self.at[i].frames;
+            if i32::from(n) < i32::from(f) {
+                break;
+            }
+            n = (n as u16).wrapping_sub(f) as i16;
+            i = i.wrapping_sub(1) & 15;
+        }
+        (i, n)
+    }
+    /// 0x20FE90 the buttons held `n` frames ago.
+    pub fn held_ago(&self, n: i16) -> u16 {
+        self.at[self.walk(n).0].held
+    }
+    /// 0x20FEC0 the buttons pressed exactly `n` frames ago.
+    pub fn press_ago(&self, n: i16) -> u16 {
+        let (i, k) = self.walk(n);
+        let e = self.at[i];
+        if i32::from(k) == i32::from(e.frames) - 1 {
+            e.new
+        } else {
+            0
+        }
+    }
+    /// 0x20FF08 as press_ago, merged with the next entry's press when the entry lasted one frame.
+    pub fn merged_ago(&self, n: i16) -> u16 {
+        let (i, k) = self.walk(n);
+        let e = self.at[i];
+        if i32::from(e.frames) - i32::from(k) != 1 {
+            0
+        } else if e.frames != 1 {
+            e.new
+        } else {
+            e.new | self.at[(i + 1) & 15].new
+        }
+    }
 }
 
-/// What the matcher reads of one side of the fight besides its ring: the player struct (0x48C310 + 0x68 p) and the
-/// fight's per-side globals (addresses in SLUS_200.71; names where the meaning is known).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One side of the fight as the input code sees it: the player struct (0x48C310 + 0x68 p: fields `bNN` at +0xNN), the
+/// fight's per-side globals (`gNNN` at 0x64DNNN + side x size) and the input ring (addresses in SLUS_200.71; names
+/// where the meaning is known).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Side {
     /// [64DCA8 + side] == 1: forward is left (the ops swap 0x40 / 0x80)
     pub facing: u8,
@@ -82,14 +122,74 @@ pub struct Side {
     /// the action queue 0x3B8278 + 8 side and its count [64DCD8 + side]
     pub queue: [u16; 4],
     pub count: i8,
+    pub b35: u8,
+    pub b37: u8,
+    pub b39: u8,
+    pub b3a: i8,
+    /// +0x41 the guard this frame (1 standing, 2 crouching; 0x20FBA8)
+    pub b41: u8,
+    pub b42: u8,
+    pub b44: u8,
+    pub b48: u8,
+    pub b4b: u8,
+    pub b50: u16,
+    pub b5a: u8,
+    pub b5b: u8,
+    /// +0x62 (0xFF: the human neutral chooser 0x20DCC8; else the CPU's 0x20E528)
+    pub b62: u8,
+    /// +0x10 (mode 8 writes the mash speed [64DDD0] here)
+    pub f10: f32,
+    /// [64DBD8] the free step's held direction
+    pub gd8: u16,
+    pub gf8: i32,
+    pub gc00: i32,
+    pub gc10: i32,
+    pub gc38: u8,
+    pub gc40: u8,
+    /// [64DC58] the input mode (the chooser's switch), [64DC60] the one before, [64DC68] the one before that
+    pub gc58: u8,
+    pub gc60: u8,
+    pub gc68: u8,
+    pub gcb8: i16,
+    pub gcc0: i16,
+    pub gcc8: u8,
+    pub gcd0: u8,
+    /// [64DD30] +0x33 the frame before
+    pub gd30: u8,
+    pub gd70: u8,
+    pub gd80: i16,
+    pub gd98: i16,
+    pub gda0: u8,
+    pub gdd0: f32,
+    /// [64E3A8 + (side & 1)], [652E78 + side], [64FC00 + side], [48F9A2 + side] (the set remap's switch)
+    pub e3a8: u8,
+    pub x2e78: u8,
+    pub fc00: u8,
+    pub f9a2: u8,
+    pub ring: Ring,
 }
 
-/// The fight the matcher sees: both sides, [64DC84], the mode [64E54D].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The fight the input code sees: both sides, the mode [64E54D] and globals [64DNNN] (`cNNN`, `dNNN`, `eNNN`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fight {
     pub sides: [Side; 2],
     pub c84: u8,
     pub mode: u8,
+    pub c8a: u8,
+    /// [64DD91] frames back the matcher starts from when [64DD92] is 1
+    pub d91: u8,
+    pub d92: u8,
+    pub e45a: u8,
+    pub e452: u8,
+    pub e4e1: u8,
+    /// [64DBE8] the set last matched, [64DBEC] whose list (0 own, 2 the foe's), [64DBF0] 1: the common list
+    pub dbe8: i32,
+    pub dbec: i32,
+    pub dbf0: i32,
+    pub dbf4: i32,
+    /// [64DC28] the action the chooser picked (NONE)
+    pub action: u16,
+    pub x5b1a10: u8,
 }
 
 /// No action ([64DC28] when nothing matched).
@@ -112,7 +212,7 @@ struct Cx<'a> {
 }
 
 // The ring walks loop until a length stops them; the original spins forever on a ring of zero lengths.
-const WALK: usize = 4096;
+pub(crate) const WALK: usize = 4096;
 
 impl Cx<'_> {
     fn at(&self, i: u8) -> Input {
