@@ -31,7 +31,7 @@ fn the_input_step_does_what_the_game_does() {
             skipped += 1;
             continue;
         }
-        let (mut f, want): (Fight, Fight) = (read(&fr["in"]), read(&fr["out"]));
+        let (mut f, want): (Fight, Fight) = (read(&fr["in"]), read(&fields::patched(&fr["in"], &fr["out"])));
         // the pads' game buttons (0x201410) and the facing (0x202A28, from the positions) as the game had them
         let pads = want.sides.map(|s| Pad { held: s.held, pressed: s.pressed, before: s.before, mash: s.mash });
         for (m, w) in f.sides.iter_mut().zip(want.sides) {

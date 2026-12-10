@@ -38,7 +38,8 @@ fn the_chooser_does_what_the_game_does() {
             [s[0], s[1]]
         };
         let mut f = fight(&fnames, c["fight"].as_array().unwrap(), sides(&c["sides"]));
-        let want = fight(&fnames, c["out"]["fight"].as_array().unwrap(), sides(&c["out"]["sides"]));
+        let out = fields::patched(c, &c["out"]);
+        let want = fight(&fnames, out["fight"].as_array().unwrap(), sides(&out["sides"]));
         changed += usize::from(f != want);
         chooser::choose(&mut f, [&d[0], &d[1]], &common, at);
         if f != want {

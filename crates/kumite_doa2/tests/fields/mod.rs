@@ -4,6 +4,22 @@
 use kumite_doa2::commands::{Fight, Input, Ring, Side};
 use serde_json::Value;
 
+/// An entry's "out" as re/compact.py stores it (only what changed, `{index: value}`, nested) put back on its input.
+pub fn patched(base: &Value, patch: &Value) -> Value {
+    let Value::Object(p) = patch else { return patch.clone() };
+    let mut v = base.clone();
+    for (k, x) in p {
+        let at = match &mut v {
+            Value::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
+            Value::Object(o) => o.get_mut(k),
+            _ => None,
+        };
+        let at = at.unwrap_or_else(|| panic!("patch {k} has no place"));
+        *at = patched(at, x);
+    }
+    v
+}
+
 /// A ring as the traces list it: 16 x (frames, held, new, mash), then the newest index.
 pub fn ring(v: &Value) -> Ring {
     let r: Vec<u16> = v.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u16).collect();
