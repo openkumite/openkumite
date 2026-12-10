@@ -5,6 +5,7 @@
 pub mod action;
 pub mod chooser;
 pub mod commands;
+pub mod ground;
 pub mod input;
 pub mod mot;
 pub mod motion;
