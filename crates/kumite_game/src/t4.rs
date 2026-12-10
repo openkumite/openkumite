@@ -1318,6 +1318,18 @@ impl T4Fight {
         }
     }
 
+    /// Is the match won and its result's line (WINS, YOU WIN, ...) up? (PCSX2, VS: the select 5 s after it; TAG BRAWL's
+    /// rounds by team.)
+    pub fn match_won(&self) -> bool {
+        let text = self.ui["timeline"]["result_text"].as_u64().unwrap_or(0) as u32;
+        let wins = |w: usize| self.brawl.as_ref().map_or(&self.wins[..], |b| &b.wins[..]).get(w).copied().unwrap_or(0);
+        match self.phase {
+            Phase::Won(_) => true,
+            Phase::Result(Some(w), n) => n >= text && wins(w) >= self.rounds_to_win,
+            _ => false,
+        }
+    }
+
     /// Is the fight HUD up (not over the replay or the winner's pose)?
     pub fn hud_shown(&self) -> bool {
         !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_))

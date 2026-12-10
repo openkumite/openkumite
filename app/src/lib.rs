@@ -377,7 +377,7 @@ struct T4Run {
     /// The HUD's pictures (`t4/ui/hud.json`) and each side's name plate in them.
     hud: Option<serde_json::Value>,
     plates: [Option<usize>; 2],
-    /// Its steps so far (where `--p1` / `--p2`'s scripts are), and since the match was won.
+    /// Its steps so far (where `--p1` / `--p2`'s scripts are), and since the won match's result line (`T4Fight::match_won`).
     frame: usize,
     won: u32,
     /// The front end's pick it plays (None: started by itself, `--screen t4`).
@@ -3068,7 +3068,7 @@ impl App {
             let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = pads[0].start;
-                if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
+                if run.fight.match_won() {
                     run.won += 1;
                 }
                 // (P2: its script, else a second pad's player, else the CPU)
@@ -5609,13 +5609,13 @@ impl App {
         }
         run.fight.step_brawl(setup.pads(by_player));
         run.frame += 1;
-        if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
+        if run.fight.match_won() {
             run.won += 1;
         }
         if let Some(a) = self.audio.as_mut() {
             run.fight.sounds.iter().for_each(|s| a.sound(s));
         }
-        // (the match's win pose held 5 s, as VS's: then its setup with the same picks)
+        // (5 s after the match's result line, as VS's: then its setup with the same picks)
         if run.won > 300 {
             (self.t4, self.scene) = (None, None);
             if let Some(f) = self.t4front.as_mut() {

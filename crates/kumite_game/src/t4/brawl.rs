@@ -504,10 +504,18 @@ mod tests {
                     x.health = 0;
                 }
             }
-            for _ in 0..60 * 20 {
+            // (the match's result line as VS's: the K.O.'s frames, then the result's to its line; the app's setup 300 later)
+            let timeline = f.ui["timeline"].clone();
+            let t = |k: &str| timeline[k].as_u64().unwrap() as usize;
+            let mut line = None;
+            for i in 0..60 * 20 {
                 f.step_brawl([Pad::default(); 4]);
                 let _ = (f.camera(), f.visible(0), f.visible(1));
+                if f.match_won() && line.is_none() {
+                    line = Some(i);
+                }
             }
+            assert_eq!(line, Some(t("replay") + t("result_text")), "slot {}", w + 1);
             assert_eq!(f.phase, Phase::Won(w), "slot {}", w + 1);
             let mut wins = vec![0; 4];
             wins[w] = 1;
