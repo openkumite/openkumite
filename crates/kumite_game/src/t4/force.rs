@@ -40,6 +40,8 @@ const PICKUP: f32 = 476_100.0;
 const FREED: u16 = 180;
 /// Where a record's body waits unplaced (mm; far from the stage and from each other).
 const PARKED: f32 = 1.0e6;
+/// SET GAME DIFFICULTY (0x197C18): MEDIUM, as VS against the CPU.
+const DIFFICULTY: usize = 1;
 
 /// A stage's script and places (`stage_NN.json`, src/force.rs of ok_tekken4_converter).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -288,6 +290,12 @@ impl Force {
             let mut ch = ch;
             ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
             list.skeleton = skeleton(&ch);
+            // the air moves land by game bone 49 (0xD7 49), a helper under game bone 13 past the soldiers' 21 bones;
+            // without it a launched soldier lies out the launch's 255-frame hold
+            // shortcut: Kazuya's helper place (fighters 00), until the soldiers' own is read in PCSX2
+            let one = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            list.skeleton.resize(48, (None, [0.0; 3], one));
+            list.skeleton.push((Some(12), [100.1, 0.1, -50.1], one));
             kinds.push((Arc::new(ch), Arc::new(list)));
         }
         Ok((stage, kinds))
@@ -392,6 +400,12 @@ impl T4Fight {
             shut: self.walls.clone(),
         };
         self.door_walls(&mut f);
+        // (every soldier's CPU at the stage's start, the boss's level (0x1C3800 -> 0x1C30E8); a placed one takes only
+        // its level's parameters, 0x1D3CD0, the rest kept from the record's soldier before)
+        let level = self.boss_level(&f);
+        for a in 2..2 + RECORDS {
+            self.force_cpu(&mut f, a, level);
+        }
         self.script(&mut f, 0);
         let p = f.at(0);
         f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
@@ -491,7 +505,8 @@ impl T4Fight {
     pub fn force_seat(&mut self, j: usize) {
         let Some(mut f) = self.force.take() else { return };
         if let Some(&a) = f.players.get(j) {
-            self.force_cpu(&mut f, a, Level { mode: 9, difficulty: 3, stage: 0 });
+            // (OpenKumite's own: the arcade's parameters, not the soldiers')
+            self.force_cpu(&mut f, a, Level { mode: 2, difficulty: 3, stage: 0 });
         }
         self.force = Some(f);
     }
@@ -590,7 +605,8 @@ impl T4Fight {
                     (b.facing, b.health) = (p.facing, self.max_health);
                     f.boss = true;
                     self.hidden[1] = false;
-                    self.force_cpu(f, 1, Level { mode: 9, difficulty: 2, stage: 0 });
+                    let level = self.boss_level(f);
+                    self.force_cpu(f, 1, level);
                 }
             }
             4 => {
@@ -675,8 +691,17 @@ impl T4Fight {
             (en.placed, en.since, en.score) = (true, 0, en.event.at(0x12));
         }
         f.pairs[pair].hidden[side] = false;
-        // (the CPU level +0x18, the difficulty's adjustment 0x197C18 left out, 0..7: 0x1D3CD0)
-        self.force_cpu(f, 2 + k, Level { mode: 9, difficulty: usize::from(e.event.at(0x18)).min(7), stage: 0 });
+        // (the CPU level +0x18 with the difficulty's adjustment, 0..7: 0x25F5BC)
+        let level = (i32::from(e.event.at(0x18)) + [-2, 0, 1, 2, 3][DIFFICULTY]).clamp(0, 7) as usize;
+        if let Some(c) = f.melee.cpu[2 + k].as_mut() {
+            c.level(level, DIFFICULTY);
+        }
+    }
+
+    /// The level and stage of the boss's parameters by the Force stage (0x1C30E8: 0x30CEA0, 0x30CEF0).
+    fn boss_level(&self, f: &Force) -> Level {
+        let at = |t: usize| self.cpu_data.force_levels.get(t).and_then(|t| t.get(DIFFICULTY)).and_then(|t| t.get(f.stage.arena.saturating_sub(12).min(3))).map_or(0, |&v| v as usize);
+        Level { mode: 9, difficulty: at(0), stage: at(1) }
     }
 
     /// Actor `a`'s CPU at `level` against the player.
@@ -686,6 +711,9 @@ impl T4Fight {
         let (la, lo) = (Self::force_list(f, self, a), Self::force_list(f, self, o));
         let m = &mut f.melee;
         cpu.start(&mut m.fight.rand, [&m.actors[a], &m.actors[o]], [&la, &lo], level);
+        if level.mode == 9 {
+            cpu.seat(a);
+        }
         m.cpu[a] = Some(cpu);
         m.cpu_mode = level.mode;
     }
@@ -719,9 +747,23 @@ impl T4Fight {
                 .collect();
             let lent = |i: usize, _j: usize| -> &MoveList { borrowed.get(i).and_then(Option::as_ref).unwrap_or(own[i]) };
             let pads: Vec<Pad> = (0..n).map(|a| f.players.iter().position(|&p| p == a).and_then(|j| pads.get(j).copied()).unwrap_or_default()).collect();
-            for a in (1..n).filter(|a| !f.players.contains(a)) {
-                if !f.melee.standing(a) {
-                    f.melee.cpu[a] = None;
+            // (what TEKKEN FORCE's CPU reads: the soldier nearest its foe (0x1B40B8: none when that one is down for good),
+            // and in co-op each player's foe for 1P's +0x68 (0x1B41F8))
+            let records = 2..2 + RECORDS;
+            let nearest = records.clone().min_by(|&a, &b| f.melee.actors[a].dist.total_cmp(&f.melee.actors[b].dist)).filter(|&a| f.melee.standing(a));
+            for a in 1..2 + RECORDS {
+                let age = f.enemies.get(a.wrapping_sub(2)).and_then(Option::as_ref).filter(|e| e.placed && !e.dead).map_or(u32::MAX, |e| u32::from(e.since));
+                let seen = kumite_sim::t4::cpu::ForceSeat {
+                    soldier: a >= 2,
+                    targeted: f.players.iter().any(|&p| f.melee.facing(p) == a) || nearest == Some(a),
+                    faced: f.melee.facing(f.melee.facing(a)) == a,
+                    // shortcut: the boss's +0x2E4 is taken as past 90 (it is the player's foe from its placing); upgrade
+                    // if a boss stands off unattacked at its start
+                    age,
+                    difficulty: DIFFICULTY as u32,
+                };
+                if let Some(c) = f.melee.cpu[a].as_mut() {
+                    c.force = Some(seen);
                 }
             }
             f.melee.cpu_control = true;
@@ -799,7 +841,6 @@ impl T4Fight {
                     f.enemies[k] = None;
                     let s = &mut f.melee.actors[2 + k];
                     s.shift([PARKED + 3000.0 * (k + 1) as f32 - s.root[0], PARKED - s.root[1]]);
-                    f.melee.cpu[2 + k] = None;
                     if let Some(p) = f.pairs.get_mut(k / 2) {
                         p.hidden[k % 2] = true;
                     }
@@ -1142,6 +1183,78 @@ mod tests {
         assert_eq!(over, Some(false), "the idle player neither fell nor ran out of time");
     }
 
+    /// Stage 1 for `frames` with the Force test video's scripts (t4force1: 1P's loop, 2P..4P joining at 5, 7 and 9 s
+    /// with theirs): the longest stand of a soldier (its root in place out of an attack), its longest lie with health
+    /// left, and the frames by how many soldiers attack at once (PCSX2's measurement's terms, t4ai2_s/ps/an.py).
+    fn soldiers(root: &Path, players: usize, frames: usize, p1: &str) -> (u32, u32, [u32; 8]) {
+        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        let (stage, kinds) = Force::load(root, 12).unwrap();
+        f.force(stage, kinds);
+        let loops = [p1, "f,n*2,f*40,d/f+1,n*20,1,n*4,2,n*16", "f*10,1,n*3,1,n*3,2,n*14,b*14,3,n*20,b*10", "f,n*2,f*24,1,n*3,1,n*3,2,n*14,b*10,3,n*20"];
+        let pads: Vec<Vec<Pad>> = loops.iter().map(|l| crate::parse_script(l).unwrap()).collect();
+        let n = 2 + RECORDS;
+        let (mut still, mut lie, mut was) = (vec![0u32; n], vec![0u32; n], vec![[0.0f32; 2]; n]);
+        let (mut most_still, mut most_lie) = (vec![0u32; n], vec![0u32; n]);
+        let mut hist = [0; 8];
+        for k in 0..frames {
+            for (j, at) in [300, 420, 540].into_iter().enumerate().take(players - 1) {
+                if k == at {
+                    let (c, l, _) = T4Fight::load_fighter(root, [3, 6, 9][j], 1, None).unwrap();
+                    f.force_join(c, l, false);
+                }
+            }
+            let start = [0, 320, 440, 560];
+            let now: Vec<Pad> = (0..players).map(|j| k.checked_sub(start[j]).map_or(Pad::default(), |t| pads[j][t % pads[j].len()])).collect();
+            f.step_force(&now);
+            let g = f.force.as_ref().unwrap();
+            if g.over.is_some() {
+                break;
+            }
+            let mut att = 0;
+            for a in 2..n {
+                let s = &g.melee.actors[a];
+                let live = g.enemies[a - 2].as_ref().is_some_and(|e| e.placed && !e.dead) && s.health > 0;
+                let l = T4Fight::force_list(g, &f, a);
+                let attack = l.word(s.mv, 12).unwrap_or(0) & 0xFF != 0;
+                let down = l.word(s.mv, 1).unwrap_or(0) & 0x404 != 0;
+                let moved = flat2(s.root[0] - was[a][0], s.root[1] - was[a][1]) > 1.0;
+                was[a] = s.root;
+                att += usize::from(live && attack);
+                still[a] = if live && !attack && !down && !moved { still[a] + 1 } else { 0 };
+                lie[a] = if live && down { lie[a] + 1 } else { 0 };
+                most_still[a] = most_still[a].max(still[a]);
+                most_lie[a] = most_lie[a].max(lie[a]);
+            }
+            hist[att.min(7)] += 1;
+        }
+        let g = f.force.as_ref().unwrap();
+        eprintln!("{players}P: frames {} 1P health {} kills {} stand {most_still:?} lie {most_lie:?} attacking {hist:?}", g.frames, g.melee.actors[0].health, g.kills);
+        (most_still.into_iter().max().unwrap_or(0), most_lie.into_iter().max().unwrap_or(0), hist)
+    }
+
+    /// `OK_T4_PACK=… cargo test --release soldiers_keep_fighting -- --nocapture`
+    #[test]
+    fn soldiers_keep_fighting() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let video = "f,n*2,f*30,1,n*4,2,n*16,1+2,n*25";
+        // (PCSX2's measurement t4ai2_s/ps/m.py: walking in two of four rounds of seven presses 7 frames apart)
+        let mash = [true, true, false, false].map(|walk| ["1", "1", "2", "3", "4", "1", "2"].map(|b| if walk { format!("f+{b}*7,f*7") } else { format!("{b}*7,n*7") }).join(",")).join(",");
+        // PCSX2 (stage 1, MEDIUM; t4ai2_s/ps): stands of 250 frames at most idle, 1090 mashing; lies of 111 frames at
+        // most (the wake-up 0x1D1678 by 180); 3 soldiers at once attacking in 1.2 % of the frames mashing, 0 idle (the
+        // PS2's Force has one player: the crowd is measured alone)
+        for (players, frames, p1, stand) in [(1, 60 * 60, "n", 250), (1, 60 * 100, mash.as_str(), 1090), (1, 60 * 60, video, 1090), (4, 60 * 80, video, 1090)] {
+            let (still, lie, hist) = soldiers(&root, players, frames, p1);
+            let crowd: u32 = hist[3..].iter().sum();
+            assert!(still <= stand && lie <= 111 && (players > 1 || crowd * 1000 <= hist.iter().sum::<u32>() * 12), "{players}P {p1}: stand {still}, lie {lie}, attacking {hist:?}");
+        }
+    }
+
     /// `OK_T4_PACK=… cargo test --release boss_camera_on_its_floor`: stage 1's boss room (8 m up), the camera looks at the
     /// fight from over its floor: its aim within 1.5 m of the lead's hips, its eye over the room's floor, every frame.
     #[test]
@@ -1157,6 +1270,10 @@ mod tests {
         let (stage, kinds) = Force::load(&root, 12).unwrap();
         f.force(stage, kinds);
         f.force_boss();
+        // (the boss held: the bound is for the camera over fighters on their feet, a juggle's fall outruns its aim)
+        if let Some(g) = f.force.as_mut() {
+            g.melee.cpu[1] = None;
+        }
         for k in 0..600 {
             f.step_force(&[Pad::default()]);
             let g = f.force.as_ref().unwrap();
@@ -1290,16 +1407,16 @@ mod tests {
                 let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
                 f.force_join(c, l, true);
             }
-            let (mut trace, mut close, mut guarded) = (Vec::new(), 0, 0);
+            let (mut trace, mut close) = (Vec::new(), 0);
             for _ in 0..60 * 90 {
                 let g = f.force.as_ref().unwrap();
                 let was = (g.kills, g.chain, g.score, g.taken);
                 f.step_force(&[Pad::default(); 4]);
                 let g = f.force.as_ref().unwrap();
-                // (a step felling none, linking no CHAIN and taking no item scores 10 a foe struck unguarded only)
+                // (a step felling none, linking no CHAIN and taking no item scores 10 a foe struck unguarded only; stage
+                // 1's soldiers seldom guard: levels 0-2 have no guard chance +0x356 in Force's table 0x2B4658)
                 let foe = |a: usize| if a == 1 { g.boss } else { g.enemies.get(a.wrapping_sub(2)).is_some_and(|e| e.as_ref().is_some_and(|e| e.placed)) };
                 let clean = (0..g.melee.actors.len()).filter(|&a| foe(a) && g.melee.hits.iter().any(|h| h.1 == a && !h.3)).count() as u32;
-                guarded += g.melee.hits.iter().filter(|h| foe(h.1) && h.3).count();
                 if (g.kills, g.taken) == (was.0, was.3) && g.chain <= was.1 {
                     assert_eq!(g.score - was.2, 10 * clean, "hits {:?}", g.melee.hits);
                 }
@@ -1319,7 +1436,6 @@ mod tests {
                 }
             }
             let g = f.force.take().unwrap();
-            assert!(guarded > 0, "no guarded hit on a foe to check");
             (trace, g.players.clone(), g.pairs.len(), (g.kills, g.score, close), g.over, g.players.iter().all(|&a| g.melee.actors[a].health <= 0), g.timer)
         };
         let (a, players, pairs, kills, over, all_down, timer) = run();
