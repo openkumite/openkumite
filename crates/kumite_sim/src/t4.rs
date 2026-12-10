@@ -4210,6 +4210,17 @@ impl Camera {
         [p[0], p[1].max(970.0), p[2]]
     }
 
+    /// Both players' [`Camera::point`]s, each over its own floor (0x21E0C8: 0x187808's floor under the hips +0x4C,
+    /// 0x1CE9520 + 0x54 p) less the lower one (the fight's floor at 0, as the camera's frame).
+    pub fn points(a: (&Fighter, &MoveList), b: (&Fighter, &MoveList)) -> [[f32; 3]; 2] {
+        let h = [a.0, b.0].map(|f| f.floor.as_ref().map_or(0.0, |fl| fl.under(crate::Vec3::new(f.hips[0], 0.0, f.hips[2]), 0.0)));
+        let low = h[0].min(h[1]);
+        let mut p = [Self::point(a.0, a.1), Self::point(b.0, b.1)];
+        p[0][1] += h[0] - low;
+        p[1][1] += h[1] - low;
+        p
+    }
+
     /// One frame of 0x217C20 on the players' points (`snap` the restart's at 0x2182E0): the yaw toward the line between
     /// them (0x21E2E0) turned by P1's screen side, the nearest of the two while the frames +0x48 < 60, else kept within 25
     /// degrees x (1 + 2.6 (1 - d / 800)) under 800 mm apart and held under 300 mm; the look-at between the points by their
@@ -4226,7 +4237,7 @@ impl Camera {
         let placed = snap || std::mem::take(&mut self.cut);
         let s16 = |v: u16| i32::from(v as i16);
         let ((a, la), (b, lb)) = (a, b);
-        let (pa, pb) = (Self::point(a, la), Self::point(b, lb));
+        let [pa, pb] = Self::points((a, la), (b, lb));
         let (dx, dz) = (pb[0] - pa[0], pb[2] - pa[2]);
         let d = (dx * dx + dz * dz).sqrt();
         let mut line = 0u16.wrapping_sub((dz.datan2(dx) * 10430.378) as i32 as u16);
@@ -4387,7 +4398,7 @@ impl ReplayCamera {
     /// shortcut: the ceiling 0x21DBF8 over the eye is left out (Tekken 4's arenas are open); upgrade with its table.
     pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], under: impl Fn([f32; 3], f32) -> f32) {
         const U: f32 = std::f32::consts::TAU / 65536.0;
-        let (pa, pb) = (Camera::point(&f.p[0], l[0]), Camera::point(&f.p[1], l[1]));
+        let [pa, pb] = Camera::points((&f.p[0], l[0]), (&f.p[1], l[1]));
         let between = |place: [f32; 3]| {
             let (da, db) = (dist3(pa, place), dist3(pb, place));
             mix(pa, pb, da / (da + db))
@@ -4586,11 +4597,14 @@ impl ResultCamera {
         let r = &f.camera_events.result;
         let (Some(keys), Some(_)) = (r.keys.get(self.table), r.offsets.get(4)) else { return };
         // (0x21E008: the points, character 4's at most 1000 over its floor)
+        let up = Camera::points((&f.p[0], l[0]), (&f.p[1], l[1]));
         let pt = |s: usize| {
             let mut p = Camera::point(&f.p[s], l[s]);
+            let lift = up[s][1] - p[1];
             if l[s].character == 4 {
                 p[1] = p[1].min(1000.0);
             }
+            p[1] += lift;
             p
         };
         let pts = [pt(0), pt(1)];
@@ -4872,7 +4886,7 @@ impl EventCamera {
             };
             let was = (self.place, self.at, self.fov);
             self.place = at_base(&v[0..3]);
-            let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
+            let [pa, pb] = Camera::points((a, l[0]), (b, l[1]));
             let between = || {
                 let (da, db) = (dist3(pa, self.place), dist3(pb, self.place));
                 mix(pa, pb, da / (da + db))
@@ -4943,7 +4957,7 @@ impl EventCamera {
                 self.w = 0.0;
             }
         }
-        let (pa, pb) = (Camera::point(a, l[0]), Camera::point(b, l[1]));
+        let [pa, pb] = Camera::points((a, l[0]), (b, l[1]));
         let at = if self.frames != 0 {
             let (da, db) = (dist3(pa, self.place), dist3(pb, self.place));
             mix(pa, pb, da / (da + db))
@@ -6039,6 +6053,26 @@ mod tests {
         // the facing turns (x, z) as glam's turn about y
         let t = turn([0.0, 1000.0], 0x4000);
         assert!((t[0] - 1000.0).abs() < 0.01 && t[1].abs() < 0.01, "{t:?}");
+    }
+
+    /// Each point over its own floor less the lower one (PCSX2 Jungle, t4fx23: P1 on the bed at 3, P2 on the bank at
+    /// 187, its point 184 higher); one floor for both, none raised.
+    #[test]
+    fn points_stand_on_their_floors() {
+        let v = |x, y, z| crate::Vec3::new(x, y, z);
+        let floor = |y: f32| {
+            std::sync::Arc::new(crate::Floor {
+                triangles: vec![[v(-5000.0, y, -5000.0), v(-5000.0, y, 5000.0), v(0.0, y, 0.0)], [v(0.0, 187.0, 0.0), v(5000.0, 187.0, 5000.0), v(5000.0, 187.0, -5000.0)]],
+                ..Default::default()
+            })
+        };
+        let l = MoveList::default();
+        let at = |x: f32, fl: &std::sync::Arc<crate::Floor>| Fighter { hips: [x, 1000.0, 0.0], floor: Some(fl.clone()), ..Default::default() };
+        let fl = floor(3.0);
+        let [a, b] = Camera::points((&at(-2000.0, &fl), &l), (&at(2000.0, &fl), &l));
+        assert_eq!((b[1] - a[1], a[1]), (184.0, Camera::point(&at(-2000.0, &fl), &l)[1]));
+        let [a, b] = Camera::points((&at(2000.0, &fl), &l), (&at(3000.0, &fl), &l));
+        assert_eq!(a[1], b[1]);
     }
 
     /// The round start's shots (0x21FE90 case 4): rand() picks one of three, shot 1 is shot 2 where the arena's word +6

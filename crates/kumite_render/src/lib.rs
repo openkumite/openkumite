@@ -2253,10 +2253,11 @@ impl Renderer {
         // (and the frame's alpha under the masks 1 again: what draws later reads it)
         let masked = masked.chain(sky.iter().filter(|m| m.blend == 10).map(|m| (9, *m)));
         let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).chain(masked).collect();
-        if !strips.is_empty() {
-            let mut pass = begin(&mut enc, ("stage strips", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
-            pass.set_bind_group(0, &self.globals_group, &[]);
-            for (base, m) in strips {
+        // (a Tekken 4 arena's strips after the fighters: the PS2 draws the fighters first, then the arena over them by
+        // depth, Jungle's stream over the feet in it, GS dump t4fx23)
+        let (t4_strips, strips): (Vec<(usize, &StaticMesh)>, Vec<(usize, &StaticMesh)>) = strips.into_iter().partition(|(_, m)| m.t4);
+        let draw_strips = |pass: &mut wgpu::RenderPass<'static>, strips: &[(usize, &StaticMesh)], stats: &mut RenderStats| {
+            for &(base, m) in strips {
                 let opaque = if sky_depth { &pipes.sky_depth_pipeline } else { &pipes.sky_pipeline };
                 let pipeline = match (base, m.blend) {
                     (usize::MAX, _) => Some(opaque),
@@ -2278,6 +2279,11 @@ impl Renderer {
                 stats.draw_calls += 1;
                 stats.triangles += m.count / 3;
             }
+        };
+        if !strips.is_empty() {
+            let mut pass = begin(&mut enc, ("stage strips", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            draw_strips(&mut pass, &strips, &mut stats);
         }
         if let Some(reflection) = self.reflection.as_ref().filter(|_| cam.reflection.is_some()) {
             let mut pass = begin(&mut enc, ("reflection surfaces", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
@@ -2402,6 +2408,7 @@ impl Renderer {
                 stats.triangles += n / 3;
             }
             draw_skinned(&mut pass, &front, &mut stats);
+            draw_strips(&mut pass, &t4_strips, &mut stats);
             // Water composites after the bodies: submerged limbs come from
             // the underwater capture, above-water geometry keeps its depth.
             for (blend, target, pipeline) in [(17, &self.refraction, &pipes.refraction), (18, &self.reflection, &pipes.reflection)] {
