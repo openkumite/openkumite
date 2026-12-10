@@ -1,0 +1,545 @@
+//! The command matcher 0x210268 (SLUS_200.71): it reads a command list (the pack's `gameplay/<fighter>.json`
+//! "commands" or common.json's, one set) against a player's input ring and queues the action of the first entry
+//! that matches. An entry is bytecode (in the executable read backwards from its pointer; in the pack in reading
+//! order): ops 0..0x32 by the jump table 0x6128C0, each walking the ring back in time within a frame budget, or
+//! testing the fight's state; op 0x1F ends it with the action.
+
+/// One entry of the input ring (0x3B8478 + 0x82 p: 16 x 8 bytes): a distinct input state and how long it lasted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Input {
+    /// frames the state lasted (999 at most)
+    pub frames: u16,
+    /// game buttons held: F 1, P 2, K 4, down 0x10, up 0x20, right 0x40, left 0x80, L 0x200
+    pub held: u16,
+    /// buttons newly pressed (with the direction nibble when it changed)
+    pub new: u16,
+    /// three nibbles ops 0x2C-0x32 compare (bits 0-3, 4-7, 8-11)
+    pub mash: u16,
+}
+
+/// A player's input ring: 16 entries, `newest` the index of the latest (+0x80).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ring {
+    pub at: [Input; 16],
+    pub newest: u8,
+}
+
+/// What the matcher reads of one side of the fight besides its ring: the player struct (0x48C310 + 0x68 p) and the
+/// fight's per-side globals (addresses in SLUS_200.71; names where the meaning is known).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Side {
+    /// [64DCA8 + side] == 1: forward is left (the ops swap 0x40 / 0x80)
+    pub facing: u8,
+    /// +0x2E the current action
+    pub action: u16,
+    /// +0x30 the next action (0xFFFF none)
+    pub next: u16,
+    /// +0x33 the state (0xC down, 0xE ...)
+    pub state: u8,
+    /// +0x32 (non-zero: thrown, the opponent's tables are used)
+    pub b32: u8,
+    pub b34: u8,
+    pub b3b: u8,
+    pub b4a: u8,
+    /// +0x20
+    pub health: u16,
+    /// +1 the character (char_index: 5 Kasumi, 6 Gen Fu, ...), +2
+    pub chr: u8,
+    pub b2: u8,
+    /// [64E248 + player +0x61]
+    pub e248: u8,
+    /// [64DC48 + 2 side] (u16; ops 0x12, 0x14, 0x1B, 0x24, 0x2B compare it with the matcher's window)
+    pub g48: u16,
+    pub g50: u16,
+    pub g78: u16,
+    /// [64DC80 + 2 side] the previous action
+    pub g80: u16,
+    pub g90: i16,
+    pub g98: i16,
+    pub ga0: u8,
+    pub gd48: u16,
+    pub gd78: u8,
+    pub gbd0: u32,
+    pub gbe0: u32,
+    /// the action queue 0x3B8278 + 8 side and its count [64DCD8 + side]
+    pub queue: [u16; 4],
+    pub count: i8,
+}
+
+/// The fight the matcher sees: both sides, [64DC84], the mode [64E54D].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fight {
+    pub sides: [Side; 2],
+    pub c84: u8,
+    pub mode: u8,
+}
+
+/// No action ([64DC28] when nothing matched).
+pub const NONE: u16 = 0xFFFF;
+
+/// The matcher's context on the stack (0x210268's frame): the cursor into the entry, the ring position.
+struct Cx<'a> {
+    ring: &'a Ring,
+    code: &'a [u8],
+    at: usize,
+    fail: bool,
+    matched: bool,
+    kinds: u8,
+    cur: u8,
+    prev: u8,
+    budget: i16,
+    elapsed: i16,
+    pos: i16,
+    action: u16,
+}
+
+// The ring walks loop until a length stops them; the original spins forever on a ring of zero lengths.
+const WALK: usize = 4096;
+
+impl Cx<'_> {
+    fn at(&self, i: u8) -> Input {
+        self.ring.at[usize::from(i & 15)]
+    }
+    /// The next byte of the entry (a cursor past its end reads op 0x15's always-fail: an entry without an ACT).
+    fn byte(&mut self) -> u8 {
+        let b = self.code.get(self.at).copied();
+        self.at += 1;
+        b.unwrap_or_else(|| {
+            self.fail = true;
+            0
+        })
+    }
+    fn word(&mut self) -> u16 {
+        let hi = self.byte();
+        u16::from(hi) << 8 | u16::from(self.byte())
+    }
+    /// 0x20FDE0 frames left in entry `cur` behind `pos`.
+    fn remain(&self) -> i16 {
+        self.at(self.cur).frames.wrapping_sub(self.pos as u16) as i16
+    }
+    /// 0x210AA0 (0x2109D8 without the budget): `n` frames back, across entries.
+    fn advance(&mut self, n: i16) {
+        self.elapsed = self.elapsed.wrapping_add(n);
+        self.pos = self.pos.wrapping_add(n);
+        for _ in 0..WALK {
+            let f = self.at(self.cur).frames;
+            if i32::from(self.pos) < i32::from(f) {
+                break;
+            }
+            self.pos = (self.pos as u16).wrapping_sub(f) as i16;
+            self.cur = self.prev;
+            self.prev = self.prev.wrapping_sub(1) & 15;
+        }
+    }
+    /// 0x2109D8 wait(n): spend `n` frames of the budget.
+    fn wait(&mut self, n: i16) {
+        self.budget = self.budget.wrapping_sub(n);
+        if self.budget < 0 {
+            self.fail = true;
+            return;
+        }
+        self.advance(n);
+    }
+    /// 0x210968: to the previous entry, paying the rest of this one.
+    fn step_back(&mut self) {
+        let r = self.remain();
+        self.budget = self.budget.wrapping_sub(r);
+        if self.budget < 0 {
+            self.fail = true;
+            return;
+        }
+        self.elapsed = self.elapsed.wrapping_add(r);
+        self.pos = 0;
+        self.cur = self.prev;
+        self.prev = self.prev.wrapping_sub(1) & 15;
+    }
+    /// 0x210B48: to the entry's oldest frame (where its press happened).
+    fn skip_rest(&mut self) {
+        let r = self.remain();
+        if r == 1 {
+            return;
+        }
+        self.budget = self.budget.wrapping_add(1).wrapping_sub(r);
+        if self.budget < 0 {
+            self.fail = true;
+            return;
+        }
+        self.elapsed = self.elapsed.wrapping_add(r).wrapping_sub(1);
+        self.pos = self.at(self.cur).frames.wrapping_sub(1) as i16;
+    }
+    /// 0x210878
+    fn press_at(&mut self) -> u8 {
+        self.skip_rest();
+        self.at(self.cur).new as u8
+    }
+    /// 0x210860
+    fn held_at(&self) -> u8 {
+        self.at(self.cur).held as u8
+    }
+    /// 0x2108B0: a press, merged with a one-frame neighbour's (two buttons a frame apart count as together).
+    fn press_merged(&mut self) -> u8 {
+        self.skip_rest();
+        let (c, p) = (self.at(self.cur), self.at(self.prev));
+        if c.frames == 1 {
+            (c.new | self.at(self.cur.wrapping_add(1)).new) as u8
+        } else if p.frames == 1 {
+            (p.new | c.new) as u8
+        } else {
+            (c.held & (c.held ^ p.held)) as u8
+        }
+    }
+    /// 0x20FE90 the buttons held `n` frames ago.
+    fn held_ago(&self, n: i16) -> u16 {
+        let (mut n, mut i) = (n, self.ring.newest);
+        for _ in 0..WALK {
+            let f = self.at(i).frames;
+            if i32::from(n) < i32::from(f) {
+                break;
+            }
+            n = (n as u16).wrapping_sub(f) as i16;
+            i = i.wrapping_sub(1) & 15;
+        }
+        self.at(i).held
+    }
+    /// 0x20FE08 how long direction `code` has been held back from `pos`.
+    fn held_for(&self, code: u8) -> i16 {
+        let mut n = self.remain();
+        let mut i = self.cur.wrapping_sub(1) & 15;
+        // (the original spins forever when all 16 entries hold it)
+        for _ in 0..16 {
+            if self.at(i).held & 0xF0 != u16::from(code) {
+                break;
+            }
+            n = n.wrapping_add(self.at(i).frames as i16);
+            i = i.wrapping_sub(1) & 15;
+        }
+        n
+    }
+    /// 0x210800: a button after a button (or a direction after a direction) is a frame later at least.
+    fn prep(&mut self, code: u8) {
+        let kind = if code & 0xF != 0 { 2 } else { 1 };
+        if self.kinds & kind != 0 {
+            self.wait(1);
+            self.kinds = 0;
+        }
+        self.kinds |= kind;
+    }
+    /// elapsed <= v <= elapsed + budget (the window ops 0x10, 0x12, 0x14, 0x24, 0x2B test)
+    fn within(&self, v: i32) -> bool {
+        let e = i32::from(self.elapsed);
+        e + i32::from(self.budget) >= v && v >= e
+    }
+}
+
+/// 0x2107B8: forward / back by the side's facing.
+fn remap(f: &Fight, side: usize, code: u8) -> u8 {
+    if f.sides[side].facing == 1 {
+        code & 0x3F | (code & 0x80) >> 1 | (code & 0x40) << 1
+    } else {
+        code
+    }
+}
+
+fn nibble(code: u8) -> u8 {
+    if code & 0xF != 0 {
+        0xF
+    } else {
+        0xF0
+    }
+}
+
+/// 0x2C3790 (ops 0x26, 0x28, 0x2A) and op 0x29's test: modes 9, 11, 13, 15 are the tag battles.
+fn tag(mode: u8) -> bool {
+    matches!(mode, 9 | 11 | 13 | 15)
+}
+
+/// 0x210268: the first entry of `list` (each in reading order, up to its op 0x1F) that matches side `side`'s
+/// `ring`, read from `from` frames back (the callers pass 1, or [64DD91] when [64DD92] is 1), sets `action` (the
+/// caller's [64DC28]) and is queued on the side, unless the fight's state refuses it.
+pub fn run(list: &[Vec<u8>], ring: &Ring, fight: &mut Fight, side: usize, from: u8, action: &mut u16) {
+    let side = side & 1;
+    let foe = side ^ 1;
+    let mut cx = Cx { ring, code: &[], at: 0, fail: false, matched: false, kinds: 0, cur: ring.newest & 15, prev: ring.newest.wrapping_sub(1) & 15, budget: 0, elapsed: 0, pos: 0, action: *action };
+    cx.advance(i16::from(from));
+    let start = (cx.elapsed, cx.pos, cx.cur, cx.prev);
+    let mut entries = list.iter();
+    let Some(first) = entries.next() else { return };
+    cx.code = first;
+    loop {
+        let op = cx.byte();
+        if !cx.fail {
+            step(&mut cx, fight, side, foe, op);
+        }
+        if cx.fail {
+            let Some(next) = entries.next() else { break };
+            (cx.elapsed, cx.pos, cx.cur, cx.prev) = start;
+            (cx.code, cx.at, cx.fail, cx.budget, cx.kinds) = (next, 0, false, 0, 0);
+            continue;
+        }
+        if !cx.matched {
+            continue;
+        }
+        let s = &mut fight.sides[side];
+        if fight.c84 != 0 && i32::from(s.g50) < i32::from(cx.elapsed) && s.gd78.wrapping_sub(7) < 3 {
+            cx.matched = false;
+            cx.action = NONE;
+            let Some(next) = entries.next() else { break };
+            (cx.elapsed, cx.pos, cx.cur, cx.prev) = start;
+            (cx.code, cx.at, cx.fail, cx.budget, cx.kinds) = (next, 0, false, 0, 0);
+            continue;
+        }
+        if (0xBD..=0xBE).contains(&cx.action) {
+            cx.action = NONE;
+        }
+        if s.gbd0 == 1 && ((0x30..=0x38).contains(&cx.action) || (0x10..=0x11).contains(&cx.action)) {
+            cx.action = NONE;
+        }
+        if s.count < 4 && cx.action != NONE {
+            if let Some(q) = s.queue.get_mut(s.count as u8 as usize) {
+                *q = cx.action;
+            }
+            s.count += 1;
+        }
+        break;
+    }
+    *action = cx.action;
+}
+
+/// One op (the jump table 0x6128C0's handlers).
+fn step(cx: &mut Cx, f: &Fight, side: usize, foe: usize, op: u8) {
+    let (me, them) = (f.sides[side], f.sides[foe]);
+    match op {
+        // within(n): the frame budget
+        0x00 => cx.budget = i16::from(cx.byte()),
+        0x01 => {
+            let n = cx.byte();
+            cx.wait(i16::from(n));
+        }
+        // press= / press& / held= / held& (searched back within the budget)
+        0x02..=0x05 => {
+            let c = remap(f, side, cx.byte());
+            cx.prep(c);
+            let mask = nibble(c);
+            while !cx.fail {
+                let ok = match op {
+                    2 => cx.press_at() & mask == c,
+                    3 => cx.press_at() & c != 0,
+                    4 => cx.held_at() & mask == c,
+                    _ => cx.held_at() & c != 0,
+                };
+                if ok {
+                    break;
+                }
+                cx.step_back();
+            }
+        }
+        // a press merged with its one-frame neighbour; | 8: and no direction held a frame ago
+        0x06 | 0x0F => {
+            let mut c = remap(f, side, cx.byte());
+            let mask = if c & 8 == 0 {
+                nibble(c)
+            } else if op == 0x0F {
+                c &= 0xF7;
+                0
+            } else if cx.held_ago(1) & 0xF0 != 0 {
+                cx.fail = true;
+                return;
+            } else {
+                c &= 7;
+                0xF
+            };
+            cx.prep(c);
+            if op == 0x06 {
+                while !cx.fail && cx.press_merged() & mask != c {
+                    cx.step_back();
+                }
+            } else {
+                let mut v = cx.press_merged();
+                while !cx.fail {
+                    v &= mask;
+                    if v == c {
+                        return;
+                    }
+                    if v != 0 {
+                        cx.fail = true;
+                        return;
+                    }
+                    cx.step_back();
+                    v = cx.press_merged();
+                }
+            }
+        }
+        // held(c) for n frames at least (7: exactly the nibble, 8: all bits of c), then n frames back
+        0x07 | 0x08 => {
+            let c = remap(f, side, cx.byte());
+            let n = cx.byte();
+            cx.prep(c);
+            let mask = nibble(c);
+            while !cx.fail {
+                let h = cx.held_at();
+                if if op == 7 { h & mask == c } else { h & c == c } {
+                    break;
+                }
+                cx.step_back();
+            }
+            if cx.fail {
+                return;
+            }
+            if i32::from(cx.held_for(c)) < i32::from(n) {
+                cx.fail = true;
+            } else {
+                cx.advance(i16::from(n));
+            }
+        }
+        // the last non-empty press (9, 0xA) / held state (0xB, 0xC) is c (0xA, 0xC: has all of c)
+        0x09..=0x0C => {
+            let c = remap(f, side, cx.byte());
+            cx.prep(c);
+            let mask = if op == 0x0C { 0xFF } else { nibble(c) };
+            let read = |cx: &mut Cx| if op == 9 || op == 0xA { cx.press_at() } else { cx.held_at() };
+            let mut v = read(cx);
+            while !cx.fail {
+                let m = v & mask;
+                if if op == 9 || op == 0xB { m == c } else { m & c == c } {
+                    return;
+                }
+                if m != 0 {
+                    cx.fail = true;
+                    return;
+                }
+                cx.step_back();
+                v = read(cx);
+            }
+        }
+        // a direction press a, with no b before it (0xD: b exactly, 0xE: all bits of b)
+        0x0D | 0x0E => {
+            let a = remap(f, side, cx.byte()) & 0xF0;
+            let b = remap(f, side, cx.byte()) & 0xF0;
+            cx.prep(a);
+            let mut v = cx.press_at();
+            while !cx.fail {
+                v &= 0xF0;
+                if v == a {
+                    return;
+                }
+                if if op == 0x0D { v == b } else { v & b == b } {
+                    cx.fail = true;
+                    return;
+                }
+                cx.step_back();
+                v = cx.press_at();
+            }
+        }
+        // the previous action was A (0x10: within the window [64DC98]); in the states 7..9 A 0x30 / 0x31 / 0x38
+        0x10 | 0x11 => {
+            let a = cx.word();
+            if me.g80 == a && (op == 0x11 || cx.within(i32::from(me.g98))) {
+                return;
+            }
+            if me.gbd0 != 1 || !(7..=9).contains(&me.gbe0) || (op == 0x10 && cx.budget != 0) {
+                cx.fail = true;
+                return;
+            }
+            let held = match a {
+                0x31 => 8,
+                0x30 => 9,
+                0x38 => 7,
+                _ => return,
+            };
+            if me.gbe0 == held {
+                cx.fail = true;
+            }
+        }
+        // the action A runs (0x12 mine, 0x14 the foe's) with nothing queued, its frame within the window
+        0x12 | 0x14 => {
+            let a = cx.word();
+            let s = if op == 0x12 { me } else { them };
+            cx.fail = !(s.g78 == a && s.action == a && me.next == NONE && cx.within(i32::from(s.g48)));
+        }
+        0x13 => cx.fail = me.action != cx.word(),
+        0x15 => {
+            cx.at += 2;
+            cx.fail = true;
+        }
+        0x16 => cx.fail = me.ga0 == 0,
+        // the foe is down
+        0x17 => cx.fail = !(them.b4a != 0 || (them.health == 0 && them.state == 0xC)),
+        0x18 => cx.fail = me.b34 != 0 && i32::from(cx.elapsed) + i32::from(cx.budget) < i32::from(me.g90),
+        0x19 => cx.fail = me.b34 != 1 && i32::from(cx.elapsed) + i32::from(cx.budget) < i32::from(me.g90),
+        0x1A => cx.fail = !(me.b3b == 2 && me.next == NONE),
+        0x1B => {
+            let (a, b) = (u16::from(cx.byte()), u16::from(cx.byte()));
+            cx.fail = me.g48 < a || b < me.g48;
+        }
+        // ACT hi lo
+        0x1F => {
+            cx.matched = true;
+            cx.action = cx.word();
+        }
+        0x20 => cx.fail = me.ga0 == 1 || matches!(me.action, 0xC8 | 0xC9),
+        0x21 => cx.fail = me.gbd0 == 0,
+        0x22 => {
+            let busy = |a: u16| (0x1D..=0x24).contains(&a);
+            if cx.held_ago(1) & 0x200 == 0 && (me.gbd0 != 0 || busy(me.next) || busy(me.action)) {
+                cx.fail = true;
+                return;
+            }
+            let n = usize::try_from(me.count).unwrap_or(0);
+            cx.fail = me.queue.iter().take(n).any(|&a| busy(a));
+        }
+        0x23 => {
+            let a = cx.word();
+            cx.fail = !(me.g78 != a && me.action != a && me.gd48 != a && me.next == NONE);
+        }
+        0x24 => {
+            let n = cx.byte();
+            cx.fail = !(them.state == n && cx.within(i32::from(them.g48)));
+        }
+        0x27 => cx.fail = me.state != 0xE,
+        0x29 => cx.fail = !(me.chr == 6 && me.b2 == 1 && me.e248 == 0 && !tag(f.mode)),
+        // the foe is character n doing A
+        0x2B => {
+            let n = cx.byte();
+            let a = cx.word();
+            // shortcut: a thrown foe (+0x32) is matched through the tag tables 0x4912D0 / [64FBF8]; fails here, port with tag battles
+            cx.fail = !(them.b32 == 0 && them.chr == n && them.g78 == a && them.action == a && me.next == NONE && cx.within(i32::from(them.g48)));
+        }
+        // the three nibbles of the current entry's mash count reach n
+        0x2C..=0x32 => {
+            let n = cx.byte();
+            let m = cx.at(cx.cur).mash;
+            let (lo, mid, hi) = (m & 0xF, (m & 0xF0) >> 4, m >> 8);
+            let n = u16::from(n);
+            let below = |v: u16| v < n;
+            cx.fail = match op {
+                0x2C => below((m & 0xFF) >> 4),
+                0x2D => below(lo),
+                0x2E => below(hi),
+                0x2F => below(lo) && below(mid),
+                0x30 => below(hi) && below(mid),
+                0x31 => below(hi) && below(lo),
+                _ => below(hi) && below(mid) && below(lo),
+            };
+        }
+        // shortcut: 0x1D (free-step side by the camera, writes +0x57), 0x25 (height over the foe), 0x26/0x28/0x2A
+        // (tag throws) fail: no list of the disc uses 0x1D / 0x25, the others need a tag battle; port with those
+        0x1D | 0x25 | 0x26 | 0x28 | 0x2A => cx.fail = true,
+        // 0x1C, 0x1E and ops past the table do nothing
+        _ => {}
+    }
+}
+
+/// A command set's lists from the pack's "commands" (per set, per entry, `[op, args..]` per op) as each entry's
+/// bytes in reading order; None when it is not that shape.
+pub fn lists(commands: &serde_json::Value) -> Option<Vec<Vec<Vec<u8>>>> {
+    let entry = |e: &serde_json::Value| {
+        let mut bytes = Vec::new();
+        for op in e.as_array()? {
+            for b in op.as_array()? {
+                bytes.push(u8::try_from(b.as_u64()?).ok()?);
+            }
+        }
+        Some(bytes)
+    };
+    commands.as_array()?.iter().map(|set| set.as_array()?.iter().map(entry).collect()).collect()
+}
