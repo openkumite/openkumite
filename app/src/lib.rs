@@ -785,6 +785,9 @@ struct App {
     net_linger: Option<Linger>,
     script: Vec<Pad>,
     p2_script: Vec<Pad>,
+    /// `--p3`, `--p4`: the brawls' 3P and 4P.
+    p3_script: Vec<Pad>,
+    p4_script: Vec<Pad>,
     /// `--cpu D,S`: Tekken 4's fight the CPU on both sides at difficulty D (0..4) and stage S (0..7) of its parameters.
     t4_cpu: Option<kumite_sim::t4::cpu::Level>,
     debug: Debug,
@@ -2824,12 +2827,18 @@ impl App {
                 self.p2_script.remove(0)
             };
             let cpu = !human && self.p2_script.is_empty();
+            let mut more = [pads[2], pads[3]];
+            for (pad, s) in more.iter_mut().zip([&mut self.p3_script, &mut self.p4_script]) {
+                if !s.is_empty() {
+                    *pad = s.remove(0);
+                }
+            }
             // (OPTIONS' CONTROLLER SETUP edits the save's controls as the pause's does)
             let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
             let pick = self.t4front.as_mut().and_then(|f| {
                 f.controls = self.records.controls.clone();
                 f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
-                f.more = [pads[2], pads[3]];
+                f.more = more;
                 f.step([p1, p2], cpu);
                 f.take()
             });
@@ -5483,8 +5492,17 @@ impl App {
         }
     }
 
+    /// The brawls' players' scripts (`--p1`..`--p4`) over their pads, a step each.
+    fn scripted(&mut self, by_player: &mut [Pad; 4]) {
+        for (pad, s) in by_player.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]) {
+            if !s.is_empty() {
+                *pad = s.remove(0);
+            }
+        }
+    }
+
     /// One TAG BRAWL step in Tekken 4: each slot its player's pad (the keyboard split once 2P plays, the gamepads by
-    /// player; `--p1` 1P's), the match; after the match won, its setup again.
+    /// player; `--p1`..`--p4` the players' scripts), the match; after the match won, its setup again.
     fn step_t4_brawl(&mut self) {
         let Some(setup) = self.t4.as_ref().and_then(|r| r.brawl.clone()) else { return };
         let two = setup.slots.iter().any(|s| s.player == Some(1));
@@ -5494,9 +5512,7 @@ impl App {
             let k = kb.get(p).copied().unwrap_or_default();
             gp[p].map_or(k, |g| controls::merge(k, g))
         });
-        if !self.script.is_empty() {
-            by_player[0] = self.script.remove(0);
-        }
+        self.scripted(&mut by_player);
         self.tapped.clear();
         // anyone's START: Tekken 4's fight pause over the frozen brawl (TRAINING's rows: CANCEL, COMMAND LIST, CONTROLLER
         // SETUP, RETURN TO MODE SELECT), worked by all the pads at once
@@ -6626,9 +6642,8 @@ impl App {
             let k = kb.get(p).copied().unwrap_or_default();
             gp[p].map_or(k, |g| controls::merge(k, g))
         });
-        // (`--p1`: player 1's script)
-        if !self.script.is_empty() && t.phase_is_fight() {
-            by_player[0] = self.script.remove(0);
+        if t.phase_is_fight() {
+            self.scripted(&mut by_player);
         }
         self.tapped.clear();
         let Some(t) = self.tag.as_mut() else { return };
@@ -11283,7 +11298,8 @@ Sandbox (straight into a free fight):
   --practice                   with --screen t4: as PRACTICE (P2 the dummy)
   --stage N                    the stage
   --cpu D,S                    Tekken 4's fight: the CPU on both sides, difficulty D (0..4), stage S (0..7)
-  --p1 SCRIPT, --p2 SCRIPT     scripted pads (e.g. \"f*30,n*5,1,n*40\"; @file reads one)
+  --p1 SCRIPT, --p2 SCRIPT     scripted pads (e.g. \"f*30,n*5,1,n*40\"; @file reads one); --p3, --p4: the tag
+                               brawl's 3P and 4P
   --play STEP:PLAYER:ANIM,...  start moves at fight steps
   --intro V | --no-intro       the round's camera fly-in variant, or none
 
@@ -11692,6 +11708,8 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<App>> {
         // (a trace's pad is the PS2's a frame later, as kumite_game's a_ps2_trace_plays_as_pcsx2 plays it)
         script: flag("--trace").then(Pad::default).into_iter().chain(script("--p1")?).collect(),
         p2_script: script("--p2")?,
+        p3_script: script("--p3")?,
+        p4_script: script("--p4")?,
         t4_cpu: arg("--cpu").and_then(|v| {
             let (d, s) = v.split_once(',')?;
             Some(kumite_sim::t4::cpu::Level { mode: 2, difficulty: d.parse().ok()?, stage: s.parse().ok()? })

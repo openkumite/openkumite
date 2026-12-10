@@ -1700,7 +1700,8 @@ impl Front {
     pub fn brawl_again(&mut self, setup: crate::tagrun::TagSetup) {
         let roster = self.brawl_roster();
         self.screen = Screen::Brawl(Box::new(crate::tagrun::TagSelect::with(setup, &roster)));
-        (self.music, self.music_new, self.bg) = (None, true, None);
+        self.bg = None;
+        self.select_music();
     }
 
     /// TAG BRAWL's screens a step (true: one is up): its modes' list (1P's), then the setup's keys by player, 1P's and
@@ -1725,13 +1726,14 @@ impl Front {
                 self.se(10);
                 let roster = self.brawl_roster();
                 self.screen = Screen::Brawl(Box::new(crate::tagrun::TagSelect::new(&roster, self.progress.difficulty, self.seed, BRAWL_MODES[cursor])));
+                self.select_music();
             }
             return true;
         }
         let roster = self.brawl_roster();
         let Screen::Brawl(t) = &mut self.screen else { return false };
         t.tick();
-        let mut out = Outcome::None;
+        let (mut out, mut se) = (Outcome::None, Vec::new());
         for p in 0..4 {
             let keys = [
                 (Key::Up, hit(p, &|q| q.up)),
@@ -1745,21 +1747,21 @@ impl Front {
                 (Key::Back, hit(p, &|q| q.buttons & 4 != 0)),
             ];
             for (key, _) in keys.into_iter().filter(|k| k.1) {
+                // (VS select's SE: the cursor's 8, a pick's, a join's and back's 9)
+                se.push(if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) { 8 } else { 9 });
                 match t.key(p, key, &roster) {
                     Outcome::None => {}
                     o => out = o,
                 }
             }
         }
+        let quit = BRAWL_MODES.iter().position(|&m| m == t.mode).unwrap_or(0);
+        se.into_iter().for_each(|id| self.se(id));
         match out {
-            Outcome::StartTag(setup) => {
-                self.se(10);
-                self.brawl = Some(setup);
-            }
+            Outcome::StartTag(setup) => self.brawl = Some(setup),
             Outcome::Quit => {
-                let cursor = BRAWL_MODES.iter().position(|&m| m == t.mode).unwrap_or(0);
-                self.se(9);
-                self.screen = Screen::BrawlModes { cursor, frame: 16 };
+                self.screen = Screen::BrawlModes { cursor: quit, frame: 16 };
+                (self.music, self.music_new) = (None, true);
             }
             _ => {}
         }
@@ -2759,6 +2761,11 @@ impl Front {
         if let Some(m) = self.bg.as_mut() {
             m.looped = true;
         }
+        self.select_music();
+    }
+
+    /// The select's music (VS's; TAG BRAWL's setup too).
+    fn select_music(&mut self) {
         self.music = self.a.music["select_2p"]["file"].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
         self.music_new = true;
     }
