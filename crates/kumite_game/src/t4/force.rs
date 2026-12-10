@@ -13,9 +13,9 @@
 //! The stage's doors ([`Object`]): shut at the start, opened (event 5) and closed (event 6) by the script, each moving
 //! over its motion's frames with its nodes and its walls (0x202158, 0x201D50).
 //!
-//! shortcut: the items (event 4) lie where they fall, unthrown (0x25DB40's bounce); the doors' sound (SE 0x110C /
-//! 0x110D of the stage's bank, not converted), the breakable barriers' events 11, 12, 20, 24 and condition 5 (stage 2),
-//! events 14, 17, 18, 22, 23 and condition 7 are left out (5 and 7 never hold). Upgrade with their decoding.
+//! shortcut: the items (event 4) lie where they fall, unthrown (0x25DB40's bounce); the breakable barriers' events 11,
+//! 12, 20, 24 and condition 5 (stage 2), events 14, 17, 18, 22, 23 and condition 7 are left out (5 and 7 never hold).
+//! Upgrade with their decoding.
 
 use super::*;
 use kumite_sim::detmath::DetMath;
@@ -51,6 +51,15 @@ pub struct Stage {
     pub triggers: Vec<List>,
     #[serde(default)]
     pub objects: Vec<Object>,
+    /// The doors' sound (SE 0x110C on stage 1, 0x110D on 3 and 4; none on 2).
+    #[serde(default)]
+    pub door_sound: Option<DoorSound>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DoorSound {
+    pub file: String,
+    pub volume: f32,
 }
 
 /// A moving object (MHO's 0x80-byte objects, 0x20A730; src/force.rs `objects`): its id (events 5 / 6 name it), its
@@ -307,13 +316,16 @@ impl Force {
         }
     }
 
-    fn door_to(&mut self, id: i16, to: u8) {
-        let Some(k) = self.stage.objects.iter().position(|o| o.id == id) else { return };
-        let (Some(o), Some(d)) = (self.stage.objects.get(k), self.doors.get_mut(k)) else { return };
+    /// Door `id` opening (`to` 0, from shut) or closing (1, from open): whether it started.
+    fn door_to(&mut self, id: i16, to: u8) -> bool {
+        let Some(k) = self.stage.objects.iter().position(|o| o.id == id) else { return false };
+        let (Some(o), Some(d)) = (self.stage.objects.get(k), self.doors.get_mut(k)) else { return false };
         let (from, motion) = if to == 0 { (3, o.open) } else { (2, o.close) };
-        if d.state == from {
+        let go = d.state == from;
+        if go {
             (d.state, d.left) = (to, motion.map_or(0, |m| m.frames));
         }
+        go
     }
 
     fn living(&self) -> usize {
@@ -617,7 +629,11 @@ impl T4Fight {
                 match (e.kind, e.at(6)) {
                     (6, wait @ 1..) if f.closing.len() < 4 => f.closing.push((id, wait + 1)),
                     (6, 1..) => {}
-                    (kind, _) => f.door_to(id, (kind - 5) as u8),
+                    (kind, _) => {
+                        if f.door_to(id, (kind - 5) as u8) {
+                            self.door_sound(f);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -892,6 +908,13 @@ impl T4Fight {
         f.items = kept;
     }
 
+    /// A door's sound as it starts to move, but not in the stage's first 3 frames (FM+0x1DD4, 0x25F7B0 / 0x2610xx).
+    fn door_sound(&mut self, f: &Force) {
+        if let Some(d) = f.stage.door_sound.as_ref().filter(|_| f.frames >= 3) {
+            self.sounds.push(Sound { file: self.root.join(&d.file), volume: d.volume, speed: 1.0, voice: None, loop_at: None });
+        }
+    }
+
     /// The objects' frame (FM+0x1DE8's closes counted down; 0x202158, 0x201D50): each one moving takes its motion's
     /// share of a frame, at its last frame opening ends open (its walls off: +0x5C bit 0) and closing shut; the walls
     /// placed again when one moved.
@@ -905,7 +928,9 @@ impl T4Fight {
             }
         });
         for id in due {
-            f.door_to(id, 1);
+            if f.door_to(id, 1) {
+                self.door_sound(f);
+            }
         }
         let mut moved = false;
         for (o, d) in f.stage.objects.iter().zip(&mut f.doors) {
@@ -1204,13 +1229,14 @@ mod tests {
         // (door 101's quads stand by its place, 24 455, 19 185)
         let q = g.stage.objects[0].quads[0];
         assert!((f.walls[q].0[0][0] - 24_455.0).abs() < 3000.0 && (f.walls[q].0[0][2] - 19_185.0).abs() < 3000.0, "{:?}", f.walls[q]);
-        let (mut opened, mut rise) = (vec![], 0.0f32);
+        let (mut opened, mut rise, mut heard) = (vec![], 0.0f32, 0);
         let mut was: Vec<[f32; 3]> = f.force.as_ref().unwrap().melee.actors.iter().map(|a| a.hips).collect();
         for frame in 0..60 * 300 {
             f.step_force(&[Pad::default()]);
             // (1P kept up, so the CPU gets through the rooms)
             f.force.as_mut().unwrap().melee.actors[0].health = 165;
             let g = f.force.as_ref().unwrap();
+            heard += f.sounds.iter().filter(|s| s.file.ends_with("t4/force/door_0.flac")).count();
             for (k, (o, d)) in g.stage.objects.iter().zip(&g.doors).enumerate() {
                 if d.state == 2 && !opened.contains(&k) {
                     opened.push(k);
@@ -1241,6 +1267,8 @@ mod tests {
             }
         }
         assert!(!opened.is_empty(), "no door opened");
+        // (each door heard as it starts to move: SE 0x110C)
+        assert!(heard >= opened.len(), "{} doors opened, {heard} heard", opened.len());
         assert!((rise - 6000.0).abs() < 1.0, "door rose {rise}");
     }
 
