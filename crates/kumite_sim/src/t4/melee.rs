@@ -20,6 +20,17 @@ fn flat_dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
     x * x + z * z
 }
 
+/// Does a brawl camera's eye at `place`, looking at `at` (mm), stand where Tekken 4's fight camera does: over the
+/// arena's camera polygons (group flag 0x8000, where its event cameras may stand; past them its model is open; else
+/// over its floor) and not over ground a step above its look-at's (Jungle's banks: four roam onto them, two hardly)?
+pub fn eye_fits(fl: &crate::Floor, place: [f32; 3], at: [f32; 3]) -> bool {
+    let (p, a) = (crate::Vec3::from_array(place), crate::Vec3::from_array(at));
+    (if fl.cam.is_empty() { fl.top(p).is_some() } else { fl.over_cam(p) }) && fl.top(p).zip(fl.top(a)).is_none_or(|(e, a)| e - a < RAISED)
+}
+
+/// A step of ground (mm).
+const RAISED: f32 = 300.0;
+
 /// A round of the brawl.
 #[derive(Clone, Debug, Default)]
 pub struct Melee {
@@ -178,7 +189,7 @@ impl Melee {
             if let Some(fl) = f.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()) {
                 let c = &mut f.cam;
                 let other = [2.0 * c.at[0] - c.place[0], c.place[1], 2.0 * c.at[2] - c.place[2]];
-                if !fl.over_cam(crate::Vec3::from_array(c.place)) && fl.over_cam(crate::Vec3::from_array(other)) {
+                if !eye_fits(fl, c.place, c.at) && eye_fits(fl, other, c.at) {
                     (c.place, c.yaw, c.side, c.cut) = (other, c.yaw.wrapping_add(0x8000), !c.side, true);
                 }
             }

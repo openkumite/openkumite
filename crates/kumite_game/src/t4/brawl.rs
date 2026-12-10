@@ -9,18 +9,16 @@
 //! stand. Upgrade with cameras made for four.
 
 use super::*;
-use kumite_sim::t4::melee::Melee;
+use kumite_sim::t4::melee::{eye_fits, Melee};
 
 /// The members of a team stand this far apart beside their spot at a round's start (mm).
 const BESIDE: f32 = 1400.0;
 /// A body's width, and its height above or below its hips, kept in the picture (mm).
 const BODY: f32 = 800.0;
 const HEIGHT: f32 = 1000.0;
-/// The widest view: tan of half of 60 degrees up and down.
-const MAX_TAN: f32 = 0.577;
-/// The eye drawn toward the look-at at most this share of the way, and up by this much of it.
+/// The eye drawn toward the look-at at most this share of the way, or back at most this far (mm).
 const MAX_IN: f32 = 0.7;
-const RISE: f32 = 0.5;
+const MAX_BACK: f32 = 4000.0;
 
 pub struct Brawl {
     /// Actors 1 and 3 as a fight of their own (its sides 0 and 1).
@@ -123,52 +121,64 @@ impl T4Fight {
         move |p: [f32; 3], was: f32| fl.as_deref().map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
     }
 
-    /// The fight camera's eye and aim (m) on the floor under its pair, the eye kept over the arena, its field of view
-    /// widened till all four are in the picture (a body's width and height about each one's hips): an eye drawn back
-    /// leaves the arena's model (Jungle's water edge in view).
-    pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3, Option<f32>) {
+    /// The fight camera's eye and aim (m) on the floor under its pair, in its own field of view: the eye drawn back along
+    /// its line till all four are in the picture (a body's width and height about each one's hips), or in toward the
+    /// look-at where it stands off the arena, and only where [`eye_fits`] (a wider view or an eye past those places
+    /// shows what Tekken 4's own camera never does: Jungle's water cut by its fades, its bank's floor layers).
+    pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3) {
         let g = self.brawl_ground(&b.melee);
         let ground = Vec3::Y * (if g.is_finite() { g } else { 0.0 }) / crate::UNITS;
         let (place, at) = b.melee.camera();
-        let (mut place, at) = (Vec3::from(place), Vec3::from(at));
-        // (the eye over the arena's camera polygons (group flag 0x8000: where its event cameras may stand; else its
-        // floor), drawn across toward the look-at as far as it must and up by half that, to look down on the four: four
-        // roam where two do not, and past those polygons the arena's model is open (Jungle's bank seen from behind))
-        if let Some(fl) = self.floor.as_deref() {
-            let inside = |p: Vec3| if fl.cam.is_empty() { fl.top(p).is_some() } else { fl.over_cam(p) };
-            let across = |k: f32| {
-                let p = Vec3::new(place.x + (at.x - place.x) * k, place.y, place.z + (at.z - place.z) * k);
-                p + Vec3::Y * p.distance(place) * RISE
-            };
-            // (the edge by halves, so that the eye glides along it)
-            if !inside(place) && inside(across(MAX_IN)) {
-                let (mut out, mut is) = (0.0, MAX_IN);
-                for _ in 0..12 {
-                    let k = (out + is) / 2.0;
-                    if inside(across(k)) {
-                        is = k;
-                    } else {
-                        out = k;
-                    }
-                }
-                place = across(is);
-            }
-        }
-        let f = (at - place).normalize_or_zero();
-        let r = f.cross(Vec3::Y).normalize_or_zero();
-        let u = r.cross(f);
+        let (place, at) = (Vec3::from(place), Vec3::from(at));
+        let back = Vec3::new(place.x - at.x, 0.0, place.z - at.z).normalize_or_zero();
+        let moved = |d: f32| place + back * d;
         // (tan of half the view: the fight's 224 rows at 640.49 up and down, 320 columns at 686.24 across)
-        let (tan_v, aspect): (f32, f32) = (224.0 / 640.4927, (320.0 / 686.2427) / (224.0 / 640.4927));
-        let need = b.melee.actors.iter().fold(tan_v, |t, a| {
-            let v = Vec3::from(a.hips) - place;
-            let z = v.dot(f);
-            if z < BODY {
-                return t;
+        let (tan_v, tan_h) = (224.0 / 640.4927, 320.0 / 686.2427);
+        let all_in = |e: Vec3| {
+            let f = (at - e).normalize_or_zero();
+            let r = f.cross(Vec3::Y).normalize_or_zero();
+            let u = r.cross(f);
+            b.melee.actors.iter().all(|a| {
+                let v = Vec3::from(a.hips) - e;
+                let z = v.dot(f);
+                z > BODY && (v.dot(r).abs() + BODY) / z <= tan_h && (v.dot(u).abs() + HEIGHT) / z <= tan_v
+            })
+        };
+        // (the least `d` in `lo..hi` where `ok` holds, by halves: the eye glides)
+        let least = |lo: f32, hi: f32, ok: &dyn Fn(f32) -> bool| {
+            let (mut lo, mut hi) = (lo, hi);
+            for _ in 0..12 {
+                let m = (lo + hi) / 2.0;
+                if ok(m) {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
             }
-            t.max((v.dot(r).abs() + BODY) / z / aspect).max((v.dot(u).abs() + HEIGHT) / z)
-        });
-        let fov = (need > tan_v).then(|| 2.0 * need.min(MAX_TAN).atan());
-        (place / crate::UNITS + ground, at / crate::UNITS + ground, fov)
+            hi
+        };
+        let fits = |d: f32| self.floor.as_deref().is_none_or(|fl| eye_fits(fl, moved(d).to_array(), at.to_array()));
+        let reach = place.distance(at) * MAX_IN;
+        let d = if !fits(0.0) {
+            // in, as far as it must
+            if fits(-reach) {
+                -least(0.0, reach, &|d| fits(-d))
+            } else {
+                0.0
+            }
+        } else if all_in(place) {
+            0.0
+        } else {
+            // back, as far as all four need and the arena lets it
+            let need = least(0.0, MAX_BACK, &|d| all_in(moved(d)));
+            // (the last that fits: a step short of the first that does not)
+            if fits(need) {
+                need
+            } else {
+                (least(0.0, need, &|d| !fits(d)) - need / 4096.0).max(0.0)
+            }
+        };
+        (moved(d) / crate::UNITS + ground, at / crate::UNITS + ground)
     }
 
     /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
