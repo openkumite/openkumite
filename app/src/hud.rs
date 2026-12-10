@@ -1201,8 +1201,8 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
 
 /// TEKKEN FORCE's HUD (the pack's `force` pictures, entry 1101): SCORE and six digits, each side's frame and health bar
 /// (P2's the boss's, mirrored), the clock's digits in the fight HUD's font between them; places on the 640 x 448 screen.
-/// shortcut: the places and scales are measured on a PCSX2 still (job t4force1, run1 f0005), the lives' figures and the
-/// CHAIN count left out; upgrade from the Force HUD's draw
+/// shortcut: the places and scales are measured on a PCSX2 still (job t4force1, run1 f0005); the gold figures and the
+/// CHAIN count (0x25D590, 0x2645xx: HUD models 0x32D2C0's 400-410 the converter has not) left out; upgrade with them
 pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, h: &T4Hud, score: u32, more: &[i32]) {
     use egui::{Pos2, Rect};
     let pic = |list: &str, k: usize| -> Option<(egui::TextureHandle, [f32; 2])> {

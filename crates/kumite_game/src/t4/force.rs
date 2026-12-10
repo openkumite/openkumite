@@ -10,7 +10,7 @@
 //! the records, drawn as more pairs; the camera and the triggers follow the first player standing, the stage is lost
 //! once all are down.
 //!
-//! shortcut: the items (event 4) only heal and count where they fall, never drawn; the stage objects (events 5, 6, 11,
+//! shortcut: the items (event 4) lie where they fall, unthrown (0x25DB40's bounce); the stage objects (events 5, 6, 11,
 //! 12, 20, 24: doors and lifts), events 14, 17, 18, 22, 23 and conditions 5 and 7 are left out (5 and 7 never hold).
 //! Upgrade with their decoding.
 
@@ -23,6 +23,8 @@ use kumite_sim::t4::Fighter;
 pub const RECORDS: usize = 12;
 /// The items that may lie at once (FM+0x1C0's pool, 0x25E1D0); an event placing one more places none.
 pub const ITEMS: usize = 10;
+/// Co-op's leash: the most a living player strays from their middle (mm; 1P's camera pair is at most 3000 long).
+const COOP_LEASH: f32 = 1500.0;
 /// A soldier waits to be placed while another stands this near its point (mm, 0x25F298).
 const CROWD: f32 = 800.0;
 /// The timer's cap (frames, 0x25D750).
@@ -547,6 +549,22 @@ impl T4Fight {
             }
             f.melee.cpu_control = true;
             f.melee.step(&own, &lent, &pads);
+            // (co-op, OpenKumite's own: no living player strays further than [`COOP_LEASH`] from their middle, so the
+            // camera keeps them all as near as 1P's pair, inside the corridors)
+            let up: Vec<usize> = f.players.iter().copied().filter(|&a| f.melee.actors[a].health > 0).collect();
+            if up.len() > 1 {
+                let n = up.len() as f32;
+                let mid = up.iter().fold([0.0; 2], |m, &a| [m[0] + f.melee.actors[a].hips[0] / n, m[1] + f.melee.actors[a].hips[2] / n]);
+                for &a in &up {
+                    let h = f.melee.actors[a].hips;
+                    let d = [h[0] - mid[0], h[2] - mid[1]];
+                    let len = flat2(d[0], d[1]).sqrt();
+                    if len > COOP_LEASH {
+                        let k = (len - COOP_LEASH) / len;
+                        f.melee.actors[a].shift([-d[0] * k, -d[1] * k]);
+                    }
+                }
+            }
             self.force_records(&mut f);
             self.script(&mut f, 1);
             self.force_items(&mut f);
@@ -674,8 +692,23 @@ impl T4Fight {
         let mut v = f.melee.actors[lead].clone();
         let to = near.unwrap_or([p[0] + f.yaw.dsin() * 1500.0, p[1], p[2] + f.yaw.dcos() * 1500.0]);
         v.shift([to[0] - p[0], to[2] - p[2]]);
+        let mut u = f.melee.actors[lead].clone();
+        // (co-op, OpenKumite's own: the pair about the living players' middle along the same line, as far each way
+        // as the farthest of them and at least half the lone point's 1500 mm, so the camera keeps them all)
+        let up: Vec<[f32; 3]> = f.players.iter().map(|&a| &f.melee.actors[a]).filter(|a| a.health > 0).map(|a| a.hips).collect();
+        if up.len() > 1 {
+            let n = up.len() as f32;
+            let c = [up.iter().map(|q| q[0]).sum::<f32>() / n, up.iter().map(|q| q[2]).sum::<f32>() / n];
+            let r = up.iter().map(|q| flat2(q[0] - c[0], q[2] - c[1])).fold(0.0f32, f32::max).sqrt().max(750.0);
+            let (dx, dz) = (to[0] - c[0], to[2] - c[1]);
+            let len = flat2(dx, dz).sqrt().max(1.0);
+            let (ex, ez) = (dx / len * r, dz / len * r);
+            u.shift([c[0] - ex - p[0], c[1] - ez - p[2]]);
+            v = f.melee.actors[lead].clone();
+            v.shift([c[0] + ex - p[0], c[1] + ez - p[2]]);
+        }
         let l = Self::force_list(f, self, lead);
-        f.melee.fight.p = [f.melee.actors[lead].clone(), v];
+        f.melee.fight.p = [u, v];
         f.melee.fight.step_camera([&l, &l]);
     }
 
