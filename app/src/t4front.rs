@@ -2964,9 +2964,10 @@ impl Front {
         self.select_music();
     }
 
-    /// The select's music (VS's; TAG BRAWL's setup too).
+    /// The select's music (VS's; TAG BRAWL's setup too): song 0, SELECT 1P (both selects' set-ups, 0x1E4FA8 and
+    /// 0x1E70A4, call 0x223838 with 0 unless +0x8C).
     fn select_music(&mut self) {
-        self.music = self.a.music["select_2p"]["file"].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
+        self.music = self.a.music["select_1p"]["file"].as_str().map(|f| Track::plain(&self.a.root.join(f), true));
         self.music_new = true;
     }
 
@@ -5507,6 +5508,49 @@ mod tests {
         assert_eq!(setup.slots.iter().filter_map(|s| s.player).collect::<Vec<_>>(), vec![0, 2]);
         let (choice, ids, _) = f.brawl_match(&setup).expect("the four's fighters");
         assert_eq!(choice.fighters, [ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn tag_brawl_setup_plays_vs_selects_music() {
+        // (VS select's music, SELECT 1P: TAG BRAWL's setup and its setup again after a match play the same)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let root = Path::new(&pack).join("assets");
+        let mut f = Front::load(&root, Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        let press = |f: &mut Front, p: Pad| {
+            f.step([p, Pad::default()], false);
+            f.step([Pad::default(); 2], false);
+        };
+        let rest = |f: &mut Front, n: u32| (0..n).for_each(|_| f.step([Pad::default(); 2], false));
+        let file = |f: &Front| f.music.as_ref().map(|t| t.file.clone());
+        f.mode_select_at(2);
+        rest(&mut f, 20);
+        press(&mut f, Pad { buttons: 1, ..Pad::default() });
+        for _ in 0..300 {
+            if matches!(f.screen, Screen::Select { mode: Mode::Vs, .. }) {
+                break;
+            }
+            rest(&mut f, 1);
+        }
+        assert!(matches!(f.screen, Screen::Select { mode: Mode::Vs, .. }), "VS BATTLE's select");
+        let vs = file(&f);
+        assert_eq!(vs, Some(root.join("t4/music/select_1p.flac")));
+        f.mode_select_at(2);
+        rest(&mut f, 20);
+        press(&mut f, Pad { right: true, ..Pad::default() });
+        press(&mut f, Pad { buttons: 1, ..Pad::default() });
+        rest(&mut f, 20);
+        press(&mut f, Pad { buttons: 1, ..Pad::default() });
+        assert!(matches!(f.screen, Screen::Brawl(_)));
+        assert_eq!(file(&f), vs, "TAG BRAWL's setup");
+        f.more = [Pad { start: true, ..Pad::default() }, Pad::default()];
+        rest(&mut f, 1);
+        f.more = [Pad::default(); 2];
+        press(&mut f, Pad { start: true, ..Pad::default() });
+        let setup = f.brawl.take().expect("the match");
+        f.mode_select_at(2);
+        f.brawl_again(setup);
+        assert_eq!(file(&f), vs, "TAG BRAWL's setup again");
     }
 
     #[test]

@@ -1157,6 +1157,9 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     let second = h.brawl.as_ref().map(|b| (b.health, b.plates, b.wins, ROW_DY));
     for (health, plates, wins, dy) in std::iter::once((h.health, plates, Some(h.wins), 0.0)).chain(second) {
         if dy > 0.0 {
+            // (the bars' frames, then their backs, as the first row's)
+            sprite(pic("atlas", 1), 2, 2736.0, 560.0 + dy * 16.0);
+            sprite(pic("atlas", 1), 0xA, 7456.0, 560.0 + dy * 16.0);
             sprite(back.clone(), 1, 2480.0, 576.0 + dy * 16.0);
             sprite(back.clone(), 9, 7712.0, 576.0 + dy * 16.0);
         }
