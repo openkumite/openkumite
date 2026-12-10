@@ -5,25 +5,23 @@
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, HashSet};
 
-/// Retail selector slots, left to right (seven on top, eight below).
-pub const ROSTER: [&str; 15] = ["AKI", "PAI", "LAU", "WOL", "JEF", "KAG", "BLK", "JDK", "SAR", "JAK", "SHN", "LIO", "AOI", "BOZ", "MUE"];
+/// Retail selector slots, left to right (seven on top after the upper-left cell, eight below), then that cell: Dural,
+/// locked on the PS2, open here (the user's decision 2026-12-10: every character selectable).
+pub const ROSTER: [&str; 16] = ["AKI", "PAI", "LAU", "WOL", "JEF", "KAG", "BLK", "JDK", "SAR", "JAK", "SHN", "LIO", "AOI", "BOZ", "MUE", "DUR"];
 
-/// Moving vertically preserves the physical column. The locked upper-left
-/// cell prevents vertical movement from Goh; the other columns wrap rows.
+/// Moving vertically preserves the physical column, horizontally wraps the row (eight cells each; Dural's the upper
+/// row's first).
 pub fn select_move(slot: usize, x: i32, y: i32) -> usize {
-    let slot = slot.min(14);
-    if y != 0 {
-        if slot < 7 {
-            slot + 8
-        } else if slot == 7 {
-            slot
-        } else {
-            slot - 8
-        }
-    } else if slot < 7 {
-        (slot as i32 + x).rem_euclid(7) as usize
-    } else {
-        7 + (slot as i32 - 7 + x).rem_euclid(8) as usize
+    let (col, row) = match slot.min(15) {
+        15 => (0, 0),
+        s if s < 7 => (s as i32 + 1, 0),
+        s => (s as i32 - 7, 1),
+    };
+    let (col, row) = if y != 0 { (col, 1 - row) } else { ((col + x).rem_euclid(8), row) };
+    match (col, row) {
+        (0, 0) => 15,
+        (c, 0) => c as usize - 1,
+        (c, _) => c as usize + 7,
     }
 }
 
@@ -88,11 +86,12 @@ mod tests {
     }
 
     #[test]
-    fn selector_preserves_columns_and_skips_locked_cell() {
+    fn selector_preserves_columns_and_reaches_dural() {
         assert_eq!(ROSTER[select_move(0, 0, 1)], "SAR");
-        assert_eq!(ROSTER[select_move(7, 0, -1)], "JDK");
+        assert_eq!(ROSTER[select_move(7, 0, -1)], "DUR");
+        assert_eq!(ROSTER[select_move(15, 0, 1)], "JDK");
         assert_eq!(ROSTER[select_move(14, 0, -1)], "BLK");
-        assert_eq!(select_move(0, -1, 0), 6);
+        assert_eq!((select_move(0, -1, 0), select_move(15, -1, 0), select_move(6, 1, 0)), (15, 6, 15));
         assert_eq!(select_move(14, 1, 0), 7);
     }
 
@@ -108,9 +107,9 @@ mod tests {
                 _ => panic!("unknown reference direction"),
             };
             // Retail cell zero is the locked Dural cell; native roster starts
-            // at retail cell one (Akira).
+            // at retail cell one (Akira). Open here: Goh's up / down reach it.
             let before = row["before"].as_u64().unwrap() as usize - 1;
-            let after = row["after"].as_u64().unwrap() as usize - 1;
+            let after = if before == 7 && y != 0 { 15 } else { row["after"].as_u64().unwrap() as usize - 1 };
             assert_eq!(select_move(before, x, y), after, "{row}");
         }
     }

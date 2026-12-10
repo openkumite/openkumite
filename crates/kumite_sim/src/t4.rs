@@ -293,11 +293,14 @@ fn resolve(l: &MoveList, to: u32) -> (&MoveList, u32) {
     }
 }
 
-/// A costume: its model's glb (None: never offered) and its percent.
+/// A costume: its model's glb (None: never offered), its percent and its roster index (another character's: Miharu,
+/// Eddy, Panda, Lee; older packs have none).
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Costume {
     pub file: Option<String>,
     pub scale: Option<f32>,
+    #[serde(default)]
+    pub roster: Option<usize>,
 }
 
 impl MoveList {

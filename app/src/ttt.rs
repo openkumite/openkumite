@@ -144,7 +144,8 @@ pub struct Data {
     pub force: bool,
     /// SURVIVAL's CPU profiles (ai.json `survival`): max wins, difficulty, lowest and highest level.
     survival: Vec<[usize; 4]>,
-    /// `--ttt-unlocks original`: characters, modes and extras unlocked over play as on the PS2 (else every one).
+    /// `--ttt-unlocks original`: characters, modes and extras unlocked over play as on the PS2 (else every one: the
+    /// user's decision 2026-12-10, every character open from the start).
     pub original_unlocks: bool,
     /// Model record -> its selection (character x 8 + costume: its record in 0x415840; roster.json `selections`).
     selections: std::collections::HashMap<usize, usize>,
@@ -6933,6 +6934,19 @@ mod tests {
         assert_eq!((d.name(1), d.body(1, 40)), (None, 40), "no record: the character's");
         // (PCSX2, QUICK SELECT: Mokujin's slot shows TETSUJIN's face and name, his costume 1 MOKUJIN's)
         assert_eq!((first_body(&d, 15), body_name(&d, 15), d.name(549).as_deref(), d.body(549, 15)), (36, "TETSUJIN".to_string(), Some("MOKUJIN"), 15));
+    }
+
+    /// A fresh save's select: every character of the pack in a slot shown, each picks a character of the roster.
+    /// Needs `OK_TTT_ASSETS`.
+    #[test]
+    fn a_fresh_save_shows_every_character() {
+        let Some(root) = std::env::var_os("OK_TTT_ASSETS").map(std::path::PathBuf::from) else { return };
+        let r = crate::menu::Roster::load(&root.join("gamedata"));
+        let d = r.ttt.clone().unwrap();
+        let p = Progress::default();
+        let shown: Vec<usize> = (0..d.slots.len()).filter(|&s| !hidden(&d, &r, &p, s)).filter_map(|s| d.slots[s].character).collect();
+        assert!(shown.iter().all(|&c| d.selectable(p.stage, c) && r.by_id(c).is_some()));
+        assert!((0..34).all(|c| shown.contains(&c)), "{shown:?}");
     }
 
     /// Arcade's fights 1-6 and VS's RANDOM change arenas, Tekken 4's arenas on and off (OK_T4_ROOT: a game folder with
