@@ -153,7 +153,7 @@ fn script_set(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
     if w(sc, 0) == 0x6666 {
         sc.at.word = 1;
     }
-    (sc.f228, sc.f220, sc.f238) = (sc.f220, 0, 0);
+    (sc.f228, sc.f220, sc.f238) = (sc.f220, 0, 0.0);
     let (mut header, mut guard) = (false, false);
     match w(sc, 0) {
         0 => {
@@ -384,4 +384,32 @@ fn neutral_waits(s: &crate::commands::Side, c: &Common) -> i16 {
         return c.script.start_waits.get(usize::from(was)).and_then(|r| r.get(usize::from(a))).map_or(0, |&n| i16::from(n));
     }
     0
+}
+
+/// 0x2930B8 (the motion task's while slow frames [64F1A0] run): the motion's time [64F3D0] goes on by the game speed
+/// [64E3CC] (by the player's speed +0x10 in a guard's turn, its fraction kept in [64F238]); per whole step passed the
+/// wait step runs (crate::script::step) while the slow frames last.
+pub fn steps(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let speed = f.e3cc;
+    let s = &mut f.sides[p];
+    let sc = &mut s.sc;
+    let mut n = if sc.f220 != 0 {
+        let k = s.f10 * speed;
+        sc.f3d0 += k;
+        let x = k + sc.f238;
+        // 0x371AA8: the fraction
+        sc.f238 = x - (x as i32) as f32;
+        (x + 0.5) as i32
+    } else {
+        let was = sc.f3d0 as i32;
+        // [64B430]: 1e-5
+        sc.f3d0 += speed + f32::from_bits(0x3727_C5AC);
+        (sc.f3d0 as i32).wrapping_sub(was)
+    };
+    while n > 0 && f.sides[p].sc.f1a0 as i16 > 0 {
+        script::step(f, d, c, p);
+        n -= 1;
+    }
+    // shortcut: the tail 0x2931E8 (the pose 0x297E58 at [64F3D0] / [64F3C8], the root's step into 0x52FEA0 + 16p,
+    // [64F368]'s turn by [64E440]) is the motion playback's; port with it
 }

@@ -374,6 +374,8 @@ pub struct Fight {
     /// player), [64E4E2]
     pub f0d2: u8,
     pub e3c8: u8,
+    /// f32 [64E3CC] the game speed (1.0)
+    pub e3cc: f32,
     pub e4e2: u8,
 }
 

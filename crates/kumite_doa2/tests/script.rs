@@ -43,6 +43,14 @@ fn the_motion_set_does_what_the_game_does() {
     assert!(run > 70 && changed > 70, "{run} calls checked, {changed} changed");
 }
 
+/// The motion steps 0x2930B8 (re/utrace.py at 0x2930B8 / 0x29ADDC; seeds as above, the calls before step 2700;
+/// seeds 31 / 41 / 51 equal too, 1784 calls in all).
+#[test]
+fn the_motion_steps_do_what_the_game_does() {
+    let (run, changed) = lockstep(include_str!("steps_vs_kasumi_ayane.json"), motion::steps);
+    assert!(run > 70 && changed > 70, "{run} calls checked, {changed} changed");
+}
+
 /// Runs `step` on each unit of trace `t`; (units run, units that changed something).
 fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (usize, usize) {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
@@ -77,6 +85,7 @@ fn fight(r: &fields::Ram) -> Fight {
     let mut f = r.fight();
     (f.lang, f.f314, f.f35a, f.f35b) = (r.u8(0x491158), r.u8(0x64F314), r.u8(0x64F35A), r.u8(0x64F35B));
     (f.f0d2, f.e3c8, f.e4e2, f.e4e4) = (r.u8(0x64F0D2), r.u8(0x64E3C8), r.u8(0x64E4E2), r.u8(0x64E4E4));
+    f.e3cc = f32::from_bits(r.u32(0x64E3CC));
     for (i, t) in f.trails.iter_mut().enumerate() {
         let a = 0x52FE60 + 0x20 * i as u32;
         *t = Trail { w: [r.u32(a), r.u32(a + 4), r.u32(a + 8)], h10: r.u16(a + 0x10), b12: r.u8(a + 0x12) };
@@ -116,8 +125,9 @@ fn fight(r: &fields::Ram) -> Fight {
         (c.sn, c.sounds, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
         (c.e440, c.e590, c.e438, c.fcb0, c.fb10, c.x0818) = (h(0x64E440) as i16, h(0x64E590), b(0x64E438), b(0x64FCB0), b(0x64FB10), b(0x650818));
         (c.x2fe38, c.x2fe3a, c.fx4c) = (r.u8(0x52FE38 + 0x1C * p), r.u8(0x52FE3A + 0x1C * p), r.u16(0x52FCDC + 0x60 * p));
-        (c.f0d8, c.f140, c.f148, c.f228, c.f238, c.f288, c.f2e0, c.f2e8) = (b(0x64F0D8), b(0x64F140), h(0x64F148), b(0x64F228), w(0x64F238), b(0x64F288), h(0x64F2E0), b(0x64F2E8));
+        (c.f0d8, c.f140, c.f148, c.f228, c.f238, c.f288, c.f2e0, c.f2e8) = (b(0x64F0D8), b(0x64F140), h(0x64F148), b(0x64F228), wf(0x64F238), b(0x64F288), h(0x64F2E0), b(0x64F2E8));
         (c.f308, c.f378, c.f3b0, c.f3b8, c.f3c0) = (b(0x64F308) as i8, b(0x64F378), h(0x64F3B0) as i16, h(0x64F3B8), h(0x64F3C0));
+        c.f3d0 = wf(0x64F3D0);
         (c.m8, c.m10, c.m20, c.s4) = (mf(8), r.u32(m + 0x10) as i32, r.u16(m + 0x20) as i16, r.u32(sq + 4));
     }
     f

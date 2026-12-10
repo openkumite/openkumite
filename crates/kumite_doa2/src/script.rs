@@ -133,7 +133,8 @@ pub struct Script {
     pub x2fe3a: u8,
     pub fx4c: u16,
     /// the motion set's (crate::motion): [64F0D8 + p] (1 once 0x294258 ran since the set), [64F140 + p] / [64F148 + 2p]
-    /// (Kasumi's move 0x101 turned around: the foe's +0x18), [64F228 + p] [64F220]'s before, u32 [64F238 + 4p],
+    /// (Kasumi's move 0x101 turned around: the foe's +0x18), [64F228 + p] [64F220]'s before, f32 [64F238 + 4p] (the
+    /// guard turn's fraction of a step),
     /// [64F288 + p], [64F2E0 + 2p] / [64F2E8 + p] the action / state when 0x294258 last ran, s8 [64F308 + p],
     /// [64F378 + p], [64F3B0 + 2p] [64E440]'s and [64F3B8 + 2p] [64F1F0]'s before the set, [64F3C0 + 2p] [64F1A0]'s
     /// last frame; the motion clock's f32 +8, s32 +0x10 (the motion's first frame), s16 +0x20; the sound queue's +4
@@ -141,7 +142,7 @@ pub struct Script {
     pub f140: u8,
     pub f148: u16,
     pub f228: u8,
-    pub f238: u32,
+    pub f238: f32,
     pub f288: u8,
     pub f2e0: u16,
     pub f2e8: u8,
@@ -150,6 +151,8 @@ pub struct Script {
     pub f3b0: i16,
     pub f3b8: u16,
     pub f3c0: u16,
+    /// f32 [64F3D0 + 4p] the motion's time in steps (crate::motion::steps)
+    pub f3d0: f32,
     pub m8: f32,
     pub m10: i32,
     pub m20: i16,
