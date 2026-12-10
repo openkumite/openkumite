@@ -138,7 +138,8 @@ pub fn from_args(args: &[String], roster: &Roster) -> Result<Option<LaunchSpec>>
         bail!("--ai plays offline only: not with --online, --host or --join");
     }
     let Some(m) = arg("--mode") else {
-        if flag("--ai") {
+        // (Tekken 4's TEKKEN FORCE reads its own: `--force --ai 1,2`)
+        if flag("--ai") && !flag("--force") {
             bail!("--ai needs --mode");
         }
         return Ok(None);

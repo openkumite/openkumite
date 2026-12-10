@@ -53,6 +53,8 @@ pub struct Melee {
     pub taken: Vec<i32>,
     /// The camera's pair.
     pub framed: (usize, usize),
+    /// No leash (TEKKEN FORCE: its stage is walked through, its records wait off it).
+    pub free: bool,
 }
 
 impl Melee {
@@ -180,7 +182,8 @@ impl Melee {
         let (a, b) = self.furthest();
         self.framed = (a, b);
         self.swap_in(a, b);
-        {
+        // (TEKKEN FORCE frames its own: the player and the point ahead)
+        if !self.free {
             let (la, lb) = (list(self, a), list(self, b));
             let f = &mut self.fight;
             f.cam.step((&f.p[0], la), (&f.p[1], lb), false, None);
@@ -273,7 +276,7 @@ impl Melee {
             }
         }
         let mid = self.actors.iter().fold([0.0; 2], |m, f| [m[0] + f.hips[0] / n as f32, m[1] + f.hips[2] / n as f32]);
-        let free: Vec<usize> = (0..n).filter(|&k| !self.linked(k)).collect();
+        let free: Vec<usize> = (0..n).filter(|&k| !self.free && !self.linked(k)).collect();
         for k in free {
             let f = &mut self.actors[k];
             let d = [f.hips[0] + f.wall_off[0] - mid[0], f.hips[2] + f.wall_off[1] - mid[1]];

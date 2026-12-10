@@ -392,6 +392,15 @@ struct T4Run {
     brawl: Option<tagrun::TagSetup>,
     mate_effects: [Option<Arc<kumite_render::Texture>>; 3],
     mate_plates: [Option<usize>; 2],
+    /// TEKKEN FORCE's soldier pairs' build counts their models were made for ([`kumite_game::t4::force::Force::built`]).
+    force_built: Vec<u32>,
+    /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
+    force_start: [bool; 4],
+}
+
+/// TEKKEN FORCE's player `p` (0 1P) the CPU's (`--force --ai 1,2,…`, the players numbered from 1).
+fn t4_force_ai(p: usize) -> bool {
+    std::env::args().skip_while(|a| a != "--ai").nth(1).is_some_and(|v| v.split(',').any(|n| n.trim().parse() == Ok(p + 1)))
 }
 
 /// Tekken 4's fighters the main game starts with: Steve (16) and Paul (0), the move lists' own numbers.
@@ -2881,7 +2890,8 @@ impl App {
                 }
             }
             if let Some(c) = pick {
-                if let Err(e) = self.start_t4_with(Some(c)) {
+                let started = if c.mode == t4front::Mode::Force { self.start_t4_force(c) } else { self.start_t4_with(Some(c)) };
+                if let Err(e) = started {
                     log::error!("Tekken 4: {e:#}");
                     self.debug.say(format!("Tekken 4: {e:#}"));
                 }
@@ -2890,6 +2900,10 @@ impl App {
         }
         if self.t4.as_ref().is_some_and(|r| r.brawl.is_some()) {
             self.step_t4_brawl();
+            return;
+        }
+        if self.t4.as_ref().is_some_and(|r| r.fight.force.is_some()) {
+            self.step_t4_force();
             return;
         }
         if self.t4.is_some() {
@@ -5229,6 +5243,13 @@ impl App {
 
     /// Tekken 4 as the main game: [`T4_FIGHTERS`] on its arena (`--stage` when a Tekken 4 one, else Airport).
     fn start_t4(&mut self) -> Result<()> {
+        // (`--force`: TEKKEN FORCE's first stage, `--fighters` P1 first, else Kazuya)
+        if std::env::args().any(|a| a == "--force") {
+            let p1 = std::env::args().skip_while(|a| a != "--fighters").nth(1).and_then(|v| v.split(',').next()?.parse().ok()).unwrap_or(14);
+            let (stage, boss) = t4front::FORCE_START;
+            let choice = t4front::Choice { mode: t4front::Mode::Force, rosters: [0; 2], fighters: [p1, boss], buttons: [1, 1], stage: ttt::T4_ARENA + stage, area: None };
+            return self.start_t4_force(choice);
+        }
         self.start_t4_with(None)
     }
 
@@ -5330,6 +5351,8 @@ impl App {
                 brawl: None,
                 mate_effects: Default::default(),
                 mate_plates: [None; 2],
+                force_built: Vec::new(),
+                force_start: [false; 4],
             });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
@@ -5361,6 +5384,103 @@ impl App {
         log::info!("Tekken 4 TAG BRAWL: fighters {ids:?}, {:?}", setup.mode);
         run.brawl = Some(setup);
         Ok(())
+    }
+
+    /// TEKKEN FORCE (0x2A9878 = 9): the stage's arena and P1's fight as VS's, P2 the boss, the soldiers' bodies beside.
+    fn start_t4_force(&mut self, choice: t4front::Choice) -> Result<()> {
+        let arena = choice.stage.saturating_sub(ttt::T4_ARENA);
+        self.start_t4_with(Some(choice))?;
+        let (stage, kinds) = kumite_game::t4::force::Force::load(&self.assets.root, arena)?;
+        let ai = t4_force_ai(0);
+        let (Some(run), Some(r)) = (self.t4.as_mut(), self.renderer.as_ref()) else { anyhow::bail!("Tekken 4's fight did not start") };
+        run.fight.force(stage, kinds);
+        if let Some(f) = run.fight.force.as_ref() {
+            run.models.extend(f.pairs.iter().flat_map(|p| p.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true))));
+            run.force_built = f.built.clone();
+        }
+        log::info!("Tekken 4 TEKKEN FORCE: stage {arena}");
+        // (`--ai 1`: 1P's the CPU's; `--force-players N`: 2P..NP in from the start, `--ai` seats theirs)
+        if ai {
+            run.fight.force_seat(0);
+        }
+        let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+        for p in 1..more.min(4) {
+            self.join_t4_force(p);
+        }
+        Ok(())
+    }
+
+    /// TEKKEN FORCE (OpenKumite's own co-op, as Tekken 3's): player `p` (1..3) joins as another fighter (1P's + 3p + 1,
+    /// Tekken 3's pick), the CPU's when its AI seat is set.
+    fn join_t4_force(&mut self, p: usize) {
+        let cpu = t4_force_ai(p);
+        let Some(run) = self.t4.as_mut() else { return };
+        let id = (run.choice.as_ref().map_or(0, |c| c.fighters[0]) + 3 * p + 1) % 18;
+        match kumite_game::t4::T4Fight::load_fighter(&self.assets.root, id, 1, None) {
+            Ok((c, l, _)) => {
+                run.fight.force_join(c, l, cpu);
+                menu::sfx::play(menu::sfx::start());
+                log::info!("Tekken 4 TEKKEN FORCE: {}P joins as fighter {id}", p + 1);
+            }
+            Err(e) => log::warn!("Tekken 4 TEKKEN FORCE {}P: {e:#}", p + 1),
+        }
+    }
+
+    /// One TEKKEN FORCE step: 1P's pad, the stage; a soldier pair's models made again when its types changed; MODE
+    /// SELECT once the stage is over (3 s on).
+    fn step_t4_force(&mut self) {
+        // (each player's pad: the keyboard split once 2P is in, the gamepads by player, as TAG BRAWL's)
+        let players = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).map_or(1, |f| f.players.len());
+        let kb = self.keyboard_pads(players > 1);
+        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
+        let mut pads: [Pad; 4] = std::array::from_fn(|p| {
+            let k = kb.get(p).copied().unwrap_or_default();
+            gp[p].map_or(k, |g| controls::merge(k, g))
+        });
+        if !self.script.is_empty() {
+            pads[0] = self.script.remove(0);
+        }
+        self.tapped.clear();
+        // 2P..4P's START: the next player joins
+        let held = self.t4.as_ref().map_or([false; 4], |r| r.force_start);
+        let join = (1..4).any(|p| pads[p].start && !held[p]) && players < 4;
+        if let Some(run) = self.t4.as_mut() {
+            run.force_start = pads.map(|p| p.start);
+        }
+        if join && self.t4.as_ref().is_some_and(|r| r.fight.force.as_ref().is_some_and(|f| f.over.is_none())) {
+            self.join_t4_force(players);
+        }
+        let Some(run) = self.t4.as_mut() else { return };
+        run.fight.step_force(&pads);
+        run.frame += 1;
+        if let (Some(f), Some(r)) = (run.fight.force.as_ref(), self.renderer.as_ref()) {
+            // (a pair joined: its models)
+            for p in f.pairs.iter().skip((run.models.len().saturating_sub(2)) / 2) {
+                run.models.extend(p.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true)));
+            }
+            for (k, (&b, p)) in f.built.iter().zip(&f.pairs).enumerate() {
+                if run.force_built.get(k).is_some_and(|&o| o != b) {
+                    for (side, c) in p.characters.iter().enumerate() {
+                        if let Some(m) = run.models.get_mut(2 + 2 * k + side) {
+                            *m = skinned_character(r, c, usize::MAX, true);
+                        }
+                    }
+                }
+            }
+            run.force_built = f.built.clone();
+            if f.over.is_some() {
+                run.won += 1;
+            }
+        }
+        if let Some(a) = self.audio.as_mut() {
+            run.fight.sounds.iter().for_each(|s| a.sound(s));
+        }
+        if run.won > 180 {
+            (self.t4, self.scene) = (None, None);
+            if let Err(e) = self.start_t4_front() {
+                log::error!("Tekken 4: {e:#}");
+            }
+        }
     }
 
     /// One TAG BRAWL step in Tekken 4: each slot its player's pad (the keyboard split once 2P plays, the gamepads by
@@ -7960,7 +8080,11 @@ impl App {
                     let f = &r.fight;
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
-                    let mut h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, brawl: None };
+                    let mut h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, brawl: None, force: None };
+                    if let Some(fo) = &f.force {
+                        let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
+                        (h.clock, h.force) = (fo.timer, Some((fo.score, more)));
+                    }
                     let mut plates = r.plates;
                     // (TAG BRAWL, as Tekken 3's: two on two a team a side, its members a row each; each for themselves 1P's
                     // and 2P's slots on top, 3P's and 4P's below, each with its own rounds won)
@@ -8071,7 +8195,10 @@ impl App {
                         let v = art::Screen::fit(ctx.content_rect());
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
-                            hud::t4(&painter, &v, art, t4_root, doc, *plates, h);
+                            match &h.force {
+                                Some((score, more)) => hud::t4_force(&painter, &v, art, t4_root, doc, h, *score, more),
+                                None => hud::t4(&painter, &v, art, t4_root, doc, *plates, h),
+                            }
                             if let Some((p, damage, marks, lines, combo, said)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
                                 p.marks(&painter, &v, art, t4_root, marks, project);
@@ -9121,9 +9248,9 @@ fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_cam: 
     // an arcade stage: its model around the fighters' midpoint (x, z; 0x801D9118 of the arcade program), drawn after
     // the floor, hidden where the floor lies nearer (the helipad's tower below its deck, as the arcade shows it), its
     // ground over the floor (`Camera::sky_scene`)
-    // (a Tekken 4 arena, the one with walls, stands still: the fighters walk in it)
+    // (a Tekken 4 arena, the one with walls or its own floor (TEKKEN FORCE's stages), stands still: the fighters walk in it)
     if scene.sky_model {
-        cam.sky = if scene.walls.is_some() { glam::Mat4::IDENTITY } else { glam::Mat4::from_translation(glam::Vec3::new(mid.x, 0.0, mid.z)) };
+        cam.sky = if scene.walls.is_some() || scene.floor.is_some() { glam::Mat4::IDENTITY } else { glam::Mat4::from_translation(glam::Vec3::new(mid.x, 0.0, mid.z)) };
         (cam.sky_y_scale, cam.sky_first, cam.sky_cull, cam.sky_depth) = (1.0, false, scene.sky_cull, true);
         cam.sky_scene = !scene.sky_floor_depth;
     }

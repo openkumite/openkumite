@@ -3767,6 +3767,16 @@ impl Fight {
         self.cam = cam;
     }
 
+    /// No event camera running (TEKKEN FORCE's start: the fight's intro camera dropped).
+    pub fn end_event(&mut self) {
+        self.event = None;
+    }
+
+    /// The fight camera's frame on the two as they stand (TEKKEN FORCE's: the player and a point ahead, 0x25CC18).
+    pub fn step_camera(&mut self, l: [&MoveList; 2]) {
+        self.cam.step((&self.p[0], l[0]), (&self.p[1], l[1]), false, None);
+    }
+
     /// The fight camera as a PCSX2 state has it (0x1CCC040: place, look-at, yaw +0x2C, pitch +0x28, rise +0x38), past its first 60
     /// frames (+0x48 = 120) at the weight 0.06.
     pub fn set_camera(&mut self, place: [f32; 3], at: [f32; 3], yaw: u16, pitch: i32, rise: f32) {

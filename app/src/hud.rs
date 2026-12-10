@@ -1048,6 +1048,8 @@ pub struct T4Hud {
     pub practice: bool,
     /// TAG BRAWL (OpenKumite's own): its second row a row below.
     pub brawl: Option<T4Brawl>,
+    /// TEKKEN FORCE: its score and 2P..4P's health ([`t4_force`] draws the HUD).
+    pub force: Option<(u32, Vec<i32>)>,
 }
 
 /// TAG BRAWL's second row of bars (two on two: each team's second member; each for themselves: 3P's and 4P's slots)
@@ -1193,6 +1195,84 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
             let half = plates[p].and_then(|k| pic("plates", k)).map_or(0.0, |(_, [w, _])| w / 2.0) + LABEL_GAP + text.chars().count() as f32 * LABEL_ADV / 2.0;
             let x = [1376.0 / 16.0 + half, 8912.0 / 16.0 - half][p];
             crate::t4front::glyphs(painter, v, art, root, doc, text, 23, (Some(x), 51.0 + ROW_DY * row as f32), 0.4, *colour);
+        }
+    }
+}
+
+/// TEKKEN FORCE's HUD (the pack's `force` pictures, entry 1101): SCORE and six digits, each side's frame and health bar
+/// (P2's the boss's, mirrored), the clock's digits in the fight HUD's font between them; places on the 640 x 448 screen.
+/// shortcut: the places and scales are measured on a PCSX2 still (job t4force1, run1 f0005), the lives' figures and the
+/// CHAIN count left out; upgrade from the Force HUD's draw
+pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, doc: &Value, h: &T4Hud, score: u32, more: &[i32]) {
+    use egui::{Pos2, Rect};
+    let pic = |list: &str, k: usize| -> Option<(egui::TextureHandle, [f32; 2])> {
+        let e = doc.get(list)?.get(k)?;
+        let (tex, _) = art.pic(&root.join(e.get("file")?.as_str()?).to_string_lossy())?;
+        let size = e.get("size")?;
+        Some((tex, [n(size.get(0)?), n(size.get(1)?)]))
+    };
+    // (a picture's part `uv` (0..1) on the screen's rectangle x, y, w, h; `flip` mirrors it)
+    let put = |p: Option<(egui::TextureHandle, [f32; 2])>, [x, y, w, ht]: [f32; 4], uv: [f32; 4], flip: bool, tint: Color32| {
+        let Some((tex, _)) = p else { return };
+        let (u0, u1) = if flip { (uv[2], uv[0]) } else { (uv[0], uv[2]) };
+        painter.image(
+            tex.id(),
+            v.rect(x * crate::art::SCREEN_W / 640.0, y * crate::art::SCREEN_H / 448.0, w * crate::art::SCREEN_W / 640.0, ht * crate::art::SCREEN_H / 448.0),
+            Rect::from_min_max(Pos2::new(u0, uv[1]), Pos2::new(u1, uv[3])),
+            tint,
+        );
+    };
+    let whole = |list: &str, k: usize, x: f32, y: f32, sx: f32, sy: f32, flip: bool, tint: Color32| {
+        let p = pic(list, k);
+        let [w, ht] = p.as_ref().map_or([0.0; 2], |p| p.1);
+        put(p, [x, y, w * sx, ht * sy], [0.0, 0.0, 1.0, 1.0], flip, tint);
+    };
+    // SCORE (picture 15) and its digits (5..14: 0..9), 15.6 px apart, their white tinted blue (PCSX2: 127, 143, 255)
+    let (sx, sy, blue) = (0.917, 0.8, Color32::from_rgb(128, 144, 255));
+    whole("force", 15, 34.0, 381.8, sx, sy, false, blue);
+    for (i, c) in format!("{:06}", score.min(999_999)).bytes().enumerate() {
+        whole("force", 5 + usize::from(c - b'0'), 113.3 + 15.6 * i as f32, 385.2, sx, sy, false, blue);
+    }
+    // the frames (picture 4) and the bars (1: yellow to red, cut from the outer end), P1's ending 10 px inside its
+    // frame's right, P2's mirrored
+    for (side, (frame_x, bar_x)) in [(24.0, 29.0), (352.0, 363.0)].into_iter().enumerate() {
+        whole("force", 4, frame_x, 405.0, 1.0, 1.0, side == 1, Color32::WHITE);
+        let f = (h.health[side] as f32 / h.max.max(1) as f32).clamp(0.0, 1.0);
+        if f > 0.0 {
+            let rect = if side == 0 { [bar_x + 248.0 * (1.0 - f), 411.0, 248.0 * f, 8.0] } else { [bar_x, 411.0, 248.0 * f, 8.0] };
+            put(pic("force", 1), rect, [1.0 - f, 0.0, 1.0, 1.0], side == 1, Color32::WHITE);
+        }
+    }
+    // (co-op, OpenKumite's own: 2P..4P's frames and bars at half size up the left over SCORE, each named in its
+    // colour)
+    for (j, &hp) in more.iter().enumerate() {
+        let y = 368.0 - 14.0 * j as f32;
+        whole("force", 4, 24.0, y, 0.5, 0.5, false, Color32::WHITE);
+        let f = (hp as f32 / h.max.max(1) as f32).clamp(0.0, 1.0);
+        if f > 0.0 {
+            put(pic("force", 1), [26.5 + 124.0 * (1.0 - f), y + 3.0, 124.0 * f, 4.0], [1.0 - f, 0.0, 1.0, 1.0], false, Color32::WHITE);
+        }
+        let c = crate::tagrun::PLAYER_COLOURS[(j + 1).min(3)];
+        painter.text(
+            v.pos(20.0 * crate::art::SCREEN_W / 640.0, (y + 5.0) * crate::art::SCREEN_H / 448.0),
+            egui::Align2::RIGHT_CENTER,
+            format!("{}P", j + 2),
+            egui::FontId::proportional(v.rect.height() / 448.0 * 9.0),
+            c,
+        );
+    }
+    // the clock: the fight HUD's digits (30 x 32 cells), 27 px apart about x 317, middle y 409
+    let secs = (h.clock / 60).min(99);
+    if let Some((tex, [w, ht])) = pic("atlas", 0) {
+        for (i, d) in [secs / 10, secs % 10].into_iter().enumerate() {
+            let uv = Rect::from_min_max(Pos2::new(d as f32 * 30.0 / w, 0.0), Pos2::new((d as f32 + 1.0) * 30.0 / w, 32.0 / ht));
+            let x = 304.0 + 27.0 * i as f32 - 15.0;
+            painter.image(
+                tex.id(),
+                v.rect(x * crate::art::SCREEN_W / 640.0, 393.0 * crate::art::SCREEN_H / 448.0, 30.0 * crate::art::SCREEN_W / 640.0, 32.0 * crate::art::SCREEN_H / 448.0),
+                uv,
+                Color32::WHITE,
+            );
         }
     }
 }
