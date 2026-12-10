@@ -40,11 +40,14 @@ fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
     models
 }
 
+/// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
+/// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1.
+// shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
 fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     (st.sky.iter().chain(&st.meshes))
         .filter_map(|m| {
-            let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+            let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
             Some(r.sorted_mesh(&v, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend))
         })
         .collect()
@@ -91,9 +94,9 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             // shortcut: the stance (each costume's first move) facing each other 2 m apart, a fixed eye; upgrade: the
             // game's camera and start positions from the fight data (PLAN.md phase 3)
             let stance = |ch: &Character| ch.pose(ch.clip("move 000").unwrap_or(0), frame, true);
-            let place = |x: f32, turn: f32| Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(x, 0.0, 0.0));
+            let place = |x: f32, turn: f32| Mat4::from_rotation_translation(Quat::from_rotation_y(turn), Vec3::new(x, 1.0, 0.0));
             let places = [place(-1.0, std::f32::consts::FRAC_PI_2), place(1.0, -std::f32::consts::FRAC_PI_2)];
-            ([stance(&chars[0]), stance(&chars[1])], places, Vec3::new(0.0, 1.2, 4.0), Vec3::new(0.0, 1.0, 0.0), 35.5)
+            ([stance(&chars[0]), stance(&chars[1])], places, Vec3::new(0.0, 2.2, 4.0), Vec3::new(0.0, 2.0, 0.0), 35.5)
         }
     };
     for k in 0..2 {
