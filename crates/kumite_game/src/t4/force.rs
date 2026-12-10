@@ -1,0 +1,774 @@
+//! TEKKEN FORCE in Tekken 4 (game mode 9, 0x2A9878): one stage of the four (arenas 12-15, the pack's
+//! `t4/force/stage_NN.json`), its script run as the game's manager runs it (FM = *(gp-0x56C8), 0x25E790 its frame):
+//! the player against the soldiers the script places ([`kumite_sim::t4::melee`]: actor 0 the player, 1 the stage's
+//! boss, 2.. the soldiers' records), the timer, score and kills, the camera turning toward the script's look point.
+//!
+//! The main [`T4Fight`] shows the player and the boss, [`Force::pairs`] the soldiers two by two (each pair a fight of
+//! the soldiers' models, rebuilt when a record takes another type: [`Force::built`]).
+//!
+//! Co-op (OpenKumite's own, as Tekken 3's Force): 2P..4P join beside the lead ([`T4Fight::force_join`]), actors after
+//! the records, drawn as more pairs; the camera and the triggers follow the first player standing, the stage is lost
+//! once all are down.
+//!
+//! shortcut: the items (event 4) only score and heal where they fall, never drawn; the stage objects (events 5, 6, 11,
+//! 12, 20, 24: doors and lifts), events 14, 17, 18, 22, 23 and conditions 5 and 7 are left out (5 and 7 never hold);
+//! the boss's character is the main fight's P2. Upgrade with their decoding.
+
+use super::*;
+use kumite_sim::detmath::DetMath;
+use kumite_sim::t4::melee::Melee;
+use kumite_sim::t4::Fighter;
+
+/// The soldiers' records (FM+0xC, 13 of 0x20: the boss's place among them is its own here).
+pub const RECORDS: usize = 12;
+/// A soldier waits to be placed while another stands this near its point (mm, 0x25F298).
+const CROWD: f32 = 800.0;
+/// The timer's cap (frames, 0x25D750).
+const TIME_CAP: u32 = 5999;
+/// The camera's turn toward the look point at most this a frame (radians, FM+0x1DFC).
+const TURN: f32 = 0.0698;
+/// An item is picked up within this (mm², 0x25DB40).
+const PICKUP: f32 = 476_100.0;
+/// A record is freed this long after its soldier fell (frames).
+const FREED: u16 = 180;
+/// Where a record's body waits unplaced (mm; far from the stage and from each other).
+const PARKED: f32 = 1.0e6;
+
+/// A stage's script and places (`stage_NN.json`, src/force.rs of ok_tekken4_converter).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Stage {
+    pub arena: usize,
+    pub areas: Vec<Area>,
+    pub points: Vec<Point>,
+    pub start: Vec<List>,
+    pub triggers: Vec<List>,
+}
+
+/// A trigger area: the rectangle of half sizes `half` (x, z) about `at`, turned by `angle` (radians).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Area {
+    pub id: u32,
+    pub at: [f32; 3],
+    pub half: [f32; 3],
+    pub angle: f32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Point {
+    pub id: u16,
+    pub at: [f32; 3],
+    /// 0x10000 a turn.
+    pub facing: u16,
+}
+
+/// A list node: its subs run while the player stands in area `area` (the start list's once).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct List {
+    pub area: u16,
+    pub subs: Vec<Sub>,
+}
+
+/// Events run when every condition `when` (kind, then u16 +4, +6, +8, +0xA) holds, `times` times (0: every frame).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Sub {
+    pub times: u16,
+    pub when: Vec<[u16; 5]>,
+    pub events: Vec<Event>,
+}
+
+/// An event (0x44 bytes, 0x25F7B0's switch): its point, its u16 at +4, +6, +0xA .. +0x1C ([`Event::at`]), its name.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Event {
+    pub kind: u16,
+    pub point: u16,
+    pub w: [u16; 12],
+    pub name: String,
+}
+
+impl Event {
+    /// The u16 at node offset `o` (+4, +6, +0xA .. +0x1C).
+    pub fn at(&self, o: usize) -> u16 {
+        let k = match o {
+            4 => 0,
+            6 => 1,
+            o => (o.saturating_sub(0xA) / 2) + 2,
+        };
+        self.w.get(k).copied().unwrap_or(0)
+    }
+}
+
+/// A soldier's record (FM+0xC, 0x20 bytes; 0x25D750 its frame).
+#[derive(Clone, Debug)]
+pub struct Enemy {
+    /// Its spawn event (type +0xC, health +0x10, score +0x12, CPU level +0x18, delay +0x1A, time bonus +0x1C).
+    pub event: Event,
+    pub placed: bool,
+    pub dead: bool,
+    /// +0x14: frames since it was placed or fell.
+    pub since: u16,
+    /// +0x16: the score it gives, falling a point a frame to a tenth.
+    pub score: u16,
+    /// +0x18: frames since its spawn.
+    pub counter: u16,
+}
+
+/// An item on the floor (FM+0x1C0, 0x90 bytes each: 0x25DB40): kind 0-2 LIFE UP, 3 CHARGE, 4 BONUS.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub kind: u16,
+    pub amount: u16,
+    pub at: [f32; 3],
+    /// Frames left (0: for ever).
+    pub left: u16,
+}
+
+pub struct Force {
+    pub stage: Arc<Stage>,
+    /// The five soldier types' models and lists.
+    kinds: Vec<(Arc<Character>, Arc<MoveList>)>,
+    /// The soldiers' bodies two by two (records 2k, 2k + 1) and each pair's build count.
+    pub pairs: Vec<T4Fight>,
+    pub built: Vec<u32>,
+    pub melee: Melee,
+    /// Each record's soldier (actor 2 + k).
+    pub enemies: Vec<Option<Enemy>>,
+    /// Each list node's subs' runs left (start list, trigger list).
+    left: [Vec<Vec<u16>>; 2],
+    pub flags: [u16; 5],
+    pub kills: u32,
+    since_kill: u32,
+    pub frames: u32,
+    /// Frames left (gp-0x6B0C).
+    pub timer: u32,
+    pub score: u32,
+    pub look: [f32; 3],
+    yaw: f32,
+    /// Where the last soldier fell (FM+0x1760).
+    fell: [f32; 3],
+    pub items: Vec<Item>,
+    /// The boss placed (FM+0x1758).
+    pub boss: bool,
+    /// The stage's end: cleared or lost.
+    pub over: Option<bool>,
+    /// The popups (TIME BONUS seconds, LIFE UP ...) of the last step.
+    pub popups: Vec<String>,
+    /// The players' actors: 1P's 0, then 2P..4P's as they join (OpenKumite's own co-op, after the records).
+    pub players: Vec<usize>,
+}
+
+/// Is `p` (x, z) in area `a`?
+fn inside(a: &Area, p: [f32; 2]) -> bool {
+    let (dx, dz) = (p[0] - a.at[0], p[1] - a.at[2]);
+    let (s, c) = (a.angle.dsin(), a.angle.dcos());
+    let (x, z) = (dx * c - dz * s, dx * s + dz * c);
+    x.abs() <= a.half[0] && z.abs() <= a.half[2]
+}
+
+/// x² + z² (products and sums: the same bits on every platform, as `powi` is not).
+fn flat2(x: f32, z: f32) -> f32 {
+    x * x + z * z
+}
+
+/// `v` against `w` by operator `op` (0 ==, 1 and 3 >=, 2 and 4 <, 5 !=; 0x25ED30's).
+fn holds(op: u16, v: i64, w: i64) -> bool {
+    match op {
+        0 => v == w,
+        1 | 3 => v >= w,
+        2 | 4 => v < w,
+        5 => v != w,
+        _ => false,
+    }
+}
+
+impl Force {
+    /// Stage `arena`'s script and the soldiers from the game root `root`.
+    pub fn load(root: &Path, arena: usize) -> Result<(Stage, Vec<(Arc<Character>, Arc<MoveList>)>)> {
+        let stage: Stage = kumite_sim::data::load(&root.join(format!("t4/force/stage_{arena:02}.json")))?;
+        let mut kinds = vec![];
+        for k in 0..5 {
+            let ch = Character::load(&root.join(format!("t4/force/soldier_{k}.glb")))?;
+            let mut list = MoveList::load(&root.join(format!("t4/force/soldier_{k}.json"))).with_context(|| format!("Tekken 4's soldier {k}"))?;
+            let mut ch = ch;
+            ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
+            list.skeleton = skeleton(&ch);
+            kinds.push((Arc::new(ch), Arc::new(list)));
+        }
+        Ok((stage, kinds))
+    }
+
+    fn point(&self, id: u16) -> Option<&Point> {
+        self.stage.points.iter().find(|p| p.id == id)
+    }
+
+    /// Actor `a`'s place (x, z).
+    fn at(&self, a: usize) -> [f32; 2] {
+        self.melee.actors.get(a).map_or([0.0; 2], |f| [f.hips[0], f.hips[2]])
+    }
+
+    /// The first player standing (1P while up): the camera's and the triggers' (1P's alone in the game).
+    pub fn lead(&self) -> usize {
+        self.players.iter().copied().find(|&a| self.melee.actors.get(a).is_some_and(|f| f.health > 0)).unwrap_or(0)
+    }
+
+    fn living(&self) -> usize {
+        self.enemies.iter().flatten().filter(|e| e.placed && !e.dead).count()
+    }
+}
+
+impl T4Fight {
+    /// TEKKEN FORCE: this fight's P1 the player, its P2 the stage's boss (waiting), on `stage` with the soldiers `kinds`
+    /// ([`Force::load`]); the start list run.
+    pub fn force(&mut self, stage: Stage, kinds: Vec<(Arc<Character>, Arc<MoveList>)>) {
+        let first = kinds.first().cloned();
+        let Some((c, l)) = first else { return };
+        let pairs: Vec<T4Fight> = (0..RECORDS / 2).map(|_| self.force_pair([c.clone(), c.clone()], [l.clone(), l.clone()])).collect();
+        let mut fight = self.start_fight();
+        let [p, mut boss] = std::mem::take(&mut fight.p);
+        boss.shift([PARKED - boss.root[0], PARKED - boss.root[1]]);
+        boss.health = 0;
+        let mut actors = vec![p, boss];
+        for k in 0..RECORDS {
+            let mut s = Fighter::new(&l, [PARKED + 3000.0 * (k + 1) as f32, PARKED], 0, false);
+            s.health = 0;
+            actors.push(s);
+        }
+        let mut team = vec![0; actors.len()];
+        team.iter_mut().skip(1).for_each(|t| *t = 1);
+        let rand = fight.rand.clone();
+        let mut melee = Melee::new(fight, actors, team);
+        (melee.fight.rand, melee.free) = (rand, true);
+        let left = [&stage.start, &stage.triggers].map(|ls| ls.iter().map(|n| n.subs.iter().map(|s| if s.times == 0 { u16::MAX } else { s.times }).collect()).collect());
+        let n = pairs.len();
+        let mut f = Force {
+            stage: Arc::new(stage),
+            kinds,
+            pairs,
+            built: vec![0; n],
+            melee,
+            enemies: vec![None; RECORDS],
+            left,
+            flags: [0; 5],
+            kills: 0,
+            since_kill: 0,
+            frames: 0,
+            timer: 0,
+            score: 0,
+            look: [0.0; 3],
+            yaw: 0.0,
+            fell: [0.0; 3],
+            items: vec![],
+            boss: false,
+            over: None,
+            popups: vec![],
+            players: vec![0],
+        };
+        self.script(&mut f, 0);
+        let p = f.at(0);
+        f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
+        // (the camera started on the player and the point ahead, as a round's start)
+        self.force_camera(&mut f);
+        let l = self.lists[0].clone();
+        let under = eye_floor(self.floor.as_deref(), &f.melee.fight);
+        f.melee.fight.end_event();
+        f.melee.fight.restart_camera([&l, &l], under);
+        self.hidden = [false, true];
+        self.phase = Phase::Fight;
+        self.force = Some(Box::new(f));
+    }
+
+    /// A player joins (OpenKumite's own co-op, as Tekken 3's Force: 2P..4P's START), `c` with list `l`, beside the
+    /// lead at full health; `cpu` an AI seat. Its body is the next pair's after the records'.
+    pub fn force_join(&mut self, c: Arc<Character>, l: Arc<MoveList>, cpu: bool) {
+        let Some(mut f) = self.force.take() else { return };
+        let a = f.melee.actors.len();
+        let (pair, side) = ((a - 2) / 2, (a - 2) % 2);
+        if side == 0 {
+            let mut p = self.force_pair([c.clone(), c.clone()], [l.clone(), l.clone()]);
+            p.hidden = [false, true];
+            f.pairs.push(p);
+            f.built.push(0);
+        } else if let Some(pf) = f.pairs.get(pair) {
+            let (mut cs, mut ls) = (pf.characters.clone(), pf.lists.clone());
+            (cs[1], ls[1]) = (c, l.clone());
+            f.pairs[pair] = self.force_pair(cs, ls);
+            f.pairs[pair].hidden = [false; 2];
+            f.built[pair] += 1;
+        }
+        // (1 m to the lead's side a player already in: 1P's right, then left, then behind)
+        let lead = &f.melee.actors[f.lead()];
+        let (s, c) = (f32::from(lead.facing) * std::f32::consts::TAU / 65536.0).dsin_cos();
+        let off = [[1000.0, 0.0], [-1000.0, 0.0], [0.0, -1000.0]][(f.players.len() - 1).min(2)];
+        let at = [lead.root[0] + off[0] * c + off[1] * s, lead.root[1] - off[0] * s + off[1] * c];
+        let mut p = Fighter::new(&l, at, lead.facing, false);
+        p.health = self.max_health;
+        let m = &mut f.melee;
+        m.actors.push(p);
+        // (its first foe the boss's record: none facing itself, or the melee stands still; the nearest from the next step)
+        m.team.push(0);
+        m.target.push(1);
+        m.cpu.push(None);
+        m.taken.push(0);
+        f.players.push(a);
+        self.force = Some(f);
+        if cpu {
+            self.force_seat(self.force.as_ref().map_or(0, |f| f.players.len() - 1));
+        }
+    }
+
+    /// Player `j` (0 1P) played by the CPU (an AI seat, `--ai`).
+    pub fn force_seat(&mut self, j: usize) {
+        let Some(mut f) = self.force.take() else { return };
+        if let Some(&a) = f.players.get(j) {
+            self.force_cpu(&mut f, a, Level { mode: 9, difficulty: 3, stage: 0 });
+        }
+        self.force = Some(f);
+    }
+
+    /// A pair of soldier bodies: their models and lists, the main fight's arena, sounds and rules.
+    fn force_pair(&self, c: [Arc<Character>; 2], l: [Arc<MoveList>; 2]) -> T4Fight {
+        let mut p = T4Fight::new(c, l, self.floor.clone(), self.ground.clone());
+        (p.ui, p.se, p.cpu_data, p.camera_events, p.root) = (self.ui.clone(), self.se.clone(), self.cpu_data.clone(), self.camera_events.clone(), self.root.clone());
+        p.set_walls(self.walls.clone());
+        p.set_stage(self.stage);
+        (p.phase, p.solo, p.hidden) = (Phase::Fight, false, [true; 2]);
+        p
+    }
+
+    /// Runs list `which`'s (0 the start's, 1 the triggers') subs whose conditions hold (the triggers' while the player
+    /// stands in their area).
+    fn script(&mut self, f: &mut Force, which: usize) {
+        let stage = f.stage.clone();
+        let lists = if which == 0 { &stage.start } else { &stage.triggers };
+        let p = f.at(f.lead());
+        for (i, node) in lists.iter().enumerate() {
+            if which == 1 && !stage.areas.iter().any(|a| a.id == u32::from(node.area) && inside(a, p)) {
+                continue;
+            }
+            for (j, sub) in node.subs.iter().enumerate() {
+                let left = f.left[which].get(i).and_then(|r| r.get(j)).copied().unwrap_or(0);
+                if left == 0 || !sub.when.iter().all(|c| self.condition(f, c)) {
+                    continue;
+                }
+                if left != u16::MAX {
+                    if let Some(l) = f.left[which].get_mut(i).and_then(|r| r.get_mut(j)) {
+                        *l -= 1;
+                    }
+                }
+                for e in &sub.events {
+                    self.event(f, e);
+                }
+            }
+        }
+    }
+
+    /// A condition (0x25ECF8 .. 0x25F168).
+    fn condition(&self, f: &mut Force, c: &[u16; 5]) -> bool {
+        let [kind, a, b, cc, d] = *c;
+        match kind {
+            // alive at most +4, frames since the last kill at least +6
+            1 => f.living() <= usize::from(a) && f.since_kill >= u32::from(b),
+            2 => holds(a, i64::from(f.kills), i64::from(b)),
+            // the soldier of spawn id +6: +4 0 just felled by the player, 1 fallen (its place kept), 2 placed; then its
+            // frames since spawn against +8 by +0xA
+            3 => {
+                let Some((k, ok, counter)) = f.enemies.iter().enumerate().find_map(|(k, e)| {
+                    let e = e.as_ref().filter(|e| e.event.at(0xA) == b)?;
+                    let ok = match a {
+                        0 => e.dead && e.since < 2 && e.score != 0,
+                        1 => e.dead,
+                        2 => e.placed,
+                        _ => false,
+                    };
+                    Some((k, ok, e.counter))
+                }) else {
+                    return false;
+                };
+                if ok && a == 1 {
+                    f.fell = f.melee.actors[2 + k].hips;
+                }
+                ok && holds(d, i64::from(counter), i64::from(cc))
+            }
+            4 => holds(a, i64::from(f.timer), i64::from(b)),
+            6 => holds(b, i64::from(f.flags[usize::from(a) % 5]), i64::from(cc)),
+            _ => false,
+        }
+    }
+
+    /// An event (0x25F7B0).
+    fn event(&mut self, f: &mut Force, e: &Event) {
+        let point = f.point(e.point).cloned();
+        match e.kind {
+            1 => {
+                if let Some(p) = point {
+                    f.look = p.at;
+                }
+            }
+            2 => {
+                if let Some(k) = f.enemies.iter().position(Option::is_none) {
+                    f.enemies[k] = Some(Enemy { event: e.clone(), placed: false, dead: false, since: 0, score: 0, counter: 0 });
+                    if e.at(0x1A) == 0 {
+                        self.place(f, k);
+                    }
+                }
+            }
+            3 => {
+                if let Some(p) = point {
+                    let b = &mut f.melee.actors[1];
+                    b.shift([p.at[0] - b.root[0], p.at[2] - b.root[1]]);
+                    (b.facing, b.health) = (p.facing, self.max_health);
+                    f.boss = true;
+                    self.hidden[1] = false;
+                    self.force_cpu(f, 1, Level { mode: 9, difficulty: 2, stage: 0 });
+                }
+            }
+            4 => {
+                let at = if e.at(0xA) == 0 { point.map(|p| p.at) } else { Some(f.fell) };
+                if let Some(at) = at {
+                    f.items.push(Item { kind: e.at(0xC), amount: e.at(0xE), at, left: e.at(0x10) });
+                }
+            }
+            9 => {
+                if let Some(p) = point {
+                    let a = &mut f.melee.actors[0];
+                    a.shift([p.at[0] - a.root[0], p.at[2] - a.root[1]]);
+                    a.facing = p.facing;
+                }
+            }
+            10 => {
+                let s = u32::from(e.at(4)) * 60;
+                f.timer = if e.at(6) == 1 { (f.timer + s).min(TIME_CAP) } else { s.min(TIME_CAP) };
+                if e.at(6) == 1 {
+                    f.popups.push(format!("TIME BONUS +{}", e.at(4)));
+                }
+            }
+            15 | 19 => {
+                for (k, en) in f.enemies.iter_mut().enumerate() {
+                    if let Some(en) = en.as_mut().filter(|en| en.placed && (e.kind == 19 || en.event.at(0xA) == e.at(4))) {
+                        f.melee.actors[2 + k].health = 0;
+                        en.score = 0;
+                        en.event.w[11] = 0;
+                    }
+                }
+            }
+            16 => f.flags[usize::from(e.at(4)) % 5] = e.at(6),
+            _ => {}
+        }
+    }
+
+    /// Record `k`'s soldier onto its point (0x25F298), unless another stands within [`CROWD`] of it.
+    fn place(&mut self, f: &mut Force, k: usize) {
+        let Some(e) = f.enemies[k].clone() else { return };
+        let Some(p) = f.point(e.event.point).cloned() else { return };
+        let near = (0..f.melee.actors.len()).filter(|&a| a != 2 + k && (f.players.contains(&a) || f.melee.standing(a))).any(|a| {
+            let q = f.at(a);
+            flat2(q[0] - p.at[0], q[1] - p.at[2]) < CROWD * CROWD
+        });
+        if near {
+            return;
+        }
+        let kind = usize::from(e.event.at(0xC)).min(f.kinds.len().saturating_sub(1));
+        let Some((_, l)) = f.kinds.get(kind).cloned() else { return };
+        // (the pair's body takes this type: built again when it had another)
+        let (pair, side) = (k / 2, k % 2);
+        if let Some(pf) = f.pairs.get(pair) {
+            if !Arc::ptr_eq(&pf.lists[side], &l) {
+                let mut c = pf.characters.clone();
+                let mut ls = pf.lists.clone();
+                (c[side], ls[side]) = (f.kinds[kind].0.clone(), l.clone());
+                let hidden = pf.hidden;
+                f.pairs[pair] = self.force_pair(c, ls);
+                f.pairs[pair].hidden = hidden;
+                f.built[pair] += 1;
+            }
+        }
+        let mut s = Fighter::new(&l, [p.at[0], p.at[2]], p.facing, false);
+        s.health = i32::from(e.event.at(0x10));
+        f.melee.actors[2 + k] = s;
+        if let Some(en) = f.enemies[k].as_mut() {
+            (en.placed, en.since, en.score) = (true, 0, en.event.at(0x12));
+        }
+        f.pairs[pair].hidden[side] = false;
+        // (the CPU level +0x18, the difficulty's adjustment 0x197C18 left out, 0..7: 0x1D3CD0)
+        self.force_cpu(f, 2 + k, Level { mode: 9, difficulty: usize::from(e.event.at(0x18)).min(7), stage: 0 });
+    }
+
+    /// Actor `a`'s CPU at `level` against the player.
+    fn force_cpu(&self, f: &mut Force, a: usize, level: Level) {
+        let mut cpu = Cpu { data: self.cpu_data.clone(), ..Default::default() };
+        let o = f.melee.facing(a);
+        let (la, lo) = (Self::force_list(f, self, a), Self::force_list(f, self, o));
+        let m = &mut f.melee;
+        cpu.start(&mut m.fight.rand, [&m.actors[a], &m.actors[o]], [&la, &lo], level);
+        m.cpu[a] = Some(cpu);
+        m.cpu_mode = level.mode;
+    }
+
+    /// Actor `a`'s list.
+    fn force_list(f: &Force, main: &T4Fight, a: usize) -> Arc<MoveList> {
+        match a {
+            0 | 1 => main.lists[a].clone(),
+            a => f.pairs.get((a - 2) / 2).map_or(main.lists[1].clone(), |p| p.lists[(a - 2) % 2].clone()),
+        }
+    }
+
+    /// TEKKEN FORCE's frame (0x25E790): the players' pads (1P's first, then each joined one's), the melee, the soldiers'
+    /// records, the script, the items, the timer and the camera.
+    pub fn step_force(&mut self, pads: &[Pad]) {
+        let Some(mut f) = self.force.take() else { return };
+        self.sounds.clear();
+        f.popups.clear();
+        let n = f.melee.actors.len();
+        if f.over.is_none() {
+            let lists: Vec<Arc<MoveList>> = (0..n).map(|a| Self::force_list(&f, self, a)).collect();
+            let own: Vec<&MoveList> = lists.iter().map(|l| &**l).collect();
+            let lent = |i: usize, _j: usize| -> &MoveList { own[i] };
+            let pads: Vec<Pad> = (0..n).map(|a| f.players.iter().position(|&p| p == a).and_then(|j| pads.get(j).copied()).unwrap_or_default()).collect();
+            for a in (1..n).filter(|a| !f.players.contains(a)) {
+                if !f.melee.standing(a) {
+                    f.melee.cpu[a] = None;
+                }
+            }
+            f.melee.cpu_control = true;
+            f.melee.step(&own, &lent, &pads);
+            self.force_records(&mut f);
+            self.script(&mut f, 1);
+            self.force_items(&mut f);
+            f.timer = f.timer.saturating_sub(1);
+            (f.frames, f.since_kill) = (f.frames + 1, f.since_kill + 1);
+            // (co-op: over once every player is down, each down until the stage's end)
+            if f.players.iter().all(|&a| f.melee.actors[a].health <= 0) || f.timer == 0 {
+                f.over = Some(false);
+            } else if f.boss && f.melee.actors[1].health <= 0 {
+                f.over = Some(true);
+            }
+        }
+        self.force_camera(&mut f);
+        self.show_force(&mut f);
+        self.move_sounds();
+        f.pairs.iter_mut().for_each(T4Fight::move_sounds);
+        for p in f.pairs.iter_mut() {
+            self.sounds.append(&mut p.sounds);
+        }
+        self.force = Some(f);
+    }
+
+    /// The soldiers' records (0x25D750): the unplaced waiting their delay, the fallen counted (score, kills, the time
+    /// bonus), the score falling, the long fallen freed.
+    fn force_records(&mut self, f: &mut Force) {
+        for k in 0..RECORDS {
+            let Some(e) = f.enemies[k].as_mut() else { continue };
+            e.counter = e.counter.saturating_add(1);
+            if !e.placed {
+                if e.counter >= e.event.at(0x1A) {
+                    self.place(f, k);
+                }
+                continue;
+            }
+            if e.dead {
+                e.since = e.since.saturating_add(1);
+                if e.since > FREED {
+                    f.enemies[k] = None;
+                    let s = &mut f.melee.actors[2 + k];
+                    s.shift([PARKED + 3000.0 * (k + 1) as f32 - s.root[0], PARKED - s.root[1]]);
+                    f.melee.cpu[2 + k] = None;
+                    if let Some(p) = f.pairs.get_mut(k / 2) {
+                        p.hidden[k % 2] = true;
+                    }
+                }
+                continue;
+            }
+            e.since = e.since.saturating_add(1);
+            if f.melee.actors[2 + k].health <= 0 {
+                (e.dead, e.since) = (true, 0);
+                f.kills += 1;
+                f.since_kill = 0;
+                f.fell = f.melee.actors[2 + k].hips;
+                f.score = (f.score + u32::from(e.score)).min(999_999);
+                let bonus = u32::from(e.event.at(0x1C));
+                if bonus > 0 {
+                    f.timer = (f.timer + bonus * 60).min(TIME_CAP);
+                    f.popups.push(format!("TIME BONUS +{bonus} SEC"));
+                }
+            } else if e.score > (e.event.at(0x12) / 10).max(1) {
+                e.score -= 1;
+            }
+        }
+    }
+
+    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals and scores its amount, BONUS
+    /// scores it), the timed ones gone.
+    fn force_items(&mut self, f: &mut Force) {
+        let max = self.max_health;
+        let mut kept = vec![];
+        for mut it in std::mem::take(&mut f.items) {
+            // (co-op: the first player standing within reach)
+            let by = f.players.iter().copied().find(|&a| {
+                let p = f.melee.actors[a].hips;
+                f.melee.actors[a].health > 0 && flat2(it.at[0] - p[0], it.at[2] - p[2]) <= PICKUP
+            });
+            if let Some(by) = by {
+                match it.kind {
+                    0..=2 => {
+                        let a = &mut f.melee.actors[by];
+                        a.health = (a.health + i32::from(it.amount)).min(max);
+                        f.score = (f.score + u32::from(it.amount)).min(999_999);
+                        f.popups.push("LIFE UP".into());
+                    }
+                    3 => f.popups.push("CHARGE".into()),
+                    _ => {
+                        f.score = (f.score + u32::from(it.amount)).min(999_999);
+                        f.popups.push("BONUS".into());
+                    }
+                }
+                continue;
+            }
+            if it.left > 0 {
+                it.left -= 1;
+                if it.left == 0 {
+                    continue;
+                }
+            }
+            kept.push(it);
+        }
+        f.items = kept;
+    }
+
+    /// The camera (0x25CC18): its yaw turned toward the look point (at most [`TURN`] a frame), the fight camera on the
+    /// player and a point that far along the yaw.
+    fn force_camera(&mut self, f: &mut Force) {
+        let lead = f.lead();
+        let p = f.melee.actors[lead].hips;
+        let want = (f.look[0] - p[0]).datan2(f.look[2] - p[2]);
+        let mut d = want - f.yaw;
+        while d > std::f32::consts::PI {
+            d -= std::f32::consts::TAU;
+        }
+        while d < -std::f32::consts::PI {
+            d += std::f32::consts::TAU;
+        }
+        f.yaw += d.clamp(-TURN, TURN);
+        // (its other one: the nearest standing foe within 3000 mm (0x25CCF0), else a point 1500 mm along the yaw)
+        // shortcut: past 3000 mm the game takes the nearest of its own points ahead (FM+0x1B5C); upgrade with them
+        let d2 = |q: [f32; 3]| flat2(q[0] - p[0], q[2] - p[2]);
+        let near = (1..f.melee.actors.len())
+            .filter(|&a| !f.players.contains(&a) && f.melee.standing(a))
+            .map(|a| f.melee.actors[a].hips)
+            .filter(|&q| d2(q) <= 3000.0 * 3000.0)
+            .min_by(|a, b| d2(*a).total_cmp(&d2(*b)));
+        let mut v = f.melee.actors[lead].clone();
+        let to = near.unwrap_or([p[0] + f.yaw.dsin() * 1500.0, p[1], p[2] + f.yaw.dcos() * 1500.0]);
+        v.shift([to[0] - p[0], to[2] - p[2]]);
+        let l = Self::force_list(f, self, lead);
+        f.melee.fight.p = [f.melee.actors[lead].clone(), v];
+        f.melee.fight.step_camera([&l, &l]);
+    }
+
+    /// The actors into the fights that draw them.
+    fn show_force(&mut self, f: &mut Force) {
+        let a = &f.melee.actors;
+        self.fight = f.melee.fight.clone();
+        self.fight.p = [a[0].clone(), a[1].clone()];
+        for (k, p) in f.pairs.iter_mut().enumerate() {
+            p.fight = f.melee.fight.clone();
+            p.fight.breaks = Default::default();
+            // (the last pair's second body alone with three players: its first's, hidden)
+            let one = |i: usize| a.get(i).or_else(|| a.get(2 + 2 * k)).cloned().unwrap_or_default();
+            p.fight.p = [one(2 + 2 * k), one(3 + 2 * k)];
+        }
+    }
+
+    /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the player.
+    pub(super) fn force_view(&self, f: &Force) -> (Vec3, Vec3, Option<f32>) {
+        let g = self.floor_y(0) / crate::UNITS;
+        let (place, at) = f.melee.fight.camera();
+        (Vec3::from(place) / crate::UNITS + Vec3::Y * g, Vec3::from(at) / crate::UNITS + Vec3::Y * g, None)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests: a failure stops them
+mod tests {
+    use super::*;
+
+    #[test]
+    fn areas_turn() {
+        let a = Area { id: 0, at: [1000.0, 0.0, 0.0], half: [500.0, 0.0, 100.0], angle: std::f32::consts::FRAC_PI_2 };
+        assert!(inside(&a, [1000.0, 400.0]));
+        assert!(!inside(&a, [1400.0, 0.0]));
+        assert!(holds(3, 5, 5) && !holds(4, 5, 5) && holds(5, 4, 5) && holds(0, 5, 5));
+    }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: stage 1 with nobody at the pad plays the same twice over; its start list places
+    /// the player at point 0, sets the timer and its first soldiers come, and the player falls (or time runs out).
+    #[test]
+    fn stage_one_runs() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let run = || {
+            let mut f = T4Fight::load(&root, [0, 1], [1, 1], None, Arc::default()).unwrap();
+            let (stage, kinds) = Force::load(&root, 12).unwrap();
+            f.force(stage, kinds);
+            let (mut trace, mut placed) = (Vec::new(), 0);
+            for _ in 0..60 * 120 {
+                f.step_force(&[Pad::default()]);
+                let g = f.force.as_ref().unwrap();
+                placed = placed.max(g.enemies.iter().flatten().filter(|e| e.placed).count());
+                trace.push(format!("{:?}", g.melee.actors.iter().map(|a| (a.hips, a.health)).collect::<Vec<_>>()));
+                if g.over.is_some() {
+                    break;
+                }
+            }
+            let g = f.force.as_ref().unwrap();
+            (trace, placed, g.over, g.timer)
+        };
+        let (a, placed, over, _) = run();
+        let (b, ..) = run();
+        assert!(a == b, "the runs part at frame {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+        assert!(placed >= 3, "no soldiers came: {placed}");
+        assert_eq!(over, Some(false), "the idle player neither fell nor ran out of time");
+    }
+
+    /// `OK_T4_PACK=… cargo test --release coop_four`: 1P idle and 2P..4P the CPU's on stage 1, twice the same; all four
+    /// in, their bodies drawn (two more pairs), the CPU players fighting (soldiers fall), the stage over only once all
+    /// four are down or the time is up.
+    #[test]
+    fn coop_four() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let run = || {
+            let mut f = T4Fight::load(&root, [0, 1], [1, 1], None, Arc::default()).unwrap();
+            let (stage, kinds) = Force::load(&root, 12).unwrap();
+            f.force(stage, kinds);
+            for id in [3, 6, 9] {
+                let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
+                f.force_join(c, l, true);
+            }
+            let mut trace = Vec::new();
+            for _ in 0..60 * 90 {
+                f.step_force(&[Pad::default(); 4]);
+                let g = f.force.as_ref().unwrap();
+                trace.push(format!("{:?}", g.melee.actors.iter().map(|a| (a.hips, a.health)).collect::<Vec<_>>()));
+                if g.over.is_some() {
+                    break;
+                }
+            }
+            let g = f.force.take().unwrap();
+            (trace, g.players.clone(), g.pairs.len(), g.kills, g.over, g.players.iter().all(|&a| g.melee.actors[a].health <= 0), g.timer)
+        };
+        let (a, players, pairs, kills, over, all_down, timer) = run();
+        let (b, ..) = run();
+        assert!(a == b, "the runs part at frame {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+        assert_eq!(players, vec![0, 2 + RECORDS, 3 + RECORDS, 4 + RECORDS]);
+        assert_eq!(pairs, RECORDS / 2 + 2);
+        assert!(kills > 0, "the CPU players felled no soldier");
+        if over == Some(false) {
+            assert!(all_down || timer == 0, "over with a player standing and time left");
+        }
+    }
+}

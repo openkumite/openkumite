@@ -306,7 +306,11 @@ pub fn arcade_bgm(stage: usize) -> Option<usize> {
 
 /// The Tekken 4 pack's file of arena `stage` (None: not one of its).
 pub fn t4_file(stage: usize) -> Option<String> {
-    (T4_ARENA..T4_ARENA + T4_ARENAS).contains(&stage).then(|| format!("t4/stage_{:02}.glb", stage - T4_ARENA))
+    // (12-15: TEKKEN FORCE's stages, in their own space)
+    (T4_ARENA..T4_ARENA + T4_ARENAS).contains(&stage).then(|| match stage - T4_ARENA {
+        n @ 12..=15 => format!("t4/force/stage_{n:02}.glb"),
+        n => format!("t4/stage_{n:02}.glb"),
+    })
 }
 
 /// The Tekken 4 pack's manifest.json (a browser's page puts it at `t4/manifest.json`; natively it is beside the pack's

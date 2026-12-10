@@ -183,9 +183,10 @@ impl T4Fight {
 
     /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
     pub fn body(&self, m: usize) -> Option<(&T4Fight, usize)> {
-        match (m, &self.brawl) {
-            (0 | 1, _) => Some((self, m)),
-            (2 | 3, Some(b)) => Some((&b.mates, m - 2)),
+        match (m, &self.brawl, &self.force) {
+            (0 | 1, ..) => Some((self, m)),
+            (2 | 3, Some(b), _) => Some((&b.mates, m - 2)),
+            (m, _, Some(f)) => f.pairs.get((m - 2) / 2).map(|p| (p, (m - 2) % 2)),
             _ => None,
         }
     }

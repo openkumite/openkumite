@@ -193,6 +193,7 @@ pub fn costume(list: &MoveList, c: usize, button: u8, other: Option<usize>) -> u
 
 pub mod brawl;
 mod cross_scale;
+pub mod force;
 
 pub struct T4Fight {
     pub characters: [Arc<Character>; 2],
@@ -309,6 +310,10 @@ pub struct T4Fight {
     /// TAG BRAWL (OpenKumite's own mode, [`brawl`]): the other two and the four's rules; this fight shows the first
     /// members.
     pub brawl: Option<Box<brawl::Brawl>>,
+    /// TEKKEN FORCE ([`force`]): its script, soldiers and their bodies; this fight shows the player and the boss.
+    pub force: Option<Box<force::Force>>,
+    /// The sides not drawn (TEKKEN FORCE's bodies waiting off the stage).
+    pub hidden: [bool; 2],
 }
 
 /// The floor under the fight camera's eye `p` over the lower one under `f`'s fighters (the camera's frame: its view is
@@ -379,26 +384,33 @@ impl Mark {
 impl T4Fight {
     /// Characters `ids` (the pack's fighters' numbers) as picked with `buttons` (1-4, [`costume`]: P1 first) from the
     /// game root `root`.
+    /// Fighter `id`'s model and list in the costume `button` picks (another than `other`, the other side's when the
+    /// same fighter), and that costume.
+    pub fn load_fighter(root: &Path, id: usize, button: u8, other: Option<usize>) -> Result<(Arc<Character>, Arc<MoveList>, usize)> {
+        let mut ch = Character::load(&root.join(format!("t4/fighters/{id:02}.glb")))?;
+        anyhow::ensure!(!ch.clips.is_empty(), "Tekken 4 fighter {id}: no motions");
+        let mut list = MoveList::load(&root.join(format!("t4/fighters/{id:02}.json"))).with_context(|| format!("Tekken 4 fighter {id}"))?;
+        let k = costume(&list, id, button, other);
+        // another costume: its model with the first's clips, its own percent
+        if let Some(c) = list.costumes.get(k).filter(|_| k > 0) {
+            let file = c.file.as_ref().with_context(|| format!("Tekken 4 fighter {id}: costume {k} is never offered"))?;
+            let mut other = Character::load(&root.join(file))?;
+            other.take_clips(&ch);
+            (ch, list.scale) = (other, c.scale.unwrap_or(list.scale));
+        }
+        // (the normals a thousand times: the placement's 1 / 1000 for the nodes' mm scales them too, and the
+        // lights take them as they come, unit as VU1's)
+        ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
+        list.skeleton = skeleton(&ch);
+        Ok((Arc::new(ch), Arc::new(list), k))
+    }
+
     pub fn load(root: &Path, ids: [usize; 2], buttons: [u8; 2], floor: Option<Arc<kumite_sim::Floor>>, ground: Arc<Vec<Vec3>>) -> Result<Self> {
         let mut first = None;
         let mut one = |id: usize, button: u8| -> Result<(Arc<Character>, Arc<MoveList>, usize)> {
-            let mut ch = Character::load(&root.join(format!("t4/fighters/{id:02}.glb")))?;
-            anyhow::ensure!(!ch.clips.is_empty(), "Tekken 4 fighter {id}: no motions");
-            let mut list = MoveList::load(&root.join(format!("t4/fighters/{id:02}.json"))).with_context(|| format!("Tekken 4 fighter {id}"))?;
-            let k = costume(&list, id, button, first.filter(|f: &(usize, usize)| f.0 == id).map(|f| f.1));
-            first = Some((id, k));
-            // another costume: its model with the first's clips, its own percent
-            if let Some(c) = list.costumes.get(k).filter(|_| k > 0) {
-                let file = c.file.as_ref().with_context(|| format!("Tekken 4 fighter {id}: costume {k} is never offered"))?;
-                let mut other = Character::load(&root.join(file))?;
-                other.take_clips(&ch);
-                (ch, list.scale) = (other, c.scale.unwrap_or(list.scale));
-            }
-            // (the normals a thousand times: the placement's 1 / 1000 for the nodes' mm scales them too, and the
-            // lights take them as they come, unit as VU1's)
-            ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
-            list.skeleton = skeleton(&ch);
-            Ok((Arc::new(ch), Arc::new(list), k))
+            let r = Self::load_fighter(root, id, button, first.filter(|f: &(usize, usize)| f.0 == id).map(|f| f.1))?;
+            first = Some((id, r.2));
+            Ok(r)
         };
         let a = one(ids[0], buttons[0])?;
         let b = one(ids[1], buttons[1])?;
@@ -518,6 +530,8 @@ impl T4Fight {
             stage: 0,
             wind: Default::default(),
             brawl: None,
+            force: None,
+            hidden: [false; 2],
         };
         f.fight = f.start_fight();
         f
@@ -1290,7 +1304,10 @@ impl T4Fight {
     /// Is side `k` drawn (an intro shows its fighter alone, the match's result its winner alone: PCSX2, VS Steve vs
     /// Paul on Airport, the loser's bones not posed from the result's first frame on and never on the screen)?
     pub fn visible(&self, k: usize) -> bool {
-        if self.brawl.is_some() {
+        if self.hidden.get(k).copied().unwrap_or(true) {
+            return false;
+        }
+        if self.brawl.is_some() || self.force.is_some() {
             return true;
         }
         match self.phase {
@@ -1700,6 +1717,9 @@ impl T4Fight {
         if let Some(b) = &self.brawl {
             let (e, t) = self.brawl_camera(b);
             return (e, t, None);
+        }
+        if let Some(f) = &self.force {
+            return self.force_view(f);
         }
         let floor = [0, 1].map(|k| self.floor_y(k) / crate::UNITS);
         let r = f32::from(self.rise) / 60.0;

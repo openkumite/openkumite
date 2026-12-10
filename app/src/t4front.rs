@@ -512,6 +512,9 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 12] = [
     // (OpenKumite's own, reached with right on VS BATTLE: its picture and help)
     ("TAG BRAWL", false, 3, [-1, -1, -1, 502]),
 ];
+/// TEKKEN FORCE's first stage (arena 12) and its boss (Nina, 5: P2's list in PCSX2's stage 1, job t4force1).
+/// shortcut: one stage, one boss; upgrade with the stages' order and their bosses (0x1979A0's flow).
+pub const FORCE_START: (usize, usize) = (12, 5);
 /// MODE SELECT's TIME ATTACK and THEATER in [`ITEMS`].
 const TIME_ATTACK_ITEM: usize = 10;
 const THEATER_ITEM: usize = 9;
@@ -635,12 +638,19 @@ pub enum Mode {
     Training,
     /// The attract demo: the CPU on both sides.
     Demo,
+    /// TEKKEN FORCE (0x2A9878 = 9): P1 through a stage's soldiers to its boss ([`kumite_game::t4::force`]).
+    Force,
 }
 
 impl Mode {
     /// ARCADE, TIME ATTACK, STORY BATTLE and SURVIVAL: P1 alone against the CPU, fight after fight.
     pub fn ladder(self) -> bool {
         matches!(self, Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival | Mode::Team)
+    }
+
+    /// The select's P1 side alone: the ladders and TEKKEN FORCE.
+    pub fn solo(self) -> bool {
+        self.ladder() || self == Mode::Force
     }
 
     /// Full health (0x1972D8: +0x6C0 = 165 x the mode's percent of 0x30AAB8 / 100; SURVIVAL 112, TEAM BATTLE 136: PCSX2
@@ -1511,6 +1521,7 @@ impl Front {
             Mode::Survival => 6,
             Mode::Team => 4,
             Mode::Arcade | Mode::Vs => 2,
+            Mode::Force => 9,
         };
         let (difficulty, stage) = self.ladder.as_ref().map_or((self.progress.difficulty, 0), |l| l.level.unwrap_or((self.progress.difficulty, l.at)));
         kumite_sim::t4::cpu::Level { mode, difficulty, stage }
@@ -2923,6 +2934,7 @@ impl Front {
                             "TRAINING" => Mode::Training,
                             "SURVIVAL" => Mode::Survival,
                             "TEAM BATTLE" => Mode::Team,
+                            "TEKKEN FORCE" => Mode::Force,
                             _ => Mode::Vs,
                         };
                         self.select(mode, self.first_cells());
@@ -2998,7 +3010,7 @@ impl Front {
                         return;
                     }
                     let story = ITEMS[*cursor].0 == "STORY BATTLE" && !self.a.story["stories"].is_null();
-                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "TEAM BATTLE" | "PRACTICE" | "TRAINING" | "SURVIVAL") {
+                    if story || matches!(ITEMS[*cursor].0, "ARCADE" | "TIME ATTACK" | "VS BATTLE" | "TEAM BATTLE" | "PRACTICE" | "TRAINING" | "SURVIVAL" | "TEKKEN FORCE") {
                         se.push(10);
                         *leave = Some(0);
                     } else {
@@ -3042,7 +3054,12 @@ impl Front {
                         let rosters = sides.map(|s| roster_of(&self.fighters, self.open, s.cell, *frame));
                         let st = STAGES[stage.map_or(0, |s| shown_stage(s.0, *frame))].0;
                         let buttons = [1, 1];
-                        let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
+                        let mut fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
+                        // (TEKKEN FORCE: its first stage, the boss P2)
+                        let st = if *mode == Mode::Force { FORCE_START.0 } else { st };
+                        if *mode == Mode::Force {
+                            fighters[1] = FORCE_START.1;
+                        }
                         // shortcut: the picker has no areas (its first, the pack's start); upgrade with its up / down
                         self.picked = Some(Choice { mode: *mode, rosters, fighters, buttons, stage: 200 + st, area: None });
                         self.screen = Screen::Vs { rosters, frame: 0, leave: None };
@@ -3084,7 +3101,7 @@ impl Front {
                     }
                 }
                 // (ARCADE: P1's side alone; ARCADE and PRACTICE: no handicap, no session's wins)
-                let sides_on = if mode.ladder() && !two { 1 } else { 2 };
+                let sides_on = if mode.solo() && !two { 1 } else { 2 };
                 let after_pick = if *mode == Mode::Vs { 1 } else { 2 };
                 // PRACTICE / TRAINING (one path at 0x1E44B8 for modes 7 / 8; PCSX2 t4eng28 shots t0 / t1): P1 picks the CPU's too, once its own is
                 // set, the CPU's cursor starting on P1's pick
@@ -3140,11 +3157,11 @@ impl Front {
                         _ => {}
                     }
                 }
-                if mode.ladder() && sides[..sides_on].iter().all(|s| s.phase == 2) && exit.is_none() {
+                if mode.solo() && sides[..sides_on].iter().all(|s| s.phase == 2) && exit.is_none() {
                     *exit = Some(0);
                 }
                 // both done: P1 picks the stage (left / right), then the screen fades out
-                if !mode.ladder() && sides.iter().all(|s| s.phase == 2) {
+                if !mode.solo() && sides.iter().all(|s| s.phase == 2) {
                     match stage {
                         None => *stage = Some((RANDOM_STAGE, false)),
                         Some((i, false)) => {
@@ -4500,13 +4517,13 @@ impl Front {
         let l = match mode {
             Mode::Vs | Mode::Demo => &a.select,
             Mode::Team => &a.team,
-            Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival => &a.arcade,
+            Mode::Arcade | Mode::TimeAttack | Mode::Story | Mode::Survival | Mode::Force => &a.arcade,
             Mode::Practice | Mode::Training => &a.practice,
         };
         // (the pictures' numbers past the title: VS BATTLE's, ARCADE's and PRACTICE's one more)
         let o = l.nodes.get(&120).map_or(3, |n| n.image) - 3;
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { image: look.image.map(|i| i + o), ..look });
-        let sides = &sides[..if mode.ladder() && self.team_pick[1].is_none() { 1 } else { 2 }];
+        let sides = &sides[..if mode.solo() && self.team_pick[1].is_none() { 1 } else { 2 }];
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
         let (smoke, bar) = if *mode == Mode::Team { (TEAM_SMOKE, TEAM_BAR) } else { (SELECT_SMOKE, SELECT_BAR) };
         fr(0, Look { color: Some(smoke), ..Look::default() });
@@ -4682,7 +4699,7 @@ impl Front {
         draw("t4/front/f239_05.png".into(), rect(0.0, 294.0 + drop, 640.0, 448.0 + drop), None, grey, 1.0, false);
         let shown = |sd: &Side| roster_of(&self.fighters, self.open, sd.cell, f);
         // (PRACTICE / TRAINING: the CPU's side once P1's own is set)
-        let n_sides = if mode.ladder() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
+        let n_sides = if mode.solo() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
         // the portraits (244 x 306 at z 750, turned): sliding in over the first 30 frames, out on the exit; ARCADE's
         // other side its frame alone (PCSX2)
         for (k, sd) in sides.iter().enumerate() {
