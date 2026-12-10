@@ -38,8 +38,16 @@ pub struct Fighter {
     /// bin [21]: per move id (& 0x3FF) its script's words (empty: none); bin [19]: per hit-part list [slot, b0, b1]s
     pub scripts: Vec<Vec<i16>>,
     pub hit_parts: Vec<Vec<[u8; 3]>>,
+    /// bin [16] the hit spheres (x, y, z, radius), bin [14] the capsules (x, y, z, x2, y2, z2, radius) (0x292440)
+    pub spheres: Vec<[f32; 4]>,
+    pub capsules: Vec<[f32; 7]>,
     /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
     pub mot: crate::mot::Mot,
+}
+
+/// A list of lists of `N` floats.
+fn float_lists<const N: usize>(v: &Value) -> Option<Vec<[f32; N]>> {
+    v.as_array()?.iter().map(|l| l.as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<Vec<_>>>()?.try_into().ok()).collect()
 }
 
 /// An attack record (bin [2], 0x24 bytes): the victim's reactions, the hold class, the guard level, the damage.
@@ -79,6 +87,8 @@ impl Fighter {
             b32: u16s(&v["b32"])?,
             scripts: scripts(&v["scripts"])?,
             hit_parts: triples(&v["hit_parts"])?,
+            spheres: float_lists(&v["spheres"])?,
+            capsules: float_lists(&v["capsules"])?,
             mot: Default::default(),
         })
     }
@@ -188,6 +198,8 @@ pub struct Common {
     /// bin/anime_cm.bin's scripts (the moves >= 0x2000)
     pub scripts: Vec<Vec<i16>>,
     pub script: ScriptTables,
+    /// 0x52ED40: per character the 23 bone offsets (x, y, z) the skeleton task builds the bones with (none: 0)
+    pub bones: Vec<[[f32; 3]; 23]>,
     /// motion/comon.mot: the motions >= 0x2000 and those of the moves >= 0x2000 (loaded apart from the JSON)
     pub mot: crate::mot::Mot,
 }
@@ -283,6 +295,7 @@ impl Common {
             fight: Tables::from_json(&v["fight"])?,
             scripts: scripts(&v["scripts"])?,
             script: ScriptTables::from_json(&v["script"])?,
+            bones: v["skeleton"]["offsets"].as_array()?.iter().map(|o| if o.is_null() { Some([[0.0; 3]; 23]) } else { float_lists(o)?.try_into().ok() }).collect::<Option<_>>()?,
             mot: Default::default(),
         })
     }

@@ -10,6 +10,7 @@ pub mod input;
 pub mod mot;
 pub mod motion;
 pub mod script;
+pub mod skeleton;
 pub mod vmath;
 
 use anyhow::{bail, Context, Result};

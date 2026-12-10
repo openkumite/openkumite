@@ -101,8 +101,34 @@ pub fn atan2(y: f32, x: f32) -> u16 {
     }) as u16
 }
 
+/// The FPU's divide as ee runs it: by zero ±f32::MAX (the sign of a and b's).
+pub fn div(a: f32, b: f32) -> f32 {
+    if b == 0.0 {
+        if (a >= 0.0) != b.is_sign_negative() {
+            f32::MAX
+        } else {
+            -f32::MAX
+        }
+    } else {
+        a / b
+    }
+}
+
+/// 0x371B00: acos(x) = atan2(sqrt(1 - x * x), x) (the FPU's sqrt takes |x|).
+pub fn acos(x: f32) -> u16 {
+    atan2((1.0 - x * x).abs().sqrt(), x)
+}
+
+/// 0x379648: v's x, y, z scaled to unit length (VRSQRT: 1 / sqrt in f64, rounded once; zero: f32::MAX), w kept.
+pub fn normalize(v: [f32; 4]) -> [f32; 4] {
+    let s = (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
+    let r = f64::from(s).abs().sqrt();
+    let q = if r != 0.0 { (1.0 / r) as f32 } else { f32::MAX };
+    [v[0] * q, v[1] * q, v[2] * q, v[3]]
+}
+
 /// A VU0 matrix (rows vf24..vf27, row vectors: p' = p * M).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mat(pub [[f32; 4]; 4]);
 
 impl Mat {
@@ -141,6 +167,23 @@ impl Mat {
     /// 0x378F28: the origin moved to point `p` (row 3 = `p` * M).
     pub fn translate(&mut self, p: [f32; 3]) {
         self.0[3] = self.row([p[0], p[1], p[2], 1.0]);
+    }
+
+    /// 0x378B28: the rows scaled by `s`'s x, y, z.
+    pub fn scale(&mut self, s: [f32; 3]) {
+        for (r, k) in self.0.iter_mut().zip(s) {
+            *r = r.map(|x| x * k);
+        }
+    }
+
+    /// 0x3792F0: self * `m` (each of self's rows through `m`).
+    pub fn mul(&self, m: &Mat) -> Mat {
+        Mat(self.0.map(|r| m.row(r)))
+    }
+
+    /// 0x379790 / 0x3797D0 with the w the VU writes too: (`p`, `w`) * M, w 1 a point, 0 a direction.
+    pub fn apply(&self, p: [f32; 3], w: f32) -> [f32; 4] {
+        self.row([p[0], p[1], p[2], w])
     }
 
     /// 0x379790: point `p` * M.

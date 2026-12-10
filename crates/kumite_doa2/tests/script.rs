@@ -8,6 +8,8 @@ use kumite_doa2::commands::Fight;
 use kumite_doa2::mot::{Curve, Limb, Play, Pose};
 use kumite_doa2::motion;
 use kumite_doa2::script::{self, At, Trail};
+use kumite_doa2::skeleton::{self, Limb as Ik};
+use kumite_doa2::vmath::Mat;
 use serde_json::Value;
 
 mod fields;
@@ -71,6 +73,31 @@ fn the_motion_task_does_what_the_game_does() {
     }
 }
 
+/// The skeleton task 0x2995E8 (re/utrace.py at 0x2995E8 / 0x29A6D8 + 0x29A6E0 + 0x29B270; seeds as above; re/chain.py
+/// calls 600, 2606 (into [64E4E1] 3), 3210 (into 4), 3876 (out of it); the whole runs of seeds 21 and 31 equal: 10000
+/// calls; DOA2_TRACE=<utrace file> checks another): the position jump, the
+/// body's matrix, the limbs' ends on the ground, the pelvis and chest, the limbs' roots and IK bones, hit shape 15.
+/// The head's bones (1, 15, 16) are taken from the game's until 0x295A90 is ported.
+#[test]
+fn the_skeleton_task_does_what_the_game_does() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let index: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
+    let ground = |r: &fields::Ram| {
+        let st = &index[format!("stage{:02}", r.u8(0x64E2E0 + u32::from(r.u8(0x64E34E))))];
+        let data = std::fs::read(root.join("stage_data").join(st["file"].as_str().unwrap())).unwrap();
+        kumite_doa2::ground::Ground::new(&st["ground"][usize::from(r.u8(0x64E313))], &data).unwrap()
+    };
+    let step = |f: &mut Fight, d: [&Fighter; 2], c: &Common, r: &fields::Ram, p: usize| skeleton::frame(f, d, c, &ground(r), p);
+    if let Ok(f) = std::env::var("DOA2_TRACE") {
+        let (run, _) = lockstep_with(&std::fs::read_to_string(f).unwrap(), &step, &[]);
+        eprintln!("{run} calls checked");
+        return;
+    }
+    let (run, changed) = lockstep_with(include_str!("skeleton_vs_kasumi_ayane.json"), &step, &[]);
+    assert!(run > 25 && changed > 25, "{run} calls checked, {changed} changed");
+}
+
 /// Runs `step` on each unit of trace `t`; (units run, units that changed something).
 fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (usize, usize) {
     lockstep_skipping(t, step, &[])
@@ -78,6 +105,13 @@ fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (us
 
 /// As lockstep, the units that reached any of the functions `skip` left out.
 fn lockstep_skipping(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize), skip: &[&str]) -> (usize, usize) {
+    lockstep_with(t, &|f: &mut Fight, d: [&Fighter; 2], c: &Common, _: &fields::Ram, p: usize| step(f, d, c, p), skip)
+}
+
+/// As lockstep_skipping, `step` given the unit's RAM too; the head's bones (1, 15, 16) and the head look's taken from
+/// the game's after the step (not ported yet).
+type Step<'a> = dyn Fn(&mut Fight, [&Fighter; 2], &Common, &fields::Ram, usize) + 'a;
+fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
     let root = std::path::PathBuf::from(root);
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
@@ -105,7 +139,12 @@ fn lockstep_skipping(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize
         out.put(&u["out"]);
         let want = fight(&out);
         changed += usize::from(f != want);
-        step(&mut f, [&d[0], &d[1]], &common, u["a0"].as_u64().unwrap() as usize);
+        step(&mut f, [&d[0], &d[1]], &common, &ram, u["a0"].as_u64().unwrap() as usize);
+        for (s, w) in f.sides.iter_mut().zip(&want.sides) {
+            for b in [1, 15, 16] {
+                s.sk.bones[b] = w.sk.bones[b];
+            }
+        }
         if f != want {
             if let Some(dir) = std::env::var_os("DOA2_DUMP") {
                 let dir = std::path::PathBuf::from(dir);
@@ -173,8 +212,57 @@ fn fight(r: &fields::Ram) -> Fight {
         (c.m8, c.m10, c.m20, c.s4) = (mf(8), r.u32(m + 0x10) as i32, r.u16(m + 0x20) as i16, r.u32(sq + 4));
         (c.f120, c.f1f8, c.f1e0, c.f1e8, c.f248, c.f3c8, c.f1a8) = (h(0x64F120), h(0x64F1F8), wf(0x64F1E0), h(0x64F1E8), h(0x64F248), wf(0x64F3C8), w(0x64F1A8));
         s.mp = play(r, p);
+        s.sk = body(r, p);
     }
+    (f.e4df, f.e312, f.e570, f.e574) = (r.u8(0x64E4DF), r.u8(0x64E312), f32::from_bits(r.u32(0x64E570)), f32::from_bits(r.u32(0x64E574)));
     f
+}
+
+/// Player `p`'s skeleton (crate::skeleton::Body) as the RAM holds it.
+fn body(r: &fields::Ram, p: u32) -> skeleton::Body {
+    let f = |a: u32| f32::from_bits(r.u32(a));
+    let v4 = |a: u32| [f(a), f(a + 4), f(a + 8), f(a + 12)];
+    let mat = |a: u32| Mat([0, 0x10, 0x20, 0x30].map(|o| v4(a + o)));
+    let sh = 0x52FE20 + 0x1C * p;
+    skeleton::Body {
+        yaw: r.u32(0x64F1B0 + 4 * p) as i32,
+        f118: r.u8(0x64F118 + p) as i8,
+        tilt: r.u16(0x64F158 + 4 * p) as i16,
+        tilt_at: r.u16(0x64F15A + 4 * p) as i16,
+        mirror: r.u8(0x64F348 + p),
+        shift: std::array::from_fn(|i| f(sh + 4 * i as u32)),
+        shift_k: r.u8(sh + 0x19),
+        rise: f(0x52FEC4 + 16 * p),
+        root: mat(0x48C3E0 + 0x40 * p),
+        bones: std::array::from_fn(|b| mat(0x48C4E0 + 0x5C0 * p + 0x40 * b as u32)),
+        limbs: std::array::from_fn(|i| {
+            let a = 0x530D50 + 0x200 * p + 0x80 * i as u32;
+            Ik {
+                len: f(a + 4),
+                len2: f(a + 8),
+                upper: f(a + 0xC),
+                lower: f(a + 0x10),
+                reach: f(a + 0x14),
+                reach2: f(a + 0x18),
+                upper2: f(a + 0x1C),
+                lower2: f(a + 0x20),
+                root: v4(a + 0x30),
+                fix: v4(a + 0x40),
+                end: v4(a + 0x50),
+                dir: v4(a + 0x70),
+            }
+        }),
+        fwd: v4(0x531150 + 16 * p),
+        up: v4(0x531170 + 16 * p),
+        spheres: std::array::from_fn(|i| v4(0x48B360 + 0x100 * p + 16 * i as u32)),
+        radius: std::array::from_fn(|i| f(0x48B560 + 0x40 * p + 4 * i as u32)),
+        capsules: std::array::from_fn(|i| {
+            let a = 0x48B7B0 + 0x200 * p + 0x20 * i as u32;
+            [v4(a), v4(a + 0x10)]
+        }),
+        cap_radius: std::array::from_fn(|i| f(0x48BBB0 + 0x40 * p + 4 * i as u32)),
+        x8f304: f(0x48F304 + 0x110 * p),
+    }
 }
 
 /// Player `p`'s motion playback (crate::mot::Play) as the RAM holds it: the curves' key pointers as offsets in the

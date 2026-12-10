@@ -229,6 +229,8 @@ pub struct Side {
     pub b65: u8,
     pub sc: crate::script::Script,
     pub mp: crate::mot::Play,
+    /// the skeleton (crate::skeleton)
+    pub sk: crate::skeleton::Body,
     /// their per-side globals at 0x64FA80.. (`fNNN`, u16 at 0x64FNNN + 2 side, bytes at + side) and 0x652E70.. (`xNNNN`),
     /// [64E310 + side]
     pub fa80: u16,
@@ -378,6 +380,12 @@ pub struct Fight {
     /// f32 [64E3CC] the game speed (1.0)
     pub e3cc: f32,
     pub e4e2: u8,
+    /// the skeleton task's (crate::skeleton): [64E4DF] (1 / 2: hit shape 15 is put), [64E312], f32 [64E570] /
+    /// [64E574] (added to a position jump's start)
+    pub e4df: u8,
+    pub e312: u8,
+    pub e570: f32,
+    pub e574: f32,
 }
 
 /// No action ([64DC28] when nothing matched).
