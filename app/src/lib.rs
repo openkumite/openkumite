@@ -7883,7 +7883,9 @@ impl App {
                     s.force_texts = run.fight.force.as_deref().map_or_else(Vec::new, |f| {
                         let at = |p: glam::Vec3| {
                             let q = cam.projection(r.aspect()).project_point3(cam.view().transform_point3(p / 1000.0 + s.arena));
-                            (q.z > 0.0 && q.z < 1.0).then_some([(q.x + 1.0) * 320.0, (1.0 - q.y) * 224.0])
+                            let [x, y] = [(q.x + 1.0) * 320.0, (1.0 - q.y) * 224.0];
+                            // (none off the screen, 0x261C90)
+                            (q.z > 0.0 && q.z < 1.0 && (0.0..=640.0).contains(&x) && (0.0..=448.0).contains(&y)).then_some([x, y])
                         };
                         let mut out = vec![];
                         for p in &f.popups {
