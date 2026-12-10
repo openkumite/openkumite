@@ -5480,8 +5480,11 @@ impl App {
             let k = kb.get(p).copied().unwrap_or_default();
             gp[p].map_or(k, |g| controls::merge(k, g))
         });
-        if !self.script.is_empty() {
-            pads[0] = self.script.remove(0);
+        // (the scripts: `--p1` .. `--p4`, a pad a step)
+        for (pad, s) in pads.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]) {
+            if !s.is_empty() {
+                *pad = s.remove(0);
+            }
         }
         self.tapped.clear();
         // 2P..4P's START: the next player joins

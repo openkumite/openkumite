@@ -548,6 +548,14 @@ impl T4Fight {
                 }
             }
             f.melee.cpu_control = true;
+            // (before the boss, its slot stands in for the game's phantom foe (FM+0x7E0, 0x25CCF0): at the camera's
+            // point 1500 mm along the yaw, the one a player with no standing foe faces and walks toward)
+            if !f.boss {
+                let p = f.melee.actors[f.lead()].hips;
+                let to = [p[0] + f.yaw.dsin() * 1500.0, p[2] + f.yaw.dcos() * 1500.0];
+                let b = &mut f.melee.actors[1];
+                b.shift([to[0] - b.hips[0], to[1] - b.hips[2]]);
+            }
             f.melee.step(&own, &lent, &pads);
             // (co-op, OpenKumite's own: no living player strays further than [`COOP_LEASH`] from their middle, so the
             // camera keeps them all as near as 1P's pair, inside the corridors)
