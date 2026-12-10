@@ -220,6 +220,14 @@ pub struct Side {
     pub b58: u8,
     pub b60: u8,
     pub b61: u8,
+    /// the script interpreter's (crate::script): bytes by offset and the script state
+    pub b36: u8,
+    pub b49: u8,
+    pub b55: u8,
+    pub b56: u8,
+    pub b63: u8,
+    pub b65: u8,
+    pub sc: crate::script::Script,
     /// their per-side globals at 0x64FA80.. (`fNNN`, u16 at 0x64FNNN + 2 side, bytes at + side) and 0x652E70.. (`xNNNN`),
     /// [64E310 + side]
     pub fa80: u16,
@@ -352,6 +360,13 @@ pub struct Fight {
     /// the move start's: [64E2E0 + [64E34E]] (the round rule), [64E32D]
     pub e2e0: u8,
     pub e32d: u8,
+    /// the script interpreter's: [491158] (non-zero: the other voice language, ops 0x58 / 0x69xx), [64F314] (1 while
+    /// 0x28FBB8 catches up with waits), the 0x52FE60 records, [64E258 + slot] / [64E260 + slot] (op 0x53)
+    pub lang: u8,
+    pub f314: u8,
+    pub trails: [crate::script::Trail; 2],
+    pub e258: [u8; 4],
+    pub e260: [u8; 4],
 }
 
 /// No action ([64DC28] when nothing matched).

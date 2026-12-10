@@ -35,6 +35,9 @@ pub struct Fighter {
     /// bin [3] / [32] as u16s: per attack 6 / 17 actions (0x2C1060 / 0x2C11E8)
     pub b3: Vec<u16>,
     pub b32: Vec<u16>,
+    /// bin [21]: per move id (& 0x3FF) its script's words (empty: none); bin [19]: per hit-part list [slot, b0, b1]s
+    pub scripts: Vec<Vec<i16>>,
+    pub hit_parts: Vec<Vec<[u8; 3]>>,
 }
 
 /// An attack record (bin [2], 0x24 bytes): the victim's reactions, the hold class, the guard level, the damage.
@@ -72,6 +75,8 @@ impl Fighter {
             throw_damage: v["throw_damage"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
             b3: u16s(&v["b3"])?,
             b32: u16s(&v["b32"])?,
+            scripts: scripts(&v["scripts"])?,
+            hit_parts: triples(&v["hit_parts"])?,
         })
     }
 }
@@ -92,6 +97,16 @@ impl Attack {
             damage: u8::try_from(n("damage")?).ok()?,
         })
     }
+}
+
+/// Per script its s16 words (null: none).
+fn scripts(v: &Value) -> Option<Vec<Vec<i16>>> {
+    v.as_array()?.iter().map(|s| if s.is_null() { Some(Vec::new()) } else { s.as_array()?.iter().map(|w| i16::try_from(w.as_i64()?).ok()).collect() }).collect()
+}
+
+/// Lists of [byte; 3].
+fn triples(v: &Value) -> Option<Vec<Vec<[u8; 3]>>> {
+    v.as_array()?.iter().map(|l| l.as_array()?.iter().map(|t| bytes(t)?.try_into().ok()).collect()).collect()
 }
 
 fn bytes(v: &Value) -> Option<Vec<u8>> {
@@ -167,6 +182,41 @@ pub struct Common {
     /// 0x3B5280: the wake-up actions by direction (x8), +0x35 (x4) and +0x37 (0x2032E8)
     pub wake_ups: Vec<u16>,
     pub fight: Tables,
+    /// bin/anime_cm.bin's scripts (the moves >= 0x2000)
+    pub scripts: Vec<Vec<i16>>,
+    pub script: ScriptTables,
+}
+
+/// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
+/// ops 0x20 (0x52D5D0) and 0x34 (0x52D750), per character the sound lists of ops 0x51 / 0x52 (5 each), the sounds of
+/// ops 0x3F (3) and 0x58 (6, the other language's from 3), op 0x4D's flags, the voices of ops 0x42 / 0x5E.
+#[derive(Debug, Default)]
+pub struct ScriptTables {
+    pub hit_parts_20: Vec<Vec<[u8; 3]>>,
+    pub hit_parts_34: Vec<Vec<[u8; 3]>>,
+    pub sounds_51: Vec<Vec<u16>>,
+    pub sounds_52: Vec<Vec<u16>>,
+    pub sounds_3f: Vec<Vec<u32>>,
+    pub sounds_58: Vec<Vec<u32>>,
+    pub flags_4d: Vec<u8>,
+    pub voices: Vec<i16>,
+}
+
+impl ScriptTables {
+    fn from_json(v: &Value) -> Option<ScriptTables> {
+        let u32s = |v: &Value| v.as_array()?.iter().map(|l| l.as_array()?.iter().map(|x| u32::try_from(x.as_u64()?).ok()).collect()).collect::<Option<Vec<_>>>();
+        let u16l = |v: &Value| v.as_array()?.iter().map(u16s).collect::<Option<Vec<_>>>();
+        Some(ScriptTables {
+            hit_parts_20: triples(&v["hit_parts_20"])?,
+            hit_parts_34: triples(&v["hit_parts_34"])?,
+            sounds_51: u16l(&v["sounds_51"])?,
+            sounds_52: u16l(&v["sounds_52"])?,
+            sounds_3f: u32s(&v["sounds_3f"])?,
+            sounds_58: u32s(&v["sounds_58"])?,
+            flags_4d: bytes(&v["flags_4d"])?,
+            voices: v["voices"].as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?,
+        })
+    }
 }
 
 fn u16s(v: &Value) -> Option<Vec<u16>> {
@@ -191,6 +241,8 @@ impl Common {
             foe_moves: by_chr(&i["foe_moves_by_character"])?,
             wake_ups: u16s(&i["wake_ups"])?,
             fight: Tables::from_json(&v["fight"])?,
+            scripts: scripts(&v["scripts"])?,
+            script: ScriptTables::from_json(&v["script"])?,
         })
     }
 }

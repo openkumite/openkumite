@@ -1,0 +1,555 @@
+//! The move script interpreter (SLUS_200.71 0x28FD38): per player it runs the current move's script (bin [21], the
+//! common ones for moves >= 0x2000) from the script pointer [64F150 + 4p] until a wait (op 1), a stop (7, 0xF), the
+//! end (-1) or an op it does not know; the ops set the motion clock 0x530CE0 + 0x34p, the hit parts, turns, sounds
+//! and the move's flags in the gp block 0x64F0F8..0x64F3F8. Read op by op from the executable (doa2core RE.md "The
+//! script interpreter 0x28FD38"); `fNNN` fields are [64FNNN + p] (u8), [64FNNN + 2p] (u16) or [64FNNN + 4p] (u32 / f32),
+//! `bNN` the player struct's (commands::Side).
+
+use crate::chooser::{Common, Fighter};
+use crate::commands::{Fight, Side};
+
+/// Where a script pointer points: the script of move `id` (& 0x3FF) in player `bin`'s bin (2: the common scripts of
+/// bin/anime_cm.bin), word `word`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct At {
+    pub bin: u8,
+    pub id: u16,
+    pub word: u16,
+}
+
+/// A player's script state: the pointer, its gp block fields, the motion clock 0x530CE0 + 0x34p (`mNN`), the hit
+/// parts (0x48C250 + 0x1E p, 0x48C290 + 0x20 p, 0x48B5E0 + 8p: (byte, byte) per slot) and the sound queue 0x531870 +
+/// 0x28p (`sNN`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Script {
+    pub at: At,
+    pub f0f8: u16,
+    pub f100: u8,
+    pub f108: u8,
+    pub f128: u8,
+    pub f138: u8,
+    pub f160: u8,
+    pub f168: u16,
+    pub f178: u8,
+    pub f188: f32,
+    pub f190: f32,
+    pub f1a0: u16,
+    pub f1c8: u8,
+    pub f1d0: f32,
+    pub f1d8: u8,
+    pub f1f0: u16,
+    pub f200: u16,
+    /// [64F208 + 2p] the frame the script waits for (-1: none), [64F210 + 2p] the motion's frames
+    pub f208: i16,
+    pub f210: i16,
+    pub f218: u16,
+    pub f240: u8,
+    pub f250: u8,
+    pub f258: u8,
+    pub f260: u16,
+    pub f268: u8,
+    pub f270: u8,
+    pub f278: u8,
+    pub f280: u8,
+    pub f290: i32,
+    pub f298: i32,
+    pub f2a0: f32,
+    pub f2a8: u16,
+    pub f2b0: u8,
+    pub f2b8: u8,
+    pub f2c0: u8,
+    pub f2c8: f32,
+    pub f2d0: f32,
+    pub f2d8: u8,
+    pub f2f0: u8,
+    pub f2f8: u8,
+    /// bytes [64F300 + 2p], [64F301 + 2p] (0x28FB08)
+    pub f300: [u8; 2],
+    /// [64F310 + 2p] the voice asked for
+    pub f310: u16,
+    pub f340: u16,
+    pub f350: u16,
+    pub f358: u8,
+    pub f360: u16,
+    pub f368: u8,
+    pub f370: u8,
+    pub f380: u16,
+    pub f388: i16,
+    pub f390: u8,
+    pub f398: u8,
+    pub f3a0: u8,
+    pub f3a8: u8,
+    /// s8 [64F3E0 + 4p] .. [64F3E2 + 4p]
+    pub f3e0: [i8; 3],
+    /// the if-flags [64F3E8 + 2p], [64F3E9 + 2p] (ops 0x68xx) and [64F3F0 + 2p], [64F3F1 + 2p] (0x69xx): [0] set skips the
+    /// gated ops
+    pub f3e8: [u8; 2],
+    pub f3f0: [u8; 2],
+    pub m14: i32,
+    pub m18: i32,
+    pub m1c: i32,
+    pub m2c: u32,
+    pub m30: u32,
+    pub hp19: [[u8; 2]; 15],
+    pub hp20: [[u8; 2]; 16],
+    pub hp34: [[u8; 2]; 4],
+    /// the sounds asked for this frame (0x29CA40: at most 4) and the record's +0x20 / +0x22 / +0x24
+    pub sn: u32,
+    pub sounds: [u32; 4],
+    pub s20: u16,
+    pub s22: u16,
+    pub s24: u8,
+    /// [64E440 + 2p] (1 or -1: which way the ops 0xD / 0x27 / 0x28 / 0x32 turn), [64E590 + 2p] (non-zero: the sounds
+    /// >= 0x1000 are off), [64E438 + p], [64FCB0 + p], [64FB10 + p], [650818 + p] (non-zero: the sounds < 0x1000 are off)
+    pub e440: i16,
+    pub e590: u16,
+    pub e438: u8,
+    pub fcb0: u8,
+    pub fb10: u8,
+    pub x0818: u8,
+    /// 0x52FE20 + 0x1C p +0x18 / +0x1A (op 0x57), 0x52FC90 + 0x60 p +0x4C (op 0x5A: the move)
+    pub x2fe38: u8,
+    pub x2fe3a: u8,
+    pub fx4c: u16,
+}
+
+/// The 0x52FE60 records op 0x39 clears (two of 0x20 bytes: u32 +0 / +4 / +8, u16 +0x10, byte +0x12).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Trail {
+    pub w: [u32; 3],
+    pub h10: u16,
+    pub b12: u8,
+}
+
+/// (int)((double)v * 65536.0 / 360.0): degrees to the game's angle units (libgcc soft doubles, constants 0x633348..).
+fn fix(v: i16) -> i32 {
+    (f64::from(v) * 65536.0 / 360.0) as i32
+}
+
+/// 0x28FD38: runs player `p`'s script from its pointer (fighter tables `d` by bin, = side in a 1v1).
+pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let foe = p ^ 1;
+    f.sides[p].sc.f208 = -1;
+    f.sides[p].sc.f2d8 = 0;
+    loop {
+        let at = f.sides[p].sc.at;
+        let [op, w1, w2] = [0, 1, 2].map(|k| word(d, c, at, k));
+        // 0x28FA18: this player's health is not below the foe's
+        let me_first = f.sides[p].health >= f.sides[foe].health;
+        let (lang, f314, o) = (f.lang, f.f314, f.sides[foe].sc);
+        let s = &mut f.sides[p];
+        let gated = |s: &Side| s.sc.f3e8[0] != 0 || s.sc.f3f0[0] != 0;
+        if op == -1 {
+            s.sc.m30 = 1;
+            return;
+        }
+        // the motion headers 0x1E / 0x7777 (the move start 0x28E800 reads them) and unknown ops: the switch's default
+        let Some(n) = len(op as u16) else { return };
+        if op == 1 {
+            s.sc.f3e8 = [0, 0];
+            if f314 == 1 {
+                return;
+            }
+        }
+        s.sc.at.word = s.sc.at.word.wrapping_add(n);
+        match op as u16 {
+            0x6666 => {}
+            0 => {
+                (s.sc.f200, s.sc.f210) = (w1 as u16, w2);
+                (s.sc.m1c, s.sc.m14, s.sc.m2c) = (w2.into(), w2.into(), 1);
+            }
+            1 => {
+                if s.sc.f3f0[0] == 0 {
+                    (s.sc.f208, s.sc.m18) = (w1, w1.into());
+                    return;
+                }
+            }
+            2 => {
+                s.sc.f1d0 = f32::from(w1) / 10.0;
+            }
+            3 => {
+                sound(s, w1 as i32 as u32);
+            }
+            4 => {
+                s.sc.f280 = 1;
+                hit_parts(&mut s.sc.hp19, d[p].hit_parts.get(1));
+                (s.sc.m14, s.sc.m2c) = (s.sc.m1c, 1);
+            }
+            5 => {
+                (s.sc.m14, s.sc.m2c, s.b39, s.sc.f280) = (s.sc.m1c, 1, 2, 0);
+            }
+            6 => s.b63 = 1,
+            7 => {
+                s.sc.f218 = 1;
+                return;
+            }
+            8 => {
+                if f314 == 0 && s.sc.f3f0[0] == 0 {
+                    s.sc.f1a0 = w1 as u16;
+                }
+            }
+            9 => s.b3b = 2,
+            0xA => {
+                s.b3a ^= 1;
+                let e1 = s.sc.f3e0[1];
+                if e1 != -1 && s.sc.f3e0[0] != e1 {
+                    s.sc.f3e0[2] = 1;
+                }
+            }
+            0xB => s.sc.f2f0 = 1,
+            0xC => s.b36 = w1 as u8,
+            0xD => {
+                let v = if s.sc.e440 == 1 { fix(w1) } else { fix(w1).wrapping_neg() };
+                (s.b18, s.b1c) = (s.b18.wrapping_add(v as u32), s.b1c.wrapping_add(v as u32));
+            }
+            0xE => {
+                s.sc.f240 = s.sc.f240.wrapping_add(1);
+                s.b56 = s.sc.f240;
+            }
+            0xF => {
+                if s.sc.f3f0[0] == 0 {
+                    s.sc.f390 = 1;
+                }
+                return;
+            }
+            0x10 => s.sc.f250 = u8::from(s.sc.f250 == 0),
+            0x11 | 0x24 => s.b42 = w1 as u8,
+            0x12 => s.sc.f258 = w1 as u8,
+            0x13 => {
+                // shortcut: with +0x53 set the game also calls its sound engine 0x21DF90 / 0x21E610; the sound phase adds it
+                s.sc.s24 = 1;
+            }
+            0x14 => {
+                if s.sc.f0f8 == 0 && !gated(s) {
+                    // shortcut: the voice request 0x23B090 (0x667DE8 + 12p) is the sound phase's
+                    s.sc.f310 = w1 as u16;
+                }
+            }
+            0x15 => {
+                if s.sc.f3f0[0] == 0 {
+                    s.sc.f260 = w1 as u16;
+                }
+            }
+            0x16 => s.sc.f388 = -2,
+            0x17 => s.b63 = 2,
+            0x18 => {
+                (s.b14, s.sc.f1c8) = (s.b14.wrapping_add(0x8000), 1);
+            }
+            0x19 => s.sc.f268 = 1,
+            0x1A => s.sc.f270 = 1,
+            0x1B => (s.sc.f270, s.b49) = (0, 0),
+            0x1C => s.b4a = 1,
+            0x1D => s.b4a = 0,
+            0x1F => s.b4b = w1 as u8,
+            0x20 => {
+                s.e310 = u8::from(w1 == 0);
+                hit_parts(&mut s.sc.hp20, c.script.hit_parts_20.get(w1 as u16 as usize));
+            }
+            0x21 => {
+                s.sc.f280 = 1;
+                hit_parts(&mut s.sc.hp19, d[p].hit_parts.get(w1 as u16 as usize));
+                (s.sc.m14, s.sc.m2c) = (s.sc.m1c, 1);
+            }
+            0x22 => s.sc.f290 = w1.into(),
+            0x23 => {
+                // the low half of the foe's s32, as an s16
+                let v = if [3, 4, 8, 9].contains(&s.b45) && s.state != 0xF { o.f298 } else { o.f290 } as i16;
+                sound(s, v as i32 as u32);
+            }
+            0x26 => s.sc.f358 = w1 as u8,
+            0x25 => s.sc.f350 = w1 as u16,
+            0x27 | 0x28 => {
+                let v = if s.sc.e440 == 1 { fix(w1) } else { fix(w1).wrapping_neg() } as u32;
+                let at = if op == 0x27 { &mut s.b18 } else { &mut s.b1c };
+                *at = at.wrapping_add(v);
+            }
+            0x29 => s.sc.f2a8 = w1 as u16,
+            0x2A => s.sc.f2b0 = 1,
+            0x2B => (s.sc.f2b0, s.b55) = (0, 0),
+            0x2C => s.sc.f2b8 = 1,
+            0x2D => s.sc.f298 = w1.into(),
+            0x2E => voice_pick(s, w1, w2),
+            0x2F => s.sc.f390 = 2,
+            0x30 => {
+                // 0x28D7C8
+                if s.sc.f3f0[0] == 0 && s.sc.f388 >= 0 {
+                    if s.sc.f260 == 0 {
+                        s.b3b = 1;
+                    }
+                    s.sc.f1f0 = 0;
+                }
+            }
+            0x31 => {
+                if !gated(s) {
+                    s.sc.f0f8 = w1 as u16;
+                }
+            }
+            0x32 | 0x7781 => {
+                let add = if op == 0x32 { s.sc.e440 == 1 } else { s.b3a != 1 };
+                let v = if add { fix(w1) } else { fix(w1).wrapping_neg() };
+                s.b14 = s.b14.wrapping_add(v as u32);
+            }
+            0x33 => s.sc.e440 = if s.sc.e440 == 1 { -1 } else { 1 },
+            0x34 => {
+                hit_parts(&mut s.sc.hp34, c.script.hit_parts_34.get(w1 as u16 as usize));
+                s.sc.f3a8 = 1;
+            }
+            // shortcut: 0x35's sound engine call with +0x53 set: as 0x13
+            0x35 => s.sc.s24 = w1 as u8,
+            0x36 => (s.sc.f1a0, s.sc.f160) = (w1 as u16, 1),
+            0x37 => {
+                if s.sc.f3f0[0] == 0 {
+                    (s.sc.f1d0, s.sc.f1d8) = if w1 == 10 { (1.0, 0) } else { (f32::from(w1) / 10.0, 1) };
+                }
+            }
+            0x38 => s.sc.f398 = w1 as u8,
+            0x39 => {
+                (s.sc.f138, s.b3b) = (2, 2);
+                if s.state == 6 || s.state == 4 {
+                    f.trails = [Trail { b12: 2, ..Trail::default() }; 2];
+                }
+            }
+            0x3A => (s.sc.f138, s.b3b) = (0, 0),
+            0x3B => s.sc.f340 = w1 as u16,
+            0x3C => s.sc.f2a0 = f32::from(w1) / 10.0,
+            0x3D => s.sc.f2a0 = f32::from(w1) / -10.0,
+            0x3E => {}
+            0x3F => {
+                if let Some(&id) = c.script.sounds_3f.get(usize::from(s.chr)).and_then(|v| v.get(w1 as u16 as usize)) {
+                    sound(s, id);
+                }
+            }
+            0x40 => {
+                if s.sc.f3f0[0] == 0 {
+                    (s.sc.f390, s.b3b) = (3, 1);
+                }
+            }
+            0x41 => {}
+            0x42 | 0x5E => {
+                if s.sc.f0f8 == 0 && w1 >= 0 && !gated(s) && (op == 0x42 || me_first) {
+                    // shortcut: the voice request 0x23B090 as op 0x14
+                    s.sc.f310 = c.script.voices.get(w1 as usize).map_or(0, |&v| v as u16);
+                }
+            }
+            0x43 => s.sc.f2f0 ^= 1,
+            0x44 => s.sc.f2f8 ^= 1,
+            0x45 => (s.sc.f360, s.sc.f370, s.sc.f380) = (w1 as u16, 1, w2 as u16),
+            0x46 => s.sc.f388 = w1,
+            0x47 => (s.sc.f368, s.sc.f370) = (w1 as u8, w1 as u8),
+            0x48 => {
+                (s.sc.f240, s.action, s.sc.e438, s.b56, s.b39) = (0, s.action.wrapping_add(1), 0, 0, 0);
+            }
+            // shortcut: 0x49's 3D voice code 0x23BEB0 -> the sound record +0x1C is the sound phase's
+            0x49 => {}
+            0x4A | 0x4B => {
+                if w1 <= 0 {
+                    (s.sc.f2c8, s.sc.f2d0) = (if op == 0x4A { 1.0 } else { 0.0 }, 0.0);
+                } else {
+                    if s.sc.f2c0 == 0 {
+                        s.sc.f2c8 = if op == 0x4A { 0.0 } else { 1.0 };
+                    }
+                    let to = if op == 0x4A { 1.0 } else { 0.0 };
+                    s.sc.f2d0 = (to - s.sc.f2c8) / f32::from(w1);
+                }
+                s.sc.f2c0 = 1;
+            }
+            0x4C => voice_pick(s, w1, w2),
+            0x4D => {
+                if c.script.flags_4d.get(usize::from(s.chr)).is_some_and(|b| b & 1 != 0) {
+                    s.sc.f168 = w1 as u16;
+                    let left = w2.wrapping_sub((s.sc.m14 as u16).wrapping_sub(s.sc.m1c as u16) as i16);
+                    (s.sc.f188, s.sc.f190) = if left > 0 { (0.0, f32::from_bits(0x3F80_0347) / f32::from(left + 1)) } else { (1.0, 0.0) };
+                    s.sc.f178 = 2;
+                }
+            }
+            0x4E => s.sc.f100 = 1,
+            0x4F => s.sc.f108 = 1,
+            0x50 => s.sc.f128 = 1,
+            0x51 | 0x52 => {
+                // 0x28F070 / 0x28EFF0: the character's list, w1 1..5 (else the first)
+                let list = if op == 0x51 { &c.script.sounds_51 } else { &c.script.sounds_52 };
+                let i = w1.wrapping_sub(1) as u16;
+                let i = if i < 5 { usize::from(i) } else { 0 };
+                if let Some(&id) = list.get(usize::from(s.chr)).and_then(|v| v.get(i)).filter(|&&id| id != 0xFFFE) {
+                    sound(s, u32::from(id));
+                }
+            }
+            0x53 => {
+                let slot = usize::from(s.b61);
+                if let (Some(a), Some(b)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
+                    (*a, *b) = (w1 as u8, w2 as u8);
+                }
+                let s = &mut f.sides[p];
+                (s.sc.s20, s.sc.s22) = (w1 as u16, w2 as u16);
+            }
+            0x54 => s.b34 = 1,
+            0x55 => {
+                if !gated(s) && (s.sc.e590 == 0 || w1 == 0) {
+                    s.sc.e590 = w1 as u16;
+                }
+            }
+            0x56 => {
+                if me_first {
+                    sound(s, w1 as i32 as u32);
+                }
+            }
+            0x57 => {
+                if w1 == 0 {
+                    s.sc.x2fe3a = 0;
+                } else if s.sc.fcb0 == 0 {
+                    (s.sc.x2fe38, s.sc.x2fe3a) = (w1 as u8, 1);
+                }
+            }
+            0x58 => {
+                let i = w1 as u16 as usize + if lang == 0 { 0 } else { 3 };
+                if let Some(&id) = c.script.sounds_58.get(usize::from(s.chr)).and_then(|v| v.get(i)) {
+                    sound(s, id);
+                }
+            }
+            0x59 => s.sc.f360 = w1 as u16,
+            0x5A => {
+                // 0x296A00; shortcut: the record's bin [23] pointers +0x18 / +0x1C are not kept (nothing ported reads them)
+                if w1 > 0 {
+                    s.sc.fx4c = s.b2c;
+                }
+            }
+            0x5B => s.sc.f3a0 = w1 as u8,
+            0x5C => s.sc.f278 = 1,
+            0x5D => (s.sc.f278, s.b65) = (0, 0),
+            0x6800 | 0x6801 | 0x6900 | 0x6901 => {
+                // 0x28FA50 / 0x28FAB0
+                let yes = match (op >> 8, w1) {
+                    (0x68, 1) => me_first,
+                    (0x68, 2) => o.fb10 == 1,
+                    (0x69, 1) => lang != 0,
+                    (0x69, 0) => lang == 0,
+                    _ => false,
+                } == (op & 1 == 1);
+                let q = if op >> 8 == 0x68 { &mut s.sc.f3e8 } else { &mut s.sc.f3f0 };
+                if yes {
+                    q[0] = 1;
+                } else {
+                    *q = [0, 1];
+                }
+            }
+            0x6802 => s.sc.f3e8 = [0, 0],
+            0x6803 => s.sc.f3e8 = [s.sc.f3e8[1], 0],
+            0x6902 => s.sc.f3f0 = [0, 0],
+            0x6903 => s.sc.f3f0 = [s.sc.f3f0[1], 0],
+            0x7782 => {}
+            _ => {}
+        }
+    }
+}
+
+/// The ops' lengths in words (every script of the pack's fighters steps to its -1 with them).
+pub fn len(op: u16) -> Option<u16> {
+    Some(match op {
+        0x4C => 4,
+        0 | 0x2E | 0x41 | 0x45 | 0x4D | 0x53 | 0x7782 => 3,
+        1..=3
+        | 8
+        | 0xA
+        | 0xC
+        | 0xD
+        | 0x11
+        | 0x12
+        | 0x14
+        | 0x15
+        | 0x1F..=0x22
+        | 0x24..=0x2A
+        | 0x2D
+        | 0x31
+        | 0x32
+        | 0x34..=0x38
+        | 0x3B..=0x3F
+        | 0x42
+        | 0x46
+        | 0x47
+        | 0x49..=0x4B
+        | 0x51
+        | 0x52
+        | 0x55..=0x5B
+        | 0x5E
+        | 0x6800
+        | 0x6801
+        | 0x6900
+        | 0x6901
+        | 0x7781 => 2,
+        4..=7
+        | 9
+        | 0xB
+        | 0xE..=0x10
+        | 0x13
+        | 0x16..=0x1D
+        | 0x23
+        | 0x2B
+        | 0x2C
+        | 0x2F
+        | 0x30
+        | 0x33
+        | 0x39
+        | 0x3A
+        | 0x40
+        | 0x43
+        | 0x44
+        | 0x48
+        | 0x4E..=0x50
+        | 0x54
+        | 0x5C
+        | 0x5D
+        | 0x6666
+        | 0x6802
+        | 0x6803
+        | 0x6902
+        | 0x6903 => 1,
+        _ => return None,
+    })
+}
+
+/// A word of the script at `at` + `k` (-1, the end, past it).
+fn word(d: [&Fighter; 2], c: &Common, at: At, k: u16) -> i16 {
+    let id = usize::from(at.id);
+    let script = if at.bin == 2 { c.scripts.get(id) } else { d.get(usize::from(at.bin)).and_then(|f| f.scripts.get(id)) };
+    script.and_then(|s| s.get(usize::from(at.word.wrapping_add(k)))).copied().unwrap_or(-1)
+}
+
+/// 0x291DC0 / 0x291E80 / 0x292630: clears the hit parts `slots` and sets those of `list` ([slot, b0, b1]).
+fn hit_parts<const N: usize>(slots: &mut [[u8; 2]; N], list: Option<&Vec<[u8; 3]>>) {
+    *slots = [[0; 2]; N];
+    for &[i, a, b] in list.into_iter().flatten() {
+        if let Some(x) = slots.get_mut(usize::from(i)) {
+            *x = [a, b];
+        }
+    }
+}
+
+/// 0x28F960 / 0x28F8A8: asks for sound `id` unless the if-flags are set or that kind of sound is off; 0x29CA40 queues
+/// at most 4 a frame.
+fn sound(s: &mut Side, id: u32) {
+    let off = if id < 0x1000 { u16::from(s.sc.x0818) } else { s.sc.e590 };
+    if s.sc.f3e8[0] != 0 || s.sc.f3f0[0] != 0 || off != 0 {
+        return;
+    }
+    // shortcut: with [64EF5C] == 0 the game also starts it at once (0x2B0928 / 0x2B0A88); the sound phase adds that
+    if let Some(at) = s.sc.sounds.get_mut(s.sc.sn as usize) {
+        *at = id;
+        s.sc.sn += 1;
+    }
+}
+
+/// 0x28FB08 (ops 0x2E / 0x4C): which of the two voice bytes [64F300 + 2p] / [64F301 + 2p] (2: both) takes `v`; `k`
+/// counts from the other side when [64E440 + 2p] is -1; character 0x11 only has the second.
+fn voice_pick(s: &mut Side, k: i16, v: i16) {
+    let k = if s.sc.e440 != -1 { k } else { k ^ 1 };
+    // shortcut: the voice 0x23B738 it then starts is the sound phase's
+    if s.chr == 0x11 {
+        if k != 0 {
+            s.sc.f300[1] = v as u8;
+        }
+    } else if k >= 2 {
+        s.sc.f300 = [v as u8; 2];
+    } else if let Some(b) = s.sc.f300.get_mut(k as usize) {
+        *b = v as u8;
+    }
+}
