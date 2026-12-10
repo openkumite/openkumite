@@ -3277,8 +3277,8 @@ impl Front {
                         if *mode == Mode::Force {
                             self.picked = Some(self.force_begin(fighters[0], buttons[0], 0));
                         }
+                        // (the select's music on, faded out over its first 120 frames: 0x1E509C)
                         self.screen = Screen::Vs { rosters, frame: 0, leave: None };
-                        (self.music, self.music_new) = (None, true);
                         se.extend([0xD4, 0xD5]);
                     }
                     return;
@@ -3746,6 +3746,11 @@ impl Front {
             }
         }
         se.into_iter().for_each(|id| self.se(id));
+    }
+
+    /// Is the music fading out (the select's over its VS screen, 0x1E509C: the select's end fades it over 120 frames)?
+    pub fn music_out(&self) -> bool {
+        matches!(self.screen, Screen::Vs { .. }) && self.music.is_some()
     }
 
     /// Is a fight wanted (the VS screen's end)?
@@ -5570,6 +5575,36 @@ mod tests {
         assert_eq!(setup.slots.iter().filter_map(|s| s.player).collect::<Vec<_>>(), vec![0, 2]);
         let (choice, ids, _) = f.brawl_match(&setup).expect("the four's fighters");
         assert_eq!(choice.fighters, [ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn tag_brawl_spawns_every_setup_pick() {
+        // (every pick of the setup, the cells' alternates by button too (Violet, Miharu, Panda, Eddy), in every slot of
+        // both modes: the pack fighter and button it fights as, and that fighter loaded is the roster picked)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let root = Path::new(&pack).join("assets");
+        let f = Front::load(&root, Some(&Progress::default())).expect("the pack's front end");
+        let roster = f.brawl_roster();
+        for d in DRESSED {
+            assert!(roster.characters.iter().any(|c| c.id == d.0), "alternate roster {} not offered", d.0);
+        }
+        for (c, ch) in roster.characters.iter().enumerate() {
+            let mut spawned = None;
+            for mode in BRAWL_MODES {
+                for k in 0..4 {
+                    let mut slots = [crate::tagrun::SlotPick { character: 0, costume: 0, player: None }; 4];
+                    slots[k] = crate::tagrun::SlotPick { character: c, costume: 0, player: Some(k) };
+                    let setup = crate::tagrun::TagSetup { slots, difficulty: 0, mode, arcade: None };
+                    let (_, ids, buttons) = f.brawl_match(&setup).expect("the four's fighters");
+                    let pick = (ids[k], buttons[k]);
+                    assert_eq!(Some(pick.0), f.fighters[ch.id], "{} in slot {}", ch.name, k + 1);
+                    assert_eq!(*spawned.get_or_insert(pick), pick, "{} in slot {}", ch.name, k + 1);
+                }
+            }
+            let (id, button) = spawned.expect("a pick");
+            let fight = kumite_game::t4::T4Fight::load(&root, [id, id], [button, button], None, Default::default()).expect("the fighter");
+            assert_eq!(fight.lists[0].roster, Some(ch.id), "{} spawned as roster {:?}", ch.name, fight.lists[0].roster);
+        }
     }
 
     #[test]

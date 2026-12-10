@@ -221,6 +221,8 @@ impl Melee {
                 throwing.push((i, j));
                 self.links.retain(|&(a, b)| ![a, b].contains(&i) && ![a, b].contains(&j));
                 self.links.push((i, j));
+                // (the thrown one plays the thrower's list: on it after the link, as [`Self::facing`] during it)
+                self.target[j] = i;
             }
         }
         let places: Vec<([f32; 3], OppPlace)> = (0..n)
@@ -362,6 +364,9 @@ impl Melee {
                     if let Some((d, guarded, _)) = strike(sf, of, ls, lo, gd) {
                         self.hits.push((s, o, d, guarded));
                         self.taken[o] += d as i32;
+                        // (its reaction is a move of the hitter's list (0x1A6588), taken by this step's walk against
+                        // the one it faces: the hitter at once, not at the next retarget)
+                        self.target[o] = s;
                     }
                 }
             }
@@ -394,13 +399,15 @@ impl Melee {
             bits[k] = if self.cpu_control { p } else { 0 };
             self.cpu[k] = Some(c);
         }
-        // the walks (0x1A6970), in order on odd frames, the other way on even
+        // the walks (0x1A6970), in order on odd frames, the other way on even; a reaction by the hitter's list as it
+        // struck (a trade: not as the hitter's own walk this step left it, its reaction then the other's list's index)
+        let struck_by: Vec<bool> = self.actors.iter().map(|f| f.borrowed).collect();
         let order: Vec<usize> = if self.fight.count & 1 == 1 { (0..n).collect() } else { (0..n).rev().collect() };
         for i in order {
             let o = self.facing(i);
             let (own2, lent2) = ([own[i], own[o]], [lent(i, o), lent(o, i)]);
             let (s, of) = self.two(i, o);
-            walk(s, of, own2, lent2, bits[i]);
+            walk(s, of, own2, lent2, bits[i], struck_by[o]);
         }
     }
 }

@@ -4139,7 +4139,8 @@ impl Fight {
         for i in order {
             let [a, b] = &mut self.p;
             let (s, o) = if i == 0 { (a, b) } else { (b, a) };
-            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0));
+            let lent_o = o.borrowed;
+            walk(s, o, [own[i], own[1 - i]], [lent[i], lent[1 - i]], pads.get(i).copied().unwrap_or(0), lent_o);
         }
     }
 }
@@ -5063,15 +5064,15 @@ fn move_step(f: &mut Fighter, o: &Fighter, [lf, lo]: [&MoveList; 2], own: &MoveL
 }
 
 /// Side `s`'s walk (0x1A6970's per side, 0x1A6508 / 0x1A5660) against `o` with its pad: `own` / `lent` its lists then
-/// the opponent's.
-fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16) {
+/// the opponent's; `lent_o`: `o` played my list as it struck (its +borrowed now in a fight of two).
+fn walk(s: &mut Fighter, o: &mut Fighter, own: [&MoveList; 2], lent: [&MoveList; 2], pad: u16, lent_o: bool) {
     // (0x1A6508: the throw damage's kind +0x26C cleared, so the walk's entries set next frame's)
     s.throw_dmg = (0, 0);
     // (0x1A6588: the reaction a move of the hitter's list, a shortcut my own)
     // (the side the walk picks it by: 0x1A5660 after the push-out)
     s.look(if s.borrowed { lent[0] } else { own[0] }, o.hips);
     if let Some((r, _)) = s.react.and_then(|r| r.get(usize::from(s.side)).copied().flatten()) {
-        s.borrowed = r & 0x8000 == 0 && !o.borrowed;
+        s.borrowed = r & 0x8000 == 0 && !lent_o;
     }
     let ls = if s.borrowed { lent[0] } else { own[0] };
     s.look(ls, o.hips);
