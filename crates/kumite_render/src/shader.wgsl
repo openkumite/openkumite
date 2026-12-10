@@ -378,11 +378,12 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
         return vec2(atan2(r.z, r.x) / 6.2831853 + 0.5, -(r.y * 0.5 + 0.5));
     }
     // (Tekken 4's (VU1 micro 0xF0 and 0x140, PCSX2 save states): R the way to the eye reflected, in the arena's own
-    // axes (turned back by its place's turn); 6 its ps2_envmode 1, the plane, the way's height first x 3 (vf2.w):
+    // axes (turned back by its place's turn), about the normal as its node scales it (2 (w.n) n - w, not normalised);
+    // 6 its ps2_envmode 1, the plane, the way's height first x 3 (vf2.w):
     // ((x + 1) / 2, (z + 1) / 2); 7 its mode 7, the cylinder, unscaled: 0.75 - atan2(x, z) / 2 pi, -(y + 1) / 2)
     if (n.w > 5.5 && n.w < 7.5) {
         let e = eye - p;
-        let w = reflect(-normalize(vec3(e.x, select(1.0, 3.0, n.w < 6.5) * e.y, e.z)), normalize(n.xyz));
+        let w = reflect(-normalize(vec3(e.x, select(1.0, 3.0, n.w < 6.5) * e.y, e.z)), n.xyz);
         let t = g.env_turn.xy;
         let r = vec3(t.x * w.x - t.y * w.z, w.y, t.y * w.x + t.x * w.z);
         if (n.w < 6.5) { return (r.xz + 1.0) * 0.5; }

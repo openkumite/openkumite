@@ -3202,6 +3202,13 @@ impl Floor {
         self.water.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
     }
 
+    /// The floor under the fight camera's eye (0x218F10): [`Floor::under`]'s, or the water's surface over `p` (0x18A228
+    /// on list 1, the flag 0x1000 polygons, wet or not) where that is higher (Jungle's stream under the eye).
+    /// shortcut: list 4 (flag 0x10000) is not read; upgrade when an arena has it.
+    pub fn eye(&self, p: Vec3, was: f32) -> f32 {
+        self.water.iter().filter_map(|t| height_at(t, p)).fold(self.under(p, was), f32::max)
+    }
+
     /// The highest triangle's height under `p` (x, z), any height (0x189D18 on the flag 1 groups: -FLT_MAX for none).
     pub fn top(&self, p: Vec3) -> Option<f32> {
         self.triangles.iter().filter_map(|t| height_at(t, p)).reduce(f32::max)
@@ -5295,6 +5302,8 @@ mod tests {
         // (the water over the wet floor only: a 160 mm stream over x 0..1000)
         let floor = Floor { wet: quad(0.0, 1000.0, 0.0, 300.0).to_vec(), water: quad(-1e4, 1e4, 160.0, 160.0).to_vec(), ..floor };
         assert_eq!([-500.0, 500.0].map(|x| floor.water(Vec3::new(x, 0.0, 0.0))), [None, Some(160.0)]);
+        // (the eye's floor: the water's surface wet or not, where higher than the floor; the step past it)
+        assert_eq!([-500.0, 500.0, 1200.0].map(|x| floor.eye(Vec3::new(x, 0.0, 0.0), 0.0)), [160.0, 160.0, 300.0]);
     }
 
     #[test]
