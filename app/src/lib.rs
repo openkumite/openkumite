@@ -8180,11 +8180,16 @@ impl App {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
                         (h.clock, h.force) = (fo.timer, Some((fo.score, more)));
                         // (P2's bar: 1P's target's health, a soldier's of its full (0x2626E0 on FM+0x1DD0))
-                        h.health[1] = fo.melee.target.get(fo.lead()).and_then(|&t| {
-                            let hp = fo.melee.actors.get(t)?.health.max(0);
-                            let full = if t == 1 { f.max_health } else { i32::from(fo.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.at(0x10)) };
-                            Some(hp * f.max_health / full.max(1))
-                        }).unwrap_or(0);
+                        h.health[1] = fo
+                            .melee
+                            .target
+                            .get(fo.lead())
+                            .and_then(|&t| {
+                                let hp = fo.melee.actors.get(t)?.health.max(0);
+                                let full = if t == 1 { f.max_health } else { i32::from(fo.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.at(0x10)) };
+                                Some(hp * f.max_health / full.max(1))
+                            })
+                            .unwrap_or(0);
                     }
                     let mut plates = r.plates;
                     // (TAG BRAWL, as Tekken 3's: two on two a team a side, its members a row each; each for themselves 1P's
