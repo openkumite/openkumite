@@ -147,6 +147,11 @@ pub struct Force {
     /// Frames left (gp-0x6B0C).
     pub timer: u32,
     pub score: u32,
+    /// The floor under the lead at its level (mm): the fight camera's 0.
+    ground: f32,
+    /// The CHAIN (gp-0x536c) and its frames left (gp-0x5368, 0x80 at each link).
+    pub chain: u32,
+    chain_left: u32,
     pub look: [f32; 3],
     yaw: f32,
     /// Where the last soldier fell (FM+0x1760).
@@ -261,6 +266,9 @@ impl T4Fight {
             frames: 0,
             timer: 0,
             score: 0,
+            chain: 0,
+            ground: 0.0,
+            chain_left: 0,
             look: [0.0; 3],
             yaw: 0.0,
             fell: [0.0; 3],
@@ -608,9 +616,8 @@ impl T4Fight {
                 b.shift([to[0] - b.hips[0], to[1] - b.hips[2]]);
                 b.health = i32::from(!near);
             }
-            f.melee.step(&own, &lent, &pads);
             // (co-op, OpenKumite's own: no living player strays further than [`COOP_LEASH`] from their middle, so the
-            // camera keeps them all as near as 1P's pair, inside the corridors)
+            // camera keeps them all as near as 1P's pair, inside the corridors; before the step, so its push-out parts them)
             let up: Vec<usize> = f.players.iter().copied().filter(|&a| f.melee.actors[a].health > 0).collect();
             if up.len() > 1 {
                 let n = up.len() as f32;
@@ -625,6 +632,7 @@ impl T4Fight {
                     }
                 }
             }
+            f.melee.step(&own, &lent, &pads);
             self.force_records(&mut f);
             self.script(&mut f, 1);
             self.force_items(&mut f);
@@ -684,10 +692,31 @@ impl T4Fight {
                     f.timer = (f.timer + bonus * 60).min(TIME_CAP);
                     f.popups.push(format!("TIME BONUS +{bonus} SEC"));
                 }
-            } else if e.score > (e.event.at(0x12) / 10).max(1) {
+            } else if e.event.at(0x14) == 1 && e.score > (e.event.at(0x12) / 10).max(1) {
                 e.score -= 1;
             }
         }
+        // (each placed soldier's and the boss' hit frames (+0x257): 10 points, 0x2616A0 / 0x25D750; a hit by the one
+        // move of kind 0x0A (+0x170) links the CHAIN, 0x1A5E20 -> 0x1B42B8: its nth link n x 100 points, 1000 from the
+        // tenth (0x25D590), lost 0x80 frames after the last (0x1B4410))
+        let hit: Vec<usize> = (1..2 + RECORDS)
+            .filter(|&a| if a == 1 { f.boss } else { f.enemies.get(a - 2).is_some_and(|e| e.as_ref().is_some_and(|e| e.placed)) })
+            .filter(|&a| f.melee.actors.get(a).is_some_and(Fighter::struck_now))
+            .collect();
+        f.chain_left = f.chain_left.saturating_sub(1);
+        if f.chain_left == 0 {
+            f.chain = 0;
+        }
+        for a in hit {
+            f.score += 10;
+            let by = f.melee.facing(a);
+            if Self::force_list(f, self, by).word(f.melee.actors[by].mv, 2).is_some_and(|w| w >> 8 & 0xFF == 0x0A) {
+                f.chain += 1;
+                f.chain_left = 0x80;
+                f.score += if f.chain < 10 { f.chain * 100 } else { 1000 };
+            }
+        }
+        f.score = f.score.min(999_999);
     }
 
     /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals and scores its amount,
@@ -767,8 +796,16 @@ impl T4Fight {
             v = f.melee.actors[lead].clone();
             v.shift([c[0] + ex - p[0], c[1] + ez - p[2]]);
         }
+        // (the fight camera frames its pair over the floor at 0 (0x21E0C8): both put down by the floor under the lead at
+        // its own level (stage 1's boss room is 8 m up), and its eye's floor (0x218F10) taken each frame there)
+        let fl = self.floor.clone();
+        let g = fl.as_deref().map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), p[1]));
+        f.ground = g;
+        u.lift(-g);
+        v.lift(-g);
         let l = Self::force_list(f, self, lead);
         f.melee.fight.p = [u, v];
+        f.melee.fight.eye_floor(|e, was| fl.as_deref().map_or(was, |fl| fl.eye(Vec3::new(e[0], 0.0, e[2]), was + g) - g));
         f.melee.fight.step_camera([&l, &l]);
     }
 
@@ -786,19 +823,14 @@ impl T4Fight {
         }
     }
 
-    /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the player.
+    /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the lead.
     /// shortcut: the eye is held inside the stage's walls (OpenKumite's own: the fight camera framing a group, or a
     /// fight along a corridor, stood behind them and showed the wall's back): the fight camera's eye, else one as far
     /// behind the lead along the yaw, whichever the walls leave further off, the distance lost partly given back in height;
     /// upgrade with 0x25CC18's 0x189D18 test
     pub(super) fn force_view(&self, f: &Force) -> (Vec3, Vec3, Option<f32>) {
-        let g = self.floor_y(0) / crate::UNITS;
         let (place, at) = f.melee.fight.camera();
-        // shortcut: on an upper floor (stage 1's boss room, 8 m up) the fight camera's height stays the ground's; both
-        // points are raised to the lead's hips when over 1.5 m off; upgrade with the fight camera's floors traced
-        let lead = f.melee.actors[f.lead()].hips[1];
-        let rise = if (lead - at[1]).abs() > 1500.0 { lead - at[1] } else { 0.0 };
-        let (side, aim) = (Vec3::from(place) + Vec3::Y * rise, Vec3::from(at) + Vec3::Y * rise);
+        let (side, aim) = (Vec3::from(place) + Vec3::Y * f.ground, Vec3::from(at) + Vec3::Y * f.ground);
         let dist = side.distance(aim);
         // (each wall the aim is before and the eye behind: the eye 200 mm before where the line crosses its quad)
         let held = |mut eye: Vec3| {
@@ -829,7 +861,7 @@ impl T4Fight {
             }
         }
         let eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.4;
-        (eye / crate::UNITS + Vec3::Y * g, aim / crate::UNITS + Vec3::Y * g, None)
+        (eye / crate::UNITS, aim / crate::UNITS, None)
     }
 }
 
@@ -879,6 +911,31 @@ mod tests {
         assert_eq!(over, Some(false), "the idle player neither fell nor ran out of time");
     }
 
+    /// `OK_T4_PACK=… cargo test --release boss_camera_on_its_floor`: stage 1's boss room (8 m up), the camera looks at the
+    /// fight from over its floor: its aim within 1.5 m of the lead's hips, its eye over the room's floor, every frame.
+    #[test]
+    fn boss_camera_on_its_floor() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        let (stage, kinds) = Force::load(&root, 12).unwrap();
+        f.force(stage, kinds);
+        f.force_boss();
+        for k in 0..600 {
+            f.step_force(&[Pad::default()]);
+            let g = f.force.as_ref().unwrap();
+            let (eye, aim, _) = f.force_view(g);
+            let hips = g.melee.actors[g.lead()].hips[1] / crate::UNITS;
+            assert!(hips > 7.0, "the lead off the boss room's floor at frame {k}: {hips}");
+            assert!((aim.y - hips).abs() < 1.5 && eye.y > g.ground / crate::UNITS, "frame {k}: eye {eye}, aim {aim}, hips {hips}");
+        }
+    }
+
     /// `OK_T4_PACK=… cargo test --release coop_four`: 1P idle and 2P..4P the CPU's on stage 1, twice the same; all four
     /// in, their bodies drawn (two more pairs), the CPU players fighting (soldiers fall), the stage over only once all
     /// four are down or the time is up.
@@ -897,24 +954,35 @@ mod tests {
                 let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
                 f.force_join(c, l, true);
             }
-            let mut trace = Vec::new();
+            let (mut trace, mut close) = (Vec::new(), 0);
             for _ in 0..60 * 90 {
                 f.step_force(&[Pad::default(); 4]);
                 let g = f.force.as_ref().unwrap();
                 trace.push(format!("{:?}", g.melee.actors.iter().map(|a| (a.hips, a.health)).collect::<Vec<_>>()));
+                // (two standing bodies out of a throw with their hips 200 mm apart: through each other; not the phantom foe)
+                let up = |a: usize| (a != 1 || g.boss) && g.melee.actors[a].health > 0 && g.melee.actors[a].hips[0] < PARKED - 1000.0 && !g.melee.links.iter().any(|l| l.0 == a || l.1 == a);
+                let x = |a: usize| g.melee.actors[a].hips;
+                close += (0..g.melee.actors.len())
+                    .flat_map(|a| (a + 1..g.melee.actors.len()).map(move |b| (a, b)))
+                    .filter(|&(a, b)| up(a) && up(b) && flat2(x(a)[0] - x(b)[0], x(a)[2] - x(b)[2]) < 200.0 * 200.0 && (x(a)[1] - x(b)[1]).abs() < 400.0)
+                    .count();
                 if g.over.is_some() {
                     break;
                 }
             }
             let g = f.force.take().unwrap();
-            (trace, g.players.clone(), g.pairs.len(), g.kills, g.over, g.players.iter().all(|&a| g.melee.actors[a].health <= 0), g.timer)
+            (trace, g.players.clone(), g.pairs.len(), (g.kills, g.score, close), g.over, g.players.iter().all(|&a| g.melee.actors[a].health <= 0), g.timer)
         };
         let (a, players, pairs, kills, over, all_down, timer) = run();
         let (b, ..) = run();
         assert!(a == b, "the runs part at frame {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
         assert_eq!(players, vec![0, 2 + RECORDS, 3 + RECORDS, 4 + RECORDS]);
         assert_eq!(pairs, RECORDS / 2 + 2);
+        let (kills, score, close) = kills;
+        assert_eq!(close, 0, "bodies through each other");
         assert!(kills > 0, "the CPU players felled no soldier");
+        // (each fallen gives its event's whole score, 50 at least on stage 1, falling only by its +0x10; 10 a hit)
+        assert!(score >= 50 * kills + 10, "score {score} for {kills} fallen");
         if over == Some(false) {
             assert!(all_down || timer == 0, "over with a player standing and time left");
         }

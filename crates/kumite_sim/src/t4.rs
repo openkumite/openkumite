@@ -2360,6 +2360,14 @@ impl Fighter {
         self.mats.iter_mut().for_each(|m| (m[3][0], m[3][2]) = (m[3][0] + d[0], m[3][2] + d[1]));
     }
 
+    /// The body moved `dy` up (mm): a copy put on another floor's level (TEKKEN FORCE's camera frames its pair over
+    /// the floor at 0, as the fight camera's frame).
+    pub fn lift(&mut self, dy: f32) {
+        self.hips[1] += dy;
+        self.bones.iter_mut().for_each(|b| b[1] += dy);
+        self.mats.iter_mut().for_each(|m| m[3][1] += dy);
+    }
+
     /// The yaw of move `m`'s track 2 at frame `f` - 1 (0x1A0ED8: 0x184A98 turns X by channel 6, Y by 7, then about the
     /// result's z row by 8; 0x1844D8 atan2(-m02, m00)).
     /// shortcut: +0x4C (1-5, 7: 0) is always 0 here; upgrade with +0x4C
