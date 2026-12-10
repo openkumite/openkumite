@@ -2078,7 +2078,7 @@ impl Front {
 
     /// STAGE n CLEAR's item icons shown now: each row's kind and row.
     pub fn force_icons(&self) -> Vec<(u16, usize)> {
-        let Screen::ForceClear { left, got, state, .. } = self.screen else { return vec![] };
+        let Screen::ForceClear { left, got, state: state @ ..=13, .. } = self.screen else { return vec![] };
         let all = std::array::from_fn(|k| left[k] + got[k]);
         force_rows(got, all).enumerate().filter(|&(row, _)| (row as u8) + 6 <= state).map(|(row, (kind, _))| (kind as u16, row)).collect()
     }
@@ -5468,7 +5468,7 @@ mod tests {
         assert_eq!(f.force_clear_hud(), Some((30051, 0)));
         // (the next stage's fight: the HUD its own again)
         (0..600).for_each(|_| f.step([Pad::default(); 2], true));
-        assert_eq!(f.force_clear_hud(), None);
+        assert_eq!((f.force_clear_hud(), f.force_icons().len()), (None, 0));
         let mut bosses = vec![];
         for stage in 1..4 {
             (0..1000).for_each(|_| f.step([Pad::default(); 2], true));
