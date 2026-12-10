@@ -214,6 +214,10 @@ pub struct ScriptTables {
     pub slow_frames: Vec<u8>,
     pub start_waits: Vec<Vec<i8>>,
     pub action_2c6088: Vec<u16>,
+    /// 0x2937A8's fixed stances (0x52D780: [64E440] 1 / not 1 of: [64F308] 2, +0x34 0, +0x34 not 0): the pelvis
+    /// rotation A and the limbs; Tengu's legs lifted by [64B434]
+    pub stances: Vec<([i32; 3], [crate::mot::Limb; 4])>,
+    pub tengu_leg_up: f32,
 }
 
 impl ScriptTables {
@@ -234,8 +238,21 @@ impl ScriptTables {
             slow_frames: bytes(&v["slow_frames"])?,
             start_waits: i8s(&v["start_waits"])?,
             action_2c6088: u16s(&v["action_2c6088"])?,
+            stances: v["stances"].as_array()?.iter().map(stance).collect::<Option<_>>()?,
+            tengu_leg_up: v["tengu_leg_up"].as_f64()? as f32,
         })
     }
+}
+
+fn stance(v: &Value) -> Option<([i32; 3], [crate::mot::Limb; 4])> {
+    let ints = |v: &[Value]| v.iter().map(|x| i32::try_from(x.as_i64()?).ok()).collect::<Option<Vec<_>>>();
+    let rot = ints(v["rot"].as_array()?)?.try_into().ok()?;
+    let limbs = v["limbs"].as_array()?.iter().map(|l| {
+        let l = l.as_array()?;
+        let (f, n) = (l.get(..3)?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<Vec<_>>>()?, ints(l.get(3..8)?)?);
+        Some(crate::mot::Limb { pos: f.try_into().ok()?, rot: n[..3].try_into().ok()?, hinge: n[3..].try_into().ok()? })
+    });
+    Some((rot, limbs.collect::<Option<Vec<_>>>()?.try_into().ok()?))
 }
 
 fn i8s(v: &Value) -> Option<Vec<Vec<i8>>> {

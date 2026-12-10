@@ -34,6 +34,7 @@ pub struct Script {
     pub f138: u8,
     pub f160: u8,
     pub f168: u16,
+    pub f170: u16,
     pub f178: u8,
     pub f188: f32,
     pub f190: f32,

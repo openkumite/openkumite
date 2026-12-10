@@ -52,16 +52,23 @@ fn the_motion_steps_do_what_the_game_does() {
     assert!(run > 30 && changed > 30, "{run} calls checked, {changed} changed");
 }
 
-/// The motion task 0x29AA40 (re/utrace.py at 0x29AA40 / 0x29A624 + 0x29A62C + 0x29B23C; seeds as above, re/chain.py
-/// calls 3260..3324; the whole runs of seeds 21, 31, 41 equal: 13094 calls; DOA2_TRACE=<utrace file> checks another):
-/// the clock, the script, the motion's start and frames, the curves, the pose cache, blends and turns, the root's
-/// steps. Calls that reach the unported op 0x4D turn (0x2981D0), fixed stances (0x2937A8), head look (0x295D1C) or
-/// between-frame poses (0x297D90) are skipped.
+/// The motion task 0x29AA40 (re/utrace.py at 0x29AA40 / 0x29A624 + 0x29A62C + 0x29B23C; seeds as above; re/chain.py
+/// calls 3260..3324 (pose blends) and 250..322 (op 0x4D's target pose); the whole runs of seeds 21, 31, 41 equal: 13498
+/// calls; DOA2_TRACE=<utrace file> checks another): the clock, the script, the motion's start and frames, the curves,
+/// the pose cache, blends and turns, the root's steps, the fixed stances, op 0x4D's target pose. Calls that reach the
+/// unported head look (0x295D1C) or between-frame poses (0x297D90) are skipped.
 #[test]
 fn the_motion_task_does_what_the_game_does() {
-    let t = std::env::var("DOA2_TRACE").map_or_else(|_| include_str!("frame_vs_kasumi_ayane.json").to_string(), |f| std::fs::read_to_string(f).unwrap());
-    let (run, changed) = lockstep_skipping(&t, motion::frame, &["2937a8", "2981d0", "295d1c", "297d90"]);
-    assert!(run > 50 && changed > 50, "{run} calls checked, {changed} changed");
+    let skip = ["295d1c", "297d90"];
+    if let Ok(f) = std::env::var("DOA2_TRACE") {
+        let (run, _) = lockstep_skipping(&std::fs::read_to_string(f).unwrap(), motion::frame, &skip);
+        eprintln!("{run} calls checked");
+        return;
+    }
+    for t in [include_str!("frame_vs_kasumi_ayane.json"), include_str!("frame_target_vs_kasumi_ayane.json")] {
+        let (run, changed) = lockstep_skipping(t, motion::frame, &skip);
+        assert!(run > 50 && changed > 50, "{run} calls checked, {changed} changed");
+    }
 }
 
 /// Runs `step` on each unit of trace `t`; (units run, units that changed something).
@@ -138,6 +145,7 @@ fn fight(r: &fields::Ram) -> Fight {
         c.at = at(r, w(0x64F150));
         c.f110 = b(0x64F110);
         (c.f0f8, c.f100, c.f108, c.f128, c.f138, c.f160, c.f168, c.f178) = (h(0x64F0F8), b(0x64F100), b(0x64F108), b(0x64F128), b(0x64F138), b(0x64F160), h(0x64F168), b(0x64F178));
+        c.f170 = h(0x64F170);
         (c.f188, c.f190, c.f1a0, c.f1c8, c.f1d0, c.f1d8, c.f1f0, c.f200) = (wf(0x64F188), wf(0x64F190), h(0x64F1A0), b(0x64F1C8), wf(0x64F1D0), b(0x64F1D8), h(0x64F1F0), h(0x64F200));
         (c.f208, c.f210, c.f218, c.f240, c.f250, c.f258, c.f260, c.f268) = (h(0x64F208) as i16, h(0x64F210) as i16, h(0x64F218), b(0x64F240), b(0x64F250), b(0x64F258), h(0x64F260), b(0x64F268));
         (c.f270, c.f278, c.f280, c.f290, c.f298, c.f2a0, c.f2a8, c.f2b0) = (b(0x64F270), b(0x64F278), b(0x64F280), w(0x64F290) as i32, w(0x64F298) as i32, wf(0x64F2A0), h(0x64F2A8), b(0x64F2B0));
@@ -211,6 +219,16 @@ fn play(r: &fields::Ram, p: u32) -> Play {
         last: [f(0x52FEE0 + 12 * p), f(0x52FEE8 + 12 * p)],
         from: [f(0x52FEC0 + 16 * p), f(0x52FEC8 + 16 * p)],
         slow: [f(0x52FF60 + 16 * p), f(0x52FF68 + 16 * p)],
+        target: {
+            let (r, l, h) = (0x5300A0 + 0xF0 * p, 0x530280 + 0x40 * p, 0x530300 + 0x20 * p);
+            let three = |a: u32| [i(a), i(a + 4), i(a + 8)];
+            Pose {
+                root: [0.0, f(0x64F198 + 4 * p), 0.0],
+                rot: [three(r + 0x50), three(r + 0x60), three(r + 0x40)],
+                limbs: [0, 1, 2, 3].map(|k| Limb { pos: [f(l + 0x10 * k), f(l + 0x10 * k + 4), f(l + 0x10 * k + 8)], rot: three(r + 0x10 * k), hinge: [i(h + 8 * k), i(h + 8 * k + 4)] }),
+                frame: 0,
+            }
+        },
     }
 }
 

@@ -471,6 +471,11 @@ fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
 /// 0x2417E8: rotation `a` turned `t` of the way to `b`: the turn between them (the shorter of its two angle triples)
 /// scaled, as angles (0..0xFFFF).
 fn turn_towards(t: f32, a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+    turn_towards_by(t, a, b, None)
+}
+
+/// 0x2417E8, or (`by` given) 0x298B00: `b` turned by `by` about y first.
+fn turn_towards_by(t: f32, a: [i32; 3], b: [i32; 3], by: Option<i32>) -> [i32; 3] {
     let rot = |m: &mut Mat, [x, y, z]: [i32; 3]| {
         m.rot_z(z);
         m.rot_y(y);
@@ -479,6 +484,9 @@ fn turn_towards(t: f32, a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
     let mut ma = Mat::IDENTITY;
     rot(&mut ma, a);
     let mut m = ma.transpose();
+    if let Some(by) = by {
+        m.rot_y(by);
+    }
     rot(&mut m, b);
     let signed = |v: i32| if v > 0x7FFF { v - 0x10000 } else { v };
     let [x, y, z] = m.euler().map(|v| signed(v.into()));
@@ -487,6 +495,94 @@ fn turn_towards(t: f32, a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
     let d = if far([x, y, z]) > far(alt) { alt } else { [x, y, z] };
     rot(&mut ma, d.map(|v| (v as f32 * t) as i32));
     ma.euler().map(i32::from)
+}
+
+/// 0x2981D0: op 0x4D's blend of the drawn pose to its target pose ([64F178] 2: 0x298498 reads the target first),
+/// by [64F188] (+= [64F190] per frame, to 1; below 0 it ends), the target turned by how far the pose's heading is
+/// from its own ([64F170]); the root's y goes to the target's too.
+fn to_target(f: &mut Fight, c: &Common, p: usize, n: i32) {
+    let (slow_all, speed) = (f.e3c8, f.e3cc);
+    let s = &mut f.sides[p];
+    if s.sc.f178 == 2 {
+        target(s, c);
+        s.sc.f178 = 1;
+    }
+    if n == 0 && slow_all == 0 {
+        return;
+    }
+    let (sc, mp) = (&mut s.sc, &mut s.mp);
+    let q = &mut mp.poses[usize::from(mp.cur)];
+    q.frame = 0;
+    let by = i32::from(heading(q.rot[2], q.rot[0])) - i32::from(sc.f170);
+    let mut t = sc.f188 + sc.f190 * if slow_all != 0 { speed } else { n as f32 };
+    if 1.0 < t {
+        t = 1.0;
+    } else if t < 0.0 {
+        (t, sc.f178) = (0.0, 0);
+    }
+    sc.f188 = t;
+    let g = &mp.target;
+    // (0x298B00 turns B and C by 0)
+    for (r, by) in [(2, by), (0, 0), (1, 0)] {
+        q.rot[r] = turn_towards_by(t, q.rot[r], g.rot[r], Some(by));
+    }
+    for (l, g) in q.limbs.iter_mut().zip(&g.limbs) {
+        // 0x298D00, 0x298B00, 0x298980
+        l.hinge = hinge_towards([1.0 - t, t], l.hinge, [g.hinge[0], by.wrapping_add(g.hinge[1])]);
+        l.rot = turn_towards_by(t, l.rot, g.rot, Some(by));
+        let (x, z) = if by != 0 {
+            let (c, s) = (cos16(by), sin16(by));
+            (c * g.pos[0] + s * g.pos[2], -s * g.pos[0] + c * g.pos[2])
+        } else {
+            (g.pos[0], g.pos[2])
+        };
+        let u = 1.0 - t;
+        l.pos = [l.pos[0] * u + x * t, l.pos[1] * u + g.pos[1] * t, l.pos[2] * u + z * t];
+    }
+    mp.delta[1] += (g.root[1] - mp.delta[1]) * t;
+}
+
+/// 0x298498: op 0x4D's target pose, the first keys of common motion [64F168] (mirrored when [64E440] is not 1), and
+/// its heading.
+fn target(s: &mut crate::commands::Side, c: &Common) {
+    let (mf, mirror) = (&c.mot, s.sc.e440 != 1);
+    let m = mf.u32(4 * u32::from(s.sc.f168));
+    let first = |k: u8| mf.value(mf.track(m, k));
+    let angles = |k: u8| -> [i32; 3] { std::array::from_fn(|j| mot::angle(first(k + j as u8))) };
+    let g = &mut s.mp.target;
+    for (r, k) in [(2, 3), (0, 6), (1, 9)] {
+        g.rot[r] = angles(k);
+        if mirror {
+            (g.rot[r][1], g.rot[r][2]) = (g.rot[r][1].wrapping_neg(), g.rot[r][2].wrapping_neg());
+        }
+    }
+    for (l, t) in g.limbs.iter_mut().zip(LIMB_TRACKS[usize::from(mirror)]) {
+        (l.pos, l.rot) = (std::array::from_fn(|j| first(t[0] + j as u8)), angles(t[1]));
+        l.hinge = [mot::angle(first(t[2])), mot::angle(first(t[2] + 1))];
+        if mirror {
+            (l.pos[0], l.rot[1], l.rot[2]) = (-l.pos[0], l.rot[1].wrapping_neg(), l.rot[2].wrapping_neg());
+            l.hinge[1] = -(l.hinge[1] & 0xFFFF);
+        }
+    }
+    g.root[1] = first(1);
+    s.sc.f170 = heading(g.rot[2], g.rot[0]);
+}
+
+/// The heading of a pose with rotations A and B (0x2981D0 / 0x298498): the point 0x52EC60 through B, the offset
+/// 0x52EC50 and A; atan2(x, z).
+fn heading(a: [i32; 3], b: [i32; 3]) -> u16 {
+    let mut m = Mat::IDENTITY;
+    let rot = |m: &mut Mat, [x, y, z]: [i32; 3]| {
+        m.rot_z(z);
+        m.rot_y(y);
+        m.rot_x(x);
+    };
+    rot(&mut m, a);
+    // 0x52EC50 (0, 0.2058, 0), 0x52EC60 (0, 0.2921, -0.024)
+    m.translate([0.0, f32::from_bits(0x3E52_BD3C), 0.0]);
+    rot(&mut m, b);
+    let v = m.point([0.0, f32::from_bits(0x3E95_8E22), f32::from_bits(0xBCC4_9BA6)]);
+    atan2(v[0], v[2])
 }
 
 /// 0x241A70: hinge angles `a` and `b` (elevation, azimuth) weighted `w` through their directions.
@@ -742,7 +838,9 @@ fn motion_end(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             }
         }
         follow(f, d, c, p);
-        // shortcut: [64F178] (op 0x4D's turn, 0x2981D0: matrices and blends) is not ported yet; lockstep skips it
+        if f.sides[p].sc.f178 != 0 {
+            to_target(f, c, p, n);
+        }
         let slow_all = f.e3c8;
         let s = &mut f.sides[p];
         if s.sc.f110 as i8 == 1 && (slow_all != 0 || n != 0) {
@@ -855,7 +953,18 @@ fn slow(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
     }
     let q = &mut mp.poses[usize::from(cur)];
     if sc.f308 != 0 {
-        // shortcut: in state 0 0x2937A8 sets the fixed stances of 0x52D780..; not ported yet, lockstep skips it
+        // 0x2937A8 (in state 0): a fixed stance
+        if s.state == 0 {
+            let k = if sc.f308 == 2 { 0 } else { 1 + usize::from(s.b34 != 0) };
+            if let Some((rot, limbs)) = c.script.stances.get(2 * k + usize::from(sc.e440 != 1)) {
+                (q.frame, q.rot[2], q.limbs) = (0, *rot, *limbs);
+                if s.chr == 0x11 {
+                    for l in &mut q.limbs[2..] {
+                        l.pos[1] += c.script.tengu_leg_up;
+                    }
+                }
+            }
+        }
     } else if sc.f1c8 != 0 {
         for l in &mut q.limbs {
             (l.pos[0], l.pos[2]) = (-l.pos[0], -l.pos[2]);

@@ -20,7 +20,7 @@ impl Mot {
         self.0.get(a..a.wrapping_add(2)).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn u32(&self, at: u32) -> u32 {
+    pub(crate) fn u32(&self, at: u32) -> u32 {
         u32::from(self.u16(at)) | u32::from(self.u16(at.wrapping_add(2))) << 16
     }
 
@@ -35,7 +35,7 @@ impl Mot {
     }
 
     /// A key's value: 20 bits (the word's top 4 over the next word's 16) / 10000.
-    fn value(&self, key: u32) -> f32 {
+    pub(crate) fn value(&self, key: u32) -> f32 {
         let hi = ((u32::from(self.u16(key) & 0xF000) << 16) as i32) >> 12;
         (hi | i32::from(self.u16(key.wrapping_add(2)))) as f32 / 10000.0
     }
@@ -117,7 +117,7 @@ impl Curve {
 }
 
 /// Radians to the game's angle units (65536 a turn; [64B438] = 6.28318), as the pose's ints.
-fn angle(v: f32) -> i32 {
+pub(crate) fn angle(v: f32) -> i32 {
     // (the game's 6.28318, not TAU: the angles must round as its do)
     (v * 65536.0 / f32::from_bits(0x40C9_0FD0)) as i32
 }
@@ -178,7 +178,8 @@ pub struct Limb {
 /// the rotations B, C, A then the limbs', 0x530B20 + 0xE0 p the hinges), the file they read (0 / 1 that player's, 2
 /// the common one), the pose buffers and the cache's order of them (0x5311D0 + 12p), the pose drawn ([64F3D8 + 4p]),
 /// the root's steps (0x52FEA0 + 16p) and the root's x / z it steps from (0x52FEE0 + 12p; 0x52FEC0 + 16p the slow
-/// frames', 0x52FF60 + 16p their step).
+/// frames', 0x52FF60 + 16p their step), op 0x4D's target pose (0x298498: 0x5300A0 + 0xF0p the limbs' rotations, then
+/// A, B, C; 0x530280 + 0x40p the limbs' positions, 0x530300 + 0x20p their hinges; [64F198 + 4p] the root's y).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Play {
     pub file: u8,
@@ -194,6 +195,7 @@ pub struct Play {
     pub last: [f32; 2],
     pub from: [f32; 2],
     pub slow: [f32; 2],
+    pub target: Pose,
 }
 
 #[cfg(test)]

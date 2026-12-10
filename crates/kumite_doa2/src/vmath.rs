@@ -138,6 +138,11 @@ impl Mat {
         self.turn(0, 1, radians(a));
     }
 
+    /// 0x378F28: the origin moved to point `p` (row 3 = `p` * M).
+    pub fn translate(&mut self, p: [f32; 3]) {
+        self.0[3] = self.row([p[0], p[1], p[2], 1.0]);
+    }
+
     /// 0x379790: point `p` * M.
     pub fn point(&self, p: [f32; 3]) -> [f32; 3] {
         let r = self.row([p[0], p[1], p[2], 1.0]);
