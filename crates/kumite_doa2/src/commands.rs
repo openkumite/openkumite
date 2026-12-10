@@ -367,6 +367,9 @@ pub struct Fight {
     pub trails: [crate::script::Trail; 2],
     pub e258: [u8; 4],
     pub e260: [u8; 4],
+    /// [64F35A] / [64F35B] (the motion task clears them; 0x28D820 sets them: the slow-motion counts of the move start)
+    pub f35a: u8,
+    pub f35b: u8,
 }
 
 /// No action ([64DC28] when nothing matched).

@@ -25,6 +25,8 @@ pub struct Script {
     pub at: At,
     pub f0f8: u16,
     pub f100: u8,
+    /// [64F110 + p] (the script start's: the move is a reaction / thrown one)
+    pub f110: u8,
     pub f108: u8,
     pub f128: u8,
     /// u16 [64F130 + 2p] (+0x3A as an s16 when [64F138] turns 2 -> 3)
@@ -97,6 +99,13 @@ pub struct Script {
     /// gated ops
     pub f3e8: [u8; 2],
     pub f3f0: [u8; 2],
+    /// the motion clock: f32 +0 / +4 / +0x24, s32 +0xC, s16 +0x22; s32 +0x14 the frame, +0x18 the frame the script
+    /// waits for, +0x1C the one it ran to; +0x2C 1 when op 0 / 4 / 5 / 0x21 set the frame; +0x30 1: the script ended
+    pub m0: f32,
+    pub m4: f32,
+    pub mc: i32,
+    pub m22: i16,
+    pub m24: f32,
     pub m14: i32,
     pub m18: i32,
     pub m1c: i32,
@@ -444,6 +453,117 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             _ => {}
         }
     }
+}
+
+/// 0x28E168 (the motion task's, each frame unless a slow wait holds it): the script runs on while its waits are
+/// before the motion's frame; when an op set the frame the clock follows it; then the slow-motion counts by
+/// [64F35A] / [64F35B] / +0x60 and [64F110 + p] by the move's kind.
+pub fn start(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    f.sides[p].sc.f3e0[..2].copy_from_slice(&[0, -1]);
+    let m = f.sides[p].sc;
+    if m.m14 >= m.m18 {
+        f.sides[p].sc.m2c = 0;
+        if m.m30 == 0 && m.m14 >= m.m1c {
+            loop {
+                run(f, d, c, p);
+                let s = &mut f.sides[p];
+                if s.b3b == 2 {
+                    s.sc.f3e0[1] = s.sc.f3e0[0];
+                }
+                s.sc.f3e0[0] = s.sc.f3e0[0].wrapping_add(1);
+                s.sc.m1c = s.sc.m18;
+                if s.sc.m30 != 0 || s.sc.m14 < s.sc.m18 {
+                    break;
+                }
+            }
+        }
+        let m = &mut f.sides[p].sc;
+        if m.m2c != 0 {
+            let at = m.m14.wrapping_sub(m.m22.into());
+            let (now, was) = (at as f32, m.m4);
+            (m.mc, m.m24, m.m4) = (at, now, now);
+            m.m0 -= was - now;
+        }
+    }
+    let (f35a, f35b) = (f.f35a, f.f35b);
+    let s = &mut f.sides[p];
+    if f35a != 0 {
+        if s.sc.f358 == 1 && s.b34 != s.sc.f250 {
+            s.sc.f1a0 = 5;
+            s.sc.f210 = s.sc.f210.wrapping_add(2);
+            s.sc.f328 = s.sc.f210 as u16;
+        } else if s.sc.f358 == 0 {
+            (s.sc.f328, s.sc.f210) = (s.sc.f338, s.sc.f338 as i16);
+            (s.sc.f1a0, s.sc.f318, s.sc.f160) = (0, 0, 0);
+        }
+    }
+    let c = &mut s.sc;
+    if s.b60 == 1 {
+        let n = c.f210;
+        let v = (c.f1d0 * 3.0 + f32::from(n) - 1.0) as i32 as i16;
+        (c.f340, c.f1a0, c.f330, c.f328) = (3, 4, 4, n as u16);
+        c.f210 = if v == 0 { 1 } else { v };
+        (c.f320, c.f160, c.f318) = (c.f1d0, 1, 1);
+    }
+    if f35b != 0 {
+        c.f130 = 1;
+        c.f1a0 = if c.f340 == 0 { 0 } else { c.f340.wrapping_add(1) };
+        let n = c.f210;
+        (c.f330, c.f328) = (c.f1a0, n as u16);
+        if c.f350 != 0 {
+            (c.f210, c.f328) = (c.f350 as i16, 1);
+        } else {
+            c.f210 = ((f32::from(c.f340 as i16) * c.f1d0) as i32 + i32::from(n) - 1) as i16;
+        }
+        if c.f210 == 0 {
+            c.f210 = 1;
+        }
+        if c.f1a0 != 0 {
+            c.f320 = if c.f350 != 0 { f32::from(c.f210) / f32::from(c.f340 as i16) } else { c.f1d0 };
+            (c.f160, c.f318) = (1, 1);
+        }
+    }
+    c.f110 = u8::from(s.b32 == 1 || [0xC, 0xF, 9].contains(&s.state) || (s.state == 8 && c.f258 != 0) || (s.state == 3 && (0xA4..=0xA5).contains(&s.action)) || (s.state == 0xD && s.action == 0xD1));
+}
+
+/// 0x28FBB8 (the motion task's after a motion change): runs the script's ops up to the motion's frame [64F210 + 2p]
+/// at once ([64F314] = 1: ops 1 and 8 do not wait), skipping the waits before it.
+pub fn catch_up(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let s = f.sides[p].sc;
+    if s.f210 >= s.f208 && s.f208 != -1 {
+        f.f314 = 1;
+        loop {
+            let at = f.sides[p].sc.at;
+            let w = |k| word(d, c, at, k);
+            let s = &mut f.sides[p].sc;
+            match w(0) {
+                -1 => {
+                    s.f208 = -1;
+                    break;
+                }
+                1 => {
+                    s.at.word = s.at.word.wrapping_add(2);
+                    if s.f210 < w(1) {
+                        s.f208 = w(1);
+                        if w(2) == -1 {
+                            s.f208 = -1;
+                        }
+                        break;
+                    }
+                }
+                _ => {
+                    run(f, d, c, p);
+                    let s = &mut f.sides[p].sc;
+                    s.m1c = s.m18;
+                    // an op the interpreter stops at without moving on (the game would hang here)
+                    if s.at == at {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    f.f314 = 0;
 }
 
 /// 0x28D7C8 / 0x293060: unless [64F388 + 2p] < 0, the move may end (+0x3B = 1 when no [64F260 + 2p]); no more waits.
