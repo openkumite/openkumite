@@ -21,6 +21,31 @@ pub struct Fighter {
     pub down_time_foe: Vec<(u16, u16)>,
     /// per action its frame data (bin [20], 0x2C0438 / 0x2C07F8: 6 u16)
     pub frames: Vec<[u16; 6]>,
+    /// per action its record (bin [0]): move, byte 2 (the move-end table's index), byte 3 (the state), byte 4 (the
+    /// attack record), bytes 5..7
+    pub actions: Vec<[u16; 7]>,
+    /// the attack records (bin [2])
+    pub attacks: Vec<Attack>,
+    /// per attack index byte 1 of its bin [4] record (1: an action of state 0xE turns to the camera's way)
+    pub attack_turns: Vec<u8>,
+    /// the 16-byte records of the actions below 0x1E and from 0x25D (bin [8], index action - 0x23F; 0x2C0490)
+    pub actions_b: Vec<[u8; 16]>,
+}
+
+/// An attack record (bin [2], 0x24 bytes): the victim's reactions, the hold class, the guard level, the damage.
+#[derive(Debug, Default, Clone)]
+pub struct Attack {
+    pub react: [i16; 10],
+    pub r14: u16,
+    pub r16: u16,
+    pub hold: i16,
+    pub level: u8,
+    pub b1b: u8,
+    /// u16 0x1C: the action a move ends in when the hit landed (0x2C0358; 0xFFFF none)
+    pub r1c: u16,
+    /// bytes 0x1E..0x22 (0x20: frames the victim's reaction is shortened by, 0x2CA318)
+    pub r1e: [u8; 5],
+    pub damage: u8,
 }
 
 impl Fighter {
@@ -35,11 +60,75 @@ impl Fighter {
             down_time_thrown: pairs(&v["down_time_thrown"])?,
             down_time_foe: pairs(&v["down_time_foe"])?,
             frames: v["frames"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
+            actions: v["actions"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
+            attacks: v["attacks"].as_array()?.iter().map(Attack::from_json).collect::<Option<_>>()?,
+            attack_turns: bytes(&v["attack_turns"])?,
+            actions_b: v["actions_b"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
         })
     }
 }
 
-/// The executable's tables (the pack's `gameplay/common.json`: "commands", "input").
+impl Attack {
+    fn from_json(v: &Value) -> Option<Attack> {
+        let i16s: Vec<i16> = v["react"].as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?;
+        let n = |k: &str| v[k].as_u64();
+        Some(Attack {
+            react: i16s.try_into().ok()?,
+            r14: u16::try_from(n("r14")?).ok()?,
+            r16: u16::try_from(n("r16")?).ok()?,
+            hold: i16::try_from(v["hold"].as_i64()?).ok()?,
+            level: u8::try_from(n("level")?).ok()?,
+            b1b: u8::try_from(n("b1b")?).ok()?,
+            r1c: u16::try_from(n("r1c")?).ok()?,
+            r1e: bytes(&v["r1e"])?.try_into().ok()?,
+            damage: u8::try_from(n("damage")?).ok()?,
+        })
+    }
+}
+
+fn bytes(v: &Value) -> Option<Vec<u8>> {
+    v.as_array()?.iter().map(|x| u8::try_from(x.as_u64()?).ok()).collect()
+}
+
+/// The executable's tables the action state machines read (common.json "fight"; crate::action).
+#[derive(Debug, Default)]
+pub struct Tables {
+    /// 0x5AF458: the 16-byte records of the actions 0x1E..0x25C (0x2C0490)
+    pub actions: Vec<[u8; 16]>,
+    /// the 23 tests of 0x2BDED8: (character (0xFF any), state, action)
+    pub state_tests: Vec<Vec<(u8, u8, u16)>>,
+    /// 0x5A81D0: per character (action, distance with byte 1, distance with byte 0) of 0x2C0B50
+    pub near: Vec<Vec<(u16, f32, f32)>>,
+    /// 0x5B1A18: per index (what 0x2BDAD0 returns, the action a move ends in); 0x5AC080 the index remap (0x2C4640)
+    pub move_ends: Vec<(u16, u16)>,
+    pub move_end_remap: Vec<(u8, u8)>,
+    /// 0x5ABFF8: the moves 0x2C46A0 looks for
+    pub keep_hit: Vec<u16>,
+}
+
+impl Tables {
+    fn from_json(v: &Value) -> Option<Tables> {
+        let pair16 = |p: &Value| Some((*u16s(p)?.first()?, *u16s(p)?.get(1)?));
+        Some(Tables {
+            actions: v["actions"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
+            state_tests: v["state_tests"]
+                .as_array()?
+                .iter()
+                .map(|l| l.as_array()?.iter().map(|t| Some((u8::try_from(t[0].as_u64()?).ok()?, u8::try_from(t[1].as_u64()?).ok()?, u16::try_from(t[2].as_u64()?).ok()?))).collect())
+                .collect::<Option<_>>()?,
+            near: v["near"]
+                .as_array()?
+                .iter()
+                .map(|l| l.as_array()?.iter().map(|t| Some((u16::try_from(t[0].as_u64()?).ok()?, t[1].as_f64()? as f32, t[2].as_f64()? as f32))).collect())
+                .collect::<Option<_>>()?,
+            move_ends: v["move_ends"].as_array()?.iter().map(pair16).collect::<Option<_>>()?,
+            move_end_remap: v["move_end_remap"].as_array()?.iter().map(|p| Some((*bytes(p)?.first()?, *bytes(p)?.get(1)?))).collect::<Option<_>>()?,
+            keep_hit: u16s(&v["keep_hit"])?,
+        })
+    }
+}
+
+/// The executable's tables (the pack's `gameplay/common.json`: "commands", "input", "fight").
 #[derive(Debug, Default)]
 pub struct Common {
     pub commands: Vec<Vec<Vec<u8>>>,
@@ -59,6 +148,7 @@ pub struct Common {
     pub foe_moves: Vec<Vec<u16>>,
     /// 0x3B5280: the wake-up actions by direction (x8), +0x35 (x4) and +0x37 (0x2032E8)
     pub wake_ups: Vec<u16>,
+    pub fight: Tables,
 }
 
 fn u16s(v: &Value) -> Option<Vec<u16>> {
@@ -82,6 +172,7 @@ impl Common {
             step_turned: u16s(&fs["actions_turned"])?,
             foe_moves: by_chr(&i["foe_moves_by_character"])?,
             wake_ups: u16s(&i["wake_ups"])?,
+            fight: Tables::from_json(&v["fight"])?,
         })
     }
 }

@@ -201,6 +201,69 @@ pub struct Side {
     pub before: u16,
     pub pressed: u16,
     pub mash: u16,
+    /// the action state machines' (crate::action): +0x14 / +0x1C yaws (u16 in a u32), +0x22 the damage to take, +0x2C
+    /// the move, +0x3C 1: a move starts this frame, +0x61 the bin slot, bytes / u16 by offset
+    pub b14: u32,
+    pub b1c: u32,
+    pub b22: u16,
+    pub b2c: u16,
+    pub b3c: u8,
+    pub b3f: u8,
+    pub b43: u8,
+    pub b45: u8,
+    pub b46: u8,
+    pub b4e: u16,
+    pub b52: u8,
+    pub b54: u8,
+    pub b60: u8,
+    pub b61: u8,
+    /// their per-side globals at 0x64FA80.. (`fNNN`, u16 at 0x64FNNN + 2 side, bytes at + side) and 0x652E70.. (`xNNNN`),
+    /// [64E310 + side]
+    pub fa80: u16,
+    pub faa8: u16,
+    pub fac8: u16,
+    pub fae0: u8,
+    pub fae8: u8,
+    pub fb08: u8,
+    pub fb18: u8,
+    pub fb28: i8,
+    pub fb30: u16,
+    pub fb38: u16,
+    pub fb40: u16,
+    pub fb48: u8,
+    pub fb58: u8,
+    pub fb68: u8,
+    pub fb78: u8,
+    pub fba0: u8,
+    pub fba8: u8,
+    pub fbb0: u8,
+    pub fbb8: u8,
+    pub fbf0: u8,
+    pub fbf8: u8,
+    pub fc10: u8,
+    pub fc98: u8,
+    pub fca0: u8,
+    pub fcf0: u8,
+    pub fd00: u16,
+    pub x2e70: u8,
+    pub x2e80: u8,
+    pub x2ea0: u8,
+    pub x2eb8: u8,
+    pub e310: u8,
+    /// the player struct a frame before (0x5AE4D0 + 0x68 side, copied by 0x2BFBDC) and the copy after it (0x5AE5A0)
+    pub was: Was,
+    pub was2: Was,
+}
+
+/// The fields of a player struct's older copies the state machines read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Was {
+    pub b3b: u8,
+    pub state: u8,
+    pub action: u16,
+    pub b14: u32,
+    pub b1c: u32,
+    pub b2c: u16,
 }
 
 /// The fight the input code sees: both sides, the mode [64E54D] and globals [64DNNN] (`cNNN`, `dNNN`, `eNNN`).
@@ -248,6 +311,16 @@ pub struct Fight {
     pub dd7a: i8,
     pub dd7b: i8,
     pub ee28: i32,
+    /// the action state machines': [64FA70] (u16), [652EB2] 1 stops the side loop, [64E4D5], [64E5A9], [64EF5C], the
+    /// random number 0x2B45F0 keeps [64F9E8], the fighters' distance [64E45C], [64FD08]
+    pub fa70: u16,
+    pub x2eb2: u8,
+    pub e4d5: u8,
+    pub e5a9: u8,
+    pub ef5c: u32,
+    pub rng: u32,
+    pub e45c: f32,
+    pub fd08: f32,
 }
 
 /// No action ([64DC28] when nothing matched).

@@ -1,7 +1,7 @@
 //! The traces' named fields (doa2core re/ctrace.py, re/ftrace.py) into commands::Side / Fight.
 #![allow(clippy::unwrap_used, clippy::panic, dead_code)]
 
-use kumite_doa2::commands::{Fight, Input, Ring, Side};
+use kumite_doa2::commands::{Fight, Input, Ring, Side, Was};
 use serde_json::Value;
 
 /// An entry's "out" as re/compact.py stores it (only what changed, `{index: value}`, nested) put back on its input.
@@ -169,4 +169,77 @@ pub fn fight(names: &[String], v: &[Value], sides: [Side; 2]) -> Fight {
         }
     }
     f
+}
+
+/// The RAM a unit trace (doa2core re/utrace.py) holds: its ranges, each unit's input (the first whole, then runs
+/// against the one before) and its output (runs against its input).
+pub struct Ram(pub std::collections::BTreeMap<u32, u8>);
+
+impl Ram {
+    /// Puts `[addr, hex]` runs (or a `{addr: hex}` whole dump) on this RAM.
+    pub fn put(&mut self, v: &Value) {
+        let mut put = |a: &str, h: &str| {
+            let a = u32::from_str_radix(a, 16).unwrap();
+            for (i, b) in (0..h.len()).step_by(2).enumerate() {
+                self.0.insert(a + i as u32, u8::from_str_radix(&h[b..b + 2], 16).unwrap());
+            }
+        };
+        match v {
+            Value::Object(m) => m.iter().for_each(|(a, h)| put(a, h.as_str().unwrap())),
+            Value::Array(runs) => runs.iter().for_each(|r| put(r[0].as_str().unwrap(), r[1].as_str().unwrap())),
+            _ => panic!("ram {v}"),
+        }
+    }
+    pub fn u8(&self, a: u32) -> u8 {
+        self.0.get(&a).copied().unwrap_or(0)
+    }
+    pub fn u16(&self, a: u32) -> u16 {
+        u16::from_le_bytes([self.u8(a), self.u8(a + 1)])
+    }
+    pub fn u32(&self, a: u32) -> u32 {
+        u32::from_le_bytes([self.u8(a), self.u8(a + 1), self.u8(a + 2), self.u8(a + 3)])
+    }
+
+    /// The fight as commands::Fight names it (the fields the state machines and the move start use; others 0).
+    pub fn fight(&self) -> Fight {
+        let mut f = Fight::default();
+        for p in 0..2u32 {
+            let b = 0x48C310 + 0x68 * p;
+            let (h, w) = (|o: u32| self.u16(o + 2 * p), |o: u32| self.u8(o + p));
+            let s = &mut f.sides[p as usize];
+            let r = 0x3B8478 + 0x82 * p;
+            s.ring.newest = self.u8(r + 0x80);
+            for (i, e) in s.ring.at.iter_mut().enumerate() {
+                let e0 = r + 8 * i as u32;
+                *e = Input { frames: self.u16(e0), held: self.u16(e0 + 2), new: self.u16(e0 + 4), mash: self.u16(e0 + 6) };
+            }
+            (s.b0, s.chr, s.b2, s.f10) = (self.u8(b), self.u8(b + 1), self.u8(b + 2), f32::from_bits(self.u32(b + 0x10)));
+            (s.b14, s.b1c, s.health, s.b22, s.b26, s.b2c) = (self.u32(b + 0x14), self.u32(b + 0x1C), self.u16(b + 0x20), self.u16(b + 0x22), self.u16(b + 0x26), self.u16(b + 0x2C));
+            (s.action, s.next, s.b32, s.state, s.b34, s.b35, s.b37) =
+                (self.u16(b + 0x2E), self.u16(b + 0x30), self.u8(b + 0x32), self.u8(b + 0x33), self.u8(b + 0x34), self.u8(b + 0x35), self.u8(b + 0x37));
+            (s.b39, s.b3a, s.b3b, s.b3c, s.b3f, s.b41, s.b42, s.b43, s.b44) =
+                (self.u8(b + 0x39), self.u8(b + 0x3A) as i8, self.u8(b + 0x3B), self.u8(b + 0x3C), self.u8(b + 0x3F), self.u8(b + 0x41), self.u8(b + 0x42), self.u8(b + 0x43), self.u8(b + 0x44));
+            (s.b45, s.b46, s.b48, s.b4a, s.b4b, s.b4e, s.b50) = (self.u8(b + 0x45), self.u8(b + 0x46), self.u8(b + 0x48), self.u8(b + 0x4A), self.u8(b + 0x4B), self.u16(b + 0x4E), self.u16(b + 0x50));
+            (s.b52, s.b54, s.b59, s.b5a, s.b5b, s.b60, s.b61, s.b62) =
+                (self.u8(b + 0x52), self.u8(b + 0x54), self.u8(b + 0x59), self.u8(b + 0x5A), self.u8(b + 0x5B), self.u8(b + 0x60), self.u8(b + 0x61), self.u8(b + 0x62));
+            for (was, at) in [(&mut s.was, 0x5AE4D0), (&mut s.was2, 0x5AE5A0)] {
+                let c = at + 0x68 * p;
+                *was = Was { b3b: self.u8(c + 0x3B), state: self.u8(c + 0x33), action: self.u16(c + 0x2E), b14: self.u32(c + 0x14), b1c: self.u32(c + 0x1C), b2c: self.u16(c + 0x2C) };
+            }
+            (s.fa80, s.faa8, s.fac0, s.fac8, s.fb30, s.fb38, s.fb40, s.fd00) = (h(0x64FA80), h(0x64FAA8), h(0x64FAC0), h(0x64FAC8), h(0x64FB30), h(0x64FB38), h(0x64FB40), h(0x64FD00));
+            (s.fae0, s.fae8, s.fb08, s.fb18, s.fb28, s.fb48, s.fb58, s.fb68, s.fb78) =
+                (w(0x64FAE0), w(0x64FAE8), w(0x64FB08), w(0x64FB18), w(0x64FB28) as i8, w(0x64FB48), w(0x64FB58), w(0x64FB68), w(0x64FB78));
+            (s.fba0, s.fba8, s.fbb0, s.fbb8, s.fbf0, s.fbf8, s.fc00, s.fc10, s.fc98, s.fca0, s.fcf0) =
+                (w(0x64FBA0), w(0x64FBA8), w(0x64FBB0), w(0x64FBB8), w(0x64FBF0), w(0x64FBF8), w(0x64FC00), w(0x64FC10), w(0x64FC98), w(0x64FCA0), w(0x64FCF0));
+            (s.x2e70, s.x2e78, s.x2e80, s.x2ea0, s.x2eb8, s.e310) = (w(0x652E70), w(0x652E78), w(0x652E80), w(0x652EA0), w(0x652EB8), w(0x64E310));
+            s.gb98 = self.u32(0x64DB98 + 4 * p);
+        }
+        (f.fa70, f.x2eb2, f.e4d5, f.e5a9, f.ef5c, f.rng) = (self.u16(0x64FA70), self.u8(0x652EB2), self.u8(0x64E4D5), self.u8(0x64E5A9), self.u32(0x64EF5C), self.u32(0x64F9E8));
+        (f.e45c, f.fd08, f.e460) = (f32::from_bits(self.u32(0x64E45C)), f32::from_bits(self.u32(0x64FD08)), self.u16(0x64E460));
+        for (i, e) in f.e51.iter_mut().enumerate() {
+            *e = self.u16(0x64E510 + 2 * i as u32);
+        }
+        (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
+        f
+    }
 }
