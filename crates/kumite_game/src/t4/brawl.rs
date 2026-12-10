@@ -5,8 +5,8 @@
 //! The main [`T4Fight`] shows the first members (actors 0 and 2: each team's first), [`Brawl::mates`] the other two
 //! (actors 1 and 3); each keeps its pair's models, attachments, cloth, sounds and effects as a fight of two does.
 //!
-//! shortcut: no intros, K.O. replay nor result camera (the fight camera stays on); the winners' poses play where they
-//! stand. Upgrade with cameras made for four.
+//! shortcut: no intros nor K.O. replay; the result's camera stands before a winner as the fight of two's does; the
+//! winners' poses play where they stand. Upgrade with cameras made for four.
 
 use super::*;
 use kumite_sim::t4::melee::{eye_fits, Melee};
@@ -73,10 +73,40 @@ impl T4Fight {
         self.brawl_round();
     }
 
-    /// A round's start: each team at its spot (the arena area's), its two side by side, everyone in the stance.
+    /// A round's start: each team at its spot (the arena area's), its two side by side, everyone in the stance; the
+    /// spots swapped where the fight camera's eye would stand off the arena's camera polygons (the melee would cut it to
+    /// the other side, each team on the other's side of the HUD).
     fn brawl_round(&mut self) {
         let Some(mut b) = self.brawl.take() else { return };
+        for flip in [false, true] {
+            self.brawl_start(&mut b, flip);
+            let (place, at) = b.melee.camera();
+            let other = [2.0 * at[0] - place[0], place[1], 2.0 * at[2] - place[2]];
+            let cut = b.melee.fight.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()).is_some_and(|fl| !eye_fits(fl, place, at) && eye_fits(fl, other, at));
+            if !cut {
+                break;
+            }
+        }
+        self.show_brawl(&mut b);
+        (self.phase, self.clock) = (Phase::Start(0), self.round_frames);
+        self.brawl = Some(b);
+    }
+
+    /// The melee at a round's start, the two spots swapped (`flip`: P1's facing turned about).
+    fn brawl_start(&mut self, b: &mut Brawl, flip: bool) {
+        let swap = |f: &mut T4Fight| {
+            f.facing = f.facing.wrapping_add(0x8000);
+            f.spots = f.spots.map(|s| [s[2], s[3], s[0], s[1]]);
+        };
+        if flip {
+            swap(self);
+            swap(&mut b.mates);
+        }
         let (mut one, mut two) = (self.start_fight(), b.mates.start_fight());
+        if flip {
+            swap(self);
+            swap(&mut b.mates);
+        }
         let u = self.forward();
         for (f, s) in [(&mut one, -0.5), (&mut two, 0.5)] {
             for p in &mut f.p {
@@ -103,9 +133,6 @@ impl T4Fight {
         let l = [b.own(self, x).clone(), b.own(self, y).clone()];
         let under = self.brawl_under(&b.melee);
         b.melee.restart_camera([&l[0], &l[1]], under);
-        self.show_brawl(&mut b);
-        (self.phase, self.clock) = (Phase::Start(0), self.round_frames);
-        self.brawl = Some(b);
     }
 
     /// The floor's height (mm) under the camera's pair, lowest.
@@ -126,6 +153,16 @@ impl T4Fight {
     /// look-at where it stands off the arena, and only where [`eye_fits`] (a wider view or an eye past those places
     /// shows what Tekken 4's own camera never does: Jungle's water cut by its fades, its bank's floor layers).
     pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3) {
+        // (a round's result: before its winner, as the fight of two's match result; the first of its team standing)
+        let won = match self.phase {
+            Phase::Result(Some(w), n) => Some((w, n)),
+            Phase::Won(w) => Some((w, 255)),
+            _ => None,
+        };
+        if let Some((a, n)) = won.and_then(|(w, n)| Some((b.members(w).find(|&a| b.melee.standing(a))?, n))) {
+            let (h, k) = half(a);
+            return if h == 0 { self.front(k, n) } else { b.mates.front(k, n) };
+        }
         let g = self.brawl_ground(&b.melee);
         let ground = Vec3::Y * (if g.is_finite() { g } else { 0.0 }) / crate::UNITS;
         let (place, at) = b.melee.camera();
@@ -232,7 +269,11 @@ impl T4Fight {
             melee.step(&own, &lent, &pads);
             b.melee = melee;
             self.show_brawl(&mut b);
+            // (the brawl back in place while my move's sounds look who is drawn: the phase holds a team, not a side)
+            self.brawl = Some(b);
             self.move_sounds();
+            let Some(back) = self.brawl.take() else { return };
+            b = back;
             b.mates.move_sounds();
             for &(s, v, d, guarded) in &b.melee.hits.clone() {
                 let ((hs, ks), (hv, kv)) = (half(s), half(v));
@@ -436,5 +477,41 @@ mod tests {
         assert!(!hits.is_empty(), "nobody landed a hit");
         assert!(hits.iter().all(|&(s, v)| team(s) != team(v)), "a hit within a team: {hits:?}");
         assert!(over, "no round ended in a minute");
+    }
+
+    /// `OK_T4_PACK`: each for themselves, slot 3 and then slot 4 the last one standing wins its round and the match
+    /// (rounds won by team, the phase holding a team past the fight's two sides) through its result to the win pose.
+    #[test]
+    fn slots_3_and_4_win_free_for_all() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        for w in [2, 3] {
+            let mut f = T4Fight::load(&root, [0, 2], [1, 1], None, Arc::default()).unwrap();
+            let mates = T4Fight::load(&root, [1, 3], [1, 1], None, Arc::default()).unwrap();
+            f.rounds_to_win = 1;
+            f.brawl(mates, vec![0, 1, 2, 3], [None; 4]);
+            for _ in 0..600 {
+                if f.phase == Phase::Fight {
+                    break;
+                }
+                f.step_brawl([Pad::default(); 4]);
+            }
+            for (a, x) in f.brawl.as_mut().unwrap().melee.actors.iter_mut().enumerate() {
+                if a != w {
+                    x.health = 0;
+                }
+            }
+            for _ in 0..60 * 20 {
+                f.step_brawl([Pad::default(); 4]);
+                let _ = (f.camera(), f.visible(0), f.visible(1));
+            }
+            assert_eq!(f.phase, Phase::Won(w), "slot {}", w + 1);
+            let mut wins = vec![0; 4];
+            wins[w] = 1;
+            assert_eq!(f.brawl.as_ref().unwrap().wins, wins);
+        }
     }
 }
