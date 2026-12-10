@@ -309,6 +309,7 @@ impl T4Fight {
         let off = [[1000.0, 0.0], [-1000.0, 0.0], [0.0, -1000.0]][(f.players.len() - 1).min(2)];
         let at = [lead.root[0] + off[0] * c + off[1] * s, lead.root[1] - off[0] * s + off[1] * c];
         let mut p = Fighter::new(&l, at, lead.facing, false);
+        p.walls_of(lead);
         p.health = self.max_health;
         let m = &mut f.melee;
         m.actors.push(p);
@@ -324,12 +325,43 @@ impl T4Fight {
         }
     }
 
-    /// The stage's boss placed at once (`--boss`: its script's event 3, the soldiers before it skipped).
+    /// The stage's boss placed at once (`--boss`, a test's: its script's event 3, the players 2.5 m before it with the
+    /// timer full, the soldiers before it skipped).
     pub fn force_boss(&mut self) {
         let Some(mut f) = self.force.take() else { return };
         let stage = f.stage.clone();
         if let Some(e) = stage.start.iter().chain(&stage.triggers).flat_map(|n| &n.subs).flat_map(|s| &s.events).find(|e| e.kind == 3) {
             self.event(&mut f, e);
+            let b = &f.melee.actors[1];
+            let (root, facing) = (b.root, b.facing);
+            // (toward its facing, else the first eighth turn round with floor at its own level 1.5 and 2.5 m out)
+            let level = |x: f32, z: f32| self.floor.as_ref().map_or(0.0, |fl| fl.under(Vec3::new(x, 0.0, z), 1.0e9));
+            let own = level(root[0], root[1]);
+            let facing = (0..8u16)
+                .map(|k| facing.wrapping_add(k * 0x2000))
+                .find(|&t| {
+                    let (s, c) = (f32::from(t) * std::f32::consts::TAU / 65536.0).dsin_cos();
+                    [1500.0, 2500.0].iter().all(|d| (level(root[0] + d * s, root[1] + d * c) - own).abs() < 300.0)
+                })
+                .unwrap_or(facing);
+            let (s, c) = (f32::from(facing) * std::f32::consts::TAU / 65536.0).dsin_cos();
+            for (k, a) in f.players.clone().into_iter().enumerate() {
+                let side = 1000.0 * k as f32 - 500.0 * (f.players.len() - 1) as f32;
+                let at = [root[0] + 2500.0 * s + side * c, root[1] + 2500.0 * c - side * s];
+                let p = &mut f.melee.actors[a];
+                p.shift([at[0] - p.root[0], at[1] - p.root[1]]);
+                p.facing = facing.wrapping_add(0x8000);
+            }
+            let p = f.at(f.lead());
+            f.look = [root[0], 0.0, root[1]];
+            f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
+            f.timer = TIME_CAP;
+            self.force_camera(&mut f);
+            // (the camera started there, as the stage's start)
+            let l = self.lists[0].clone();
+            let under = eye_floor(self.floor.as_deref(), &f.melee.fight);
+            f.melee.fight.end_event();
+            f.melee.fight.restart_camera([&l, &l], under);
         }
         self.force = Some(f);
     }
@@ -501,6 +533,8 @@ impl T4Fight {
             }
         }
         let mut s = Fighter::new(&l, [p.at[0], p.at[2]], p.facing, false);
+        // (the stage's walls hold soldiers in as the players: none, a launch threw them out of the corridors)
+        s.walls_of(&f.melee.actors[0]);
         s.health = i32::from(e.event.at(0x10));
         f.melee.actors[2 + k] = s;
         if let Some(en) = f.enemies[k].as_mut() {
@@ -753,10 +787,49 @@ impl T4Fight {
     }
 
     /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the player.
+    /// shortcut: the eye is held inside the stage's walls (OpenKumite's own: the fight camera framing a group, or a
+    /// fight along a corridor, stood behind them and showed the wall's back): the fight camera's eye, else one as far
+    /// behind the lead along the yaw, whichever the walls leave further off, the distance lost partly given back in height;
+    /// upgrade with 0x25CC18's 0x189D18 test
     pub(super) fn force_view(&self, f: &Force) -> (Vec3, Vec3, Option<f32>) {
         let g = self.floor_y(0) / crate::UNITS;
         let (place, at) = f.melee.fight.camera();
-        (Vec3::from(place) / crate::UNITS + Vec3::Y * g, Vec3::from(at) / crate::UNITS + Vec3::Y * g, None)
+        // shortcut: on an upper floor (stage 1's boss room, 8 m up) the fight camera's height stays the ground's; both
+        // points are raised to the lead's hips when over 1.5 m off; upgrade with the fight camera's floors traced
+        let lead = f.melee.actors[f.lead()].hips[1];
+        let rise = if (lead - at[1]).abs() > 1500.0 { lead - at[1] } else { 0.0 };
+        let (side, aim) = (Vec3::from(place) + Vec3::Y * rise, Vec3::from(at) + Vec3::Y * rise);
+        let dist = side.distance(aim);
+        // (each wall the aim is before and the eye behind: the eye 200 mm before where the line crosses its quad)
+        let held = |mut eye: Vec3| {
+            for (q, n) in self.walls.iter() {
+                let (n, p0) = (Vec3::from(*n), Vec3::from(q[0]));
+                let (da, de) = ((aim - p0).dot(n), (eye - p0).dot(n));
+                if da <= 0.0 || de >= 0.0 {
+                    continue;
+                }
+                let hit = aim + (eye - aim) * (da / (da - de));
+                let (lo, hi) = q.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), c| (lo.min(Vec3::from(*c)), hi.max(Vec3::from(*c))));
+                if hit.cmpge(lo - 1.0).all() && hit.cmple(hi + 1.0).all() {
+                    eye = hit + n * 200.0;
+                }
+            }
+            eye
+        };
+        let mut eye = held(side);
+        if eye.distance(aim) < dist - 1.0 {
+            // (behind the lead from its foe, else along the yaw)
+            let lead = Vec3::from(f.melee.actors[f.lead()].hips);
+            let foe = f.melee.target.get(f.lead()).and_then(|&t| f.melee.actors.get(t)).filter(|a| a.health > 0).map(|a| Vec3::from(a.hips));
+            let to = foe.map(|o| (o - lead) * Vec3::new(1.0, 0.0, 1.0)).filter(|d| d.length() > 1.0).map_or(Vec3::new(f.yaw.sin(), 0.0, f.yaw.cos()), Vec3::normalize);
+            let back = aim - to * dist + Vec3::Y * (side[1] - aim[1]);
+            let behind = held(back);
+            if behind.distance(aim) > eye.distance(aim) {
+                eye = behind;
+            }
+        }
+        let eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.4;
+        (eye / crate::UNITS + Vec3::Y * g, aim / crate::UNITS + Vec3::Y * g, None)
     }
 }
 
