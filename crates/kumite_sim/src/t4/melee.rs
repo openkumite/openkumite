@@ -142,6 +142,22 @@ impl Melee {
         self.swap_in(a, b);
     }
 
+    /// The arena's walls moved (TEKKEN FORCE's doors, 0x201D50): every actor's, their paths kept.
+    pub fn set_walls(&mut self, walls: std::sync::Arc<[super::Wall]>) {
+        self.fight.walls = walls;
+        self.stand_walls();
+    }
+
+    /// Every actor's walls the fight's, less the broken objects' (0x206D28).
+    fn stand_walls(&mut self) {
+        let n = self.actors.len();
+        for k in 0..n {
+            self.swap_in(k, k.wrapping_add(1) % n);
+            self.fight.stand_walls();
+            self.swap_in(k, k.wrapping_add(1) % n);
+        }
+    }
+
     /// The fight camera's place and look-at (mm).
     pub fn camera(&self) -> ([f32; 3], [f32; 3]) {
         (self.fight.cam.place, self.fight.cam.at)
@@ -305,11 +321,7 @@ impl Melee {
         let was = broken(&self.fight.breaks);
         self.fight.breaks.step();
         if broken(&self.fight.breaks) != was {
-            for k in 0..n {
-                self.swap_in(k, k.wrapping_add(1) % n);
-                self.fight.stand_walls();
-                self.swap_in(k, k.wrapping_add(1) % n);
-            }
+            self.stand_walls();
         }
         for f in &mut self.actors {
             (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);

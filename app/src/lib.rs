@@ -172,6 +172,10 @@ struct Scene {
     /// the fight's place mm, alpha).
     debris: Vec<(u32, Vec<DebrisCopy>)>,
     flying: Vec<(u32, glam::Mat4, f32)>,
+    /// TEKKEN FORCE's doors: their nodes' places from where they stand shut (node id, matrix mm) and those drawn so
+    /// (`brk`'s mesh, its matrix).
+    doors: Vec<(u32, glam::Mat4)>,
+    doors_drawn: HashMap<usize, glam::Mat4>,
     /// TEKKEN FORCE's name line: 1P's target's name and its pen (640 x 448).
     force_name: Option<(String, [f32; 2])>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
@@ -1077,6 +1081,19 @@ impl Scene {
                 *shown = None;
             }
         }
+        // (TEKKEN FORCE's doors: a still node of one moved to its place now)
+        for (&k, (id, _, still, folded)) in &self.brk {
+            let Some(&(_, m)) = self.doors.iter().find(|d| d.0 == *id) else { continue };
+            if *folded || self.doors_drawn.get(&k) == Some(&m) {
+                continue;
+            }
+            let (Some(v), Some(mesh)) = (still, self.sky.get_mut(k)) else { continue };
+            self.doors_drawn.insert(k, m);
+            let at = |p: [f32; 3]| (m.transform_point3(glam::Vec3::from(p) * 1000.0) / 1000.0).to_array();
+            let turn = |n: [f32; 4]| m.transform_vector3(glam::Vec4::from(n).truncate()).extend(n[3]).to_array();
+            let v: Vec<StaticVertex> = v.iter().map(|v| StaticVertex { pos: at(v.pos), normal: turn(v.normal), ..*v }).collect();
+            r.move_mesh(mesh, &v);
+        }
         // (the camera's turn about y: what King's clouds turn from)
         let inv = self.view_proj.inverse();
         let to = inv.project_point3(glam::Vec3::Z) - inv.project_point3(glam::Vec3::ZERO);
@@ -1152,6 +1169,14 @@ impl Scene {
                     r.move_mesh(mesh, &moved);
                 }
                 MovingKind::Fade { vertices, fade, part, shown, eased } => {
+                    // (a TEKKEN FORCE door's node: drawn again where the door stands when it moved)
+                    let door = self.brk.get(&m.mesh).and_then(|b| self.doors.iter().find(|d| d.0 == b.0)).map(|d| d.1);
+                    if let Some(d) = door.filter(|d| self.doors_drawn.get(&m.mesh) != Some(d)) {
+                        self.doors_drawn.insert(m.mesh, d);
+                        *shown = None;
+                    }
+                    let door = door.unwrap_or(glam::Mat4::IDENTITY);
+                    let at = |p: [f32; 3]| (door.transform_point3(glam::Vec3::from(p) * 1000.0) / 1000.0).to_array();
                     // (0x181D6C: +0x74 eased 0.1 a step toward the factor, unless the distance fade gave it)
                     // shortcut: a camera cut (0x2C73E0 + 0x1E0) does not take it at once; upgrade with the cameras' cuts
                     let (target, instant) = fade.at(self.eye, to, self.view_proj, &self.fighters);
@@ -1173,8 +1198,8 @@ impl Scene {
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| match *part {
                             _ if gone => StaticVertex { pos: [0.0; 3], ..*v },
-                            2 => StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * k], ..*v },
-                            _ => StaticVertex { color: v.color.map(|c| c * k), ..*v },
+                            2 => StaticVertex { pos: at(v.pos), color: [v.color[0], v.color[1], v.color[2], v.color[3] * k], ..*v },
+                            _ => StaticVertex { pos: at(v.pos), color: v.color.map(|c| c * k), ..*v },
                         })
                         .collect();
                     r.move_mesh(mesh, &moved);
@@ -1899,6 +1924,8 @@ impl App {
             debris: vec![],
             force_name: None,
             flying: vec![],
+            doors: vec![],
+            doors_drawn: HashMap::new(),
             channels: vec![],
             frame: 0,
             ko: None,
@@ -7849,6 +7876,7 @@ impl App {
                     });
                     // (Force's items: their models where they lie, turned, blinking their last 120 frames: 0x25DEC8)
                     if let Some(f) = run.fight.force.as_deref() {
+                        s.doors = (f.stage.objects.iter().zip(&f.doors)).flat_map(|(o, d)| o.nodes.iter().map(move |&n| (n, d.place(o)))).collect();
                         s.broken.extend(FORCE_ITEM_NODES);
                         s.flying.extend(f.items.iter().filter(|it| it.left == 0 || it.left > 120 || it.left % 2 == 1).map(|it| {
                             // (raised its kind's height over the floor, 0x2DD178; stage 3's BONUS at 0.8)

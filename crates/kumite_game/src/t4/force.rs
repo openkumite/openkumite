@@ -10,9 +10,12 @@
 //! the records, drawn as more pairs; the camera and the triggers follow the first player standing, the stage is lost
 //! once all are down.
 //!
-//! shortcut: the items (event 4) lie where they fall, unthrown (0x25DB40's bounce); the stage objects (events 5, 6, 11,
-//! 12, 20, 24: doors and lifts), events 14, 17, 18, 22, 23 and conditions 5 and 7 are left out (5 and 7 never hold).
-//! Upgrade with their decoding.
+//! The stage's doors ([`Object`]): shut at the start, opened (event 5) and closed (event 6) by the script, each moving
+//! over its motion's frames with its nodes and its walls (0x202158, 0x201D50).
+//!
+//! shortcut: the items (event 4) lie where they fall, unthrown (0x25DB40's bounce); the doors' sound (SE 0x110C /
+//! 0x110D of the stage's bank, not converted), the breakable barriers' events 11, 12, 20, 24 and condition 5 (stage 2),
+//! events 14, 17, 18, 22, 23 and condition 7 are left out (5 and 7 never hold). Upgrade with their decoding.
 
 use super::*;
 use kumite_sim::detmath::DetMath;
@@ -46,6 +49,55 @@ pub struct Stage {
     pub points: Vec<Point>,
     pub start: Vec<List>,
     pub triggers: Vec<List>,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+}
+
+/// A moving object (MHO's 0x80-byte objects, 0x20A730; src/force.rs `objects`): its id (events 5 / 6 name it), its
+/// quads in the walls (`t4_quads` indices, placed shut), the nodes moving with it, its motions (opening, closing) and the
+/// pivot a turn is about.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Object {
+    pub id: i16,
+    pub quads: Vec<usize>,
+    pub nodes: Vec<u32>,
+    pub open: Option<Motion>,
+    pub close: Option<Motion>,
+    pub pivot: [f32; 3],
+}
+
+/// A motion (0x311AB0's: mm, radians about x, y, z), over `frames`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct Motion {
+    #[serde(rename = "move")]
+    pub shift: [f32; 3],
+    pub turn: [f32; 3],
+    pub frames: i16,
+}
+
+/// An object as it stands (its record's +0x5C bit 0, +0x5D, its motion's +0x28, +0x2A): state 0 opening, 1 closing, 2
+/// open, 3 shut, from its shut place moved by `shift` and turned `turn` about y round its pivot.
+#[derive(Clone, Debug, Default)]
+pub struct Door {
+    pub state: u8,
+    left: i16,
+    pub shift: [f32; 3],
+    pub turn: f32,
+}
+
+impl Door {
+    /// Its place from its shut one (mm; for drawing its nodes).
+    pub fn place(&self, o: &Object) -> glam::Mat4 {
+        let p = Vec3::from(o.pivot);
+        glam::Mat4::from_translation(p) * glam::Mat4::from_rotation_y(self.turn) * glam::Mat4::from_translation(Vec3::from(self.shift) - p)
+    }
+
+    /// Point `q` of its shut place where it stands now (the same as [`Door::place`], by `detmath`).
+    fn at(&self, o: &Object, q: [f32; 3], w: f32) -> [f32; 3] {
+        let (s, c) = self.turn.dsin_cos();
+        let d = [q[0] + w * (self.shift[0] - o.pivot[0]), q[1] + w * self.shift[1], q[2] + w * (self.shift[2] - o.pivot[2])];
+        [c * d[0] + s * d[2] + w * o.pivot[0], d[1], c * d[2] - s * d[0] + w * o.pivot[2]]
+    }
 }
 
 /// A trigger area: the rectangle of half sizes `half` (x, z) about `at`, turned by `angle` (radians).
@@ -167,6 +219,11 @@ pub struct Force {
     pub popups: Vec<String>,
     /// The players' actors: 1P's 0, then 2P..4P's as they join (OpenKumite's own co-op, after the records).
     pub players: Vec<usize>,
+    /// Each [`Stage::objects`]' state, the closes waiting (FM+0x1DE8: id, frames + 1; four at most) and the walls with
+    /// every door shut.
+    pub doors: Vec<Door>,
+    closing: Vec<(i16, u16)>,
+    shut: Arc<[kumite_sim::t4::Wall]>,
 }
 
 /// Is `p` (x, z) in area `a`?
@@ -223,6 +280,16 @@ impl Force {
         self.players.iter().copied().find(|&a| self.melee.actors.get(a).is_some_and(|f| f.health > 0)).unwrap_or(0)
     }
 
+    /// Object `id` asked to open (0) or close (1) (+0x5D; 0x201B48's table: a shut one opens, an open one closes).
+    fn door_to(&mut self, id: i16, to: u8) {
+        let Some(k) = self.stage.objects.iter().position(|o| o.id == id) else { return };
+        let (Some(o), Some(d)) = (self.stage.objects.get(k), self.doors.get_mut(k)) else { return };
+        let (from, motion) = if to == 0 { (3, o.open) } else { (2, o.close) };
+        if d.state == from {
+            (d.state, d.left) = (to, motion.map_or(0, |m| m.frames));
+        }
+    }
+
     fn living(&self) -> usize {
         self.enemies.iter().flatten().filter(|e| e.placed && !e.dead).count()
     }
@@ -252,6 +319,7 @@ impl T4Fight {
         (melee.fight.rand, melee.free) = (rand, true);
         let left = [&stage.start, &stage.triggers].map(|ls| ls.iter().map(|n| n.subs.iter().map(|s| if s.times == 0 { u16::MAX } else { s.times }).collect()).collect());
         let n = pairs.len();
+        let doors = vec![Door { state: 3, ..Door::default() }; stage.objects.len()];
         let mut f = Force {
             stage: Arc::new(stage),
             kinds,
@@ -278,7 +346,11 @@ impl T4Fight {
             over: None,
             popups: vec![],
             players: vec![0],
+            doors,
+            closing: vec![],
+            shut: self.walls.clone(),
         };
+        self.door_walls(&mut f);
         self.script(&mut f, 0);
         let p = f.at(0);
         f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
@@ -510,6 +582,15 @@ impl T4Fight {
                 }
             }
             16 => f.flags[usize::from(e.at(4)) % 5] = e.at(6),
+            // (object +4 asked to open, or to close: at once, or +6 frames on (FM+0x1DE8's four))
+            5 | 6 => {
+                let id = e.at(4) as i16;
+                match (e.kind, e.at(6)) {
+                    (6, wait @ 1..) if f.closing.len() < 4 => f.closing.push((id, wait + 1)),
+                    (6, 1..) => {}
+                    (kind, _) => f.door_to(id, (kind - 5) as u8),
+                }
+            }
             _ => {}
         }
     }
@@ -636,6 +717,7 @@ impl T4Fight {
             self.force_records(&mut f);
             self.script(&mut f, 1);
             self.force_items(&mut f);
+            self.force_doors(&mut f);
             f.timer = f.timer.saturating_sub(1);
             (f.frames, f.since_kill) = (f.frames + 1, f.since_kill + 1);
             // (co-op: over once every player is down, each down until the stage's end)
@@ -756,6 +838,67 @@ impl T4Fight {
         f.items = kept;
     }
 
+    /// The objects' frame (FM+0x1DE8's closes counted down; 0x202158, 0x201D50): each one moving takes its motion's
+    /// share of a frame, at its last frame opening ends open (its walls off: +0x5C bit 0) and closing shut; the walls
+    /// placed again when one moved.
+    fn force_doors(&mut self, f: &mut Force) {
+        let mut due = vec![];
+        f.closing.retain_mut(|(id, n)| {
+            *n -= 1;
+            (*n != 1) || {
+                due.push(*id);
+                false
+            }
+        });
+        for id in due {
+            f.door_to(id, 1);
+        }
+        let mut moved = false;
+        for (o, d) in f.stage.objects.iter().zip(&mut f.doors) {
+            let Some(m) = (match d.state {
+                0 => o.open,
+                1 => o.close,
+                _ => None,
+            }) else {
+                continue;
+            };
+            if d.left <= 0 {
+                continue;
+            }
+            let n = f32::from(m.frames);
+            d.shift.iter_mut().zip(m.shift).for_each(|(s, m)| *s += m / n);
+            // (the turns about y: no other in the data)
+            d.turn += m.turn[1] / n;
+            d.left -= 1;
+            if d.left == 0 {
+                d.state += 2;
+            }
+            moved = true;
+        }
+        if moved {
+            self.door_walls(f);
+        }
+    }
+
+    /// The walls with the objects where they stand, an open one's quads without a normal (no wall test takes them).
+    /// shortcut: stage 2's objects, without motions, are its barriers that wall hits break once event 12 lets them
+    /// (event 11 at once, 20 not, 24 builds one again, condition 5 its end): they stand open; upgrade with the breakable
+    /// objects' pause (POS runtime +0x1D, +0x1E) in kumite_sim::breaks.
+    fn door_walls(&mut self, f: &mut Force) {
+        let mut walls = f.shut.to_vec();
+        for (o, d) in f.stage.objects.iter().zip(&f.doors) {
+            for &q in &o.quads {
+                if let Some(w) = walls.get_mut(q) {
+                    w.0 = w.0.map(|c| d.at(o, c, 1.0));
+                    w.1 = if d.state == 2 || (o.open.is_none() && o.close.is_none()) { [0.0; 3] } else { d.at(o, w.1, 0.0) };
+                }
+            }
+        }
+        let walls: Arc<[kumite_sim::t4::Wall]> = walls.into();
+        self.walls = walls.clone();
+        f.melee.set_walls(walls);
+    }
+
     /// The camera (0x25CC18): its yaw turned toward the look point (at most [`TURN`] a frame), the fight camera on the
     /// player and a point that far along the yaw.
     fn force_camera(&mut self, f: &mut Force) {
@@ -860,7 +1003,16 @@ impl T4Fight {
                 eye = behind;
             }
         }
-        let eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.4;
+        let mut eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.4;
+        // (OpenKumite's own: a body at the eye (co-op's players, a soldier the eye was held behind) has it over its head:
+        // 1.6 m over the hips within 600 mm across, none from 1200 mm)
+        for b in f.melee.actors.iter().filter(|b| b.hips[0] < PARKED - 1000.0) {
+            let d = flat2(b.hips[0] - eye.x, b.hips[2] - eye.z).sqrt();
+            let over = b.hips[1] + 1600.0 * (1.0 - ((d - 600.0) / 600.0).clamp(0.0, 1.0));
+            if d < 1200.0 && eye.y < over {
+                eye.y = over;
+            }
+        }
         (eye / crate::UNITS, aim / crate::UNITS, None)
     }
 }
@@ -934,6 +1086,108 @@ mod tests {
             assert!(hips > 7.0, "the lead off the boss room's floor at frame {k}: {hips}");
             assert!((aim.y - hips).abs() < 1.5 && eye.y > g.ground / crate::UNITS, "frame {k}: eye {eye}, aim {aim}, hips {hips}");
         }
+    }
+
+    /// `OK_T4_PACK=… cargo test --release eye_out_of_bodies`: four CPU players on stage 1 (the test video's 1:42): the
+    /// eye is never inside a body: none drawn has its hips within 600 mm of the eye across and the eye under its head
+    /// (hips + 800 mm).
+    #[test]
+    fn eye_out_of_bodies() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        let (stage, kinds) = Force::load(&root, 12).unwrap();
+        f.force(stage, kinds);
+        f.force_seat(0);
+        for id in [3, 6, 9] {
+            let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
+            f.force_join(c, l, true);
+        }
+        let mut inside = vec![];
+        for frame in 0..60 * 60 {
+            f.step_force(&[Pad::default(); 4]);
+            let g = f.force.as_ref().unwrap();
+            let (eye, _, _) = f.force_view(g);
+            let eye = eye * crate::UNITS;
+            for (a, b) in g.melee.actors.iter().enumerate().filter(|(a, b)| b.hips[0] < PARKED - 1000.0 && (*a != 1 || g.boss)) {
+                if flat2(b.hips[0] - eye.x, b.hips[2] - eye.z) < 600.0 * 600.0 && eye.y < b.hips[1] + 800.0 {
+                    inside.push((frame, a));
+                }
+            }
+            if g.over.is_some() {
+                break;
+            }
+        }
+        assert!(inside.is_empty(), "{} frames the eye in a body, first {:?}", inside.len(), inside.first());
+    }
+
+    /// `OK_T4_PACK=… cargo test --release doors_hold_until_opened`: stage 1 with the CPU playing 1P: its five doors start
+    /// shut with their quads in the walls where the drawn door stands; the script opens some (rising 6 m over 60
+    /// frames, then their quads off); and no body crosses a shut door's quads.
+    #[test]
+    fn doors_hold_until_opened() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
+        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        let (stage, kinds) = Force::load(&root, 12).unwrap();
+        f.force(stage, kinds);
+        f.force_seat(0);
+        let g = f.force.as_ref().unwrap();
+        assert_eq!(g.stage.objects.iter().map(|o| o.id).collect::<Vec<_>>(), [101, 102, 103, 104, 105]);
+        assert!(g.doors.iter().all(|d| d.state == 3));
+        // (door 101's quads stand by its place, 24 455, 19 185)
+        let q = g.stage.objects[0].quads[0];
+        assert!((f.walls[q].0[0][0] - 24_455.0).abs() < 3000.0 && (f.walls[q].0[0][2] - 19_185.0).abs() < 3000.0, "{:?}", f.walls[q]);
+        let (mut opened, mut rise) = (vec![], 0.0f32);
+        let mut was: Vec<[f32; 3]> = f.force.as_ref().unwrap().melee.actors.iter().map(|a| a.hips).collect();
+        for frame in 0..60 * 300 {
+            f.step_force(&[Pad::default()]);
+            // (1P kept up, so the CPU gets through the rooms)
+            f.force.as_mut().unwrap().melee.actors[0].health = 165;
+            let g = f.force.as_ref().unwrap();
+            for (k, (o, d)) in g.stage.objects.iter().zip(&g.doors).enumerate() {
+                if d.state == 2 && !opened.contains(&k) {
+                    opened.push(k);
+                    rise = rise.max(d.shift[1]);
+                    assert!(o.quads.iter().all(|&q| f.walls[q].1 == [0.0; 3]), "door {} open with its walls on", o.id);
+                }
+                if d.state != 3 {
+                    continue;
+                }
+                // (each body's hips' path this frame against the shut door's quads, at the wall test's height)
+                for (a, now) in g.melee.actors.iter().map(|a| a.hips).enumerate() {
+                    let then = was.get(a).copied().unwrap_or(now);
+                    if flat2(now[0] - then[0], now[2] - then[2]) > 1000.0 * 1000.0 {
+                        continue;
+                    }
+                    for &q in &o.quads {
+                        let (c, n) = f.walls[q];
+                        let side = |p: [f32; 3]| (p[0] - c[0][0]) * n[0] + (p[2] - c[0][2]) * n[2];
+                        let (lo, hi) = c.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[2])], [h[0].max(p[0]), h[1].max(p[2])]));
+                        let within = now[0] >= lo[0] - 1.0 && now[0] <= hi[0] + 1.0 && now[2] >= lo[1] - 1.0 && now[2] <= hi[1] + 1.0;
+                        assert!(!(within && side(then) > 0.0 && side(now) < 0.0), "frame {frame}: actor {a} through door {}'s quad {q}", o.id);
+                    }
+                }
+            }
+            was = g.melee.actors.iter().map(|a| a.hips).collect();
+            if g.over.is_some() {
+                break;
+            }
+        }
+        assert!(!opened.is_empty(), "no door opened");
+        assert!((rise - 6000.0).abs() < 1.0, "door rose {rise}");
     }
 
     /// `OK_T4_PACK=… cargo test --release coop_four`: 1P idle and 2P..4P the CPU's on stage 1, twice the same; all four
