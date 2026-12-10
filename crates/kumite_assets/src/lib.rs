@@ -1283,9 +1283,12 @@ impl Stage {
                 // (Tekken 4's vertex colours are (v / 128)^2.2, three.js multiplying linear texels: the arena is drawn on
                 // the frame's sRGB bytes (`sky_floor_depth`, Camera::gamma), the GS's v / 128)
                 let gamma = |c: f32| if t4 { c.max(0.0).powf(1.0 / 2.2) } else { c };
+                // (Tekken 4's node scale, `ps2_envscale`: its VU1 program reflects about the normal as its node turns and
+                // scales it, unnormalised)
+                let env_scale = extras["ps2_envscale"].as_f64().unwrap_or(1.0) as f32;
                 let normals: Vec<[f32; 4]> = match r.read_normals().filter(|_| env > 0.0) {
                     // (Tekken 4's turned with their node)
-                    Some(n) if t4 => n.map(|n| xf.transform_vector3(Vec3::from(n)).normalize_or_zero().extend(w).to_array()).collect(),
+                    Some(n) if t4 => n.map(|n| (xf.transform_vector3(Vec3::from(n)).normalize_or_zero() * env_scale).extend(w).to_array()).collect(),
                     Some(n) => n.map(|n| [n[0], n[1], n[2], w]).collect(),
                     None => vec![[0.0, 0.0, 0.0, w]; pos.len()],
                 };

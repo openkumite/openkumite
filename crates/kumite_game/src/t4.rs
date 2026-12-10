@@ -315,7 +315,7 @@ pub struct T4Fight {
 /// put back over that, [`T4Fight::camera`]; the PS2's are both the arena's), `was` kept where there is none.
 fn eye_floor<'a>(floor: Option<&'a kumite_sim::Floor>, f: &Fight) -> impl Fn([f32; 3], f32) -> f32 + 'a {
     let g = f.p.iter().map(|p| floor.map_or(0.0, |fl| fl.under(Vec3::new(p.hips[0], 0.0, p.hips[2]), 0.0))).fold(f32::INFINITY, f32::min);
-    move |p, was| floor.map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
+    move |p, was| floor.map_or(was, |fl| fl.eye(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
 }
 
 /// A PCSX2 practice state's places (`--start`, the fight's frame): P1's root, facing (65536 a turn) and its stance's
