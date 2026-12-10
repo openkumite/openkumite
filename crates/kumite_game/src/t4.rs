@@ -1871,6 +1871,26 @@ mod tests {
         assert!(hips.distance(glb) < 1.0, "rules {hips} vs glb {glb}");
     }
 
+    /// `OK_T4_PACK=… OK_T4_CAM15=<PCSX2 log, job t4force3 #15>`: Christie's ARCADE intro as P2 (slot mode 8, her camera
+    /// 0) at her logged root and facing: the eye and look-at across the floor within 20 mm of the PS2's on 9 frames in 10
+    /// (the log's reads across a cut are off).
+    #[test]
+    fn intro_as_ps2() {
+        let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
+        let mut f = T4Fight::load(&root, [8, 8], [1, 1], None, Arc::default()).unwrap();
+        let rows: Vec<Vec<f64>> = std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let mut off = vec![];
+        // ([4] slot mode, [6] its frame, [8..14] eye / look-at, [21..25] P2's root x, y, z, facing)
+        for r in rows.iter().filter(|r| r[4] == 8.0) {
+            f.shot = Some((1, 0, Vec3::new(r[21] as f32, r[22] as f32, r[23] as f32) / crate::UNITS, r[24] as u16, r[6] as u32));
+            let (eye, at, _) = f.shot_view().unwrap();
+            let across = |p: Vec3, x: usize| glam::Vec2::new(p.x, p.z).distance(glam::Vec2::new(r[x] as f32, r[x + 2] as f32) / crate::UNITS) * crate::UNITS;
+            off.push(across(eye, 8).max(across(at, 11)));
+        }
+        off.sort_by(f32::total_cmp);
+        assert!(off.len() > 100 && off[off.len() * 9 / 10] < 20.0, "{} frames, 90th {:?}", off.len(), off.get(off.len() * 9 / 10));
+    }
+
     /// `OK_T4_PACK=<a Tekken 4 pack>`: every fighter's COMMAND LIST rows, their demonstrations played against a copy of
     /// the fighter 900 mm off (practice's dummy and camera, no K.O.: the converter's row player, the pack's `moves`; a
     /// frame without a pad after the last), enter the same moves, every row.
