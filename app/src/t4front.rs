@@ -1591,6 +1591,9 @@ impl Front {
     /// shortcut: the mode numbers of STORY BATTLE and TIME ATTACK are read from 0x1C30E8's cases, not seen in RAM;
     /// upgrade with a PCSX2 check of 0x35A51C in each mode
     pub fn cpu_level(&self, mode: Mode) -> kumite_sim::t4::cpu::Level {
+        // (the PS2's VS BATTLE needs two pads (0x30D4C8): its CPU against one, and TAG BRAWL's, are OpenKumite's; they
+        // play ARCADE's last stage at the GAME DIFFICULTY, not its first fight's, which waits 300-400 frames an attack)
+        let first = if mode == Mode::Vs { 7 } else { 0 };
         let mode = match mode {
             Mode::Demo => 1,
             Mode::Story => 4,
@@ -1602,7 +1605,7 @@ impl Front {
             Mode::Arcade | Mode::Vs => 2,
             Mode::Force => 9,
         };
-        let (difficulty, stage) = self.ladder.as_ref().map_or((self.progress.difficulty, 0), |l| l.level.unwrap_or((self.progress.difficulty, l.at)));
+        let (difficulty, stage) = self.ladder.as_ref().map_or((self.progress.difficulty, first), |l| l.level.unwrap_or((self.progress.difficulty, l.at)));
         kumite_sim::t4::cpu::Level { mode, difficulty, stage }
     }
 
@@ -5365,6 +5368,16 @@ mod tests {
         assert_eq!(l.fights.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 3]);
         f.ladder = Some(l);
         assert!(f.two_players() && !f.challenger());
+    }
+
+    #[test]
+    fn vs_and_brawl_cpu_play_arcades_last_stage() {
+        // (VS / TAG BRAWL's CPU at the GAME DIFFICULTY's stage 7; PRACTICE's stays on stage 0 as PCSX2's +0x30)
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let progress = Progress { difficulty: 3, ..Progress::default() };
+        let f = Front::load(&Path::new(&pack).join("assets"), Some(&progress)).expect("the pack's front end");
+        assert_eq!(f.cpu_level(Mode::Vs), kumite_sim::t4::cpu::Level { mode: 2, difficulty: 3, stage: 7 });
+        assert_eq!(f.cpu_level(Mode::Practice), kumite_sim::t4::cpu::Level { mode: 7, difficulty: 3, stage: 0 });
     }
 
     #[test]

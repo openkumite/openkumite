@@ -2710,6 +2710,33 @@ mod tests {
         assert!((drawn.w_axis - rules.w_axis).length() < 1.0 && (drawn.x_axis - rules.x_axis).length() < 1e-3, "the drawn head is the rules'");
         assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
     }
+
+    /// `OK_T4_PACK=<a Tekken 4 pack>`: VS against the CPU at MEDIUM (ARCADE's last stage's parameters: GAME DIFFICULTY 1,
+    /// stage 7), Steve against Steve's CPU with P1 idle for a minute of fighting: the CPU deals damage and never goes
+    /// longer without a new attack button than PCSX2's at that level (practice, both sides the CPU, 3600 frames: 248;
+    /// stage 0's, which VS played before, went 267-431 in ours)
+    #[test]
+    fn the_vs_cpu_keeps_attacking() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [16, 16], [1, 2], None, Arc::default()).unwrap();
+        f.set_cpu([false, true], Level { mode: 2, difficulty: 1, stage: 7 });
+        f.rounds_to_win = u32::MAX;
+        let (mut n, mut prev, mut since, mut gap, mut hurt) = (0, 0u16, 0u32, 0u32, 0);
+        let mut health = f.fight.p[0].health;
+        while n < 3600 {
+            f.step([Pad::default(); 2]);
+            if f.phase != Phase::Fight {
+                continue;
+            }
+            let held = f.fight.cpu.as_ref().map_or(0, |c| c.side[1].pad());
+            since = if held & !prev & 0xF0 != 0 { 0 } else { since + 1 };
+            (gap, prev, n) = (gap.max(since), held, n + 1);
+            hurt += (health - f.fight.p[0].health).max(0);
+            health = f.fight.p[0].health;
+        }
+        assert!(hurt > 0, "the CPU hits the idle player");
+        assert!(gap <= 248, "{gap} frames without an attack");
+    }
 }
 
 #[cfg(test)]
