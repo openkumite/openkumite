@@ -2591,6 +2591,12 @@ impl App {
             b.game.rounds.is_none() && b.decided() && matches!(b.phase, Phase::Result { winner } | Phase::MatchOver { winner } if !winner.is_some_and(you_lose))
         });
         let joined = self.fight.as_ref().is_some_and(|f| f.challenger.is_some());
+        // Tekken 4's music out over 120 frames (0x2238C8): a match's over its last 2 s before the front end's next screen
+        // (0x1BD18C), the select's over its VS screen (0x1E509C)
+        let t4_out = match &self.t4 {
+            Some(r) => self.t4front.is_some() && r.fight.force.is_none() && (181..=300).contains(&r.won),
+            None => self.t4front.as_ref().is_some_and(|f| f.music_out()),
+        };
         if let Some(audio) = self.audio.as_mut() {
             // Tekken 3's voices keyed off in a pause and out of a fight (0x8004B688)
             if ducked || !fighting {
@@ -2604,7 +2610,10 @@ impl App {
             if joined {
                 audio.pause_level = (0.0, if self.roster.ttt.is_some() { 1 } else { 30 });
             }
-            audio.duck(ducked || faded || called || joined);
+            if t4_out {
+                audio.pause_level = (0.0, 120);
+            }
+            audio.duck(ducked || faded || called || joined || t4_out);
             audio.pause_level = pause;
         }
         // the menus' sounds queued since the last step

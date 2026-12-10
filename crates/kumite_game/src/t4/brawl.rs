@@ -447,7 +447,7 @@ mod tests {
     use super::*;
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: two on two with the CPU in all four slots (Paul and Law against Lei and King)
-    /// plays the same twice over, frame by frame, the four land hits on the other team only, and a round ends.
+    /// plays the same twice over, frame by frame, the four land hits on the other team only, and a round ends in its time.
     #[test]
     fn two_on_two_is_deterministic() {
         let Some(p) = std::env::var_os("OK_T4_PACK") else {
@@ -461,7 +461,8 @@ mod tests {
             let level = Some(Level { mode: 2, difficulty: 2, stage: 0 });
             f.brawl(mates, vec![0, 0, 1, 1], [level; 4]);
             let (mut trace, mut hits, mut over) = (Vec::new(), Vec::new(), false);
-            for _ in 0..60 * 60 {
+            // (the round's start and its 60 s: by K.O. or TIME UP)
+            for _ in 0..60 * 65 {
                 f.step_brawl([Pad::default(); 4]);
                 let b = f.brawl.as_ref().unwrap();
                 hits.extend(b.melee.hits.iter().map(|h| (h.0, h.1)));
@@ -476,7 +477,60 @@ mod tests {
         let team = |a: usize| a / 2;
         assert!(!hits.is_empty(), "nobody landed a hit");
         assert!(hits.iter().all(|&(s, v)| team(s) != team(v)), "a hit within a team: {hits:?}");
-        assert!(over, "no round ended in a minute");
+        assert!(over, "no round ended in its time");
+    }
+
+    /// `OK_T4_PACK`: each for themselves, Julia, Bryan, Kuma and Yoshimitsu as the test video's, the four players' button
+    /// loops of its scripts: nobody with life left stays in one move 20 s. A reaction played from the wrong list is a move
+    /// without motion, down for good: struck by another than the one faced (Bryan by Yoshimitsu facing Kuma), or in a
+    /// trade read against the hitter's list as its own walk left it (Bryan and Yoshimitsu).
+    #[test]
+    fn free_for_all_nobody_stays_down() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        // (the scripts' loops: "n*k" k frames of nothing, else buttons 1-4 and f / b / u / d held a frame)
+        let loops = [
+            "n*20,1,n*8,1,n*8,2,n*35,4,n*30,1+2,n*45,d+4,n*40,3+4,n*50,2,n*8,1,n*35,u+3,n*55,1,n*8,2,n*8,4,n*40,d+1+2,n*50",
+            "n*35,2,n*8,1,n*30,3,n*8,4,n*40,d+3,n*35,1+2,n*45,u+4,n*55,1,n*8,1,n*8,1,n*40,3+4,n*50,d+2,n*40",
+            "n*25,1,n*8,2,n*40,d+4,n*35,3,n*8,3,n*45,f+2,n*40,1+4,n*50,2,n*8,2,n*35,d+1,n*45,4,n*8,4,n*50",
+            "n*30,3,n*30,1,n*8,2,n*8,1,n*40,b+1,n*45,2+3,n*50,d+3,n*35,1,n*8,1,n*8,2,n*45,u+1+2,n*55",
+        ];
+        let pads: Vec<Vec<Pad>> = loops
+            .iter()
+            .map(|l| {
+                l.split(',')
+                    .flat_map(|t| match t.strip_prefix("n*") {
+                        Some(k) => vec![Pad::default(); k.parse().unwrap()],
+                        None => vec![t.split('+').fold(Pad::default(), |p, k| match k {
+                            "f" => Pad { right: true, ..p },
+                            "b" => Pad { left: true, ..p },
+                            "u" => Pad { up: true, ..p },
+                            "d" => Pad { down: true, ..p },
+                            b => Pad { buttons: p.buttons | 1 << (b.parse::<u8>().unwrap() - 1), ..p },
+                        })],
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut f = T4Fight::load(&root, [10, 11], [1, 1], None, Arc::default()).unwrap();
+        let mates = T4Fight::load(&root, [12, 4], [1, 1], None, Arc::default()).unwrap();
+        f.brawl(mates, vec![0, 1, 2, 3], [None; 4]);
+        let mut held = [(0, 0); 4];
+        for i in 0..60 * 60 * 6 {
+            f.step_brawl(std::array::from_fn(|a| pads[a][i % pads[a].len()]));
+            if f.match_won() {
+                break;
+            }
+            let b = f.brawl.as_ref().unwrap();
+            for (a, x) in b.melee.actors.iter().enumerate() {
+                held[a] = if f.phase == Phase::Fight && x.health > 0 && x.mv == held[a].0 { (x.mv, held[a].1 + 1) } else { (x.mv, 0) };
+                assert!(held[a].1 < 60 * 20, "actor {a} in move {} since frame {} (round {})", x.mv, i - held[a].1, f.round);
+            }
+        }
+        assert!(f.match_won(), "no match's end in six minutes");
     }
 
     /// `OK_T4_PACK`: each for themselves, slot 3 and then slot 4 the last one standing wins its round and the match
