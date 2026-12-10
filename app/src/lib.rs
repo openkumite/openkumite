@@ -172,6 +172,8 @@ struct Scene {
     /// the fight's place mm, alpha).
     debris: Vec<(u32, Vec<DebrisCopy>)>,
     flying: Vec<(u32, glam::Mat4, f32)>,
+    /// TEKKEN FORCE's name line: 1P's target's name and its pen (640 x 448).
+    force_name: Option<(String, [f32; 2])>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -1895,6 +1897,7 @@ impl App {
             brk: HashMap::new(),
             broken: Default::default(),
             debris: vec![],
+            force_name: None,
             flying: vec![],
             channels: vec![],
             frame: 0,
@@ -7812,6 +7815,21 @@ impl App {
                 (None, Some(run)) => {
                     s.broken = run.fight.breaks().hidden().collect();
                     s.flying = run.fight.debris.pieces().collect();
+                    // (Force's name line, 0x262850: 1P's target's name (a soldier's, the boss's character's) 200 mm right of
+                    // its middle (200 mm left with 1P on the right), 100 mm up and 300 mm nearer the eye, 16 px over it)
+                    // shortcut: from the hips, not node 0xB0's place; unfaded by its distance (0x261458)
+                    s.force_name = run.fight.force.as_deref().and_then(|f| {
+                        let t = *f.melee.target.get(f.lead())?;
+                        let foe = f.melee.actors.get(t).filter(|a| a.health > 0)?;
+                        let name = match t {
+                            1 => self.t4front.as_ref()?.fighter_name(run.choice.as_ref()?.fighters[1])?.to_string(),
+                            t => f.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.name.clone(),
+                        };
+                        let side = if run.fight.on_left(0) { 0.2 } else { -0.2 };
+                        let eye = cam.view().transform_point3(glam::Vec3::from(foe.hips) / 1000.0 + s.arena) + glam::Vec3::new(side, 0.1, 0.3);
+                        let p = cam.projection(r.aspect()).project_point3(eye);
+                        (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
+                    });
                     // (Force's items: their models where they lie, turned, blinking their last 120 frames: 0x25DEC8)
                     if let Some(f) = run.fight.force.as_deref() {
                         s.broken.extend(FORCE_ITEM_NODES);
@@ -8161,6 +8179,12 @@ impl App {
                     if let Some(fo) = &f.force {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
                         (h.clock, h.force) = (fo.timer, Some((fo.score, more)));
+                        // (P2's bar: 1P's target's health, a soldier's of its full (0x2626E0 on FM+0x1DD0))
+                        h.health[1] = fo.melee.target.get(fo.lead()).and_then(|&t| {
+                            let hp = fo.melee.actors.get(t)?.health.max(0);
+                            let full = if t == 1 { f.max_health } else { i32::from(fo.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.at(0x10)) };
+                            Some(hp * f.max_health / full.max(1))
+                        }).unwrap_or(0);
                     }
                     let mut plates = r.plates;
                     // (TAG BRAWL, as Tekken 3's: two on two a team a side, its members a row each; each for themselves 1P's
@@ -8273,7 +8297,12 @@ impl App {
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
                             match &h.force {
-                                Some((score, more)) => hud::t4_force(&painter, &v, art, t4_root, doc, h, *score, more),
+                                Some((score, more)) => {
+                                    hud::t4_force(&painter, &v, art, t4_root, doc, h, *score, more);
+                                    if let (Some(f), Some((name, at))) = (self.t4front.as_ref(), self.scene.as_ref().and_then(|s| s.force_name.as_ref())) {
+                                        f.draw_force_name(&painter, &v, art, name, *at);
+                                    }
+                                }
                                 None => hud::t4(&painter, &v, art, t4_root, doc, *plates, h),
                             }
                             if let Some((p, damage, marks, lines, combo, said)) = practice {

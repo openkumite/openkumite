@@ -2084,6 +2084,16 @@ impl Front {
         force_rows(taken).enumerate().filter(|&(row, _)| frame / 60 > 3 + row as u32).map(|(row, (kind, _))| (kind as u16, row)).collect()
     }
 
+    /// TEKKEN FORCE's name line (0x262850): `name` in the help font from the pen at `at` (640 x 448).
+    pub fn draw_force_name(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, name: &str, at: [f32; 2]) {
+        font_text(painter, v, art, &self.a.root, &self.a.font, name, (at[0], at[1]), 1.0, |_, _, _| 0.0);
+    }
+
+    /// Fighter `fighter`'s name (the roster's), if one of the roster's.
+    pub fn fighter_name(&self, fighter: usize) -> Option<&'static str> {
+        ROSTER.get(self.fighters.iter().position(|&f| f == Some(fighter))?).copied()
+    }
+
     /// The score TEKKEN FORCE's stage starts from and the players in (co-op).
     pub fn force_carry(&self) -> (u32, usize) {
         self.force.as_ref().map_or((0, 1), |r| (r.score, r.players))
