@@ -2777,6 +2777,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumite_doa2"
+version = "0.7.7"
+dependencies = [
+ "anyhow",
+ "kumite_fs",
+ "serde_json",
+]
+
+[[package]]
 name = "kumite_fs"
 version = "0.7.7"
 dependencies = [

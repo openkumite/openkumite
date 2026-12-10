@@ -1,0 +1,67 @@
+//! Dead or Alive 2 Hardcore's own rules, separate from the Tekken and Virtua Fighter games', from the pack
+//! ok_doa2_converter writes (kind [`KIND`], its `src/pack.rs`). Pure: no drawing, no sound, no clock.
+//! So far the pack and a fight's setup; the rules come with the fight data (the work's PLAN.md phases 3-5).
+
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// The pack's kind (its folder under packs/, its manifest's "pack"): ok_doa2_converter's `pack::KIND`.
+pub const KIND: &str = "doa2";
+/// The pack format this engine reads: ok_doa2_converter's `pack::FORMAT`.
+pub const FORMAT: i64 = 1;
+
+/// The pack's manifest (its game root's parent holds it; a folder given as the assets may hold it itself).
+pub fn manifest(root: &Path) -> Result<Value> {
+    let at = [root.join("manifest.json"), root.join("../manifest.json")];
+    let bytes = at.iter().find_map(|p| kumite_fs::read(p).ok()).context("the Dead or Alive 2 pack has no manifest.json")?;
+    let m: Value = serde_json::from_slice(&bytes).context("manifest.json: not JSON")?;
+    if m["pack"] != KIND {
+        bail!("manifest.json is not a Dead or Alive 2 pack's");
+    }
+    Ok(m)
+}
+
+/// A fight's setup: the two costumes' and the stage's models.
+#[derive(Debug)]
+pub struct Setup {
+    pub fighters: [PathBuf; 2],
+    pub stage: PathBuf,
+}
+
+/// A fight of costumes `ids` (`kas00`, `aya01`, ...: the manifest's "fighters") on stage `stage` (`stage05`, ...), from
+/// the pack's game root `root`.
+pub fn setup(root: &Path, ids: [&str; 2], stage: &str) -> Result<Setup> {
+    let m = manifest(root)?;
+    let has = |list: &str, id: &str| m[list].as_array().is_some_and(|v| v.iter().any(|x| x == id));
+    for id in ids {
+        if !has("fighters", id) {
+            bail!("no costume {id} in the Dead or Alive 2 pack");
+        }
+    }
+    if !has("stages", stage) {
+        bail!("no stage {stage} in the Dead or Alive 2 pack");
+    }
+    Ok(Setup { fighters: ids.map(|id| root.join(format!("models/char/{id}.glb"))), stage: root.join(format!("models/stage/{stage}.glb")) })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests: a failure stops them
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fight_needs_its_costumes_and_stage_in_the_pack() {
+        let dir = std::env::temp_dir().join(format!("kumite_doa2_setup_{}", std::process::id()));
+        let root = dir.join("assets");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":["kas00","aya00"],"stages":["stage05"]}"#).unwrap();
+        let s = setup(&root, ["kas00", "aya00"], "stage05").unwrap();
+        assert_eq!(s.stage, root.join("models/stage/stage05.glb"));
+        assert!(setup(&root, ["kas00", "zac00"], "stage05").is_err());
+        assert!(setup(&root, ["kas00", "aya00"], "stage99").is_err());
+        std::fs::write(dir.join("manifest.json"), r#"{"pack":"vf4","format":1}"#).unwrap();
+        assert!(manifest(&root).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
