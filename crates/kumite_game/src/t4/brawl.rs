@@ -148,8 +148,8 @@ impl T4Fight {
         move |p: [f32; 3], was: f32| fl.as_deref().map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
     }
 
-    /// The fight camera's eye and aim (m) on the floor under its pair, in its own field of view: the eye drawn back along
-    /// its line till all four are in the picture (a body's width and height about each one's hips), or in toward the
+    /// The melee's group camera's eye and aim (m) on the floor under its pair, in the fight's field of view: the eye drawn
+    /// back along its line till the living are in the picture (a body's width and height about each one's hips), or in toward the
     /// look-at where it stands off the arena, and only where [`eye_fits`] (a wider view or an eye past those places
     /// shows what Tekken 4's own camera never does: Jungle's water cut by its fades, its bank's floor layers).
     pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3) {
@@ -175,7 +175,7 @@ impl T4Fight {
             let f = (at - e).normalize_or_zero();
             let r = f.cross(Vec3::Y).normalize_or_zero();
             let u = r.cross(f);
-            b.melee.actors.iter().all(|a| {
+            b.melee.actors.iter().filter(|a| a.health > 0).all(|a| {
                 let v = Vec3::from(a.hips) - e;
                 let z = v.dot(f);
                 z > BODY && (v.dot(r).abs() + BODY) / z <= tan_h && (v.dot(u).abs() + HEIGHT) / z <= tan_v
@@ -574,6 +574,98 @@ mod tests {
             let mut wins = vec![0; 4];
             wins[w] = 1;
             assert_eq!(f.brawl.as_ref().unwrap().wins, wins);
+        }
+    }
+
+    /// Arena `k` of the pack at `root`: its floor (with the camera polygons), walls and start area, as the app sets them.
+    fn on_arena(root: &Path, k: usize, ids: [[usize; 2]; 2], teams: Vec<usize>) -> T4Fight {
+        let st = kumite_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
+        let units = |t: &Vec<[Vec3; 3]>| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = Arc::new(kumite_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) });
+        let walls: Arc<[kumite_sim::t4::Wall]> = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
+        let m: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("../manifest.json")).unwrap()).unwrap();
+        let e = m["stages"].as_array().unwrap().iter().find(|s| s["id"] == k).unwrap();
+        let area = e["areas"][e["start"].as_u64().unwrap() as usize].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect::<Vec<_>>();
+        let load = |ids| T4Fight::load(root, ids, [1, 1], Some(floor.clone()), Arc::default()).unwrap();
+        let mut f = load(ids[0]);
+        let mut mates = load(ids[1]);
+        for f in [&mut f, &mut mates] {
+            f.set_walls(walls.clone());
+            f.set_stage(k);
+            f.set_area(area.clone().try_into().unwrap());
+        }
+        let level = Some(Level { mode: 2, difficulty: 2, stage: 0 });
+        f.brawl(mates, teams, [level; 4]);
+        f
+    }
+
+    /// The fight's camera over a CPU match (fight frames only): the most it turns in a frame and in a second (degrees,
+    /// past the cuts: over 90 degrees in a frame), the cuts, the most the aim's speed changes in a frame (mm) and the
+    /// share of frames some living fighter's hips (a body about them) leave the picture.
+    fn camera_turns(f: &mut T4Fight) -> (f32, f32, u32, f32, f32) {
+        let (mut yaws, mut aims, mut out, mut n) = (Vec::<f32>::new(), Vec::<Vec3>::new(), 0, 0);
+        let (mut frame, mut second, mut cuts, mut jerk) = (0.0f32, 0.0f32, 0, 0.0f32);
+        for _ in 0..60 * 60 * 4 {
+            f.step_brawl([Pad::default(); 4]);
+            if f.match_won() {
+                break;
+            }
+            if f.phase != Phase::Fight {
+                (yaws, aims) = (Vec::new(), Vec::new());
+                continue;
+            }
+            let (e, t, _) = f.camera();
+            let yaw = (e.x - t.x).atan2(e.z - t.z).to_degrees();
+            if let Some(&y) = yaws.last() {
+                let d = (yaw - y + 540.0).rem_euclid(360.0) - 180.0;
+                if d.abs() > 90.0 {
+                    cuts += 1;
+                    (yaws, aims) = (Vec::new(), Vec::new());
+                } else {
+                    frame = frame.max(d.abs());
+                }
+            }
+            yaws.push(yaw);
+            if yaws.len() > 60 {
+                second = second.max(yaws.windows(2).rev().take(60).map(|w| ((w[1] - w[0] + 540.0).rem_euclid(360.0) - 180.0).abs()).sum::<f32>());
+            }
+            aims.push(t * crate::UNITS);
+            if let [.., a, b, c] = aims[..] {
+                jerk = jerk.max((c - 2.0 * b + a).length());
+            }
+            let fw = (t - e).normalize();
+            let r = fw.cross(Vec3::Y).normalize();
+            let u = r.cross(fw);
+            let (tan_v, tan_h) = (224.0 / 640.4927, 320.0 / 686.2427);
+            let b = f.brawl.as_ref().unwrap();
+            n += 1;
+            out += u32::from(b.melee.actors.iter().filter(|a| a.health > 0).any(|a| {
+                let v = Vec3::from(a.hips) / crate::UNITS - e;
+                let z = v.dot(fw);
+                z <= 0.0 || v.dot(r).abs() / z > tan_h || v.dot(u).abs() / z > tan_v
+            }));
+        }
+        (frame, second, cuts, jerk, out as f32 / n.max(1) as f32)
+    }
+
+    /// `OK_T4_PACK`: CPU matches of two on two and each for themselves on five arenas: the camera turns at most 1 degree
+    /// a frame and 50 a second (the last two's, or off the camera polygons; 6 among more), cuts at most twice a match and
+    /// keeps the living in the picture 95% of the time (the camera that framed the two furthest apart swung 4-90 degrees
+    /// a frame with every new pair, up to 200 a second, and cut 17-32 times on Jungle and Laboratory).
+    #[test]
+    fn brawl_camera_holds_its_side() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        for (k, ids) in [(0, [[0, 2], [1, 3]]), (3, [[5, 6], [7, 8]]), (5, [[10, 11], [12, 4]]), (6, [[13, 14], [15, 9]]), (7, [[16, 17], [18, 2]])] {
+            for teams in [vec![0, 0, 1, 1], vec![0, 1, 2, 3]] {
+                let mut f = on_arena(&root, k, ids, teams.clone());
+                let (frame, second, cuts, jerk, out) = camera_turns(&mut f);
+                eprintln!("arena {k} teams {teams:?}: most {frame:.2} deg a frame, {second:.1} a second, {cuts} cuts, aim jerk {jerk:.1} mm, {:.1}% out", out * 100.0);
+                assert!(frame <= 1.0 && second <= 50.0 && cuts <= 2 && out <= 0.05, "arena {k} teams {teams:?}");
+            }
         }
     }
 }
