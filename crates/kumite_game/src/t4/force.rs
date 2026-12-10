@@ -540,7 +540,17 @@ impl T4Fight {
         if f.over.is_none() {
             let lists: Vec<Arc<MoveList>> = (0..n).map(|a| Self::force_list(&f, self, a)).collect();
             let own: Vec<&MoveList> = lists.iter().map(|l| &**l).collect();
-            let lent = |i: usize, _j: usize| -> &MoveList { own[i] };
+            // (one playing its foe's list after a throw (+0xB8): that list lent, as TAG BRAWL's, so its own moves take it
+            // home and it turns to its next foe again)
+            // shortcut: built from the frame's start, so a throw's first frame plays the own list; upgrade if a
+            // throw's start shows it
+            let borrowed: Vec<Option<MoveList>> = (0..n)
+                .map(|i| {
+                    let j = f.melee.facing(i);
+                    (f.melee.actors[i].borrowed && lists[i].character != lists[j].character).then(|| lists[j].lent(lists[i].clone()))
+                })
+                .collect();
+            let lent = |i: usize, _j: usize| -> &MoveList { borrowed.get(i).and_then(Option::as_ref).unwrap_or(own[i]) };
             let pads: Vec<Pad> = (0..n).map(|a| f.players.iter().position(|&p| p == a).and_then(|j| pads.get(j).copied()).unwrap_or_default()).collect();
             for a in (1..n).filter(|a| !f.players.contains(a)) {
                 if !f.melee.standing(a) {
@@ -548,6 +558,22 @@ impl T4Fight {
                 }
             }
             f.melee.cpu_control = true;
+            // (before the boss, its slot stands in for the game's phantom foe (FM+0x7E0, 0x25CCF0): at the camera's
+            // point 1500 mm along the yaw, standing while no soldier stands within 3000 mm, so a player faces and walks
+            // on toward it rather than toward the fallen)
+            if !f.boss {
+                let p = f.melee.actors[f.lead()].hips;
+                let near = (2..f.melee.actors.len()).any(|k| {
+                    f.melee.standing(k) && {
+                        let q = f.melee.actors[k].hips;
+                        flat2(q[0] - p[0], q[2] - p[2]) < 3000.0 * 3000.0
+                    }
+                });
+                let to = [p[0] + f.yaw.dsin() * 1500.0, p[2] + f.yaw.dcos() * 1500.0];
+                let b = &mut f.melee.actors[1];
+                b.shift([to[0] - b.hips[0], to[1] - b.hips[2]]);
+                b.health = i32::from(!near);
+            }
             f.melee.step(&own, &lent, &pads);
             // (co-op, OpenKumite's own: no living player strays further than [`COOP_LEASH`] from their middle, so the
             // camera keeps them all as near as 1P's pair, inside the corridors)

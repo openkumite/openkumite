@@ -5480,8 +5480,11 @@ impl App {
             let k = kb.get(p).copied().unwrap_or_default();
             gp[p].map_or(k, |g| controls::merge(k, g))
         });
-        if !self.script.is_empty() {
-            pads[0] = self.script.remove(0);
+        // (the scripts: `--p1` .. `--p4`, a pad a step)
+        for (pad, s) in pads.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]) {
+            if !s.is_empty() {
+                *pad = s.remove(0);
+            }
         }
         self.tapped.clear();
         // 2P..4P's START: the next player joins
@@ -7820,7 +7823,7 @@ impl App {
                     // shortcut: from the hips, not node 0xB0's place; unfaded by its distance (0x261458)
                     s.force_name = run.fight.force.as_deref().and_then(|f| {
                         let t = *f.melee.target.get(f.lead())?;
-                        let foe = f.melee.actors.get(t).filter(|a| a.health > 0)?;
+                        let foe = f.melee.actors.get(t).filter(|a| a.health > 0 && (t != 1 || f.boss))?;
                         let name = match t {
                             1 => self.t4front.as_ref()?.fighter_name(run.choice.as_ref()?.fighters[1])?.to_string(),
                             t => f.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.name.clone(),
@@ -8185,7 +8188,7 @@ impl App {
                             .target
                             .get(fo.lead())
                             .and_then(|&t| {
-                                let hp = fo.melee.actors.get(t)?.health.max(0);
+                                let hp = fo.melee.actors.get(t).filter(|_| t != 1 || fo.boss)?.health.max(0);
                                 let full = if t == 1 { f.max_health } else { i32::from(fo.enemies.get(t.checked_sub(2)?)?.as_ref()?.event.at(0x10)) };
                                 Some(hp * f.max_health / full.max(1))
                             })
