@@ -1046,8 +1046,18 @@ pub struct T4Hud {
     pub rounds: u32,
     /// Practice: the timer's infinity, no round markers.
     pub practice: bool,
-    /// TAG BRAWL (OpenKumite's own): the mates' health and name plates, their bars and plates a row below.
-    pub mates: Option<([i32; 2], [Option<usize>; 2])>,
+    /// TAG BRAWL (OpenKumite's own): its second row a row below.
+    pub brawl: Option<T4Brawl>,
+}
+
+/// TAG BRAWL's second row of bars (two on two: each team's second member; each for themselves: 3P's and 4P's slots)
+/// and who plays each bar, row by row ("1P".."4P" in the players' colours, CPU grey).
+pub struct T4Brawl {
+    pub health: [i32; 2],
+    pub plates: [Option<usize>; 2],
+    /// Each for themselves: the row's own rounds won (two on two: the teams' are the first row's).
+    pub wins: Option<[u32; 2]>,
+    pub labels: [[(String, Color32); 2]; 2],
 }
 
 /// Tekken 4's fight HUD (0x1F1628, drawn by 0x1F1EF0 after the world; t4conv's gallery `fightui.js`): the timer plate,
@@ -1140,44 +1150,53 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     }
     sprite(back.clone(), 1, 2480.0, 576.0);
     sprite(back.clone(), 9, 7712.0, 576.0);
-    // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
-    for p in 0..2 {
-        let (mut x, mut y) = ([255.0, 382.0][p], 59.0);
-        let (lit, add) = if p == 0 { (9, 0xA) } else { (1, 2) };
-        // (practice: none, PCSX2)
-        for i in 0..if h.practice { 0 } else { h.rounds } {
-            if i < h.wins[p] {
-                sprite(pic("atlas", 7), lit, x * 16.0, y * 16.0);
-                sprite(pic("atlas", 9), add, x * 16.0, y * 16.0);
-            } else {
-                sprite(pic("atlas", 6), add, x * 16.0, y * 16.0);
-            }
-            x += [-23.0, 23.0][p];
-            y -= 1.0;
-        }
-    }
-    // (TAG BRAWL: the mates' backs, strips and plates 48 px lower)
-    const MATES_DY: f32 = 48.0 * 16.0;
-    let rows = std::iter::once((h.health, plates, 0.0)).chain(h.mates.map(|(health, plates)| (health, plates, MATES_DY)));
-    for (health, plates, dy) in rows {
+    // (TAG BRAWL: the second row's backs, strips, plates and markers 48 px lower)
+    const ROW_DY: f32 = 48.0;
+    let second = h.brawl.as_ref().map(|b| (b.health, b.plates, b.wins, ROW_DY));
+    for (health, plates, wins, dy) in std::iter::once((h.health, plates, Some(h.wins), 0.0)).chain(second) {
         if dy > 0.0 {
-            sprite(back.clone(), 1, 2480.0, 576.0 + dy);
-            sprite(back.clone(), 9, 7712.0, 576.0 + dy);
+            sprite(back.clone(), 1, 2480.0, 576.0 + dy * 16.0);
+            sprite(back.clone(), 9, 7712.0, 576.0 + dy * 16.0);
+        }
+        // the round markers (0x1F0B50): P1's from x 255 leftwards, P2's from 382 rightwards, a pixel higher each
+        for (p, won) in wins.into_iter().flat_map(|w| w.into_iter().enumerate()) {
+            let (mut x, mut y) = ([255.0, 382.0][p], 59.0 + dy);
+            let (lit, add) = if p == 0 { (9, 0xA) } else { (1, 2) };
+            // (practice: none, PCSX2)
+            for i in 0..if h.practice { 0 } else { h.rounds } {
+                if i < won {
+                    sprite(pic("atlas", 7), lit, x * 16.0, y * 16.0);
+                    sprite(pic("atlas", 9), add, x * 16.0, y * 16.0);
+                } else {
+                    sprite(pic("atlas", 6), add, x * 16.0, y * 16.0);
+                }
+                x += [-23.0, 23.0][p];
+                y -= 1.0;
+            }
         }
         for (p, &hp) in health.iter().enumerate() {
             let a3 = fill(hp);
             if a3 > 0.0 {
-                let (xy, uv) = bar(p, a3, dy);
+                let (xy, uv) = bar(p, a3, dy * 16.0);
                 strip(pic("atlas", 4), xy, uv);
             }
         }
         for (p, x) in [(0, 1376.0), (1, 8912.0)] {
             if let Some(k) = plates[p] {
-                sprite(pic("plates", k), 1, x, 912.0 + dy);
+                sprite(pic("plates", k), 1, x, 912.0 + dy * 16.0);
             }
         }
     }
+    // (TAG BRAWL: who plays each bar, in the glyph font small, past its name plate's inner end)
+    for (row, labels) in h.brawl.iter().flat_map(|b| b.labels.iter().enumerate()) {
+        for (p, (text, colour)) in labels.iter().enumerate() {
+            crate::t4front::glyphs(painter, v, art, root, doc, text, 23, (Some([LABEL_X, 640.0 - LABEL_X][p]), 53.0 + ROW_DY * row as f32), 0.4, *colour);
+        }
+    }
 }
+
+/// TAG BRAWL's labels' middles from the screen's sides (px of 640).
+const LABEL_X: f32 = 175.0;
 
 /// Tekken 4's banners (text objects 0x1EFFA8) in its big glyph font (`doc`'s `banners.glyphs`: a sheet per palette,
 /// cells of 60 x 61 six to a row from the space on, glyph type 2 drawn 30 x 30 a 27 apart, type 3 60 x 61 a 52

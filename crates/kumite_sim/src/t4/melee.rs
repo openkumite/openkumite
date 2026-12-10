@@ -13,6 +13,13 @@ const RETARGET_MARGIN: f32 = 500.0;
 /// Nobody strays further than this from the group's middle (mm): the fight camera keeps all four in view.
 pub const LEASH: f32 = 2200.0;
 
+/// The squared distance across the floor (mm²): products and sums only, as `sqrt`, the same bits on every platform
+/// (`powi` is not; online needs both sides' brawls to stay identical).
+fn flat_dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (x, z) = (a[0] - b[0], a[2] - b[2]);
+    x * x + z * z
+}
+
 /// A round of the brawl.
 #[derive(Clone, Debug, Default)]
 pub struct Melee {
@@ -78,7 +85,7 @@ impl Melee {
         let n = self.actors.len();
         let d = |m: &Self, i: usize, j: usize| {
             let (a, b) = (m.actors[i].hips, m.actors[j].hips);
-            ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            flat_dist2(a, b).sqrt()
         };
         for i in 0..n {
             let f = &self.actors[i];
@@ -103,10 +110,7 @@ impl Melee {
     /// The two furthest apart (the camera frames them).
     fn furthest(&self) -> (usize, usize) {
         let n = self.actors.len();
-        let d = |i: usize, j: usize| {
-            let (a, b) = (self.actors[i].hips, self.actors[j].hips);
-            (a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)
-        };
+        let d = |i: usize, j: usize| flat_dist2(self.actors[i].hips, self.actors[j].hips);
         (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).max_by(|a, b| d(a.0, a.1).total_cmp(&d(b.0, b.1))).unwrap_or((0, 1.min(n.saturating_sub(1))))
     }
 
@@ -169,6 +173,15 @@ impl Melee {
             let (la, lb) = (list(self, a), list(self, b));
             let f = &mut self.fight;
             f.cam.step((&f.p[0], la), (&f.p[1], lb), false, None);
+            // (four roam where two do not: an eye off the arena's camera polygons (group flag 0x8000, where its event
+            // cameras may stand; past them its model is open) cuts to the pair's other side when that one is on them)
+            if let Some(fl) = f.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()) {
+                let c = &mut f.cam;
+                let other = [2.0 * c.at[0] - c.place[0], c.place[1], 2.0 * c.at[2] - c.place[2]];
+                if !fl.over_cam(crate::Vec3::from_array(c.place)) && fl.over_cam(crate::Vec3::from_array(other)) {
+                    (c.place, c.yaw, c.side, c.cut) = (other, c.yaw.wrapping_add(0x8000), !c.side, true);
+                }
+            }
         }
         self.swap_in(a, b);
         let view = self.camera();
@@ -290,7 +303,7 @@ impl Melee {
         for k in 0..n {
             let o = self.facing(k);
             let (f, p) = self.two(k, o);
-            f.dist = ((f.hips[0] - p.hips[0]).powi(2) + (f.hips[2] - p.hips[2]).powi(2)).sqrt();
+            f.dist = flat_dist2(f.hips, p.hips).sqrt();
             (f.opp_side, f.opp_state) = seen[o];
             f.see(p, l[o]);
             f.end_points(l[k]);
