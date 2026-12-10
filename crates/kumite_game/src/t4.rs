@@ -1698,7 +1698,8 @@ impl T4Fight {
     /// by r = rise / 60: the eye 1.2 r m up, the aim 9 r mm down, the eye put back at its distance (0x218B8C).
     pub fn camera(&self) -> (Vec3, Vec3, Option<f32>) {
         if let Some(b) = &self.brawl {
-            return self.brawl_camera(b);
+            let (e, t) = self.brawl_camera(b);
+            return (e, t, None);
         }
         let floor = [0, 1].map(|k| self.floor_y(k) / crate::UNITS);
         let r = f32::from(self.rise) / 60.0;

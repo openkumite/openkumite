@@ -1187,16 +1187,19 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
             }
         }
     }
-    // (TAG BRAWL: who plays each bar, in the glyph font small, past its name plate's inner end)
-    for (row, labels) in h.brawl.iter().flat_map(|b| b.labels.iter().enumerate()) {
+    // (TAG BRAWL: who plays each bar, in the glyph font small, right past its name plate's inner end, as Tekken 3's)
+    for (row, (labels, plates)) in h.brawl.iter().flat_map(|b| b.labels.iter().zip([plates, b.plates]).enumerate()) {
         for (p, (text, colour)) in labels.iter().enumerate() {
-            crate::t4front::glyphs(painter, v, art, root, doc, text, 23, (Some([LABEL_X, 640.0 - LABEL_X][p]), 53.0 + ROW_DY * row as f32), 0.4, *colour);
+            let half = plates[p].and_then(|k| pic("plates", k)).map_or(0.0, |(_, [w, _])| w / 2.0) + LABEL_GAP + text.chars().count() as f32 * LABEL_ADV / 2.0;
+            let x = [1376.0 / 16.0 + half, 8912.0 / 16.0 - half][p];
+            crate::t4front::glyphs(painter, v, art, root, doc, text, 23, (Some(x), 51.0 + ROW_DY * row as f32), 0.4, *colour);
         }
     }
 }
 
-/// TAG BRAWL's labels' middles from the screen's sides (px of 640).
-const LABEL_X: f32 = 175.0;
+/// TAG BRAWL's labels: the gap from a name plate and the pen step of the glyph font at 0.4 (px of 640).
+const LABEL_GAP: f32 = 8.0;
+const LABEL_ADV: f32 = 27.0 * 0.4;
 
 /// Tekken 4's banners (text objects 0x1EFFA8) in its big glyph font (`doc`'s `banners.glyphs`: a sheet per palette,
 /// cells of 60 x 61 six to a row from the space on, glyph type 2 drawn 30 x 30 a 27 apart, type 3 60 x 61 a 52
