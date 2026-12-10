@@ -2855,6 +2855,7 @@ impl App {
             }
             // the lost match behind CONTINUE? goes on, and goes once the screen does
             match self.t4.as_mut() {
+                Some(r) if self.t4front.as_ref().is_some_and(|f| f.over_fight()) && r.fight.force.is_some() => r.fight.step_force(&[]),
                 Some(r) if self.t4front.as_ref().is_some_and(|f| f.over_fight()) => r.fight.step([Pad::default(); 2]),
                 Some(_) => (self.t4, self.scene) = (None, None),
                 None => {}
@@ -5252,11 +5253,15 @@ impl App {
 
     /// Tekken 4 as the main game: [`T4_FIGHTERS`] on its arena (`--stage` when a Tekken 4 one, else Airport).
     fn start_t4(&mut self) -> Result<()> {
-        // (`--force`: TEKKEN FORCE's first stage, `--fighters` P1 first, else Kazuya)
+        // (`--force`: TEKKEN FORCE's run through the front end, `--fighters` P1 first, else Kazuya; `--force-stage N` from
+        // stage N)
         if std::env::args().any(|a| a == "--force") {
-            let p1 = std::env::args().skip_while(|a| a != "--fighters").nth(1).and_then(|v| v.split(',').next()?.parse().ok()).unwrap_or(14);
-            let (stage, boss) = t4front::FORCE_START;
-            let choice = t4front::Choice { mode: t4front::Mode::Force, rosters: [0; 2], fighters: [p1, boss], buttons: [1, 1], stage: ttt::T4_ARENA + stage, area: None };
+            let arg = |k: &str| std::env::args().skip_while(|a| a != k).nth(1);
+            let p1 = arg("--fighters").and_then(|v| v.split(',').next()?.parse().ok()).unwrap_or(14);
+            let stage = arg("--force-stage").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+            let mut f = t4front::Front::load(&self.assets.root, self.records.t4.as_ref()).context("TEKKEN FORCE needs Tekken 4's front end")?;
+            let choice = f.force_begin(p1, 1, stage);
+            self.t4front = Some(f);
             return self.start_t4_force(choice);
         }
         self.start_t4_with(None)
@@ -5401,8 +5406,13 @@ impl App {
         self.start_t4_with(Some(choice))?;
         let (stage, kinds) = kumite_game::t4::force::Force::load(&self.assets.root, arena)?;
         let ai = t4_force_ai(0);
+        let (score, players) = self.t4front.as_ref().map_or((0, 1), |f| f.force_carry());
         let (Some(run), Some(r)) = (self.t4.as_mut(), self.renderer.as_ref()) else { anyhow::bail!("Tekken 4's fight did not start") };
         run.fight.force(stage, kinds);
+        // (the run's score carried in)
+        if let Some(f) = run.fight.force.as_mut() {
+            f.score = score;
+        }
         if let Some(f) = run.fight.force.as_ref() {
             run.models.extend(f.pairs.iter().flat_map(|p| p.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true))));
             run.force_built = f.built.clone();
@@ -5412,7 +5422,15 @@ impl App {
         if ai {
             run.fight.force_seat(0);
         }
-        let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+        // (`--boss`: the stage's boss at once; `--tally`: the stage cleared at once, for its STAGE n CLEAR)
+        if std::env::args().any(|a| a == "--boss") {
+            run.fight.force_boss();
+        }
+        if let Some(f) = run.fight.force.as_mut().filter(|_| std::env::args().any(|a| a == "--tally")) {
+            f.over = Some(true);
+        }
+        // (and the run's players from its earlier stages)
+        let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
         for p in 1..more.min(4) {
             self.join_t4_force(p);
         }
@@ -5428,6 +5446,9 @@ impl App {
         match kumite_game::t4::T4Fight::load_fighter(&self.assets.root, id, 1, None) {
             Ok((c, l, _)) => {
                 run.fight.force_join(c, l, cpu);
+                if let Some(r) = self.t4front.as_mut().and_then(|f| f.force.as_mut()) {
+                    r.players = r.players.max(p + 1);
+                }
                 menu::sfx::play(menu::sfx::start());
                 log::info!("Tekken 4 TEKKEN FORCE: {}P joins as fighter {id}", p + 1);
             }
@@ -5435,8 +5456,8 @@ impl App {
         }
     }
 
-    /// One TEKKEN FORCE step: 1P's pad, the stage; a soldier pair's models made again when its types changed; MODE
-    /// SELECT once the stage is over (3 s on).
+    /// One TEKKEN FORCE step: 1P's pad, the stage; a soldier pair's models made again when its types changed; once the
+    /// stage is over (2 s on, PCSX2 t4force1: the K.O.), the front end's STAGE n CLEAR or CONTINUE? over it.
     fn step_t4_force(&mut self) {
         // (each player's pad: the keyboard split once 2P is in, the gamepads by player, as TAG BRAWL's)
         let players = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).map_or(1, |f| f.players.len());
@@ -5484,10 +5505,20 @@ impl App {
         if let Some(a) = self.audio.as_mut() {
             run.fight.sounds.iter().for_each(|s| a.sound(s));
         }
-        if run.won > 180 {
-            (self.t4, self.scene) = (None, None);
-            if let Err(e) = self.start_t4_front() {
-                log::error!("Tekken 4: {e:#}");
+        if run.won > 120 {
+            let Some(f) = run.fight.force.as_ref() else { return };
+            let health = f.players.iter().map(|&a| f.melee.actors[a].health).max().unwrap_or(0);
+            let over = (f.over == Some(true), f.score, (f.timer, health, run.fight.max_health, f.taken));
+            run.fight.show_loser = true;
+            match self.t4front.as_mut() {
+                Some(front) => {
+                    front.force_over(over.0, over.1, over.2);
+                    // (the HUD's score with the clear's bonuses, PCSX2 t4force1: 011541 to 030051 under STAGE 1 CLEAR)
+                    if let Some(f) = run.fight.force.as_mut().filter(|_| over.0) {
+                        f.score = front.force_carry().0;
+                    }
+                }
+                None => (self.t4, self.scene) = (None, None),
             }
         }
     }
