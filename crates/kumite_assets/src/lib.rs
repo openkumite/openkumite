@@ -1276,6 +1276,9 @@ impl Stage {
         let see_through: Vec<bool> = textures.iter().map(translucent).collect();
         // a Tekken 4 arena (scene extras `t4`: the Tekken 4 pack's, t4conv's glb as its gallery draws it)
         let t4 = doc.scenes().next().and_then(|s| s.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok())).is_some_and(|v| v["t4"].is_u64());
+        // a Dead or Alive 2 stage (doa2conv's): its BLEND materials, named by their picture, are the GS's blended
+        // strips (render flags 0x10/0x90, ABE 1)
+        let doa2 = doc.as_json().asset.generator.as_deref() == Some("doa2conv");
         let mesh_data = |m: gltf::Mesh, xf: Mat4| -> Result<Vec<Mesh>> {
             let mut out = Vec::new();
             for prim in m.primitives() {
@@ -1391,6 +1394,7 @@ impl Stage {
                     // gives it an opaque copy of its picture)
                     (true, None, _) if prim.material().alpha_mode() == gltf::material::AlphaMode::Opaque => 5,
                     (true, None, _) => 0,
+                    _ if doa2 && prim.material().alpha_mode() == gltf::material::AlphaMode::Blend => 3,
                     (_, _, Some("additive")) => 1,
                     (_, _, Some("shade")) => 2,
                     (_, _, Some("previous_frame")) => 5,

@@ -13,9 +13,10 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
-/// A costume as drawn: one skinned model a picture (its primitives' vertices only).
-fn body(r: &Renderer, ch: &Character) -> Vec<SkinnedModel> {
-    let tex: Vec<_> = ch.textures.iter().map(|t| r.texture(t.width, t.height, &t.rgba)).collect();
+/// A costume as drawn: one skinned model a picture (its primitives' vertices only), and whether it is blended.
+fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
+    // (the costumes' texture coordinates run past 0..1: the face's, v from -0.8, wraps as the GS's REPEAT does)
+    let tex: Vec<_> = ch.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     let mut models = Vec::new();
     for &[picture, start, end] in &ch.parts {
         let (Some(t), Some(used)) = (tex.get(picture), ch.indices.get(start..end)) else { continue };
@@ -34,7 +35,7 @@ fn body(r: &Renderer, ch: &Character) -> Vec<SkinnedModel> {
             .collect();
         // (the pack's materials are all blended: the costume's pictures' alpha cuts its hair and edges)
         let blended = if start >= ch.blend_from { 0 } else { indices.len() };
-        models.push(r.skinned(&vertices, &indices, blended, [blended; 2], t.clone()));
+        models.push((blended == 0, r.skinned(&vertices, &indices, blended, [blended; 2], t.clone())));
     }
     models
 }
@@ -97,13 +98,16 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     };
     for k in 0..2 {
         let skin = chars[k].skin_matrices(&poses[k], places[k]);
-        for m in &bodies[k] {
+        for (_, m) in &bodies[k] {
             r.update_bones(m, &skin);
         }
     }
     let cam = Camera::new(eye, target, fov.to_radians());
     let statics: Vec<&StaticMesh> = scenery.iter().collect();
-    let models: Vec<&SkinnedModel> = bodies.iter().flatten().collect();
+    // both fighters' opaque parts before any blended one (the hair before the face would hide it)
+    let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();
+    models.sort_by_key(|m| m.0);
+    let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
     r.render_with(&cam, &[], &statics, &models, None, &[], None)?;
     crate::write_png(out, &r.capture()?)
 }

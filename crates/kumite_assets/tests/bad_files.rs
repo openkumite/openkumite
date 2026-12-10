@@ -196,3 +196,15 @@ fn joint_keys_go_round() {
     let m = kumite_assets::Joint::chain(&[plane], 0, glam::Mat4::IDENTITY, Vec3::new(-4.0, 1.4, -18.0));
     assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(-4.0, 0.3, -18.0));
 }
+
+#[test]
+fn a_doa2_stage_blends_its_named_blend_materials() {
+    let (mut json, bin) = model();
+    json["materials"][0]["name"] = "tex004".into();
+    json["materials"][0]["alphaMode"] = "BLEND".into();
+    let blend = |j: &serde_json::Value| kumite_assets::Stage::from_glb(&glb(j, &bin)).map(|s| s.meshes.iter().chain(&s.sky).map(|m| m.blend).collect::<Vec<_>>());
+    // (other converters' named materials stay as they were drawn)
+    assert_eq!(blend(&json).ok(), Some(vec![0]));
+    json["asset"]["generator"] = "doa2conv".into();
+    assert_eq!(blend(&json).ok(), Some(vec![3]));
+}
