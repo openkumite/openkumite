@@ -24,6 +24,24 @@ pub struct Ring {
     pub newest: u8,
 }
 
+impl Ring {
+    /// One frame of a player's game buttons (0x201D34): `held` now, `pressed` this frame, `before` held a frame ago,
+    /// `mash` (0x201490: the pressure nibbles, 0 on a digital pad). A change of the held buttons opens an entry
+    /// (a direction change counts as a press) and blanks the one after it; else the newest lasts a frame longer.
+    pub fn push(&mut self, held: u16, pressed: u16, before: u16, mash: u16) {
+        if self.at[usize::from(self.newest & 15)].held != held {
+            self.newest = (self.newest + 1) & 15;
+            let dir = if held & 0xF0 != before & 0xF0 { held & 0xF0 } else { 0 };
+            self.at[usize::from(self.newest)] = Input { frames: 0, held, new: pressed | dir, mash };
+            self.at[usize::from((self.newest + 1) & 15)] = Input { frames: 999, ..Input::default() };
+        }
+        let e = &mut self.at[usize::from(self.newest & 15)];
+        if e.frames < 999 {
+            e.frames += 1;
+        }
+    }
+}
+
 /// What the matcher reads of one side of the fight besides its ring: the player struct (0x48C310 + 0x68 p) and the
 /// fight's per-side globals (addresses in SLUS_200.71; names where the meaning is known).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

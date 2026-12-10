@@ -66,3 +66,26 @@ fn the_matcher_picks_what_the_game_picks() {
     }
     assert!(calls.len() > 100);
 }
+
+#[test]
+fn the_ring_is_built_as_the_game_builds_it() {
+    // ee, VERSUS from ee/vs.bin, P1 random (re/ringtrace.py, randpad seed 11): per frame held, pressed, held a frame
+    // before, mash, then the newest index and entry after the frame; the whole ring before the first and after the last
+    let t: Value = serde_json::from_str(include_str!("ring_vs.json")).unwrap();
+    let ring = |v: &Value| {
+        let r: Vec<u16> = v["ring"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u16).collect();
+        let mut g = Ring { newest: v["newest"].as_u64().unwrap() as u8, ..Ring::default() };
+        for (e, v) in g.at.iter_mut().zip(r.chunks(4)) {
+            *e = Input { frames: v[0], held: v[1], new: v[2], mash: v[3] };
+        }
+        g
+    };
+    let mut g = ring(&t["start"]);
+    for (i, f) in t["frames"].as_array().unwrap().iter().enumerate() {
+        let f: Vec<u16> = f.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u16).collect();
+        g.push(f[0], f[1], f[2], f[3]);
+        assert_eq!(u16::from(g.newest), f[4], "frame {i}: newest");
+        assert_eq!(g.at[usize::from(g.newest)], Input { frames: f[5], held: f[6], new: f[7], mash: f[8] }, "frame {i}");
+    }
+    assert_eq!(g, ring(&t["end"]));
+}
