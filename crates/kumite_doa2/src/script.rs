@@ -27,6 +27,8 @@ pub struct Script {
     pub f100: u8,
     pub f108: u8,
     pub f128: u8,
+    /// u16 [64F130 + 2p] (+0x3A as an s16 when [64F138] turns 2 -> 3)
+    pub f130: u16,
     pub f138: u8,
     pub f160: u8,
     pub f168: u16,
@@ -43,6 +45,8 @@ pub struct Script {
     pub f208: i16,
     pub f210: i16,
     pub f218: u16,
+    pub f220: u8,
+    pub f230: u16,
     pub f240: u8,
     pub f250: u8,
     pub f258: u8,
@@ -67,6 +71,14 @@ pub struct Script {
     pub f300: [u8; 2],
     /// [64F310 + 2p] the voice asked for
     pub f310: u16,
+    /// the wait step's (0x2933C0): [64F318 + p] how [64F1F0 + 2p] (the frame the waits run to) is counted (0 none),
+    /// f32 [64F320 + 4p], u16 [64F328 / 330 / 338 + 2p]; s16 0x530490 + 0x1A4 p
+    pub f318: u8,
+    pub f320: f32,
+    pub f328: u16,
+    pub f330: u16,
+    pub f338: u16,
+    pub x0490: i16,
     pub f340: u16,
     pub f350: u16,
     pub f358: u8,
@@ -270,15 +282,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x2D => s.sc.f298 = w1.into(),
             0x2E => voice_pick(s, w1, w2),
             0x2F => s.sc.f390 = 2,
-            0x30 => {
-                // 0x28D7C8
-                if s.sc.f3f0[0] == 0 && s.sc.f388 >= 0 {
-                    if s.sc.f260 == 0 {
-                        s.b3b = 1;
-                    }
-                    s.sc.f1f0 = 0;
-                }
-            }
+            0x30 if s.sc.f3f0[0] == 0 => stop(s),
             0x31 => {
                 if !gated(s) {
                     s.sc.f0f8 = w1 as u16;
@@ -439,6 +443,96 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x7782 => {}
             _ => {}
         }
+    }
+}
+
+/// 0x28D7C8 / 0x293060: unless [64F388 + 2p] < 0, the move may end (+0x3B = 1 when no [64F260 + 2p]); no more waits.
+fn stop(s: &mut Side) {
+    if s.sc.f388 >= 0 {
+        if s.sc.f260 == 0 {
+            s.b3b = 1;
+        }
+        s.sc.f1f0 = 0;
+    }
+}
+
+/// 0x2933C0 (per motion step of 0x2930B8): counts [64F1A0 + 2p] down, sets the frame the waits run to by the count
+/// mode [64F318 + p], runs the script through every wait before it (each run followed by 0x294150), and when the count
+/// is out ends the mode and, with no wait left (or op 0x2F's [64F390] 2), lets the move end.
+pub fn step(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let s = &mut f.sides[p].sc;
+    let n = s.f1a0.wrapping_sub(1) as i16;
+    s.f1a0 = n as u16;
+    if s.f318 != 0 {
+        let at = match s.f318 {
+            2 => {
+                let (a, k) = (s.f1f0 as i16, i32::from(n) + 1);
+                // the game divides by n + 1 and the remaining frames (a MIPS div by 0 leaves 0 here)
+                let q = |v: i32| v.checked_div(k).unwrap_or(0);
+                if a == 1 {
+                    q(i32::from(s.f328 as i16))
+                } else {
+                    i32::from(a) + q(i32::from(s.f328 as i16) - i32::from(a))
+                }
+            }
+            4 => i32::from(s.f338) - (i32::from(n) - 3),
+            3 => i32::from(s.f338) + i32::from(s.f230) - i32::from(n) - 1,
+            _ => {
+                let (a, k) = (i32::from(s.f340 as i16), i32::from(s.f330 as i16));
+                let q = ((a - i32::from(n)) * a + a).checked_div(k).unwrap_or(0);
+                let v = (q as f32 + 0.5) as i32;
+                (v as f32 * s.f320 + 0.5) as i32 + i32::from(s.f328) - 1
+            }
+        } as i16;
+        let at = if at > 0 { at } else { 1 };
+        let lim = s.f350 as i16;
+        s.f1f0 = if lim != 0 && lim < at { lim } else { at } as u16;
+        loop {
+            let s = &mut f.sides[p].sc;
+            if s.f208 == -1 || s.f208 >= s.f1f0 as i16 {
+                break;
+            }
+            s.f208 = -1;
+            run(f, d, c, p);
+            let s = &mut f.sides[p];
+            s.sc.m1c = s.sc.m18;
+            commit(s);
+        }
+    }
+    let s = &mut f.sides[p];
+    if s.sc.f1a0 != 0 {
+        return;
+    }
+    (s.sc.f318, s.sc.f160) = (0, 0);
+    if s.sc.f220 != 0 && s.state == 0 && (0xC6..=0xC7).contains(&s.action) {
+        s.sc.f220 = 0;
+    }
+    if s.sc.f208 == -1 && s.sc.x0490 == 0 {
+        stop(s);
+    } else if s.sc.f390 == 2 {
+        s.sc.f390 = 0;
+        stop(s);
+    }
+}
+
+/// 0x294150 (after each script run of the wait step): the script's flags into the player struct.
+fn commit(s: &mut Side) {
+    if s.sc.f280 != 0 {
+        s.b39 = 1;
+    }
+    for (flag, to) in [(&mut s.sc.f268, &mut s.b48), (&mut s.sc.f270, &mut s.b49), (&mut s.sc.f278, &mut s.b65)] {
+        if *flag != 0 {
+            (*flag, *to) = (0, 1);
+        }
+    }
+    if s.sc.f250 != 0 {
+        (s.sc.f250, s.b34) = (0, s.b34 ^ 1);
+    }
+    if s.sc.f2b0 != 0 {
+        (s.b55, s.sc.f2b0) = (s.sc.f2b0, 0);
+    }
+    if s.sc.f138 == 2 {
+        (s.sc.f138, s.sc.f130) = (3, i16::from(s.b3a) as u16);
     }
 }
 

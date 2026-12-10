@@ -16,12 +16,25 @@ const TABLES: [(u8, u32); 3] = [(0, 0xB46AC8), (1, 0xEAEF88), (2, 0xB30008)];
 
 #[test]
 fn the_interpreter_does_what_the_game_does() {
-    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let (run, changed) = lockstep(include_str!("script_vs_kasumi_ayane.json"), script::run);
+    assert!(run > 100 && changed > 100, "{run} calls checked, {changed} changed");
+}
+
+/// The wait step 0x2933C0 (re/utrace.py at 0x2933C0 / 0x2931B0; seeds as above).
+#[test]
+fn the_wait_step_does_what_the_game_does() {
+    let (run, changed) = lockstep(include_str!("step_vs_kasumi_ayane.json"), script::step);
+    assert!(run > 100 && changed > 100, "{run} calls checked, {changed} changed");
+}
+
+/// Runs `step` on each unit of trace `t`; (units run, units that changed something).
+fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (usize, usize) {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
     let root = std::path::PathBuf::from(root).join("gameplay");
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
     let d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
     let common = Common::from_json(&json("common")).unwrap();
-    let t: Value = serde_json::from_str(include_str!("script_vs_kasumi_ayane.json")).unwrap();
+    let t: Value = serde_json::from_str(t).unwrap();
     let mut ram = fields::Ram(Default::default());
     let (mut run, mut changed) = (0, 0);
     for u in t["units"].as_array().unwrap() {
@@ -31,7 +44,7 @@ fn the_interpreter_does_what_the_game_does() {
         out.put(&u["out"]);
         let want = fight(&out);
         changed += usize::from(f != want);
-        script::run(&mut f, [&d[0], &d[1]], &common, u["a0"].as_u64().unwrap() as usize);
+        step(&mut f, [&d[0], &d[1]], &common, u["a0"].as_u64().unwrap() as usize);
         if f != want {
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));
             let diff: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();
@@ -40,7 +53,7 @@ fn the_interpreter_does_what_the_game_does() {
         run += 1;
     }
     eprintln!("{run} calls checked ({changed} changed something)");
-    assert!(run > 100 && changed > 100, "{run} calls checked, {changed} changed");
+    (run, changed)
 }
 
 /// commands::Fight with the script state the RAM holds.
@@ -68,6 +81,8 @@ fn fight(r: &fields::Ram) -> Fight {
         (c.f270, c.f278, c.f280, c.f290, c.f298, c.f2a0, c.f2a8, c.f2b0) = (b(0x64F270), b(0x64F278), b(0x64F280), w(0x64F290) as i32, w(0x64F298) as i32, wf(0x64F2A0), h(0x64F2A8), b(0x64F2B0));
         (c.f2b8, c.f2c0, c.f2c8, c.f2d0, c.f2d8, c.f2f0, c.f2f8) = (b(0x64F2B8), b(0x64F2C0), wf(0x64F2C8), wf(0x64F2D0), b(0x64F2D8), b(0x64F2F0), b(0x64F2F8));
         (c.f300, c.f310, c.f340, c.f350, c.f358, c.f360, c.f368, c.f370) = ([q(0x64F300), q(0x64F301)], h(0x64F310), h(0x64F340), h(0x64F350), b(0x64F358), h(0x64F360), b(0x64F368), b(0x64F370));
+        (c.f130, c.f220, c.f230, c.f318, c.f320, c.f328, c.f330, c.f338) = (h(0x64F130), b(0x64F220), h(0x64F230), b(0x64F318), wf(0x64F320), h(0x64F328), h(0x64F330), h(0x64F338));
+        c.x0490 = r.u16(0x530490 + 0x1A4 * p) as i16;
         (c.f380, c.f388, c.f390, c.f398, c.f3a0, c.f3a8) = (h(0x64F380), h(0x64F388) as i16, b(0x64F390), b(0x64F398), b(0x64F3A0), b(0x64F3A8));
         c.f3e0 = [0, 1, 2].map(|i| r.u8(0x64F3E0 + 4 * p + i) as i8);
         (c.f3e8, c.f3f0) = ([q(0x64F3E8), q(0x64F3E9)], [q(0x64F3F0), q(0x64F3F1)]);
