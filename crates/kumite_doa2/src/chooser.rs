@@ -30,6 +30,11 @@ pub struct Fighter {
     pub attack_turns: Vec<u8>,
     /// the 16-byte records of the actions below 0x1E and from 0x25D (bin [8], index action - 0x23F; 0x2C0490)
     pub actions_b: Vec<[u8; 16]>,
+    /// per bin [4] record its damage list (0x2BFEB0: by the hit count)
+    pub throw_damage: Vec<Vec<u8>>,
+    /// bin [3] / [32] as u16s: per attack 6 / 17 actions (0x2C1060 / 0x2C11E8)
+    pub b3: Vec<u16>,
+    pub b32: Vec<u16>,
 }
 
 /// An attack record (bin [2], 0x24 bytes): the victim's reactions, the hold class, the guard level, the damage.
@@ -64,6 +69,9 @@ impl Fighter {
             attacks: v["attacks"].as_array()?.iter().map(Attack::from_json).collect::<Option<_>>()?,
             attack_turns: bytes(&v["attack_turns"])?,
             actions_b: v["actions_b"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
+            throw_damage: v["throw_damage"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
+            b3: u16s(&v["b3"])?,
+            b32: u16s(&v["b32"])?,
         })
     }
 }
@@ -104,6 +112,12 @@ pub struct Tables {
     pub move_end_remap: Vec<(u8, u8)>,
     /// 0x5ABFF8: the moves 0x2C46A0 looks for
     pub keep_hit: Vec<u16>,
+    /// the move start's: per character 0x2BEA48's turns (by +0x34 == 1), whether 0x2C2518 swaps actions and its
+    /// records (character or 0xFF, -, action, the one it becomes), the moves 0x2C44B8 turns around
+    pub turn_by_character: Vec<[i16; 2]>,
+    pub swap_by_character: Vec<u8>,
+    pub swaps: Vec<[u16; 4]>,
+    pub turned_moves: Vec<u16>,
 }
 
 impl Tables {
@@ -124,6 +138,10 @@ impl Tables {
             move_ends: v["move_ends"].as_array()?.iter().map(pair16).collect::<Option<_>>()?,
             move_end_remap: v["move_end_remap"].as_array()?.iter().map(|p| Some((*bytes(p)?.first()?, *bytes(p)?.get(1)?))).collect::<Option<_>>()?,
             keep_hit: u16s(&v["keep_hit"])?,
+            turn_by_character: v["turn_by_character"].as_array()?.iter().map(|t| Some([i16::try_from(t.get(0)?.as_i64()?).ok()?, i16::try_from(t.get(1)?.as_i64()?).ok()?])).collect::<Option<_>>()?,
+            swap_by_character: bytes(&v["swap_by_character"])?,
+            swaps: v["swaps"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
+            turned_moves: u16s(&v["turned_moves"])?,
         })
     }
 }

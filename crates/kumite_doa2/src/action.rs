@@ -1,7 +1,8 @@
 //! The action state machines (SLUS_200.71 0x2C8BB0, the fight frame's after the hits): per player by its state +0x33
 //! the handler that takes the next action +0x30 the input step picked, or ends the move (0x2CE1C8: the action it
-//! ends in), and sets an action (0x2BF750: the action, its state, "a move starts"). Read op by op from the executable
-//! (doa2core RE.md "The action state machines"); `bNN` / `fNNN` / `xNNNN` fields are commands::Side's.
+//! ends in), and sets an action (0x2BF750: the action, its state, "a move starts"); then the move start 0x2CE0F8.
+//! Read op by op from the executable (doa2core RE.md "The action state machines"); `bNN` / `fNNN` / `xNNNN` fields
+//! are commands::Side's.
 
 use crate::chooser::{Common, Fighter};
 use crate::commands::{Fight, Side, NONE};
@@ -716,6 +717,376 @@ impl Ac<'_> {
         }
         if m.fb28 == 0 && m.action < 0xE6 && m.state == 8 {
             (m.fb28, m.fb38, m.fb40, m.fb48, m.fb30) = (1, m.health, 0x28, 0xFF, 0);
+        }
+    }
+}
+
+/// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts
+/// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
+pub fn move_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    let mut a = Ac { f, d, c };
+    for p in 0..2 {
+        a.me(p).fac0 = a.s(p).fac0.wrapping_add(1);
+        if a.s(p).b3c == 1 {
+            a.me(p).fac0 = 1;
+            let s = a.me(p);
+            (s.x2e90, s.x2e98) = (s.x2e80, s.x2e88);
+            a.action_fixes(p);
+            a.me(p).b2c = a.move_of(p);
+            a.turn_around(p);
+            a.move_swaps(p);
+            a.turn_at_start(p);
+            a.hit_record(p);
+        }
+        a.me(p).fac8 = a.s(p).fac0;
+    }
+}
+
+impl Ac<'_> {
+    /// 0x2C0638: the move of `p`'s action (its record's, the thrower's when thrown; the 16-byte one's in states 7..9 /
+    /// 15; state 5's 0x72 / 0x73 take the next / the one before by the side it faces).
+    fn move_of(&self, p: usize) -> u16 {
+        let s = self.s(p);
+        let who = if s.b32 == 1 { p ^ 1 } else { p };
+        if (7..=9).contains(&s.state) || s.state == 15 {
+            let r = self.record16(who, s.action);
+            return u16::from_le_bytes([r[0], r[1]]);
+        }
+        let m = self.record(who, s.action)[0];
+        if s.state != 5 || !(0x72..=0x73).contains(&s.action) {
+            return m;
+        }
+        let side = (p == 0) ^ (self.f.e45a == 0) ^ (s.b3a == 0);
+        match (side == (s.x2e98 != 0), s.action) {
+            (true, 0x72) => m.wrapping_add(1),
+            (true, _) => m.wrapping_sub(1),
+            _ => m,
+        }
+    }
+    /// 0x2C27A8: the action's fixes and the move's globals.
+    fn action_fixes(&mut self, p: usize) {
+        let s = self.s(p);
+        if s.chr == 8 && s.state == 0x10 && s.action == 0x119 && s.x12d0 == 4 {
+            self.me(p).action = 0x11C;
+        }
+        // 0x2C2518: in state 0xF the character's swaps by the foe's character
+        let s = self.s(p);
+        if self.c.fight.swap_by_character.get(usize::from(s.chr)).is_some_and(|&b| b != 0) && s.state == 0xF {
+            let foe = self.s(p ^ 1).chr;
+            if let Some(r) = self.c.fight.swaps.iter().find(|r| (r[0] == 0xFF || r[0] == u16::from(foe)) && r[2] == s.action) {
+                self.me(p).action = r[3];
+            }
+        }
+        if self.s(p).state == 7 {
+            if self.s(p ^ 1).fb68 < 2 {
+                self.me(p).fc58 = 0;
+            } else if self.s(p).fc58 != 0 {
+                self.me(p).action = self.s(p).action.wrapping_add(0xF);
+            }
+            self.me(p).fc58 ^= 1;
+        }
+        self.throw_kind(p);
+        let st = self.s(p).state;
+        let x2ea0 = u8::from(st == 0xD && self.attack(p) == 1);
+        let b62 = if st == 0 { self.attack(p) } else { 0xFF };
+        let s = self.me(p);
+        (s.x2ea0, s.b62) = (x2ea0, b62);
+        if s.fbf0 == 0 || s.fba0 == 2 || s.fba0 == 4 || s.state == 0 {
+            s.fba0 = 0;
+        }
+        if s.fba8 != 0 {
+            s.fba0 = s.fba8;
+        }
+        if s.state == 0x10 {
+            (s.x770, s.h24) = (s.pos, 0);
+        }
+        if s.was.state != 0xE {
+            s.fc90 = 0;
+        }
+        if s.fbf0 == 0 {
+            self.f.sides[p].fbf8 = self.f.sides[p ^ 1].b61;
+        }
+    }
+    /// 0x2BF630: a throw's / hold's kind +0x4E, +0x38, +0x58 (states 2 / 3 / 0x10).
+    fn throw_kind(&mut self, p: usize) {
+        let st = self.s(p).state;
+        if st == 0x10 {
+            let k = self.b32_action(0xF, p);
+            let s = self.me(p);
+            (s.b4e, s.b38) = (k, 0);
+        } else if (2..=3).contains(&st) {
+            let at = self.bin(p).attacks.get(usize::from(self.attack(p))).cloned().unwrap_or_default();
+            let s = self.me(p);
+            (s.b4e, s.b38) = (u16::from(at.level & 3), at.level >> 2);
+            // 0x2C1EB0: the hold class by u16 0x18
+            let h = at.hold as u16;
+            let b58 = match (h, s.b4e) {
+                (0xFFFF, _) => 0xFF,
+                (0xFFF5.., 2) => 2,
+                (0xFFF5.., 3) => 4,
+                (0xFFF5.., _) => 0,
+                (0xFFEB.., 2) => 3,
+                (0xFFEB.., 3) => 5,
+                (0xFFEB.., _) => 1,
+                _ => h as u8,
+            };
+            (s.b58, s.fae8, s.fa90) = (b58, 0, u32::from(s.was.state == 3));
+        }
+        self.me(p).fb70 = 0;
+    }
+    /// 0x2C11E8: action `k` of bin [32]'s 17 for `p`'s attack.
+    fn b32_action(&self, k: u16, p: usize) -> u16 {
+        if k == 0xFFFF {
+            return 0xFFFF;
+        }
+        let i = usize::from(self.attack(p)) * 17 + usize::from(k);
+        self.bin(p).b32.get(i).copied().unwrap_or(0xFFFF)
+    }
+    /// 0x2C1060: action `k` of bin [3]'s 6 for `p`'s attack (0x6E / 0x6F take the other one's attack's when the
+    /// human's side has [48F9A2] clear).
+    fn b3_action(&self, k: u16, p: usize) -> u16 {
+        if k == 0xFF {
+            return 0xFFFF;
+        }
+        let at = |a: u8| self.bin(p).b3.get(usize::from(a) * 6 + usize::from(k)).copied().unwrap_or(0xFFFF);
+        let v = at(self.attack(p));
+        if v != 0xFFFF {
+            return v;
+        }
+        let s = self.s(p);
+        // shortcut: the tag modes' (9 / 0xB / 0xD / 0xF with [64E3A8]) 0x203B68 side pick is not ported; port with tag
+        let who = if s.b0 == 0 { p ^ 1 } else { p };
+        if self.s(who).f9a2 != 0 || !(0x6E..=0x6F).contains(&s.action) {
+            return v;
+        }
+        let other = if s.action == 0x6F { 0x6E } else { 0x6F };
+        at(self.record(p, other)[3] as u8)
+    }
+    /// 0x2C4500: in state 9 a move of 0x5AC060 turns the player around (+0x45 remapped by 0x634830).
+    fn turn_around(&mut self, p: usize) {
+        self.me(p).fca0 = 0;
+        let s = self.s(p);
+        if s.state != 9 || ![1, 4, 6, 9, 0xB].contains(&s.b45) || !self.c.fight.turned_moves.contains(&s.b2c) {
+            return;
+        }
+        let s = self.me(p);
+        s.b45 = match s.b45 {
+            1 => 0,
+            4 => 3,
+            6 => 5,
+            9 => 8,
+            _ => 0xA,
+        };
+        s.b14 = (s.b14 + 0x8000) & 0xFFFF;
+        s.b18 = (s.b18 + 0x8000) & 0xFFFF;
+        s.b1c = (s.b1c + 0x8000) & 0xFFFF;
+        s.fca0 = 1;
+    }
+    /// 0x2C5B50: moves swapped at the start (0x2C4BF0: another action's move).
+    fn move_swaps(&mut self, p: usize) {
+        let s = self.s(p);
+        let who = if s.b32 == 1 { p ^ 1 } else { p };
+        let other = |a: u16| self.record(who, a)[0];
+        let m = match (s.state, s.action) {
+            (1, 0x35) if s.e350 != 0 => other(0x36),
+            (1, 0x33) if self.f.e2e0 == 3 => other(0x34),
+            (0xD, 0xC5) => other(0xBB),
+            _ => return,
+        };
+        self.me(p).b2c = m;
+    }
+    /// 0x2C4290: turning to the foe at a move's start ([64FB68] 0 / 1 / 2: when it turns).
+    fn turn_at_start(&mut self, p: usize) {
+        let s = self.s(p);
+        if s.x2ea0 == 1 {
+            self.me(p).fb68 = 2;
+        } else if (2..=3).contains(&s.state) || s.state == 0x10 {
+            if s.fb68 != 0 {
+                self.me(p).fb68 = 2;
+                return;
+            }
+            self.frames_of(s.action, p);
+            if self.f.e51[0] == 0 {
+                self.turn_to_foe(p);
+            } else {
+                self.half_turn(p);
+            }
+            self.me(p).fb68 = 1;
+        } else if [1, 0xE, 5, 0xD].contains(&s.state) {
+            if s.fb68 == 0 || s.fb58 == 1 {
+                self.turn_to_foe(p);
+                self.me(p).fb68 = 1;
+            } else {
+                self.me(p).fb68 = 2;
+            }
+        } else if s.state != 0 {
+            let s = self.me(p);
+            (s.fb78, s.fb68) = (0, 2);
+        } else {
+            if self.test(p, 4) || self.test(p, 8) {
+                self.turn_to_foe(p);
+            } else if !self.test(p, 3) {
+                self.half_turn(p);
+            }
+            let s = self.me(p);
+            (s.fb68, s.fb78) = (0, 0);
+        }
+    }
+    /// 0x2BEB70: turn by 0x2BE948 (the camera yaw [64E460], + 0x8000 for player 1, against 0x2BE8D8's yaw).
+    fn turn_to_foe(&mut self, p: usize) {
+        if self.s(p).x2e98 == 1 {
+            self.me(p).b3a ^= 1;
+        }
+        let mut to = self.f.e460 as u32;
+        if p == 1 {
+            to += 0x8000;
+        }
+        let s = self.s(p);
+        let from = if s.fb70 == 1 {
+            s.b18
+        } else if s.fb68 < 2 && s.x2e90 == 1 {
+            s.b14 + 0x8000
+        } else {
+            s.b14
+        };
+        self.turn_by(p, to.wrapping_sub(from) as u16 as i16);
+    }
+    /// 0x2BEA48: when [652E98] is set (and [652E90] is not), turn by the character's 0x52F0C8 angle.
+    fn half_turn(&mut self, p: usize) {
+        if self.s(p).x2e90 == 1 {
+            self.me(p).x2e98 = 0;
+        }
+        let s = self.s(p);
+        if s.x2e98 != 1 {
+            return;
+        }
+        let t = self.c.fight.turn_by_character.get(usize::from(s.chr)).map_or(0, |t| t[usize::from(s.b34 == 1)]);
+        let mut by = i32::from(t) * 2 - 0x8000;
+        if s.b3a == 1 {
+            by = -by;
+        }
+        self.me(p).b3a ^= 1;
+        self.turn_by(p, by as u16 as i16);
+    }
+    /// The three yaws += `by` (u16).
+    fn turn_by(&mut self, p: usize, by: i16) {
+        let s = self.me(p);
+        for y in [&mut s.b14, &mut s.b18, &mut s.b1c] {
+            *y = y.wrapping_add(by as u32) & 0xFFFF;
+        }
+        // shortcut: 0x28EDA8 / 0x28EEA8 turn the motion object's matrices too; port with motion playback
+    }
+    /// 0x2C2358: the hit record 0x4FADC8 + 0x30 p of a throw / hold starting (+0x16 the damage, +0 its kind).
+    fn hit_record(&mut self, p: usize) {
+        match self.s(p).state {
+            2 | 3 => self.me(p).h16 = self.throw_damage(p, 9),
+            0xE => {
+                self.me(p).h00 = 4;
+                self.me(p).h16 = self.throw_damage(p, 0xF);
+                self.me(p).h2c = 0xFF;
+            }
+            0x10 => {
+                let m = (0..14).fold(0, |m, k| m << 1 | u32::from(self.b32_action(k, p) != 0xFFFF));
+                let h00 = match m {
+                    0x3C00 => 1,
+                    0x3C0 => 3,
+                    0x3F => 4,
+                    _ => 0xFF,
+                };
+                let s = self.me(p);
+                (s.h00, s.h2c, s.h16) = (h00, 0xFF, 0);
+            }
+            5 => {
+                let m = (0..6).fold(0, |m, k| m << 1 | u32::from(self.b3_action(k, p) != 0xFFFF));
+                let h00 = match m {
+                    0x3C => 0,
+                    0x30 => 1,
+                    3 => 3,
+                    8 => 5,
+                    4 => 6,
+                    0xC => 2,
+                    _ => 0xFF,
+                };
+                let s = self.me(p);
+                (s.h00, s.h2c, s.h16) = (h00, 0xFF, 0);
+            }
+            _ => {}
+        }
+        // 0x2C2088
+        self.me(p).h28 = u8::from(self.end_index(p) == 0x49);
+    }
+    /// 0x2C1F90: 0x2BFEB0 for the foe as if in state `st`, its hit count 1, `p`'s attack alone.
+    fn throw_damage(&mut self, p: usize, st: u8) -> u16 {
+        let q = p ^ 1;
+        let (state, fad0) = (self.s(q).state, self.s(q).fad0);
+        let (fae0, fc50) = (self.s(p).fae0, self.s(p).fc50);
+        (self.f.sides[q].state, self.f.sides[q].fad0) = (st, 1);
+        (self.f.sides[p].fae0, self.f.sides[p].fc50) = (self.attack(p), 0xFF);
+        let v = self.damage(q);
+        (self.f.sides[q].state, self.f.sides[q].fad0) = (state, fad0);
+        (self.f.sides[p].fae0, self.f.sides[p].fc50) = (fae0, fc50);
+        u16::from(v)
+    }
+    /// 0x2BFEB0: the damage `q` takes from a throw / hold (states 7..9 by [64FBA0], 0xF by the thrower's list).
+    fn damage(&self, q: usize) -> u8 {
+        let (me, r) = (self.s(q), self.s(q ^ 1));
+        let list = || {
+            let l = self.bin(q ^ 1).throw_damage.get(usize::from(r.fae0)).map_or(&[][..], |l| &l[..]);
+            // shortcut: a count of 0 reads the byte before the list; the move start always counts 1
+            match usize::from(me.fad0).checked_sub(1) {
+                Some(i) if l.len() < 0x1F => l.get(i).copied().unwrap_or(0),
+                _ => 0,
+            }
+        };
+        let blocked = me.was.b64 == 4 && me.fbe0 != 0;
+        match me.state {
+            7..=9 => match me.fba0 {
+                1 if blocked => 0,
+                1 => me.fbd0.wrapping_add(if me.fc10 == 1 {
+                    if me.fc40 != 0 {
+                        5
+                    } else {
+                        10
+                    }
+                } else {
+                    0
+                }),
+                4 => 0,
+                3 => {
+                    let v = u16::from(me.fbd0) + self.throw_bonus();
+                    if u16::from(me.fbd0) >= me.health || v < me.health {
+                        v as u8
+                    } else {
+                        (me.health as u8).wrapping_sub(1)
+                    }
+                }
+                5 => me.fbd0,
+                _ if r.state == 0xE => list(),
+                _ => {
+                    let at = |i: u8| self.bin(q ^ 1).attacks.get(usize::from(i)).map_or(0, |a| a.damage);
+                    let d = at(r.fae0);
+                    if r.fc50 != 0xFF {
+                        d.wrapping_add(at(r.fc50))
+                    } else {
+                        d
+                    }
+                }
+            },
+            0xF => list(),
+            // shortcut: 0xA / 0xB (0x2BFCA8's lists) are not ported; the move start never asks
+            _ => 0,
+        }
+    }
+    /// 0x2B46D8: the extra damage by the round rule [64E2E0 + [64E34E]] (jump table 0x6342A0).
+    fn throw_bonus(&self) -> u16 {
+        match self.f.e2e0 {
+            3 => 0x32,
+            13 | 16 | 26 | 33 | 35 => 0x28,
+            11 | 20 | 42 => 0x1E,
+            19 | 40 => 0xA,
+            30 => 0x3C,
+            21 if (2..=3).contains(&self.f.e32d) => 0x28,
+            _ => 0x14,
         }
     }
 }

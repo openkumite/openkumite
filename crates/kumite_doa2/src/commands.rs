@@ -204,9 +204,11 @@ pub struct Side {
     /// the action state machines' (crate::action): +0x14 / +0x1C yaws (u16 in a u32), +0x22 the damage to take, +0x2C
     /// the move, +0x3C 1: a move starts this frame, +0x61 the bin slot, bytes / u16 by offset
     pub b14: u32,
+    pub b18: u32,
     pub b1c: u32,
     pub b22: u16,
     pub b2c: u16,
+    pub b38: u8,
     pub b3c: u8,
     pub b3f: u8,
     pub b43: u8,
@@ -215,6 +217,7 @@ pub struct Side {
     pub b4e: u16,
     pub b52: u8,
     pub b54: u8,
+    pub b58: u8,
     pub b60: u8,
     pub b61: u8,
     /// their per-side globals at 0x64FA80.. (`fNNN`, u16 at 0x64FNNN + 2 side, bytes at + side) and 0x652E70.. (`xNNNN`),
@@ -250,6 +253,30 @@ pub struct Side {
     pub x2ea0: u8,
     pub x2eb8: u8,
     pub e310: u8,
+    /// the move start's (crate::action::move_start): +4..+0xC the position, [64FA90 + 4 side] (u32), [64FBD0 + 2 side],
+    /// u16 [64E350 + 4 side + ((+0x61 & 0xFE) ^ 2)], s16 [4912D0 + 10 side + ((+0x61 & 0xFE) ^ 2)], 0x5AE770 + 16 side
+    /// (a position kept), the hit record 0x4FADC8 + 0x30 side (`hNN` by offset)
+    pub pos: [f32; 3],
+    pub fa90: u32,
+    pub fad0: u8,
+    pub fb70: u8,
+    pub fbd0: u8,
+    pub fbe0: u8,
+    pub fc40: u8,
+    pub fc50: u8,
+    pub fc58: u8,
+    pub fc90: u8,
+    pub x2e88: u8,
+    pub x2e90: u8,
+    pub x2e98: u8,
+    pub e350: u16,
+    pub x12d0: i16,
+    pub x770: [f32; 3],
+    pub h00: u8,
+    pub h16: u16,
+    pub h24: u32,
+    pub h28: u8,
+    pub h2c: u8,
     /// the player struct a frame before (0x5AE4D0 + 0x68 side, copied by 0x2BFBDC) and the copy after it (0x5AE5A0)
     pub was: Was,
     pub was2: Was,
@@ -264,6 +291,7 @@ pub struct Was {
     pub b14: u32,
     pub b1c: u32,
     pub b2c: u16,
+    pub b64: u8,
 }
 
 /// The fight the input code sees: both sides, the mode [64E54D] and globals [64DNNN] (`cNNN`, `dNNN`, `eNNN`).
@@ -321,6 +349,9 @@ pub struct Fight {
     pub rng: u32,
     pub e45c: f32,
     pub fd08: f32,
+    /// the move start's: [64E2E0 + [64E34E]] (the round rule), [64E32D]
+    pub e2e0: u8,
+    pub e32d: u8,
 }
 
 /// No action ([64DC28] when nothing matched).

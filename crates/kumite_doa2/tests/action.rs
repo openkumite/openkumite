@@ -3,8 +3,8 @@
 //! it read and what it changed. Needs the pack's gameplay (OK_DOA2_ASSETS = the pack's game root).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::action;
 use kumite_doa2::chooser::{Common, Fighter};
+use kumite_doa2::{action, commands};
 use serde_json::Value;
 
 mod fields;
@@ -17,17 +17,30 @@ const UNPORTED: [&str; 23] = [
 
 #[test]
 fn the_state_machines_do_what_the_game_does() {
-    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let (run, changed) = lockstep(include_str!("action_vs_kasumi_ayane.json"), &UNPORTED, action::frame);
+    assert!(run > 100 && changed > 60, "{run} frames checked, {changed} changed");
+}
+
+/// The move start 0x2CE0F8 (re/utrace.py at 0x2C7BAC / 0x2C7BB4; pads re/randpad.py seeds 23 / 24, idle 0.2 / 0.4).
+#[test]
+fn the_move_start_does_what_the_game_does() {
+    let (run, changed) = lockstep(include_str!("move_start_vs_kasumi_ayane.json"), &["2bfca8", "203b68"], action::move_start);
+    assert!(run > 100 && changed > 100, "{run} frames checked, {changed} changed");
+}
+
+/// Runs `step` on each unit of trace `t` whose callees are all ported; (units run, units that changed something).
+fn lockstep(t: &str, unported: &[&str], step: fn(&mut commands::Fight, [&Fighter; 2], &Common)) -> (usize, usize) {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
     let root = std::path::PathBuf::from(root).join("gameplay");
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
     let d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
     let common = Common::from_json(&json("common")).unwrap();
-    let t: Value = serde_json::from_str(include_str!("action_vs_kasumi_ayane.json")).unwrap();
+    let t: Value = serde_json::from_str(t).unwrap();
     let mut ram = fields::Ram(Default::default());
     let (mut run, mut skipped, mut changed) = (0, 0, 0);
     for u in t["units"].as_array().unwrap() {
         ram.put(&u["in"]);
-        if u["callees"].as_array().unwrap().iter().any(|x| UNPORTED.contains(&x.as_str().unwrap())) {
+        if u["callees"].as_array().unwrap().iter().any(|x| unported.contains(&x.as_str().unwrap())) {
             skipped += 1;
             continue;
         }
@@ -36,7 +49,7 @@ fn the_state_machines_do_what_the_game_does() {
         out.put(&u["out"]);
         let want = out.fight();
         changed += usize::from(f != want);
-        action::frame(&mut f, [&d[0], &d[1]], &common);
+        step(&mut f, [&d[0], &d[1]], &common);
         if f != want {
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));
             let diff: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();
@@ -45,5 +58,5 @@ fn the_state_machines_do_what_the_game_does() {
         run += 1;
     }
     eprintln!("{run} frames checked ({changed} changed something), {skipped} skipped");
-    assert!(run > 100 && changed > 60, "{run} frames checked, {changed} changed, {skipped} skipped");
+    (run, changed)
 }
