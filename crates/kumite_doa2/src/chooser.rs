@@ -19,6 +19,8 @@ pub struct Fighter {
     pub down_time: Vec<(u16, u16)>,
     pub down_time_thrown: Vec<(u16, u16)>,
     pub down_time_foe: Vec<(u16, u16)>,
+    /// per action its frame data (bin [20], 0x2C0438 / 0x2C07F8: 6 u16)
+    pub frames: Vec<[u16; 6]>,
 }
 
 impl Fighter {
@@ -32,6 +34,7 @@ impl Fighter {
             down_time: pairs(&v["down_time"])?,
             down_time_thrown: pairs(&v["down_time_thrown"])?,
             down_time_foe: pairs(&v["down_time_foe"])?,
+            frames: v["frames"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
         })
     }
 }

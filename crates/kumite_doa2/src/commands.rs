@@ -173,6 +173,34 @@ pub struct Side {
     pub fc00: u8,
     pub f9a2: u8,
     pub ring: Ring,
+    /// +0 (1: a human plays this side), +0x59
+    pub b0: u8,
+    pub b59: u8,
+    /// the input step's per-side globals (0x2016F0..): [64DDC8] the action before [64DD40], [64DDB0] the camera yaw
+    /// when a sidestep began, [64DD00/08/10] the action's frames (bin [20]) and [64DD18] the one counting down,
+    /// [64DD38/50/58/60/68] +0x39 / health / +0x48 / +0x3B / +0x34 the frame before, [64DB98] (u32), [64DC70] the
+    /// action the chooser picked, [64FAC0] (u16, 1: the action counts as new), [64DCB0], [64DCF8]
+    pub gdc8: u16,
+    pub gdb0: u16,
+    pub gd00: u16,
+    pub gd08: u16,
+    pub gd10: u16,
+    pub gd18: u16,
+    pub gd38: u8,
+    pub gd50: u16,
+    pub gd58: u8,
+    pub gd60: u8,
+    pub gd68: u8,
+    pub gb98: u32,
+    pub g70: u16,
+    pub fac0: u16,
+    pub gcb0: u8,
+    pub gcf8: u16,
+    /// the game buttons [64E410] held, [64E418] held a frame before, [64E400] pressed, [64E420] mash
+    pub held: u16,
+    pub before: u16,
+    pub pressed: u16,
+    pub mash: u16,
 }
 
 /// The fight the input code sees: both sides, the mode [64E54D] and globals [64DNNN] (`cNNN`, `dNNN`, `eNNN`).
@@ -199,6 +227,27 @@ pub struct Fight {
     /// [64EF60], [64DB90]: when either is set the wake-ups ignore the side switch (0x2032E8)
     pub ef60: u8,
     pub db90: u32,
+    /// the input step's: [64DD7C] frames of a hold / throw struggle, [64E460] the camera yaw (u16), [64E510..] the
+    /// frames of the action last looked up (bin [20]), the fight phase [64E4DC] and [64DD54] the frame before, [64DD4C]
+    /// [64E4E1] the frame before, [64E4E4] the side that may act when [64E4E1] is 2, [64E2E2] the mode's CPU level
+    /// switch, [64E34D] / [64E358] / [64ED7D] side resets, [64DDA2] / [64DDA4] the hold window, [64DD7A] / [64DD7B]
+    /// countdowns of the fight start, [64EE28]
+    pub dd7c: u16,
+    pub e460: u16,
+    pub e51: [u16; 6],
+    pub e4dc: u8,
+    pub dd54: u8,
+    pub dd4c: u8,
+    pub e4e4: u8,
+    pub e2e2: u8,
+    pub e34d: u8,
+    pub e358: u8,
+    pub ed7d: u8,
+    pub dda2: i16,
+    pub dda4: u16,
+    pub dd7a: i8,
+    pub dd7b: i8,
+    pub ee28: i32,
 }
 
 /// No action ([64DC28] when nothing matched).

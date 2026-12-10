@@ -4,6 +4,7 @@
 
 pub mod chooser;
 pub mod commands;
+pub mod input;
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value;

@@ -1,0 +1,242 @@
+//! The input task's frame (SLUS_200.71: the loop of the task 0x201598, 0x2016F0..0x2016E8): per side the pad's game
+//! buttons into the ring (0x201D34), the per-action bookkeeping the command ops read (frames in the action [64DC48],
+//! the action before, the hold / throw windows), the set chooser 0x20CEF0, and last the "frame before" copies. Read op
+//! by op from the executable (doa2core RE.md "The input step"); `bNN` / `gNNN` / `eNNN` fields are commands::Side's /
+//! Fight's.
+
+use crate::chooser::{self, Common, Fighter};
+use crate::commands::{Fight, NONE};
+
+/// One side's game buttons this frame (0x201410: F 1, P 2, K 4, down 0x10, up 0x20, right 0x40, left 0x80, L 0x200):
+/// held now, pressed this frame, held a frame before, and the pressure nibbles (0x201490; 0 on a digital pad).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pad {
+    pub held: u16,
+    pub pressed: u16,
+    pub before: u16,
+    pub mash: u16,
+}
+
+/// A frame of the input task for both sides of `f` (fighter tables `d` by side). The facing [64DCA8], [64DCA0] and
+/// [64DCB0] (0x202A28, from the positions) must already be this frame's.
+pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
+    // shortcut: the sides' resets by [64E34D] / [64E358] / [64ED7D] also run 0x203F10 (the CPU's state), and
+    // [64EE28] / 0x203758 is the tag battles'; port with the round flow / the CPU / tag
+    if f.e34d != 0 || f.e358 != 0 {
+        for side in 0..2 {
+            if (f.e358 | f.e34d) & (side as u8 + 1) != 0 {
+                clear(f, side);
+            }
+        }
+        f.e358 = 0;
+    }
+    f.ed7d = 0;
+    start(f);
+    // shortcut: [64E2E2]'s CPU levels ([64DBB0], [64DB88], [64DCE8] from 0x3B8AB0) are the CPU's; port with it
+    for side in 0..2 {
+        let s = f.sides[side];
+        if (s.state == 4 || s.state == 6) && s.next != NONE {
+            f.sides[side ^ 1].gc38 = 0;
+        }
+        if s.gd60 == 2 && s.b3b == 0 && s.action == s.gd40 {
+            if s.state == 4 || s.state == 6 {
+                f.sides[0].gc38 = 0;
+                f.sides[1].gc38 = 0;
+            }
+            f.sides[side].gc40 = 0;
+        }
+        let m = &mut f.sides[side];
+        if m.gd80 != 0 {
+            m.gd80 = m.gd80.wrapping_sub(1);
+        }
+    }
+    for (side, pad) in pads.iter().enumerate() {
+        let m = &mut f.sides[side];
+        (m.held, m.before, m.pressed, m.mash) = (pad.held, pad.before, pad.pressed, pad.mash);
+        m.ring.push(pad.held, pad.pressed, pad.before, pad.mash);
+        action_changes(f, d, side);
+    }
+    for side in 0..2 {
+        f.sides[side].gda0 = 0;
+        f.action = NONE;
+        let s = f.sides[side];
+        // shortcut: [64EF60] / [64DB90] run 0x203688 instead, the CPU (+0 != 1) 0x2040C8 / 0x20CD68 and the demo
+        // ([64E2E2] 7 / 0xB) 0x372288; port with them
+        if f.ef60 == 0 && f.db90 == 0 && (f.e4e1 < 2 || (f.e4e1 == 2 && usize::from(f.e4e4) == side)) && s.b0 == 1 {
+            chooser::choose(f, d, c, side);
+        }
+        let s = f.sides[side];
+        if (2..=3).contains(&s.state) && 0xC000 < s.gdb0.wrapping_sub(f.e460).wrapping_add(0x6000) {
+            // a sidestep turned more than 90 degrees from where it began
+            if s.b0 == 1 {
+                clear(f, side);
+            }
+            f.sides[side].next = NONE;
+            f.action = NONE;
+        }
+        f.sides[side].g70 = f.action;
+    }
+    // the side in a hold or throw (+0x33 4 / 6) and the other
+    let (a2, a3) = match (f.sides[0].state, f.sides[1].state) {
+        (4 | 6, _) => (0, 1),
+        (_, 4 | 6) => (1, 0),
+        _ => (0, 0),
+    };
+    if f.sides[0].gda0 != f.sides[1].gda0 {
+        let k = if f.sides[a2].gda0 == 1 { a3 } else { a2 };
+        let m = &mut f.sides[k];
+        if i32::from(m.gd98) < i32::from(m.g48) {
+            m.gd80 = 0;
+        }
+        if f.sides[a2].gda0 != 1 {
+            f.sides[a3].next = NONE;
+        }
+    }
+    // shortcut: 0x2034C8 shows the hold / throw struggle prompt ([64DDA8]); port with the HUD
+    for s in &mut f.sides {
+        if s.g70 != NONE {
+            (s.g80, s.g98) = (s.g70, 0);
+        }
+        (s.gd30, s.gd38, s.gd40, s.gd48, s.gd50) = (s.state, s.b39, s.action, s.next, s.health);
+        (s.gd58, s.gd60, s.gd68, s.gd70) = (s.b48, s.b3b, s.b34, s.b4b);
+        (s.gc68, s.gc60) = (s.gc60, s.gc58);
+    }
+    (f.dd54, f.dd4c) = (f.e4dc, f.e4e1);
+}
+
+/// 0x212548 empties a side's queue.
+fn clear(f: &mut Fight, side: usize) {
+    let m = &mut f.sides[side];
+    (m.queue, m.count) = ([NONE; 4], 0);
+}
+
+/// 0x202830: the fight start's countdowns [64DD7A] and [64DD7B]; when input opens again ([64DD4C] set, [64E4E1] 0)
+/// the free steps end and, a frame later, the queues empty.
+fn start(f: &mut Fight) {
+    if f.e4dc != f.dd54 && f.e4dc == 1 {
+        // shortcut: [64DDD8] / [64DDDC] (story / survival) and 0x372268; port with the modes
+        f.dd7a = 0;
+    }
+    if f.dd7a >= 0 {
+        f.dd7a = f.dd7a.wrapping_sub(1);
+        if f.dd7a < 0 {
+            f.sides[1].gcf8 = 0x200;
+        }
+    }
+    let mut a1 = f.dd7b;
+    if f.e4e1 == 0 && f.dd4c != 0 {
+        // shortcut: also clears 6 u16 at 0x3B8580 (tag); port with tag
+        f.dd7b = 0;
+        for (s, gbe0) in f.sides.iter_mut().zip([u32::MAX, u32::MAX]) {
+            (s.gbd0, s.gbe0, s.gb98) = (0, gbe0, 0);
+        }
+        a1 = 0;
+    }
+    if a1 >= 0 {
+        f.dd7b = a1.wrapping_sub(1);
+        if f.dd7b < 0 {
+            // shortcut: then 0x203F10 per side, 0x3B8288 + 0xF8 side + 0xF1 = 0 and 0x20CE48 (the CPU's); port with it
+            for side in 0..2 {
+                clear(f, side);
+                f.sides[side].next = NONE;
+            }
+        }
+    }
+}
+
+/// 0x201E70..0x2023B0: a side's bookkeeping when its action or state changed (frames in the action [64DC48], the action
+/// before, the sidestep's start yaw, the hold window by player 1's state, the sidestep's frames [64DD18]).
+fn action_changes(f: &mut Fight, d: [&Fighter; 2], side: usize) {
+    let frames = |bin: usize, a: u16| d[bin].frames.get(usize::from(a)).copied().unwrap_or_default();
+    let s = f.sides[side];
+    if s.gd30 != s.state {
+        f.sides[side].gd78 = s.gd30;
+    }
+    if s.gd40 != s.action || (s.state == 9 && s.b5a == 1) || s.fac0 == 1 {
+        let m = &mut f.sides[side];
+        (m.gdc8, m.b59, m.g78) = (s.gd40, 0, s.action);
+        if (13..=14).contains(&s.state) || ((2..=3).contains(&s.state) && !(2..=3).contains(&s.gd30)) {
+            (m.gdb0, m.gc40) = (f.e460, 1);
+        }
+        (m.g50, m.g48) = (m.g48, 0);
+        if side == 0 {
+            hold_window(f, d);
+        }
+    }
+    let s = f.sides[side];
+    if (2..=3).contains(&s.state) || s.state == 0x10 {
+        if s.action != s.gd40 {
+            f.e51 = frames(side, s.action);
+            let m = &mut f.sides[side];
+            (m.gd00, m.gd08, m.gd10, m.gd18) = (f.e51[0], f.e51[1], f.e51[2], f.e51[0]);
+        }
+        let m = &mut f.sides[side];
+        if s.b39 != s.gd38 {
+            match s.b39 {
+                0 => m.gd18 = m.gd00,
+                1 => m.gd18 = m.gd08,
+                2 => m.gd18 = m.gd10,
+                _ => {}
+            }
+        }
+        if f.e452 == 0 {
+            m.gd18 = m.gd18.wrapping_sub(1);
+        }
+    }
+    let s = f.sides[side];
+    if (s.state == 4 || s.state == 6) && s.b3b == 2 {
+        if s.gd60 == 0 {
+            f.dd7c = 0;
+        }
+        f.dd7c = f.dd7c.wrapping_add(1);
+    }
+    let m = &mut f.sides[side];
+    if m.gd68 != m.b34 {
+        m.g90 = if m.gb98 != 0 { m.g50 as i16 } else { 0 };
+    } else if m.g90 < 999 {
+        m.g90 += 1;
+    }
+    m.gb98 = 0;
+    if m.g98 < 999 {
+        m.g98 += 1;
+    }
+    if f.e452 == 0 && m.g48 < 999 {
+        m.g48 += 1;
+    }
+}
+
+/// 0x201FDC..0x202104 (side 0's turn): while player 1 holds or throws (+0x33 4 / 6) or is held / thrown (10 / 11), the
+/// window of the move ([64E510..] of its action: the opponent's tables when thrown) for both sides' [64DC38],
+/// [64DD80] and [64DD98].
+fn hold_window(f: &mut Fight, d: [&Fighter; 2]) {
+    let p = match f.sides[0].state {
+        4 | 6 => 0,
+        10 | 11 => 1,
+        _ => return,
+    };
+    let s = f.sides[p];
+    let bin = if s.b32 == 0 { p } else { p ^ 1 };
+    let r = d[bin].frames.get(usize::from(s.action)).copied().unwrap_or_default();
+    f.e51[..4].copy_from_slice(&r[..4]);
+    let (start, kind) = (f.e51[0], f.e51[1]);
+    let w = match kind {
+        0 => {
+            (f.sides[0].gc38, f.sides[1].gc38) = (0, 0);
+            10000
+        }
+        1 => {
+            let mine = u8::from(s.action != 0x7E);
+            (f.sides[p].gc38, f.sides[p ^ 1].gc38) = (mine, 1 - mine);
+            15
+        }
+        _ => {
+            (f.sides[0].gc38, f.sides[1].gc38) = (1, 1);
+            (start.wrapping_sub(10) as i16).max(0)
+        }
+    };
+    for m in &mut f.sides {
+        (m.gd80, m.gd98) = (w, w);
+    }
+    f.dda2 = start.wrapping_add(kind) as i16;
+    f.dda4 = kind;
+}
