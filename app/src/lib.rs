@@ -5508,10 +5508,16 @@ impl App {
         if run.won > 120 {
             let Some(f) = run.fight.force.as_ref() else { return };
             let health = f.players.iter().map(|&a| f.melee.actors[a].health).max().unwrap_or(0);
-            let over = (f.over == Some(true), f.score, (f.timer, health, run.fight.max_health, f.item_points));
+            let over = (f.over == Some(true), f.score, (f.timer, health, run.fight.max_health, f.taken));
             run.fight.show_loser = true;
             match self.t4front.as_mut() {
-                Some(front) => front.force_over(over.0, over.1, over.2),
+                Some(front) => {
+                    front.force_over(over.0, over.1, over.2);
+                    // (the HUD's score with the clear's bonuses, PCSX2 t4force1: 011541 to 030051 under STAGE 1 CLEAR)
+                    if let Some(f) = run.fight.force.as_mut().filter(|_| over.0) {
+                        f.score = front.force_carry().0;
+                    }
+                }
                 None => (self.t4, self.scene) = (None, None),
             }
         }

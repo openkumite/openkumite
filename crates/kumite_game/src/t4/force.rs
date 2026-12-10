@@ -146,9 +146,9 @@ pub struct Force {
     /// Where the last soldier fell (FM+0x1760).
     fell: [f32; 3],
     pub items: Vec<Item>,
-    /// The items' points picked up, scored at the stage's clear (PCSX2 t4force1: STAGE 1 CLEAR's TOTAL holds them, the
-    /// score unchanged by a pickup).
-    pub item_points: u32,
+    /// The items picked up by kind (0..3: count, points), scored at the stage's clear (PCSX2 t4force1: STAGE 1 CLEAR's
+    /// rows "X 30 = 300" .., its TOTAL holding them, the score unchanged by a pickup).
+    pub taken: [(u32, u32); 4],
     /// The boss placed (FM+0x1758).
     pub boss: bool,
     /// The stage's end: cleared or lost.
@@ -260,7 +260,7 @@ impl T4Fight {
             yaw: 0.0,
             fell: [0.0; 3],
             items: vec![],
-            item_points: 0,
+            taken: [(0, 0); 4],
             boss: false,
             over: None,
             popups: vec![],
@@ -609,8 +609,8 @@ impl T4Fight {
         }
     }
 
-    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals its amount; each's amount to
-    /// [`Force::item_points`]), the timed ones gone.
+    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals its amount; each counted in
+    /// [`Force::taken`]), the timed ones gone.
     fn force_items(&mut self, f: &mut Force) {
         let max = self.max_health;
         let mut kept = vec![];
@@ -621,7 +621,8 @@ impl T4Fight {
                 f.melee.actors[a].health > 0 && flat2(it.at[0] - p[0], it.at[2] - p[2]) <= PICKUP
             });
             if let Some(by) = by {
-                f.item_points += u32::from(it.amount);
+                let t = &mut f.taken[usize::from(it.kind).min(3)];
+                (t.0, t.1) = (t.0 + 1, t.1 + u32::from(it.amount));
                 match it.kind {
                     0..=2 => {
                         let a = &mut f.melee.actors[by];
