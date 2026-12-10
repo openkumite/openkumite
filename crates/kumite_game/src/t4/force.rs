@@ -309,6 +309,7 @@ impl T4Fight {
         let off = [[1000.0, 0.0], [-1000.0, 0.0], [0.0, -1000.0]][(f.players.len() - 1).min(2)];
         let at = [lead.root[0] + off[0] * c + off[1] * s, lead.root[1] - off[0] * s + off[1] * c];
         let mut p = Fighter::new(&l, at, lead.facing, false);
+        p.walls_of(lead);
         p.health = self.max_health;
         let m = &mut f.melee;
         m.actors.push(p);
@@ -324,12 +325,28 @@ impl T4Fight {
         }
     }
 
-    /// The stage's boss placed at once (`--boss`: its script's event 3, the soldiers before it skipped).
+    /// The stage's boss placed at once (`--boss`, a test's: its script's event 3, the players 2.5 m before it with the
+    /// timer full, the soldiers before it skipped).
     pub fn force_boss(&mut self) {
         let Some(mut f) = self.force.take() else { return };
         let stage = f.stage.clone();
         if let Some(e) = stage.start.iter().chain(&stage.triggers).flat_map(|n| &n.subs).flat_map(|s| &s.events).find(|e| e.kind == 3) {
             self.event(&mut f, e);
+            let b = &f.melee.actors[1];
+            let (root, facing) = (b.root, b.facing);
+            let (s, c) = (f32::from(facing) * std::f32::consts::TAU / 65536.0).dsin_cos();
+            for (k, a) in f.players.clone().into_iter().enumerate() {
+                let side = 1000.0 * k as f32 - 500.0 * (f.players.len() - 1) as f32;
+                let at = [root[0] + 2500.0 * s + side * c, root[1] + 2500.0 * c - side * s];
+                let p = &mut f.melee.actors[a];
+                p.shift([at[0] - p.root[0], at[1] - p.root[1]]);
+                p.facing = facing.wrapping_add(0x8000);
+            }
+            let p = f.at(f.lead());
+            f.look = [root[0], 0.0, root[1]];
+            f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
+            f.timer = TIME_CAP;
+            self.force_camera(&mut f);
         }
         self.force = Some(f);
     }
@@ -501,6 +518,8 @@ impl T4Fight {
             }
         }
         let mut s = Fighter::new(&l, [p.at[0], p.at[2]], p.facing, false);
+        // (the stage's walls hold soldiers in as the players: none, a launch threw them out of the corridors)
+        s.walls_of(&f.melee.actors[0]);
         s.health = i32::from(e.event.at(0x10));
         f.melee.actors[2 + k] = s;
         if let Some(en) = f.enemies[k].as_mut() {

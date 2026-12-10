@@ -1097,6 +1097,11 @@ impl Fighter {
         self.walls.len()
     }
 
+    /// `o`'s walls mine (a fighter made outside [`Fight`]'s two: Force's soldiers and co-op players).
+    pub fn walls_of(&mut self, o: &Fighter) {
+        (self.walls, self.wall_brk, self.wall_last) = (std::sync::Arc::clone(&o.walls), std::sync::Arc::clone(&o.wall_brk), Vec::new());
+    }
+
     /// The camera's mode +0x168 (its event cameras' code).
     pub fn camera_code(&self) -> u16 {
         self.view

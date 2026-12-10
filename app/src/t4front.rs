@@ -700,8 +700,8 @@ impl Mode {
         let percent = match self {
             Mode::Survival => 112,
             Mode::Team => 136,
-            // (PCSX2 t4eng28: 264)
-            Mode::Training => 160,
+            // (PCSX2 t4eng28: 264; TEKKEN FORCE's STAGE 1 CLEAR, t4force1: 231 of 264 its 87 %)
+            Mode::Training | Mode::Force => 160,
             _ => 100,
         };
         kumite_sim::t4::HEALTH * percent / 100
@@ -5492,6 +5492,7 @@ mod tests {
         let l = f.new_team(vec![8, 18], None);
         f.ladder = Some(l);
         assert_eq!(Mode::Team.full_health(), 224);
+        assert_eq!(Mode::Force.full_health(), 264);
         f.add_time(600, Some(0), [150, 0], 224);
         assert_eq!(f.carry(), [Some(164), None]);
         f.after_match(Mode::Team, Some(0), [8, 0]);
