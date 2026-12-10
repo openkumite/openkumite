@@ -50,6 +50,10 @@ fn lockstep(t: &str, unported: &[&str], step: fn(&mut commands::Fight, [&Fighter
         let want = out.fight();
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common);
+        // (this trace holds no pose RAM: the pose turn 0x28EDA8 is checked by tests/script.rs's motion task)
+        for (s, w) in f.sides.iter_mut().zip(&want.sides) {
+            s.mp = w.mp;
+        }
         if f != want {
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));
             let diff: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();

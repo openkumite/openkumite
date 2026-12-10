@@ -5,7 +5,9 @@
 use crate::action::Ac;
 use crate::chooser::{Common, Fighter};
 use crate::commands::Fight;
+use crate::mot::{self, Mot, Pose};
 use crate::script::{self, At};
+use crate::vmath::{atan2, cos16, euler_turned, sin16, Mat};
 
 /// 0x28D820: player `p`'s move (+0x2C) starts: the motion clock restarts, 0x28E800 points the script at the move's,
 /// and the frames the move's start is drawn out over (slow frames [64F1A0 + 2p], counted by the mode [64F318 + p])
@@ -200,7 +202,7 @@ fn script_set(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
         // shortcut: the actions before past the table (0x40..0x67) turn by 0
         let t = c.script.turns_a4.get(usize::from(s.sc.f2e0.wrapping_sub(0x40))).copied().unwrap_or(0);
         let t = if s.sc.e440 == 1 { u32::from(t) } else { u32::from(t).wrapping_neg() };
-        // shortcut: 0x28EDA8 / 0x28EEA8 turn the motion object's matrices too; port with motion playback
+        turn_pose(&mut s.mp, t as i32);
         s.b14 = s.b14.wrapping_add(t);
     }
     (s.b18, s.b1c) = (s.b14, s.b14);
@@ -410,6 +412,480 @@ pub fn steps(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
         script::step(f, d, c, p);
         n -= 1;
     }
-    // shortcut: the tail 0x2931E8 (the pose 0x297E58 at [64F3D0] / [64F3C8], the root's step into 0x52FEA0 + 16p,
-    // [64F368]'s turn by [64E440]) is the motion playback's; port with it
+    steps_pose(&mut f.sides[p]);
+}
+
+/// 0x2931E8: the slow frames' pose, the cache's two newest blended by [64F3D0] / [64F3C8] into its oldest, and the
+/// root's step from 0x52FEC0 (z held by op 0x45's planted limb [64F368]).
+fn steps_pose(s: &mut crate::commands::Side) {
+    let (sc, mp) = (&s.sc, &mut s.mp);
+    let [o, b, a] = mp.slots.map(usize::from);
+    mp.poses[o].frame = 0;
+    let limb = planted(sc, sc.f368);
+    let held = if limb >= 0 { mp.poses[usize::from(mp.cur)].limbs[limb as usize].pos[2] } else { 0.0 };
+    mp.cur = o as u8;
+    let q = blend(&mp.poses[a], &mp.poses[b], sc.f3d0 / sc.f3c8);
+    mp.poses[o] = q;
+    (mp.delta[0], mp.from[0], mp.delta[1]) = (q.root[0] - mp.from[0], q.root[0], q.root[1]);
+    if limb >= 0 {
+        mp.delta[2] = held - q.limbs[limb as usize].pos[2];
+    } else {
+        (mp.delta[2], mp.from[1]) = (q.root[2] - mp.from[1], q.root[2]);
+    }
+}
+
+/// 0x28EDA8 + 0x28EEA8 (with a turn of the yaw by `by`): the drawn pose turned back by it about y: the pelvis
+/// rotation A, each limb's end and rotation, the hinges' azimuths.
+pub(crate) fn turn_pose(mp: &mut mot::Play, by: i32) {
+    let q = &mut mp.poses[usize::from(mp.cur)];
+    let mut y = Mat::IDENTITY;
+    y.rot_y(by.wrapping_neg());
+    let turned = |[x, ry, z]: [i32; 3]| {
+        let mut m = y;
+        m.rot_z(z);
+        m.rot_y(ry);
+        m.rot_x(x);
+        euler_turned(&m)
+    };
+    q.rot[2] = turned(q.rot[2]);
+    for l in &mut q.limbs {
+        (l.pos, l.rot, l.hinge[1]) = (y.point(l.pos), turned(l.rot), l.hinge[1].wrapping_sub(by));
+    }
+}
+
+/// 0x297E58: pose `a` blended `t` of the way to `b` (positions straight, rotations through their matrices, hinges
+/// through their directions), of no frame.
+fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
+    let w = [1.0 - t, t];
+    let lerp = |x: [f32; 3], y: [f32; 3]| std::array::from_fn(|k| x[k] * w[0] + y[k] * w[1]);
+    let mut q = Pose { root: lerp(a.root, b.root), ..Pose::default() };
+    for g in 0..3 {
+        q.rot[g] = turn_towards(t, a.rot[g], b.rot[g]);
+    }
+    for (l, (x, y)) in q.limbs.iter_mut().zip(a.limbs.iter().zip(&b.limbs)) {
+        (l.pos, l.rot, l.hinge) = (lerp(x.pos, y.pos), turn_towards(t, x.rot, y.rot), hinge_towards(w, x.hinge, y.hinge));
+    }
+    q
+}
+
+/// 0x2417E8: rotation `a` turned `t` of the way to `b`: the turn between them (the shorter of its two angle triples)
+/// scaled, as angles (0..0xFFFF).
+fn turn_towards(t: f32, a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+    let rot = |m: &mut Mat, [x, y, z]: [i32; 3]| {
+        m.rot_z(z);
+        m.rot_y(y);
+        m.rot_x(x);
+    };
+    let mut ma = Mat::IDENTITY;
+    rot(&mut ma, a);
+    let mut m = ma.transpose();
+    rot(&mut m, b);
+    let signed = |v: i32| if v > 0x7FFF { v - 0x10000 } else { v };
+    let [x, y, z] = m.euler().map(|v| signed(v.into()));
+    let alt = [x + 0x8000, 0x8000 - y, z + 0x8000].map(|v| signed(v & 0xFFFF));
+    let far = |v: [i32; 3]| v.iter().map(|v| v.abs()).sum::<i32>();
+    let d = if far([x, y, z]) > far(alt) { alt } else { [x, y, z] };
+    rot(&mut ma, d.map(|v| (v as f32 * t) as i32));
+    ma.euler().map(i32::from)
+}
+
+/// 0x241A70: hinge angles `a` and `b` (elevation, azimuth) weighted `w` through their directions.
+fn hinge_towards(w: [f32; 2], a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
+    let dir = |h: [i32; 2], k: f32| {
+        let c = cos16(h[0]) * k;
+        [c * sin16(h[1]), -sin16(h[0]) * k, c * cos16(h[1])]
+    };
+    let (u, v) = (dir(a, w[0]), dir(b, w[1]));
+    let (x, y, z) = (u[0] + v[0], u[1] + v[1], u[2] + v[2]);
+    [atan2(-y, (x * x + z * z).sqrt()).into(), atan2(x, z).into()]
+}
+
+/// The limbs' tracks (position, rotation, hinge) by [64E440] (0x52FD68 / 0x52FD78: at -1 the sides swap).
+const LIMB_TRACKS: [[[u8; 3]; 4]; 2] = [[[12, 15, 18], [20, 23, 26], [28, 31, 34], [36, 39, 42]], [[20, 23, 26], [12, 15, 18], [36, 39, 42], [28, 31, 34]]];
+
+/// The motion file `file` (crate::mot::Play's).
+fn file<'a>(d: [&'a Fighter; 2], c: &'a Common, file: u8) -> &'a Mot {
+    match file {
+        0 => &d[0].mot,
+        1 => &d[1].mot,
+        _ => &c.mot,
+    }
+}
+
+/// 0x29AA40: player `p`'s motion task for a frame: a new move sets its motion and script, the clock goes on, the
+/// script runs to the frame, a motion the script asked for starts, then the slow frames or the motion's frames go on
+/// and the pose follows.
+pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    (f.f35b, f.f35a) = (0, 0);
+    if f.sides[p].b3c != 0 || f.sides[p].sc.f288 != 0 {
+        set(f, d, c, p);
+    } else {
+        f.sides[p].sc.m0 += f.e3cc;
+    }
+    let (speed, slow_all) = (f.e3cc, f.e3c8);
+    let s = &mut f.sides[p];
+    let sc = &mut s.sc;
+    if sc.f260 != 0 {
+        if sc.f260 as i16 > 0 {
+            sc.f260 -= 1;
+            // 0x29A570
+            if sc.f260 == 0 && sc.f1f0 == 0 {
+                script::stop(s);
+            }
+        }
+        return end(s);
+    }
+    if sc.m10 != 0 {
+        (sc.m4, sc.m10) = (sc.m10 as f32, 0);
+    } else if sc.f1a0 == 0 && sc.f3c0 == 0 {
+        // [64B4A4]: 1e-5
+        sc.m4 += sc.m8 * speed * s.f10 * sc.f1d0 + f32::from_bits(0x3727_C5AC);
+    }
+    let m4 = sc.m4;
+    (sc.mc, sc.m24) = (m4 as i32, m4);
+    if slow_all != 0 {
+        // 0x2C6028: a step, a move or states 5 / 0xE / 0x10 with +0x39 < 2 round at a half, the rest at 0.7 ([64B4A8])
+        let half = ([2, 3, 5, 0xE, 0x10].contains(&s.state)) && s.b39 < 2;
+        sc.m14 = (m4 + if half { 0.5 } else { 0.7 }) as i32;
+    } else {
+        sc.m14 = (m4 + 0.5) as i32;
+        sc.m24 = sc.m14 as f32;
+    }
+    if sc.f0d8 as i8 != 0 {
+        sc.m14 = sc.m14.wrapping_add(sc.m22.into());
+    }
+    sc.f3c0 = sc.f1a0;
+    if s.b3b == 2 && sc.f138 == 0 {
+        s.b3b = 0;
+    }
+    s.sc.m20 = 0;
+    if s.sc.f1a0 != 0 && s.sc.f0d8 as i8 != 0 {
+        steps(f, d, c, p);
+        return end(&mut f.sides[p]);
+    }
+    let sc = &f.sides[p].sc;
+    if !(sc.f208 == -1 && sc.f2d8 == 0 && sc.f0d8 as i8 != 0) {
+        script::start(f, d, c, p);
+    }
+    let sc = &mut f.sides[p].sc;
+    if sc.f388 > 0 && sc.f1f0 as i16 == -2 && sc.f200 == 0xFFFF {
+        (sc.f210, sc.f200) = (sc.f388, sc.f1f8);
+    }
+    if sc.f200 != 0xFFFF {
+        if sc.f318 == 0 {
+            script::catch_up(f, d, c, p);
+        }
+        let m = f.sides[p].sc.f200;
+        start(f, d, c, p, m);
+    }
+    script::commit(&mut f.sides[p]);
+    if f.sides[p].sc.f1a0 != 0 {
+        slow(f, d, c, p);
+        steps(f, d, c, p);
+    } else if f.sides[p].sc.f388 != -3 {
+        motion_end(f, d, c, p);
+    }
+    end(&mut f.sides[p]);
+}
+
+/// The motion task's end: unless [64F2F0] with [64F0D8], [64F1A8] keeps the yaw.
+fn end(s: &mut crate::commands::Side) {
+    if s.sc.f2f0 == 0 || s.sc.f0d8 as i8 == 0 {
+        s.sc.f1a8 = s.b14;
+    }
+}
+
+/// 0x298F00: player `p` starts motion `m`: from its own motion file (the foe's when thrown, +0x32), the common one for
+/// motions or moves >= 0x2000; then 0x299020: the curves start, the clock at the motion's first frame [64F210], the
+/// root's x / z there (0x298E30) to step from.
+pub fn start(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize, m: u16) {
+    let s = &mut f.sides[p];
+    s.sc.f1f8 = m;
+    let fl = if s.b2c >= 0x2000 || m >= 0x2000 {
+        2
+    } else if s.b32 == 1 {
+        (p ^ 1) as u8
+    } else {
+        p as u8
+    };
+    s.b55 = 0;
+    if s.sc.f250 != 0 {
+        (s.sc.f250, s.b34) = (0, 1);
+    } else if s.action != 0xC7 {
+        s.b34 = 0;
+    }
+    (s.sc.e438, s.sc.f248, s.sc.f200) = (0, 0, 0xFFFF);
+    let mf = file(d, c, fl);
+    let at = mf.motion(m);
+    let sc = &mut s.sc;
+    sc.f120 = 0;
+    sc.f1f0 = if sc.f318 != 0 { 1 } else { sc.f210 as u16 };
+    let mp = &mut s.mp;
+    mp.file = fl;
+    mp.poses.iter_mut().for_each(|q| q.frame = 0);
+    mp.root.iter_mut().zip(0..).for_each(|(k, t)| k.start(mf.track(at, t)));
+    for (g, k) in [(2, 3), (0, 6), (1, 9)] {
+        mot::start_rotation(&mut mp.rot[g], mf, at, k);
+    }
+    for (i, t) in LIMB_TRACKS[usize::from(sc.e440 != 1)].iter().enumerate() {
+        mp.limb_pos[i].iter_mut().zip(t[0]..).for_each(|(k, t)| k.start(mf.track(at, t)));
+        mot::start_rotation(&mut mp.limb_rot[i], mf, at, t[1]);
+        mp.hinge[i].iter_mut().zip(t[2]..).for_each(|(k, t)| k.start(mf.track(at, t)));
+    }
+    let n = sc.f210;
+    let x = f32::from(n);
+    (sc.m4, sc.m24, sc.f1e8, sc.mc, sc.f1e0) = (x, x, n as u16, n.into(), x);
+    if sc.f318 >= 2 && sc.f338 as i16 >= 3 {
+        root_at(mp, mf, sc.e440, sc.f338 as i16);
+        mp.last = mp.from;
+    } else if n >= 2 {
+        root_at(mp, mf, sc.e440, n);
+        (mp.last, mp.from) = (mp.from, [0.0; 2]);
+    } else {
+        (mp.from, mp.last) = ([0.0; 2], [0.0; 2]);
+    }
+    sc.f210 = 1;
+}
+
+/// 0x298E30: the root's x / z at frame `n` - 1 into 0x52FEC0 (x turned with [64E440]).
+fn root_at(mp: &mut mot::Play, m: &Mot, e440: i16, n: i16) {
+    let t = i32::from(n) - 1;
+    mp.root[0].go(m, t);
+    mp.root[2].go(m, t);
+    mp.from = [mp.root[0].value(t as f32), mp.root[2].value(t as f32)];
+    if e440 != 1 {
+        mp.from[0] = -mp.from[0];
+    }
+}
+
+/// 0x298000: pose `k` of player `p` at frame `t` from the curves (turned with [64E440]: x, the rotations' y / z, the
+/// second hinge angle negated).
+fn pose_at(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize, k: usize, t: i32) {
+    let s = &mut f.sides[p];
+    let (mp, turn) = (&mut s.mp, s.sc.e440 != 1);
+    let m = file(d, c, mp.file);
+    let mut q = Pose { frame: t, ..Pose::default() };
+    q.root = mot::position(&mut mp.root, m, t);
+    for (r, g) in q.rot.iter_mut().zip(&mut mp.rot) {
+        *r = mot::rotation(g, m, t);
+    }
+    for (i, l) in q.limbs.iter_mut().enumerate() {
+        (l.pos, l.rot, l.hinge) = (mot::position(&mut mp.limb_pos[i], m, t), mot::rotation(&mut mp.limb_rot[i], m, t), mot::hinge(&mut mp.hinge[i], m, t));
+    }
+    if turn {
+        q.root[0] = -q.root[0];
+        for r in &mut q.rot {
+            (r[1], r[2]) = (r[1].wrapping_neg(), r[2].wrapping_neg());
+        }
+        for l in &mut q.limbs {
+            (l.pos[0], l.rot[1], l.rot[2], l.hinge[1]) = (-l.pos[0], l.rot[1].wrapping_neg(), l.rot[2].wrapping_neg(), l.hinge[1].wrapping_neg());
+        }
+    }
+    s.mp.poses[k] = q;
+}
+
+/// 0x297D18: the pose buffer for frame `t` (the cache's newest, then the one before; else the oldest is reused) as
+/// the newest.
+fn cached(mp: &mut mot::Play, t: i32) -> usize {
+    let [a, b, n] = mp.slots;
+    if mp.poses[usize::from(n)].frame == t {
+        return n.into();
+    }
+    mp.slots = if mp.poses[usize::from(b)].frame == t { [a, n, b] } else { [b, n, a] };
+    mp.slots[2].into()
+}
+
+/// 0x297FA8: the pose at frame `t`, evaluated unless cached.
+fn pose(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize, t: i32) -> usize {
+    let k = cached(&mut f.sides[p].mp, t);
+    if f.sides[p].mp.poses[k].frame != t {
+        pose_at(f, d, c, p, k, t);
+    }
+    k
+}
+
+/// 0x297750: the motion's frames go on by [64F1D0] * +0x10 * [64E3CC] (one at a time at [64F1F0] 1); [64F2D8] once
+/// the frame reaches the script's wait [64F208]; the frames passed.
+fn frames(f: &mut Fight, p: usize) -> i32 {
+    let speed = f.e3cc;
+    let s = &mut f.sides[p];
+    let sc = &mut s.sc;
+    if sc.f1f0 as i16 == 1 {
+        sc.f1e0 += speed;
+        (sc.f1f0, sc.f1e8) = (sc.f1f0.wrapping_add(1), sc.f1e8.wrapping_add(1));
+        return 1;
+    }
+    sc.f1e0 += sc.f1d0 * s.f10 * speed;
+    let t = (sc.f1e0 + 0.5) as i32;
+    let mut n = 0;
+    while i32::from(sc.f1e8 as i16) < t {
+        n += 1;
+        (sc.f1f0, sc.f1e8) = (sc.f1f0.wrapping_add(1), sc.f1e8.wrapping_add(1));
+        if sc.f208 == sc.f1f0 as i16 {
+            sc.f2d8 = 1;
+        }
+    }
+    n
+}
+
+/// 0x2974E0: the motion's frames go on and the pose follows; op 0x2F's / 0x40's end ([64F390] 1 ends the motion, 3
+/// waits), op 7's ([64F218]: the motion set again) and [64F388]'s (-2: the motion holds).
+fn motion_end(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let sc = &f.sides[p].sc;
+    if sc.f1f0 != 0 || sc.f390 != 0 {
+        let mut n = if sc.f120 != 0x7777 { frames(f, p) } else { 0 };
+        let sc = &mut f.sides[p].sc;
+        if sc.f390 == 1 {
+            (sc.f390, sc.f120, sc.f208) = (0, 0x7777, -1);
+            if n == 0 {
+                n = 1;
+            }
+        }
+        follow(f, d, c, p);
+        // shortcut: [64F178] (op 0x4D's turn, 0x2981D0: matrices and blends) is not ported yet; lockstep skips it
+        let slow_all = f.e3c8;
+        let s = &mut f.sides[p];
+        if s.sc.f110 as i8 == 1 && (slow_all != 0 || n != 0) {
+            s.sc.f110 = 2;
+        }
+        if s.sc.f120 == 0x7777 && s.sc.f208 == -1 {
+            script::stop(s);
+        }
+    }
+    let s = &mut f.sides[p];
+    let sc = &mut s.sc;
+    if sc.f1f0 == 0 {
+        if sc.f390 == 3 {
+            sc.f1f0 = 0xFFFE;
+        } else if sc.f218 != 0 {
+            (sc.f288, sc.f1f0, s.b3b, sc.f218) = (1, 1, 0, 0);
+        } else if sc.f388 != 0 {
+            (sc.f1f0, s.b3b) = (0xFFFE, 0);
+        }
+    }
+    if s.sc.f388 == -2 {
+        s.sc.f388 = -3;
+    }
+    s.f10 = 1.0;
+}
+
+/// The limb whose z holds the root ([64F378] / [64F368] `k` 1..4, by [64E440]), -1 none.
+fn planted(sc: &script::Script, k: u8) -> i32 {
+    match (sc.e440 == 1, k) {
+        (true, 1) | (false, 2) => 3,
+        (true, 2) | (false, 1) => 2,
+        (true, 3) | (false, 4) => 1,
+        (true, 4) | (false, 3) => 0,
+        _ => -1,
+    }
+}
+
+/// 0x297890: the pose of the motion's time [64F3D8] (the clock's +0x24), [64F120] 0x7777 once the root's curve ended
+/// before it, the root's step into 0x52FEA0 (z held by a planted limb), then 0x297B90.
+fn follow(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let s = &mut f.sides[p];
+    let (mut limb, mut held) = (-1, 0.0);
+    if s.sc.f378 as i8 != 0 && s.sc.f1a0 == 0 {
+        limb = planted(&s.sc, s.sc.f378);
+        if limb >= 0 {
+            held = s.mp.poses[usize::from(s.mp.cur)].limbs[limb as usize].pos[2];
+        }
+        s.sc.f378 = 0;
+    }
+    // shortcut: between frames (the slow-motion [64E3C8] or op 0x37's [64F1D8] with a fraction > 0.001) the game
+    // blends two poses (0x297D90); lockstep skips it
+    let t = s.sc.m24 as i32;
+    let k = pose(f, d, c, p, t);
+    let slow_all = f.e3c8;
+    let s = &mut f.sides[p];
+    s.mp.cur = k as u8;
+    let t = (s.sc.m24 + if slow_all != 0 { 0.7 } else { 0.5 }) as i32;
+    if s.mp.root[0].on == 0 && t >= i32::from(s.mp.root[0].t0) {
+        s.sc.f120 = 0x7777;
+    }
+    let q = s.mp.poses[k];
+    let mp = &mut s.mp;
+    mp.delta[0] += q.root[0] - mp.last[0];
+    mp.delta[1] = q.root[1];
+    mp.delta[2] += q.root[2] - mp.last[1];
+    mp.last = [q.root[0], q.root[2]];
+    if limb >= 0 {
+        mp.delta[2] -= q.limbs[limb as usize].pos[2] - held;
+    }
+    tengu(s, k);
+}
+
+/// 0x297B90: Tengu's (character 0x11) feet rise with the root in the air; in his state 2 actions 0xD9 / 0xDA the
+/// root steps 0.1 more.
+fn tengu(s: &mut crate::commands::Side, k: usize) {
+    if s.chr != 0x11 {
+        return;
+    }
+    if s.b32 != 1 && s.b2c < 0x2000 {
+        if s.state == 2 && s.sc.f0d8 as i8 == 0 && (0xD9..=0xDA).contains(&s.action) {
+            s.mp.delta[2] += 0.1;
+        }
+        return;
+    }
+    let y = s.mp.delta[1];
+    let q = &mut s.mp.poses[k];
+    for l in &mut q.limbs[2..] {
+        let v = l.pos[1];
+        // [64B44C] 0x3F970A3E: a hair over 1.18
+        if y <= 0.0 || f32::from_bits(0x3F97_0A3E) <= y || v < 0.0 || 0.36 < v {
+            continue;
+        }
+        let a = if 0.18 < v { (0.36 - v) / 0.18 } else { 1.0 };
+        let up = if y <= 0.6 { a * y / 0.6 * 0.18 } else { a * 0.18 };
+        q.frame = 0;
+        l.pos[1] = v + up;
+    }
+}
+
+/// 0x293980: the slow frames' pose ([64F1A0] counted, the cache turned): a turned or fixed stance, the head's look,
+/// then the motion's frame [64F1E8] with the root's x / z moved by the slow frames' step.
+fn slow(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
+    let s = &mut f.sides[p];
+    let (sc, mp) = (&mut s.sc, &mut s.mp);
+    sc.f3c8 = f32::from(sc.f1a0 as i16);
+    (sc.f1a0, sc.f3d0) = (sc.f1a0.wrapping_add(1), 0.0);
+    let cur = mp.cur;
+    if cur == mp.slots[0] {
+        mp.slots = [mp.slots[1], mp.slots[2], cur];
+    }
+    let q = &mut mp.poses[usize::from(cur)];
+    if sc.f308 != 0 {
+        // shortcut: in state 0 0x2937A8 sets the fixed stances of 0x52D780..; not ported yet, lockstep skips it
+    } else if sc.f1c8 != 0 {
+        for l in &mut q.limbs {
+            (l.pos[0], l.pos[2]) = (-l.pos[0], -l.pos[2]);
+            (l.rot[1], l.rot[2], l.hinge[1]) = (l.rot[1].wrapping_add(0x8000), l.rot[2].wrapping_neg(), l.hinge[1].wrapping_add(0x8000));
+        }
+        (q.rot[2][1], q.rot[2][2]) = (q.rot[2][1].wrapping_add(0x8000), q.rot[2][2].wrapping_neg());
+    }
+    // shortcut: 0x295C58 (the head looks at the foe by the bone matrices) is not ported yet; lockstep skips it
+    (q.root[0], q.root[2]) = (0.0, 0.0);
+    let k = usize::from(mp.slots[1]);
+    let t = i32::from(sc.f1e8 as i16);
+    pose_at(f, d, c, p, k, t);
+    let trail = f.trails.get_mut(p).filter(|t| t.b12 != 0).map(|t| {
+        t.b12 = 0;
+        [f32::from_bits(t.w[0]), f32::from_bits(t.w[2])]
+    });
+    let s = &mut f.sides[p];
+    tengu(s, k);
+    let (sc, mp) = (&mut s.sc, &mut s.mp);
+    let q = &mut mp.poses[k];
+    q.frame = 0;
+    mp.slow = match trail {
+        Some(v) => v,
+        None if sc.f160 != 0 => [q.root[0] - mp.from[0], q.root[2] - mp.from[1]],
+        None => [0.0; 2],
+    };
+    let n = f32::from(sc.f1a0 as i16);
+    let r = n / (n + 1.0);
+    mp.from = [0.0; 2];
+    mp.slow = mp.slow.map(|v| v * r);
+    (q.root[0], q.root[2]) = (mp.slow[0], mp.slow[1]);
+    sc.f1a0 = sc.f3c8 as i32 as u16;
 }

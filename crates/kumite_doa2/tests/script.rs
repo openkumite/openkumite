@@ -5,6 +5,7 @@
 
 use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::commands::Fight;
+use kumite_doa2::mot::{Curve, Limb, Play, Pose};
 use kumite_doa2::motion;
 use kumite_doa2::script::{self, At, Trail};
 use serde_json::Value;
@@ -43,26 +44,55 @@ fn the_motion_set_does_what_the_game_does() {
     assert!(run > 70 && changed > 70, "{run} calls checked, {changed} changed");
 }
 
-/// The motion steps 0x2930B8 (re/utrace.py at 0x2930B8 / 0x29ADDC; seeds as above, the calls before step 2700;
-/// seeds 31 / 41 / 51 equal too, 1784 calls in all).
+/// The motion steps 0x2930B8 with its pose blend 0x2931E8 (re/utrace.py at 0x2930B8 / 0x29ADDC; seeds as above, the
+/// first 34 calls before step 2700, with the pose RAM; all 86 equal, and seeds 31 / 41 / 51).
 #[test]
 fn the_motion_steps_do_what_the_game_does() {
     let (run, changed) = lockstep(include_str!("steps_vs_kasumi_ayane.json"), motion::steps);
-    assert!(run > 70 && changed > 70, "{run} calls checked, {changed} changed");
+    assert!(run > 30 && changed > 30, "{run} calls checked, {changed} changed");
+}
+
+/// The motion task 0x29AA40 (re/utrace.py at 0x29AA40 / 0x29A624 + 0x29A62C + 0x29B23C; seeds as above, re/chain.py
+/// calls 3260..3324; the whole runs of seeds 21, 31, 41 equal: 13094 calls; DOA2_TRACE=<utrace file> checks another):
+/// the clock, the script, the motion's start and frames, the curves, the pose cache, blends and turns, the root's
+/// steps. Calls that reach the unported op 0x4D turn (0x2981D0), fixed stances (0x2937A8), head look (0x295D1C) or
+/// between-frame poses (0x297D90) are skipped.
+#[test]
+fn the_motion_task_does_what_the_game_does() {
+    let t = std::env::var("DOA2_TRACE").map_or_else(|_| include_str!("frame_vs_kasumi_ayane.json").to_string(), |f| std::fs::read_to_string(f).unwrap());
+    let (run, changed) = lockstep_skipping(&t, motion::frame, &["2937a8", "2981d0", "295d1c", "297d90"]);
+    assert!(run > 50 && changed > 50, "{run} calls checked, {changed} changed");
 }
 
 /// Runs `step` on each unit of trace `t`; (units run, units that changed something).
 fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (usize, usize) {
+    lockstep_skipping(t, step, &[])
+}
+
+/// As lockstep, the units that reached any of the functions `skip` left out.
+fn lockstep_skipping(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize), skip: &[&str]) -> (usize, usize) {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return (usize::MAX, usize::MAX) };
-    let root = std::path::PathBuf::from(root).join("gameplay");
-    let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
-    let d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
-    let common = Common::from_json(&json("common")).unwrap();
+    let root = std::path::PathBuf::from(root);
+    let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
+    let index: Value = serde_json::from_slice(&std::fs::read(root.join("motion/index.json")).unwrap()).unwrap();
+    let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
+    let mut d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
+    (d[0].mot, d[1].mot) = (mot("kasumi"), mot("ayane"));
+    let mut common = Common::from_json(&json("common")).unwrap();
+    common.mot = mot("common");
     let t: Value = serde_json::from_str(t).unwrap();
     let mut ram = fields::Ram(Default::default());
-    let (mut run, mut changed) = (0, 0);
+    let (mut run, mut changed, mut before) = (0, 0, None);
     for u in t["units"].as_array().unwrap() {
+        // (re/chain.py's fixtures code each input against the unit before's input with its output applied)
+        if let Some(out) = before.filter(|_| t["chained"] == true) {
+            ram.put(out);
+        }
+        before = Some(&u["out"]);
         ram.put(&u["in"]);
+        if u["callees"].as_array().is_some_and(|c| c.iter().any(|c| skip.contains(&c.as_str().unwrap_or("")))) {
+            continue;
+        }
         let mut f = fight(&ram);
         let mut out = fields::Ram(ram.0.clone());
         out.put(&u["out"]);
@@ -70,6 +100,11 @@ fn lockstep(t: &str, step: fn(&mut Fight, [&Fighter; 2], &Common, usize)) -> (us
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common, u["a0"].as_u64().unwrap() as usize);
         if f != want {
+            if let Some(dir) = std::env::var_os("DOA2_DUMP") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::write(dir.join("ours.txt"), format!("{f:#?}")).unwrap();
+                std::fs::write(dir.join("game.txt"), format!("{want:#?}")).unwrap();
+            }
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));
             let diff: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();
             panic!("step {} player {}: {}", u["step"], u["a0"], diff.join("; "));
@@ -109,7 +144,6 @@ fn fight(r: &fields::Ram) -> Fight {
         (c.f2b8, c.f2c0, c.f2c8, c.f2d0, c.f2d8, c.f2f0, c.f2f8) = (b(0x64F2B8), b(0x64F2C0), wf(0x64F2C8), wf(0x64F2D0), b(0x64F2D8), b(0x64F2F0), b(0x64F2F8));
         (c.f300, c.f310, c.f340, c.f350, c.f358, c.f360, c.f368, c.f370) = ([q(0x64F300), q(0x64F301)], h(0x64F310), h(0x64F340), h(0x64F350), b(0x64F358), h(0x64F360), b(0x64F368), b(0x64F370));
         (c.f130, c.f220, c.f230, c.f318, c.f320, c.f328, c.f330, c.f338) = (h(0x64F130), b(0x64F220), h(0x64F230), b(0x64F318), wf(0x64F320), h(0x64F328), h(0x64F330), h(0x64F338));
-        c.x0490 = r.u16(0x530490 + 0x1A4 * p) as i16;
         (c.f380, c.f388, c.f390, c.f398, c.f3a0, c.f3a8) = (h(0x64F380), h(0x64F388) as i16, b(0x64F390), b(0x64F398), b(0x64F3A0), b(0x64F3A8));
         c.f3e0 = [0, 1, 2].map(|i| r.u8(0x64F3E0 + 4 * p + i) as i8);
         (c.f3e8, c.f3f0) = ([q(0x64F3E8), q(0x64F3E9)], [q(0x64F3F0), q(0x64F3F1)]);
@@ -129,8 +163,55 @@ fn fight(r: &fields::Ram) -> Fight {
         (c.f308, c.f378, c.f3b0, c.f3b8, c.f3c0) = (b(0x64F308) as i8, b(0x64F378), h(0x64F3B0) as i16, h(0x64F3B8), h(0x64F3C0));
         c.f3d0 = wf(0x64F3D0);
         (c.m8, c.m10, c.m20, c.s4) = (mf(8), r.u32(m + 0x10) as i32, r.u16(m + 0x20) as i16, r.u32(sq + 4));
+        (c.f120, c.f1f8, c.f1e0, c.f1e8, c.f248, c.f3c8, c.f1a8) = (h(0x64F120), h(0x64F1F8), wf(0x64F1E0), h(0x64F1E8), h(0x64F248), wf(0x64F3C8), w(0x64F1A8));
+        s.mp = play(r, p);
     }
     f
+}
+
+/// Player `p`'s motion playback (crate::mot::Play) as the RAM holds it: the curves' key pointers as offsets in the
+/// motion file the root's x curve reads (Kasumi's and Ayane's from their bins' [22], the common one at 0xA40000).
+fn play(r: &fields::Ram, p: u32) -> Play {
+    let bases = [(0u8, r.u32(0xB40058)), (1, r.u32(0xEA8058)), (2, 0xA40000)];
+    let file = |at: u32| bases.iter().filter(|b| b.1 <= at).max_by_key(|b| b.1).copied().unwrap_or((0, 0));
+    let curve = |a: u32| Curve {
+        on: r.u16(a) as i16,
+        t0: r.u16(a + 2) as i16,
+        t1: r.u16(a + 4) as i16,
+        dt: r.u16(a + 6) as i16,
+        at: r.u32(a + 8).wrapping_sub(file(r.u32(a + 8)).1),
+        c: [0xC, 0x10, 0x14, 0x18].map(|o| f32::from_bits(r.u32(a + o))),
+    };
+    let three = |a: u32| [0, 0x1C, 0x38].map(|o| curve(a + o));
+    let f = |a: u32| f32::from_bits(r.u32(a));
+    let i = |a: u32| r.u32(a) as i32;
+    let buf = 0x5311F0 + 0x330 * p;
+    let k = |ptr: u32| (ptr.wrapping_sub(buf) / 0x110) as u8;
+    let pose = |b: u32| Pose {
+        root: [f(b), f(b + 4), f(b + 8)],
+        rot: [0x10, 0x20, 0x30].map(|o| [i(b + o), i(b + o + 4), i(b + o + 8)]),
+        limbs: [0, 1, 2, 3].map(|l| {
+            let a = b + 0x40 + 0x30 * l;
+            Limb { pos: [f(a), f(a + 4), f(a + 8)], rot: [i(a + 0x10), i(a + 0x14), i(a + 0x18)], hinge: [i(a + 0x20), i(a + 0x24)] }
+        }),
+        frame: i(b + 0x100),
+    };
+    let (limbs, rots, hinges) = (0x530340 + 0x1A4 * p, 0x530688 + 0x24C * p, 0x530B20 + 0xE0 * p);
+    Play {
+        file: file(r.u32(limbs + 0x150 + 8)).0,
+        root: three(limbs + 0x150),
+        rot: [0, 1, 2].map(|g| three(rots + 0x54 * g)),
+        limb_pos: [0, 1, 2, 3].map(|l| three(limbs + 0x54 * l)),
+        limb_rot: [0, 1, 2, 3].map(|l| three(rots + 0xFC + 0x54 * l)),
+        hinge: [0, 1, 2, 3].map(|l| [curve(hinges + 0x38 * l), curve(hinges + 0x38 * l + 0x1C)]),
+        poses: [0, 1, 2].map(|j| pose(buf + 0x110 * j)),
+        slots: [0, 4, 8].map(|o| k(r.u32(0x5311D0 + 12 * p + o))),
+        cur: k(r.u32(0x64F3D8 + 4 * p)),
+        delta: [f(0x52FEA0 + 16 * p), f(0x52FEA4 + 16 * p), f(0x52FEA8 + 16 * p)],
+        last: [f(0x52FEE0 + 12 * p), f(0x52FEE8 + 12 * p)],
+        from: [f(0x52FEC0 + 16 * p), f(0x52FEC8 + 16 * p)],
+        slow: [f(0x52FF60 + 16 * p), f(0x52FF68 + 16 * p)],
+    }
 }
 
 /// A script pointer as (bin, move, word): the script with the greatest start at or before it (the first such move).

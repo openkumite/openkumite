@@ -228,6 +228,7 @@ pub struct Side {
     pub b63: u8,
     pub b65: u8,
     pub sc: crate::script::Script,
+    pub mp: crate::mot::Play,
     /// their per-side globals at 0x64FA80.. (`fNNN`, u16 at 0x64FNNN + 2 side, bytes at + side) and 0x652E70.. (`xNNNN`),
     /// [64E310 + side]
     pub fa80: u16,

@@ -74,13 +74,12 @@ pub struct Script {
     /// [64F310 + 2p] the voice asked for
     pub f310: u16,
     /// the wait step's (0x2933C0): [64F318 + p] how [64F1F0 + 2p] (the frame the waits run to) is counted (0 none),
-    /// f32 [64F320 + 4p], u16 [64F328 / 330 / 338 + 2p]; s16 0x530490 + 0x1A4 p
+    /// f32 [64F320 + 4p], u16 [64F328 / 330 / 338 + 2p]
     pub f318: u8,
     pub f320: f32,
     pub f328: u16,
     pub f330: u16,
     pub f338: u16,
-    pub x0490: i16,
     pub f340: u16,
     pub f350: u16,
     pub f358: u8,
@@ -157,6 +156,16 @@ pub struct Script {
     pub m10: i32,
     pub m20: i16,
     pub s4: u32,
+    /// the motion playback's (crate::motion): [64F120 + 2p] (0x7777: the motion is over), [64F1F8 + 2p] the motion,
+    /// f32 [64F1E0 + 4p] / [64F1E8 + 2p] its time and frame, [64F248 + 2p], f32 [64F3C8 + 4p] the slow frames' count
+    pub f120: u16,
+    pub f1f8: u16,
+    pub f1e0: f32,
+    pub f1e8: u16,
+    pub f248: u16,
+    pub f3c8: f32,
+    /// [64F1A8 + 4p] the player's +0x14 (yaw) when the motion task last ended free
+    pub f1a8: u32,
 }
 
 /// The 0x52FE60 records op 0x39 clears (two of 0x20 bytes: u32 +0 / +4 / +8, u16 +0x10, byte +0x12).
@@ -585,7 +594,7 @@ pub fn catch_up(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
 }
 
 /// 0x28D7C8 / 0x293060: unless [64F388 + 2p] < 0, the move may end (+0x3B = 1 when no [64F260 + 2p]); no more waits.
-fn stop(s: &mut Side) {
+pub(crate) fn stop(s: &mut Side) {
     if s.sc.f388 >= 0 {
         if s.sc.f260 == 0 {
             s.b3b = 1;
@@ -645,7 +654,7 @@ pub fn step(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
     if s.sc.f220 != 0 && s.state == 0 && (0xC6..=0xC7).contains(&s.action) {
         s.sc.f220 = 0;
     }
-    if s.sc.f208 == -1 && s.sc.x0490 == 0 {
+    if s.sc.f208 == -1 && s.mp.root[0].on == 0 {
         stop(s);
     } else if s.sc.f390 == 2 {
         s.sc.f390 = 0;
@@ -654,7 +663,7 @@ pub fn step(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
 }
 
 /// 0x294150 (after each script run of the wait step): the script's flags into the player struct.
-fn commit(s: &mut Side) {
+pub(crate) fn commit(s: &mut Side) {
     if s.sc.f280 != 0 {
         s.b39 = 1;
     }

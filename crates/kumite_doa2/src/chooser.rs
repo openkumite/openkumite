@@ -38,6 +38,8 @@ pub struct Fighter {
     /// bin [21]: per move id (& 0x3FF) its script's words (empty: none); bin [19]: per hit-part list [slot, b0, b1]s
     pub scripts: Vec<Vec<i16>>,
     pub hit_parts: Vec<Vec<[u8; 3]>>,
+    /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
+    pub mot: crate::mot::Mot,
 }
 
 /// An attack record (bin [2], 0x24 bytes): the victim's reactions, the hold class, the guard level, the damage.
@@ -77,6 +79,7 @@ impl Fighter {
             b32: u16s(&v["b32"])?,
             scripts: scripts(&v["scripts"])?,
             hit_parts: triples(&v["hit_parts"])?,
+            mot: Default::default(),
         })
     }
 }
@@ -185,6 +188,8 @@ pub struct Common {
     /// bin/anime_cm.bin's scripts (the moves >= 0x2000)
     pub scripts: Vec<Vec<i16>>,
     pub script: ScriptTables,
+    /// motion/comon.mot: the motions >= 0x2000 and those of the moves >= 0x2000 (loaded apart from the JSON)
+    pub mot: crate::mot::Mot,
 }
 
 /// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
@@ -261,6 +266,7 @@ impl Common {
             fight: Tables::from_json(&v["fight"])?,
             scripts: scripts(&v["scripts"])?,
             script: ScriptTables::from_json(&v["script"])?,
+            mot: Default::default(),
         })
     }
 }

@@ -974,7 +974,7 @@ impl Ac<'_> {
         for y in [&mut s.b14, &mut s.b18, &mut s.b1c] {
             *y = y.wrapping_add(by as u32) & 0xFFFF;
         }
-        // shortcut: 0x28EDA8 / 0x28EEA8 turn the motion object's matrices too; port with motion playback
+        crate::motion::turn_pose(&mut s.mp, by.into());
     }
     /// 0x2C2358: the hit record 0x4FADC8 + 0x30 p of a throw / hold starting (+0x16 the damage, +0 its kind).
     fn hit_record(&mut self, p: usize) {
