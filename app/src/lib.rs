@@ -144,6 +144,9 @@ const TAG_SAVED_AFTER: u32 = 150;
 /// §2.3).
 const STEP: Duration = Duration::from_nanos(16_666_667);
 
+/// A Force stage's item models' nodes (kind + 1).
+const FORCE_ITEM_NODES: std::ops::RangeInclusive<u32> = 1..=5;
+
 /// GPU resources for a loaded fight.
 /// A debris node's copy: its meshes in `sky` with their vertices in the node's own space (mm), and whether it is drawn.
 type DebrisCopy = (Vec<(usize, Vec<StaticVertex>)>, bool);
@@ -2085,17 +2088,24 @@ impl App {
                 scene.broken = kumite_sim::breaks::Breaks::from_pack(&st.t4_breaks).hidden().collect();
                 // (the debris models' nodes: their meshes in each node's own space, copied as many times as may fly)
                 let debris = kumite_game::t4debris::Debris::from_pack(&st.t4_breaks);
-                let mut ids: Vec<u32> = st.sky.iter().filter_map(|m| m.brk).filter(|&id| debris.copies(id) > 0).collect();
+                // (and a Force stage's item models, its debris models' nodes 1-5 at the arena's origin unturned (0x209B98,
+                // 0x23FE28): one for each item that may lie)
+                let force = ttt::t4_file(stage).is_some_and(|f| f.starts_with("t4/force/"));
+                let copies = |id: u32| if force && FORCE_ITEM_NODES.contains(&id) { kumite_game::t4::force::ITEMS } else { debris.copies(id) };
+                let mut ids: Vec<u32> = st.sky.iter().filter_map(|m| m.brk).filter(|&id| copies(id) > 0).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 for id in ids {
                     let meshes: Vec<(&kumite_assets::Mesh, Vec<StaticVertex>)> = (st.sky.iter().filter(|m| m.brk == Some(id)))
                         .map(|m| {
-                            let local = |v: &kumite_assets::Vertex| debris.local(id, glam::Vec3::from(v.pos) * 1000.0).unwrap_or_default().to_array();
+                            let local = |v: &kumite_assets::Vertex| {
+                                let p = glam::Vec3::from(v.pos) * 1000.0;
+                                debris.local(id, p).unwrap_or(p).to_array()
+                            };
                             (m, m.vertices.iter().map(|v| StaticVertex { pos: local(v), uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect())
                         })
                         .collect();
-                    let copies = (0..debris.copies(id))
+                    let copies = (0..copies(id))
                         .map(|_| {
                             let copy = (meshes.iter()).filter_map(|(m, local)| {
                                 let mut mesh = r.sorted_mesh(local, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend).t4(true);
@@ -7802,6 +7812,27 @@ impl App {
                 (None, Some(run)) => {
                     s.broken = run.fight.breaks().hidden().collect();
                     s.flying = run.fight.debris.pieces().collect();
+                    // (Force's items: their models where they lie, turned, blinking their last 120 frames: 0x25DEC8)
+                    if let Some(f) = run.fight.force.as_deref() {
+                        s.broken.extend(FORCE_ITEM_NODES);
+                        s.flying.extend(f.items.iter().filter(|it| it.left == 0 || it.left > 120 || it.left % 2 == 1).map(|it| {
+                            // (raised its kind's height over the floor, 0x2DD178; stage 3's BONUS at 0.8)
+                            let up = [150.0, 200.0, 300.0, 250.0, 150.0].get(usize::from(it.kind)).copied().unwrap_or(0.0);
+                            let size = if it.kind == 4 && f.stage.arena == 14 { 0.8 } else { 1.0 };
+                            let at = glam::Vec3::from(it.at) + glam::Vec3::Y * up;
+                            let m = glam::Mat4::from_scale_rotation_translation(glam::Vec3::splat(size), glam::Quat::from_rotation_y(0.05 * f32::from(it.age)), at);
+                            (u32::from(it.kind) + 1, m, 1.0)
+                        }));
+                        // (STAGE n CLEAR's icons, 0x264AF0: each row's model 106 mm left of the eye's line, 800 mm ahead, the
+                        // rows 42 mm apart from 54 mm up, sized 0.07 (0.03 deep), facing the eye; stage 3's BONUS at 0.8)
+                        let to_mesh = glam::Mat4::from_scale(glam::Vec3::splat(1000.0)) * glam::Mat4::from_translation(-s.arena) * cam.view().inverse();
+                        for (kind, row) in self.t4front.as_ref().map(|f| f.force_icons()).unwrap_or_default() {
+                            let size = if kind == 4 && f.stage.arena == 14 { 0.8e-3 } else { 1e-3 };
+                            let at = glam::Vec3::new(-0.106, 0.054 - 0.042 * row as f32, -0.8);
+                            let m = to_mesh * glam::Mat4::from_translation(at) * glam::Mat4::from_scale(glam::Vec3::new(0.07, 0.07, 0.03) * size);
+                            s.flying.push((u32::from(kind) + 1, m, 1.0));
+                        }
+                    }
                 }
                 _ => {}
             }

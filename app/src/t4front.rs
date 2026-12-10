@@ -526,6 +526,20 @@ const FORCE_CLEAR_FRAMES: u32 = 600;
 const FORCE_ALL_FRAMES: u32 = 720;
 /// Their blue lines' tint (by eye on PCSX2 t4force1).
 const FORCE_BLUE: Color32 = Color32::from_rgb(170, 180, 255);
+/// The clear's points an item of each kind (0x2DECF8 after the time's and the life's 100: LIFE UP small, medium,
+/// large, CHARGE, BONUS).
+const FORCE_ITEM_POINTS: [u32; 5] = [10, 30, 50, 100, 7650];
+
+/// The clear's item rows (count, points) from the counts by kind.
+fn force_items(taken: [u32; 5]) -> [(u32, u32); 5] {
+    std::array::from_fn(|k| (taken[k], taken[k] * FORCE_ITEM_POINTS[k]))
+}
+
+/// STAGE n CLEAR's item rows (kind, (count, points)): LIFE UP's three and CHARGE, BONUS when one was taken (0x264AF0).
+fn force_rows(taken: [(u32, u32); 5]) -> impl Iterator<Item = (usize, (u32, u32))> {
+    taken.into_iter().enumerate().filter(|&(k, (n, _))| k < 4 || n > 0)
+}
+
 /// TEKKEN FORCE's fresh record (PCSX2 t4force1: 30000 by each character's initials).
 const FORCE_FRESH: u32 = 30000;
 /// TEKKEN FORCE's rows in [`Front::record_rows`]' pages.
@@ -1074,7 +1088,7 @@ enum Screen {
     ForceClear {
         stage: usize,
         bonus: [u32; 2],
-        taken: [(u32, u32); 4],
+        taken: [(u32, u32); 5],
         frame: u32,
     },
     /// TEKKEN FORCE's last stage cleared: ALL STAGE CLEAR, each stage's total, the score (NEW RECORD! when placed),
@@ -2012,24 +2026,31 @@ impl Front {
     /// TEKKEN FORCE's stage over (the app's, after its K.O.), `score` its score: cleared, its bonuses onto it (the
     /// seconds left x 100, the health's percent x 100, the items' points: PCSX2 t4force1 91 s 9100, 231 of 264 8700) and
     /// STAGE n CLEAR; lost, CONTINUE?.
-    pub fn force_over(&mut self, cleared: bool, score: u32, (frames_left, health, full, taken): (u32, i32, i32, [(u32, u32); 4])) {
+    pub fn force_over(&mut self, cleared: bool, score: u32, (frames_left, health, full, taken): (u32, i32, i32, [u32; 5])) {
         let Some(r) = self.force.as_mut() else { return };
         if !cleared {
             self.screen = Screen::Continue { count: CONTINUE, over: None };
             return;
         }
         let bonus = [frames_left / 60 * 100, (health.max(0) * 100 / full.max(1)) as u32 * 100];
-        let total = bonus.iter().chain(taken.iter().map(|t| &t.1)).sum::<u32>();
+        let total = bonus.iter().sum::<u32>() + force_items(taken).iter().map(|t| t.1).sum::<u32>();
         let new = (score + total).min(999_999);
         r.totals.push(new.saturating_sub(r.score));
         r.score = new;
-        self.screen = Screen::ForceClear { stage: r.stage, bonus, taken, frame: 0 };
+        self.screen = Screen::ForceClear { stage: r.stage, bonus, taken: force_items(taken), frame: 0 };
     }
 
     /// The row of `roster`'s best on TEKKEN FORCE's records page.
     fn force_place(&self, roster: usize) -> Option<usize> {
         let face = BLOCK.get(roster).and_then(|&b| BLOCK_FACE.get(b as usize)).copied();
         self.record_rows(FORCE_ROWS, roster, None).iter().position(|r| r.0 == face)
+    }
+
+    /// STAGE n CLEAR's item icons shown now: each row's kind and row.
+    pub fn force_icons(&self) -> Vec<(u16, usize)> {
+        let Screen::ForceClear { frame, taken, .. } = self.screen else { return vec![] };
+        // (the rows after the title and the two bonuses, one a second)
+        force_rows(taken).enumerate().filter(|&(row, _)| frame / 60 > 3 + row as u32).map(|(row, (kind, _))| (kind as u16, row)).collect()
     }
 
     /// The score TEKKEN FORCE's stage starts from and the players in (co-op).
@@ -4520,7 +4541,7 @@ impl Front {
     /// half size from 2 s after the K.O., a line a second, ADVANCE TO THE NEXT STAGE blinking).
     /// shortcut: the items' rows lack their pictures, the timer and the score are not counted up; the tints by eye;
     /// upgrade with the items' models and 0x1979A0's clear state
-    fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (bonus, taken): ([u32; 2], [(u32, u32); 4]), frame: u32) {
+    fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (bonus, taken): ([u32; 2], [(u32, u32); 5]), frame: u32) {
         self.draw_scene_header(painter, v, art, RECORD_PAGES[FORCE_PAGE], (frame as f32 / 20.0).min(1.0));
         sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
         let total = bonus.iter().chain(taken.iter().map(|t| &t.1)).sum::<u32>();
@@ -4530,7 +4551,7 @@ impl Front {
             (format!("LIFE BONUS: {}", bonus[1]), 169.0, 159.0, Color32::WHITE),
         ];
         // (each item's row 28 apart from y 187.5: "X", the count ending at x 335, "=", the points ending at 418)
-        lines.extend(taken.iter().enumerate().map(|(k, (n, p))| (format!("X {n:>3} = {p:>4}"), 280.0, 187.5 + 28.1 * k as f32, Color32::WHITE)));
+        lines.extend(force_rows(taken).enumerate().map(|(k, (_, (n, p)))| (format!("X {n:>3} = {p:>4}"), 280.0, 187.5 + 28.1 * k as f32, Color32::WHITE)));
         lines.push((format!("TOTAL: {total}"), 240.0, 327.6, Color32::WHITE));
         for (line, x, y, tint) in lines.iter().take((frame / 60) as usize) {
             self.force_line(painter, v, art, line, (*x, *y), *tint);
@@ -5305,9 +5326,9 @@ mod tests {
         let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
         let c = f.force_begin(14, 1, 0);
         assert!(c.stage == 212 && FORCE_POOL.contains(&c.fighters[1]));
-        f.force_over(true, 11541, (91 * 60 + 30, 231, 264, [(30, 300), (7, 210), (4, 200), (0, 0)]));
-        let Screen::ForceClear { bonus, .. } = f.screen else { panic!("STAGE 1 CLEAR") };
-        assert_eq!(bonus, [9100, 8700]);
+        f.force_over(true, 11541, (91 * 60 + 30, 231, 264, [30, 7, 4, 0, 0]));
+        let Screen::ForceClear { bonus, taken, .. } = f.screen else { panic!("STAGE 1 CLEAR") };
+        assert_eq!((bonus, taken), ([9100, 8700], [(30, 300), (7, 210), (4, 200), (0, 0), (0, 0)]));
         assert_eq!(f.force_carry().0, 30051);
         let mut bosses = vec![];
         for stage in 1..4 {
@@ -5315,11 +5336,11 @@ mod tests {
             let c = f.take().expect("the next stage");
             bosses.push((c.stage, c.fighters[1]));
             if stage == 2 {
-                f.force_over(false, 0, (0, 0, 264, [(0, 0); 4]));
+                f.force_over(false, 0, (0, 0, 264, [0; 5]));
                 f.step([Pad { start: true, ..Pad::default() }; 2], true);
                 assert_eq!((f.take().map(|c| c.stage), f.force_carry().0), (Some(214), 0));
             }
-            f.force_over(true, 40000, (0, 264, 264, [(0, 0); 4]));
+            f.force_over(true, 40000, (0, 264, 264, [0; 5]));
         }
         assert_eq!(bosses, [(213, 11), (214, 14), (215, 13)]);
         (0..FORCE_CLEAR_FRAMES + FORCE_ALL_FRAMES).for_each(|_| f.step([Pad::default(); 2], true));
