@@ -1784,15 +1784,17 @@ impl T4Fight {
     }
 
     /// The round move's camera this frame (its last key held after its end): eye, target (m) and vertical fov
-    /// (radians), the keys put at the fighter's root turned by its facing (the game's +x forward).
+    /// (radians), the keys put at the fighter's root turned by its facing (the game's +x forward, +z its left: a move's
+    /// camera command, 0x1C15A8, runs slot mode 8 0x21BDF8 whatever the side; PCSX2: Christie's ARCADE intro as P2 within
+    /// 17 mm across the floor, +z right 123-910 mm off, job t4force3 #15).
     pub fn shot_view(&self) -> Option<(Vec3, Vec3, f32)> {
         let (k, c, at, facing, n) = self.shot?;
         let keys = self.data[k].cameras["cameras"][c]["keys"].as_array()?;
         let key = keys.get((n as usize).min(keys.len().checked_sub(1)?))?;
         let v = |i: usize| key[i].as_f64().unwrap_or(0.0) as f32;
         let a = f32::from(facing) * std::f32::consts::TAU / 65536.0;
-        let (fwd, side) = (Vec3::new(a.sin(), 0.0, a.cos()), Vec3::new(a.cos(), 0.0, -a.sin()));
-        let place = |x: f32, y: f32, z: f32| at + fwd * x + Vec3::Y * y + side * z;
+        let (fwd, left) = (Vec3::new(a.sin(), 0.0, a.cos()), Vec3::new(-a.cos(), 0.0, a.sin()));
+        let place = |x: f32, y: f32, z: f32| at + fwd * x + Vec3::Y * y + left * z;
         Some((place(v(0), v(1), v(2)), place(v(3), v(4), v(5)), v(7).to_radians()))
     }
 
