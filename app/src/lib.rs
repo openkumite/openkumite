@@ -5480,10 +5480,15 @@ impl App {
             let k = kb.get(p).copied().unwrap_or_default();
             gp[p].map_or(k, |g| controls::merge(k, g))
         });
-        // (the scripts: `--p1` .. `--p4`, a pad a step)
-        for (pad, s) in pads.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]) {
+        // (the scripts: `--p1` .. `--p4`, a pad a step, each written as the player on the left: mirrored for one on the
+        // screen's right, so "f" walks on toward its foe whichever side the camera shows it)
+        let right: [bool; 4] = std::array::from_fn(|p| self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).and_then(|f| f.melee.actors.get(*f.players.get(p)?)).is_some_and(|a| a.right));
+        for ((pad, s), right) in pads.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]).zip(right) {
             if !s.is_empty() {
                 *pad = s.remove(0);
+                if right {
+                    (pad.left, pad.right) = (pad.right, pad.left);
+                }
             }
         }
         self.tapped.clear();
@@ -8181,7 +8186,9 @@ impl App {
                     let mut h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, brawl: None, force: None };
                     if let Some(fo) = &f.force {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
-                        (h.clock, h.force) = (fo.timer, Some((fo.score, more)));
+                        // (under STAGE n CLEAR the score and the clock as its bonuses count)
+                        let (score, clock) = self.t4front.as_ref().and_then(|f| f.force_clear_hud()).unwrap_or((fo.score, fo.timer));
+                        (h.clock, h.force) = (clock, Some((score, more)));
                         // (P2's bar: 1P's target's health, a soldier's of its full (0x2626E0 on FM+0x1DD0))
                         h.health[1] = fo
                             .melee
