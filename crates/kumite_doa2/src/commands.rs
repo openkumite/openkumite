@@ -370,6 +370,11 @@ pub struct Fight {
     /// [64F35A] / [64F35B] (the motion task clears them; 0x28D820 sets them: the slow-motion counts of the move start)
     pub f35a: u8,
     pub f35b: u8,
+    /// the motion set's (crate::motion): [64F0D2] (set: no slow frames), [64E3C8] (a motion header 0x1E may turn the
+    /// player), [64E4E2]
+    pub f0d2: u8,
+    pub e3c8: u8,
+    pub e4e2: u8,
 }
 
 /// No action ([64DC28] when nothing matched).

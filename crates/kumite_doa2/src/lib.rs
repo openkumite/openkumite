@@ -6,6 +6,7 @@ pub mod action;
 pub mod chooser;
 pub mod commands;
 pub mod input;
+pub mod motion;
 pub mod script;
 
 use anyhow::{bail, Context, Result};

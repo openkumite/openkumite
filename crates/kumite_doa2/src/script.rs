@@ -132,6 +132,28 @@ pub struct Script {
     pub x2fe38: u8,
     pub x2fe3a: u8,
     pub fx4c: u16,
+    /// the motion set's (crate::motion): [64F0D8 + p] (1 once 0x294258 ran since the set), [64F140 + p] / [64F148 + 2p]
+    /// (Kasumi's move 0x101 turned around: the foe's +0x18), [64F228 + p] [64F220]'s before, u32 [64F238 + 4p],
+    /// [64F288 + p], [64F2E0 + 2p] / [64F2E8 + p] the action / state when 0x294258 last ran, s8 [64F308 + p],
+    /// [64F378 + p], [64F3B0 + 2p] [64E440]'s and [64F3B8 + 2p] [64F1F0]'s before the set, [64F3C0 + 2p] [64F1A0]'s
+    /// last frame; the motion clock's f32 +8, s32 +0x10 (the motion's first frame), s16 +0x20; the sound queue's +4
+    pub f0d8: u8,
+    pub f140: u8,
+    pub f148: u16,
+    pub f228: u8,
+    pub f238: u32,
+    pub f288: u8,
+    pub f2e0: u16,
+    pub f2e8: u8,
+    pub f308: i8,
+    pub f378: u8,
+    pub f3b0: i16,
+    pub f3b8: u16,
+    pub f3c0: u16,
+    pub m8: f32,
+    pub m10: i32,
+    pub m20: i16,
+    pub s4: u32,
 }
 
 /// The 0x52FE60 records op 0x39 clears (two of 0x20 bytes: u32 +0 / +4 / +8, u16 +0x10, byte +0x12).
@@ -387,14 +409,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
                     sound(s, u32::from(id));
                 }
             }
-            0x53 => {
-                let slot = usize::from(s.b61);
-                if let (Some(a), Some(b)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
-                    (*a, *b) = (w1 as u8, w2 as u8);
-                }
-                let s = &mut f.sides[p];
-                (s.sc.s20, s.sc.s22) = (w1 as u16, w2 as u16);
-            }
+            0x53 => op_53(f, p, w1 as u16, w2 as u16),
             0x54 => s.b34 = 1,
             0x55 => {
                 if !gated(s) && (s.sc.e590 == 0 || w1 == 0) {
@@ -722,14 +737,14 @@ pub fn len(op: u16) -> Option<u16> {
 }
 
 /// A word of the script at `at` + `k` (-1, the end, past it).
-fn word(d: [&Fighter; 2], c: &Common, at: At, k: u16) -> i16 {
+pub(crate) fn word(d: [&Fighter; 2], c: &Common, at: At, k: u16) -> i16 {
     let id = usize::from(at.id);
     let script = if at.bin == 2 { c.scripts.get(id) } else { d.get(usize::from(at.bin)).and_then(|f| f.scripts.get(id)) };
     script.and_then(|s| s.get(usize::from(at.word.wrapping_add(k)))).copied().unwrap_or(-1)
 }
 
 /// 0x291DC0 / 0x291E80 / 0x292630: clears the hit parts `slots` and sets those of `list` ([slot, b0, b1]).
-fn hit_parts<const N: usize>(slots: &mut [[u8; 2]; N], list: Option<&Vec<[u8; 3]>>) {
+pub(crate) fn hit_parts<const N: usize>(slots: &mut [[u8; 2]; N], list: Option<&Vec<[u8; 3]>>) {
     *slots = [[0; 2]; N];
     for &[i, a, b] in list.into_iter().flatten() {
         if let Some(x) = slots.get_mut(usize::from(i)) {
@@ -750,6 +765,16 @@ fn sound(s: &mut Side, id: u32) {
         *at = id;
         s.sc.sn += 1;
     }
+}
+
+/// Op 0x53: 0x231A70 ([64E258 / 64E260 + the bin slot +0x61]) and 0x29CAC0 (the sound record's +0x20 / +0x22).
+pub(crate) fn op_53(f: &mut Fight, p: usize, a: u16, b: u16) {
+    let slot = usize::from(f.sides[p].b61);
+    if let (Some(x), Some(y)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
+        (*x, *y) = (a as u8, b as u8);
+    }
+    let s = &mut f.sides[p];
+    (s.sc.s20, s.sc.s22) = (a, b);
 }
 
 /// 0x28FB08 (ops 0x2E / 0x4C): which of the two voice bytes [64F300 + 2p] / [64F301 + 2p] (2: both) takes `v`; `k`

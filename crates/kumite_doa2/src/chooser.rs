@@ -200,6 +200,15 @@ pub struct ScriptTables {
     pub sounds_58: Vec<Vec<u32>>,
     pub flags_4d: Vec<u8>,
     pub voices: Vec<i16>,
+    /// the motion set 0x28D820's (crate::motion): per character the hit-part list a move starts with (0x52CD68: neutral,
+    /// others, state 0xD 0x40..0x67, state 9 at a move end), the turns of state 3 actions 0xA4 / 0xA5 by the action
+    /// before - 0x40 (0x52F150), per character the slow frames of state 0xA (0x52F578), the frames by (action before,
+    /// action) below 0x12 (0x52F598) and per character the action of 0x2C6088 (0x5AB710 + 2)
+    pub start_hit_parts: Vec<Vec<i8>>,
+    pub turns_a4: Vec<u16>,
+    pub slow_frames: Vec<u8>,
+    pub start_waits: Vec<Vec<i8>>,
+    pub action_2c6088: Vec<u16>,
 }
 
 impl ScriptTables {
@@ -215,8 +224,17 @@ impl ScriptTables {
             sounds_58: u32s(&v["sounds_58"])?,
             flags_4d: bytes(&v["flags_4d"])?,
             voices: v["voices"].as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?,
+            start_hit_parts: i8s(&v["start_hit_parts"])?,
+            turns_a4: u16s(&v["turns_a4"])?,
+            slow_frames: bytes(&v["slow_frames"])?,
+            start_waits: i8s(&v["start_waits"])?,
+            action_2c6088: u16s(&v["action_2c6088"])?,
         })
     }
+}
+
+fn i8s(v: &Value) -> Option<Vec<Vec<i8>>> {
+    v.as_array()?.iter().map(|l| l.as_array()?.iter().map(|x| i8::try_from(x.as_i64()?).ok()).collect()).collect()
 }
 
 fn u16s(v: &Value) -> Option<Vec<u16>> {

@@ -7,10 +7,10 @@
 use crate::chooser::{Common, Fighter};
 use crate::commands::{Fight, Side, NONE};
 
-struct Ac<'a> {
-    f: &'a mut Fight,
-    d: [&'a Fighter; 2],
-    c: &'a Common,
+pub(crate) struct Ac<'a> {
+    pub(crate) f: &'a mut Fight,
+    pub(crate) d: [&'a Fighter; 2],
+    pub(crate) c: &'a Common,
 }
 
 /// 0x2C8BB0: a frame of both players' state machines (fighter tables `d` by bin slot, = side in a 1v1).
@@ -102,7 +102,7 @@ impl Ac<'_> {
         self.record16(self.own_or_thrower(p), self.s(p).action)
     }
     /// 0x2C07F8: the frame data of action `a` in `p`'s bin into [64E510..].
-    fn frames_of(&mut self, a: u16, p: usize) {
+    pub(crate) fn frames_of(&mut self, a: u16, p: usize) {
         self.f.e51 = self.bin(p).frames.get(usize::from(a)).copied().unwrap_or_default();
     }
 
@@ -176,7 +176,7 @@ impl Ac<'_> {
     }
 
     /// 0x2C35F0: the move-end table's index of `p`'s action (byte 2 of its record: the 16-byte one in states 7..9 / 15).
-    fn end_index(&self, p: usize) -> u8 {
+    pub(crate) fn end_index(&self, p: usize) -> u8 {
         let s = self.s(p);
         let slot = usize::from(if s.b32 == 1 { s.fbf8 } else { s.b61 });
         if (7..=9).contains(&s.state) || s.state == 15 {
