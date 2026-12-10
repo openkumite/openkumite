@@ -3006,17 +3006,7 @@ impl App {
                 return;
             }
             if practice && p1.start && !self.t4.as_ref().is_some_and(|r| r.start_held) {
-                // (the rows the page shows: not the dummy's (type 10) nor the sample combos (8): PCSX2, Kazuya's 065; their
-                // commands as pictures where the pack has them)
-                let list = |r: &T4Run| {
-                    r.fight.lists[0]
-                        .rows
-                        .iter()
-                        .filter(|w| w.name != "Dummy" && !matches!(w.kind, 8 | 10))
-                        .map(|w| (w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() }))
-                        .collect()
-                };
-                let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (list(r), r.fight.lists[0].roster));
+                let (rows, roster) = self.t4.as_ref().map_or((Vec::new(), None), |r| (t4_command_rows(&r.fight.lists[0]), r.fight.lists[0].roster));
                 if let Some(f) = self.t4front.as_mut() {
                     f.open_pause(rows, roster, self.t4.as_ref().is_some_and(|r| r.fight.drill.is_some()));
                     if let Some(a) = self.audio.as_mut() {
@@ -5388,7 +5378,52 @@ impl App {
             by_player[0] = self.script.remove(0);
         }
         self.tapped.clear();
+        // anyone's START: Tekken 4's fight pause over the frozen brawl (TRAINING's rows: CANCEL, COMMAND LIST, CONTROLLER
+        // SETUP, RETURN TO MODE SELECT), worked by all the pads at once
+        let any = by_player.into_iter().fold(Pad::default(), controls::merge);
+        if self.t4front.as_ref().is_some_and(|f| f.pause.is_some()) {
+            let held = self.gamepads.as_ref().map(|g| g.held()).unwrap_or_default();
+            if let Some(f) = self.t4front.as_mut() {
+                f.controls = self.records.controls.clone();
+                f.held = [0, 1].map(|k| held[k].clone().unwrap_or_default());
+            }
+            let action = self.t4front.as_mut().and_then(|f| f.step_pause([any, Pad::default()]));
+            if let Some(c) = self.t4front.as_ref().map(|f| f.controls.clone()).filter(|c| *c != self.records.controls) {
+                self.outcome(menu::Outcome::Controls(c));
+            }
+            if let (Some(a), Some(f)) = (self.audio.as_mut(), self.t4front.as_ref()) {
+                f.sounds.iter().for_each(|s| a.sound(s));
+            }
+            if let Some(run) = self.t4.as_mut() {
+                run.start_held = any.start;
+            }
+            if action == Some(t4front::PauseAction::ModeSelect) {
+                (self.t4, self.scene) = (None, None);
+                if let Some(f) = self.t4front.as_mut() {
+                    f.mode_select();
+                }
+                if let Some(a) = self.audio.as_mut() {
+                    a.music(self.t4front.as_ref().and_then(|f| f.music.as_ref()));
+                }
+            }
+            return;
+        }
         let Some(run) = self.t4.as_mut() else { return };
+        let pressed = any.start && !run.start_held;
+        run.start_held = any.start;
+        if pressed && run.fight.phase == kumite_game::t4::Phase::Fight {
+            // (the COMMAND LIST: 1P's fighter's, else the first slot's)
+            let a = setup.slots.iter().position(|s| s.player == Some(0)).unwrap_or(0);
+            let list = run.fight.brawl.as_ref().map(|b| if a.is_multiple_of(2) { &run.fight.lists[a / 2] } else { &b.mates.lists[a / 2] });
+            let (rows, roster) = list.map_or((Vec::new(), None), |l| (t4_command_rows(l), l.roster));
+            if let Some(f) = self.t4front.as_mut() {
+                f.open_pause(rows, roster, true);
+                if let Some(a) = self.audio.as_mut() {
+                    f.sounds.iter().for_each(|s| a.sound(s));
+                }
+            }
+            return;
+        }
         run.fight.step_brawl(setup.pads(by_player));
         run.frame += 1;
         if matches!(run.fight.phase, kumite_game::t4::Phase::Won(_)) {
@@ -7925,12 +7960,23 @@ impl App {
                     let f = &r.fight;
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
-                    // (TAG BRAWL: its teams' rounds won, the first two teams')
-                    let (wins, mates) = match &f.brawl {
-                        Some(b) => ([0, 1].map(|t| b.wins.get(t).copied().unwrap_or(0)), Some(([0, 1].map(|k| b.mates.fight.p[k].health.max(0)), r.mate_plates))),
-                        None => (wins, None),
-                    };
-                    let h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, mates };
+                    let mut h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, brawl: None };
+                    let mut plates = r.plates;
+                    // (TAG BRAWL, as Tekken 3's: two on two a team a side, its members a row each; each for themselves 1P's
+                    // and 2P's slots on top, 3P's and 4P's below, each with its own rounds won)
+                    if let (Some(b), Some(setup)) = (&f.brawl, &r.brawl) {
+                        let free = b.wins.len() > 2;
+                        let rows = if free { [[0, 1], [2, 3]] } else { [[0, 2], [1, 3]] };
+                        let health = |a: usize| b.melee.actors.get(a).map_or(0, |x| x.health.max(0));
+                        let plate = |a: usize| if a.is_multiple_of(2) { r.plates[a / 2] } else { r.mate_plates[a / 2] };
+                        let wins = |row: [usize; 2]| row.map(|a| b.teams.get(a).and_then(|&t| b.wins.get(t)).copied().unwrap_or(0));
+                        let label = |a: usize| match setup.slots[a].player {
+                            Some(p) => (format!("{}P", p + 1), tagrun::PLAYER_COLOURS[p.min(3)]),
+                            None => ("CPU".to_string(), egui::Color32::from_gray(170)),
+                        };
+                        (h.health, h.wins, plates) = (rows[0].map(health), wins(rows[0]), rows[0].map(plate));
+                        h.brawl = Some(hud::T4Brawl { health: rows[1].map(health), plates: rows[1].map(plate), wins: free.then(|| wins(rows[1])), labels: rows.map(|row| row.map(label)) });
+                    }
                     let demo = r.choice.as_ref().is_some_and(|c| c.mode == t4front::Mode::Demo);
                     // (A NEW CHALLENGER!!: the bars gone, TEAM BATTLE kept: PCSX2 t4eng28 j1)
                     let paused = self.t4front.as_ref().is_some_and(|f| f.pause.is_some() || f.challenging());
@@ -7939,7 +7985,7 @@ impl App {
                     let labels = !demo && !paused;
                     Some((
                         r.hud.as_ref()?,
-                        r.plates,
+                        plates,
                         h,
                         f.hud_shown() && labels,
                         labels,
@@ -9292,6 +9338,12 @@ fn parse_keys(s: &str) -> Result<Vec<(u64, usize, Option<Key>)>> {
     }
     out.sort_by_key(|k| k.0);
     Ok(out)
+}
+
+/// Tekken 4's pause's COMMAND LIST rows of `l` (name, command): not the dummy's (type 10) nor the sample combos (8):
+/// PCSX2, Kazuya's 065; the commands as pictures where the pack has them.
+fn t4_command_rows(l: &kumite_sim::t4::MoveList) -> Vec<(String, String)> {
+    l.rows.iter().filter(|w| w.name != "Dummy" && !matches!(w.kind, 8 | 10)).map(|w| (w.name.clone(), if w.icons.is_empty() { w.command.clone() } else { w.icons.clone() })).collect()
 }
 
 /// `--play "40:2:common_162,90:1:motion_020"`: fight step, player (1/2), animation name of the move to start.

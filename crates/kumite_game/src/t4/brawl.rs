@@ -13,8 +13,14 @@ use kumite_sim::t4::melee::Melee;
 
 /// The members of a team stand this far apart beside their spot at a round's start (mm).
 const BESIDE: f32 = 1400.0;
-/// A body's width past the nearest one before the camera's pair (mm).
+/// A body's width, and its height above or below its hips, kept in the picture (mm).
 const BODY: f32 = 800.0;
+const HEIGHT: f32 = 1000.0;
+/// The widest view: tan of half of 60 degrees up and down.
+const MAX_TAN: f32 = 0.577;
+/// The eye drawn toward the look-at at most this share of the way, and up by this much of it.
+const MAX_IN: f32 = 0.7;
+const RISE: f32 = 0.5;
 
 pub struct Brawl {
     /// Actors 1 and 3 as a fight of their own (its sides 0 and 1).
@@ -117,19 +123,52 @@ impl T4Fight {
         move |p: [f32; 3], was: f32| fl.as_deref().map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
     }
 
-    /// The fight camera's eye and aim (m) on the floor under its pair, the eye drawn back along its line by how far
-    /// the nearest of the others stands before the pair (and a body's width), so that all four stay in the picture.
-    /// (the picture's only: the melee's sides keep the fight camera's own place)
+    /// The fight camera's eye and aim (m) on the floor under its pair, the eye kept over the arena, its field of view
+    /// widened till all four are in the picture (a body's width and height about each one's hips): an eye drawn back
+    /// leaves the arena's model (Jungle's water edge in view).
     pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3, Option<f32>) {
         let g = self.brawl_ground(&b.melee);
         let ground = Vec3::Y * (if g.is_finite() { g } else { 0.0 }) / crate::UNITS;
         let (place, at) = b.melee.camera();
-        let (place, at) = (Vec3::from(place), Vec3::from(at));
-        let back = (place - at).normalize_or_zero();
-        let flat = Vec3::new(back.x, 0.0, back.z).normalize_or_zero();
-        let before = b.melee.actors.iter().map(|a| (Vec3::from(a.hips) - at).dot(flat)).fold(0.0, f32::max);
-        let place = place + back * if before > 0.0 { before + BODY } else { 0.0 };
-        (place / crate::UNITS + ground, at / crate::UNITS + ground, None)
+        let (mut place, at) = (Vec3::from(place), Vec3::from(at));
+        // (the eye over the arena's camera polygons (group flag 0x8000: where its event cameras may stand; else its
+        // floor), drawn across toward the look-at as far as it must and up by half that, to look down on the four: four
+        // roam where two do not, and past those polygons the arena's model is open (Jungle's bank seen from behind))
+        if let Some(fl) = self.floor.as_deref() {
+            let inside = |p: Vec3| if fl.cam.is_empty() { fl.top(p).is_some() } else { fl.over_cam(p) };
+            let across = |k: f32| {
+                let p = Vec3::new(place.x + (at.x - place.x) * k, place.y, place.z + (at.z - place.z) * k);
+                p + Vec3::Y * p.distance(place) * RISE
+            };
+            // (the edge by halves, so that the eye glides along it)
+            if !inside(place) && inside(across(MAX_IN)) {
+                let (mut out, mut is) = (0.0, MAX_IN);
+                for _ in 0..12 {
+                    let k = (out + is) / 2.0;
+                    if inside(across(k)) {
+                        is = k;
+                    } else {
+                        out = k;
+                    }
+                }
+                place = across(is);
+            }
+        }
+        let f = (at - place).normalize_or_zero();
+        let r = f.cross(Vec3::Y).normalize_or_zero();
+        let u = r.cross(f);
+        // (tan of half the view: the fight's 224 rows at 640.49 up and down, 320 columns at 686.24 across)
+        let (tan_v, aspect): (f32, f32) = (224.0 / 640.4927, (320.0 / 686.2427) / (224.0 / 640.4927));
+        let need = b.melee.actors.iter().fold(tan_v, |t, a| {
+            let v = Vec3::from(a.hips) - place;
+            let z = v.dot(f);
+            if z < BODY {
+                return t;
+            }
+            t.max((v.dot(r).abs() + BODY) / z / aspect).max((v.dot(u).abs() + HEIGHT) / z)
+        });
+        let fov = (need > tan_v).then(|| 2.0 * need.min(MAX_TAN).atan());
+        (place / crate::UNITS + ground, at / crate::UNITS + ground, fov)
     }
 
     /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
@@ -311,18 +350,29 @@ impl T4Fight {
                             self.se(0xD2);
                         }
                         Some(w) => {
-                            // (the winners' short names, the roster's: one a line)
-                            let names: Vec<String> = b.members(w).filter_map(|a| b.own(self, a).roster).map(|r| self.ui["roster"][r]["short"].as_str().unwrap_or("").to_string()).collect();
+                            // (the winners' short names, the roster's: one a line; the match's end as Tekken 3's brawl: YOU
+                            // WIN / YOU LOSE when one team has players, else two on two the team's number)
+                            let humans: Vec<usize> = (0..teams).filter(|&t| b.members(t).any(|a| b.cpus[a].is_none())).collect();
+                            let short = |a: usize| b.own(self, a).roster.map(|r| self.ui["roster"][r]["short"].as_str().unwrap_or("").to_string());
+                            let (names, word) = match (won, &humans[..]) {
+                                (Some(_), &[h]) => (vec!["YOU".to_string()], if h == w { "WIN" } else { "LOSE" }),
+                                (Some(_), _) if teams == 2 => (vec![format!("TEAM {}", w + 1)], "WINS"),
+                                _ => (b.members(w).filter_map(short).collect(), "WINS"),
+                            };
                             let (y, pal) = (self.ui["banners"]["wins"]["y"].clone(), res["palette_win"].as_u64());
                             let first = y[0].as_f64().unwrap_or(194.0);
                             let step = y[1].as_f64().unwrap_or(first + 40.0) - first;
                             for (i, name) in names.iter().enumerate() {
                                 self.banner("wins", name.clone(), pal, Some(first + step * i as f64 - step * (names.len() as f64 - 1.0)));
                             }
-                            self.banner("wins", "WINS".into(), pal, y[1].as_f64());
+                            self.banner("wins", word.into(), pal, y[1].as_f64());
                             self.se(0xC8);
                         }
                     }
+                }
+                // (the match's result stays up till its setup again)
+                if n == t("result_text") && won.is_some() {
+                    self.banners.iter_mut().for_each(|x| x.hold += 600);
                 }
                 match (n + 1 >= t("round_end"), won) {
                     (false, _) => Phase::Result(w, n + 1),
