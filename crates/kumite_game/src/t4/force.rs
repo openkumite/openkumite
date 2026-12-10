@@ -21,6 +21,8 @@ use kumite_sim::t4::Fighter;
 
 /// The soldiers' records (FM+0xC, 13 of 0x20: the boss's place among them is its own here).
 pub const RECORDS: usize = 12;
+/// The items that may lie at once (FM+0x1C0's pool, 0x25E1D0); an event placing one more places none.
+pub const ITEMS: usize = 10;
 /// A soldier waits to be placed while another stands this near its point (mm, 0x25F298).
 const CROWD: f32 = 800.0;
 /// The timer's cap (frames, 0x25D750).
@@ -120,6 +122,8 @@ pub struct Item {
     pub at: [f32; 3],
     /// Frames left (0: for ever).
     pub left: u16,
+    /// Frames on the floor: its turn (0x25DEC8: 0.05 rad a frame about y from none, 0x1D5D60).
+    pub age: u16,
 }
 
 pub struct Force {
@@ -146,9 +150,8 @@ pub struct Force {
     /// Where the last soldier fell (FM+0x1760).
     fell: [f32; 3],
     pub items: Vec<Item>,
-    /// The items picked up by kind (0..3: count, points), scored at the stage's clear (PCSX2 t4force1: STAGE 1 CLEAR's
-    /// rows "X 30 = 300" .., its TOTAL holding them, the score unchanged by a pickup).
-    pub taken: [(u32, u32); 4],
+    /// The items picked up by kind (FM+0x1DC6), tallied at the stage's clear (0x2648E8).
+    pub taken: [u32; 5],
     /// The boss placed (FM+0x1758).
     pub boss: bool,
     /// The stage's end: cleared or lost.
@@ -260,7 +263,7 @@ impl T4Fight {
             yaw: 0.0,
             fell: [0.0; 3],
             items: vec![],
-            taken: [(0, 0); 4],
+            taken: [0; 5],
             boss: false,
             over: None,
             popups: vec![],
@@ -437,8 +440,8 @@ impl T4Fight {
             }
             4 => {
                 let at = if e.at(0xA) == 0 { point.map(|p| p.at) } else { Some(f.fell) };
-                if let Some(at) = at {
-                    f.items.push(Item { kind: e.at(0xC), amount: e.at(0xE), at, left: e.at(0x10) });
+                if let (Some(at), true) = (at, f.items.len() < ITEMS) {
+                    f.items.push(Item { kind: e.at(0xC), amount: e.at(0xE), at, left: e.at(0x10), age: 0 });
                 }
             }
             9 => {
@@ -609,8 +612,8 @@ impl T4Fight {
         }
     }
 
-    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals its amount; each counted in
-    /// [`Force::taken`]), the timed ones gone.
+    /// The items (0x25DB40, 0x25DEC8): the player's within reach picked up (LIFE UP heals and scores its amount,
+    /// 0x25DB40; each counted in [`Force::taken`]), the timed ones gone.
     fn force_items(&mut self, f: &mut Force) {
         let max = self.max_health;
         let mut kept = vec![];
@@ -621,12 +624,12 @@ impl T4Fight {
                 f.melee.actors[a].health > 0 && flat2(it.at[0] - p[0], it.at[2] - p[2]) <= PICKUP
             });
             if let Some(by) = by {
-                let t = &mut f.taken[usize::from(it.kind).min(3)];
-                (t.0, t.1) = (t.0 + 1, t.1 + u32::from(it.amount));
+                f.taken[usize::from(it.kind).min(4)] += 1;
                 match it.kind {
                     0..=2 => {
                         let a = &mut f.melee.actors[by];
                         a.health = (a.health + i32::from(it.amount)).min(max);
+                        f.score = (f.score + u32::from(it.amount)).min(999_999);
                         f.popups.push("LIFE UP".into());
                     }
                     3 => f.popups.push("CHARGE".into()),
@@ -634,6 +637,7 @@ impl T4Fight {
                 }
                 continue;
             }
+            it.age = it.age.wrapping_add(1);
             if it.left > 0 {
                 it.left -= 1;
                 if it.left == 0 {
