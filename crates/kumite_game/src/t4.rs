@@ -397,6 +397,7 @@ impl T4Fight {
             let mut other = Character::load(&root.join(file))?;
             other.take_clips(&ch);
             (ch, list.scale) = (other, c.scale.unwrap_or(list.scale));
+            list.roster = c.roster.or(list.roster);
         }
         // (the normals a thousand times: the placement's 1 / 1000 for the nodes' mm scales them too, and the
         // lights take them as they come, unit as VU1's)
@@ -2218,8 +2219,10 @@ mod tests {
     /// The select screen's costume by button (PCSX2 VS: Steve with Square for both sides gives P1 slot 64, P2 65).
     #[test]
     fn costumes_by_button_as_the_select_screen() {
-        let list =
-            |n: usize, never: &[usize]| MoveList { costumes: (0..n).map(|k| kumite_sim::t4::Costume { file: (!never.contains(&k)).then(String::new), scale: None }).collect(), ..Default::default() };
+        let list = |n: usize, never: &[usize]| MoveList {
+            costumes: (0..n).map(|k| kumite_sim::t4::Costume { file: (!never.contains(&k)).then(String::new), scale: None, roster: None }).collect(),
+            ..Default::default()
+        };
         let (two, three, four) = (list(2, &[]), list(3, &[]), list(4, &[]));
         assert_eq!([1, 2, 3, 4].map(|b| costume(&two, 16, b, None)), [0, 0, 1, 1]);
         assert_eq!([1, 2, 3, 4].map(|b| costume(&three, 8, b, None)), [0, 2, 1, 1]);

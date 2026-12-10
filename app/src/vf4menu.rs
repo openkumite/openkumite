@@ -1257,8 +1257,8 @@ impl Front {
         if s.action != 6 {
             self.set_frame(ctx, set, Some(4), 1, [0.0, 0.0]);
         }
-        const ART: [&str; 15] = ["aki", "pai", "lau", "wol", "jef", "kag", "van", "goh", "sar", "jac", "shu", "lio", "aoi", "lei", "bra"];
-        const IDS: [usize; 15] = [0, 5, 2, 9, 4, 7, 12, 14, 1, 6, 3, 8, 10, 11, 15];
+        const ART: [&str; 16] = ["aki", "pai", "lau", "wol", "jef", "kag", "van", "goh", "sar", "jac", "shu", "lio", "aoi", "lei", "bra", "dur"];
+        const IDS: [usize; 16] = [0, 5, 2, 9, 4, 7, 12, 14, 1, 6, 3, 8, 10, 11, 15, 13];
         if s.action == 6 {
             for side in 0..2 {
                 let slot = s.slots[side];
@@ -1303,21 +1303,28 @@ impl Front {
             self.set_frame(ctx, &format!("sel_cha/sel_cha_{}_1p", ART[slot]), None, 1, figure);
             self.set_frame(ctx, &format!("sel_cha/sel_cha_{}_1p", ART[slot]), None, 0, portrait);
             const PROFILE: [usize; 15] = [0, 10, 7, 14, 5, 6, 13, 3, 11, 4, 12, 9, 1, 8, 2];
-            self.set_frame(ctx, set, Some(1), entry["profile_frame"].as_u64().map_or(PROFILE[slot], |v| v as usize), [0.0, 0.0]);
+            // (Dural: no profile, her name one line)
+            if let Some(frame) = entry["profile_frame"].as_u64().map(|v| v as usize).or(PROFILE.get(slot).copied()) {
+                self.set_frame(ctx, set, Some(1), frame, [0.0, 0.0]);
+            }
             self.set_frame(ctx, set, Some(1), 15, [0.0, 0.0]);
             // Character-name frames from the Evolution table at 0x446960.
             const NAMES: [usize; 15] = [0, 21, 15, 29, 11, 13, 27, 7, 23, 9, 25, 19, 2, 17, 4];
-            self.set_frame(ctx, set, Some(6), entry["name_frames"][0].as_u64().map_or(NAMES[slot], |v| v as usize), [183.2 - 256.0, 243.88 - 224.0]);
-            self.set_frame(ctx, set, Some(6), entry["name_frames"][1].as_u64().map_or(NAMES[slot] + 1, |v| v as usize), [183.2 - 256.0, 273.91 - 224.0]);
+            for (line, y) in [243.88, 273.91].into_iter().enumerate() {
+                if let Some(frame) = entry["name_frames"][line].as_u64().map(|v| v as usize).or(NAMES.get(slot).map(|n| n + line)) {
+                    self.set_frame(ctx, set, Some(6), frame, [183.2 - 256.0, y - 224.0]);
+                }
+            }
             self.set_frame(ctx, set, Some(5), if s.side == 0 { 1 } else { 3 }, [0.0; 2]);
         }
         self.set_frame(ctx, set, Some(4), 7, [0.0, 0.0]);
-        for i in 0..15 {
+        let cell = |me: &mut Self, i: usize| {
             let selected = if s.action == 6 { s.slots.contains(&i) } else { i == slot };
-            self.set_frame(ctx, set, Some(10), i + 32, [0.0, 0.0]);
-            self.set_frame(ctx, set, Some(10), i + usize::from(selected) * 16, [0.0, 0.0]);
-            self.set_frame_style(ctx, set, (Some(11), i), [0.0; 2], [1.0; 2], Color32::from_white_alpha(if selected { 255 } else { 128 }));
-        }
+            me.set_frame(ctx, set, Some(10), i + 32, [0.0, 0.0]);
+            me.set_frame(ctx, set, Some(10), i + usize::from(selected) * 16, [0.0, 0.0]);
+            me.set_frame_style(ctx, set, (Some(11), i), [0.0; 2], [1.0; 2], Color32::from_white_alpha(if selected { 255 } else { 128 }));
+        };
+        (0..15).for_each(|i| cell(self, i));
         self.set_frame(ctx, set, Some(4), 3, [0.0, 0.0]);
         if let Some(frames) = s.remaining_frames() {
             let seconds = frames / 60;
@@ -1327,6 +1334,8 @@ impl Front {
             self.set_frame(ctx, set, Some(9), 10, [12.0 - 256.0, 279.24 - 224.0]);
         }
         self.set_frame(ctx, set, Some(4), 2, [0.0, 0.0]);
+        // (Dural's cell, under the timer's circle on the PS2 where it stays locked: over it here)
+        cell(self, 15);
         self.set_frame(ctx, set, Some(8), 0, [0.0, 0.0]);
         self.set_frame(ctx, set, Some(8), 2, [0.0, 0.0]);
         for side in 0..2 {
@@ -1334,7 +1343,11 @@ impl Front {
                 continue;
             }
             let slot = s.slots[side];
-            let (x, y) = if slot < 7 { (111.0 + slot as f32 * 59.0, 328.0) } else { (52.0 + (slot - 7) as f32 * 59.0, 385.0) };
+            let (x, y) = match slot {
+                15 => (52.0, 328.0),
+                s if s < 7 => (111.0 + s as f32 * 59.0, 328.0),
+                s => (52.0 + (s - 7) as f32 * 59.0, 385.0),
+            };
             self.set_frame_style(ctx, set, (Some(5), 4), [x - 256.0, y - 224.0], [1.0; 2], if side == 0 { Color32::RED } else { Color32::BLUE });
             self.set_frame(ctx, set, Some(5), if side == 0 { 5 } else { 6 }, [x - 256.0, y - 224.0]);
         }
@@ -1373,7 +1386,7 @@ impl Front {
             let text = self.personal_text["strings"][index].as_str().unwrap_or("").to_owned();
             self.personal_label(ctx, &text, [x + 128.0, y], 0.5, if row == i { Color32::WHITE } else { Color32::BLACK });
         }
-        const IDS: [usize; 15] = [0, 5, 2, 9, 4, 7, 12, 14, 1, 6, 3, 8, 10, 11, 15];
+        const IDS: [usize; 16] = [0, 5, 2, 9, 4, 7, 12, 14, 1, 6, 3, 8, 10, 11, 15, 13];
         let slot = selection.slots[side];
         let name = self.personal_text["strings"][21 + IDS[slot]].as_str().unwrap_or("").to_owned();
         for profile in 0..2 {

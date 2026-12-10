@@ -831,6 +831,29 @@ const CELL_ROSTER: [Option<usize>; 20] =
 /// The roster open on a fresh save (PCSX2, a new memory card: Steve, Marduk, Christie, Hwoarang, Kazuya, King, Law, Paul,
 /// Xiaoyu, Yoshimitsu; the other nine cells show the grey "?", picture 23).
 const START: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 8 | 1 << 9 | 1 << 12 | 1 << 18 | 1 << 19 | 1 << 20;
+/// Every fighter open from the start, whatever the save earned (the user's decision 2026-12-10: no unlocking to play a
+/// character); false: [`START`] and the save's rewards, as on the PS2. The rewards still go to the save either way.
+const ALL_OPEN: bool = true;
+/// The roster open with the save's earned fighters `earned` (all: every one the pack has, `fighters`).
+fn opened(fighters: &[Option<usize>], earned: u32) -> u32 {
+    if ALL_OPEN {
+        fighters.iter().enumerate().filter(|f| f.1.is_some()).fold(0, |a, (r, _)| a | 1 << r)
+    } else {
+        START | earned
+    }
+}
+/// The rosters a costume button dresses another cell's pack fighter as (its block's first costume: 0x1E4038's table,
+/// [`kumite_game::t4::costume`]): (roster, the cell's roster, the button there). Lee's cell gives Lee on LP, Violet on
+/// RP; Kuma's Panda, Christie's Eddy and Xiaoyu's Miharu on RP / RK.
+const DRESSED: [(usize, usize, u8); 4] = [(21, 13, 2), (11, 10, 4), (22, 3, 2), (23, 19, 4)];
+/// The costume button roster `r` is picked with (LP but [`DRESSED`]'s).
+fn button_of(r: usize) -> u8 {
+    DRESSED.iter().find(|d| d.0 == r).map_or(1, |d| d.2)
+}
+/// The roster cell roster `r` picked with `button` gives.
+fn dressed(r: usize, button: u8) -> usize {
+    DRESSED.iter().find(|d| d.1 == r && d.2 == button).map_or(r, |d| d.0)
+}
 /// The VS select's picture of a locked cell.
 const LOCKED_PICTURE: i32 = 23;
 /// The roster's names (t4conv's select.js) as the pack's fighters are named.
@@ -894,11 +917,10 @@ const BOOT: u32 = 150;
 const OPENING: usize = 1;
 const GAME_OVER: u32 = 180;
 
-/// An ARCADE run: the player's roster and button, the ladder's (opponent roster, arena id) and the match on now.
+/// An ARCADE run: the player's roster, the ladder's (opponent roster, arena id) and the match on now.
 struct Ladder {
     mode: Mode,
     player: usize,
-    button: u8,
     fights: Vec<(usize, usize)>,
     at: usize,
     /// The frames its won matches were fought (TIME ATTACK's total, +0x40).
@@ -943,6 +965,8 @@ struct Side {
     cell: usize,
     phase: u8,
     since: u32,
+    /// The button it picked with (1-4: LP, RP, LK, RK; [`dressed`]).
+    button: u8,
 }
 
 enum Screen {
@@ -1617,6 +1641,8 @@ impl Front {
         let manifest: Value = ["t4/manifest.json", "../../t4/manifest.json"].iter().find_map(|f| kumite_sim::data::load(&root.join(f)).ok()).unwrap_or_default();
         let fighters = ROSTER.iter().map(|name| manifest["fighters"].as_array()?.iter().find(|f| f["name"].as_str() == Some(name))?["id"].as_u64().map(|i| i as usize)).collect::<Vec<_>>();
         let fighters = if fighters.iter().all(Option::is_none) { Self::fighters_on_disk(root) } else { fighters };
+        // (a roster that is another costume of its block, Lee, Panda, Eddy, Miharu: its block's pack fighter)
+        let fighters: Vec<Option<usize>> = (0..fighters.len()).map(|r| fighters[r].or_else(|| (0..fighters.len()).filter(|&o| BLOCK.get(o) == BLOCK.get(r)).find_map(|o| fighters[o]))).collect();
         let a = Assets {
             root: root.to_path_buf(),
             frame: Layout::load(root, &s("frame")),
@@ -1649,8 +1675,8 @@ impl Front {
             a,
             screen: Screen::Mode { cursor: 0, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(0, 2, 0)], diff: None },
             prev: [Pad::default(); 2],
+            open: opened(&fighters, progress.map_or(0, |p| p.earned)),
             fighters,
-            open: START | progress.map_or(0, |p| p.earned),
             progress: progress.cloned().unwrap_or_default(),
             saved: None,
             disk: progress.cloned().unwrap_or_default(),
@@ -1754,8 +1780,13 @@ impl Front {
     /// shortcut: two costumes each (the move lists' costumes are not read here); upgrade with the manifest's counts.
     pub fn brawl_roster(&self) -> crate::menu::Roster {
         let characters = (0..ROSTER.len())
-            .filter(|&r| self.fighters.get(r).copied().flatten().is_some() && self.open & 1 << r != 0)
-            .map(|r| crate::menu::Character { id: r, name: ROSTER[r].to_uppercase(), costumes: vec![0, 1], extra: false, prefix: String::new(), face: None })
+            // (Combot once: roster 16 is its second row)
+            .filter(|&r| self.fighters.get(r).copied().flatten().is_some() && self.open & 1 << r != 0 && !ROSTER[..r].contains(&ROSTER[r]))
+            .map(|r| {
+                // (a [`DRESSED`] roster is one costume, its button's)
+                let costumes = if DRESSED.iter().any(|d| d.0 == r) { vec![0] } else { vec![0, 1] };
+                crate::menu::Character { id: r, name: ROSTER[r].to_uppercase(), costumes, extra: false, prefix: String::new(), face: None }
+            })
             .collect();
         crate::menu::Roster { characters, ..Default::default() }
     }
@@ -1772,8 +1803,8 @@ impl Front {
         let roster = self.brawl_roster();
         let ids = setup.slots.map(|s| self.brawl_fighter(&roster, s.character));
         let ids = [ids[0]?, ids[1]?, ids[2]?, ids[3]?];
-        let buttons = setup.slots.map(|s| 1 + 2 * s.costume.min(1) as u8);
         let rosters = setup.slots.map(|s| roster.characters.get(s.character).map_or(0, |c| c.id));
+        let buttons = std::array::from_fn(|k| if button_of(rosters[k]) != 1 { button_of(rosters[k]) } else { 1 + 2 * setup.slots[k].costume.min(1) as u8 });
         let st = STAGES[self.seed as usize % STAGES.len()].0;
         let choice = Choice { mode: Mode::Vs, rosters: [rosters[0], rosters[2]], fighters: [ids[0], ids[2]], buttons: [buttons[0], buttons[2]], stage: 200 + st, area: None };
         Some((choice, ids, buttons))
@@ -1966,7 +1997,7 @@ impl Front {
                     // shortcut: the record's name entry and the RESULTS screen (file 1409) are left out; upgrade from 0x1FC230
                     let record = timed && self.progress.record(player, time).is_some();
                     if self.progress.clear(player) || record {
-                        self.open = START | self.progress.earned;
+                        self.open = opened(&self.fighters, self.progress.earned);
                         self.saved = Some(self.progress.clone());
                     }
                     self.mode_select();
@@ -2573,7 +2604,7 @@ impl Front {
                 .collect(),
         };
         let team = Team { members: members.clone(), beaten: 0, battles: Vec::new(), two };
-        Ladder { mode: Mode::Team, player: members[0], button: 1, fights, at: 0, time: 0, carry: [None; 2], level: None, story: None, team: Some(team) }
+        Ladder { mode: Mode::Team, player: members[0], fights, at: 0, time: 0, carry: [None; 2], level: None, story: None, team: Some(team) }
     }
 
     /// TEAM BATTLE against the CPU: P2's START in a battle (PCSX2 t4eng28 j0-j1: A NEW CHALLENGER!! over it, then both
@@ -2649,7 +2680,7 @@ impl Front {
 
     /// A new ARCADE ladder for `player` (0x1E7240): seven opponents drawn from the roster the pack has (not the player,
     /// not the boss), each match's stage from its list not played yet, the boss last.
-    fn new_ladder(&mut self, mode: Mode, player: usize, button: u8) -> Ladder {
+    fn new_ladder(&mut self, mode: Mode, player: usize) -> Ladder {
         let mut pool: Vec<usize> = CELL_ROSTER.iter().flatten().copied().filter(|&r| r != player && r != BOSS && self.fighters.get(r).copied().flatten().is_some()).collect();
         let mut fights = Vec::new();
         for list in LADDER {
@@ -2664,7 +2695,7 @@ impl Front {
         if mode == Mode::Survival {
             fights = vec![self.survival_fight(&[])];
         }
-        Ladder { mode, player, button, fights, at: 0, time: 0, carry: [None; 2], level: None, story: None, team: None }
+        Ladder { mode, player, fights, at: 0, time: 0, carry: [None; 2], level: None, story: None, team: None }
     }
 
     /// The VS screen of the ladder's match now (STAGE n, FINAL STAGE).
@@ -2673,9 +2704,9 @@ impl Front {
         let Some(&(opp, st)) = l.fights.get(l.at) else { return self.mode_select() };
         let rosters = [l.player, opp];
         let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
-        let (mode, button) = (l.mode, l.button);
+        let mode = l.mode;
         let area = Some(self.rand(AREAS.get(st).copied().unwrap_or(1)));
-        self.picked = Some(Choice { mode, rosters, fighters, buttons: [button, 1], stage: 200 + st, area });
+        self.picked = Some(Choice { mode, rosters, fighters, buttons: rosters.map(button_of), stage: 200 + st, area });
         self.screen = Screen::Vs { rosters, frame: 0, leave: None };
         (self.music, self.music_new) = (None, true);
         self.se(0xD4);
@@ -2732,7 +2763,7 @@ impl Front {
             fights.push((opp.unwrap_or(player), stage));
         }
         let story = Story { scripts, pages: list("pages").iter().filter_map(num).collect(), movies: list("movies").iter().filter_map(num).collect(), step: 0 };
-        Ladder { mode: Mode::Story, player, button: 1, fights, at: 0, time: 0, carry: [None; 2], level: None, story: Some(story), team: None }
+        Ladder { mode: Mode::Story, player, fights, at: 0, time: 0, carry: [None; 2], level: None, story: Some(story), team: None }
     }
 
     /// STORY BATTLE's next step (0x1E5xxx's script): a page set, the VS screen and the fight, a movie; past this fight's
@@ -2748,7 +2779,7 @@ impl Front {
                 let player = l.player;
                 self.ladder = None;
                 if self.progress.clear(player) {
-                    self.open = START | self.progress.earned;
+                    self.open = opened(&self.fighters, self.progress.earned);
                     self.saved = Some(self.progress.clone());
                 }
                 return self.mode_select();
@@ -2892,7 +2923,7 @@ impl Front {
     }
 
     fn select(&mut self, mode: Mode, cells: [usize; 2]) {
-        self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, phase: 0, since: 0 }), stage: None, frame: 0, exit: None };
+        self.screen = Screen::Select { mode, sides: cells.map(|cell| Side { cell, phase: 0, since: 0, button: 1 }), stage: None, frame: 0, exit: None };
         self.team_pick = [(mode == Mode::Team).then_some(TeamPick { count: 4, counted: false, picks: Vec::new() }), None];
         // (the 3D select's sky: file 246's IPU movie)
         self.bg = (!self.flat_select(mode)).then(|| crate::movie::Movie::load(&self.a.root.join("t4/front"), SKY_MOVIE).map_err(|e| log::warn!("Tekken 4's select sky: {e:#}")).ok()).flatten();
@@ -2926,6 +2957,7 @@ impl Front {
         let hit = |k: usize, f: fn(&Pad) -> bool| f(&pads[k]) && !f(&self.prev[k]);
         let ok = [0, 1].map(|k| hit(k, |p| p.buttons & 1 != 0 || p.start));
         let alt = [0, 1].map(|k| hit(k, |p| p.buttons & 2 != 0));
+        let rk = [0, 1].map(|k| hit(k, |p| p.buttons & 8 != 0));
         let up = [0, 1].map(|k| hit(k, |p| p.up));
         let down = [0, 1].map(|k| hit(k, |p| p.down));
         let left = [0, 1].map(|k| hit(k, |p| p.left));
@@ -3169,7 +3201,7 @@ impl Front {
                     *n += 1;
                     if *n >= 47 && mode.ladder() {
                         // (a continue keeps the ladder's place with the new pick)
-                        let (mode, player) = (*mode, roster_of(&self.fighters, self.open, sides[0].cell, *frame));
+                        let (mode, player) = (*mode, dressed(roster_of(&self.fighters, self.open, sides[0].cell, *frame), sides[0].button));
                         match self.ladder.as_mut() {
                             Some(l) => l.player = player,
                             None if mode == Mode::Team => {
@@ -3186,7 +3218,7 @@ impl Front {
                                 return self.story_next();
                             }
                             None => {
-                                self.ladder = Some(self.new_ladder(mode, player, 1));
+                                self.ladder = Some(self.new_ladder(mode, player));
                                 if mode == Mode::Survival {
                                     self.survival_level();
                                 }
@@ -3196,9 +3228,9 @@ impl Front {
                         return;
                     }
                     if *n >= 47 {
-                        let rosters = sides.map(|s| roster_of(&self.fighters, self.open, s.cell, *frame));
+                        let rosters = sides.map(|s| dressed(roster_of(&self.fighters, self.open, s.cell, *frame), s.button));
                         let st = STAGES[stage.map_or(0, |s| shown_stage(s.0, *frame))].0;
-                        let buttons = [1, 1];
+                        let buttons = rosters.map(button_of);
                         let fighters = rosters.map(|r| self.fighters.get(r).copied().flatten().unwrap_or(0));
                         // shortcut: the picker has no areas (its first, the pack's start); upgrade with its up / down
                         self.picked = Some(Choice { mode: *mode, rosters, fighters, buttons, stage: 200 + st, area: None });
@@ -3235,8 +3267,15 @@ impl Front {
                         continue;
                     }
                     let picking = sides[k].phase == 0 && *frame > 36 && !(up[k] || down[k] || left[k] || right[k]);
-                    if picking && (ok[k] || alt[k]) {
-                        t.picks.push(roster_of(&self.fighters, self.open, sides[k].cell, *frame));
+                    if picking && (ok[k] || alt[k] || rk[k]) {
+                        let button = if alt[k] {
+                            2
+                        } else if rk[k] {
+                            4
+                        } else {
+                            1
+                        };
+                        t.picks.push(dressed(roster_of(&self.fighters, self.open, sides[k].cell, *frame), button));
                         if t.picks.len() < t.count {
                             held[k] = true;
                             sides[k].since = 0;
@@ -3251,10 +3290,10 @@ impl Front {
                 // set, the CPU's cursor starting on P1's pick
                 let by_p1 = matches!(mode, Mode::Practice | Mode::Training);
                 let p1 = |a: [bool; 2]| if by_p1 { [a[0]; 2] } else { a };
-                let (up, down, left, right, ok, alt, back) = (p1(up), p1(down), p1(left), p1(right), p1(ok), p1(alt), p1(back));
+                let (up, down, left, right, ok, alt, rk, back) = (p1(up), p1(down), p1(left), p1(right), p1(ok), p1(alt), p1(rk), p1(back));
                 for k in (0..sides_on).filter(|&k| !held[k]) {
                     if k == 1 && by_p1 && (sides[0].phase < 2 || sides[0].since == 0) {
-                        sides[1] = Side { cell: sides[0].cell, phase: 0, since: 0 };
+                        sides[1] = Side { cell: sides[0].cell, phase: 0, since: 0, button: 1 };
                         continue;
                     }
                     let s = &mut sides[k];
@@ -3284,7 +3323,15 @@ impl Front {
                             if let Some(t) = to.filter(|&t| t != s.cell) {
                                 s.cell = t;
                                 se.push(8);
-                            } else if ok[k] || alt[k] {
+                            } else if ok[k] || alt[k] || rk[k] {
+                                // (RP / RK: a [`DRESSED`] roster on its cell)
+                                s.button = if alt[k] {
+                                    2
+                                } else if rk[k] {
+                                    4
+                                } else {
+                                    1
+                                };
                                 (s.phase, s.since) = (after_pick, 0);
                                 self.progress.cells.get_or_insert([9, 10])[k] = s.cell;
                                 se.push(9);
@@ -3994,14 +4041,16 @@ impl Front {
             glyphs(painter, v, art, root, &self.hud, "VS", 23, (None, SLOT_Y + 64.0), 0.7, Color32::from_rgb(255, 192, 0));
         }
         // the grid: the select's tiles (48 x 50 in the frame 54 x 56, additive), its columns as the cursor moves
+        // (smaller once its rows pass the hint's line: the whole roster's three)
         let cols = t.cols().max(1);
-        let (cw, ch) = (58.0, 60.0);
+        let k = (140.0 / (t.faces.len().div_ceil(cols) as f32 * 60.0)).min(1.0);
+        let (cw, ch) = (58.0 * k, 60.0 * k);
         let x0 = 320.0 - cw * cols.min(t.faces.len()) as f32 / 2.0;
         let place = |f: usize| (x0 + cw * (f % cols) as f32, SLOT_Y + 212.0 + ch * (f / cols) as f32);
         for (f, &c) in t.faces.iter().enumerate() {
             let (x, y) = place(f);
-            pic("t4/front/f241_26.png".into(), rect(x, y, 54.0, 56.0), crate::art::additive(Color32::from_gray(160)));
-            pic(format!("t4/front/f241_{:02}.png", img(c)), rect(x + 3.0, y + 3.0, 48.0, 50.0), Color32::WHITE);
+            pic("t4/front/f241_26.png".into(), rect(x, y, 54.0 * k, 56.0 * k), crate::art::additive(Color32::from_gray(160)));
+            pic(format!("t4/front/f241_{:02}.png", img(c)), rect(x + 3.0 * k, y + 3.0 * k, 48.0 * k, 50.0 * k), Color32::WHITE);
         }
         let mut cursors: Vec<(usize, Cursor)> = vec![(0, t.cursor)];
         cursors.extend((1..4).filter_map(|p| Some((p, t.guests[p]?))).filter(|&(p, _)| t.seat_of(p).is_some()));
@@ -4010,7 +4059,7 @@ impl Front {
             if let Cursor::Face(f) = c {
                 let (x, y) = place(f);
                 let d = p as f32 * 2.0;
-                frame(rect(x + d, y + d, 54.0 - 2.0 * d, 56.0 - 2.0 * d), col);
+                frame(rect(x + d, y + d, 54.0 * k - 2.0 * d, 56.0 * k - 2.0 * d), col);
                 self.text(painter, v, art, &format!("{}P", p + 1), x + 4.0, y + 2.0 + 12.0 * p as f32);
             }
         }
@@ -5279,6 +5328,24 @@ mod tests {
         assert_eq!(p.survival_place(8, 1), Some(1));
         assert_eq!(Progress::default().survival_place(8, 7), None);
         assert_eq!(Progress::default().survival_place(8, 8), Some(0));
+    }
+
+    #[test]
+    fn a_fresh_save_opens_every_fighter() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        // (every cell open, each its fighter; Lee's cell is Violet's block, Combot's needs a pack of format 34)
+        assert!((0..CELL_ROSTER.len()).all(|c| !locked(f.open, c)));
+        for c in 0..CELL_ROSTER.len() {
+            assert!(f.fighters.get(roster_of(&f.fighters, f.open, c, 0)).copied().flatten().is_some(), "cell {c} has no fighter");
+        }
+        // (RANDOM goes round them all; RP / RK on Lee's, Kuma's, Christie's and Xiaoyu's cells: Violet, Panda, Eddy,
+        // Miharu, each its block's fighter, dressed by its button)
+        let random: std::collections::BTreeSet<usize> = (0..19 * 3).map(|t| roster_of(&f.fighters, f.open, RANDOM_CELL, t)).collect();
+        assert_eq!(random.len(), 19);
+        assert_eq!([(13, 2), (10, 4), (3, 2), (19, 4), (19, 1)].map(|(r, b)| dressed(r, b)), [21, 11, 22, 23, 19]);
+        assert!(DRESSED.iter().all(|d| f.fighters[d.0].is_some() && f.fighters[d.0] == f.fighters[d.1]));
+        assert_eq!((0..ROSTER.len()).filter(|&r| f.open & 1 << r != 0).count(), 24);
     }
 
     #[test]
