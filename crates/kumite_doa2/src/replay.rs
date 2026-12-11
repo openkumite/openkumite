@@ -43,7 +43,8 @@ pub struct Rec {
 /// of the pose (+0x40, 5 x i16 each), its rotations A and C (+0x68), the look's angles (+0x74: look +0x34, +0x36,
 /// +0x32, +0x30), the scale (+0x7C, 1.0 without [64F2C0]), the kept yaw [64F1B8] (+0x88), [64F310] (+0x8A),
 /// [64F300] (+0x90), the flags +0x92 (1: [64E440] -1, 2: +0x3A, 4: [64F118]), the sound queue's +0x24 (+0x93, a
-/// shake), [64FCB0] (+0x96).
+/// shake), [64FCB0] (+0x96), op 0x53's pair (+0x8E its first | 0x2000, +0x8C its second; shortcut: the effects' records
+/// (+0x8E the sound record's +0x1C | 0x1000, +0x8C 0x23E240's) are kept as none, 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Part {
     pub b4c: u8,
@@ -63,6 +64,8 @@ pub struct Part {
     pub flags: u8,
     pub s24: u8,
     pub fcb0: u8,
+    pub x8e: u16,
+    pub x8c: u16,
 }
 
 /// The replay's globals: the ring; [64F402] the newest record, [64F404] its copy, [64F406] the oldest, [64F408] /
@@ -303,6 +306,8 @@ pub fn record(f: &mut Fight, p: usize) {
         flags: u8::from(sc.e440 == -1) | if s.b3a != 0 { 2 } else { 0 } | if sk.f118 != 0 { 4 } else { 0 },
         s24: sc.s24,
         fcb0: sc.fcb0,
+        x8e: if sc.s20 != 0xFFFF { sc.s20 | 0x2000 } else { 0 },
+        x8c: if sc.s20 != 0xFFFF { sc.s22 } else { 0 },
     };
     if let Some(rec) = f.replay.ring.0.get_mut(i) {
         rec.sides[p] = part;
@@ -314,7 +319,7 @@ pub fn record(f: &mut Fight, p: usize) {
 /// the scale, the rise, the limbs' IK ends, the pose's limbs (turned by the yaw's change 0x298B00 / 0x298D00) and
 /// rotations A and C, the look's angles (0x29C7E0), [64E440], +0x3A, [64F118], [64FCB0], the voice [64F310] (asked
 /// again 0x23B090 when it changes or all again).
-/// shortcut: [64F300]'s voices (0x23B738), the sounds (0x2B0F28 / 0x2B0A88 / 0x231A70 / 0x23E2C8 / 0x21DF90) and
+/// shortcut: [64F300]'s voices (0x23B738), the sounds (0x2B0F28 / 0x2B0A88 / 0x23E2C8 / 0x21DF90) and
 /// the effects (+0x8E 0x1000: 0x23BEB0) of the records are not ported.
 pub fn play(f: &mut Fight, p: usize) {
     let r = &f.replay;
@@ -359,6 +364,13 @@ pub fn play(f: &mut Fight, p: usize) {
     if s.sc.f310 != a.voice || again != 0 {
         s.sc.f310 = a.voice;
         s.voice(a.voice);
+    }
+    // 0x29C740: op 0x53's pair again (0x231A70)
+    if a.x8e & 0x2000 != 0 && whole != 0 {
+        let slot = usize::from(f.sides[p].b61);
+        if let (Some(x), Some(y)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
+            (*x, *y) = ((a.x8e & 0xF) as u8, a.x8c as u8);
+        }
     }
     if a.s24 != 0xFF && whole != 0 {
         f.cam.shake(a.s24.into());

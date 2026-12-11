@@ -644,6 +644,9 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                         flags: r.u8(a + b + 0x92),
                         s24: r.u8(a + b + 0x93),
                         fcb0: r.u8(a + b + 0x96),
+                        // ours keeps only op 0x53's records (crate::replay::Part)
+                        x8e: if r.u16(a + b + 0x8E) & 0x2000 != 0 { r.u16(a + b + 0x8E) } else { 0 },
+                        x8c: if r.u16(a + b + 0x8E) & 0x2000 != 0 { r.u16(a + b + 0x8C) } else { 0 },
                     }
                 };
                 let mut head = [0; 16];

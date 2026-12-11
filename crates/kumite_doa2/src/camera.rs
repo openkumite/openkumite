@@ -2667,8 +2667,8 @@ fn end(f: &mut Fight, g: &Ground) {
 /// +0x7DD's record (0x21DAA8, in its space) or both fighters, off the walls (0x305E90), looked at side on from the side
 /// with more room (0x307CD8: the turn back when a wall stands within 4 on the way there), kept at a quarter when that
 /// is nearer than 1/8 turn; every frame the target between the fighters, the pitch and yaw turned from the kept view's
-/// to the wanted one's and the distance eased as the frames run out; then mode 1 (also on +0x7C6 5..). shortcut: the
-/// replay's points (0x52FE20 +0x1A / +0x36, [64FCB0] / [64FCB1]) are not ported.
+/// to the wanted one's and the distance eased as the frames run out; then mode 1 (also on +0x7C6 5..); with a jump start
+/// the record's space is at its point (0x52FE20 + 0x1C side) and turned the way between the two.
 fn throw_mode(f: &mut Fight, c: &Common, g: &Ground) {
     let pos = [f.sides[0].pos, f.sides[1].pos];
     let mid = |y: bool| [(pos[0][0] + pos[1][0]) * 0.5, if y { (pos[0][1] + pos[1][1]) * 0.5 } else { 0.0 }, (pos[0][2] + pos[1][2]) * 0.5];
@@ -2684,8 +2684,13 @@ fn throw_mode(f: &mut Fight, c: &Common, g: &Ground) {
         let rec = record(d, s.chr, s.action);
         let (mut a, mut b) = (pos[0], pos[1]);
         if rec != 0 {
-            let yaw = u32::from(f.e460);
-            let p = pos[who];
+            // with a jump start ([52FE3A + 0x1C side], not with [64FCB0 / 1]) its point and the way between the two
+            let fcb = f.sides[0].sc.fcb0 != 0 || f.sides[1].sc.fcb0 != 0;
+            let jump = !fcb && (f.sides[0].sc.x2fe3a != 0 || f.sides[1].sc.x2fe3a != 0);
+            let pt = |s: &crate::commands::Side| if jump && s.sc.x2fe3a != 0 { [s.sk.shift[0], s.pos[1], s.sk.shift[1]] } else { s.pos };
+            let q = [pt(&f.sides[0]), pt(&f.sides[1])];
+            let yaw = if jump { u32::from(atan2(q[0][2] - q[1][2], q[1][0] - q[0][0])) } else { u32::from(f.e460) };
+            let p = q[who];
             let mut m = Mat::IDENTITY;
             m.translate([p[0], g.height(p[0], p[2]), p[2]]);
             m.rot_y((if k.x7dd != 0 { yaw.wrapping_sub(0x4000) } else { yaw + 0x4000 } & 0xFFFF) as i32);
