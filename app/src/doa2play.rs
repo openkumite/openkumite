@@ -110,6 +110,11 @@ impl Dummy {
     }
 }
 
+/// The PS2's levels over OpenKumite's volumes (music 0.55, effects 0.9), measured in PCSX2 (doa2core RE.md M3): a
+/// bank sample plays at about 0.74 of its split x sample volume, the music at 0.92 of full scale.
+const SE_LEVEL: f64 = 0.74 / 0.9;
+const MUSIC_LEVEL: f32 = 0.92 / 0.55;
+
 /// What a VS fight plays: the converter's audio/sound.json (FORMATS.md "Sound"); without it the fight is silent.
 pub struct Sounds {
     dir: std::path::PathBuf,
@@ -152,7 +157,7 @@ impl Sounds {
         };
         let Some(bank) = bank else { return Vec::new() };
         let layers = self.j["banks"][bank][((id + 12) & 0x7F).to_string()].as_array().cloned().unwrap_or_default();
-        layers.iter().filter_map(|l| self.sound(&l["file"], l["gain"].as_f64()?, l["speed"].as_f64()?)).collect()
+        layers.iter().filter_map(|l| self.sound(&l["file"], l["gain"].as_f64()? * SE_LEVEL, l["speed"].as_f64()?)).collect()
     }
 
     /// The music of the `n`th VS match: [64E32A] steps through 0x4F0E28's 12 characters, each one's track 0x4F08C8
@@ -161,7 +166,7 @@ impl Sounds {
         let chr = self.j["vs_bgm"][(n % 12) as usize].as_u64()?;
         let bgm = self.j["bgm_of_chr"][chr as usize].as_u64()?;
         let stem = self.j["bgm"][bgm as usize].as_str()?;
-        Some(Track::plain(&self.dir.join(format!("music/{stem}.flac")), true))
+        Some(Track { gain: MUSIC_LEVEL, ..Track::plain(&self.dir.join(format!("music/{stem}.flac")), true) })
     }
 }
 
