@@ -427,7 +427,10 @@ impl Character {
             let light = of.as_ref().and_then(|e| serde_json::from_value::<Vec<f32>>(e["doa2_light"].clone()).ok()).filter(|l| matches!(l.len(), 9 | 10));
             if let Some(l) = light.map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(4.0))) {
                 part_lights.push(l);
-                vertices[base as usize..].iter_mut().for_each(|v| v.look = [0.0, 7.0, 0.0, 0.0]);
+                // (x -1: one side only, a batch the GS gets with ADC on its triangles facing away; the converter's
+                // single-sided material)
+                let x = if prim.material().double_sided() { 0.0 } else { -1.0 };
+                vertices[base as usize..].iter_mut().for_each(|v| v.look = [x, 7.0, 0.0, 0.0]);
             }
             let of: Vec<u32> = of.and_then(|e| serde_json::from_value(e["ps2_cloth"].clone()).ok()).unwrap_or_default();
             // (u32::MAX: a vertex the converter found no particle for)
