@@ -381,7 +381,7 @@ impl Camera {
 
     /// 0x21C558 (after the slot's 0x860 bytes zeroed): the easing (0x21D558), the matrices identity, the views at
     /// 0.925 high, 3.5 away, the field of view [64ABA4], the phase 5, mode 1.
-    fn set_up(&mut self, e4e0: u8, e2e0: u8) {
+    pub(crate) fn set_up(&mut self, e4e0: u8, e2e0: u8) {
         self.init();
         let one = Mat([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
         (self.stage, self.players) = (one, [one, one]);
@@ -399,7 +399,7 @@ impl Camera {
     }
 
     /// 0x21DD90: mode `mode` asked for (with `req`, else none).
-    fn request(&mut self, mode: u8, req: Option<[u32; 6]>) {
+    pub(crate) fn request(&mut self, mode: u8, req: Option<[u32; 6]>) {
         (self.x408, self.x409, self.req) = (mode, 1, req.unwrap_or_default());
     }
 

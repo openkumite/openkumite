@@ -170,13 +170,39 @@ fn diff(a: &str, b: &str) -> String {
     out.join("\n")
 }
 
+/// A VS match from its choices (Kasumi costume 8 against Ayane on stage 9, the seed and blink timers the menus left;
+/// round::start) against the boot trace (doa2core scratch/s22/boot.json: from boot through the menus to the fight
+/// scene's first input, then ee/vs.bin's input; 752 frames, the last ee/vs.bin): every frame from the third hashes
+/// as the game's fields (the first two differ in the motions' pose buffers and the looks the character select
+/// leaves), so frame 751 is ee/vs.bin's start, and from it every trace fixture above runs as the game did.
 #[test]
-fn zz_first_ram_fields() {
-    let Some(trace) = std::env::var_os("DOA2_FIRST") else { return };
-    let t: Value = serde_json::from_slice(&std::fs::read(&trace).unwrap()).unwrap();
+fn a_match_starts_from_its_choices() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    for (name, text) in [("boot", include_str!("frame_vs_boot.json")), ("g41", include_str!("frame_vs_g41.json")), ("m2", include_str!("frame_vs_m2.json")), ("t", include_str!("frame_vs_t.json"))] {
+        fx[name] = serde_json::from_str::<Value>(text).unwrap()[name].take();
+    }
     let mut ram = fields::Ram(Default::default());
-    ram.put(&t["units"][0]["in"]);
-    let code = [std::env::var("DOA2_CODE0").map_or(0, |v| v.parse().unwrap()), std::env::var("DOA2_CODE1").map_or(0, |v| v.parse().unwrap())];
-    let f = fields::all(&ram, code);
-    println!("{}", diff(&format!("{:#?}", kumite_doa2::commands::Fight::default()), &format!("{f:#?}")));
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 9, seed: 0xE3FB_C9E7, blink: [54, 120] };
+    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
+    let run = |f: &mut kumite_doa2::commands::Fight, name: &str, from: usize| {
+        let mut vs = None;
+        for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
+            step(f, &s, serde_json::from_value(p.clone()).unwrap());
+            if k + 1 >= from {
+                assert_eq!(hash(f), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
+            }
+            if name == "boot" && k + 1 == 751 {
+                vs = Some(f.clone());
+            }
+        }
+        vs
+    };
+    let vs = run(&mut f, "boot", 3).expect("the boot trace reaches ee/vs.bin");
+    for name in ["f21", "f31", "g41", "m2", "t"] {
+        run(&mut vs.clone(), name, 1);
+    }
 }

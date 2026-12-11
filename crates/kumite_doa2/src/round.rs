@@ -648,3 +648,71 @@ fn reset_sides(f: &mut Fight) {
         s.e350 = s.e4e8;
     }
 }
+
+/// A VS match's choices: the fighters' characters and costumes, the stage; and what the menus before leave: the
+/// random seed three numbers before the fight's first frame and the fighters' blink timers (0x652D88, drawn there).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Match {
+    pub chr: [u8; 2],
+    pub costume: [u8; 2],
+    pub stage: u8,
+    pub seed: u32,
+    pub blink: [i32; 2],
+}
+
+/// A VS match's first frame (the fight scene's first input, [64E4E1] 5) from its choices: per fighter its load
+/// (0x295618: the limbs' lengths 0x2956A0 from the character's bone offsets), the scene's set up (0x265BCC..) and the
+/// camera's (0x21C558).
+pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
+    let mut f = Fight::default();
+    for p in 0..2 {
+        let s = &mut f.sides[p];
+        (s.chr, s.b2) = (m.chr[p], m.costume[p]);
+        limbs(&mut s.sk, c.bones.get(usize::from(s.chr)).copied().unwrap_or_default());
+        // the fight's per fighter set up: full health 240, no move queued
+        (s.health, s.e350, s.gd50, s.e4e8, s.h00, s.h2c, s.b0, s.f10) = (240, 240, 240, 240, 1, 0xFF, 1, 1.0);
+        (s.fac0, s.fac8, s.fad0, s.fc98, s.faa0, s.e5b0, s.fd60, s.face_e, s.voice_age, s.b3c, s.hit.b3c) = (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        (s.g78, s.g80, s.gd40, s.gd48, s.gdc8, s.fd00, s.next, s.hit.next, s.queue) = (0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, [0xFFFF; 4]);
+        (s.fb48, s.fc50, s.b62, s.fc38, s.fc88) = (0xFF, 0xFF, 0xFF, -1, -1);
+        // 1 either side of the middle, 1.0 high, facing each other
+        s.pos = [if p == 0 { -1.0 } else { 1.0 }, 1.0, 0.0];
+        let way = if p == 0 { 0 } else { 0x8000 };
+        (s.b14, s.b18, s.b1c, s.hit.b14, s.was.b14, s.was.b1c, s.was2.b14, s.was2.b1c) = (way, way, way, way, way, way, way, way);
+        (s.sk.look.dur, s.f4f0, s.idle) = (1.0, 0x532640, m.blink[p]);
+    }
+    (f.sides[0].fbf8, f.sides[1].b61) = (1, 1);
+    (f.e2e0, f.rng) = (m.stage, m.seed);
+    // the VS mode's globals: mode 4, the first round of a match won at 2 ([64E4E5]), 60 seconds, the intro's 60 frames
+    (f.mode, f.e2e2, f.e4e0, f.e4e5, f.e4dc, f.e4df, f.lang) = (4, 4, 1, 2, 1, 1, 1);
+    (f.e4e1, f.e4f1, f.f4a8, f.f0d0, f.f0d1, f.f0d2) = (5, 0xFF, 0xFF, 2, 120, 1);
+    (f.e456, f.e455, f.e3d0, f.fa70, f.x5b1a10) = (60, 40, 60, 8, 15);
+    (f.fd62, f.e5a6, f.e524, f.e522, f.e5a9, f.fbca, f.fbea) = (1, 1, 1, 1, 1, -1, -1);
+    (f.e45c, f.fd08, f.e3cc, f.e314, f.f508) = (2.0, 3.0, 1.0, 1.0, 0.8);
+    (f.replay.size, f.replay.phase_was) = (300, 0xFF);
+    // the stages' sway (0x30C260's kind 1: +8 = +4 + rand % +6), then two frames' numbers of the main loop; stage 9's
+    // clocks (0x325020)
+    f.sway[..3].copy_from_slice(&[1, 200, 100]);
+    f.sway[3] = 200 + f.rand() % 100;
+    f.rand();
+    f.rand();
+    (f.x3102, f.x30e8) = (256, 330);
+    // the camera set up (0x21C558) and its fight view cut to at once (mode 1, +0x7CF)
+    f.cam.set_up(f.e4e0, f.e2e0);
+    f.cam.x7cf = 1;
+    crate::camera::frame(&mut f, c, g);
+    // mode 1 asked again, no win view
+    f.cam.request(1, None);
+    f.cam.x2a84 = 0xFF;
+    f
+}
+
+/// 0x2956A0: the limbs' IK lengths from the bone offsets: the arms' by the bones' x (10 / 11, 4 / 5; their size),
+/// the legs' by their y (13 / 9, 7 / 3), all made positive.
+fn limbs(k: &mut crate::skeleton::Body, off: [[f32; 3]; 23]) {
+    let abs = |v: f32| if 0.0 < v { v } else { -v };
+    let lens = [(off[10][0], off[11][0]), (off[4][0], off[5][0]), (off[13][1], off[9][1]), (off[7][1], off[3][1])].map(|(a, b)| (abs(a), abs(b)));
+    for (l, (a, b)) in k.limbs.iter_mut().zip(lens) {
+        let r = a + b;
+        (l.upper, l.lower, l.reach, l.upper2, l.lower2, l.reach2) = (a, b, r, a * a, b * b, r * r);
+    }
+}
