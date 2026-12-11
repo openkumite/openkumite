@@ -68,15 +68,15 @@ pub(crate) fn resize(v: [f32; 4], r: f32) -> [f32; 4] {
     [n[0] * r, n[1] * r, n[2] * r, v[3]]
 }
 
-fn add3(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(crate) fn add3(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3]]
 }
 
-fn sub3(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(crate) fn sub3(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3]]
 }
 
-fn xyz(v: [f32; 4]) -> [f32; 3] {
+pub(crate) fn xyz(v: [f32; 4]) -> [f32; 3] {
     [v[0], v[1], v[2]]
 }
 
@@ -175,7 +175,7 @@ fn push(l: &mut [f32; 4], s: &Shape) -> bool {
 
 /// 0x22C2D0: the segment `d` from `p` with its end pushed out of the shapes (each in its bone's space: `inv` the
 /// bones' inverses), then scaled back to length `seg`.
-fn collide(shapes: &[Shape], bones: &[Mat; 23], inv: &[Mat], p: [f32; 4], d: &mut [f32; 4], seg: f32) {
+pub(crate) fn collide(shapes: &[Shape], bones: &[Mat; 23], inv: &[Mat], p: [f32; 4], d: &mut [f32; 4], seg: f32) {
     let mut e = [p[0] + d[0], p[1] + d[1], p[2] + d[2], d[3]];
     let mut moved = false;
     for s in shapes {
@@ -195,7 +195,7 @@ fn collide(shapes: &[Shape], bones: &[Mat; 23], inv: &[Mat], p: [f32; 4], d: &mu
 
 /// 0x22BA40: a segment `d` from height `y` whose end is under the floor: laid along it (its end on the floor), or
 /// straight up from a start under it by more than `seg`.
-fn floor(d: &mut [f32; 4], y: f32, floor: f32, seg: f32) {
+pub(crate) fn floor(d: &mut [f32; 4], y: f32, floor: f32, seg: f32) {
     if !(y + d[1] < floor) {
         return;
     }
