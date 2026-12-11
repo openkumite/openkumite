@@ -1969,7 +1969,7 @@ mod window {
                 return;
             }
             let made = (|| -> Result<()> {
-                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720));
+                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
                 #[cfg(target_arch = "wasm32")]
                 let attrs = winit::platform::web::WindowAttributesExtWebSys::with_append(attrs, true);
                 let window = Arc::new(el.create_window(attrs)?);

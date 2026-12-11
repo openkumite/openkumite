@@ -7879,7 +7879,8 @@ impl App {
                         let side = if run.fight.on_left(0) { 0.2 } else { -0.2 };
                         let eye = cam.view().transform_point3(glam::Vec3::from(foe.hips) / 1000.0 + s.arena) + glam::Vec3::new(side, 0.1, 0.3);
                         let p = cam.projection(r.aspect()).project_point3(eye);
-                        (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
+                        // (x on the 4:3 screen's 640, a wider window's sides past it)
+                        (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x * r.aspect() * 0.75 + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
                     });
                     // (Force's popups over the scene, 0x25D300 / 0x25DEC8 / 0x2616A0: a struck one's 10 at its hips and a
                     // fallen one's points 16 px over its hips, yellow; an item taken's LIFE UP (white, grey each other 4
@@ -7887,9 +7888,9 @@ impl App {
                     s.force_texts = run.fight.force.as_deref().map_or_else(Vec::new, |f| {
                         let at = |p: glam::Vec3| {
                             let q = cam.projection(r.aspect()).project_point3(cam.view().transform_point3(p / 1000.0 + s.arena));
-                            let [x, y] = [(q.x + 1.0) * 320.0, (1.0 - q.y) * 224.0];
-                            // (none off the screen, 0x261C90)
-                            (q.z > 0.0 && q.z < 1.0 && (0.0..=640.0).contains(&x) && (0.0..=448.0).contains(&y)).then_some([x, y])
+                            let [x, y] = [(q.x * r.aspect() * 0.75 + 1.0) * 320.0, (1.0 - q.y) * 224.0];
+                            // (none off the screen, 0x261C90: the window's, a wide one's sides too)
+                            (q.z > 0.0 && q.z < 1.0 && q.x.abs() <= 1.0 && (0.0..=448.0).contains(&y)).then_some([x, y])
                         };
                         let mut out = vec![];
                         for p in &f.popups {
@@ -8253,8 +8254,7 @@ impl App {
                     }
                 });
                 let wide_hud = self.graphics.enhance.wide_hud;
-                // (a Tekken 4 arena with the HUD in its 4:3 place: the picture 4:3 too, as Tekken 4 has no wide
-                // picture (its model ends past the 4:3 view, Statue); the view's height kept, the sides barred)
+                // (SCREEN 4:3 on a Tekken 4 arena: the picture 4:3 as the PS2's, the view's height kept, the sides barred)
                 let bars = !wide_hud && self.scene.as_ref().is_some_and(|s| !s.ground.is_empty());
                 // Tekken 4's fight HUD
                 let t4_hud = self.t4.as_ref().and_then(|r| {
@@ -8366,6 +8366,9 @@ impl App {
                     });
                     todo
                 });
+                if let Some(f) = self.t4front.as_mut() {
+                    f.wide = wide_hud;
+                }
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
@@ -9107,7 +9110,7 @@ fn project_point(cam: &Camera, size: [u32; 2], window: egui::Rect, view: &art::S
 /// foe side by side.
 fn draw_target_marks(ctx: &egui::Context, cam: &Camera, size: [u32; 2], marks: &[(usize, glam::Vec3, bool)]) {
     let view = art::Screen::fit(ctx.content_rect());
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("target_marks"))).with_clip_rect(view.rect);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("target_marks"))).with_clip_rect(ctx.content_rect());
     for (k, &(p, at, locked)) in marks.iter().enumerate() {
         let Some((x, y)) = project_point(cam, size, ctx.content_rect(), &view, at) else { continue };
         let (j, n) = (marks[..k].iter().filter(|m| m.1 == at).count(), marks.iter().filter(|m| m.1 == at).count());
@@ -11434,7 +11437,8 @@ Graphics (also OPTION > GRAPHICS):
                                the original's nearest texels, linear, or mipmapped (trilinear, anisotropic)
   --look original|enhanced     the original's picture, or OpenKumite's improvements (the rows below)
   --aa off|2x|4x               anti-aliasing
-  --hud 4:3|wide               the fight's HUD in the original's 4:3 picture, or out to a wider window's edges
+  --hud wide|4:3               widescreen (the default: the 3D and the HUD across the window), or the original's
+                               4:3 picture's HUD (Tekken 4: its picture too, the sides barred)
   --shadows original|soft      Tekken Tag's shadows as the PS2's, or finer with soft edges
   --glow on|off                the added lights (sparks, flames, lamps) glow
   --motion original|smooth     the fighters and the camera drawn between the 60 Hz steps (a faster display)
