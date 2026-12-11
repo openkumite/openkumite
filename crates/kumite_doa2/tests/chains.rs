@@ -4,7 +4,7 @@
 //! must hash as the game's after each frame's call. Needs the pack (OK_DOA2_ASSETS) with the costumes' chains.
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::chains::{Chains, Node};
+use kumite_doa2::chains::Chains;
 use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::input::Pad;
 use kumite_doa2::vmath::Mat;
@@ -61,11 +61,7 @@ fn our_chains_are_the_games() {
         for (c, hex) in chains.iter_mut().zip(want["nodes"].as_array().unwrap()) {
             let hex = hex.as_str().unwrap();
             let b: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
-            assert_eq!(c.nodes.iter().flatten().count() * 64, b.len(), "{name}: the fixture's nodes");
-            let v = |o: usize| -> [f32; 4] { std::array::from_fn(|k| f32::from_le_bytes(b[o + 4 * k..o + 4 * k + 4].try_into().unwrap())) };
-            for (i, n) in c.nodes.iter_mut().flatten().enumerate() {
-                *n = Node { pos: v(64 * i), seg: v(64 * i + 16), vel: v(64 * i + 32), last: v(64 * i + 48) };
-            }
+            assert!(c.put(&b), "{name}: the fixture's nodes");
         }
         let hashes = want["hashes"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect::<Vec<_>>();
         let resets: Vec<(u64, u64)> = serde_json::from_value(want["resets"].clone()).unwrap();

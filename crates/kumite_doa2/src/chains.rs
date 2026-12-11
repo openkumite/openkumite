@@ -247,6 +247,20 @@ impl Chains {
         Chains { chains, nodes }
     }
 
+    /// The nodes as the game's RAM holds them (0x4491D0 + 0x5D00 p: 0x40 bytes a node, pos, seg, vel, last), false
+    /// (kept) when `b` is not that many.
+    pub fn put(&mut self, b: &[u8]) -> bool {
+        if b.len() != 64 * self.nodes.iter().map(Vec::len).sum::<usize>() {
+            return false;
+        }
+        let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let v = |o: usize| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+        for (i, n) in self.nodes.iter_mut().flatten().enumerate() {
+            *n = Node { pos: v(64 * i), seg: v(64 * i + 16), vel: v(64 * i + 32), last: v(64 * i + 48) };
+        }
+        true
+    }
+
     /// 0x22BCD0 for every chain: hanging along its pull from its attach point (`bones` the body's 23 bone matrices,
     /// `inv` the inverses of bones 0..14 (0x235548)).
     pub fn reset(&mut self, bones: &[Mat; 23], inv: &[Mat], g: &Ground) {
