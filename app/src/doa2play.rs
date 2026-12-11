@@ -185,6 +185,8 @@ pub struct Bout {
     /// The costumes' chains (cords, ponytails, ...), moved each frame as 0x22B538 does (None until the first).
     chains: [kumite_doa2::chains::Chains; 2],
     chains_on: bool,
+    /// The costumes' cloths (skirts, coat tails, Tengu's fan), moved with the chains, and the body parts they are in.
+    cloths: [(kumite_doa2::cloth::Cloths, Vec<usize>); 2],
     bodies: [Vec<(bool, SkinnedModel, Vec<u32>)>; 2],
     /// The costumes' face and hand targets (`<id>.face.json`; none in packs before them), the parts they move and the
     /// weights and hands they were last drawn with.
@@ -248,6 +250,7 @@ impl Bout {
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let faces = [0, 1].map(|k| crate::doa2front::face_of(&setup.fighters[k], &bodies[k]));
+        let cloths = [0, 1].map(|k| crate::doa2front::cloths_of(&setup.fighters[k], &bodies[k]));
         (d[0].chest, d[1].chest) = (faces[0].0.chest, faces[1].0.chest);
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
@@ -265,6 +268,7 @@ impl Bout {
             chars,
             chains,
             chains_on: false,
+            cloths,
             bodies,
             faces,
             faces_shown: [None; 2],
@@ -304,6 +308,9 @@ impl Bout {
             } else {
                 c.reset(bones, &inv, g);
             }
+            let cl = &mut self.cloths[p].0;
+            let body = kumite_doa2::cloth::Body { bones, inv: &inv, held: cl.held(bones) };
+            cl.frame(!self.chains_on, &body, g, &self.f.sides[p]);
         }
         self.chains_on = true;
     }
@@ -349,12 +356,14 @@ impl Bout {
                 r.update_bones(m, &skin);
             }
             // the face's, hands' and chest's vertices moved by their weights and poses when they change (0x238D70: the
-            // channel's +0x130; the hands' +0x44)
+            // channel's +0x130; the hands' +0x44); the cloths' each frame
             let hands = self.f.hands[k].map(|h| h.shown());
             let shown = Some((self.f.faces[k].map(|m| m.weights), hands, self.f.chests[k].out));
-            if shown != self.faces_shown[k] {
+            let (cl, parts) = &self.cloths[k];
+            if shown != self.faces_shown[k] || !parts.is_empty() {
                 self.faces_shown[k] = shown;
-                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &hands, self.f.chests[k].out);
+                let placed = crate::doa2front::cloth_places(cl, &self.chars[k], &skin);
+                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &hands, self.f.chests[k].out, (&placed, parts));
             }
         }
         let cam = &self.f.cam;

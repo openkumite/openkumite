@@ -63,6 +63,11 @@ pub struct Cloth {
     pub rows: Vec<Row>,
     /// per row and column 1..C the costume glb's vertices of that point (0x22D530's places, +0x274)
     pub verts: Vec<Vec<Vec<u32>>>,
+    /// on bone 0x0F: the held item's bone, place and turns (x, y, z)
+    pub held: Option<(usize, [f32; 3], [i32; 3])>,
+    /// 0x22CA50's lists after the writer, each vertex as the glb's: the normals it clears, the triangles that add to
+    /// them, the copies (the source, then where it goes); none in packs before them
+    pub normals: [Vec<Vec<Vec<u32>>>; 3],
 }
 
 /// A costume's cloths and the capsules' and ellipsoids' history (0x461FC0 + 0x1F40 p: 0x20 bytes a collision test, in
@@ -121,13 +126,7 @@ fn rsqrt(s: f32) -> f32 {
 
 /// t clamped to [0, 1] as the collision tests do (c.olt.s both ways).
 fn unit(t: f32) -> f32 {
-    if t < 0.0 {
-        0.0
-    } else if 1.0 < t {
-        1.0
-    } else {
-        t
-    }
+    t.clamp(0.0, 1.0)
 }
 
 /// The end of a capsule's axis (`lo`, `hi`): how far `v` is past it, 0 within.
@@ -388,7 +387,9 @@ impl Cloth {
             let p: Vec<f32> = s["p"].as_array()?.iter().map(f).collect::<Option<_>>()?;
             Some(Shape { bone: u(&s["bone"])?, kind: u8::try_from(s["kind"].as_u64()?).ok()?, p: p.try_into().ok()? })
         });
-        let verts = c["verts"].as_array()?.iter().map(|r| r.as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| i.as_u64().and_then(|i| u32::try_from(i).ok())).collect()).collect()).collect::<Option<_>>()?;
+        let lists = |v: &Value| -> Option<Vec<Vec<Vec<u32>>>> { v.as_array()?.iter().map(|r| r.as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| i.as_u64().and_then(|i| u32::try_from(i).ok())).collect()).collect()).collect() };
+        let verts = lists(&c["verts"])?;
+        let normals = ["clear", "tris", "copy"].map(|k| lists(&c["normals"][k]).unwrap_or_default());
         // 0x22D8F8: each row's way out of its anchor by its angle (0xFFFFFFFF: the anchor's own, atan2 of two of its
         // axes) and length
         let row = |i: usize| -> Option<Row> {
@@ -409,6 +410,8 @@ impl Cloth {
             Some(Row { dir, len: if len == 99.0 { seg } else { len }, pts: vec![Point::default(); cols + 1] })
         };
         let rows_ = (0..rows).map(row).collect::<Option<_>>()?;
+        let h = &c["held"];
+        let held = (|| Some((u(&h["bone"])?, [f(&h["at"][0])?, f(&h["at"][1])?, f(&h["at"][2])?], [0, 1, 2].map(|i| h["turn"][i].as_i64().unwrap_or(0) as i32))))();
         Some(Cloth {
             ring: u8::try_from(c["ring"].as_u64()?).ok()?,
             bone: u(&c["bone"])?,
@@ -431,6 +434,8 @@ impl Cloth {
             shapes: shapes.collect::<Option<_>>()?,
             rows: rows_,
             verts,
+            held,
+            normals,
         })
         .filter(|c| c.rest.len() >= cols)
     }
@@ -641,6 +646,33 @@ impl Cloths {
     /// A costume's `cloth.json` (none, or not that shape: no cloths).
     pub fn from_json(v: &Value) -> Cloths {
         Cloths { cloths: v.as_array().map(|a| a.iter().filter_map(Cloth::from_json).collect()).unwrap_or_default(), history: Vec::new() }
+    }
+
+    /// 0x2315A8's matrix of the held item (0x45EAB0) the cloths hang from: its bone's moved and turned (z, y, x).
+    // shortcut: as it starts (0x231540: mode 0's place and scale 1); the item's modes 1..4 ([64E2F8 + p], easing it
+    // and the fan's length: 0x2312B0 / 0x231348) are not ported
+    pub fn held(&self, bones: &[Mat; 23]) -> Option<Mat> {
+        let (b, at, turn) = self.cloths.iter().find_map(|c| c.held)?;
+        let mut m = *bones.get(b)?;
+        m.translate(at);
+        m.rot_z(turn[2]);
+        m.rot_y(turn[1]);
+        m.rot_x(turn[0]);
+        Some(m)
+    }
+
+    /// The points as the game's RAM holds them (per cloth, row and column 0..C: 0x40 bytes, pos, off, vel, last), false
+    /// (kept) when `b` is not that many.
+    pub fn put(&mut self, b: &[u8]) -> bool {
+        if b.len() != 64 * self.cloths.iter().flat_map(|c| &c.rows).map(|r| r.pts.len()).sum::<usize>() {
+            return false;
+        }
+        let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let v = |o: usize| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+        for (i, p) in self.cloths.iter_mut().flat_map(|c| &mut c.rows).flat_map(|r| &mut r.pts).enumerate() {
+            *p = Point { pos: v(64 * i), off: v(64 * i + 16), vel: v(64 * i + 32), last: v(64 * i + 48) };
+        }
+        true
     }
 
     /// 0x22B830..0x22B8C0 for a player (`side` its record): every cloth reset (`reset`: the block's flag bit 1;

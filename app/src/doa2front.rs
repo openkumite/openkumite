@@ -59,7 +59,9 @@ pub(crate) fn face_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (k
 }
 
 /// The costume's face, hands and chest drawn with the weights of `faces`, the poses of `hands` and the weight `chest`:
-/// its parts' vertices and normals placed by the targets.
+/// its parts' vertices and normals placed by the targets; the cloths' vertices (`cloth`: per vertex its place and
+/// normal, on its first joint alone; the parts they are in) placed after.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn face(
     r: &Renderer,
     ch: &Character,
@@ -68,23 +70,107 @@ pub(crate) fn face(
     faces: &[kumite_doa2::face::Morph; 2],
     hands: &[kumite_doa2::face::Hand; 2],
     chest: f32,
+    cloth: (&[(u32, [f32; 3], Option<[f32; 3]>)], &[usize]),
 ) {
-    if parts.is_empty() {
+    if parts.is_empty() && cloth.1.is_empty() {
         return;
     }
     let mut pos: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.pos).collect();
     let mut nrm: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.normal).collect();
     targets.apply(faces, hands, chest, &mut pos, &mut nrm);
-    for (_, m, of) in parts.iter().filter_map(|&i| body.get(i)) {
+    let mut alone = vec![false; pos.len()];
+    for &(i, p, n) in cloth.0 {
+        if let (Some(at), Some(was)) = (pos.get_mut(i as usize), nrm.get_mut(i as usize)) {
+            (*at, *was, alone[i as usize]) = (p, n.unwrap_or(*was), true);
+        }
+    }
+    let mut all: Vec<usize> = parts.iter().chain(cloth.1).copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    for (_, m, of) in all.iter().filter_map(|&i| body.get(i)) {
         let v: Vec<SkinVertex> = of
             .iter()
             .filter_map(|&i| {
                 let v = ch.vertices.get(i as usize)?;
-                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: *nrm.get(i as usize)?, look: v.look })
+                let (joints, weights) = if alone[i as usize] { ([v.joints[0], 0, 0, 0], [1.0, 0.0, 0.0, 0.0]) } else { (v.joints, v.weights) };
+                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints, weights, normal: *nrm.get(i as usize)?, look: v.look })
             })
             .collect();
         r.update_vertices(m, 0, &v);
     }
+}
+
+/// The costume's cloths (`<id>.cloth.json` beside its glb; none in packs before them) and the body's parts their
+/// vertices are in.
+pub(crate) fn cloths_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (kumite_doa2::cloth::Cloths, Vec<usize>) {
+    let v = kumite_fs::read(&glb.with_extension("cloth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let c = kumite_doa2::cloth::Cloths::from_json(&v.unwrap_or_default());
+    let moved: std::collections::BTreeSet<u32> = c.cloths.iter().flat_map(|c| c.verts.iter().flatten().flatten().copied()).collect();
+    let parts = body.iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
+    (c, parts)
+}
+
+/// 0x22D530: each cloth point (columns 1..C) as its vertices, then 0x22CA50: the normals of the cloth's triangles (each
+/// the sum of its triangles' (b - a) x (c - b), made unit, then copied), all placed in the bind pose so that their first
+/// joint's `skin` matrix puts them where the game has them (it writes them in the bone's space).
+pub(crate) fn cloth_places(c: &kumite_doa2::cloth::Cloths, ch: &Character, skin: &[Mat4]) -> Vec<(u32, [f32; 3], Option<[f32; 3]>)> {
+    use std::collections::BTreeMap;
+    let joint = |i: u32| ch.vertices.get(i as usize).and_then(|v| skin.get(usize::from(v.joints[0]))).copied().unwrap_or(Mat4::IDENTITY);
+    let mut world: BTreeMap<u32, Vec3> = BTreeMap::new();
+    for cl in &c.cloths {
+        for (row, verts) in cl.rows.iter().zip(&cl.verts) {
+            for (p, vs) in row.pts.iter().skip(1).zip(verts) {
+                for &i in vs {
+                    world.insert(i, Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
+                }
+            }
+        }
+    }
+    // the others the triangles take where the skin puts them
+    let at = |world: &BTreeMap<u32, Vec3>, i: u32| {
+        world.get(&i).copied().or_else(|| {
+            let v = ch.vertices.get(i as usize)?;
+            Some(v.joints.iter().zip(v.weights).map(|(&j, w)| skin.get(usize::from(j)).map_or(Vec3::ZERO, |m| m.transform_point3(Vec3::from(v.pos)) * w)).sum())
+        })
+    };
+    let mut normal: BTreeMap<u32, Vec3> = BTreeMap::new();
+    for cl in &c.cloths {
+        let [clear, tris, copy] = &cl.normals;
+        let first = |v: &Vec<Vec<u32>>, k: usize| v.get(k).and_then(|g| g.first()).copied();
+        let mut sum: BTreeMap<u32, Vec3> = clear.iter().filter_map(|v| first(v, 0)).map(|i| (i, Vec3::ZERO)).collect();
+        for t in tris {
+            let Some(([a, b, c], [pa, pb, pc])) = (|| {
+                let k = [first(t, 0)?, first(t, 1)?, first(t, 2)?];
+                Some((k, [at(&world, k[0])?, at(&world, k[1])?, at(&world, k[2])?]))
+            })() else {
+                continue;
+            };
+            let n = (pb - pa).cross(pc - pb);
+            for k in [a, b, c] {
+                if let Some(s) = sum.get_mut(&k) {
+                    *s += n;
+                }
+            }
+        }
+        let mut put = |g: &Vec<u32>, n: Vec3| g.iter().for_each(|&i| _ = normal.insert(i, n));
+        for v in clear {
+            if let (Some(g), Some(n)) = (v.first(), first(v, 0).and_then(|i| sum.get(&i))) {
+                put(g, n.normalize_or_zero());
+            }
+        }
+        for v in copy {
+            let Some(n) = first(v, 0).and_then(|i| sum.get(&i)).map(|n| n.normalize_or_zero()) else { continue };
+            v.iter().skip(1).for_each(|g| put(g, n));
+        }
+    }
+    let keys: std::collections::BTreeSet<u32> = world.keys().chain(normal.keys()).copied().collect();
+    keys.into_iter()
+        .filter_map(|i| {
+            let m = joint(i).inverse();
+            let p = at(&world, i)?;
+            Some((i, m.transform_point3(p).to_array(), normal.get(&i).map(|n| m.transform_vector3(*n).normalize_or_zero().to_array())))
+        })
+        .collect()
 }
 
 /// The lights the fighters are drawn with (kumite_doa2::light) as the renderer's: light 0 the key, 1 and 2 the others,
@@ -265,7 +351,13 @@ fn ee_line(f: &serde_json::Value) -> Option<([[[f32; 16]; 23]; 2], Vec3, Vec3, f
 /// Line `k` of an ee dump (its fight lines up to `k` move the costumes' chains: reset on the first, a step each after,
 /// as 0x22B538 does each drawn frame): both fighters' bones and chain joints as the costumes' glb nodes' world
 /// matrices, and the camera.
-fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &kumite_doa2::ground::Ground, chars: &[Character; 2]) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
+fn ee_frame(
+    spec: &str,
+    chains: &mut [kumite_doa2::chains::Chains; 2],
+    cloths: &mut [kumite_doa2::cloth::Cloths; 2],
+    ground: &kumite_doa2::ground::Ground,
+    chars: &[Character; 2],
+) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
     let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
     let k: usize = k.parse().context("--ee: the line number")?;
     let text = kumite_fs::read(Path::new(file))?;
@@ -288,6 +380,14 @@ fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &
             let b: Option<Vec<u8>> = f["chains"][p].as_str().and_then(|h| (0..h.len() / 2).map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect());
             if let Some(b) = b {
                 anyhow::ensure!(c.put(&b), "--ee: the line's chain nodes are not the costume's");
+            }
+            // the cloths likewise (the line's "cloths": the points as the game had them, kumite_doa2::cloth::Cloths::put)
+            let cl = &mut cloths[p];
+            let body = kumite_doa2::cloth::Body { bones: &bones, inv: &inv, held: cl.held(&bones) };
+            cl.frame(last.is_none(), &body, ground, &kumite_doa2::commands::Side::default());
+            let b: Option<Vec<u8>> = f["cloths"][p].as_str().and_then(|h| (0..h.len() / 2).map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect());
+            if let Some(b) = b {
+                anyhow::ensure!(cl.put(&b), "--ee: the line's cloth points are not the costume's");
             }
         }
         last = Some(l);
@@ -383,10 +483,14 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let number: u8 = st.trim_start_matches("stage").parse().unwrap_or(0);
     let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st), number);
     let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
+    let (mut cloths, cloth_parts): ([kumite_doa2::cloth::Cloths; 2], [Vec<usize>; 2]) = {
+        let [a, b] = [0, 1].map(|k| cloths_of(&setup.fighters[k], &bodies[k]));
+        ([a.0, b.0], [a.1, b.1])
+    };
     let (poses, places, eye, target, fov) = match arg(args, "--ee") {
         Some(spec) => {
             let mut chains = setup.fighters.each_ref().map(|f| chains_of(f));
-            let (nodes, eye, target, fov) = ee_frame(&spec, &mut chains, &ground_of(root, &st)?, &chars)?;
+            let (nodes, eye, target, fov) = ee_frame(&spec, &mut chains, &mut cloths, &ground_of(root, &st)?, &chars)?;
             (nodes, [Mat4::IDENTITY; 2], eye, target, fov)
         }
         None => {
@@ -398,10 +502,16 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             ([stance(&chars[0]), stance(&chars[1])], places, Vec3::new(0.0, 2.2, 4.0), Vec3::new(0.0, 2.0, 0.0), 35.5)
         }
     };
+    let mut placed: [Vec<(u32, [f32; 3], Option<[f32; 3]>)>; 2] = Default::default();
     for k in 0..2 {
         let skin = chars[k].skin_matrices(&poses[k], places[k]);
         for (_, m, _) in &bodies[k] {
             r.update_bones(m, &skin);
+        }
+        // (the cloths only from a dump: they hang as stored in the stance)
+        if arg(args, "--ee").is_some() {
+            placed[k] = cloth_places(&cloths[k], &chars[k], &skin);
+            face(&r, &chars[k], &bodies[k], &Default::default(), &Default::default(), &Default::default(), 0.0, (&placed[k], &cloth_parts[k]));
         }
     }
     // the faces' weights and hands of the dump's line (its "faces": per player channel 0's and 2's 24 weights; "hands":
@@ -423,7 +533,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
                 let x = &f["hands"][k][h];
                 kumite_doa2::face::Hand { pose: x[0].as_i64().unwrap_or(0) as i16, t: x[1].as_f64().unwrap_or(0.0) as f32, ..Default::default() }
             });
-            face(&r, &chars[k], &bodies[k], &face_of(&setup.fighters[k], &bodies[k]), &m, &hands, f["chests"][k].as_f64().unwrap_or(0.0) as f32);
+            face(&r, &chars[k], &bodies[k], &face_of(&setup.fighters[k], &bodies[k]), &m, &hands, f["chests"][k].as_f64().unwrap_or(0.0) as f32, (&placed[k], &cloth_parts[k]));
         }
     }
     // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
