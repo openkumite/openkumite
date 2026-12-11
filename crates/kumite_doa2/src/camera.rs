@@ -777,9 +777,8 @@ const FENCE_ZONES: [u8; 48] = [0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1
 /// Stage 19's task 0x335208, its parts that keep state or take random numbers, in its order: 0x335378 (out of the
 /// replay unless paused 0x338AA8, then the record's +0x32.. (the fences' bytes), +0x4A ([64E32D] | the falls << 4 / << 6)),
 /// 0x338F08, 0x3354D8 (a new round [64E4CE] puts the broken fences down), 0x335548, 0x3355B0 (the camera's zone).
-/// shortcut: the replay's part (0x335440: [64E32D] from the record, the fences again in the modes 0xE / 0x11,
-/// 0x3386D0), 0x338160's 60 pieces on the lower floor (with [64E32D]), the fences' fall (0x339D68, 0x339158), the
-/// lights (0x339840 / 0x3397F0), the sounds and the draws are not ported.
+/// The replay's part 0x335440 (nineteen_replay); 0x338160 the pieces on the lower floor (with [64E32D]). shortcut:
+/// the fences' fall (0x339D68, 0x339158), the lights (0x339840 / 0x3397F0), the sounds and the draws are not ported.
 fn nineteen(f: &mut Fight) {
     if f.e4e1 != 3 {
         if f.e452 == 0 {
@@ -794,6 +793,9 @@ fn nineteen(f: &mut Fight) {
                 r.fence[24] = (v & 0x3F) | s.fall[1] << 6;
             }
         }
+        f.s19.pieces.x8f8 = 0;
+    } else {
+        nineteen_replay(f);
     }
     // 0x338F08
     let s = &mut f.s19;
@@ -868,6 +870,95 @@ fn nineteen(f: &mut Fight) {
     if f.e32d != 0 {
         pieces(f);
     }
+}
+
+/// 0x335440 (the replay, [64E4E1] 3): [64E32D] from the played record's +0x4A; on its first frame in the modes 0xE /
+/// 0x11 the fences from its +0x32.. (a standing one's falls 0). Then 0x3386D0: on its first frame the pieces loaded
+/// again (0x339F70), no breaking; on the lower floor the falls from +0x4A (0x30BDC0: [650810 + p], [650818 + p] 1) and
+/// [653268] whether played back; else a side breaking (+0x4B) breaks the fence nearest it (state 1); played back the
+/// broken fences fall back (2 frames a frame) and stand again; the breaking's frames from +0x30; out of the modes 0xE
+/// / 0x11 a fence broken again stands first (falls under 300); the fences' record bytes from +0x32.., the broken ones
+/// (0) falling, [686E38] the last one's place. shortcut: the 0x687040 halfwords (the falls' draw) are not kept.
+fn nineteen_replay(f: &mut Fight) {
+    let Some(r) = f.replay.played().map(|r| (r.fence, r.stage)) else { return };
+    let (rec, timer) = r;
+    f.e32d = rec[24] & 0xF;
+    let (first, keep) = (f.x081d != 3, matches!(f.e2e2, 0xE | 0x11));
+    if keep && first {
+        let s = &mut f.s19;
+        for ((o, n), &b) in s.obj.iter_mut().zip(&mut s.falls).zip(&rec) {
+            *o = b;
+            if b < 2 {
+                *n = 0;
+            }
+        }
+    }
+    if first {
+        pieces_load(f);
+        f.s19.state = 0;
+    }
+    let back = f.replay.f3fe != 0;
+    let mut fell = false;
+    if f.e32d != 0 {
+        let p = if rec[24] >> 4 & 3 != 0 { Some(0) } else if rec[24] >> 6 != 0 { Some(1) } else { None };
+        if let Some(p) = p {
+            (f.s19.fall[p], f.s19.pieces.shake[p], fell) = (1, 1, true);
+        }
+        f.s19.pieces.x8f8 = u8::from(back);
+    }
+    let mut last = 0;
+    if !back && !fell && matches!(rec[25], 1 | 2) {
+        let at = f.sides[usize::from(rec[25] - 1)].pos;
+        let mut best = 100000.0f32;
+        for (i, w) in FENCES.iter().enumerate() {
+            // 0x3796B8
+            let (dx, dz) = (f32::from_bits(w[0]) - at[0], f32::from_bits(w[1]) - at[2]);
+            let d = (dx * dx + dz * dz).sqrt();
+            if d < best {
+                (best, last) = (d, i);
+            }
+        }
+        f.s19.state = 1;
+    }
+    let s = &mut f.s19;
+    if back {
+        s.state = 0;
+        for n in &mut s.falls {
+            if *n as i32 > 0 {
+                *n = n.wrapping_sub(2);
+            }
+        }
+        for (o, n) in s.obj.iter_mut().zip(&mut s.falls) {
+            if *o == 2 && *n as i32 <= 0 {
+                (*o, *n) = (0, 0);
+            }
+        }
+    }
+    s.timer = timer;
+    for i in 0..24 {
+        if !keep && s.rec[i] != 0 && s.obj[i] >= 2 && (s.falls[i] as i32) < 0x12C {
+            (s.obj[i], s.falls[i]) = (0, 0);
+        }
+        s.rec[i] = rec[i];
+        if rec[i] == 0 {
+            (s.obj[i], last) = (2, i);
+        }
+    }
+    s.at = [f32::from_bits(FENCES[last][0]), FENCE_Y, f32::from_bits(FENCES[last][1])];
+}
+
+/// 0x339F70: the pieces loaded: each put again (0x33A078) below the floor (y -1, +0x38 1), the stack empty (but its
+/// first), no kicks, the groups' sides -1.
+fn pieces_load(f: &mut Fight) {
+    for i in 0..60 {
+        piece_put(f, i);
+        let q = &mut f.s19.pieces.p[i];
+        (q.at[1], q.falls) = (-1.0, 1);
+    }
+    let k = &mut f.s19.pieces;
+    k.stack[1..=0x3D].fill(-1);
+    (k.x8f1, k.top, k.x8fa, k.x8f8, k.x8f9, k.kicks) = (0, 0, 0, 0, 0, [0; 46]);
+    k.kick_side[..11].fill(-1);
 }
 
 /// 0x33A598: stage 19's pieces' frame: the kicks (0x33AB90); unless paused each piece below the floor put again (the
