@@ -1158,7 +1158,7 @@ impl Ac<'_> {
     /// cleared else.
     /// One tumbling off a danger zone's edge (+0x4C 1) starts it once (0x29F818, [64F468] 3; then 0x29FA00 with
     /// [64FBCA] 3) and tumbles (0x29FEB0) until it is down (+0x4C 2: [64F468] 0).
-    /// shortcut: state 1's 0x35 / 0x33 (0x29DD58..; 0x2A0480) and state 0xE (0x29DEF8..) are not ported.
+    /// shortcut: state 0xE (0x29DEF8..) is not ported.
     pub(crate) fn airborne(&mut self, g: &Ground) {
         for p in 0..2 {
             let s = self.s(p);
@@ -1182,9 +1182,13 @@ impl Ac<'_> {
                 }
                 continue;
             }
+            if s.state == 1 && (s.action == 0x35 || self.f.e312 == 1 && s.action == 0x33) {
+                self.jumping(p, g, true);
+                continue;
+            }
             if s.state == 1 || s.state == 2 {
                 if (0x30..0x39).contains(&s.action) || (0x96..0x9A).contains(&s.action) {
-                    self.jumping(p, g);
+                    self.jumping(p, g, false);
                 }
                 continue;
             }
@@ -1211,12 +1215,18 @@ impl Ac<'_> {
         }
     }
 
-    /// 0x29DDF8..0x29DE50: a jump's start (+0x42 1, once: 0x29EF50) and flight (+0x42 1 / 2: 0x29F058).
-    fn jumping(&mut self, p: usize, g: &Ground) {
+    /// 0x29DDF8..0x29DE50: a jump's start (+0x42 1, once: 0x29EF50) and flight (+0x42 1 / 2: 0x29F058); `down`
+    /// (0x29DD58..: state 1's 0x35, or 0x33 onto the lower floor) the jump down's (0x2A0480, 0x29FEB0).
+    fn jumping(&mut self, p: usize, g: &Ground, down: bool) {
         let s = self.s(p);
         match s.b42 {
+            0 => self.me(p).f468 = 0,
             1 if s.f468 != 1 => {
-                self.jump(p);
+                if down {
+                    self.jump_down(p, g);
+                } else {
+                    self.jump(p);
+                }
                 self.me(p).f468 = 1;
             }
             1 => {}
@@ -1224,11 +1234,65 @@ impl Ac<'_> {
             _ => {}
         }
         if (1..=2).contains(&s.b42) {
-            self.jump_fly(p, g);
+            if down {
+                self.tumbling(p, g);
+            } else {
+                self.jump_fly(p, g);
+            }
             if self.s(p).b42 == 3 {
                 self.me(p).f468 = 0;
             }
         }
+    }
+
+    /// 0x2A0480: the jump down onto the foe's landing spot (0x531C00; 0x35 its own): its fall 0.006 [64B4D4], up at 10x
+    /// that (0x35: none), the frames until down there (rounded up, 0x3719D0); 0x33 lands short of it: 2.5 back from
+    /// it when there is room (no wall that way within 0.5, 0x306E88, and over 2.5 + 0.1 y + 0.2 away), else on stage
+    /// 19 by the wall there (0x306050 mode 1: [532DD8] along the wall's way turned by its distance, 0.5 back), else 1.5
+    /// past it; its x / z speed to get there, the spot (at the ground's height) its own. shortcut: [532DD8] (not
+    /// written in the traces) is taken as 2.0.
+    fn jump_down(&mut self, p: usize, g: &Ground) {
+        let fall = f32::from_bits(0x3BC4_9BA6);
+        let s = self.s(p);
+        let own = s.state == 1 && s.action == 0x35;
+        let vy = fall * if own { 0.0 } else { 10.0 };
+        let spot = if own { s.x1c00 } else { self.s(p ^ 1).x1c00 };
+        let y = s.pos[1] - spot[1];
+        let t = if fall == 0.0 { -(y / vy) } else { ((vy + (vy * vy + (fall + fall) * y).sqrt()) / fall).ceil() };
+        let (dx, dz) = (spot[0] - s.pos[0], spot[2] - s.pos[2]);
+        let dist = (dx * dx + dz * dz).sqrt();
+        let way = i32::from(atan2(dx, dz));
+        let mut to = [spot[0], spot[2]];
+        if !own {
+            let back = [spot[0] - sin16(way) * 2.5, spot[2] - cos16(way) * 2.5];
+            let short = dist - 2.5 < y * f32::from_bits(0x3DCC_CCCD) + f32::from_bits(0x3E4C_CCCD) || {
+                let (k, d) = g.first_hit(back[0], back[1], (way + 0x8000) as u32, 0);
+                k < 8 || d < 0.5
+            };
+            to = if !short {
+                back
+            } else if self.f.e2e0 == 0x13 && g.nearest(spot[0], spot[2], 1).kind >= 8 {
+                let w = g.nearest(spot[0], spot[2], 1);
+                let a = w.angle as i32;
+                let mut turn = ((w.dist * 16384.0 * 0.25) as i32).min(0x8000);
+                turn = if 0x7FFF < (way - a) & 0xFFFF { turn + a } else { a - turn };
+                let v = (turn - way) & 0xFFFF;
+                if (v as u32).wrapping_sub(0x2AAB) < 0x2AAA {
+                    turn = turn + 0x5555 - v;
+                } else if (v as u32).wrapping_add(0xFFFF_5554) < 0x2AAA {
+                    turn = turn + 0xAAAB - v;
+                }
+                let x = spot[0] + sin16(turn) * 2.0;
+                let z = spot[2] + cos16(turn) * 2.0;
+                [x - sin16(way) * 0.5, z - cos16(way) * 0.5]
+            } else {
+                [spot[0] + sin16(way) * 1.5, spot[2] + cos16(way) * 1.5]
+            };
+        }
+        let m = self.me(p);
+        let (vx, vz) = if 0.0 < t { ((to[0] - m.pos[0]) / t, (to[1] - m.pos[2]) / t) } else { (0.0, 0.0) };
+        (m.vel, m.f4b0) = ([vx, vy, vz], fall);
+        m.x1c00 = [to[0], g.height(to[0], to[1]), to[1]];
     }
 
     /// 0x29F818: a tumble's start: its speed what its place moved the frame before (0x531B80: now - before; y less

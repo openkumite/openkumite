@@ -526,17 +526,72 @@ impl Ac<'_> {
         }
     }
 
-    /// 0x2B8EA0 kinds 1 / 5 (table 0x6344C0): whether `p` is in a wall throw: in states 4 / 6 by its own row
-    /// (0x2B8D08 kind 1 / 2), in 0xA / 0xB by the thrower's (kind 5 / 6). shortcut: the other kinds (0, 2..4, 6: the
-    /// throws turned into wall throws, their places and actions) are not ported.
+    /// 0x2B8EA0 kinds 1, 3, 5, 6 (table 0x6344C0): whether `p` is in a wall throw: in states 4 / 6 by its own row
+    /// (0x2B8D08 kind 1 / 2: kinds 1 / 5), in 0xA / 0xB by the thrower's (kind 5 / 6 / 7: kinds 1, 5 / 3 / 6).
+    /// shortcut: kinds 0, 2 and 4 (the throws turned into wall throws: their lift, next actions, 0x2CEB08 / 0x2C60B8)
+    /// are not ported: they answer no.
     pub(super) fn wall_throw(&self, p: usize, kind: u8) -> bool {
         let st = self.s(p).state;
-        let k = match kind {
-            1 => 1,
-            5 => 2,
+        let (own, thrower) = match kind {
+            1 => (Some(1), 5),
+            3 => (None, 6),
+            5 => (Some(2), 6),
+            6 => (None, 7),
             _ => return false,
         };
-        matches!(st, 4 | 6) && self.wall_throw_row(p, k).is_some() || (0xA..=0xB).contains(&st) && self.wall_throw_row(p, k + 4).is_some()
+        matches!(st, 4 | 6) && own.is_some_and(|k| self.wall_throw_row(p, k).is_some()) || (0xA..=0xB).contains(&st) && self.wall_throw_row(p, thrower).is_some()
+    }
+
+    /// 0x2BC250 (the fight frame's instead of the state machines for a side with [64FBB0]): a move's end (+0x3B 1,
+    /// 0x2CE1C8); down from a fall (+0x4C 2) unless in a wall throw (0x2B8EA0 kind 3): +0x4C 0, [64FBB0] 2 (the foe's
+    /// too in kind 4), state 1's 0x33 / 0x37 turned away (0x2C05E0) to 0x3D, else the move's end; +0x46 0. Else with
+    /// [64F108] the throw's wall step (kind 2), or with +0x3B 2 a next wall throw (kind 1: +0x3B 3; a throw's or hold's
+    /// next against a thrown foe, 0x2CEB08). Then 0x2BC118.
+    pub(super) fn zone_frame(&mut self, p: usize) {
+        let s = self.s(p);
+        if s.b3b == 1 {
+            self.move_end(p);
+        } else if s.b4c == 2 {
+            if !self.wall_throw(p, 3) {
+                let m = self.me(p);
+                (m.b4c, m.fbb0) = (0, 2);
+                if self.wall_throw(p, 4) {
+                    let q = self.me(p ^ 1);
+                    (q.b4c, q.fbb0) = (0, 2);
+                } else if self.s(p).state == 1 && matches!(self.s(p).action, 0x33 | 0x37) && self.turned(p) {
+                    self.set_action(0x3D, p, 0);
+                } else {
+                    self.move_end(p);
+                }
+                self.me(p).b46 = 0;
+            }
+        } else if s.sc.f108 == 1 {
+            self.wall_throw(p, 2);
+        } else if s.b3b == 2 && s.next != NONE && self.wall_throw(p, 1) {
+            self.me(p).b3b = 3;
+            if matches!(self.state_of(self.s(p).next, p), 4 | 6) && (0xA..=0xB).contains(&self.s(p ^ 1).state) {
+                self.throw_next(p);
+            }
+        }
+        self.zone_end();
+    }
+
+    /// 0x2BC118: both sides' falls over ([64FBB0] 2; one in state 1 / 9 only once kept there, [64FBD8]): [64FBB0] /
+    /// [64FCA8] 0, a downed side's +0x35 / +0x37 (0x2C12F0), [64E312] 0, [64FBEA] / [64FBCA] -1, [64FBBA] 0.
+    /// shortcut: [64FBBC] (0 here) is not kept.
+    fn zone_end(&mut self) {
+        if self.s(0).fbb0 != 2 || self.s(1).fbb0 != 2 || (0..2).any(|p| matches!(self.s(p).state, 1 | 9) && self.s(p).fbd8 != 1) {
+            return;
+        }
+        for p in 0..2 {
+            let m = self.me(p);
+            (m.fbb0, m.fca8) = (0, 0);
+            if m.state == 0xC {
+                let q = self.facing_quarter_after_b35(p);
+                self.me(p).b37 = q;
+            }
+        }
+        (self.f.e312, self.f.fbea, self.f.fbca, self.f.fbba) = (0, -1, -1, 0);
     }
 
     /// 0x2B8D08: the wall throw row (0x5A7D88: 7 rows, by character and the action in column `k` & 3) of `p`'s own

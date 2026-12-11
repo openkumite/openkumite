@@ -38,8 +38,12 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
     for p in 0..2 {
         a.f.sides[p].fbf0 = 0;
         let s = a.f.sides[p];
-        // shortcut: +0x30 0xC3 runs 0x2C2FC8 (tag) and [64FBB0] 0x2BC250; port with tag
-        if s.next == 0xC3 || s.fbb0 != 0 {
+        // shortcut: +0x30 0xC3 runs 0x2C2FC8 (tag); port with tag
+        if s.next == 0xC3 {
+            continue;
+        }
+        if s.fbb0 != 0 {
+            a.zone_frame(p);
             continue;
         }
         match s.state {
