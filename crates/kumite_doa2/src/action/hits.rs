@@ -692,11 +692,10 @@ impl Ac<'_> {
             let a = self.sided(a, v);
             self.set_up(a, v);
         }
-        // 0x2CB7B8: with [64FB28] 0 on a danger floor (0x2B97A0: the cell's attribute 5 / 6 by the stage's 0x30AA08) a
-        // reaction 0x32..0x8B (the group's sided, else the one set up) takes its 0x5A later one. shortcut: stages 1, 15,
-        // 16, 26, 34 and 35's own floor functions (0x332B20 / 0x332B50) are read as 0x30AA08; port them with those stages
+        // 0x2CB7B8: with [64FB28] 0 on a danger floor (0x2B97A0: the floor 5 / 6) a reaction 0x32..0x8B (the group's
+        // sided, else the one set up) takes its 0x5A later one
         let s = self.s(v);
-        if s.fb28 == 0 && matches!(g.attr(s.pos[0], s.pos[2]), 5 | 6) {
+        if s.fb28 == 0 && matches!(g.floor(self.f.e2e0, s.pos[0], s.pos[2]), 5 | 6) {
             let (group, set) = (self.reaction_of(v), self.s(v).hit.action);
             if (0x32..0x8C).contains(&group) {
                 let a = self.sided(group + 0x5A, v);

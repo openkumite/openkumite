@@ -294,3 +294,34 @@ fn stage_38_runs_as_the_game() {
     run(&mut f, "boot38", 3);
     run(&mut f, "t38", 1);
 }
+
+/// Stage 38's drawing (kumite_doa2::stage::thirty_eight) on t38's frames 1, 90 and 175 (the intro smoke, bolts, the
+/// flash and their mirror images) is the game's 0x360790 draws (ee `--dump` draws3d from vs38.bin, the water's
+/// ripples 90..99 and splashes 137..152 left out): the same chunks, each within 0.002 of a matrix of the game's (0.008
+/// for those 0x361090 / 0x360A58 jitter).
+#[test]
+fn stage_38_draws_as_the_game() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs38.json")).unwrap();
+    let want: Value = serde_json::from_str(include_str!("stage_storm_vs.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let idx: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
+    let t = kumite_doa2::stage::StormTables::from_json(&idx["stage38"]["storm"]).unwrap();
+    let mut f = fields::all(&ram, s.3);
+    for (k, p) in fx["t38"]["pads"].as_array().unwrap().iter().enumerate().take(175) {
+        let before = f.s38.bolts;
+        step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
+        let Some(w) = want[(k + 1).to_string()].as_array() else { continue };
+        let mut left: Vec<Vec<f32>> = w.iter().map(|d| d.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect()).collect();
+        for (c, m) in kumite_doa2::stage::thirty_eight(&t, &f, &before, &s.2) {
+            let tol = if matches!(c, 56 | 128 | 129 | 83 | 85..=89) { 0.008 } else { 0.002 };
+            let at = left.iter().position(|d| d[0] as u32 == c && d[1..].iter().zip(m.0.iter().flatten()).all(|(a, b)| (a - b).abs() < tol));
+            assert!(at.is_some(), "frame {}: chunk {c} at {m:?} is not drawn so by the game", k + 1);
+            left.swap_remove(at.unwrap());
+        }
+        assert!(left.is_empty(), "frame {}: the game draws more: {:?}", k + 1, left.iter().map(|d| d[0]).collect::<Vec<_>>());
+    }
+}

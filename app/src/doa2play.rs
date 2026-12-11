@@ -178,6 +178,10 @@ pub struct Bout {
     drawn: u32,
     /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
     lit: [u8; 9],
+    /// stage 38's draw tables (the stage's "storm")
+    storm: kumite_doa2::stage::StormTables,
+    /// stage 38's bolts before the frame (kumite_doa2::stage::thirty_eight)
+    bolts: [(u16, i32); 6],
     /// the fighters' lights' task (kumite_doa2::light) and its lights after the last frame
     light: kumite_doa2::light::Director,
     lights: Option<kumite_doa2::light::Lights>,
@@ -220,6 +224,7 @@ impl Bout {
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
+        let storm = kumite_doa2::stage::StormTables::from_json(&st["storm"]).unwrap_or_default();
         Ok(Bout {
             d,
             c,
@@ -234,6 +239,8 @@ impl Bout {
             clock,
             drawn: 0,
             lit: [1; 9],
+            storm,
+            bolts: Default::default(),
             light: Default::default(),
             lights: None,
             names: who.map(|w| w.3),
@@ -247,7 +254,7 @@ impl Bout {
         let pads = [0, 1].map(|p| kumite_doa2::input::Pad::from_pad(held[p], self.before[p]));
         self.before = held;
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
-        self.clock = self.f.x30e8;
+        (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
         self.lights = self.c.light.as_ref().map(|t| self.light.frame(t, &self.f));
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
@@ -320,6 +327,10 @@ impl Bout {
                 self.scenery.place(r, &kumite_doa2::stage::ten(&t));
             }
             18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
+            38 => {
+                let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
+                self.scenery.place(r, &kumite_doa2::stage::thirty_eight(&self.storm, &self.f, &self.bolts, g));
+            }
             _ => {}
         }
         let statics = self.scenery.shown(r, cam.e480);

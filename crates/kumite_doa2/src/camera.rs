@@ -547,7 +547,7 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
             if b.1 >= 90 {
                 b.0 = 0;
             }
-        } else if f.rand() % 120 == 0 {
+        } else if f.rand().is_multiple_of(120) {
             f.s38.bolts[i] = (1, 0);
         }
     }
@@ -584,7 +584,7 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
             }
             for b in [2, 1, 3, 9, 5, 11] {
                 let [now, was] = f.sides[p].sk.joints_was[b];
-                if matches!(g.attr(was[0], was[2]), 5 | 6) && 2.9 < now[1] && was[1] <= 2.9 {
+                if matches!(g.floor(f.e2e0, was[0], was[2]), 5 | 6) && 2.9 < now[1] && was[1] <= 2.9 {
                     if let Some(s) = f.s38.splash.iter_mut().find(|s| s.0 == 0) {
                         *s = (1, 0);
                         f.rng_f();
