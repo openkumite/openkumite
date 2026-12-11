@@ -344,7 +344,7 @@ impl Ram {
         (f.fca2, f.fc80) = (self.u8(0x64FCA2), self.u32(0x64FC80));
         let fl = |a: u32| f32::from_bits(self.u32(a));
         (f.e314, f.f508, f.f500, f.f0e2) = (fl(0x64E314), fl(0x64F508), [fl(0x64F500), fl(0x64F504)], self.u8(0x64F0E2) as i8);
-        (f.fbca, f.fbea) = (self.u8(0x64FBCA) as i8, self.u8(0x64FBEA) as i8);
+        (f.fbca, f.fbea, f.x740) = (self.u8(0x64FBCA) as i8, self.u8(0x64FBEA) as i8, [fl(0x5AE740), fl(0x5AE744), fl(0x5AE748)]);
         let b = |a: u32| self.u8(a);
         for (i, e) in f.effects.iter_mut().enumerate() {
             let a = 0x487EC0 + 0x30 * i as u32;

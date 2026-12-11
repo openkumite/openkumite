@@ -1122,7 +1122,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     if win {
         Ac { f: &mut *f, d, c }.win_frame(g);
     }
-    Ac { f: &mut *f, d, c }.walled();
+    Ac { f: &mut *f, d, c }.walled(g);
     frame(f, d, c, g);
     move_start(f, d, c);
     if !win {
@@ -1168,7 +1168,7 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
         Ac { f: &mut *f, d, c }.take_damage();
         clear_flags(f);
         copies(f, d, c);
-        Ac { f: &mut *f, d, c }.walled();
+        Ac { f: &mut *f, d, c }.walled(g);
         frame(f, d, c, g);
         return;
     }

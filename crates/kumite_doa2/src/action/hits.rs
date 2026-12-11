@@ -1336,13 +1336,20 @@ impl Ac<'_> {
         }
     }
 
-    /// 0x2A03D0: landed: +0x46 4 in state 9 (+0x42 3 in a jump), on the floor.
-    /// shortcut: other states and [64FBB0] 1 / +0x4C 1 (0x2A0424, 0x2A044C) are not ported.
+    /// 0x2A03D0: landed: +0x46 4 in state 9 (+0x42 3 in states 1, 2 and 0xE), on the floor (0x2A02F0) but falling
+    /// off a danger zone's edge ([64FBB0] 1, +0x4C 0); +0x4C 1 becomes 2.
     fn land(&mut self, p: usize, g: &Ground) {
         match self.s(p).state {
             9 => self.me(p).b46 = 4,
-            1 | 2 => self.me(p).b42 = 3,
+            1 | 2 | 0xE => self.me(p).b42 = 3,
             _ => {}
+        }
+        let s = self.s(p);
+        if s.fbb0 == 1 && s.b4c == 0 {
+            return;
+        }
+        if s.b4c == 1 {
+            self.me(p).b4c = 2;
         }
         self.me(p).pos[1] = self.floor(p, g);
     }

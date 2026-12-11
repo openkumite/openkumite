@@ -713,6 +713,8 @@ pub struct Fight {
     /// 0x2BF4B0's for Gen Fu's 0x12D: [64FBCA], [64FBEA] (the third slots of [64FBC8] / [64FBE8])
     pub fbca: i8,
     pub fbea: i8,
+    /// 0x2BBFC0's: the place the first side to fall into a danger zone falls from (0x5AE740)
+    pub x740: [f32; 3],
     /// the stage slot [64E34E], [64E313] (the ground), [64E343] (the replay keeps them per record)
     pub e34e: u8,
     pub e313: u8,

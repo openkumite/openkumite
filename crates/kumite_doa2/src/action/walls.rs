@@ -285,16 +285,15 @@ impl Ac<'_> {
     /// (from the place 0x531B80 to 0x531150), 0x2BEDC0 kind 1; with [64FBA0] 2 / 4 the reaction 0x2BA4F8 of kind 5
     /// after a blow into the wall ([64FC10] 1, [64FC40] set), 7 on a wall 0x2BBDC0 breaks, else 0; else by its move
     /// (0x2BA5C8); then (not with [64FBB0]) after the blow its side by [64FC40], its yaw to the wall and the place it
-    /// met it (0x5AE750), else turned by [652E70]; [64FBD0] 0, [64FBA8] 1, [64FB90] 1. shortcut: 0x2B5D00 (the raised
-    /// floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA] (0x2B5AA8..), 0x2B4D68 and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
-    pub(crate) fn walled(&mut self) {
+    /// met it (0x5AE750), else turned by [652E70]; [64FBD0] 0, [64FBA8] 1, [64FB90] 1. On +0x40 4 (walls 0xC / 0xD /
+    /// 0x18) a blow on a danger zone's stage falls (`zone_hit`; stage 0x13 with [64E32D] 0 and [64FC40]: kind 5), no
+    /// damage. shortcut: 0x2B5D00 (the raised floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA]
+    /// (0x2B5AA8..), 0x2B4D68 and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
+    pub(crate) fn walled(&mut self, g: &Ground) {
         for p in 0..2 {
             let s = self.s(p);
             let st = self.f.e2e0;
-            // +0x40 4 (walls 0xC / 0xD / 0x18) as 1 but for a blow ([64FBA0] 2 / 4) on the danger zones' stages
-            // (0x2B6220); shortcut: those (0x2B62DC..) are not ported
-            let zone = matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x13 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28 | 0x29);
-            if !(s.b40 == 1 || (s.b40 == 4 && !(matches!(s.fba0, 2 | 4) && zone))) {
+            if !matches!(s.b40, 1 | 4) {
                 continue;
             }
             if matches!(st, 0xD | 0x29 | 0x2A) && !(st == 0x29 && s.f0e8 != 0x18) && (0xA..=0xB).contains(&s.state) {
@@ -309,7 +308,16 @@ impl Ac<'_> {
             (self.me(p).b36, self.me(p).b1c) = (b36, way);
             self.bedc0(p, way.wrapping_sub(s.f0f0), 1);
             let blow = s.fc10 == 1 && s.fc40 != 0;
-            let a = if matches!(s.fba0, 2 | 4) {
+            let danger = matches!(s.fba0, 2 | 4);
+            let thirteen = st == 0x13 && self.f.e32d == 0;
+            // 0x2B61C4 / 0x2B6220
+            let zone = s.b40 == 4
+                && danger
+                && !(thirteen && blow)
+                && (matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28) || thirteen || st == 0x29 && s.f0e8 != 0x18);
+            let a = if zone {
+                self.zone_hit(p, g)
+            } else if danger {
                 self.wall_reaction(
                     p,
                     if blow {
@@ -335,7 +343,7 @@ impl Ac<'_> {
             let s = self.s(p);
             // 0x2B654C: on +0x40 4 the blow's damage by 0x5A7790's row [64E5A8] (always 2): [64FBA0] 4 0.16 x
             // [64FBD0] + 4, 2 10
-            if s.b40 == 4 {
+            if s.b40 == 4 && !zone && !(thirteen && blow) {
                 match s.fba0 {
                     4 => self.me(p).fce8 = (f32::from(s.fbd0) * f32::from_bits(0x3E23_F141) + 4.0) as i32 as u16,
                     2 => self.me(p).fce8 = 10,
@@ -364,6 +372,59 @@ impl Ac<'_> {
             }
             (m.fba8, m.fb90) = (1, 1);
         }
+    }
+
+    /// 0x2B62DC: a blow into a danger zone's wall: [64FBB0] 1, the place it falls from (0x2BBFC0); its way +0x14 off
+    /// the wall's (turned round unless hit from behind: +0x45 1 / 4 / 6 / 9 / 0xB), at most 0x1555 (0xAAA on stage
+    /// 0xC) off [64F0F0], turned back; reaction kind 2 (1 on stages 0xB / 0xC, 8 on 0x29, those with [64FCA8] 1).
+    /// shortcut: with [64FBE0] 1 +0x45 by the hold record [64FC48] (0x2BF360; 0x2BEF30 is not ported, so never 1
+    /// here), and 0x2B5A50's slot set to `p` on stages 0xC / 0x29, are not ported.
+    fn zone_hit(&mut self, p: usize, g: &Ground) -> u16 {
+        let st = self.f.e2e0;
+        self.me(p).fbb0 = 1;
+        self.falls_from(p, g);
+        let behind = matches!(self.s(p).b45, 1 | 4 | 6 | 9 | 0xB);
+        let m = self.me(p);
+        if m.fbe0 == 1 {
+            m.b14 = m.fc18.wrapping_sub(0x4000);
+        } else if !behind {
+            m.b14 = m.b14.wrapping_add(0x8000);
+        }
+        let lim: i32 = if st == 0xC { 0xAAA } else { 0x1555 };
+        let off = (m.b14.wrapping_sub(m.f0f0).wrapping_add(0x8000) & 0xFFFF) as i32 - 0x8000;
+        if lim < off {
+            m.b14 = m.f0f0.wrapping_add(lim as u32);
+        } else if off < -lim {
+            m.b14 = m.f0f0.wrapping_sub(lim as u32);
+        }
+        if !behind {
+            m.b14 = m.b14.wrapping_add(0x8000);
+        }
+        if matches!(st, 0xB | 0xC | 0x29) {
+            m.fca8 = 1;
+        }
+        self.wall_reaction(p, match st {
+            0xB | 0xC => 1,
+            0x29 => 8,
+            _ => 2,
+        })
+    }
+
+    /// 0x2BBFC0: the first side to fall ([64FBEA] -1) sets the place it falls from (0x5AE740): its place on its floor
+    /// (0x2A02F0), moved to 0.5 off the nearest wall (0x307D18 = 0x306090 mode 3) when there is one; [64FBEA] = `p`.
+    fn falls_from(&mut self, p: usize, g: &Ground) {
+        if self.f.fbea != -1 {
+            return;
+        }
+        let s = self.s(p);
+        let mut at = [s.pos[0], self.floor(p, g), s.pos[2]];
+        let w = g.nearest(at[0], at[2], 3);
+        if w.kind >= 8 {
+            let d = w.dist - 0.5;
+            at[0] -= d * sin16(w.angle as i32);
+            at[2] -= d * cos16(w.angle as i32);
+        }
+        (self.f.x740, self.f.fbea) = (at, p as i8);
     }
 
     /// 0x2BA4F8: the wall reaction of `kind` (0x5A7D30: front, behind, lifted front, lifted behind).
