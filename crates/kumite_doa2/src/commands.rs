@@ -524,6 +524,15 @@ pub struct Fight {
     pub ed64: f32,
     pub e4cd: u8,
     pub e4d6: u8,
+    /// the match's end (crate::round): [64E4D7] the champion's wins, [64E36B] its wins kept, [64E524] the wins that
+    /// end the VS (0: none), [64E522], [64E4E3]
+    pub e4d7: u8,
+    pub e36b: u8,
+    pub e524: u8,
+    pub e522: u8,
+    pub e4e3: u8,
+    /// [64ECC8]: the frames of the menu's opening after the match (crate::round)
+    pub ecc8: i32,
     pub fd05: u8,
     pub x2eb3: u8,
     pub fbba: u8,

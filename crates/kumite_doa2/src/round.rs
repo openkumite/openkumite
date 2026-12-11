@@ -18,7 +18,7 @@ pub fn scene(f: &mut Fight, c: &Common, g: &Ground, pads: [Pad; 2]) {
     match f.ed14 {
         0 => start_scene(f, g),
         1 => fight_scene(f),
-        2 => ko_scene(f),
+        2 => ko_scene(f, c, pads),
         3 => replay_scene(f, c, pads),
         4 => win_scene(f),
         _ => {}
@@ -68,13 +68,17 @@ fn count(f: &mut Fight) {
 /// modes 2 / 5 / 0xA / 0xE / 0xF, [64E4E0] 1's records ([64E370]), a double K.O., the match's end (0x26822C..), its
 /// [64E342], time out at the end (0x26859C) and the scene's flags [64E3C5] / [65081E] / [65081F], the HUD's
 /// 0x30AB58 / 0x30AB50 and 0x273780 are not ported.
-fn ko_scene(f: &mut Fight) {
+fn ko_scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
     if f.e4e1 != 2 {
         f.ed78 = 0x78;
         (f.e4f1, f.e4f3, f.ed5d, f.ed5c) = (f.e4f3, 0xFF, f.e4cd, f.e4e4);
         if f.e4e4 < 2 {
             let w = u32::from(f.e4e4);
             (f.ed54, f.ed58, f.ed5d) = (0x48C310 + 0x68 * w, 0x48C310 + 0x68 * (w ^ 1), f.ed5d.wrapping_add(1));
+            if f.e2e2 != 0xA && f.sides[w as usize].b3 >= f.e4e5 && f.e4e0 == 1 {
+                // 0x26833C: the match won: the champion's wins in a row (shortcut: [64E36A], [64E3B8]'s wins not held)
+                f.e36b = if f.e4d6 == f.ed5c { f.e4d7.wrapping_add(1) } else { 1 };
+            }
         }
         f.e4e1 = 2;
         count(f);
@@ -85,8 +89,16 @@ fn ko_scene(f: &mut Fight) {
         count(f);
         return;
     }
-    f.ed14 = 3;
     f.ed64 = f.e45c;
+    if f.e4e4 == 2 || f.e453 == 0 && f.e454 == 0 {
+        // 0x2685A8: no replay after a double K.O. or a time over: the win (shortcut: a double K.O.'s pose, 0x2685C4)
+        f.ed14 = 4;
+        if f.e4e4 != 2 {
+            crate::action::win_pose(f, c, pads);
+        }
+        return;
+    }
+    f.ed14 = 3;
 }
 
 /// 0x2687B8 (scene 3, the replay; a thread looping on its own yields): at its start [64E4E1] 3, the replay's time
@@ -325,6 +337,9 @@ fn timer(f: &mut Fight) {
     if n != 0 {
         f.e454 = ((n - i32::from(f.fd50) - 1) * 100 / n) as u8;
     }
+    if f.fd63 == 1 {
+        f.e454 = 0;
+    }
 }
 
 /// 0x268EC0 (scene 4, the win; a thread, `win` = (where it waits, its countdown s6)): at its start the winner
@@ -337,9 +352,41 @@ fn timer(f: &mut Fight) {
 fn win_scene(f: &mut Fight) {
     match f.win.0 {
         0 => {
-            // shortcut: the match's last round (the winner's +3 at [64E4E5]: 0x269264..) is not ported
+            f.e336 = 0;
+            let w = (f.ed54.wrapping_sub(0x48C310) / 0x68) as usize & 1;
+            // the announcer's kind: 8 (9 when a CPU wins; 0xB a draw that does not end the match)
+            let human = |s: &crate::commands::Side| if s.b0 == 1 { 8 } else { 9 };
+            f.e4f1 = if f.e4e4 != 2 {
+                human(&f.sides[usize::from(f.e4e4 & 1)])
+            } else if (f.e4e5 * 2).wrapping_sub(1) == f.e4cd {
+                if f.e4e0 != 0 { 8 } else { 9 }
+            } else if f.sides[0].b3 == f.sides[1].b3 || f.sides[w].b3 < f.e4e5 {
+                0xB
+            } else {
+                human(&f.sides[w])
+            };
             f.e4e4 = f.ed5c;
-            (f.e4e1, f.e4f1) = (4, 8);
+            if f.e2e2 != 0xA && f.sides[w].b3 >= f.e4e5 && f.e4e0 != 0 {
+                // 0x269388: the match's end: the champion [64E4D6] and its wins; past [64E524] wins the VS ends
+                // ([64E4E0] 3, both CPUs), else the next fight ([64E4E0] 0). shortcut: [64E318], [64ED3A], [64E5A4],
+                // [64FD6A..], [64ED28], 0x274D20 and 0x26F110 are not held
+                if f.e4d6 != f.e4e4 {
+                    f.e4d6 = f.e4e4;
+                }
+                f.e4d7 = f.e36b;
+                if f.e524 == 0 || f.e4d7 < f.e524 {
+                    (f.e4ef, f.e4e0) = (1, 0);
+                    if f.e522 == 1 {
+                        (f.e4e2, f.e4e3) = (1, 0xA);
+                    }
+                } else {
+                    f.sides[w ^ 1].b0 = 0;
+                    f.sides[w].b0 = 0;
+                    f.e4e0 = 3;
+                }
+            }
+            // shortcut: the match's end with [64E4E0] 0 (0x269278..) and mode 0xA are not ported
+            f.e4e1 = 4;
             f.win = (1, 0x3C0);
         }
         1 => {
@@ -352,6 +399,54 @@ fn win_scene(f: &mut Fight) {
                 f.win.1 = 0xB4;
             }
             f.win.0 = 2;
+            let s = f.sides[(f.ed54.wrapping_sub(0x48C310) / 0x68) as usize & 1];
+            if f.e2e2 == 4 && s.b3 >= f.e4e5 {
+                // 0x2698C4: the VS's match end goes on in 0x26E298 (0x3C0 frames). shortcut: its waits for the pads
+                // let go (0x2814C8) and [652B40] (0x26E370..), the other modes' (3 / 1 / 9 / 0xA / 5 / 2) and the
+                // HUD's 0x2591D0 are not ported
+                (f.win, f.ecc8) = ((4, 0x3C0), 0x24);
+            }
+        }
+        4 => {
+            // 0x26E420: the winner's pose; it ends once the pose's move ends (+0x3B 1) or the frames run out.
+            // shortcut: the skip by player 1's START (0x276458) after 30 frames and the HUD's 0x2594B0 are not ported
+            let w = usize::from(if f.e4e4 == 2 { f.e4d6 } else { f.e4e4 }) & 1;
+            if f.e336 == 0 {
+                f.e336 = u8::from(crate::skeleton::story_hold(f, w));
+                if f.e336 != 0 {
+                    f.sides[w ^ 1].b53 = 0;
+                    f.sides[w].sc.e590 = 0;
+                }
+            }
+            let held = f.sides.get(usize::from(f.e4e4)).is_some_and(|s| s.b3b == 1);
+            let ends = !matches!(f.e2e2, 0xA | 5) && f.e336 == 1 && held;
+            if !ends {
+                f.win.1 -= 1;
+            }
+            if ends || f.win.1 == 0 {
+                // 0x26E5C0 (shortcut: the camera's 0x24F538 and the HUD's 0x259508 are not ported)
+                (f.e4f1, f.win) = (0xFF, (5, 0));
+            }
+        }
+        5 => {
+            // 0x26E608: the menu after the match (shortcut: the HUD's 0x259750 / 0x261E88 / 0x2593E0 not ported)
+            f.win.0 = 6;
+        }
+        6 => {
+            // 0x26E6B8: the camera's 0x21F158(0) (+0x2A88), then the menu's 0x25B8D8: its opening's frames [64ECC8]
+            // (one less a frame, 7 until none are left). shortcut: the menu ([64EDD0] the choice, [64E3B3], [64E4E0]
+            // 3 once taken) and its drawing are the app's
+            f.cam.x2a88 = 0;
+            if f.ecc8 > 0 {
+                (f.ecc8, f.win.0) = (f.ecc8 - 1, 7);
+            }
+        }
+        7 => {
+            if f.ecc8 > 0 {
+                f.ecc8 -= 1;
+            } else {
+                f.win.0 = 6;
+            }
         }
         2 => {
             // 0x269A38: the loop

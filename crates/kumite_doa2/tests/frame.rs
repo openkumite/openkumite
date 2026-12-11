@@ -105,18 +105,24 @@ fn our_frames_are_the_games() {
 
 /// The traces f21 / f31 (doa2core scratch/s20/fx: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1;
 /// 600 RAM states, 599 frames each) and g41 (scratch/s20/fx: re/scriptpad.py 41 def / 42 att, guards, holds, a K.O.,
-/// its replay, the win and the next round's first frame; no input in steps 3900..4189; 2039 frames) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
+/// its replay, the win and the next round's first frame; no input in steps 3900..4189; 2039 frames), m2 (doa2core
+/// scratch/s21: g41's scripts without input in steps 3900..4189 and from 5374, then 43 def / 44 att: a match won 2-0
+/// with a blow into a wall, through the match's end to its menu; 4999 frames) and t (g41's input before step 2700, then
+/// none: a time over, the win, round 2; 2499 frames) as fixtures: our frames from their first RAM and pads must hash
+/// as the game's fields.
 #[test]
 fn our_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    // the fixture in two files (each under 200 KB): the RAM, f21, f31; g41
+    // the fixture in files under 200 KB each: the RAM, f21, f31; g41; m2; t
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
     fx["g41"] = serde_json::from_str::<Value>(include_str!("frame_vs_g41.json")).unwrap()["g41"].take();
+    fx["m2"] = serde_json::from_str::<Value>(include_str!("frame_vs_m2.json")).unwrap()["m2"].take();
+    fx["t"] = serde_json::from_str::<Value>(include_str!("frame_vs_t.json")).unwrap()["t"].take();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
-    for (name, n) in [("f21", 599), ("f31", 599), ("g41", 2039)] {
+    for (name, n) in [("f21", 599), ("f31", 599), ("g41", 2039), ("m2", 4999), ("t", 2499)] {
         let mut f = fields::all(&ram, s.3);
         let hashes = fx[name]["hashes"].as_array().unwrap();
         assert_eq!(hashes.len(), n, "{name}: the fixture's frames");

@@ -327,6 +327,8 @@ impl Ram {
         (f.e4ec, f.fd62, f.e4ed, f.fd53, f.e5a6) = (b(0x64E4EC), b(0x64FD62), b(0x64E4ED), b(0x64FD53), b(0x64E5A6));
         (f.e4db, f.e4f3, f.e4e5, f.e4ef) = (b(0x64E4DB), b(0x64E4F3), b(0x64E4E5), b(0x64E4EF));
         (f.ed14, f.e4cd, f.e4d6) = (self.u32(0x64ED14), b(0x64E4CD), b(0x64E4D6));
+        (f.e4d7, f.e36b, f.e524, f.e522, f.e4e3) = (b(0x64E4D7), b(0x64E36B), b(0x64E524), b(0x64E522), b(0x64E4E3));
+        f.ecc8 = self.u32(0x64ECC8) as i32;
         (f.ed78, f.ed84, f.ed5c, f.ed5d, f.ed54, f.ed58) = (self.u32(0x64ED78) as i32, self.u16(0x64ED84), b(0x64ED5C), b(0x64ED5D), self.u32(0x64ED54), self.u32(0x64ED58));
         f.ed64 = f32::from_bits(self.u32(0x64ED64));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
@@ -340,7 +342,15 @@ impl Ram {
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
         if f.ed14 == 4 && f.e4e1 == 4 {
             // the scene thread's return address and s6 its yield saved (0x20044C)
-            f.win = (match self.u32(0x6646D0) { 0x2695D0 => 1, 0x269A38 => 2, _ => 3 }, self.u32(0x664740));
+            f.win = match self.u32(0x664630) {
+                // 0x26E298's waits (its frame 0xA0 deeper; s2 its countdown)
+                0x26E428 => (4, self.u32(0x664660)),
+                0x26E608 => (5, 0),
+                0x26E6C0 => (6, 0),
+                // (inside the menu's 0x25B8D8, called from 0x26E808)
+                _ if self.u32(0x664700) == 0x26E810 => (7, 0),
+                _ => (match self.u32(0x6646D0) { 0x2695D0 => 1, 0x269A38 => 2, _ => 3 }, self.u32(0x664740)),
+            };
         }
         self.input(&mut f);
         f
