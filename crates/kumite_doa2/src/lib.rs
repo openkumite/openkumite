@@ -39,7 +39,7 @@ pub fn manifest(root: &Path) -> Result<Value> {
 pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2]) {
     input::facing(f, d, c);
     input::frame(f, d, c, pads);
-    action::fight(f, d, c);
+    action::fight(f, d, c, g);
     // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1188 / 0x2A1060 / 0x2A1930 and 0x2949E8 are
     // not ported yet
     // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets

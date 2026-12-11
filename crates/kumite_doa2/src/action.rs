@@ -8,6 +8,8 @@ use crate::chooser::{Common, Fighter};
 use crate::commands::{Fight, Side, Was, NONE};
 use crate::vmath::{atan2, cos16, sin16};
 
+mod hits;
+
 pub(crate) struct Ac<'a> {
     pub(crate) f: &'a mut Fight,
     pub(crate) d: [&'a Fighter; 2],
@@ -148,7 +150,18 @@ impl Ac<'_> {
         self.f.between();
         let s = self.s(p);
         let yaw = s.b1c.wrapping_sub(u32::from(self.f.e460)).wrapping_add(if p == 0 { 0 } else { 0x8000 });
-        let (t1, t6) = if self.faces_back(p) || (7..=0xB).contains(&s.state) || s.state == 0xF {
+        let t1 = self.bedc0(p, yaw, self.faces_back(p) || (7..=0xB).contains(&s.state) || s.state == 0xF);
+        let m = self.me(p);
+        (m.x2e80, m.x2e88) = (m.x2e70, m.x2e78);
+        self.me(p ^ 1).h29 = u8::from(t1);
+        t1
+    }
+    /// 0x2BEDC0: whether `p` at `yaw` from the foe is turned away ([652E70]): kind 1 (`back`) past a quarter turn,
+    /// kind 0 by the character's limits 0x5A8540 and its turn by +0x34 (0x52F0C8), mirrored by +0x3A ([652E78] the
+    /// second test).
+    fn bedc0(&mut self, p: usize, yaw: u32, back: bool) -> bool {
+        let s = self.s(p);
+        let (t1, t6) = if back {
             ((yaw.wrapping_add(0x4000) & 0xFFFF) > 0x8000, false)
         } else {
             let chr = usize::from(s.chr);
@@ -165,8 +178,7 @@ impl Ac<'_> {
             }
         };
         let m = self.me(p);
-        (m.x2e70, m.x2e78, m.x2e80, m.x2e88) = (u8::from(t1), u8::from(t6), u8::from(t1), u8::from(t6));
-        self.me(p ^ 1).h29 = u8::from(t1);
+        (m.x2e70, m.x2e78) = (u8::from(t1), u8::from(t6));
         t1
     }
     /// 0x2030E8: Ryu (4) on one of his actions that face back (0x3B5340) unless +0x36 is 1.
@@ -759,12 +771,16 @@ impl Ac<'_> {
 /// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts
 /// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
-/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2B52A0 / 0x2C8930,
-/// 0x2C56D8 (story modes), the hits 0x2CAEC0, 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
-pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C8930's 0x2CD8C0,
+/// 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
+pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    Ac { f: &mut *f, d, c }.places();
     Ac { f: &mut *f, d, c }.face_foes();
     clear_flags(f);
     copies(f, d, c);
+    if f.e452 != 1 && f.fbba < 2 {
+        Ac { f: &mut *f, d, c }.hits(g);
+    }
     frame(f, d, c);
     move_start(f, d, c);
     (f.x2eb3, f.fd05) = (0, f.e4e0);
@@ -940,15 +956,19 @@ impl Ac<'_> {
         } else {
             u32::from(self.f.e460).wrapping_add(if p == 1 { 0x8000 } else { 0 })
         };
-        // 0x2BE8D8: +0x18 while a turn is pending, else +0x14 (half a turn more on [652E90] when [64FB68] < 2)
-        let yaw = if s.fb70 == 1 {
+        let yaw = self.yaw(p);
+        ((at.wrapping_sub(yaw & 0xFFFF).wrapping_sub(0x8000) & 0xFFFF) as i32) - 0x8000
+    }
+    /// 0x2BE8D8: `p`'s yaw: +0x18 while a turn is pending, else +0x14 (half a turn more on [652E90] when [64FB68] < 2).
+    fn yaw(&self, p: usize) -> u32 {
+        let s = self.s(p);
+        if s.fb70 == 1 {
             s.b18
         } else if s.fb68 < 2 && s.x2e90 == 1 {
             s.b14.wrapping_add(0x8000)
         } else {
             s.b14
-        };
-        ((at.wrapping_sub(yaw & 0xFFFF).wrapping_sub(0x8000) & 0xFFFF) as i32) - 0x8000
+        }
     }
     /// 0x2BE6D8: in a step (2 / 3 / 0x10), the fighters 0.25 or more apart, the foe not getting up (0x2C1658) and the
     /// foe within 0x6AAA of the motion root's way: `p` turns the rest of it over the action's frames left (bin [20]: to
@@ -1094,7 +1114,7 @@ impl Ac<'_> {
             s.fba0 = s.fba8;
         }
         if s.state == 0x10 {
-            (s.x770, s.h24) = (s.pos, 0);
+            (s.x770, s.h24) = (s.pos, 0.0);
         }
         if s.was.state != 0xE {
             s.fc90 = 0;

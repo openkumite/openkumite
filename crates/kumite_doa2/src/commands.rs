@@ -291,7 +291,9 @@ pub struct Side {
     pub x770: [f32; 3],
     pub h00: u8,
     pub h16: u16,
-    pub h24: u32,
+    /// +0x24 the farthest a throw went (0x2CEFF0), +0x2A 1: not throwable this frame (0x2CEDD0)
+    pub h24: f32,
+    pub h2a: u8,
     pub h28: u8,
     /// +0x29: the foe's side (0x2BEC68)
     pub h29: u8,
@@ -316,9 +318,51 @@ pub struct Side {
     pub faf0: u8,
     pub fcd8: u16,
     pub fce0: u16,
+    /// the hits' (crate::action::hits): [64FC08 + side] (a guard / hit ended into a move this frame), [64FB00 + side],
+    /// [64FB98 + side], [652EC8 + side] / [652ED0 + side] the side a throw
+    /// takes this one from (0x2C0DE0, 0x2BEF20), u16 [652ED8 + 2 side] / [652EE0 + 2 side] the throw's kind and action
+    /// (0x2CF490), the place 0x531B80 + 0x20 side (x, bone 2's y, z) and the one before (0x2B52A0)
+    pub fc08: u8,
+    pub fb00: u8,
+    pub fb98: u8,
+    pub x2ec8: u8,
+    pub x2ed0: u8,
+    pub x2ed8: u16,
+    pub x2ee0: u16,
+    pub place: [[f32; 3]; 2],
+    /// +0x4C, +0x5E, [64FBD8 + side], f32 [64F490 + 4 side] (the floor 0x2A0328 takes instead of the ground's),
+    /// [64FAB0 + side] / u16 [64FAB8 + 2 side] (the attacker's [64E440] / yaw at its hit), f32 [64FAF8 + 4 side],
+    /// [652EB0 + side], the reaction a hit sets up (0x5AE670 + 0x68 side)
+    pub b4c: u8,
+    pub b5e: u8,
+    pub fbd8: u8,
+    pub f490: f32,
+    pub fab0: u8,
+    pub fab8: u16,
+    pub faf8: f32,
+    pub x2eb0: u8,
+    pub hit: Hit,
     /// the player struct a frame before (0x5AE4D0 + 0x68 side, copied by 0x2BFBDC) and the copy after it (0x5AE5A0)
     pub was: Was,
     pub was2: Was,
+}
+
+/// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
+/// its yaw +0x14, action +0x2E, next +0x30, +0x32 (1: the action is the foe's), state +0x33, +0x36, +0x3A, +0x3C (1: set
+/// up), +0x45 its kind (0x2CCB20: the attack record's reaction index), +0x46, +0x4B.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hit {
+    pub b14: u32,
+    pub action: u16,
+    pub next: u16,
+    pub b32: u8,
+    pub state: u8,
+    pub b36: u8,
+    pub b3a: i8,
+    pub b3c: u8,
+    pub b45: u8,
+    pub b46: u8,
+    pub b4b: u8,
 }
 
 /// The fields of a player struct's older copies the state machines read.
@@ -352,6 +396,9 @@ pub struct Fight {
     pub x2eb3: u8,
     pub fbba: u8,
     pub efb6: u8,
+    /// [64FCA2] (0x2CAEC0: both attacks hit at once), u32 [64FC80]
+    pub fca2: u8,
+    pub fc80: u32,
     /// [64DBE8] the set last matched, [64DBEC] whose list (0 own, 2 the foe's), [64DBF0] 1: the common list
     pub dbe8: i32,
     pub dbec: i32,

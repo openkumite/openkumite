@@ -1,0 +1,568 @@
+//! The hits (SLUS_200.71 0x2CAEC0, the fight frame's after the copies 0x2BFA08): who may be thrown (0x2CEDD0), the
+//! throws that reach (0x2CF490 / 0x2CEFF0) and land (0x2CF568), then the hits the hit task 0x278790 found (+0x3E).
+//! Read op by op from the executable (doa2core RE.md "Session 13").
+
+use super::Ac;
+use crate::commands::NONE;
+use crate::ground::Ground;
+use crate::vmath::{atan2, cos16, sin16};
+
+impl Ac<'_> {
+    /// 0x2B52A0 (the fight frame's first): per player [64FB90] / [64FB98] cleared in neutral or with [64FB78] 1,
+    /// [64FB00] out of state 9; the place 0x531B80 + 0x20p (x, bone 2's y, z) kept with the one before.
+    pub(crate) fn places(&mut self) {
+        for s in &mut self.f.sides {
+            if s.state == 0 || s.fb78 == 1 {
+                (s.fb90, s.fb98) = (0, 0);
+            }
+            if s.state != 9 {
+                s.fb00 = 0;
+            }
+            s.place = [[s.pos[0], s.sk.joints[2][1], s.pos[2]], s.place[0]];
+        }
+    }
+
+    /// 0x2CAEC0: the frame's throws and hits.
+    pub(crate) fn hits(&mut self, g: &Ground) {
+        self.f.fca2 = 0;
+        for s in &mut self.f.sides {
+            s.fba8 = 0;
+        }
+        if self.s(0).b3e == 1 || self.s(1).b3e == 1 {
+            for s in &mut self.f.sides {
+                s.x2ec0 = s.action as u8;
+            }
+        }
+        for p in 0..2 {
+            self.me(p).fc08 = 0;
+        }
+        for p in 0..2 {
+            let s = self.s(p);
+            if s.next == NONE || s.state != 0 {
+                continue;
+            }
+            let st = self.state_of(s.next, p);
+            if !matches!(s.was2.state, 7..=0xB | 0xF) && !rising(s.was2.state, s.was2.action, s.chr) {
+                continue;
+            }
+            if (2..=3).contains(&st) || st == 0xE {
+                self.me(p).fc08 = 1;
+            }
+        }
+        for p in 0..2 {
+            let t = self.throwable(p);
+            self.me(p).h2a = u8::from(!t);
+        }
+        for p in 0..2 {
+            self.throw_reach(p);
+        }
+        let (t0, t1) = (self.s(0).x2ee0, self.s(1).x2ee0);
+        if t0 != NONE && t1 != NONE {
+            // both throws reach: the higher bin [32] [0xE] wins, then the longer move ([64FAC0]), then a coin
+            let (a, b) = (i32::from(self.b32_action(0xE, 0)), i32::from(self.b32_action(0xE, 1)));
+            let (f0, f1) = (self.s(0).fac0, self.s(1).fac0);
+            let w = if b < a || (a == b && f1 < f0) {
+                0
+            } else if a < b || f0 < f1 {
+                1
+            } else {
+                usize::from(self.f.rand() & 1)
+            };
+            return self.throw_lands(w);
+        }
+        if t0 != NONE {
+            return self.throw_lands(0);
+        }
+        if t1 != NONE {
+            return self.throw_lands(1);
+        }
+        let (s0, s1) = (self.s(0), self.s(1));
+        if (2..=3).contains(&s0.state) && (2..=3).contains(&s1.state) && s0.b3e == 1 && s1.b3e == 1 {
+            // shortcut: both attacks hit at once (0x2CCB20 x2, 0x2C03A8, 0x2CB3B8, 0x2CD198, 0x2CD378) is not ported
+            return;
+        }
+        // shortcut: 0x2C1A68 (a throw's state 5 against an attack) is not ported past its tests
+        for p in 0..2 {
+            let (s, foe) = (self.s(p), self.s(p ^ 1));
+            if s.state == 5 && (2..=3).contains(&foe.state) && foe.b49 == 1 && (s.b3e == 1 || (s.b39 == 1 && foe.b3e == 1)) {
+                return;
+            }
+        }
+        // 0x2C1D58: an attack hit the foe
+        for p in 0..2 {
+            let s = self.s(p);
+            if (2..=3).contains(&s.state) && s.b3e == 1 {
+                if self.struck(p ^ 1, g) {
+                    self.reacts(p ^ 1);
+                }
+                return;
+            }
+        }
+        // shortcut: 0x2C1DD8 (state 0xE: 0x2CD3C8) is not ported
+    }
+
+    /// 0x2CEDD0: whether `p` may be thrown now (after 0x2C5EA8 sets +0x65).
+    fn throwable(&mut self, p: usize) -> bool {
+        self.late_frames(p);
+        let s = self.s(p);
+        if !(s.b4b == 0 || s.b4b == 2) || s.fb90 != 0 {
+            return false;
+        }
+        let st = s.state;
+        if (st == 0 && s.fc08 == 0) || st == 5 || st == 0x10 {
+            return true;
+        }
+        if (2..=3).contains(&st) || st == 0xE {
+            if s.b39 == 2 && s.next == NONE {
+                return true;
+            }
+            if s.b39 == 0 && s.fb78 == 0 && (s.b65 == 1 || self.foe_throw_listed(p ^ 1)) {
+                return true;
+            }
+        }
+        if st == 1 && (s.b42 == 0 || (s.b42 == 3 && !(0x30..0x40).contains(&s.action))) {
+            return true;
+        }
+        if matches!(st, 7..=9) && s.b48 == 1 || st == 8 && s.health == 0 {
+            return true;
+        }
+        if (0xA..=0xB).contains(&st) && s.b32 == 1 && self.thrown_listed(p, s.action) {
+            return true;
+        }
+        st == 0xD && !rising(st, s.action, s.chr) && !(0x40..0x68).contains(&s.action)
+    }
+
+    /// 0x2C5EA8: in states 2 / 3 / 0xE, +0x65 by the move's entry in 0x5AC138 (1 while [64FAC8] has not passed its
+    /// frames).
+    fn late_frames(&mut self, p: usize) {
+        let s = self.s(p);
+        if !((2..=3).contains(&s.state) || s.state == 0xE) {
+            return;
+        }
+        if let Some(&(_, _, n)) = self.c.hits.late.iter().find(|e| e.0 == s.chr && e.1 == s.action) {
+            self.me(p).b65 = u8::from(u16::from(n) >= s.fac8);
+        }
+    }
+
+    /// 0x2C5E28: `p` throwing (state 0x10) with a move of 0x5AC120.
+    fn foe_throw_listed(&self, p: usize) -> bool {
+        let s = self.s(p);
+        s.state == 0x10 && self.c.hits.throws.iter().any(|&(c, a)| c == s.chr && a == s.action)
+    }
+
+    /// 0x2C5930: action `a` on the foe's character's list 0x5AC460.
+    fn thrown_listed(&self, p: usize, a: u16) -> bool {
+        self.c.hits.thrown.get(usize::from(self.s(p ^ 1).chr)).is_some_and(|l| l.contains(&a))
+    }
+
+    /// 0x2C1258: where `p` stands from the foe's facing (0 front, 1 back, 2 / 3 the sides; + 4 with the foe's +0x35
+    /// 1, front and back swapped).
+    fn around(&self, p: usize) -> u8 {
+        let d = self.s(p).b1c.wrapping_sub(self.s(p ^ 1).b1c) & 0xFFFF;
+        let mut r = match d {
+            0x2001..=0x5FFF => 2,
+            0x6000..=0xA000 => 1,
+            0xA001..=0xDFFF => 3,
+            _ => 0,
+        };
+        if self.s(p ^ 1).b35 == 1 {
+            if r < 2 {
+                r ^= 1;
+            }
+            r += 4;
+        }
+        r
+    }
+
+    /// 0x2CF490: `p`'s throw this frame (state 0x10, +0x39 1): its kind [652ED8] (0x2CEFF0) and action [652EE0]
+    /// (bin [32]), else none.
+    fn throw_reach(&mut self, p: usize) {
+        let s = self.s(p);
+        let (k, a) = if s.state == 0x10 && s.b39 == 1 {
+            let k = self.throw_kind_at(p);
+            (k, self.b32_action(k, p))
+        } else {
+            (NONE, NONE)
+        };
+        let m = self.me(p);
+        (m.x2ed8, m.x2ee0) = (k, a);
+    }
+
+    /// 0x2CEFF0: whether `p`'s throw reaches the foe (range bin [32] [0x10] / 100, the foe in front within it and half
+    /// a unit aside; [4FADC8 + 0x24] the farthest it went) and which of its 17 actions it takes (none: 0xFFFF).
+    fn throw_kind_at(&mut self, p: usize) -> u16 {
+        let q = p ^ 1;
+        let (me, foe) = (self.s(p), self.s(q));
+        let mut range = f32::from(self.b32_action(0x10, p)) / 100.0;
+        if range <= 0.0 {
+            // [64B5F0]
+            range = 1.2;
+        }
+        let scale = |r: f32, k: f64| (f64::from(r) * k) as f32;
+        if foe.state == 5 {
+            range = scale(range, self.c.hits.range_scale[0]);
+        }
+        if foe.state == 0xC {
+            match self.around(p) {
+                1 | 5 => range = scale(range, 0.5),
+                0 | 4 => range = scale(range, self.c.hits.range_scale[1]),
+                _ => {}
+            }
+        }
+        let (a, b) = (me.place[0], foe.place[0]);
+        let (dz, dx) = (b[2] - a[2], b[0] - a[0]);
+        let mut yaw = me.b18.wrapping_add(0x4000) as i32;
+        if me.chr == 6 && me.action == 0x10D {
+            yaw = if me.sc.e440 == 1 { me.b18.wrapping_add(0x8000) as i32 } else { me.b18 as i32 };
+        }
+        let ahead = cos16(yaw) * dz + sin16(yaw) * dx;
+        let aside = -sin16(yaw) * dz + cos16(yaw) * dx;
+        let miss = ahead < 0.0 || range < ahead || aside < -0.5 || aside > 0.5;
+        let (k, x) = (me.pos, me.x770);
+        let went = ((k[0] - x[0]) * (k[0] - x[0]) + (k[2] - x[2]) * (k[2] - x[2])).sqrt() + range;
+        if me.h24 < went {
+            self.me(p).h24 = went;
+        }
+        if miss {
+            return NONE;
+        }
+        if self.throwable(q) {
+            let side = self.facing_of(q);
+            self.me(q).x2ec8 = u8::from(side);
+            let x2e78 = self.s(q).x2e78;
+            self.me(q).x2ed0 = x2e78;
+            return 2 * u16::from(side) + 4 * u16::from(foe.b34 != 0) + u16::from(self.ground_throw(p) != 0);
+        }
+        let fs = self.s(q);
+        if fs.state == 0xC || fs.fb60 == 1 || (fs.state == 0xF && fs.b48 == 1) {
+            return self.c.hits.down_kinds.get(usize::from(self.around(p))).copied().unwrap_or(NONE);
+        }
+        // shortcut: Gen Fu's 0x10D against a foe in states 0xA / 0xB checks the height over the ground (0x2A02F0)
+        NONE
+    }
+
+    /// 0x2C0DE0: which side of `p` the foe throws from (0x2BED70: the foe's yaw against `p`'s facing; kind 1 in the
+    /// guard / hit states (0x2C25F0); Ryu facing back the other way round).
+    fn facing_of(&mut self, p: usize) -> bool {
+        let yaw = self.s(p).b1c.wrapping_sub(self.s(p ^ 1).b18).wrapping_add(0x8000);
+        let s = self.s(p);
+        if (7..=0xB).contains(&s.state) || s.state == 0xF {
+            self.bedc0(p, yaw, true)
+        } else if !self.faces_back(p) {
+            self.bedc0(p, yaw, false)
+        } else {
+            !self.bedc0(p, yaw, true)
+        }
+    }
+
+    /// 0x2C0A78: whether `p`'s throw catches the foe mid-move (1: the foe throwing in state 5 or rising (state 0xD
+    /// 0xC3..0xC5), 2: in state 0x10, both before +0x39 2); shortcut: modes [64E2E2] 7 / 0xB with [651318] set
+    /// (not VERSUS) are not ported.
+    fn ground_throw(&self, p: usize) -> u8 {
+        let foe = self.s(p ^ 1);
+        match foe.state {
+            5 if foe.b39 < 2 => 1,
+            0x10 if foe.b39 < 2 => 2,
+            0xD if (0xC3..=0xC5).contains(&foe.action) => 1,
+            _ => 0,
+        }
+    }
+}
+
+impl Ac<'_> {
+    /// 0x2CF568: `p`'s throw lands. shortcut: not ported yet (next)
+    fn throw_lands(&mut self, _p: usize) {}
+
+    /// 0x2CD378: `v` takes the reaction a hit set up. shortcut: not ported yet (next: 0x2CB3B8, 0x2CD198)
+    fn reacts(&mut self, _v: usize) {}
+
+    /// 0x2CCB20: the foe's attack hit `v` this frame (its +0x3E): unless `v` cannot be hit now (0x2CC898), the hit's
+    /// record on the attacker ([64FAE0] attack, [64FAA8] action, [64FAB0] its [64E440], [64FAB8] yaw, [64FC50]
+    /// 0x2C4720), `v`'s [64FB18] (0x2C2A90), and the reaction: its kind (the reaction index +0x45: hit / guard,
+    /// standing / crouching, from behind), its action (the attack record's, 0x2C47E8; low ones lifted off the ground,
+    /// sided by 0x2CE5F0) set up by 0x2CE480; whether one was (+0x3C).
+    fn struck(&mut self, v: usize, g: &Ground) -> bool {
+        let q = v ^ 1;
+        self.me(q).fae8 = 0;
+        self.me(q).fc50 = 0xFF;
+        self.me(v).hit.b3c = 0;
+        if self.s(q).b3e != 1 || !self.hittable(v) {
+            return false;
+        }
+        let at = self.attack(q);
+        let back = self.from_behind(v);
+        let a = self.s(q);
+        let m = self.me(q);
+        (m.fae0, m.faa8, m.fab0, m.fab8) = (at, a.action, a.sc.e440 as u8, a.b18 as u16);
+        let k = self.combo_attack(q);
+        self.me(q).fc50 = k;
+        let fb18 = self.caught(v);
+        self.me(v).fb18 = fb18;
+        self.me(v).x2eb0 = 0;
+        let s = self.s(v);
+        let r = if s.fc60 == 1 || s.b4b == 1 {
+            self.me(v).hit.b45 = if back { 0xB } else { 0xA };
+            let mut r = self.reaction(v);
+            if (0xA..=0xB).contains(&s.state) {
+                let k = if self.test(v, 7) {
+                    match s.sc.fb10 {
+                        1 => 0.75,
+                        2 => 0.625,
+                        _ => 0.5,
+                    }
+                } else {
+                    0.5
+                };
+                let m = self.me(v);
+                (m.x2eb0, m.faf0, m.faf8) = (2, 1, k);
+            } else {
+                let m = self.me(v);
+                match fb18 {
+                    1 => (m.faf8, m.faf0, m.x2eb0) = (0.75, 1, 1),
+                    2 => (m.faf8, m.faf0, m.x2eb0) = (0.625, 1, 1),
+                    _ if s.state == 1 => (m.faf8, m.x2eb0, m.faf0) = (0.5, 3, 1),
+                    _ if m.faf0 == 1 => m.x2eb0 = 2,
+                    _ => (m.faf8, m.faf0, m.x2eb0) = (0.5, 1, 0),
+                }
+            }
+            self.me(v).fc98 = 1;
+            // [64B5D0] / [64B5D4]: low over the floor, the lifting reactions become their grounded ones
+            let low = |a: &Self, h: f32| a.s(v).sk.joints[0][1] <= a.floor(v, g) + h;
+            if (0x15A..0x15C).contains(&r) && low(self, 0.4) {
+                r = match (back, s.b35 != 0) {
+                    (true, true) => 0x15F,
+                    (true, false) => 0x15D,
+                    (false, true) => 0x15E,
+                    (false, false) => 0x15C,
+                };
+                self.me(v).fc98 = 0;
+            } else if (0x180..0x182).contains(&r) && low(self, 0.8) {
+                r = if back { 0x183 } else { 0x182 };
+                self.me(v).fc98 = 0;
+            }
+            r
+        } else {
+            let k = if back && !self.test(v, 5) {
+                Some(match (s.b34 != 0, fb18 != 0) {
+                    (false, true) => 4,
+                    (false, false) => 1,
+                    (true, true) => 9,
+                    (true, false) => 6,
+                })
+            } else if s.b34 == 0 {
+                let neutral = self.neutral_guard(v);
+                if (s.b41 == 1 && !neutral) || s.state == 7 {
+                    Some(2)
+                } else if s.b41 == 2 && !neutral {
+                    Some(if a.b4e < 2 { 0 } else { 7 })
+                } else {
+                    Some(if fb18 != 0 { 3 } else { 0 })
+                }
+            } else if s.b41 == 1 && !self.neutral_guard(v) {
+                (a.b4e >= 2).then_some(2)
+            } else if (s.b41 == 2 && !self.neutral_guard(v)) || s.state == 7 {
+                Some(7)
+            } else {
+                Some(if fb18 != 0 { 8 } else { 5 })
+            };
+            match k {
+                Some(k) => {
+                    self.me(v).hit.b45 = k;
+                    self.reaction(v)
+                }
+                None => NONE,
+            }
+        };
+        if r != NONE {
+            let r = self.sided(r, v);
+            self.set_up(r, v);
+        }
+        self.s(v).hit.b3c == 1
+    }
+
+    /// 0x2CC898: whether `v` can be hit now (not down, not held, not rising, not behind the attacker (0x2C48B0), ...;
+    /// some cases clear `v`'s [64E438]).
+    fn hittable(&mut self, v: usize) -> bool {
+        let q = v ^ 1;
+        let (s, a) = (self.s(v), self.s(q));
+        let st = s.state;
+        if (0xA..=0xB).contains(&st) && s.b4b == 1 || st == 0xC || st == 0xF || s.fb60 == 1 || (s.fb90 == 1 && s.fbb0 == 1) {
+            return false;
+        }
+        if st == 0xD && (0x40..0x68).contains(&s.action) || st == 0x10 && s.fb78 == 1 && s.b39 == 0 {
+            return false;
+        }
+        let clear = |a: &mut Self| {
+            a.me(v).sc.e438 = 0;
+            false
+        };
+        if st == 3 && s.fb78 == 1 && s.b39 == 0 {
+            return clear(self);
+        }
+        if (1..=2).contains(&st) && s.b42 == 1 && a.b4e == 3 {
+            return false;
+        }
+        if st == 0xD && (0xB1..0xBB).contains(&s.action) || self.behind(q) || self.f.fc80 == 1 {
+            return false;
+        }
+        if s.chr == 7 && st == 0xD && s.action == 0xF5 && a.b4e == 2 {
+            return clear(self);
+        }
+        if a.chr == 0x11 && a.state == 3 && ((0xE8..0xF2).contains(&a.action) || (0x111..0x11B).contains(&a.action)) && st == 9 {
+            return clear(self);
+        }
+        a.b5d != 1 || a.b5e < 0x1E
+    }
+
+    /// 0x2C48B0: the foe is behind `p` (the way from `p`'s place 0x531B80 to the foe's more than a quarter turn off
+    /// `p`'s yaw 0x2BE8D8).
+    fn behind(&self, p: usize) -> bool {
+        let (a, b) = (self.s(p).place[0], self.s(p ^ 1).place[0]);
+        let way = u32::from(atan2(b[0] - a[0], b[2] - a[2]));
+        (self.yaw(p).wrapping_add(0x4000).wrapping_sub(way).wrapping_add(0x4000) & 0xFFFF) > 0x8000
+    }
+
+    /// 0x2C0578: `v` hit from behind (0x2BED70 kind 0 in neutral without [64FC60], else kind 1).
+    fn from_behind(&mut self, v: usize) -> bool {
+        let s = self.s(v);
+        let yaw = s.b1c.wrapping_sub(self.s(v ^ 1).b18).wrapping_add(0x8000);
+        self.bedc0(v, yaw, !(s.state == 0 && s.fc60 == 0))
+    }
+
+    /// 0x2C4868: `v` in neutral on action 4 or 0x11.
+    fn neutral_guard(&self, v: usize) -> bool {
+        let s = self.s(v);
+        s.state == 0 && (s.action == 4 || s.action == 0x11)
+    }
+
+    /// 0x2C4720: with test 9 the attack index of the action after the attacker's (its bin's record + 1), when that
+    /// attack's byte 0x1A (the level) & 3 is 2 (mid) or the foe is standing in neutral (0x2C46E8); else 0xFF.
+    fn combo_attack(&self, q: usize) -> u8 {
+        if !self.test(q, 9) {
+            return 0xFF;
+        }
+        let s = self.s(q);
+        let bin = self.own_or_thrower(q);
+        let k = self.record(bin, s.action.wrapping_add(1))[3] as u8;
+        let level = self.bin(q).attacks.get(usize::from(k)).map_or(0, |r| r.level);
+        let foe = self.s(q ^ 1);
+        if level & 3 == 2 || (foe.b4b == 0 && foe.b34 == 0) {
+            k
+        } else {
+            0xFF
+        }
+    }
+
+    /// 0x2C2A90: how `v` was caught ([64FB18]): 1 throwing / rising / guarding in neutral, 2 early in a move, 3 hit,
+    /// 4 from behind, 1 on actions 0x39..0x3F of state 1; shortcut: modes [64E2E2] 7 / 0xB with [651318] are not ported.
+    fn caught(&mut self, v: usize) -> u8 {
+        let s = self.s(v);
+        let st = s.state;
+        if st == 0x10 || (s.b4b == 3 && s.fc60 == 0) {
+            return 1;
+        }
+        if (2..=3).contains(&st) && s.b39 < 2 {
+            return 2;
+        }
+        if st == 8 || s.fb58 == 1 {
+            return 3;
+        }
+        if st == 0xD && self.attack(v) == 2 || s.fc08 == 1 {
+            return 2;
+        }
+        if st == 0xD && (0xC3..=0xC5).contains(&s.action) || self.neutral_guard(v) {
+            return 1;
+        }
+        if self.from_behind(v) {
+            return 4;
+        }
+        u8::from(st == 1 && (0x39..=0x3F).contains(&s.action))
+    }
+
+    /// 0x2C47E8: the reaction action of `v`'s kind (+0x45) in the attacker's attack record.
+    fn reaction(&self, v: usize) -> u16 {
+        let q = v ^ 1;
+        let Some(r) = self.bin(q).attacks.get(usize::from(self.attack(q))) else { return 0 };
+        match self.s(v).hit.b45 {
+            k @ 0..=9 => r.react[usize::from(k)] as u16,
+            10 => r.r14,
+            11 => r.r16,
+            _ => 0,
+        }
+    }
+
+    /// 0x2CE5F0: the reaction `a` sided for `v`: the pending +0x3A (`v`'s, flipped with [652E78]); actions from 0x150
+    /// with a record's +8 take the attacker's +0x38 into it, lower ones become their mirror (+ 1) by it.
+    fn sided(&mut self, a: u16, v: usize) -> u16 {
+        let q = v ^ 1;
+        let s = self.s(v);
+        let b3a = if s.x2e78 == 1 { s.b3a ^ 1 } else { s.b3a };
+        self.me(v).hit.b3a = b3a;
+        let b38 = self.s(q).b38;
+        if a >= 0x150 {
+            let bin = if a < 0x25D { v } else { q };
+            if self.record16(bin, a)[8..12] == [0; 4] || b38 == 0 {
+                return a;
+            }
+        } else if b38 == 0 {
+            return a;
+        }
+        let m = b38 == if self.s(q).sc.e440 == 1 { 1 } else { 2 };
+        if a >= 0x150 {
+            self.me(v).hit.b3a = i8::from(!m);
+            return a;
+        }
+        let side = if matches!(s.hit.b45, 1 | 4 | 6 | 9) { m == (b3a == 0) } else { m == (b3a == 1) };
+        a + u16::from(side)
+    }
+
+    /// 0x2CE480: `v`'s reaction set up as `a`: +0x32 (from 0x25D the attacker's), its state (0x2BDAA0), +0x3C 1, its yaw
+    /// (0x2CDFD0; from behind for the kinds 1 / 4 / 6 / 9 / 0xB), +0x4B 3 and +0x46 1 when its record's byte 0xC is not
+    /// 0xFF (0x2C0548).
+    fn set_up(&mut self, a: u16, v: usize) {
+        let b32 = u8::from(a >= 0x25D);
+        let bin = if a < 0x25D { v } else { v ^ 1 };
+        let r = self.record16(bin, a);
+        let h = &mut self.me(v).hit;
+        (h.b32, h.next, h.action, h.state, h.b3c) = (b32, NONE, a, r[3], 1);
+        let behind = matches!(h.b45, 1 | 4 | 6 | 9 | 0xB);
+        let yaw = self.reaction_yaw(v, behind);
+        let h = &mut self.me(v).hit;
+        h.b14 = yaw;
+        (h.b4b, h.b46) = if r[0xC] != 0xFF { (3, 1) } else { (0, 0) };
+    }
+
+    /// 0x2CDFD0: the yaw of `v`'s reaction: the attacker's +0x18 (or the camera's way [64E460] when its attack's byte
+    /// 0x22 is set) turned by the reaction record's +8 (mirrored by the attacker's +0x3A), half a turn more unless
+    /// `behind` (player 0 by the camera's way: the other way round).
+    fn reaction_yaw(&self, v: usize, behind: bool) -> u32 {
+        let q = v ^ 1;
+        let h = self.s(v).hit;
+        let r = self.record16(if h.b32 == 1 { q } else { v }, h.action);
+        let mut turn = u32::from_le_bytes([r[8], r[9], r[10], r[11]]);
+        let a = self.s(q);
+        if a.b3a == 1 {
+            turn = turn.wrapping_neg();
+        }
+        let cam = self.bin(q).attacks.get(usize::from(self.attack(q))).is_some_and(|r| r.r1e[4] != 0);
+        let (base, half) = if !cam { (a.b18, !behind) } else if v != 0 { (u32::from(self.f.e460), !behind) } else { (u32::from(self.f.e460), behind) };
+        base.wrapping_add(turn).wrapping_sub(if half { 0x8000 } else { 0 }) & 0xFFFF
+    }
+
+    /// 0x2A0328: the floor under `p`: [64F490] on a raised part (+0x4C, [64FBB0] by [64E312], [64FBD8]), else the
+    /// ground's height at its place (0x305668).
+    fn floor(&self, p: usize, g: &Ground) -> f32 {
+        let s = self.s(p);
+        let raised = s.b4c == 0 && ((self.f.e312 == 0 && s.fbb0 == 1) || (self.f.e312 == 1 && s.fbb0 != 2));
+        if raised || s.fbd8 == 1 {
+            s.f490
+        } else {
+            g.height(s.pos[0], s.pos[2])
+        }
+    }
+}
+
+/// 0x2C16B8: state 0xD on actions 0xB1..0xBA (Kasumi's 0x18B / 0x18C): rising.
+fn rising(state: u8, action: u16, chr: u8) -> bool {
+    state == 0xD && ((0xB1..0xBB).contains(&action) || (chr == 5 && (0x18B..0x18D).contains(&action)))
+}

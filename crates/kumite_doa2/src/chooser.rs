@@ -217,6 +217,34 @@ impl Tables {
     }
 }
 
+/// The executable's tables the hits read (common.json "hits"; crate::action::hits).
+#[derive(Debug, Default)]
+pub struct HitTables {
+    /// 0x5AC138: (character, move, frames) after which a move may be thrown (0x2C5EA8)
+    pub late: Vec<(u8, u16, u8)>,
+    /// 0x5AC120: (character, move) throws whose foe may be thrown back (0x2C5E28)
+    pub throws: Vec<(u8, u16)>,
+    /// 0x5AC460: per character the actions its throws catch in states 0xA / 0xB (0x2C5930)
+    pub thrown: Vec<Vec<u16>>,
+    /// 0x5AE4C0: a throw's kind on a downed foe by where it stands (0x2C1258)
+    pub down_kinds: Vec<u16>,
+    /// f64 [634990] / [634998]: a throw's range scale on a foe in state 5 / down in front (0x2CEFF0)
+    pub range_scale: [f64; 2],
+}
+
+impl HitTables {
+    fn from_json(v: &Value) -> Option<HitTables> {
+        let n = |x: &Value| x.as_u64();
+        Some(HitTables {
+            late: v["late"].as_array()?.iter().map(|e| Some((u8::try_from(n(&e[0])?).ok()?, u16::try_from(n(&e[1])?).ok()?, u8::try_from(n(&e[2])?).ok()?))).collect::<Option<_>>()?,
+            throws: v["throws"].as_array()?.iter().map(|e| Some((u8::try_from(n(&e[0])?).ok()?, u16::try_from(n(&e[1])?).ok()?))).collect::<Option<_>>()?,
+            thrown: v["thrown"].as_array()?.iter().map(u16s).collect::<Option<_>>()?,
+            down_kinds: u16s(&v["down_kinds"])?,
+            range_scale: [v["range_scale"][0].as_f64()?, v["range_scale"][1].as_f64()?],
+        })
+    }
+}
+
 /// The executable's tables (the pack's `gameplay/common.json`: "commands", "input", "fight").
 #[derive(Debug, Default)]
 pub struct Common {
@@ -238,6 +266,7 @@ pub struct Common {
     /// 0x3B5280: the wake-up actions by direction (x8), +0x35 (x4) and +0x37 (0x2032E8)
     pub wake_ups: Vec<u16>,
     pub fight: Tables,
+    pub hits: HitTables,
     /// bin/anime_cm.bin's scripts (the moves >= 0x2000)
     pub scripts: Vec<Vec<i16>>,
     pub script: ScriptTables,
@@ -348,6 +377,7 @@ impl Common {
             foe_moves: by_chr(&i["foe_moves_by_character"])?,
             wake_ups: u16s(&i["wake_ups"])?,
             fight: Tables::from_json(&v["fight"])?,
+            hits: HitTables::from_json(&v["hits"])?,
             scripts: scripts(&v["scripts"])?,
             script: ScriptTables::from_json(&v["script"])?,
             bones: v["skeleton"]["offsets"].as_array()?.iter().map(|o| if o.is_null() { Some([[0.0; 3]; 23]) } else { float_lists(o)?.try_into().ok() }).collect::<Option<_>>()?,

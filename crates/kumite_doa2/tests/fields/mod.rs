@@ -258,13 +258,32 @@ impl Ram {
             let half = u32::from(s.b61 & 0xFE) ^ 2;
             (s.e350, s.x12d0) = (self.u16(0x64E350 + 4 * p + half), self.u16(0x4912D0 + 10 * p + half) as i16);
             let r = 0x4FADC8 + 0x30 * p;
-            (s.h00, s.h16, s.h24, s.h28, s.h29, s.h2c) = (self.u8(r), self.u16(r + 0x16), self.u32(r + 0x24), self.u8(r + 0x28), self.u8(r + 0x29), self.u8(r + 0x2C));
+            (s.h00, s.h16, s.h24, s.h28, s.h29, s.h2a, s.h2c) = (self.u8(r), self.u16(r + 0x16), f32::from_bits(self.u32(r + 0x24)), self.u8(r + 0x28), self.u8(r + 0x29), self.u8(r + 0x2A), self.u8(r + 0x2C));
+            (s.fc08, s.fb00, s.fb98, s.x2ec8, s.x2ed0, s.x2ed8, s.x2ee0) = (w(0x64FC08), w(0x64FB00), w(0x64FB98), w(0x652EC8), w(0x652ED0), h(0x652ED8), h(0x652EE0));
+            s.place = [0, 0x10].map(|o| fl(0x531B80 + 0x20 * p + o));
+            (s.b4c, s.b5e, s.fbd8, s.f490, s.fab0, s.fab8, s.faf8, s.x2eb0) =
+                (self.u8(b + 0x4C), self.u8(b + 0x5E), w(0x64FBD8), f32::from_bits(self.u32(0x64F490 + 4 * p)), w(0x64FAB0), h(0x64FAB8), f32::from_bits(self.u32(0x64FAF8 + 4 * p)), w(0x652EB0));
+            let c = 0x5AE670 + 0x68 * p;
+            s.hit = kumite_doa2::commands::Hit {
+                b14: self.u32(c + 0x14),
+                action: self.u16(c + 0x2E),
+                next: self.u16(c + 0x30),
+                b32: self.u8(c + 0x32),
+                state: self.u8(c + 0x33),
+                b36: self.u8(c + 0x36),
+                b3a: self.u8(c + 0x3A) as i8,
+                b3c: self.u8(c + 0x3C),
+                b45: self.u8(c + 0x45),
+                b46: self.u8(c + 0x46),
+                b4b: self.u8(c + 0x4B),
+            };
         }
         (f.fa70, f.x2eb2, f.e4d5, f.e5a9, f.ef5c, f.rng) = (self.u16(0x64FA70), self.u8(0x652EB2), self.u8(0x64E4D5), self.u8(0x64E5A9), self.u32(0x64EF5C), self.u32(0x64F9E8));
         (f.e45c, f.fd08, f.e460) = (f32::from_bits(self.u32(0x64E45C)), f32::from_bits(self.u32(0x64FD08)), self.u16(0x64E460));
         for (i, e) in f.e51.iter_mut().enumerate() {
             *e = self.u16(0x64E510 + 2 * i as u32);
         }
+        (f.fca2, f.fc80) = (self.u8(0x64FCA2), self.u32(0x64FC80));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
