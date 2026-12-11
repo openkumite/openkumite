@@ -2292,7 +2292,7 @@ fn lagrange(y: [f32; 4], x1: f32, x2: f32, t: f32) -> f32 {
 }
 
 /// A point track's op (0x446458): 1 a point, 2 an eased move, 3 a curve through four points, 5 an eased move to a point from where it is now, 8 a wait. shortcut: the others are
-/// stepped over; [64E3C8], [64E54D] 9.., a mirrored start, no matrix, [64FCB0] are not ported.
+/// stepped over; [64E3C8], [64E54D] 9.., [64FCB0] are not ported.
 fn track_op(f: &mut Fight, c: &Common, i: usize) {
     let d = &c.camera;
     let k = &mut f.cam;
@@ -2312,12 +2312,14 @@ fn track_op(f: &mut Fight, c: &Common, i: usize) {
         }
         5 => {
             let at = if i == 0 { k.cur.target } else { k.cur.eye };
-            let m = k.mat(k.tracks[i].mat);
+            let (m, mirrored) = (k.mat(k.tracks[i].mat), k.x734 == 1);
             let t = &mut k.tracks[i];
             (t.kind, t.total, t.step, t.sub, t.ease) = (2, (d.u32(pc + 4) as i32).wrapping_add(1), 1, 0, d.u32(pc + 8) as i32);
-            if let Some(m) = m {
-                let s = inverse(&m).apply(at, 1.0);
-                t.start = [s[0], s[1], s[2], 1.0];
+            // 0x229B88: the point now in the matrix's space (none: as it is), x flipped when mirrored (+0x734 1)
+            let s = m.map_or([at[0], at[1], at[2], 1.0], |m| inverse(&m).apply(at, 1.0));
+            t.start = [s[0], s[1], s[2], 1.0];
+            if mirrored {
+                t.start[0] = 0.0 - t.start[0];
             }
             t.end = [d.f32(pc + 0xC), d.f32(pc + 0x10), d.f32(pc + 0x14), 1.0];
         }
