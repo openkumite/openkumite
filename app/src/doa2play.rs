@@ -3,8 +3,10 @@
 //! fight's own bones and camera, 16:9 (the game's vertical field of view kept: Hor+). In a window: the fighter and
 //! stage select, the fight, a minimal HUD (health, timer, rounds won). Headless (`--frames N` with `--shot F.png`,
 //! `--hash-log N` and / or `--video F.mp4`): matches one after another with both sides the dummy.
-//! shortcut: no CPU (the opponent is a seeded random-pad dummy), no sound, no menus of the game's own; upgrade: the
-//! game's AI code, menu.json, the sound banks (doa2core PLAN.md phase 7).
+//! Sound (audio/sound.json): the sounds the move scripts ask for (the queue 0x531870, equal to the game's per frame),
+//! the announcer by the messages [64E4F1] / [64E4F3] the round sets, the VS music by the game's rotation.
+//! shortcut: no CPU (the opponent is a seeded random-pad dummy), no menus of the game's own, the sounds' pans
+//! (0x2B0B18) and stage sounds (stage banks, danger zones) not played; upgrade: the game's AI code, menu.json.
 
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
@@ -12,6 +14,7 @@ use kumite_assets::{Character, Stage};
 use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::commands::Fight;
 use kumite_doa2::ground::Ground;
+use kumite_game::sound::{Sound, Track};
 use kumite_render::{Camera, Renderer, SkinnedModel};
 use serde_json::Value;
 use std::path::Path;
@@ -107,6 +110,80 @@ impl Dummy {
     }
 }
 
+/// What a VS fight plays: the converter's audio/sound.json (FORMATS.md "Sound"); without it the fight is silent.
+pub struct Sounds {
+    dir: std::path::PathBuf,
+    j: Value,
+}
+
+impl Sounds {
+    pub fn load(root: &Path) -> Option<Sounds> {
+        let dir = root.join("audio");
+        match kumite_fs::read(&dir.join("sound.json")).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?)) {
+            Ok(j) => Some(Sounds { dir, j }),
+            Err(e) => {
+                log::warn!("DOA2 sound: {e:#}");
+                None
+            }
+        }
+    }
+
+    fn sound(&self, file: &Value, volume: f64, speed: f64) -> Option<Sound> {
+        Some(Sound { file: self.dir.join(file.as_str()?), volume: volume as f32, speed: speed as f32, voice: None, loop_at: None })
+    }
+
+    /// A streamed sound by its ROM_00.BIN file index (0x2B23A8 / 0x2B2410).
+    fn file(&self, index: u32) -> Option<Sound> {
+        self.sound(&self.j["files"][index.to_string()], 1.0, 1.0)
+    }
+
+    /// Sound `id` (0x2B0928 / 0x2B0A88) in a fight of characters `chr`: 0x8000 + k the English stream k; below 0x37
+    /// fight_se1's note id + 12, below 0x1000 fight_se2's; else the bank whose sound id is id & 0xFF00 (a fighter's
+    /// voices; the stage's are not exported), note (id + 12) & 0x7F.
+    pub fn of(&self, id: u32, chr: [u8; 2]) -> Vec<Sound> {
+        if id >= 0x8000 {
+            let index = self.j["streams"][(id & 0x7FFF) as usize].as_u64();
+            return index.and_then(|i| self.file(i as u32)).into_iter().collect();
+        }
+        let bank = match id {
+            0..0x37 => Some("fight_se1"),
+            0x37..0x1000 => Some("fight_se2"),
+            _ => chr.iter().map(|c| &self.j["voices"][c.to_string()]).find(|v| v["id"].as_u64() == Some(u64::from(id & 0xFF00))).and_then(|v| v["bank"].as_str()),
+        };
+        let Some(bank) = bank else { return Vec::new() };
+        let layers = self.j["banks"][bank][((id + 12) & 0x7F).to_string()].as_array().cloned().unwrap_or_default();
+        layers.iter().filter_map(|l| self.sound(&l["file"], l["gain"].as_f64()?, l["speed"].as_f64()?)).collect()
+    }
+
+    /// The music of the `n`th VS match: [64E32A] steps through 0x4F0E28's 12 characters, each one's track 0x4F08C8
+    /// (0x276658 with [64E4E0] 1: VS).
+    pub fn music(&self, n: u32) -> Option<Track> {
+        let chr = self.j["vs_bgm"][(n % 12) as usize].as_u64()?;
+        let bgm = self.j["bgm_of_chr"][chr as usize].as_u64()?;
+        let stem = self.j["bgm"][bgm as usize].as_str()?;
+        Some(Track::plain(&self.dir.join(format!("music/{stem}.flac")), true))
+    }
+}
+
+/// The announcer's file (ROM_00.BIN index, sound/sys/) when the round shows message [64E4F3] (0x2D52B4.., 0x2D5430:
+/// K.O., time over, double K.O., the perfect ones) or [64E4F1] (0x270238: GET READY, FIGHT; 0x269564: WINNER).
+fn announced(e4f1: u8, e4f3: u8, was: (u8, u8)) -> Option<u32> {
+    let by_e4f3 = match e4f3 {
+        5 => Some(0x507),
+        7 => Some(0x508),
+        0xC => Some(0x500),
+        0xE => Some(0x505),
+        0xF => Some(0x506),
+        _ => None,
+    };
+    let by_e4f1 = match e4f1 {
+        4 => Some(0x50B),
+        8 => Some(0x509),
+        _ => None,
+    };
+    by_e4f3.filter(|_| e4f3 != was.1).or(by_e4f1.filter(|_| e4f1 != was.0))
+}
+
 /// A match: the fight and what draws it.
 pub struct Bout {
     d: [Fighter; 2],
@@ -124,6 +201,9 @@ pub struct Bout {
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
     clock: i32,
     pub names: [&'static str; 2],
+    sounds: Option<Sounds>,
+    /// [64E4F1] / [64E4F3] the frame before (the announcer speaks on a change)
+    said: (u8, u8),
 }
 
 impl Bout {
@@ -159,7 +239,7 @@ impl Bout {
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number == 9);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, names: who.map(|w| w.3) })
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, names: who.map(|w| w.3), sounds: Sounds::load(root), said: (0xFF, 0xFF) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -180,6 +260,21 @@ impl Bout {
             }
         }
         self.chains_on = true;
+    }
+
+    /// What the last frame made heard: both sides' sounds queued (0x29CA40, at most 4 each), the announcer.
+    pub fn heard(&mut self) -> Vec<Sound> {
+        let Some(s) = &self.sounds else { return Vec::new() };
+        let chr = [self.f.sides[0].chr, self.f.sides[1].chr];
+        let mut v: Vec<Sound> = self.f.sides.iter().flat_map(|d| d.sc.sounds.iter().take(d.sc.sn as usize).flat_map(|&id| s.of(id, chr))).collect();
+        v.extend(announced(self.f.e4f1, self.f.e4f3, self.said).and_then(|i| s.file(i)));
+        self.said = (self.f.e4f1, self.f.e4f3);
+        v
+    }
+
+    /// The music of this match, the `n`th of the session.
+    pub fn music(&self, n: u32) -> Option<Track> {
+        self.sounds.as_ref()?.music(n)
     }
 
     /// The match is over: its end's menu (0x26E6B8) is up.
@@ -282,15 +377,27 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let mut r = Renderer::headless(size.0, size.1)?;
     let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
     let mut video = arg(args, "--video").map(|v| crate::video::Writer::new(Path::new(&v), size.0, size.1)).transpose()?;
+    // (a video's sound: what plays noted by step and mixed at the end)
+    let mut audio = video.is_some().then(crate::audio::Audio::capture);
     let (mut n, mut step) = (0u32, 0u64);
     while step < frames {
         let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n))?;
         log::info!("DOA2 match {}: {} vs {} on {}", n + 1, bout.names[0], bout.names[1], ch.stages[pick.stage]);
         let mut dummies = [Dummy::new(dummy_seed(n, 0), 20), Dummy::new(dummy_seed(n, 1), 40)];
+        if let Some(a) = audio.as_mut() {
+            a.music(bout.music(n).as_ref());
+        }
         // (a second after the match's end, the next)
         let mut after = 0;
         while step < frames && after < 60 {
             bout.step([dummies[0].pad(), dummies[1].pad()]);
+            let heard = bout.heard();
+            if let Some(a) = audio.as_mut() {
+                if let Some(c) = a.capture.as_mut() {
+                    c.step = step;
+                }
+                heard.iter().for_each(|s| a.sound(s));
+            }
             step += 1;
             after += u32::from(bout.over());
             if hash_every.is_some_and(|n| step.is_multiple_of(n)) {
@@ -321,7 +428,8 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
         pick.stage = (pick.stage + 7) % ch.stages.len();
     }
     if let Some(v) = video {
-        v.finish(&[])?;
+        let a = audio.as_ref().and_then(|a| a.capture.as_ref().map(|c| crate::video::mix(&c.events, step, a.music_volume))).unwrap_or_default();
+        v.finish(&a)?;
     }
     Ok(())
 }
@@ -365,6 +473,9 @@ mod window {
         steps: u64,
         pub message: Option<String>,
         error: Option<anyhow::Error>,
+        audio: Option<crate::audio::Audio>,
+        /// The VS matches started (the music's rotation).
+        matches: u32,
     }
 
     impl Play {
@@ -394,6 +505,8 @@ mod window {
                 steps: 0,
                 message,
                 error: None,
+                audio: crate::audio::Audio::new(),
+                matches: 0,
             }
         }
 
@@ -416,6 +529,10 @@ mod window {
             let seed = self.frames.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
             match Bout::load(r, &self.root, ch, self.pick, seed) {
                 Ok(b) => {
+                    if let Some(a) = self.audio.as_mut() {
+                        a.music(b.music(self.matches).as_ref());
+                    }
+                    self.matches += 1;
                     (self.bout, self.message, self.dummy) = (Some(b), None, Dummy::new(seed, 40));
                     (self.clock, self.steps) = (web_time::Instant::now(), 0);
                 }
@@ -498,12 +615,20 @@ mod window {
                     let p1 = side(0);
                     if let Some(b) = self.bout.as_mut() {
                         b.step([p1, p2]);
+                        let heard = b.heard();
+                        if let Some(a) = self.audio.as_mut() {
+                            heard.iter().for_each(|s| a.sound(s));
+                        }
                     }
                     self.steps += 1;
                 }
                 if self.bout.as_ref().is_some_and(Bout::over) {
                     self.bout = None;
                 }
+            }
+            // (no fight, by its end or Escape / Back: no music)
+            if let Some(a) = self.audio.as_mut().filter(|_| self.bout.is_none()) {
+                a.music(None);
             }
             if self.renderer.is_none() || self.egui.is_none() {
                 return;
