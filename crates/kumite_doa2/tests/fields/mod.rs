@@ -586,6 +586,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             ([fl(a), fl(a + 4), fl(a + 8)], r.u32(a + 0x10) as i32, r.u32(a + 0x14) as i32, r.u32(a + 0x18) as i32)
         });
         s.wait = r.u16(0x652FD8) as i16;
+        s.held = [r.u8(0x652FD0) != 0, r.u8(0x652FD1) != 0];
     }
     if f.e2e0 == 37 {
         let (h, w, fl) = (|a: u32| r.u16(a) as i16, |a: u32| r.u32(a) as i32, |a: u32| f32::from_bits(r.u32(a)));

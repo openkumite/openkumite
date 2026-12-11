@@ -475,8 +475,17 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
         // 0x30FE80's 0x3103C8 (with [64E4DF]). shortcut: its skips with [64E4DF] 2 / [64E4F4] 1 and in replays
         // ([64EF60], [64E35B] 0x2B / 0x1B / 0x29) are not ported
         0 => {
-            // 0x30FE50: [64E4E1] newly 0 or 3 (the round, the replay) loads the puffs again (0x310268)
-            if f.e4e1 != f.x081d && matches!(f.e4e1, 0 | 3) {
+            // 0x30FE50: [64E4E1] newly 0 or 3 (the round, the replay) loads the puffs again (0x310268); in phase 4 so
+            // does a side's 0x2C76E8 changing (with +0x53; [652FD0 + p], 0 out of phase 4)
+            let mut load = f.e4e1 != f.x081d && matches!(f.e4e1, 0 | 3);
+            for p in 0..2 {
+                let held = f.e4e1 == 4 && f.sides[p].b53 != 0 && crate::skeleton::story_hold(f, p);
+                if f.e4e1 == 4 && f.sides[p].b53 != 0 && held != f.s0.held[p] {
+                    load = true;
+                }
+                f.s0.held[p] = held;
+            }
+            if load {
                 // (the puffs' places, the list and the puffers' places and counts kept)
                 let s = f.s0;
                 f.s0 = Puffs { puff: s.puff.map(|p| Puff { used: 0, ..p }), last: -1, feet: [[0; 5]; 2], puffer: s.puffer.map(|u| (u.0, 0x78, u.2, 0)), wait: 0, ..s };
@@ -777,7 +786,7 @@ pub struct Puff {
 /// Stage 0's puffs: the 64, the list of those in use 0x66F1B0 (slots; [66F2B0] the last's place, -1 none), the
 /// fighters' feet's waits 0x66F2B8 (5 a side, 0x14 apart), the 4 puffers 0x66F2E0 (0x20 apart: +0 / +4 / +8 the place,
 /// +0x10 the frames to the next turn on / off, +0x14 to the next puff, +0x18 on) and [652FD8] the frames to the next
-/// puff ahead of the camera.
+/// puff ahead of the camera. `held`: [652FD0 + p] the side's 0x2C76E8 in the last frame of phase 4.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Puffs {
     pub puff: [Puff; 64],
@@ -786,12 +795,13 @@ pub struct Puffs {
     pub feet: [[i32; 5]; 2],
     pub puffer: [([f32; 3], i32, i32, i32); 4],
     pub wait: i16,
+    pub held: [bool; 2],
 }
 
 impl Default for Puffs {
     /// 0x310268 (the stage's load): none in use, the puffers off for 120 frames.
     fn default() -> Puffs {
-        Puffs { puff: [Puff::default(); 64], list: [0; 64], last: -1, feet: [[0; 5]; 2], puffer: [([0.0; 3], 0x78, 0, 0); 4], wait: 0 }
+        Puffs { puff: [Puff::default(); 64], list: [0; 64], last: -1, feet: [[0; 5]; 2], puffer: [([0.0; 3], 0x78, 0, 0); 4], wait: 0, held: [false; 2] }
     }
 }
 
