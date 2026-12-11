@@ -1149,9 +1149,34 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
             ([[l, top], [r, top], [l, bot], [brx, bot]], [[full, 0.0], [full - a3, 0.0], [full, h16], [bru, h16]])
         }
     };
+    // (a bar's frame, the part of the picture between u `top` on its top row and `bot` on its bottom, placed as the
+    // picture centred at x16 moved by `c16`'s side: the frames' inner ends close round the timer)
+    let frame = |flags: u32, x16: f32, y16: f32, c16: f32, top: [f32; 2], bot: [f32; 2]| {
+        let Some((tex, [w, ht])) = pic("atlas", 1) else { return };
+        let (hx, hy) = ((w * 16.0 - 8.0) / 2.0, (ht * 16.0 - 8.0) / 2.0);
+        let r = rect_at(c16, [x16 - hx, y16 - hy, x16 + hx, y16 + hy]);
+        let mut m = Mesh::with_texture(tex.id());
+        for (u, y) in [(top[0], 0.0), (top[1], 0.0), (bot[0], 1.0), (bot[1], 1.0)] {
+            let u = u / w;
+            let x = if flags & 8 != 0 { 1.0 - u } else { u };
+            m.vertices.push(Vertex { pos: Pos2::new(r.left() + x * r.width(), r.top() + y * r.height()), uv: Pos2::new(u, y), color: tint(flags, 1.0) });
+        }
+        m.indices.extend([0, 1, 2, 1, 3, 2]);
+        painter.add(m);
+    };
+    // (the frames' cut between the bar and the timer's end, x 242.6 of 304 on the top row to 282.6 on the bottom)
+    const CUT: [f32; 2] = [242.6, 282.6];
     sprite(pic("atlas", 5), 1, 5152.0, 544.0);
-    sprite(pic("atlas", 1), 2, 2736.0, 560.0);
-    sprite(pic("atlas", 1), 0xA, 7456.0, 560.0);
+    for (flags, x16) in [(2, 2736.0), (0xA, 7456.0)] {
+        if v.wide > 0.0 {
+            // (the wide HUD: the bar's part out with its bar, the timer's end kept round the timer)
+            let w = pic("atlas", 1).map_or(304.0, |p| p.1[0]);
+            frame(flags, x16, 560.0, x16, [0.0, CUT[0]], [0.0, CUT[1]]);
+            frame(flags, x16, 560.0, 5152.0, [CUT[0], w], [CUT[1], w]);
+        } else {
+            sprite(pic("atlas", 1), flags, x16, 560.0);
+        }
+    }
     // (0x1F0B30: in practice, mode 7, or ROUND TIME's infinity: cells 10 and 11, the infinity, 16 right of the digits and
     // 448 apart)
     if h.practice || h.clock > 100 * 60 {
@@ -1169,19 +1194,9 @@ pub fn t4(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::Path, 
     let second = h.brawl.as_ref().map(|b| (b.health, b.plates, b.wins, ROW_DY));
     for (health, plates, wins, dy) in std::iter::once((h.health, plates, Some(h.wins), 0.0)).chain(second) {
         if dy > 0.0 {
-            // (the bars' frames, then their backs, as the first row's; the frames without their ends round the timer,
-            // the picture cut along the gap between them, x 242.6 of 304 on its top row to 282.6 on its bottom)
+            // (the bars' frames, then their backs, as the first row's; the frames without their ends round the timer)
             for (flags, x16) in [(2, 2736.0), (0xA, 7456.0)] {
-                let Some((tex, [w, ht])) = pic("atlas", 1) else { break };
-                let (hx, hy, y16) = ((w * 16.0 - 8.0) / 2.0, (ht * 16.0 - 8.0) / 2.0, 560.0 + dy * 16.0);
-                let r = rect_at(x16, [x16 - hx, y16 - hy, x16 + hx, y16 + hy]);
-                let mut m = Mesh::with_texture(tex.id());
-                for (u, y) in [(0.0, 0.0), (242.6 / w, 0.0), (0.0, 1.0), (282.6 / w, 1.0)] {
-                    let x = if flags & 8 != 0 { 1.0 - u } else { u };
-                    m.vertices.push(Vertex { pos: Pos2::new(r.left() + x * r.width(), r.top() + y * r.height()), uv: Pos2::new(u, y), color: tint(flags, 1.0) });
-                }
-                m.indices.extend([0, 1, 2, 1, 3, 2]);
-                painter.add(m);
+                frame(flags, x16, 560.0 + dy * 16.0, x16, [0.0, CUT[0]], [0.0, CUT[1]]);
             }
             sprite(back.clone(), 1, 2480.0, 576.0 + dy * 16.0);
             sprite(back.clone(), 9, 7712.0, 576.0 + dy * 16.0);
