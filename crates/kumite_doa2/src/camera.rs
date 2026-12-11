@@ -693,15 +693,70 @@ fn round_start(f: &mut Fight, g: &Ground) {
     k.set_up(f.e4e0, f.e2e0);
     k.request(1, None);
     k.x7cf = 1;
-    // 0x22AAF8: the two places 0x2217E0's distance (3.5 at least) across the fighters' middle
-    let (a, b) = (f.sides[0].pos, f.sides[1].pos);
+    let (one, two) = across(g, f.sides[0].pos, f.sides[1].pos);
+    let (one, two) = (near(g, one[0], one[1]), near(g, two[0], two[1]));
+    let side = one.dist < 1.0 && wall(two.kind) && one.dist < two.dist;
+    (k.x7db, k.x7dc) = (u8::from(side), u8::from(side));
+}
+
+/// 0x22AAF8: the two places (x, z) 0x2217E0's distance (3.5 at least) across the fighters' middle, the first side's
+/// first.
+fn across(g: &Ground, a: [f32; 3], b: [f32; 3]) -> ([f32; 2], [f32; 2]) {
     let mid = [(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5];
     let way = (i32::from(atan2(-(b[2] - a[2]), b[0] - a[0])) - 0x4000) & 0xFFFF;
     let r = distance(g, [a, b], 0, 3.5, f32::from_bits(0x3F1E_9D93));
     let (dx, dz) = (r * cos16(way), 0.0 - r * sin16(way));
-    let (one, two) = (near(g, mid[0] + dx, mid[1] + dz), near(g, mid[0] - dx, mid[1] - dz));
-    let side = one.dist < 1.0 && wall(two.kind) && one.dist < two.dist;
-    (k.x7db, k.x7dc) = (u8::from(side), u8::from(side));
+    ([mid[0] + dx, mid[1] + dz], [mid[0] - dx, mid[1] - dz])
+}
+
+/// 0x21EA78: the way fighter `p` flies when hit (states 7..9 / 0xF; else 0): for an action listed at 0x43B9A0 (0x30-byte
+/// records) the way to its point +0x10 (at the fighter on the floor 0x305668, turned +0x14 + 0x4000, mirrored by
+/// +0x3A), else +0x14 for the reactions 1 / 4 / 6 / 9 / 0xB (0x2C2648), the way back from it for the others.
+fn fly_way(f: &Fight, c: &Common, g: &Ground, p: usize) -> u32 {
+    let s = &f.sides[p];
+    if !matches!(s.state, 7..=9 | 0xF) {
+        return 0;
+    }
+    let d = &c.camera;
+    let listed = (0x43_B9A0u32..).step_by(0x30).take(4096).map(|a| (a, d.u32(a))).take_while(|&(_, v)| v != 0xFFFF).find(|&(_, v)| v == u32::from(s.action));
+    if let Some((r, _)) = listed {
+        let mut m = Mat::IDENTITY;
+        m.translate([s.pos[0], g.height(s.pos[0], s.pos[2]), s.pos[2]]);
+        m.rot_y((s.b14.wrapping_add(0x4000) & 0xFFFF) as i32);
+        if s.b3a != 0 {
+            m.scale([-1.0, 1.0, 1.0]);
+        }
+        let q = m.point([d.f32(r + 0x10), d.f32(r + 0x14), d.f32(r + 0x18)]);
+        return u32::from(atan2(s.pos[2] - q[2], q[0] - s.pos[0]));
+    }
+    if matches!(s.b45, 1 | 4 | 6 | 9 | 0xB) {
+        s.b14
+    } else {
+        s.b14.wrapping_add(0x8000)
+    }
+}
+
+/// 0x22AC58: whether the camera's side `side` (+0x7DB) flips for fighter `p` flown 5 its way (0x21EA78; out of a wall
+/// 0x305E90 along its normal): the eye's place on this side across the fighters (0x22AAF8) in a wall (0x307CD8, the
+/// camera's wall kinds, behind its edge) and the other side's 1 off the walls and 1.5 farther.
+fn flips(f: &Fight, c: &Common, g: &Ground, p: usize, side: u8) -> bool {
+    let mut pos = [f.sides[0].pos, f.sides[1].pos];
+    let yaw = fly_way(f, c, g, p) as i32;
+    let q = &mut pos[p];
+    (q[0], q[2]) = (q[0] + cos16(yaw) * 5.0, q[2] - sin16(yaw) * 5.0);
+    let w = g.wall(q[0], q[2]);
+    if w.kind >= 8 {
+        let a = w.angle.wrapping_add(0x4000) as i32;
+        (q[0], q[2]) = (q[0] + w.dist * cos16(a), q[2] - w.dist * sin16(a));
+    }
+    let (one, two) = across(g, pos[0], pos[1]);
+    let (here, there) = if side == 0 { (one, two) } else { (two, one) };
+    let a = near(g, here[0], here[1]);
+    if !wall(a.kind) {
+        return false;
+    }
+    let b = near(g, there[0], there[1]).dist;
+    a.dist < 0.0 && 1.5 < b - a.dist && 1.0 < b
 }
 
 /// 0x219548 (the intro's side [64E308] changed): side 1 / 2's turn shows a program (mode 3 at that fighter, flags 3)
@@ -926,7 +981,20 @@ fn triggers(f: &mut Fight, c: &Common, g: &Ground) {
             _ => {}
         }
     }
-    // shortcut: the requests of states 6 / 4 (0x219FC8..) and of table 0x440E50 (0x22AC58) are not ported
+    // shortcut: the requests of states 6 / 4 (0x219FC8..) are not ported
+    // 0x21A040: the records' +0x10 differing, a fighter's action listed at 0x440E50 flips the camera's side with a cut
+    // when 0x22AC58 says so (mode 1, flags 1)
+    if f.cam.rec[0].b10 != f.cam.rec[1].b10 {
+        for p in 0..2 {
+            let r = f.cam.rec[p];
+            let a = u32::from(f.sides[p].action);
+            if r.b11 != 0 && r.b10 != 0 && (0x44_0E50u32..).step_by(4).take(4096).map(|x| d.u32(x)).take_while(|&v| v != 0xFFFF).any(|v| v == a) && flips(f, c, g, p, f.cam.x7db) {
+                let k = &mut f.cam;
+                (k.x7cf, k.x7db) = (1, (k.x7db ^ 1) & 1);
+                k.request(1, Some([1 << 16, 0, 0, 0, 0, 0]));
+            }
+        }
+    }
 }
 
 /// 0x217D68: on stages 0, 8, 9, 0xB, 0xD, 0x10, 0x13, 0x18, 0x1A, 0x1F, 0x23 the triggers 0x4437F8 lists ({s8
