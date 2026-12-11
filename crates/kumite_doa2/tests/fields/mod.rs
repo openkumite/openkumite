@@ -460,6 +460,32 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     f.x081d = r.u8(0x65081D);
     f.x329c = r.u16(0x65329C);
+    if f.e2e0 == 0 {
+        let fl = |a: u32| f32::from_bits(r.u32(a));
+        let base = 0x1C6_0000;
+        let s = &mut f.s0;
+        s.puff = std::array::from_fn(|i| {
+            let a = base + 0x40 * i as u32;
+            kumite_doa2::camera::Puff {
+                at: [fl(a), fl(a + 4), fl(a + 8)],
+                way: [fl(a + 0x10), fl(a + 0x14), fl(a + 0x18)],
+                r: r.u32(a + 0x24),
+                size: [fl(a + 0x28), fl(a + 0x2C)],
+                age: r.u32(a + 0x30) as i32,
+                list: r.u16(a + 0x34) as i16,
+                kind: r.u8(a + 0x36) as i8,
+                used: r.u8(a + 0x37) as i8,
+            }
+        });
+        s.list = std::array::from_fn(|i| r.u32(0x66F1B0 + 4 * i as u32).wrapping_sub(base) / 0x40);
+        s.last = r.u32(0x66F2B0) as i32;
+        s.feet = std::array::from_fn(|p| std::array::from_fn(|k| r.u32(0x66F2B8 + 0x14 * p as u32 + 4 * k as u32) as i32));
+        s.puffer = std::array::from_fn(|e| {
+            let a = 0x66F2E0 + 0x20 * e as u32;
+            ([fl(a), fl(a + 4), fl(a + 8)], r.u32(a + 0x10) as i32, r.u32(a + 0x14) as i32, r.u32(a + 0x18) as i32)
+        });
+        s.wait = r.u16(0x652FD8) as i16;
+    }
     if f.e2e0 == 31 {
         f.s31 = (r.u32(0x6533C0) as i32, f32::from_bits(r.u32(0x6533D4)), std::array::from_fn(|i| r.u32(0x68F6B8 + 0x30 * i as u32) as i32));
     }

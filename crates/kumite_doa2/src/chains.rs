@@ -63,7 +63,7 @@ pub struct Chains {
 }
 
 /// 0x379678: `v`'s x, y, z scaled to length `r` (w kept).
-fn resize(v: [f32; 4], r: f32) -> [f32; 4] {
+pub(crate) fn resize(v: [f32; 4], r: f32) -> [f32; 4] {
     let n = normalize(v);
     [n[0] * r, n[1] * r, n[2] * r, v[3]]
 }
