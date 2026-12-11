@@ -243,7 +243,7 @@ fn part_about(p: Part) -> &'static str {
         Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
         Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own: convert its disc here, or import its converted pack folder.",
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
-        Part::Doa2 => "PlayStation 2, Japan (SLPS-25026). A game of its own, converted by ok_doa2_converter (doa2conv pack); its fight is not playable yet.",
+        Part::Doa2 => "PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026). A game of its own, converted by ok_doa2_converter (doa2conv pack); VS on the desktop.",
     }
 }
 

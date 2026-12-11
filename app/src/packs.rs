@@ -109,8 +109,8 @@ impl State {
             // (its fighters: a pack of format 6 on)
             Game::T4 => self.manifests.ttt.is_some() && self.ttt_assets && self.manifests.t4.as_ref().is_some_and(|m| m["fighters"].as_array().is_some_and(|f| !f.is_empty())),
             Game::Vf4 => self.manifests.vf4.is_some() && self.vf4_assets,
-            // shortcut: listed and chosen, not started: no fight of its own yet (the work's PLAN.md phase 6 adds it)
-            Game::Doa2 => false,
+            // (the desktop only: no browser or Android front yet)
+            Game::Doa2 => cfg!(not(any(target_arch = "wasm32", target_os = "android"))) && self.manifests.doa2.is_some(),
         }
     }
 
@@ -333,15 +333,16 @@ pub fn size_of(dir: &Path) -> u64 {
 mod tests {
     use super::*;
 
-    /// An installed Dead or Alive 2 pack is found (the Game data screen lists it) but does not start yet.
+    /// An installed Dead or Alive 2 pack is found (the Game data screen lists it) and starts on the desktop; the
+    /// screen does not convert it.
     #[test]
-    fn doa2_pack_is_found_not_started() {
+    fn doa2_pack_is_found_and_started() {
         let root = std::env::temp_dir().join(format!("ok_doa2_found_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(game_root(&root, Game::Doa2)).unwrap();
         std::fs::write(dir(Part::Doa2, &root).join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":[],"stages":[]}"#).unwrap();
         let state = State::of(&root, Game::Doa2);
-        assert!(state.get(Part::Doa2).is_some() && !state.playable());
+        assert!(state.get(Part::Doa2).is_some() && state.playable() == cfg!(not(target_os = "android")));
         let e = run(&root, &Job::Convert(Part::Doa2, root.clone(), Vec::new()), &|_| {}, &AtomicBool::new(false)).unwrap_err();
         assert!(format!("{e}").contains("doa2conv pack"));
         std::fs::remove_dir_all(&root).unwrap();
