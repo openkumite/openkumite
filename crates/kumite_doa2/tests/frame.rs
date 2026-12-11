@@ -91,6 +91,7 @@ fn our_frames_are_the_games() {
         }
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
+        let faces_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("667eb8")));
         let msgs_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("669c08")));
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
             k += 1;
@@ -107,6 +108,15 @@ fn our_frames_are_the_games() {
                 // traces before re/frame.py kept 0x487F80.. lack the particles: their end shows in the effects' `on`
                 for (w, e) in want.effects.iter_mut().zip(&f.effects) {
                     w.parts = e.parts;
+                }
+            }
+            for (w, o) in want.faces.iter_mut().flatten().zip(f.faces.iter().flatten()) {
+                if faces_traced {
+                    // (+0 points in the voice tables: ours stands in)
+                    w.keys = o.keys;
+                } else {
+                    // traces before re/frame.py kept 0x667EB8.. / 0x6682B8.. lack the face players: ours stands in
+                    *w = *o;
                 }
             }
             if !msgs_traced {

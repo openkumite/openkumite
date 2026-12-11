@@ -1072,6 +1072,16 @@ impl Ai<'_> {
                         }
                     }
                 }
+                // 0x207E30: 0x15 / 0x16 wait for this side's +0x3D 1 with nothing queued (state 0 ends the script)
+                0x15 | 0x16 => {
+                    if s.state == 0 {
+                        self.r().0[6] = 0;
+                    }
+                    if s.next == NONE && s.b3d == 1 {
+                        self.set_pc(pc + 4);
+                        continue;
+                    }
+                }
                 // shortcut: the other opcodes are not ported yet; the script waits on them
                 _ => {}
             }

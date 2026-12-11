@@ -536,6 +536,16 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
+    // the face players (crate::face::Morph: channel 0 0x667EB8 + 0x154p, channel 2 0x6682B8 + 0x138p; keys: +0 points
+    // in the voice tables, tests/frame.rs keeps ours)
+    for p in 0..2u32 {
+        for (ch, a) in [0x667EB8 + 0x154 * p, 0x6682B8 + 0x138 * p].into_iter().enumerate() {
+            let m = &mut f.faces[p as usize][ch];
+            let fl = |o: u32| f32::from_bits(r.u32(a + o));
+            (m.played, m.length) = (fl(8), fl(0xC));
+            (m.from, m.to, m.weights) = (std::array::from_fn(|i| fl(0x10 + 4 * i as u32)), std::array::from_fn(|i| fl(0x70 + 4 * i as u32)), std::array::from_fn(|i| fl(0xD0 + 4 * i as u32)));
+        }
+    }
     // the HUD's text records (hud::Msgs; words)
     let (m, w) = (&mut f.msgs, |a: u32| r.u32(a) as i32);
     for p in 0..2u32 {
