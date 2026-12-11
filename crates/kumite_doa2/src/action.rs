@@ -46,8 +46,9 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
             3 => a.moving(p),
             8 | 9 => a.hit(p),
             12 => a.down(p),
-            // shortcut: 4 / 6 / 10 / 11 (holds, throws: 0x2C9B48), 7 (guard: 0x2CA140), 14 (0x2CA978) are not ported
-            4 | 6 | 7 | 10 | 11 | 14 => {}
+            4 | 6 | 10 | 11 => a.throws(p),
+            // shortcut: 7 (guard: 0x2CA140), 14 (0x2CA978) are not ported
+            7 | 14 => {}
             _ => a.other(p),
         }
         if a.f.x2eb2 == 1 {
@@ -1374,9 +1375,9 @@ impl Ac<'_> {
         (self.f.sides[p].fae0, self.f.sides[p].fc50) = (fae0, fc50);
         u16::from(v)
     }
-    /// 0x2BFCA8: the throw (state 0xA) / hold record list of `p`'s action: on a new action (+0x3C 1) by the thrower's
-    /// bin when thrown (+0x32), else by +0x61 ([64FBF8] when thrown); here its damage list (u32 +8).
-    fn thrown_list(&self, p: usize) -> &[u8] {
+    /// 0x2BFCA8: the bin and index of the throw (state 0xA) / hold record of `p`'s action: on a new action (+0x3C 1)
+    /// the thrower's bin when thrown (+0x32), else +0x61's ([64FBF8] when thrown).
+    fn thrown_at(&self, p: usize) -> (&Fighter, usize) {
         let s = self.s(p);
         let slot = match (s.b3c == 1, s.b32) {
             (true, 0) => p,
@@ -1384,9 +1385,38 @@ impl Ac<'_> {
             (false, 1) => usize::from(s.fbf8),
             (false, _) => usize::from(s.b61),
         };
-        let b = self.bin(slot);
-        let lists = if s.state == 0xA { &b.throw_lists } else { &b.hold_lists };
-        lists.get(usize::from(self.record(slot, s.action)[3] as u8)).map_or(&[][..], |l| &l[..])
+        (self.bin(slot), usize::from(self.record(slot, s.action)[3] as u8))
+    }
+    /// 0x2BFCA8's record's damage list (its u32 +8).
+    fn thrown_list(&self, p: usize) -> &[u8] {
+        let (b, i) = self.thrown_at(p);
+        let lists = if self.s(p).state == 0xA { &b.throw_lists } else { &b.hold_lists };
+        lists.get(i).map_or(&[][..], |l| &l[..])
+    }
+    /// 0x2BFCA8's record's byte `k` (0x2BFDC0.. read bytes 4, 5, 0xC, 0xD).
+    fn thrown_byte(&self, p: usize, k: usize) -> u8 {
+        let (b, i) = self.thrown_at(p);
+        let recs = if self.s(p).state == 0xA { &b.throws } else { &b.holds };
+        recs.get(i).map_or(0, |r| r[k])
+    }
+
+    /// 0x2C9B48 (states 4 / 6 / 0xA / 0xB: throwing, thrown): a move's end (+0x3B 1, 0x2CE1C8); thrown with +0x4B 1
+    /// the first time ([64FC98]) +0x5B kept only with the record's byte 5 (0x2BFDE0), not [64FC70], the damage below
+    /// the health.
+    /// shortcut: the next actions (+0x3B 2 of either: 0x2C9BC4.., 0x2C9CC0..), +0x54 1 (0x2C9D54..) and +0x5B's 0x80
+    /// (0x2CA07C..) are not ported, [64FC70] (not kept) is taken as 0; the traces never reach them.
+    fn throws(&mut self, p: usize) {
+        if self.s(p).b3b == 1 {
+            self.move_end(p);
+        }
+        let s = self.s(p);
+        if !(0xA..=0xB).contains(&s.state) || s.b54 == 1 || s.b4b != 1 || s.b52 == 0xF || s.fc98 != 1 {
+            return;
+        }
+        self.me(p).fc98 = 0;
+        if self.thrown_byte(p, 5) == 0 || s.b22 >= s.health {
+            self.me(p).b5b = 0;
+        }
     }
     /// 0x2BFEB0: the damage `q` takes from a throw / hold (states 7..9 by [64FBA0], 0xF by the thrower's list, 0xA /
     /// 0xB by 0x2BFCA8's).
