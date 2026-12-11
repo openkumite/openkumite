@@ -137,8 +137,9 @@ fn our_frames_are_the_games() {
     fields::READS.with(|r| *r.borrow_mut() = Some(Default::default()));
     let s = setup(&root, &ram);
     let mut f = fields::all(&ram, s.3);
-    let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    // (the replay's ring too: a trace may replay records from before its start)
     f.replay.ring = fields::replay_ring(&ram);
+    let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
     let lists = face_lists(&root, &ram);
     if t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("667eb8"))) {
         fields::faces(&mut f, &ram, face_keys(&lists, &ram));
@@ -335,15 +336,19 @@ fn our_frames_are_the_fixtures() {
 }
 
 /// The CPU's traces as fixtures, each with its own first RAM: c21 (doa2core scratch/s27/c21.json: ee/vs.bin with
-/// player 2 the CPU (+0 = 0) at [64E520] 0, player 1 randpad 21; a K.O., its replay; 1500 frames).
+/// player 2 the CPU (+0 = 0) at [64E520] 0, player 1 randpad 21; a K.O., its replay; 1500 frames) and f21ko (doa2core
+/// scratch/s31: f21 with player 2's health poked to 1 at step 2592, saved at 2593: a K.O. whose replay starts Kasumi's
+/// op 0x49 effect again (0x29C768 at step 2900) and shakes by stage 9's clock; 759 frames).
 #[test]
 fn the_cpus_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    for (name, text) in [("c21", include_str!("frame_cpu_c21.json"))] {
+    // (f21ko's first RAM in two files under 200 KB: the second's "ram" the rest)
+    for (name, text, more) in [("c21", include_str!("frame_cpu_c21.json"), r#"{"ram": {}}"#), ("f21ko", include_str!("frame_f21ko.json"), include_str!("frame_f21ko_b.json"))] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
         ram.put(&fx["ram"]);
+        ram.put(&serde_json::from_str::<Value>(more).unwrap()["ram"]);
         let s = setup(&root, &ram);
         let mut f = fields::all(&ram, s.3);
         f.replay.ring = fields::replay_ring(&ram);

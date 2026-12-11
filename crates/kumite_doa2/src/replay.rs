@@ -340,8 +340,7 @@ pub fn record(f: &mut Fight, p: usize) {
 /// the scale, the rise, the limbs' IK ends, the pose's limbs (turned by the yaw's change 0x298B00 / 0x298D00) and
 /// rotations A and C, the look's angles (0x29C7E0), [64E440], +0x3A, [64F118], [64FCB0], the voice [64F310] (asked
 /// again 0x23B090 when it changes or all again), the hands' poses [64F300] (asked 0x23B738 likewise).
-/// shortcut: the sounds (0x2B0F28 / 0x2B0A88 / 0x21DF90), the effects' starts played (+0x8E 0x1000: 0x23BEB0 again)
-/// and their +1 (the character) are not ported.
+/// shortcut: the sounds (0x2B0F28 / 0x2B0A88 / 0x21DF90) and the effects' +1 (the character) are not ported.
 pub fn play(f: &mut Fight, p: usize) {
     let r = &f.replay;
     let (Some(a), Some(b)) = (r.slot(3, f.e2e2, r.cur), r.slot(3, f.e2e2, r.next)) else { return };
@@ -401,6 +400,10 @@ pub fn play(f: &mut Fight, p: usize) {
         if let (Some(x), Some(y)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
             (*x, *y) = ((a.x8e & 0xF) as u8, a.x8c as u8);
         }
+    }
+    // 0x29C750: op 0x49's effect started again (0x23BEB0)
+    if a.x8e & 0x3000 == 0x1000 && whole != 0 {
+        crate::face::start(f, p, (a.x8e ^ 0x1000) as i16);
     }
     // 0x23E2C8: the record's effect again (9: starting again, 0xA: off with that kind)
     if a.x8e & 0x2000 == 0 {
