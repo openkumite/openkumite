@@ -234,9 +234,9 @@ impl Ai<'_> {
     /// asks for a human +0x62 (-1: 0xFF, 1: 0) or either (0).
     fn takes(&self, p: u32, bit: u8) -> bool {
         let s = self.s();
-        self.ai(p + 5) & bit != 0
+        self.sc8(p + 5) & bit != 0
             && (!(s.chr == 4 || s.chr == 7)
-                || match self.ai(p + 1) as i8 {
+                || match self.sc8(p + 1) as i8 {
                     0 => true,
                     -1 => s.b62 == 0xFF,
                     1 => s.b62 == 0,
@@ -260,11 +260,11 @@ impl Ai<'_> {
         // shortcut: at most 64 records (the game reads on to a 9; the lists end well before)
         for i in 0..64 {
             let q = p + 6 * i;
-            if self.ai(q + 4) == 9 {
+            if self.sc8(q + 4) == 9 {
                 break;
             }
             if self.takes(q, bit) {
-                sum = sum.wrapping_add(self.ai(q).into());
+                sum = sum.wrapping_add(self.sc8(q).into());
             }
         }
         if sum == 0 {
@@ -274,15 +274,15 @@ impl Ai<'_> {
         let mut acc = 0u16;
         for i in 0..64 {
             let q = p + 6 * i;
-            if self.ai(q + 4) == 9 {
+            if self.sc8(q + 4) == 9 {
                 break;
             }
             if self.takes(q, bit) {
-                acc = acc.wrapping_add(self.ai(q).into());
+                acc = acc.wrapping_add(self.sc8(q).into());
             }
             if at < acc {
-                let id = u16::from_le_bytes([self.ai(q + 2), self.ai(q + 3)]);
-                return self.run(id, self.ai(q + 4));
+                let id = u16::from_le_bytes([self.sc8(q + 2), self.sc8(q + 3)]);
+                return self.run(id, self.sc8(q + 4));
             }
         }
         NONE
@@ -419,7 +419,12 @@ impl Ai<'_> {
 
     /// the u16 at a script address: the executable's (0x3B7AE8..) or a bin offset
     fn sc16(&self, at: u32) -> u16 {
-        if at >= 0x10_0000 { exe16(self.c, at) } else { u16::from_le_bytes([self.ai(at), self.ai(at + 1)]) }
+        u16::from_le_bytes([self.sc8(at), self.sc8(at + 1)])
+    }
+
+    /// a byte of a list or script: the executable's (0x3B7AE8..) or at a bin offset
+    fn sc8(&self, at: u32) -> u8 {
+        if at >= 0x10_0000 { exe(self.c, at) } else { self.ai(at) }
     }
 
     /// 0x2069D0: script `id` started (rec +6 = 1, +8 = 0, +0xC its address: the executable's 0x3B7C58 table from
@@ -431,6 +436,54 @@ impl Ai<'_> {
         r.set_h(8, 0);
         r.0[0xC..0x10].copy_from_slice(&at.to_le_bytes());
         (r.0[0xF3], r.0[0xF2]) = (0, 0);
+    }
+
+    /// 0x205178 (state 0, the timer out): the step by the foe's state: its side step or attack 0x206498, its stance
+    /// (state 1, +0x42 1 / 2) within 1.8 [64A980] a pick from list 0x1A / 0xD by +0x26, else 0x205620 / 0x205818 /
+    /// 0x2060F8 / 0x2062A8 / 0x205D58.
+    fn by_foe(&mut self) {
+        let foe = self.foe();
+        match foe.state {
+            2 | 3 | 5 | 16 => {
+                if side_step(foe.action) {
+                    self.counter();
+                } else if (foe.b39 == 2 && foe.next == NONE) || (0x6A..0x76).contains(&foe.action) {
+                    // shortcut: 0x205620 is not ported yet
+                } else {
+                    // shortcut: 0x205D58 is not ported yet
+                }
+            }
+            1 => {
+                if (1..3).contains(&foe.b42) {
+                    if self.f.e45c < 1.8 {
+                        let r = self.f.rand() & 0xFF;
+                        self.pick(if u16::from(self.rec().0[0x26]) < r { 0x1A } else { 0xD });
+                    }
+                } else {
+                    // shortcut: 0x205620 is not ported yet
+                }
+            }
+            13 if attack(foe.action) => self.counter(),
+            // shortcut: 0x205620 (0, 7, 11, 13, 14), 0x205818 (8), 0x2060F8 (9), 0x2062A8 (12) are not ported yet
+            _ => {}
+        }
+    }
+
+    /// 0x206498: against the foe's side step / attack (state 2 / 3, +0x39 not 2) within 2.3 [64A9B4], +0x14 0 and no
+    /// +0x62: a pick from the executable's lists 0x3B7E40 [4 / 5] (facing) or [6 / 7] by +0x25.
+    fn counter(&mut self) {
+        let (me, foe) = (self.s(), self.foe());
+        if !(self.f.e45c < 2.3 && self.rec().0[0x14] == 0 && me.b62 == 0xFF && (2..4).contains(&foe.state) && foe.b39 != 2) {
+            return;
+        }
+        let k = if me.ga0 == 0 { 4 } else { 6 };
+        let r = self.f.rand() & 0xFF;
+        let k = if u16::from(self.rec().0[0x25]) < r { k + 1 } else { k };
+        // 0x2065C8
+        let list = exe32(self.c, 0x3B_7E40 + 4 * k);
+        if list != 0 {
+            self.f.action = self.pick_from(list);
+        }
     }
 
     /// 0x205468 (state 0 facing away, the timer out): within 1.8 [64A984] of the foe a pick from list 0x1E / 0x1F
@@ -605,7 +658,7 @@ impl Ai<'_> {
                 if self.rec().0[0x1C] == 1 {
                     // shortcut: 0x205318 is not ported yet
                 } else {
-                    // shortcut: 0x205178 is not ported yet
+                    self.by_foe();
                 }
                 if self.f.action == NONE {
                     self.close_in();
