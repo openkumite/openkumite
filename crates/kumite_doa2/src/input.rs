@@ -161,7 +161,30 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
             f.sides[a3].next = NONE;
         }
     }
-    // shortcut: 0x2034C8 shows the hold / throw struggle prompt ([64DDA8]); port with the HUD
+    // 0x2034C8: the combo throw text (0x24C180: kind 1 while a side throws, state 4, kind 2 while it holds, 6) on for
+    // that side in its window ([64DC38] 1, [64DC48] from [64DD98] - 1 to [64DDA2]) while neither has a next action and
+    // its action is not 0x7E; started / ended on a change of [64DDA8 + side]
+    let (kind, at) = match (f.sides[0].state, f.sides[1].state) {
+        (4, _) => (1, Some(0)),
+        (6, _) => (2, Some(0)),
+        (_, 4) => (1, Some(1)),
+        (_, 6) => (2, Some(1)),
+        _ => (0, None),
+    };
+    let mut on = [0u8; 2];
+    if let Some(p) = at {
+        let s = &f.sides[p];
+        let window = i32::from(s.gd98) - 1 <= i32::from(s.g48) && i32::from(s.g48) <= i32::from(f.dda2);
+        if f.sides[0].next == NONE && f.sides[1].next == NONE && s.action != 0x7E && s.gc38 == 1 && window {
+            on[p] = 1;
+        }
+    }
+    for p in 0..2 {
+        if on[p] != f.msgs.was[p] {
+            f.msgs.chain(p, kind, on[p] == 1);
+        }
+        f.msgs.was[p] = on[p];
+    }
     for s in &mut f.sides {
         if s.g70 != NONE {
             (s.g80, s.g98) = (s.g70, 0);

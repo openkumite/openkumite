@@ -314,12 +314,20 @@ impl Ac<'_> {
 
     /// 0x2CD6E8: `p`'s hold `code` lands: the foe's [64FB10] (0x2C09A8); 0x8000 set: `p` alone goes into its action
     /// facing the camera's way; else the pair as a throw (0x2CE878's): the foe's side (0x2C13E0) on both, actions code /
-    /// code + 1, the yaw the camera's, then placed (0x2BF4B0 by 0x2C0578). shortcut: the pad's rumble (0x24C410 /
-    /// 0x24BE68) is outside the fight.
+    /// code + 1, the yaw the camera's, then placed (0x2BF4B0 by 0x2C0578); the HUD's CRITICAL HOLD
+    /// ([64FB58]) and HI COUNTER HOLD / COUNTER HOLD (the foe's [64FB10] 1 / 2) on `p`'s side.
     fn hold_lands(&mut self, code: u16, p: usize) {
         let q = p ^ 1;
         let t = self.hold_timing(p);
         self.me(q).sc.fb10 = t;
+        if self.s(p).fb58 == 1 {
+            self.f.msgs.hold(p);
+        }
+        match t {
+            1 => self.f.msgs.counter(q, 6),
+            2 => self.f.msgs.counter(q, 3),
+            _ => {}
+        }
         let cam = u32::from(self.f.e460);
         let yaw = if p == 0 { cam } else { cam.wrapping_sub(0x8000) & 0xFFFF };
         if code & 0x8000 != 0 {
@@ -586,10 +594,16 @@ impl Ac<'_> {
 impl Ac<'_> {
     /// 0x2CF568: `p`'s throw lands: the foe's [64FB10] (0x2C0A78), the throw set on both (0x2CE878, on a downed foe
     /// ([652ED8] 8 and over) 0x2CE9E8), [64FCD0] = [64FC00] set. shortcut: the tag throws ([652EE0] 0xFFFB..0xFFFE:
-    /// 0x2C38E8 / 0x2C3D18) and the pad's rumble (0x24BE68, outside the fight) are not ported.
+    /// 0x2C38E8 / 0x2C3D18) are not ported. The HUD's HI COUNTER THROW / COUNTER THROW (the foe's [64FB10] 1 / 2) on
+    /// `p`'s side.
     fn throw_lands(&mut self, p: usize) {
         let g = self.ground_throw(p);
         self.me(p ^ 1).sc.fb10 = g;
+        match g {
+            1 => self.f.msgs.counter(p ^ 1, 5),
+            2 => self.f.msgs.counter(p ^ 1, 2),
+            _ => {}
+        }
         let s = self.s(p);
         self.throw_set(s.x2ee0, p, s.x2ed8 >= 8);
         let s = self.me(p);
@@ -844,7 +858,21 @@ impl Ac<'_> {
         if self.s(q).b5f == 1 {
             self.me(v).fb20 = self.s(v).fb18;
         }
-        // shortcut: the pad's rumble (0x24BAA8 / 0x24BE68 / 0x24B7B8, outside the fight) is not ported
+        // the HUD's texts on the attacker's side: CLOSE HIT ([64FCC0]), the counters by [64FB18] (0: a blow of kind
+        // 10 / 11 but [652EB0] 2; 1 HI COUNTER BLOW; 3 none), CRITICAL HIT (a reaction in state 8)
+        let s = self.s(v);
+        if s.fcc0 == 1 {
+            self.f.msgs.close(v);
+        }
+        match s.fb18 {
+            1 => self.f.msgs.counter(v, 4),
+            0 if !((10..12).contains(&s.hit.b45) && s.x2eb0 != 2) => {}
+            3 => {}
+            _ => self.f.msgs.counter(v, 1),
+        }
+        if s.hit.state == 8 {
+            self.f.msgs.critical(v);
+        }
     }
 
     /// 0x2CB8CC (in 0x2CB3B8): a blow's way (from 0.3 [64B5CC] behind `v`, the attacker's +0x18 + 0x4000, a half turn
