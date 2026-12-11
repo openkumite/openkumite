@@ -216,6 +216,7 @@ impl Bout {
         let mut camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
         // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
         camera.background = Some([0, 0, 0]);
+        camera.clip = Some(kumite_doa2::stage::CLIP);
         self.drawn = self.drawn.wrapping_add(1);
         match self.f.e2e0 {
             9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),

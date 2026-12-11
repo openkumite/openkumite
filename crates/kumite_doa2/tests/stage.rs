@@ -5,7 +5,7 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{fourteen, nine, walls, Nine};
+use kumite_doa2::stage::{eighteen, fourteen, nine, walls, Nine};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -60,6 +60,19 @@ fn our_stage_fourteen_is_the_games() {
     for f in fx.as_array().unwrap() {
         let ours = f["n"].as_array().unwrap().iter().flat_map(|n| fourteen(u32::try_from(n.as_u64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
         same_draws(ours, drawn(f), &format!("frame {}", f["frame"]));
+    }
+}
+
+/// stage_eighteen_vs.json: per frame of a VERSUS fight on stage 18 (--poke 1250:5c7714=a0012, sidestepping), the
+/// counts 0x3338F8 was called with (its timers [653228] / [65322C] are 0x888 and 0x2D8 times it), the camera's yaw
+/// [64E46C] and its draws as in stage_nine_vs.json.
+#[test]
+fn our_stage_eighteen_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_eighteen_vs.json")).unwrap();
+    for f in fx.as_array().unwrap() {
+        let calls = f["n"].as_array().unwrap().iter().zip(f["yaw"].as_array().unwrap());
+        let ours = calls.flat_map(|(n, y)| eighteen(u32::try_from(n.as_u64().unwrap()).unwrap(), i32::try_from(y.as_i64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {} yaw {}", f["frame"], f["yaw"]));
     }
 }
 

@@ -266,9 +266,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             r.update_bones(m, &skin);
         }
     }
-    // stage 9's, 14's and 18's chunks as the dump's line drew them (else at the fight's start, the `frame`th draw)
-    let draws = match (arg(args, "--ee"), number) {
-        (Some(spec), _) => ee_draws(&spec, &st)?,
+    // stage 9's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
+    // fight's start, the `frame`th draw)
+    let ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
+    let draws = match (ee, number) {
+        (Some(d), _) => d,
         (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
@@ -278,6 +280,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut cam = Camera::new(eye, target, fov.to_radians());
     // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
     cam.background = Some([0, 0, 0]);
+    cam.clip = Some(kumite_doa2::stage::CLIP);
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();

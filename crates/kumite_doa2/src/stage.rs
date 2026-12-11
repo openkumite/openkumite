@@ -299,12 +299,16 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
-/// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [6508B8] / [6508BC] are 0 at the
+/// The near and far clip distances DOA2 is drawn with: its skies are domes up to ~1150 m out (stage 18's chunk 90).
+// shortcut: the game's own culling distance is not read; upgrade: read it from its projection / VU cull code
+pub const CLIP: (f32, f32) = (0.05, 2000.0);
+
+/// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [653228] / [65322C] are 0 at the
 /// stage's start 0x333660 and add 0x888 / 0x2D8 a call) with the camera's yaw [64E46C] `yaw`, in a fight ([64EF60] 0:
-/// 0x3347E0 sets [6508C4] 1, [6508D0] stays 0): all lifted 1 m. Lists 0x5E9A30, 0x5E9B18, 0x5E9B58; 0x5E9A00 (through
+/// 0x3347E0 sets [653234] 1, [653240] stays 0): all lifted 1 m. Lists 0x5E9A30, 0x5E9B18, 0x5E9B58; 0x5E9A00 (through
 /// 0x2A9668); chunk 90; chunks 103 and 104 while the yaw is 0x1801..=0xDFFF; lists 0x5E9AD8 and 0x5E9AC0 (0x2A9668);
-/// list 0x5E9A20 bobbing (0, sin [6508B8] * 0.004 - 0.004, 0); chunk 10; list 0x5E9AF0 (its first only while the yaw
-/// is 0x8001..=0xEFFF); chunk 89 at 0x5E97E8 turned z, y, then x by 1441 + sin [6508BC] * 1456.
+/// list 0x5E9A20 bobbing (0, sin [653228] * 0.004 - 0.004, 0); chunk 10; list 0x5E9AF0 (its first only while the yaw
+/// is 0x8001..=0xEFFF); chunk 89 at 0x5E97E8 turned z, y, then x by 1441 + sin [65322C] * 1456.
 /// shortcut: the vertex animation 0x30B3F0 (0x5E9A00's, chunk 90's), the texture scroll 0x30A380 and the replay's
 /// cases ([64EF60] set) are not ported.
 pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
