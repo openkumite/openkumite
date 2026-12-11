@@ -368,3 +368,34 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     r.render_with(&cam, &[], &statics, &models, None, &[], None)?;
     crate::write_png(out, &r.capture()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+    use kumite_doa2::light::{Director, Record, Tables};
+
+    /// Stage 9's lights at its clock 0x72F against the PS2's (PCSX2's RAM at measurement M5's GS dump, review/doa2draw/
+    /// m5/s09_gs.jsonl): the light table 0x532EA0 + 0x80 i keeps at +0x40 each light's way turned into the camera's space
+    /// (0x2A5B68: 0x3797D0 by the eye's matrix; x right, y down, z ahead), which 0x2A5C70 turns into the drawn chunk's and
+    /// negates for the VU1 program. Our way towards the light, negated and turned so, is the PS2's: the floor lit blue.
+    #[test]
+    fn stage9_lights_point_where_the_ps2s_do() {
+        let r = |pitch, yaw, colour| Record { kind: 1, colour, pitch, yaw, ..Default::default() };
+        let mut stages = vec![[Record::default(); 3]; 10];
+        // (0x5CA3C0 + 0x90 x 9: common.json light.stages[9])
+        stages[9] = [r(0, 0, [0.0; 3]), r(0x1000, 0xEC00, [1.3, 1.2, 1.0]), r(0xEE00, 0x9000, [0.23, 0.2, 0.04])];
+        let t = Tables { stages, ..Default::default() };
+        let f = kumite_doa2::commands::Fight { e2e0: 9, x30e8: 0x72F, ..Default::default() };
+        let l = super::fighter_light(&Director::default().frame(&t, &f));
+        let (eye, target) = (Vec3::new(-0.139_165_16, 1.824, 3.976_913_7), Vec3::new(-0.146_592_44, 1.824, 0.0));
+        let ahead = (target - eye).normalize();
+        let right = ahead.cross(Vec3::Y).normalize();
+        let view = |w: Vec3| Vec3::new(w.dot(right), w.dot(ahead.cross(right)), w.dot(ahead));
+        let more = l.more.unwrap_or_default()[0];
+        for (toward, colour, want, want_colour) in [(l.toward, l.key, [-0.001, 0.942, -0.337], [0.0, 0.5, 1.5]), (more.1, more.0, [0.437, 0.383, 0.814], [1.3, 1.2, 1.0])] {
+            let got = view(-toward);
+            assert!(got.abs_diff_eq(want.into(), 0.002), "{got} vs the PS2's {want:?}");
+            assert_eq!(colour, want_colour.into());
+        }
+    }
+}
