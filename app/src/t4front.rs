@@ -388,6 +388,11 @@ fn sprite_picture(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Pa
     quad(painter, v, art, root, Some((&p.file, p.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, p.size[0], p.size[1]], [128.0; 3], 1.0, "alpha");
 }
 
+/// How much a wide window stretches the 640-wide screen about its middle (1: none).
+fn stretch(painter: &egui::Painter, v: &art::Screen) -> f32 {
+    (painter.ctx().content_rect().width() / v.rect.width()).max(1.0)
+}
+
 fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &Layout, id: i32, look: Look) {
     let Some(n) = l.nodes.get(&id) else { return };
     let mut m = n.m;
@@ -408,10 +413,9 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     let (mut x0, mut x1) = (x0, x1);
     let mut painter = painter.clone();
     if look.wide {
-        let window = painter.ctx().content_rect();
-        let k = (window.width() / v.rect.width()).max(1.0);
+        let k = stretch(&painter, v);
         (x0, x1) = (320.0 + (x0 - 320.0) * k, 320.0 + (x1 - 320.0) * k);
-        painter.set_clip_rect(window);
+        painter.set_clip_rect(painter.ctx().content_rect());
     }
     match look.cut {
         Some(k) if k >= 0.0 => {
@@ -1957,7 +1961,7 @@ impl Front {
         self.screen = Screen::Title { frame: 0 };
         self.bg = crate::movie::Movie::load(&self.a.root.join("t4/front"), TITLE_MOVIE).map_err(|e| log::warn!("Tekken 4's title: {e:#}")).ok();
         if let Some(m) = self.bg.as_mut() {
-            m.looped = true;
+            (m.looped, m.across) = (true, self.wide);
         }
         (self.music, self.music_new) = (None, true);
     }
@@ -3984,8 +3988,11 @@ impl Front {
         let f = frame as f32;
         let shown = (f / fade).min(1.0).min(1.0 - (f - end as f32) / fade).clamp(0.0, 1.0);
         let page = &self.a.story["pages"][set];
+        // (a wide window: the picture across it, its top and bottom cut, the bar to its sides)
+        let k = if self.wide { stretch(painter, v) } else { 1.0 };
+        let (x0, x1, y0, y1) = (320.0 - 320.0 * k, 320.0 + 320.0 * k, 224.0 - 224.0 * k, 224.0 + 224.0 * k);
         if let Some(file) = page["pictures"][sub].as_str() {
-            quad(painter, v, art, &self.a.root, Some((file, [640.0, 448.0])), [[0.0, 0.0], [640.0, 0.0], [0.0, 448.0], [640.0, 448.0]], [0.0, 0.0, 640.0, 448.0], [128.0; 3], shown, "alpha");
+            quad(painter, v, art, &self.a.root, Some((file, [640.0, 448.0])), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, 640.0, 448.0], [128.0; 3], shown, "alpha");
         }
         // the bar (its pictures after the sub-pages'): circle NEXT, brighter over 20 frames once the page's lines are in,
         // START SKIP (PCSX2 t4eng11, by eye: a dark band over the bottom)
@@ -3993,7 +4000,7 @@ impl Front {
             let f = format!("t4/story/bar_{k:02}.png");
             quad(painter, v, art, &self.a.root, Some((&f, [w, 24.0])), [[x, 401.0], [x + w, 401.0], [x, 425.0], [x + w, 425.0]], [0.0, 0.0, w, 24.0], [128.0; 3], a * shown, "alpha");
         };
-        painter.rect_filled(egui::Rect::from_min_max(at(v, 0.0, 400.0), at(v, 640.0, 426.0)), 0.0, Color32::from_black_alpha((110.0 * shown) as u8));
+        painter.rect_filled(egui::Rect::from_min_max(at(v, x0, 400.0), at(v, x1, 426.0)), 0.0, Color32::from_black_alpha((110.0 * shown) as u8));
         let last = starts.last().copied().unwrap_or(0) as f32 + n("line", 150);
         let next = 0.45 + 0.55 * ((f - last) / n("next", 20)).clamp(0.0, 1.0);
         pic(0, 400.0, 24.0, next);
@@ -4693,6 +4700,9 @@ impl Front {
             let Some((_, [w, h])) = art.pic_linear(&self.a.root.join(&f).to_string_lossy()) else { return };
             let (w, h) = (w as f32, h as f32);
             let (x0, y0, x1, y1) = (x - (w * scale / 2.0).floor(), y - (h * scale / 2.0).floor(), x + (w * scale / 2.0).floor(), y + (h * scale / 2.0).floor());
+            // (a wide window: the screen-wide bands stretched to its sides)
+            let k = if self.wide && w >= 640.0 { stretch(painter, v) } else { 1.0 };
+            let (x0, x1) = (320.0 + (x0 - 320.0) * k, 320.0 + (x1 - 320.0) * k);
             if blend == "subtract" {
                 crate::subtract::quad(painter, egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), self.a.root.join(&f), strength * alpha);
             } else {
@@ -5309,9 +5319,12 @@ impl Front {
             let p = &d["pictures"][k];
             Some((p["file"].as_str()?.to_string(), [p["size"][0].as_f64()? as f32, p["size"][1].as_f64()? as f32]))
         };
+        // (a wide window: the screen-wide bands stretched to its sides)
+        let wide = if self.wide { stretch(painter, v) } else { 1.0 };
         // 0x24F450: a picture centred at (x, y), scaled, blended
         let spr = |k: usize, x: f32, y: f32, sx: f32, a: f32, blend: &str, flip_v: bool| {
             let Some((file, [w, h])) = pic(k) else { return };
+            let (x, sx) = if w * sx >= 640.0 { (320.0 + (x - 320.0) * wide, sx * wide) } else { (x, sx) };
             let (hw, hh) = (w * sx / 2.0, h / 2.0);
             let uv = if flip_v { [0.0, h, w, 0.0] } else { [0.0, 0.0, w, h] };
             quad(painter, v, art, &self.a.root, Some((&file, [w, h])), [[x - hw, y - hh], [x + hw, y - hh], [x - hw, y + hh], [x + hw, y + hh]], uv, [128.0; 3], a, blend);

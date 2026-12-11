@@ -1341,8 +1341,10 @@ pub fn t4_force(painter: &egui::Painter, v: &View, art: &Art, root: &std::path::
     if !f.bonuses.is_empty() {
         line("TIME BONUS", 468.0, 80.0, 7);
     }
+    // (the texts over the scene at their projected places, not moved out with the wide HUD)
+    let scene = crate::art::Screen { wide: 0.0, ..*v };
     for (text, colour, [x, y]) in &f.texts {
-        crate::t4front::force_text(painter, v, art, root, doc, text, (*x, *y), *colour);
+        crate::t4front::force_text(painter, &scene, art, root, doc, text, (*x, *y), *colour);
     }
 }
 
