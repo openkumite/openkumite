@@ -111,6 +111,8 @@ pub struct Bout {
     chars: [Character; 2],
     bodies: [Vec<(bool, SkinnedModel)>; 2],
     scenery: crate::doa2front::Scenery,
+    /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
+    clock: i32,
     pub names: [&'static str; 2],
 }
 
@@ -144,8 +146,9 @@ impl Bout {
         let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
-        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]));
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, bodies, scenery, names: who.map(|w| w.3) })
+        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number == 9);
+        let clock = f.x30e8;
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, bodies, scenery, clock, names: who.map(|w| w.3) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -153,6 +156,7 @@ impl Bout {
         let pads = [0, 1].map(|p| kumite_doa2::input::Pad::from_pad(held[p], self.before[p]));
         self.before = held;
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
+        self.clock = self.f.x30e8;
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
     }
 
@@ -177,6 +181,9 @@ impl Bout {
         }
         let cam = &self.f.cam;
         let camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
+        if self.f.e2e0 == 9 {
+            self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock)));
+        }
         let statics = self.scenery.shown(r, cam.e480);
         // both fighters' opaque parts before any blended one
         let mut models: Vec<&(bool, SkinnedModel)> = self.bodies.iter().flatten().collect();

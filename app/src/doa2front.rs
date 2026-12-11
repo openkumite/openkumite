@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use kumite_assets::{Character, Stage};
 use kumite_doa2::stage::Wall;
+use kumite_doa2::vmath::Mat;
 use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
 use std::path::Path;
 
@@ -43,14 +44,20 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
 
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
-/// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`).
+/// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
+/// code moves its chunks (`moving`: stage 9's) keeps them all so, placed each frame (`Scenery::place`).
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
-pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall]) -> Scenery {
+pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], moving: bool) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new() };
+    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new() };
     for m in st.sky.iter().chain(&st.meshes) {
         let Some(t) = tex.get(m.texture) else { continue };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+        if let Some(chunk) = m.chunk.filter(|_| moving) {
+            let v = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend: m.blend, copies: Vec::new(), shown: 0 });
+            continue;
+        }
         let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
         // (a fading wall drawn through 0x2A9308: blended by its vertices' alpha)
         let blend = if wall.is_some_and(|w| w.fade) { 3 } else { m.blend };
@@ -62,13 +69,58 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall]) -> Scenery {
     out
 }
 
-/// A stage's meshes and its walls: each wall mesh's index, wall, vertices and the alpha they are drawn with.
+/// A stage's meshes and its walls: each wall mesh's index, wall, vertices and the alpha they are drawn with; and the
+/// chunks its draw code moves.
 pub(crate) struct Scenery {
     meshes: Vec<StaticMesh>,
     walls: Vec<(usize, Wall, Vec<StaticVertex>, f32)>,
+    parts: Vec<Part>,
+}
+
+/// A chunk's mesh the draw code moves: its vertices in the chunk's frame, and a copy for each time it is drawn
+/// (with the matrix it was placed by), the first `shown` drawn this frame.
+pub(crate) struct Part {
+    chunk: u32,
+    v: Vec<StaticVertex>,
+    indices: Vec<u32>,
+    texture: std::sync::Arc<kumite_render::Texture>,
+    blend: u8,
+    copies: Vec<(StaticMesh, Mat)>,
+    shown: usize,
 }
 
 impl Scenery {
+    /// The draw code's chunks this frame: (chunk table number, its matrix: the game's rows), each drawn so.
+    pub(crate) fn place(&mut self, r: &Renderer, draws: &[(u32, Mat)]) {
+        for p in &mut self.parts {
+            p.shown = 0;
+            for (_, m) in draws.iter().filter(|d| d.0 == p.chunk) {
+                let moved = |p: &Part| -> Vec<StaticVertex> {
+                    p.v.iter()
+                        .map(|v| {
+                            let n = m.apply([v.normal[0], v.normal[1], v.normal[2]], 0.0);
+                            StaticVertex { pos: m.point(v.pos), normal: [n[0], n[1], n[2], v.normal[3]], ..*v }
+                        })
+                        .collect()
+                };
+                match p.copies.get_mut(p.shown) {
+                    Some(c) if c.1 == *m => {}
+                    Some(_) => {
+                        let v = moved(p);
+                        let c = &mut p.copies[p.shown];
+                        r.move_mesh(&mut c.0, &v);
+                        c.1 = *m;
+                    }
+                    None => {
+                        let mesh = r.sorted_mesh(&moved(p), &p.indices, p.texture.clone()).blended(p.blend);
+                        p.copies.push((mesh, *m));
+                    }
+                }
+                p.shown += 1;
+            }
+        }
+    }
+
     /// The meshes the stage's draw code shows from the game's eye `eye` (0x64E480), fading walls faded.
     pub(crate) fn shown(&mut self, r: &Renderer, eye: [f32; 3]) -> Vec<&StaticMesh> {
         let mut hidden = vec![false; self.meshes.len()];
@@ -83,7 +135,8 @@ impl Scenery {
                 *drawn = a;
             }
         }
-        self.meshes.iter().zip(hidden).filter(|m| !m.1).map(|m| m.0).collect()
+        let parts = self.parts.iter().flat_map(|p| p.copies[..p.shown].iter().map(|c| &c.0));
+        self.meshes.iter().zip(hidden).filter(|m| !m.1).map(|m| m.0).chain(parts).collect()
     }
 }
 
@@ -99,7 +152,6 @@ fn ee_line(f: &serde_json::Value) -> Option<([[[f32; 16]; 23]; 2], Vec3, Vec3, f
 /// as 0x22B538 does each drawn frame): both fighters' bones and chain joints as the costumes' glb nodes' world
 /// matrices, and the camera.
 fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &kumite_doa2::ground::Ground, chars: &[Character; 2]) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
-    use kumite_doa2::vmath::Mat;
     let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
     let k: usize = k.parse().context("--ee: the line number")?;
     let text = kumite_fs::read(Path::new(file))?;
@@ -142,6 +194,23 @@ fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &
     Ok(([nodes(0), nodes(1)], eye, target, fov))
 }
 
+/// The stage's chunks line K of an ee dump drew (`draws3d` of its file: the dump's chunk + 1, the table's number;
+/// none 0) and their matrices.
+fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat)>> {
+    let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
+    let k: usize = k.parse().context("--ee: the line number")?;
+    let text = kumite_fs::read(Path::new(file))?;
+    let line = text.split(|&b| b == b'\n').nth(k).context("--ee: no such line")?;
+    let f: serde_json::Value = serde_json::from_slice(line)?;
+    let draw = |d: &serde_json::Value| -> Option<(u32, Mat)> {
+        let k = d["chunk"].as_u64().map_or(Some(0), |c| u32::try_from(c + 1).ok())?;
+        let m = d["m"].as_array().filter(|m| m.len() == 16)?;
+        Some((k, Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i].as_f64().unwrap_or(0.0) as f32)))))
+    };
+    let mine = |d: &&serde_json::Value| d["file"].as_str().is_some_and(|f| f.contains(&format!("/{stage}/")));
+    Ok(f["draws3d"].as_array().into_iter().flatten().filter(mine).filter_map(draw).collect())
+}
+
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
 fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
@@ -172,7 +241,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut r = Renderer::headless(size.0, size.1)?;
     let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
     let bodies = [body(&r, &chars[0]), body(&r, &chars[1])];
-    let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st));
+    let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st), st == "stage09");
     let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let (poses, places, eye, target, fov) = match arg(args, "--ee") {
         Some(spec) => {
@@ -195,6 +264,12 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             r.update_bones(m, &skin);
         }
     }
+    // stage 9's chunks as the dump's line drew them (else at the fight's start)
+    let draws = match arg(args, "--ee") {
+        Some(spec) => ee_draws(&spec, &st)?,
+        None => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
+    };
+    scenery.place(&r, &draws);
     let cam = Camera::new(eye, target, fov.to_radians());
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)

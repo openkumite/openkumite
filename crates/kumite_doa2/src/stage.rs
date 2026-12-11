@@ -1,6 +1,6 @@
 //! What a stage's own draw code shows of it by the camera (drawing only: nothing here is fought with).
 
-use crate::vmath::normalize;
+use crate::vmath::{normalize, Mat};
 use serde_json::Value;
 
 /// A wall chunk 0x32E568 (stage 12's draw) shows by the eye: its point and outward normal (the stage's frame, the
@@ -32,6 +32,247 @@ impl Wall {
             false => (0.0 <= d).then_some(1.0),
         }
     }
+}
+
+/// Stage 9's draw code 0x325578's state: its clock [6530E8], the clock 0x329F20 placed the shaft by (a replay's record
+/// sets the clock after it), its turn [6530F8] (0x8000 in the intro's second side's turn), the moving object's place
+/// [67FA08] (0..8) and the camera's yaw [64E46C].
+#[derive(Clone, Copy, Debug)]
+pub struct Nine {
+    pub t: i32,
+    pub shaft: i32,
+    pub turn: i32,
+    pub pick: i32,
+    pub yaw: i32,
+}
+
+impl Nine {
+    /// The fight's after its step, the clock `before` it: in a replay ([64E4E1] 3) the clock is the record's, set after
+    /// 0x329F20 placed the shaft by the one before. shortcut: the moving object's place [67FA08] taken as 1 (not drawn;
+    /// the game's is 0 an eighth of the time): keeping it in the Fight needs its RAM fixtures made again (their hash is
+    /// the Fight's every field); upgrade with their next making.
+    pub fn of(f: &crate::commands::Fight, before: i32) -> Nine {
+        let turn = if f.x3100[0] == 2 && f.x3100[1] != 2 { 0x8000 } else { 0 };
+        Nine { t: f.x30e8, shaft: if f.e4e1 == 3 { before } else { f.x30e8 }, turn, pick: 1, yaw: f.cam.e46c }
+    }
+}
+
+/// 0x5E7828 / 0x5E7838 / 0x5E7848 / 0x5E7858: where the shaft is at the clock's 0x5DB, 0x707 and 0x77F, and the
+/// moving object's start.
+const STOP: [[f32; 3]; 4] = [[0.0, 20.0, 71.0], [0.0, 45.0, 121.0], [0.0, 70.0, 171.0], [63.0, 26.75, 79.5]];
+
+/// 0x329F20: where the shaft has gone by clock `t` ([67F9C0]: down 20 by 0x3BF, along by 0x5DB, then on and on) and
+/// the moving object's place ([67F9D0], from 0x707).
+fn travel(t: i32) -> ([f32; 3], [f32; 3]) {
+    let [a, b, c, e] = STOP;
+    let p = match t {
+        ..0x21B => [0.0; 3],
+        0x21B..0x3BF => [0.0, 20.0 / 420.0 * (t - 0x21B) as f32, 0.0],
+        0x3BF..0x3FB => [0.0, 20.0, 0.0],
+        0x3FB..0x5DB => {
+            let s = (t - 0x3FB) as f32;
+            [a[0] / 480.0 * s, (a[1] - 20.0) / 480.0 * s + 20.0, a[2] / 480.0 * s]
+        }
+        0x5DB..0x617 => a,
+        0x617..0x707 => {
+            let s = (t - 0x617) as f32;
+            let s = s * s / 57600.0;
+            std::array::from_fn(|k| (b[k] - a[k]) * s + a[k])
+        }
+        _ => {
+            let (s, d) = ((t - 0x707) as f32, std::array::from_fn::<f32, 3, _>(|k| (c[k] - b[k]) / 120.0));
+            return (std::array::from_fn(|k| d[k] * s + b[k]), [e[0], d[1] * 3.5 * s + e[1], d[2] * 3.5 * s + e[2]]);
+        }
+    };
+    (p, e)
+}
+
+/// 0x5E71F8 / 0x5E71B8 / 0x5E7178 / 0x5E72C0 / 0x5E7258 / 0x5E7278 / 0x5E7370 / 0x5E73F8 / 0x5E7410: stage 9's chunk
+/// lists (table numbers).
+const L71F8: [u32; 24] = [18, 20, 21, 22, 23, 24, 28, 73, 74, 75, 76, 86, 87, 88, 89, 139, 140, 160, 161, 162, 163, 178, 185, 186];
+const L71B8: [u32; 15] = [19, 29, 26, 27, 56, 57, 78, 146, 147, 148, 149, 150, 187, 188, 189];
+const L7178: [u32; 15] = [60, 61, 62, 63, 81, 151, 152, 153, 159, 164, 165, 179, 180, 182, 183];
+const L72C0: [u32; 43] = [
+    77, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 6, 7, 8, 9, 10, 11, 171, 173, 176, 80, 30, 31,
+    32, 141,
+];
+const L7258: [u32; 8] = [129, 130, 131, 132, 133, 167, 170, 175];
+const L7278: [u32; 17] = [124, 120, 121, 122, 123, 125, 126, 127, 128, 154, 155, 156, 157, 158, 168, 174, 177];
+const L7370: [u32; 32] = [34, 35, 36, 37, 38, 39, 45, 46, 47, 52, 55, 119, 124, 129, 130, 131, 132, 133, 114, 115, 116, 117, 118, 170, 171, 175, 176, 80, 30, 31, 32, 141];
+const L73F8: [u32; 5] = [4, 3, 2, 1, 0];
+
+/// The matrix 0x325578 draws with and what it has drawn: (chunk table number, matrix).
+struct Pen {
+    m: Mat,
+    out: Vec<(u32, Mat)>,
+}
+
+impl Pen {
+    fn draw(&mut self, k: &[u32]) {
+        self.out.extend(k.iter().map(|&k| (k, self.m)));
+    }
+
+    /// 0x325CB0 / 0x325B20's end / 0x325A90's: the shaft's rungs 80 and 141 up a tile, 5 by 10 apart.
+    fn rungs(&mut self, n: usize, both: bool) {
+        for _ in 0..n {
+            self.m.translate([0.0, 5.0, 10.0]);
+            self.draw(if both { &[80, 141] } else { &[141] });
+        }
+    }
+
+    /// 0x325B20: a shaft tile (the lists the camera's yaw `yaw` faces; `top`: without its rungs).
+    fn tile(&mut self, yaw: i32, top: bool) {
+        self.draw(&[119]);
+        self.draw(&L72C0);
+        let v = yaw as u32;
+        if v.wrapping_sub(0x9000) >= 0x3001 {
+            self.draw(&L7258);
+        }
+        if v.wrapping_sub(0x7000) >= 0x5001 {
+            self.draw(&L7278);
+        }
+        if v.wrapping_sub(0x2001) <= 0xBFFE && !top {
+            self.rungs(4, true);
+            self.m.translate([0.0, -20.0, -40.0]);
+        }
+    }
+}
+
+/// What stage 9's draw code 0x325578 draws: the shaft moving past by the clock (0x329F20), from its tiles 25 up and 50
+/// along apart, then the lift standing (its doors and lamps). shortcut: the clock's first 0x21B (the intro's opening
+/// doors, 0x325FC4's and 0x3267A0's tables), the flare 0x32A748 (chunk 233, by the camera), the lamps' states
+/// (0x328908; all lit, 0x23 0), the door shown [6530F0] (all, -1: the only one seen) and the draws' colours and blending (0x2A9EA8, 0x30AC98) are not ported.
+pub fn nine(n: &Nine) -> Vec<(u32, Mat)> {
+    let t = n.t;
+    let (p, q) = travel(n.shaft);
+    let mut s0 = Mat::IDENTITY;
+    s0.translate([-p[0], 1.0 - p[1], -p[2]]);
+    s0.rot_y(n.turn);
+    let mut d = Pen { m: s0, out: Vec::new() };
+    // 0x327BA8: the lift's shaft walls, the cage going down (till 0x437) and its two wheels turning
+    let walls = |d: &mut Pen| {
+        d.m = s0;
+        if t >= 0x1F {
+            d.draw(&[25]);
+        }
+        d.draw(&L71F8);
+        d.draw(&L71B8);
+        if t < 0x437 {
+            let y = (t - 0x21B) as f32 * -0.047_619_05;
+            d.m.translate([0.0, y, 0.0]);
+            d.draw(&[79]);
+            for (x, a) in [(-4.125, t << 9), (4.125, (-t) << 9)] {
+                d.m = s0;
+                d.m.translate([x, y + 33.5, 15.5]);
+                d.m.rot_y(a);
+                d.draw(&[82, 90]);
+            }
+        }
+    };
+    // 0x327DE8: the gates sliding open (0x3BF..0x437) and shut (0x5DB..0x653)
+    let gates = |d: &mut Pen| {
+        d.m = s0;
+        d.draw(&L7178);
+        let x = match t {
+            ..0x3BF => 0.0,
+            0x3BF..0x437 => (t - 0x3BF) as f32 * -0.25,
+            0x437..0x5DB => -30.0,
+            0x5DB..0x653 => (t - 0x5DB) as f32 * 0.25 + -30.0,
+            _ => 0.0,
+        };
+        d.m.translate([x, 0.0, 0.0]);
+        d.draw(&[58]);
+        d.m.translate([x * -2.0, 0.0, 0.0]);
+        d.draw(&[59]);
+    };
+    // 0x325A90: the tile's top
+    let top = |d: &mut Pen| {
+        d.draw(&[80, 141, 170, 171, 77]);
+        d.rungs(2, false);
+    };
+    let up = [0.0, 25.0, 50.0];
+    match t {
+        // shortcut: 0x3267A0 (the pit's machinery before 0x437) is not ported
+        ..0x437 => {
+            walls(&mut d);
+            gates(&mut d);
+        }
+        0x437..0x514 => {
+            walls(&mut d);
+            gates(&mut d);
+            d.m = s0;
+            // 0x325CB0: the shaft's foot
+            d.draw(&L7370);
+            d.draw(&[53, 54]);
+            d.rungs(4, true);
+            d.m.translate([0.0, -20.0, -40.0]);
+            d.m.translate(up);
+            top(&mut d);
+        }
+        0x514..0x653 => {
+            walls(&mut d);
+            gates(&mut d);
+            d.m = s0;
+            d.tile(n.yaw, false);
+            d.m.translate(up);
+            top(&mut d);
+        }
+        0x653..0x707 => {
+            gates(&mut d);
+            d.m = s0;
+            d.tile(n.yaw, false);
+            d.m.translate(up);
+            d.tile(n.yaw, false);
+        }
+        _ => {
+            if n.pick == 0 {
+                d.m.translate(q);
+                d.draw(&[83]);
+            }
+            d.m = s0;
+            d.tile(n.yaw, true);
+            for _ in 0..2 {
+                d.m.translate(up);
+                d.tile(n.yaw, false);
+            }
+            d.m.translate(up);
+            top(&mut d);
+        }
+    }
+    // the lift (0x3259AC..): it stands
+    let mut s0 = Mat::IDENTITY;
+    s0.translate([0.0, 1.0, 0.0]);
+    s0.rot_y(n.turn);
+    if t >= 0x21B {
+        // 0x326334: the floor, the four doors (0x325D88 their five lamps each, 0x3265A0 / 0x325E58 drawn) and corners
+        d.m = s0;
+        d.draw(&[48, 49, 50, 51]);
+        let mut lamps = Vec::new();
+        for k in 0..4 {
+            d.m = s0;
+            d.m.rot_y(k << 14);
+            d.m.translate([0.0, 0.0, -16.0]);
+            let door = d.m;
+            for o in [[-4.0, 1.096, 5.1], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0]] {
+                d.m.translate(o);
+                lamps.push(d.m);
+            }
+            d.m = door;
+            d.draw(&[40, 41, 42, 43]);
+            d.draw(&L73F8);
+        }
+        for (x, z, a) in [(-8.25, 8.25, 0x2000), (-8.25, -8.25, 0xE000), (8.25, 8.25, 0x6000), (8.25, -8.25, 0xA000)] {
+            d.m = s0;
+            d.m.translate([x, 0.5, z]);
+            d.m.rot_y(a);
+            d.draw(&[44, 84]);
+        }
+        for m in lamps {
+            d.m = m;
+            d.draw(&[134, 135]);
+        }
+    }
+    d.out
 }
 
 #[cfg(test)]
