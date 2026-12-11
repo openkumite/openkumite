@@ -851,7 +851,7 @@ impl Ai<'_> {
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
     /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA / 0xD..0xF / 0xB wait (frames, a random
     /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
-    /// 0x4E a random jump, 0x10 / 0x11 waits on the foe, 0x43 a switch on the action, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
+    /// 0x4E a random jump, 0x53 as 2 on a guard (+0x39 2), 0x12 a wait on [64DC48], 0x10 / 0x11 waits on the foe, 0x43 a switch on the action, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
         // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
         for _ in 0..64 {
@@ -878,6 +878,27 @@ impl Ai<'_> {
                     }
                     if s.state == 0 {
                         self.r().0[6] = 0;
+                    }
+                }
+                // 0x207B60: waits until [64DC48] reaches `arg`
+                0x12 => {
+                    if s.g48 >= arg {
+                        self.set_pc(pc + 4);
+                        continue;
+                    }
+                }
+                // 0x207F44: as 2 but only with +0x39 2 (else it waits); first, nothing queued and +0x3D 1 end the script
+                0x53 => {
+                    if s.next == NONE && s.b3d == 1 {
+                        self.r().0[6] = 0;
+                    }
+                    if s.b39 == 2 {
+                        if ((2..7).contains(&s.state) || s.state == 0xD) && s.next == NONE && (s.gc40 == 1 || s.gc38 == 1) {
+                            self.take(arg, pc);
+                        }
+                        if s.state == 0 {
+                            self.r().0[6] = 0;
+                        }
                     }
                 }
                 4 => self.take(arg, pc),
