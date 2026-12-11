@@ -122,6 +122,15 @@ impl Ground {
         f32::from(h) * f32::from_bits(0x3A80_0000) + self.base + 1.0
     }
 
+    /// 0x305F98: the attribute (& 7) of the cell at (`x`, `z`); off the grid or without one 0.
+    pub fn attr(&self, x: f32, z: f32) -> u32 {
+        let ([x0, z0], [x1, z1], cell) = (self.min, self.max, self.cell);
+        if self.grid.is_empty() || x < x0 || x1 < x || z < z0 || z1 < z {
+            return 0;
+        }
+        u32::from(self.raw(((x - x0) / cell) as i32, ((z - z0) / cell) as i32) >> 12) & 7
+    }
+
     /// A wall edge's two points.
     fn ends(&self, e: &Edge) -> ([f32; 2], [f32; 2]) {
         let p = |i: u16| self.points.get(usize::from(i)).copied().unwrap_or_default();

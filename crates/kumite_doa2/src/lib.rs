@@ -108,7 +108,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     // number a frame)
     camera::frame(f, c, g);
     if f.e2f0 != 0 {
-        camera::stage_task(f);
+        camera::stage_task(f, g);
         camera::sway(f);
     }
     face::frame(f);

@@ -206,3 +206,33 @@ fn a_match_starts_from_its_choices() {
         run(&mut vs.clone(), name, 1);
     }
 }
+
+/// Stage 38 (the storm: its bolts, flash, flip-book and splashes, the water's danger floor; camera::stage_task): the
+/// same choices on stage 38 (doa2draw scratch p3/fx/boot38.json: boot.json's menus with the stage poked to 38,
+/// `--poke 1250:5c7714=a0026`; 21 frames, the last the state vs38.bin) and t38 (from vs38.bin, light/p1.txt and
+/// p2.txt: 607 frames; at 608 the push's spheres (0x2926C8) of a fighter in a danger floor's reaction differ, a fight
+/// matter left to the fight's port) hash as the game's fields, t38 both from its RAM and from boot38's last frame.
+#[test]
+fn stage_38_runs_as_the_game() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs38.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let run = |f: &mut kumite_doa2::commands::Fight, name: &str, from: usize| {
+        for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
+            step(f, &s, serde_json::from_value(p.clone()).unwrap());
+            if k + 1 >= from {
+                assert_eq!(hash(f), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
+            }
+        }
+    };
+    run(&mut fields::all(&ram, s.3), "t38", 1);
+    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 38, seed: 0xE3FB_C9E7, blink: [54, 120] };
+    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
+    // stage 9's clocks as the title's attract fight on stage 9 left them (from step 706; stage 38 never reads them)
+    (f.x30e8, f.x3102) = (128, 384);
+    run(&mut f, "boot38", 3);
+    run(&mut f, "t38", 1);
+}

@@ -474,6 +474,9 @@ pub struct Fight {
     pub x3102: u16,
     /// [653100] the intro's side [64E308] the stage's task saw last, [653101] its changes (0x325578)
     pub x3100: [u8; 2],
+    /// stage 38's task's state (crate::camera::Storm); [65081D] the phase [64E4E1] the stage's task saw last (0x309420)
+    pub s38: crate::camera::Storm,
+    pub x081d: u8,
     /// the stages' sway 0x5E1890 (crate::camera::sway): +0 its kind, the u16s +4 / +6 / +8 / +0xA and +0x38 / +0x3A /
     /// +0x3C / +0x3E
     pub sway: [u16; 9],
@@ -687,6 +690,12 @@ impl Fight {
     pub fn rand(&mut self) -> u16 {
         self.rng = self.rng.wrapping_mul(0x41C6_4E6D).wrapping_add(0x3039);
         (self.rng >> 16) as u16 & 0x7FFF
+    }
+
+    /// 0x2B4618: a float in 0..1 from the same numbers (the 23 bits below bit 9 as the fraction of 1.x, less 1).
+    pub fn rng_f(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_mul(0x41C6_4E6D).wrapping_add(0x3039);
+        f32::from_bits(self.rng >> 9 | 0x3F80_0000) - 1.0
     }
 
     /// 0x218708: the fighters' distance [64E45C] on the ground and the way from player 0 to 1 [64E460].

@@ -689,13 +689,40 @@ pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
     (f.fd62, f.e5a6, f.e524, f.e522, f.e5a9, f.fbca, f.fbea) = (1, 1, 1, 1, 1, -1, -1);
     (f.e45c, f.fd08, f.e3cc, f.e314, f.f508) = (2.0, 3.0, 1.0, 1.0, 0.8);
     (f.replay.size, f.replay.phase_was) = (300, 0xFF);
-    // the stages' sway (0x30C260's kind 1: +8 = +4 + rand % +6), then two frames' numbers of the main loop; stage 9's
-    // clocks (0x325020)
-    f.sway[..3].copy_from_slice(&[1, 200, 100]);
-    f.sway[3] = 200 + f.rand() % 100;
+    // the stage's load: stage 38's 0x3604F0 (each bolt's frames rand % 90; the flash lit, bolt 3's), stage 9's clocks
+    // (0x325020); then the sway 0x30C008: kind 1, +4 / +8 and +6 from the stage's entry (+0xC, +0x14; +0x2C all 0),
+    // +8 = +4 + rand % +6, and a float; then the next frame's main loop
+    match f.e2e0 {
+        9 => (f.x3102, f.x30e8) = (256, 330),
+        38 => {
+            for i in 0..6 {
+                f.s38.bolts[i].1 = i32::from(f.rand() % 90);
+            }
+            f.s38.flash = (1, 0, 0, 3);
+        }
+        _ => {}
+    }
+    // 0x63BFE0's entries: 0x5E16E0 (stage 0 but with [64EF60] and [64EF62] 0), 0x5E1770, 0x5E1800, 0x5E17A0, 0x5E1710,
+    // 0x5E1740, 0x5E1830, 0x5E1860; the rest 0x5E16B0 (0, 0)
+    let (base, six) = match f.e2e0 {
+        0 if f.ef60 == 0 || f.ef62 != 0 => (15, 5),
+        2 | 9 => (200, 100),
+        5 => (100, 0),
+        10 | 11 => (200, 60),
+        15 => (30, 100),
+        21 => (0, 10),
+        31 => (240, 100),
+        41 => (150, 30),
+        _ => (0, 0),
+    };
+    f.sway[..4].copy_from_slice(&[1, base, six, base]);
+    if six != 0 {
+        f.sway[3] += f.rand() % six;
+    }
+    f.rng_f();
     f.rand();
-    f.rand();
-    (f.x3102, f.x30e8) = (256, 330);
+    // 0x309420: the phase the stage's task saw
+    f.x081d = f.e4e1;
     // the camera set up (0x21C558) and its fight view cut to at once (mode 1, +0x7CF)
     f.cam.set_up(f.e4e0, f.e2e0);
     f.cam.x7cf = 1;
