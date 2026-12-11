@@ -63,6 +63,8 @@ mod direct;
 #[cfg(not(target_arch = "wasm32"))]
 mod doa2front;
 #[cfg(not(target_arch = "wasm32"))]
+mod doa2hud;
+#[cfg(not(target_arch = "wasm32"))]
 mod doa2play;
 mod files;
 mod forcerun;

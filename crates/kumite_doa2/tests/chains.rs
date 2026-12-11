@@ -70,7 +70,7 @@ fn our_chains_are_the_games() {
         for (k, p) in pads.iter().enumerate().take(n) {
             let p: [u16; 4] = serde_json::from_value(p.clone()).unwrap();
             let pads = [0, 1].map(|i| Pad::from_pad(p[2 * i], p[2 * i + 1]));
-            kumite_doa2::frame(&mut f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads);
+            kumite_doa2::frame(&mut f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads, None);
             for (side, c) in chains.iter_mut().enumerate() {
                 let h = &hashes[side][8 * k..8 * k + 8];
                 if h == "--------" {

@@ -13,6 +13,7 @@ pub mod commands;
 pub mod cpu;
 pub mod face;
 pub mod ground;
+pub mod hud;
 pub mod input;
 pub mod light;
 pub mod mot;
@@ -46,8 +47,8 @@ pub fn manifest(root: &Path) -> Result<Value> {
 
 /// One fight frame as the game runs it for both players, from the pads' game buttons: the input task's frame 0x2016F0,
 /// the fight logic 0x2C7B18 (the state machines, the move start), the motion task 0x29A5C8 (the motions, the skeletons
-/// on the stage's ground `g`).
-pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2]) {
+/// on the stage's ground `g`), the HUD `hud` when it is drawn.
+pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2], hud: Option<&mut hud::Hud>) {
     // the HUD task (0x66BC50, 0x2500F8) keeps the phase of its last frame (+0x2A) as the physics task does [64F4A8]
     let hud_reset = f.e4e1 == 0 && f.f4a8 != 0;
     input::facing(f, d, c);
@@ -122,6 +123,9 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     // [66A008] taken as none, 0xFF)
     if hud_reset && f.e4f1 == 0xFF {
         f.e4f3 = 0xFF;
+    }
+    if let Some(h) = hud {
+        h.frame(f);
     }
     f.rand();
     round::scene(f, c, g, pads);

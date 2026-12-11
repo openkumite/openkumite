@@ -51,8 +51,12 @@ fn seen(f: &kumite_doa2::commands::Fight, r: &fields::Ram) -> kumite_doa2::comma
 
 /// One frame of ours from the pads read.
 fn step(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4]) {
+    step_hud(f, s, p, None);
+}
+
+fn step_hud(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4], hud: Option<&mut kumite_doa2::hud::Hud>) {
     let pads = [0, 1].map(|i| Pad::from_pad(p[2 * i], p[2 * i + 1]));
-    kumite_doa2::frame(f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads);
+    kumite_doa2::frame(f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads, hud);
 }
 
 #[test]
@@ -311,7 +315,15 @@ fn stage_38_runs_as_the_game() {
 fn stages_run_as_the_game() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    for (name, text) in [("t0", include_str!("frame_vs0.json")), ("t2", include_str!("frame_vs2.json")), ("t8", include_str!("frame_vs8.json")), ("t20", include_str!("frame_vs20.json")), ("t24", include_str!("frame_vs24.json")), ("t31", include_str!("frame_vs31.json")), ("t37", include_str!("frame_vs37.json"))] {
+    for (name, text) in [
+        ("t0", include_str!("frame_vs0.json")),
+        ("t2", include_str!("frame_vs2.json")),
+        ("t8", include_str!("frame_vs8.json")),
+        ("t20", include_str!("frame_vs20.json")),
+        ("t24", include_str!("frame_vs24.json")),
+        ("t31", include_str!("frame_vs31.json")),
+        ("t37", include_str!("frame_vs37.json")),
+    ] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
         ram.put(&fx["ram"]);
@@ -353,4 +365,50 @@ fn stage_38_draws_as_the_game() {
         }
         assert!(left.is_empty(), "frame {}: the game draws more: {:?}", k + 1, left.iter().map(|d| d[0]).collect::<Vec<_>>());
     }
+}
+
+/// The HUD (kumite_doa2::hud) over m2 (our_frames_are_the_fixtures): each frame's sprites as the game queued them
+/// (hud_vs_m2.json: doa2face scratch hudfx.py over ee's 0x260500 calls from ee/vs.bin with m2.p1 / m2.p2, FNV-1a of
+/// "id x y layer anchor sx sy alpha;" a sprite, x / y the descriptor's, a portrait or name as F0 / F1; not the small
+/// font's texts, not ported). Our frame k runs the game's step 2149 + k's HUD. DOA2_HUD=1 prints ours.
+#[test]
+fn the_hud_is_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let m2 = fields::m2();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let index: Value = serde_json::from_slice(&std::fs::read(root.join("hud/index.json")).unwrap()).unwrap();
+    let widths = (0..0xD11).map(|id| index["sprites"][id.to_string()][5].as_i64().map_or(0, |w| w as i32 * 16)).collect();
+    let game: Value = serde_json::from_str(include_str!("hud_vs_m2.json")).unwrap();
+    let game = game["hashes"].as_array().unwrap();
+    let mut f = fields::all(&ram, s.3);
+    // the HUD at ee/vs.bin: FIGHT !! ([669FF8] 0x14) shown and over, [64E4E1] 1
+    let mut hud = kumite_doa2::hud::Hud { msg: 0x14, was: 1, widths, ..Default::default() };
+    let mut wrong = Vec::new();
+    for (k, p) in m2["pads"].as_array().unwrap().iter().enumerate() {
+        step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), Some(&mut hud));
+        let text: String = hud
+            .sprites
+            .iter()
+            .map(|s| {
+                let pic = match s.pic {
+                    kumite_doa2::hud::Pic::Id(id) => id.to_string(),
+                    kumite_doa2::hud::Pic::Fighter(_, k) => format!("F{k}"),
+                };
+                let (x, y) = (((s.x - 320.0 + 2048.0) * 16.0) as i32, ((s.y / 2.0 - 112.0 + 2048.0) * 16.0) as i32);
+                format!("{pic} {x} {y} {} {} {:.3} {:.3} {:.3};", s.layer, s.anchor, s.sx, s.sy, s.alpha)
+            })
+            .collect();
+        if std::env::var_os("DOA2_HUD").is_some() {
+            eprintln!("{} {text}", k);
+        }
+        let h = text.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        if game.get(k).and_then(Value::as_str) != Some(format!("{h:016x}").as_str()) {
+            wrong.push(k);
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames not the game's HUD, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
