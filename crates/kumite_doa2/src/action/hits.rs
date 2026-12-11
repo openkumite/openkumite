@@ -692,18 +692,29 @@ impl Ac<'_> {
     }
 
     /// 0x29DC38: per player in state 9 on a falling hit (0x2C3748): launched (0x29E860) at +0x46 1, held 3 frames at
-    /// the start ([64F4A0]), then flying (0x29EDC0); [652E28] counts the frames in the air. [64F468] cleared.
-    /// shortcut: a raised floor (+0x4C, [64E312] 1), the jumps (states 1 / 2: 0x29DD48.., 0x29F058, 0x29EF50), state
-    /// 0xE (0x29DEF8..) and the launch with +0x64 4 or [652E28] set (0x29DE98, 0x29DEB0) are not ported.
+    /// the start ([64F4A0]), then flying (0x29EDC0); [652E28] counts the frames in the air. The jumps (states 1 / 2 on
+    /// 0x30..0x38 / 0x96..0x99) start at +0x42 1 ([64F468] 1; 0x29EF50) and fly at +0x42 1 / 2 (0x29F058). [64F468]
+    /// cleared else.
+    /// shortcut: a raised floor (+0x4C, [64E312] 1), state 1's 0x35 (0x29DD58..), state 0xE (0x29DEF8..) and the
+    /// launch with +0x64 4 or [652E28] set (0x29DE98, 0x29DEB0) are not ported.
     pub(crate) fn airborne(&mut self, g: &Ground) {
         for p in 0..2 {
             let s = self.s(p);
-            if s.state == 1 || s.state == 2 || s.state == 0xE {
+            let k = if s.state == 9 { self.record16_now(p)[0xC] } else { 0xFF };
+            if k == 0xFF {
+                self.me(p).x2e28 = 0;
+            }
+            if s.state == 1 || s.state == 2 {
+                if (0x30..0x39).contains(&s.action) || (0x96..0x9A).contains(&s.action) {
+                    self.jumping(p, g);
+                }
                 continue;
             }
-            let k = self.record16_now(p)[0xC];
-            if s.state != 9 || k == 0xFF {
-                (self.me(p).x2e28, self.me(p).f468) = (0, 0);
+            if s.state == 0xE {
+                continue;
+            }
+            if k == 0xFF {
+                self.me(p).f468 = 0;
                 continue;
             }
             if s.b46 == 1 {
@@ -717,6 +728,60 @@ impl Ac<'_> {
             }
             let m = self.me(p);
             (m.x2e28, m.f468) = (m.x2e28.wrapping_add(1), 0);
+        }
+    }
+
+    /// 0x29DDF8..0x29DE50: a jump's start (+0x42 1, once: 0x29EF50) and flight (+0x42 1 / 2: 0x29F058).
+    fn jumping(&mut self, p: usize, g: &Ground) {
+        let s = self.s(p);
+        match s.b42 {
+            1 if s.f468 != 1 => {
+                self.jump(p);
+                self.me(p).f468 = 1;
+            }
+            1 => {}
+            _ if s.f468 != 1 => self.me(p).f468 = 0,
+            _ => {}
+        }
+        if (1..=2).contains(&s.b42) {
+            self.jump_fly(p, g);
+            if self.s(p).b42 == 3 {
+                self.me(p).f468 = 0;
+            }
+        }
+    }
+
+    /// 0x29EF50: a jump's start by its record (0x5324C0 by +0x43 / +0x44: frames, way): up half the fall of its frames
+    /// (less 0.0001), the way over the frames along the yaw +0x14.
+    fn jump(&mut self, p: usize) {
+        let s = self.s(p);
+        let j = &self.c.hits;
+        let (n, way) = j.jumps.get(3 * usize::from(s.b43) + usize::from(s.b44)).copied().unwrap_or_default();
+        let n = n as f32;
+        let up = n * j.jump_fall[0] * 0.5 - j.jump_lift;
+        let v = if way == 0.0 { 0.0 } else { way / n };
+        let yaw = (s.b14 & 0xFFFF) as i32;
+        self.me(p).vel = [cos16(yaw) * v, up, -(sin16(yaw) * v)];
+    }
+
+    /// 0x29F058: a jump's frame: the speed added (x / z not while pushed, +0x3F 1), landing (0x2A03D0) at the floor
+    /// going down; the fall taken off, x / z slowed; +0x42 2 past the top.
+    /// shortcut: +0x3F 1 (0x29F0C8..) is not ported.
+    fn jump_fly(&mut self, p: usize, g: &Ground) {
+        let m = self.me(p);
+        m.pos[1] += m.vel[1];
+        m.pos[0] += m.vel[0];
+        m.pos[2] += m.vel[2];
+        if self.s(p).pos[1] <= self.floor(p, g) && self.s(p).vel[1] < 0.0 {
+            self.land(p, g);
+        }
+        let fall = self.c.hits.jump_fall;
+        let m = self.me(p);
+        m.vel[1] -= fall[0];
+        m.vel[0] *= fall[1];
+        m.vel[2] *= fall[2];
+        if m.b42 == 1 && m.vel[1] < 0.0 {
+            m.b42 = 2;
         }
     }
 

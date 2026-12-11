@@ -268,6 +268,11 @@ pub struct HitTables {
     pub speeds: Vec<f32>,
     pub heights: Vec<f32>,
     pub height_scale: f32,
+    /// the jumps (0x29EF50): {frames, way} by +0x43 x 3 + +0x44 (0x5324C0), the fall and x / z slowing (0x532518), the
+    /// first speed's less (0x64B4BC)
+    pub jumps: Vec<(i32, f32)>,
+    pub jump_fall: [f32; 3],
+    pub jump_lift: f32,
 }
 
 impl HitTables {
@@ -305,6 +310,13 @@ impl HitTables {
             speeds: v["launches"]["speeds"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
             heights: v["launches"]["heights"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
             height_scale: v["launches"]["height_scale"].as_f64()? as f32,
+            jumps: v["jumps"]["records"]
+                .as_array()?
+                .iter()
+                .map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32)))
+                .collect::<Option<_>>()?,
+            jump_fall: [0, 1, 2].map(|i| v["jumps"]["fall"][i].as_f64().unwrap_or(0.0) as f32),
+            jump_lift: v["jumps"]["lift"].as_f64()? as f32,
             walks: v["walks"]
                 .as_array()?
                 .iter()
