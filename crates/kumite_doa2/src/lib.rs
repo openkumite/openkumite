@@ -102,8 +102,10 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     // the camera task's 0x217EA4, the stage's task (0x308E84), then the next frame's main loop 0x2B4524 (one random
     // number a frame)
     camera::frame(f, c, g);
-    camera::stage_task(f);
-    camera::sway(f);
+    if f.e2f0 != 0 {
+        camera::stage_task(f);
+        camera::sway(f);
+    }
     face::frame(f);
     face::effects(f);
     f.rand();

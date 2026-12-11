@@ -169,3 +169,14 @@ fn diff(a: &str, b: &str) -> String {
     }
     out.join("\n")
 }
+
+#[test]
+fn zz_first_ram_fields() {
+    let Some(trace) = std::env::var_os("DOA2_FIRST") else { return };
+    let t: Value = serde_json::from_slice(&std::fs::read(&trace).unwrap()).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&t["units"][0]["in"]);
+    let code = [std::env::var("DOA2_CODE0").map_or(0, |v| v.parse().unwrap()), std::env::var("DOA2_CODE1").map_or(0, |v| v.parse().unwrap())];
+    let f = fields::all(&ram, code);
+    println!("{}", diff(&format!("{:#?}", kumite_doa2::commands::Fight::default()), &format!("{f:#?}")));
+}

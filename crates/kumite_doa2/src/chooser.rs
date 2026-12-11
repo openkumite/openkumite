@@ -215,6 +215,8 @@ pub struct Tables {
     pub win_lists: Vec<(u8, u8, [u16; 7])>,
     pub win_none: [u16; 7],
     pub win_state_c: [u16; 8],
+    /// 0x5AD0E8: per character the intro's {wins in a row, action} (0x2C6E10)
+    pub intro: Vec<Vec<(u8, u16)>>,
 }
 
 impl Tables {
@@ -251,6 +253,7 @@ impl Tables {
                 .collect::<Option<_>>()?,
             win_none: u16s(&v["win_none"])?.try_into().ok()?,
             win_state_c: u16s(&v["win_state_c"])?.try_into().ok()?,
+            intro: v["intro"].as_array()?.iter().map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(r[0].as_u64()?).ok()?, u16::try_from(r[1].as_u64()?).ok()?))).collect()).collect::<Option<_>>()?,
         })
     }
 }
@@ -371,6 +374,7 @@ pub struct Common {
     pub mot: crate::mot::Mot,
     /// gameplay/camera.bin at "camera" "base" (its bytes loaded apart from the JSON)
     pub camera: crate::camera::Data,
+    pub round: crate::round::Tables,
 }
 
 /// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
@@ -474,6 +478,7 @@ impl Common {
             facing_backs: u16s(&i["facing"]["backs"])?,
             sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
+            round: crate::round::Tables::from_json(&v["round"])?,
             camera: crate::camera::Data {
                 base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?,
                 bytes: Vec::new(),

@@ -632,6 +632,8 @@ pub struct Fight {
     pub e35a: u8,
     /// [64E309] (a round's start keeps the fight camera: 0x218C18)
     pub e309: u8,
+    /// [64E2F0] (0x308E64: the stage's own task and sway 0x30C260 run; the match's intro 0x26FAD8 sets it)
+    pub e2f0: u8,
     /// [64F0D0] (1 after a fight frame's motion prep: the next round's start resets the motions, 0x29A7F0), [64F4A8]
     /// the phase [64E4E1] the physics task ran in last (0x29D428)
     pub f0d0: u8,
