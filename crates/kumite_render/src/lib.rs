@@ -1709,9 +1709,11 @@ impl Renderer {
     }
 
     /// Dead or Alive 2's part's VU1 lighting (`kumite_assets::Character::part_lights`, lighting 7): its colour scale
-    /// (with the alpha), its highlight's colour (128 = 1) and the highlight's and the lights' scales.
-    pub fn set_model_doa2(&self, model: &SkinnedModel, l: [f32; 9]) {
-        let values = [[l[2], l[3], l[4], l[5]].map(|x| x / 128.0), [l[6] / 128.0, l[7] / 128.0, l[8] / 128.0, 0.0], [l[0], l[1], 0.0, 0.0]];
+    /// (with the alpha), its highlight's colour (128 = 1), the highlight's and the lights' scales and the highlight's power
+    /// by the variant (L043: 4 and 6 none, 8 squared, 10 twice, 12 three times).
+    pub fn set_model_doa2(&self, model: &SkinnedModel, l: [f32; 10]) {
+        let power = 2f32.powf(((l[9] - 6.0) * 0.5).max(0.0));
+        let values = [[l[2], l[3], l[4], l[5]].map(|x| x / 128.0), [l[6] / 128.0, l[7] / 128.0, l[8] / 128.0, 0.0], [l[0], l[1], power, 0.0]];
         self.queue.write_buffer(&model.light, 0, bytemuck::cast_slice(&values));
     }
 
