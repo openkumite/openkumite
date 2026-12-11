@@ -244,21 +244,24 @@ impl Ac<'_> {
         g.wall(at[0], at[2])
     }
 
-    /// 0x2B5A50 (the fight frame's after the hits): 0x2B5F48: per player held by a wall (+0x40 1) its wall reaction:
+    /// 0x2B5A50 (the fight frame's after the hits): 0x2B5F48: per player held by a wall (+0x40 1 / 4) its wall reaction:
     /// +0x36 1 when the pelvis's y axis is below bone 2's height (0x531170 + 16p, 0x531B80 + 0x20p), +0x1C its way
     /// (from the place 0x531B80 to 0x531150), 0x2BEDC0 kind 1; with [64FBA0] 2 / 4 the reaction 0x2BA4F8 of kind 5
     /// after a blow into the wall ([64FC10] 1, [64FC40] set), 7 on a wall 0x2BBDC0 breaks, else 0; else by its move
     /// (0x2BA5C8); then (not with [64FBB0]) after the blow its side by [64FC40], its yaw to the wall and the place it
     /// met it (0x5AE750), else turned by [652E70]; [64FBD0] 0, [64FBA8] 1, [64FB90] 1. shortcut: 0x2B5D00 (the raised
-    /// floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA] (0x2B5AA8..), 0x2B4D68, +0x40 4 (the danger
-    /// zones', never set: 0x2B62DC.., 0x2B654C..) and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
+    /// floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA] (0x2B5AA8..), 0x2B4D68 and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
     pub(crate) fn walled(&mut self) {
         for p in 0..2 {
             let s = self.s(p);
-            if s.b40 != 1 {
+            let st = self.f.e2e0;
+            // +0x40 4 (walls 0xC / 0xD / 0x18) as 1 but for a blow ([64FBA0] 2 / 4) on the danger zones' stages
+            // (0x2B6220); shortcut: those (0x2B62DC..) and [64FCE8] (0x2B654C, read only by the modes' 0x2C5570) are
+            // not ported
+            let zone = matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x13 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28 | 0x29);
+            if !(s.b40 == 1 || (s.b40 == 4 && !(matches!(s.fba0, 2 | 4) && zone))) {
                 continue;
             }
-            let st = self.f.e2e0;
             if matches!(st, 0xD | 0x29 | 0x2A) && !(st == 0x29 && s.f0e8 != 0x18) && (0xA..=0xB).contains(&s.state) {
                 continue;
             }
