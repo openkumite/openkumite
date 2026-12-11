@@ -1852,11 +1852,33 @@ impl Ac<'_> {
     /// 0x2C9B48 (states 4 / 6 / 0xA / 0xB: throwing, thrown): a move's end (+0x3B 1, 0x2CE1C8); thrown with +0x4B 1
     /// the first time ([64FC98]) +0x5B kept only with the record's byte 5 (0x2BFDE0), not [64FC70], the damage below
     /// the health.
-    /// shortcut: the next actions (+0x3B 2 of either: 0x2C9BC4.., 0x2C9CC0..), +0x54 1 (0x2C9D54..) and +0x5B's 0x80
-    /// (0x2CA07C..) are not ported, [64FC70] (not kept) is taken as 0; the traces never reach them.
+    /// With +0x3B 2 the next action: a throw's (state 4) or hold's (6) next step on both (0x2CEB08; the foe's own when
+    /// it has one of that state too, the same state and is alive) while the foe is thrown, any other as is (0x2BF750);
+    /// with the foe's +0x3B 2 a thrown alive one's next step against it.
+    /// shortcut: +0x54 1 (0x2C9D54..) and +0x5B's 0x80 (0x2CA07C..) are not ported, [64FC70] (not kept) is taken as 0;
+    /// the traces never reach them.
     fn throws(&mut self, p: usize) {
-        if self.s(p).b3b == 1 {
+        let q = p ^ 1;
+        let (me, foe) = (self.s(p), self.s(q));
+        if me.b3b == 1 {
             self.move_end(p);
+        } else if me.b3b == 2 {
+            if me.next != NONE {
+                let k = self.state_of(me.next, p);
+                if k == 4 || k == 6 {
+                    if (0xA..=0xB).contains(&foe.state) {
+                        let theirs = me.state == k && foe.next != NONE && self.state_of(foe.next, q) == k && foe.health != 0;
+                        self.throw_next(if theirs { q } else { p });
+                    }
+                } else {
+                    self.set_action(me.next, p, 3);
+                }
+            }
+        } else if foe.b3b == 2 && me.next != NONE && me.health != 0 {
+            let k = self.state_of(me.next, p);
+            if (k == 4 && me.state == 0xA && foe.state == 4) || (k == 6 && me.state == 0xB && foe.state == 6) {
+                self.throw_next(p);
+            }
         }
         let s = self.s(p);
         if !(0xA..=0xB).contains(&s.state) || s.b54 == 1 || s.b4b != 1 || s.b52 == 0xF || s.fc98 != 1 {

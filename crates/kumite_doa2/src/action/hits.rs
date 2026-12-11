@@ -601,16 +601,7 @@ impl Ac<'_> {
     /// the yaw +0x14 shared, +0x5F / +0x5D 1, +0x5E 0, the foe's +0x5B 0, [652EB2] 1; then the pair placed (0x2BF4B0).
     fn throw_set(&mut self, a: u16, p: usize, downed: bool) {
         let q = p ^ 1;
-        (self.me(p).action, self.me(q).action) = (a, a.wrapping_add(1));
-        if self.s(p).b32 == 0 {
-            self.me(q).b32 = 1;
-        }
-        for i in [p, q] {
-            let s = self.me(i);
-            (s.b3b, s.next, s.b3c) = (0, 0xFFFF, 1);
-        }
-        self.me(p).state = self.state_of(a, p);
-        self.me(q).state = self.state_of(a.wrapping_add(1), q);
+        self.throw_pair(a, p);
         let k;
         if downed {
             k = self.around(p);
@@ -645,6 +636,45 @@ impl Ac<'_> {
         self.f.x2eb2 = 1;
     }
 
+    /// 0x2CE878's and 0x2CEB08's start: action `a` for `p`, a + 1 for the foe (thrown unless `p` is), +0x3B 0, no next
+    /// action, "a move starts", their states.
+    fn throw_pair(&mut self, a: u16, p: usize) {
+        let q = p ^ 1;
+        (self.me(p).action, self.me(q).action) = (a, a.wrapping_add(1));
+        if self.s(p).b32 == 0 {
+            self.me(q).b32 = 1;
+        }
+        for i in [p, q] {
+            let s = self.me(i);
+            (s.b3b, s.next, s.b3c) = (0, NONE, 1);
+        }
+        self.me(p).state = self.state_of(a, p);
+        self.me(q).state = self.state_of(a.wrapping_add(1), q);
+    }
+
+    /// 0x2CEB08: a throw's next step: `p`'s next action on both (0x2CE878's start), the walls (0x2BF3A8), the foe's
+    /// +0x5B 0, [652EB2] 1; without test 6 the foe's [64FB10] 0.
+    pub(super) fn throw_next(&mut self, p: usize) {
+        let q = p ^ 1;
+        self.throw_pair(self.s(p).next, p);
+        self.throw_walls(p);
+        self.me(q).b5b = 0;
+        self.f.x2eb2 = 1;
+        if !self.test(p, 6) {
+            self.me(q).sc.fb10 = 0;
+        }
+    }
+
+    /// 0x2BF3A8: the walls of the pair: [64FC10] / [64FC78] of both cleared. shortcut: a throw of 0x5A7D88 by a wall
+    /// turned into its wall throw (0x2B8EA0) and the hold records' +0xD (0x2B98E0 / 0x2BEF30) are not ported; port
+    /// them with a trace that throws by a wall
+    fn throw_walls(&mut self, p: usize) {
+        for i in [p, p ^ 1] {
+            let s = self.me(i);
+            (s.fc10, s.fc78) = (0, 0);
+        }
+    }
+
     /// 0x2BF4B0: the pair of throw / hold `p` set: Gen Fu's 0x12D clears the foe's [64FBB0] / +0x40 ([64FBCA] /
     /// [64FBEA] -1), [64FBE0] / [64FBE8] cleared, the walls (0x2BF3A8), then `p` placed from the foe at the distance of
     /// its record (bin [6] in state 4, else [7]) along -(the foe's +0x14 + 0x5ACC40[`k`]).
@@ -660,13 +690,7 @@ impl Ac<'_> {
             let s = self.me(i);
             (s.fbe0, s.fbe8) = (0, 0);
         }
-        // 0x2BF3A8: the walls of the pair. shortcut: a throw of 0x5A7D88 by a wall turned into its wall throw
-        // (0x2B8EA0) and the hold records' +0xD (0x2B98E0 / 0x2BEF30) are not ported; port them with a trace that throws
-        // by a wall
-        for i in [p, q] {
-            let s = self.me(i);
-            (s.fc10, s.fc78) = (0, 0);
-        }
+        self.throw_walls(p);
         let src = if self.s(p).b32 != 0 { q } else { p };
         let b = self.bin(src);
         let recs = if self.s(p).state == 4 { &b.throws } else { &b.holds };
