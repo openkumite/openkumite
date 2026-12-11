@@ -718,24 +718,7 @@ pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
         }
         _ => {}
     }
-    // 0x63BFE0's entries: 0x5E16E0 (stage 0 but with [64EF60] and [64EF62] 0), 0x5E1770, 0x5E1800, 0x5E17A0, 0x5E1710,
-    // 0x5E1740, 0x5E1830, 0x5E1860; the rest 0x5E16B0 (0, 0)
-    let (base, six) = match f.e2e0 {
-        0 if f.ef60 == 0 || f.ef62 != 0 => (15, 5),
-        2 | 9 => (200, 100),
-        5 => (100, 0),
-        10 | 11 => (200, 60),
-        15 => (30, 100),
-        21 => (0, 10),
-        31 => (240, 100),
-        41 => (150, 30),
-        _ => (0, 0),
-    };
-    f.sway[..4].copy_from_slice(&[1, base, six, base]);
-    if six != 0 {
-        f.sway[3] += f.rand() % six;
-    }
-    f.rng_f();
+    crate::camera::sway_set_up(&mut f);
     f.rand();
     // 0x309420: the phase the stage's task saw
     f.x081d = f.e4e1;

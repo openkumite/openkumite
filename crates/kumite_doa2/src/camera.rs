@@ -495,6 +495,8 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
                 }
             }
         }
+        24 => twenty_four(f),
+        31 => thirty_one(f),
         // 0x321FC8's 0x323CF8 (with [64E4DF], even paused): two floats for its draws. shortcut: its skip in replays
         // ([64EF60], [64E35B] 0x4A, [64EE2C] 0xFB..0x171) is not ported
         8 if f.e4df != 0 => {
@@ -506,6 +508,102 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
     }
     // 0x309420 (after the stage's task): [65081D] the phase it saw
     f.x081d = f.e4e1;
+}
+
+/// Stage 24's drifting bits (0x68D050 + 0x10 i): +0 / +1 the kinds (r % 5, r % 5 + 1), +2 its frames left (s8, -1
+/// free), +3 a 0..3 cycle, the angles +4 / +6 turned by +8 / +0xA each frame, and +0xC / +0xE the drawn ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Drift {
+    pub kind: [u8; 2],
+    pub life: i8,
+    pub frame: u8,
+    pub turn: [i16; 2],
+    pub spin: [i16; 2],
+    pub drawn: [i16; 2],
+}
+
+/// Stage 24's task 0x344040's drifting bits. shortcut: its other parts with random numbers (0x346788's pieces
+/// 0x68D150 when a fighter is down, 0x3461D0 / 0x345F30 moving them; 0x30F580's splashes) are not ported; port them
+/// when a trace reaches them.
+fn twenty_four(f: &mut Fight) {
+    // 0x345370 (on a K.O.'s replay going back): all free
+    if f.e4e1 == 3 && f.replay.f3fe != 0 {
+        f.s24.iter_mut().for_each(|d| d.life = -1);
+    }
+    // 0x345A70: one in 32 frames a free one comes (60 frames). shortcut: [64E4DF] 2 (not ported) with [64E4F4] 1
+    // spawns none either
+    if f.e452 == 0 && f.ef60 == 0 && f.e4df != 0 && f.rand() & 0x1F == 0 {
+        if let Some(i) = f.s24.iter().position(|d| d.life < 0) {
+            let frame = (f.rand() & 3) as u8;
+            let k = (f.rand() % 5) as u8;
+            let turn = [f.rand() as i16 - 0x4000, f.rand() as i16 - 0x4000];
+            let spin = [(f.rand() % 0x2D8) as i16 - 0x16C, (f.rand() % 0x2D8) as i16 - 0x16C];
+            f.s24[i] = Drift { kind: [k, k + 1], life: 0x3C, frame, turn, spin, drawn: f.s24[i].drawn };
+        }
+    }
+    // 0x3453A8: the drawn angles a third and two thirds between +4 and +6; unless paused, past 15 frames left they
+    // turn (bouncing off ±0x4000) and the drawn ones shake by 0x71C
+    for i in 0..16 {
+        let mut d = f.s24[i];
+        if d.life < 0 {
+            continue;
+        }
+        let gap = d.turn[1].wrapping_sub(d.turn[0]) as i32;
+        d.drawn = [d.turn[0].wrapping_add((gap / 3) as i16), d.turn[0].wrapping_add((gap * 2 / 3) as i16)];
+        if f.e452 != 0 {
+            f.s24[i] = d;
+            continue;
+        }
+        if d.life >= 0x10 {
+            d.turn = [d.turn[0].wrapping_add(d.spin[0]), d.turn[1].wrapping_add(d.spin[1])];
+            for k in d.drawn.iter_mut() {
+                *k = k.wrapping_sub(0x38E).wrapping_add((f.rand() % 0x71C) as i16);
+            }
+            for k in 0..2 {
+                if (0x4000 < d.turn[k] && 0 < d.spin[k]) || (d.turn[k] < -0x4000 && d.spin[k] < 0) {
+                    d.spin[k] = d.spin[k].wrapping_neg();
+                }
+            }
+            d.frame = (d.frame + 1) & 3;
+        }
+        d.life -= 1;
+        f.s24[i] = d;
+    }
+}
+
+/// Stage 31's task 0x34DCE4: a float for its draws, then 0x34E6F0's gusts: past 140 frames since the last, the wind
+/// (0x30C800) rising through 0.0005 squared (in replays or the win pose ([64E4E1] 4) one frame in 30 instead) blows
+/// every resting leaf up (six floats and a rand each: 64..133 frames). shortcut: the leaves' places (for the draws) are
+/// not kept, and the replays' skip ([64EF60] with [64E35B] 0x4E / 0xC8 before [6533CC] 0x5BA) is not ported
+fn thirty_one(f: &mut Fight) {
+    f.rng_f();
+    let w = wind(f, 0);
+    let now = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+    if f.e452 != 0 {
+        f.s31.1 = now;
+        return;
+    }
+    f.s31.0 += 1;
+    let gust = if f.ef60 != 0 || f.e4e1 == 4 {
+        0x8D <= f.s31.0 && f.rand().is_multiple_of(30)
+    } else {
+        // [64CD70] 0.0005
+        let k = f32::from_bits(0x3A03_126F);
+        0x8D <= f.s31.0 && f.s31.1 < k && k < now
+    };
+    if gust {
+        for i in 0..20 {
+            if f.s31.2[i] == 0 {
+                (0..6).for_each(|_| _ = f.rng_f());
+                f.s31.2[i] = i32::from(f.rand() % 0x46) + 0x40;
+            }
+        }
+        f.s31.0 = 0;
+    }
+    for l in f.s31.2.iter_mut().filter(|l| **l != 0) {
+        *l -= 1;
+    }
+    f.s31.1 = now;
 }
 
 /// Stage 38's task 0x360790's state (the storm): its 6 bolts (0x5F7A60 + 0x20 i: +0x1C 1 striking, +0x14 its frames,
@@ -784,32 +882,181 @@ fn lamps(f: &mut Fight) {
     }
 }
 
-/// 0x30C260 (after the stage's task at 0x308E8C, not when [64E452]): the stages' sway 0x5E1890, kind +0 (`sway[0]`)
-/// 0: a wait +0x38 up to +0x3E, then +0x3E = +0x3A + rand % +0x3C; kind 1: +0xA up to +8, then +8 = +4 + rand % +6 and
-/// one 0x2B4618 (a float from the same seed). Only the random numbers are kept: the sway vectors (the ring 0x5E18D0)
-/// are drawn, not fought with.
+/// The stages' sway 0x5E1890 (0x30C008 sets it up from 0x63BFE0's entry, 0x30C260 steps it): +0 its kind (1, or 0
+/// with a wait +0x38 up to +0x3E = +0x3A + rand % +0x3C), +1 / +2 the two waves' shapes (0x30C550); the u16s +4 / +6
+/// (the first wave's period's base and range, +8 the period, +0xA its frame), +0xC / +0xE (the second's period and
+/// frame); the f32s +0x10 (the level), +0x14 / +0x18 (the first wave's height's base and range, +0x1C the height) and
+/// +0x20 (the second's height); the u16s +0x28 / +0x2A (the wind's pitch and yaw), +0x2C / +0x2E / +0x30 and +0x32 /
+/// +0x34 / +0x36 (their swing's size, frame and period); the wind's ring 0x5E18D0 of 32 vectors (0x10 apart) and
+/// [65082C] the next one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sway {
+    pub kind: u8,
+    pub wave: [u8; 2],
+    /// +4 / +6 / +8 / +0xA / +0xC / +0xE
+    pub h: [i16; 6],
+    /// +0x10 / +0x14 / +0x18 / +0x1C / +0x20
+    pub level: [f32; 5],
+    /// +0x28 .. +0x36
+    pub turn: [i16; 8],
+    /// +0x38 / +0x3A / +0x3C / +0x3E
+    pub wait: [i16; 4],
+    pub ring: [[f32; 3]; 32],
+    pub at: u32,
+}
+
+/// 0x63BFE0's entries (stage: 0x5E16E0 for 0 (with [64EF60] but not [64EF62]: 0x5E16B0's zeros), 0x5E1770 for 2 / 9,
+/// 0x5E1800 for 5, 0x5E17A0 for 10 / 11, 0x5E1710 for 15, 0x5E1740 for 21, 0x5E1860 for 31, 0x5E1830 for 41): +0 the
+/// level, +4 / +0x16 the shapes, +8 / +0x10 the height's base and range, +0xC / +0x14 the period's base and range, +0x18
+/// the second height, +0x1C its period, +0x1E .. +0x2C (to +0x28 / +0x2A / +0x2C / +0x30 / +0x32 / +0x36 / +0x3A and
+/// +0x3E / +0x3C).
+type SwayEntry = (f32, [u8; 2], [f32; 2], [i16; 2], f32, i16, [i16; 8]);
+const SWAYS: [(&[u8], SwayEntry); 8] = [
+    (&[0], (0.0, [1, 4], [0.03, 0.01], [15, 5], 0.02, 3, [0, -16384, 0, 0, 0, 0, 0, 0])),
+    (&[15], (0.0, [1, 0], [0.02, 0.01], [30, 100], 0.0, 0, [0, 5461, 0, 0, 0, 0, 0, 0])),
+    (&[21], (0.01, [1, 1], [0.0, 0.005], [0, 10], 0.01, 180, [0, 0, 10922, 17, 0, 0, 0, 0])),
+    (&[2, 9], (-0.03, [6, 1], [0.05, 0.02], [200, 100], 0.01, 10, [16384, 0, 16384, 8, -32768, 10, 0, 0])),
+    (&[10, 11], (0.005, [1, 1], [0.005, 0.005], [200, 60], 0.005, 20, [-32768, 0, 9102, 50, 7281, 120, 0, 0])),
+    (&[5], (0.01, [1, 1], [0.01, 0.01], [100, 0], 0.01, 20, [0, 8192, 14563, 15, 3640, 12, 0, 0])),
+    (&[41], (-0.003, [1, 1], [0.01, 0.005], [240, 100], 0.005, 210, [0, 16384, 7281, 140, 0, 0, 0, 0])),
+    (&[31], (-0.01, [1, 2], [0.01, 0.04], [150, 30], 0.01, 20, [0, 8192, 0, 0, 0, 0, 0, 0])),
+];
+
+/// 0x30C008 (the stage's load): the stage's entry into 0x5E1890 (kind 1), the periods' first random lengths and the
+/// first wave's height; the ring cleared. shortcut: [650838] (stages 2 / 9: the wind only inside 0x3176E8's boxes) is
+/// not kept; with wind() it would be
+pub fn sway_set_up(f: &mut Fight) {
+    let e = SWAYS.iter().find(|e| e.0.contains(&f.e2e0) && !(f.e2e0 == 0 && f.ef60 != 0 && f.ef62 == 0)).map_or(Default::default(), |e| e.1);
+    let (level, wave, height, period, second, second_period, t) = e;
+    let mut w = Sway { kind: 1, wave, level: [level, height[0], height[1], 0.0, second], ..Default::default() };
+    w.h = [period[0], period[1], period[0], 0, second_period, 0];
+    w.turn = [t[0], t[1], t[2], 0, t[3], t[4], 0, t[5]];
+    w.wait = [0, t[6], t[7], t[6]];
+    if w.h[1] != 0 {
+        w.h[2] = w.h[2].wrapping_add((i32::from(f.rand()) % i32::from(w.h[1])) as i16);
+    }
+    w.level[3] = w.level[1] + w.level[2] * f.rng_f();
+    if w.wait[2] != 0 {
+        w.wait[3] = w.wait[3].wrapping_add((i32::from(f.rand()) % i32::from(w.wait[2])) as i16);
+    }
+    f.sway = w;
+}
+
+/// 0x30C550: a wave of shape `kind` and height `h` at `frame` of `period`: 0 none, 1 (1 + cos) / 2 from the trough, 2
+/// a triangle, 3 |sin|, 4 1 - |cos|, 5 the second half of 1's, 6 on for the first half; 7 and up flat.
+fn wave(kind: u8, h: f32, frame: i16, period: i16) -> f32 {
+    if period == 0 {
+        return 0.0;
+    }
+    let (frame, period) = (i32::from(frame), i32::from(period));
+    let step = |p: i32| 0x10000 / p * frame;
+    match kind {
+        0 => 0.0,
+        1 => h * ((cos16(step(period) + 0x8000) + 1.0) * 0.5),
+        5 => {
+            let a = (step(period) - 0x8000) & 0xFFFF;
+            if 0x7FFF < a { h * ((cos16(a) + 1.0) * 0.5) } else { 0.0 }
+        }
+        2 => {
+            let half = period / 2;
+            if half == 0 {
+                return h;
+            }
+            let k = if frame < half { frame } else { i32::from((period - (frame + 1)) as i16) };
+            h * (k as f32 / half as f32)
+        }
+        3 => {
+            let v = sin16(step(period));
+            if 0.0 < v { h * v } else { h * -v }
+        }
+        4 => {
+            let v = cos16(step(period));
+            if 0.0 < v { h * (1.0 - v) } else { v * h + h }
+        }
+        6 => {
+            if period / 2 < frame { 0.0 } else { h }
+        }
+        _ => h,
+    }
+}
+
+/// 0x30C788: a swing of `size` at `frame` of `period`, a triangle from -size / 2 to size / 2 (0 for negatives:
+/// 0x3A4B78, an unsigned cut).
+fn swing(size: f32, frame: i16, period: i16) -> i32 {
+    let (frame, period) = (i32::from(frame), i32::from(period));
+    let half = period / 2;
+    if half == 0 {
+        return 0;
+    }
+    let k = if frame < half { frame } else { period - (frame + 1) };
+    (size * (k as f32 / half as f32 - 0.5)) as u32 as i32
+}
+
+/// The frame counter h[i] to its period h[period] (+1, 0 again at the period).
+fn tick(h: &mut [i16], i: usize, period: usize) -> bool {
+    h[i] = h[i].wrapping_add(1);
+    if h[i] < h[period] {
+        return false;
+    }
+    h[i] = 0;
+    true
+}
+
+/// 0x30C260 (after the stage's task at 0x308E8C, not when [64E452] is 1): kind 0 waits (a new random wait at its end)
+/// and blows nothing; kind 1 blows the two waves' sum over the level (not below 0) toward the swung pitch and yaw,
+/// a new random period and height at the first wave's end. Each frame takes the ring's next vector. shortcut: the
+/// blasts 0x30C900 ([64E334] from stages 8, 10 and 20's tasks, 30 frames, [650830] / [650834]) are not ported
 pub fn sway(f: &mut Fight) {
     if f.e452 == 1 {
         return;
     }
-    // (count, limit, base, range): +0x38 / +0x3E / +0x3A / +0x3C, +0xA / +8 / +4 / +6
-    let (count, limit, base, range) = match f.sway[0] {
-        0 => (5, 8, 6, 7),
-        1 => (4, 3, 1, 2),
-        _ => return,
+    let mut w = f.sway;
+    let blow = match w.kind {
+        0 => {
+            if tick(&mut w.wait, 0, 3) {
+                w.wait[3] = w.wait[1];
+                if w.wait[2] != 0 {
+                    w.wait[3] = w.wait[3].wrapping_add((i32::from(f.rand()) % i32::from(w.wait[2])) as i16);
+                }
+            }
+            [0.0; 3]
+        }
+        1 => {
+            let v = w.level[0] + wave(w.wave[0], w.level[3], w.h[3], w.h[2]) + wave(w.wave[1], w.level[4], w.h[5], w.h[4]);
+            let v = if v < 0.0 { 0.0 } else { v };
+            if tick(&mut w.h, 3, 2) {
+                w.h[2] = w.h[0];
+                if w.h[1] != 0 {
+                    w.h[2] = w.h[2].wrapping_add((i32::from(f.rand()) % i32::from(w.h[1])) as i16);
+                }
+                w.level[3] = w.level[1] + w.level[2] * f.rng_f();
+            }
+            tick(&mut w.h, 5, 4);
+            let t = |i: usize| w.turn[i] as u16 as i32;
+            let pitch = t(0) + swing(t(2) as f32, w.turn[3], w.turn[4]);
+            let yaw = t(1) + swing(t(5) as f32, w.turn[6], w.turn[7]);
+            tick(&mut w.turn, 3, 4);
+            tick(&mut w.turn, 6, 7);
+            let c = cos16(pitch);
+            [v * sin16(yaw) * c, v * sin16(pitch), v * cos16(yaw) * c]
+        }
+        _ => {
+            f.sway = w;
+            return;
+        }
     };
-    f.sway[count] = f.sway[count].wrapping_add(1);
-    if (f.sway[count] as i16) < f.sway[limit] as i16 {
-        return;
+    w.ring[(w.at & 0x1F) as usize] = blow;
+    w.at = (w.at + 1) & 0x1F;
+    f.sway = w;
+}
+
+/// 0x30C800: the wind `delay` frames ago (none in a K.O.'s win pose [64E4E1] 4 with [64E336] 1, or in replays with
+/// [64E35B] 0x49 / 0x3F). shortcut: no blasts (sway) nor boxes (sway_set_up)
+pub fn wind(f: &Fight, delay: u32) -> [f32; 3] {
+    if (f.e4e1 == 4 && f.e336 == 1) || (f.ef60 != 0 && matches!(f.e35b, 0x49 | 0x3F)) {
+        return [0.0; 3];
     }
-    (f.sway[limit], f.sway[count]) = (f.sway[base], 0);
-    let r = f.sway[range] as i16;
-    if r != 0 {
-        f.sway[limit] = f.sway[limit].wrapping_add((i32::from(f.rand()) % i32::from(r)) as u16);
-    }
-    if f.sway[0] == 1 {
-        f.rand();
-    }
+    f.sway.ring[(f.sway.at.wrapping_sub(delay).wrapping_sub(1) & 0x1F) as usize]
 }
 
 /// 0x218790: the fighters' records.

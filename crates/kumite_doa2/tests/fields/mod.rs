@@ -534,7 +534,27 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     f.x081d = r.u8(0x65081D);
     f.x329c = r.u16(0x65329C);
-    f.sway = [0, 4, 6, 8, 0xA, 0x38, 0x3A, 0x3C, 0x3E].map(|o| if o == 0 { r.u8(0x5E1890).into() } else { r.u16(0x5E1890 + o) });
+    if f.e2e0 == 31 {
+        f.s31 = (r.u32(0x6533C0) as i32, f32::from_bits(r.u32(0x6533D4)), std::array::from_fn(|i| r.u32(0x68F6B8 + 0x30 * i as u32) as i32));
+    }
+    if f.e2e0 == 24 {
+        let (b, h) = (|a: u32| r.u8(a), |a: u32| r.u16(a) as i16);
+        f.s24 = std::array::from_fn(|i| {
+            let a = 0x68D050 + 0x10 * i as u32;
+            kumite_doa2::camera::Drift { kind: [b(a), b(a + 1)], life: b(a + 2) as i8, frame: b(a + 3), turn: [h(a + 4), h(a + 6)], spin: [h(a + 8), h(a + 0xA)], drawn: [h(a + 0xC), h(a + 0xE)] }
+        });
+    }
+    let (h, fl) = (|a: u32| r.u16(0x5E1890 + a) as i16, |a: u32| f32::from_bits(r.u32(0x5E1890 + a)));
+    f.sway = kumite_doa2::camera::Sway {
+        kind: r.u8(0x5E1890),
+        wave: [r.u8(0x5E1891), r.u8(0x5E1892)],
+        h: std::array::from_fn(|i| h(4 + 2 * i as u32)),
+        level: std::array::from_fn(|i| fl(0x10 + 4 * i as u32)),
+        turn: std::array::from_fn(|i| h(0x28 + 2 * i as u32)),
+        wait: std::array::from_fn(|i| h(0x38 + 2 * i as u32)),
+        ring: std::array::from_fn(|i| std::array::from_fn(|k| fl(0x40 + 0x10 * i as u32 + 4 * k as u32))),
+        at: r.u32(0x65082C),
+    };
     (f.e34e, f.e313, f.e343) = (r.u8(0x64E34E), r.u8(0x64E313), r.u8(0x64E343));
     let (h, fl) = (|a: u32| r.u16(a) as i16, |a: u32| f32::from_bits(r.u32(a)));
     let p = &mut f.replay;
