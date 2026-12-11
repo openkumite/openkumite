@@ -91,8 +91,8 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     let odd = f.sides.iter().any(|s| matches!(s.chr, 0xA | 0xE | 0x10));
     if f.e4e1 != 3 && f.e452 == 0 {
         if (f.ef60 == 0 || f.ef62 != 0) && !odd {
-            // shortcut: 0x2A1060 after it (the fighters over 6.0 apart pulled in) is not ported
             action::push(f, d, c);
+            action::apart(f);
         }
         action::grounded(f, d, c, g);
     }
