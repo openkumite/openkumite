@@ -17,7 +17,10 @@ const UNPORTED: [&str; 23] = [
 
 #[test]
 fn the_state_machines_do_what_the_game_does() {
-    let (run, changed) = lockstep(include_str!("action_vs_kasumi_ayane.json"), &UNPORTED, action::frame);
+    let (run, changed) = lockstep(include_str!("action_vs_kasumi_ayane.json"), &UNPORTED, |f, d, c| {
+        // state 0xE's floor (0x2CA978, its units skipped) is the only ground read
+        action::frame(f, d, c, &kumite_doa2::ground::Ground::default())
+    });
     assert!(run > 100 && changed > 60, "{run} frames checked, {changed} changed");
 }
 
