@@ -214,6 +214,12 @@ pub struct Camera {
     /// mode 5's frames left and all (+0x740 / +0x744)
     pub x740: i32,
     pub x744: i32,
+    /// mode 6's (a fall to the lower floor): the stage's view (+0x784, -1 none), the side falling (+0x786: 2 both or
+    /// none), +0x788, +0x78A
+    pub x784: i16,
+    pub x786: i16,
+    pub x788: i16,
+    pub x78a: i16,
     /// mode 4's frames and frame (+0x790 / +0x794), the eye behind (+0x798), +0x79A
     pub x790: i32,
     pub x794: i32,
@@ -439,9 +445,10 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
             3 => program_mode(f, c, g),
             4 => opening_mode(f, g),
             5 => throw_mode(f, c, g),
+            6 => fall_mode(f, c, g),
             8 => replay_mode(f, g),
             0xB => win_mode(f, c),
-            // shortcut: modes 0, 2, 6, 7, 9.. (the round's start and end) are not ported
+            // shortcut: modes 0, 2, 7, 9.. (the round's start and end) are not ported
             _ => {}
         }
         f.cam.x7cc = 0;
@@ -1862,6 +1869,11 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
     if f.e4e1 == 3 && !matches!(mode_of(&f.cam), 6 | 8 | 9) {
         f.cam.request(8, None);
     }
+    // 0x2193F4: a fall to the lower floor ([64E312] newly 1): mode 6. shortcut: back on the upper floor (with
+    // [64EF60], stages 0x15 / 0x1E: 0x219428..) is not ported
+    if f.cam.x7d2 != 0 && f.e4df != 0 && f.cam.x7d8 != f.e312 && f.e312 != 0 {
+        f.cam.request(6, None);
+    }
     // 0x219518: leaving the phases 2 / 4 stops the shake
     if f.cam.x7d5 != f.e4e1 && matches!(f.cam.x7d5, 2 | 4) {
         f.cam.shake(0);
@@ -2378,6 +2390,44 @@ fn opening_mode(f: &mut Fight, g: &Ground) {
     }
     if k.x790 <= k.x794 {
         k.request(1, None);
+    }
+}
+
+/// 0x213308 (mode 6, a fall to the lower floor): on its start (+0x7CC) the side falling (+0x786: +0x4C of side 0 / 1,
+/// else 2), +0x788 0, +0x78A -1, a random number (0x2B45F0; with [64E4E0] 0 the side's record instead) and the
+/// stage's view (0x612A50: stage 19's 0xD, none -1); then that view (0x612AF0), else mode 1 asked for; in the replay
+/// mode 8 when mode 1 is next (0x21DE70). Stage 19's view (0x217150): on its start a cut to the fight's view
+/// (0x220560), the side flipped (+0x7DB) when its eye (+0x38) is in a wall (0x305E90); then mode 1 asked for.
+/// shortcut: the other stages' views (and the replay's side from its record +6, stages 3 / 0xD / 0x15 / 0x2A,
+/// [64EF60]'s setups, the random number's use) are not ported: they ask for mode 1 at once.
+fn fall_mode(f: &mut Fight, c: &Common, g: &Ground) {
+    if f.cam.x7cc != 0 {
+        let k = &mut f.cam;
+        k.x786 = i16::from(f.sides[0].b4c != 0) + 2 * i16::from(f.sides[1].b4c != 0);
+        if k.x786 == 0 {
+            k.x786 = 3;
+        }
+        k.x786 -= 1;
+        (k.x788, k.x78a) = (0, -1);
+        if f.e4e0 != 0 {
+            f.rand();
+        }
+        f.cam.x784 = if f.e2e0 == 19 { 0xD } else { -1 };
+    }
+    if f.cam.x784 == 0xD {
+        if f.cam.x7cc != 0 {
+            f.cam.x7cf = 1;
+            fight_mode(f, c, g);
+            let k = &mut f.cam;
+            if g.wall(k.want.eye[0], k.want.eye[2]).kind >= 8 {
+                (k.x7cf, k.x7db) = (1, k.x7db ^ 1);
+            }
+            fight_mode(f, c, g);
+        }
+    }
+    f.cam.request(1, None);
+    if mode_of(&f.cam) == 1 && f.e4e1 == 3 && f.e2e0 != 0x15 {
+        f.cam.request(8, None);
     }
 }
 
@@ -2944,14 +2994,14 @@ fn end(f: &mut Fight, g: &Ground) {
     k.was = [k.cur, k.was[0]];
     let w = near(g, v.eye[0], v.eye[2]);
     k.x7c6 = if wall(w.kind) && w.dist < 0.3 { (k.x7c6 + 1).min(0x4000) } else { 0 };
-    // 0x21BE5C: the replay's record (not with [64E4DF] 0 / 2): the camera kind +6 (0xF0 mode 0xF, 0xA0 mode 7 with
-    // +0xE its followed side, 0xFF else), [64FBD8] / [64FBD9], either +0x13, +0x2A80, the +0x15s. shortcut: the
-    // kind 0x80 (a fighter's +0x12, the tag modes: the final view's points x 1000), mode 6's (+0x786 & 3) are not
-    // ported
+    // 0x21BE5C: the replay's record (not with [64E4DF] 0 / 2): the camera kind +6 (mode 6's +0x786 & 3, 0x90 mode
+    // 0xF, 0xA0 mode 7 with +0xE its followed side, 0xFF else), [64FBD8] / [64FBD9], either +0x13, +0x2A80, the
+    // +0x15s. shortcut: the kind 0x80 (a fighter's +0x12, the tag modes: the final view's points x 1000) is not ported
     if !matches!(f.e4df, 0 | 2) && f.e4e1 < 3 {
         let (b13, x2a80, b15) = (u8::from(k.rec[0].b13 != 0 || k.rec[1].b13 != 0), k.x2a80 as u16, [k.rec[0].b15, k.rec[1].b15]);
         let (kind, side, fbd8) = (
             match k.x7cb {
+                6 => k.x786 as u8 & 3,
                 0xF => 0x90,
                 7 => 0xA0,
                 _ => 0xFF,
