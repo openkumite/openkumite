@@ -626,12 +626,117 @@ pub struct Fences {
     pub was: [u8; 2],
     pub fall: [u8; 2],
     pub at: [f32; 3],
+    pub pieces: Pieces,
 }
+
+/// A piece of stage 19's fences raining on the lower floor (0x6870A0 + 0x3C i): its place (+0) and the next one
+/// (+0x10), how it turns (+0x1C: 0 not, 1 / 2 one way or the other), its frames to the next (+0x1D, +0x1E left),
+/// +0x20, the frames + 0.5 cubed (+0x24), its angles (+0x2C, +0x28, +0x30 as turned), its size (+0x34), +0x38 0 while
+/// kicked up from the floor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Piece {
+    pub at: [f32; 3],
+    pub to: [f32; 3],
+    pub turn: u8,
+    pub frames: u8,
+    pub left: u8,
+    pub x20: u32,
+    pub x24: f32,
+    pub rot: [u32; 3],
+    pub x34: f32,
+    pub falls: u8,
+}
+
+/// Stage 19's 60 pieces (task 0x33A598) and what kicks them: the stack of pieces to kick up (0x687EB0, -1 the end;
+/// [gp+0x8F4] its top), the place kicked from (0x687EF0), per kick place (KICKS) its frames left (0x687F00) and side
+/// (0x687FF0), per group (KICKS +0xC) its frames (0x687FE0), the fighters' four points the frame before (0x687F30),
+/// [gp+0x8F1] the pieces put on the stack this frame, [gp+0x8F8] / [gp+0x8F9] the pieces' mode (1 up) now / before,
+/// [gp+0x8FA] the frames the fall shakes ([650818] / [650819] 1 then), [gp+0x8FC] / [gp+0x8FD].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pieces {
+    pub p: [Piece; 60],
+    pub stack: [i8; 64],
+    pub top: u8,
+    pub from: [f32; 4],
+    pub kicks: [u8; 46],
+    pub kick_side: [i8; 46],
+    pub groups: [u8; 11],
+    pub was: [[[f32; 4]; 4]; 2],
+    pub x8f1: u8,
+    pub x8f8: u8,
+    pub x8f9: u8,
+    pub x8fa: u8,
+    pub x8fc: u8,
+    pub x8fd: u8,
+    pub shake: [u8; 2],
+}
+
+impl Default for Pieces {
+    /// The stage's load (0x339F70): every piece below the floor (y -1, +0x38 1), the stack empty, no kicks, the
+    /// groups' sides -1. shortcut: the load's random places (0x33A078 on each piece: 60 x 9.. random numbers) are
+    /// not drawn; the pieces are all put again before they show.
+    fn default() -> Pieces {
+        let piece = Piece { at: [0.0, -1.0, 0.0], falls: 1, ..Piece::default() };
+        let mut kick_side = [0; 46];
+        kick_side[..11].fill(-1);
+        Pieces { p: [piece; 60], stack: [-1; 64], top: 0, from: [0.0; 4], kicks: [0; 46], kick_side, groups: [0; 11], was: [[[0.0; 4]; 4]; 2], x8f1: 0, x8f8: 0, x8f9: 0, x8fa: 0, x8fc: 0, x8fd: 0, shake: [0; 2] }
+    }
+}
+
+/// Stage 19's places a fighter's point kicks the pieces up from (0x5E9E50: x, y, z, the group in 0x687FE0).
+const KICKS: [[u32; 4]; 46] = [
+    [0xC0D03958, 0x402BA5E4, 0xC1BDC083, 0x41100000],
+    [0xC0EF3333, 0x408CFDF4, 0xC1C7E354, 0x00000000],
+    [0xC114CCCD, 0x40AF22D1, 0xC1B6DB23, 0x40C00000],
+    [0xC11A3D71, 0x40A9FBE7, 0xC1B2126F, 0x40C00000],
+    [0xC1072B02, 0x4047DF3B, 0xC1B26042, 0x40E00000],
+    [0xC0C8F5C3, 0x400E3540, 0xC1BB6E98, 0x41100000],
+    [0xC0AEB021, 0x401F6C8C, 0xC1BEE560, 0x41100000],
+    [0xC08472B0, 0x40428F5C, 0xC1C1147B, 0x41200000],
+    [0xC1131687, 0x40988312, 0xC1B247AE, 0x40C00000],
+    [0xC100D4FE, 0x408E872B, 0xC1C48F5C, 0x00000000],
+    [0xC10AED91, 0x408D374C, 0xC1C174BC, 0x00000000],
+    [0xC10F851F, 0x40A05A1D, 0xC1BCA5E3, 0x00000000],
+    [0xC0F1C28F, 0x409F3333, 0xC1C44189, 0x00000000],
+    [0xC1008B44, 0x409F3333, 0xC1C06C8B, 0x00000000],
+    [0xC10926E9, 0x409F3333, 0xC1BE3958, 0x00000000],
+    [0xC11E8F5C, 0x40820418, 0xC1B62D0E, 0x40000000],
+    [0xC1140000, 0x4064DD2F, 0xC1B13333, 0x40E00000],
+    [0xC11EF9DB, 0x4043E76D, 0xC1B1CAC1, 0x40A00000],
+    [0xC11B5810, 0x40190625, 0xC1AC3B64, 0x40A00000],
+    [0xC119020C, 0x403A3D70, 0xC1B4C28F, 0x40A00000],
+    [0xC12378D5, 0x40163540, 0xC1A922D1, 0x40A00000],
+    [0xC114ED91, 0x4015A1CB, 0xC1AECCCD, 0x40A00000],
+    [0xC12126E9, 0x40980000, 0xC1ACB021, 0x40C00000],
+    [0xC1180419, 0x40974396, 0xC1AEF7CF, 0x40C00000],
+    [0xC10EB021, 0x409DA9FC, 0xC1B49BA6, 0x40C00000],
+    [0xC10D3F7D, 0x40701062, 0xC1B5851F, 0x40E00000],
+    [0xC10CED91, 0x405A6E98, 0xC1B1F3B6, 0x40E00000],
+    [0xC0FDFBE7, 0x4059DB23, 0xC1BAEF9E, 0x40E00000],
+    [0xC104E560, 0x40547AE1, 0xC1B70A3D, 0x40E00000],
+    [0xC10DCED9, 0x4039A9FC, 0xC1ADF7CF, 0x40E00000],
+    [0xC105851F, 0x40283127, 0xC1AE6666, 0x40E00000],
+    [0xC0FE8F5C, 0x402B3333, 0xC1B36042, 0x40E00000],
+    [0xC0F0CCCD, 0x402F4BC6, 0xC1B749BA, 0x40E00000],
+    [0xC0F40831, 0x406A7EFA, 0xC1BED70A, 0x41000000],
+    [0xC0D9C28F, 0x4066147B, 0xC1C1F1AA, 0x41000000],
+    [0xC0D420C5, 0x40451EB8, 0xC1BEE148, 0x41000000],
+    [0xC0E89BA6, 0x40498937, 0xC1BCAC08, 0x41000000],
+    [0xC0B049BA, 0x40075C29, 0xC1BCCAC1, 0x41100000],
+    [0xC0DC9BA6, 0x4022B021, 0xC1BBF9DB, 0x41100000],
+    [0xC0BE3D71, 0x4029374C, 0xC1BEDD2F, 0x41100000],
+    [0xC0A1F3B6, 0x4029374C, 0xC1C12B02, 0x41100000],
+    [0xC0A451EC, 0x404B3333, 0xC1BE978D, 0x41200000],
+    [0xC08E0419, 0x403B645A, 0xC1BF5604, 0x41200000],
+    [0xC06B645A, 0x40428F5C, 0xC1C28312, 0x41200000],
+    [0xC0C27EFA, 0x4056872B, 0xC1BE9FBE, 0x41200000],
+    [0xC099B22D, 0x4000D4FE, 0xC1BE374C, 0x41100000],
+];
 
 impl Default for Fences {
     /// The stage's load (0x3351A0: 0x338688, the zone before 0xFF).
     fn default() -> Fences {
-        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3] }
+        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3], pieces: Pieces::default() }
     }
 }
 
@@ -743,6 +848,253 @@ fn nineteen(f: &mut Fight) {
         }
     }
     s.zone[1] = s.zone[0];
+    // 0x338160 (on the lower floor): the pieces
+    if f.e32d != 0 {
+        pieces(f);
+    }
+}
+
+/// 0x33A598: stage 19's pieces' frame: the kicks (0x33AB90); unless paused each piece below the floor put again (the
+/// first 11 at once by 0x33A078, the others onto the stack, 0x33B458) or stepped (0x33A4C0); the fall's shake counted
+/// down; each turning piece's angles turned by random numbers (but paused); its mode kept. shortcut: the draws (the
+/// places between, 0x378E68..) and the sounds near the camera (0x2A9308 within 1.5) are not ported.
+fn pieces(f: &mut Fight) {
+    kicks(f);
+    let paused = f.e452 != 0;
+    f.s19.pieces.x8f1 = 0;
+    for i in 0..60 {
+        if f.s19.pieces.p[i].at[1] < 0.0 {
+            if i < 11 {
+                piece_put(f, i);
+            } else {
+                let k = &mut f.s19.pieces;
+                k.x8f1 = k.x8f1.wrapping_add(1);
+                if !k.stack.iter().take(60).any(|&n| usize::try_from(n) == Ok(i)) {
+                    if let Some(n) = k.stack.get_mut(usize::from(k.top)) {
+                        *n = i as i8;
+                    }
+                    k.top = k.top.wrapping_add(1);
+                }
+            }
+        } else if !paused {
+            piece_step(f, i);
+        }
+    }
+    let k = &mut f.s19.pieces;
+    if k.x8fa != 0 {
+        (k.x8fa, k.shake) = (k.x8fa - 1, [1, 1]);
+    } else {
+        k.shake = [0, 0];
+    }
+    if !paused {
+        for i in 0..60 {
+            let turn = f.s19.pieces.p[i].turn;
+            if matches!(turn, 1 | 2) {
+                for j in [1, 0, 2] {
+                    let r = u32::from(f.rand() & 0xFFF);
+                    let a = &mut f.s19.pieces.p[i].rot[j];
+                    *a = if turn == 1 { a.wrapping_add(r) } else { a.wrapping_sub(r) } & 0xFFFF;
+                }
+            }
+        }
+    }
+    let k = &mut f.s19.pieces;
+    k.x8f9 = k.x8f8;
+}
+
+/// 0x33AB90: the pieces kicked: on a side's fall onto the lower floor ([650810] / [650811]) the stacked pieces put
+/// again (all with [gp+0x8FC] < 4 and [gp+0x8FD] < 11, else the last 30), the shake 20 frames, every group 0x28; a
+/// fighter's point (0x33B070) at a kick place with no frames left kicks the last 10 stacked pieces up from it at 4x
+/// the point's move (0x33B240; 0x33A138), the place 0x28 frames; its group (0x33B430) 0x28 when 0; the points kept
+/// (0x33B3C0); unless paused the frames counted down. shortcut: the sounds (0x2B0928 0x4000 / 0x4001) are not ported.
+fn kicks(f: &mut Fight) {
+    let s = &mut f.s19;
+    if s.fall[0] == 1 || s.fall[1] == 1 {
+        let k = &mut s.pieces;
+        let n = k.stack.iter().take_while(|&&n| n != -1).count();
+        let order: Vec<usize> = if k.x8fc < 4 && k.x8fd < 11 { (0..n).collect() } else { (n - n.min(30)..n).rev().collect() };
+        for j in order {
+            let i = f.s19.pieces.stack[j];
+            f.s19.pieces.stack[j] = -1;
+            if let Ok(i) = usize::try_from(i) {
+                if i < 60 {
+                    piece_put(f, i);
+                }
+            }
+        }
+        let k = &mut f.s19.pieces;
+        (k.top, k.x8fa, k.groups) = (0, 20, [0x28; 11]);
+        f.s19.fall = [0, 0];
+    }
+    if let Some((side, point, place)) = kick_place(f) {
+        let row = KICKS[place];
+        if f.s19.pieces.kicks[place] == 0 {
+            let k = &mut f.s19.pieces;
+            let slot = match point {
+                1 => 1,
+                3 => 2,
+                9 => 3,
+                _ => 0,
+            };
+            let now = f.sides[side].sk.joints[[0, 1, 3, 9][slot]];
+            let was = k.was[side][slot];
+            let v: [f32; 3] = std::array::from_fn(|j| (now[j] - was[j]) * 4.0);
+            k.kick_side[place] = if 0.0 < v[1] { -1 } else { 1 };
+            k.from = row.map(f32::from_bits);
+            let n = k.stack.iter().take_while(|&&n| n != -1).count();
+            for j in (n - n.min(10)..n).rev() {
+                let i = f.s19.pieces.stack[j];
+                f.s19.pieces.stack[j] = -1;
+                if let Ok(i) = usize::try_from(i) {
+                    if i < 60 {
+                        f.s19.pieces.p[i].falls = 0;
+                        piece_kick(f, i, v);
+                    }
+                }
+            }
+            let k = &mut f.s19.pieces;
+            (k.kicks[place], k.top) = (0x28, 0);
+        }
+        // 0x33B430
+        if let Some(g) = f.s19.pieces.groups.get_mut(f32::from_bits(row[3]) as usize) {
+            if *g == 0 {
+                *g = 0x28;
+            }
+        }
+    }
+    for p in 0..2 {
+        let j = f.sides[p].sk.joints;
+        f.s19.pieces.was[p] = [j[0], j[1], j[3], j[9]];
+    }
+    if f.e452 == 0 {
+        let k = &mut f.s19.pieces;
+        k.kicks.iter_mut().chain(k.groups.iter_mut()).filter(|n| **n != 0).for_each(|n| *n -= 1);
+    }
+}
+
+/// 0x33B070: the first of side 0's then 1's points 1, 0, 3, 9 (0x48F2E0) within 0.2 [64C570] of a kick place (by
+/// place, then point): (side, point, place).
+fn kick_place(f: &Fight) -> Option<(usize, usize, usize)> {
+    let near = f32::from_bits(0x3E4C_CCCD);
+    for side in 0..2 {
+        let j = f.sides[side].sk.joints;
+        for (place, row) in KICKS.iter().enumerate() {
+            for point in [1, 0, 3, 9] {
+                // 0x28D760
+                let v: [f32; 3] = std::array::from_fn(|i| f32::from_bits(row[i]) - j[point][i]);
+                if madd(madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt() < near {
+                    return Some((side, point, place));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 0x33A078: piece `i` put again high over the lower floor (x -9.2 + 9 (r - 0.5), y 3 + 2r, z -24.7 + 3.5r; its
+/// angles random), then aimed (0x33A1D0).
+fn piece_put(f: &mut Fight, i: usize) {
+    let x = (f.rng_f() - 0.5) * 9.0 + f32::from_bits(0xC113_3333);
+    let y = f.rng_f() * 2.0 + 3.0;
+    let z = f.rng_f() * 3.5 + f32::from_bits(0xC1C5_999A);
+    let x20 = u32::from(f.rand());
+    let rot = [f.rand(), f.rand(), f.rand()].map(u32::from);
+    let q = &mut f.s19.pieces.p[i];
+    (q.at, q.x20, q.rot) = ([x, y, z], x20, rot);
+    piece_aim(f, i);
+}
+
+/// 0x33A138 (with 0x33A3E8): piece `i` kicked up from the place 0x687EF0 (angles random) along `v` by a random part
+/// of it a coordinate, in 30..49 frames.
+fn piece_kick(f: &mut Fight, i: usize, v: [f32; 3]) {
+    let from = f.s19.pieces.from;
+    let x20 = u32::from(f.rand());
+    let rot = [f.rand(), f.rand(), f.rand()].map(u32::from);
+    let turn = piece_turn(f, i);
+    let to: [f32; 3] = std::array::from_fn(|j| from[j] + v[j] * f.rng_f());
+    let n = (f.rand() % 20 + 30) as u8;
+    let q = &mut f.s19.pieces.p[i];
+    (q.at, q.x20, q.rot, q.turn, q.to, q.frames, q.left) = ([from[0], from[1], from[2]], x20, rot, turn, to, n, n);
+}
+
+/// 0x33A1D0's and 0x33A3E8's turn: a turning piece any of 0..2, a still one 0 or 2.
+fn piece_turn(f: &mut Fight, i: usize) -> u8 {
+    let r = f.rand();
+    if f.s19.pieces.p[i].turn != 0 {
+        (r % 3) as u8
+    } else {
+        (r & 2) as u8
+    }
+}
+
+/// 0x33A1D0: piece `i`'s next place: down (mode [gp+0x8F8] 0) or up, turning ones farther (0x64C548..), in 10..14
+/// frames; its size 45 + 50 (r - 0.5).
+fn piece_aim(f: &mut Fight, i: usize) {
+    let k = |w: u32| f32::from_bits(w);
+    let turn = piece_turn(f, i);
+    f.s19.pieces.p[i].turn = turn;
+    let [x, y, z] = f.s19.pieces.p[i].at;
+    let up = f.s19.pieces.x8f8 != 0;
+    let (wide, to_x, to_y) = match (up, turn != 0) {
+        (false, true) => {
+            let w = k(0x3E4C_CCCD);
+            let tx = x + (f.rng_f() - 0.5) * w;
+            (w, tx, y - f.rng_f() * k(0x3E19_999A) - k(0x3D4C_CCCD))
+        }
+        (false, false) => {
+            let w = k(0x3D4C_CCCD);
+            let tx = x + (f.rng_f() - 0.5) * w;
+            (w, tx, y - k(0x3E19_999A))
+        }
+        (true, true) => {
+            let w = k(0x3E4C_CCCD);
+            let tx = x + (f.rng_f() - 0.5) * w;
+            (w, tx, y + f.rng_f() * k(0x3E19_999A) + k(0x3D4C_CCCD))
+        }
+        (true, false) => {
+            let w = k(0x3D4C_CCCD);
+            let tx = x + (f.rng_f() - 0.5) * w;
+            (w, tx, y + k(0x3E19_999A))
+        }
+    };
+    let to_z = z + (f.rng_f() - 0.5) * wide;
+    let n = (f.rand() % 5 + 10) as u8;
+    let c = f32::from(n) + 0.5;
+    let x34 = (f.rng_f() - 0.5) * 50.0 + 45.0;
+    let q = &mut f.s19.pieces.p[i];
+    (q.to, q.frames, q.left, q.x24, q.x34) = ([to_x, to_y, to_z], n, n, c * c * c, x34);
+}
+
+/// 0x33A4C0: piece `i`'s frame: its frames counted down; at their end (or with the mode before [gp+0x8F9] 1) at its
+/// next place and aimed again (a kicked one then falls: +0x38 1). Kicked up in mode 1: with the mode before 0 aimed
+/// again in place.
+fn piece_step(f: &mut Fight, i: usize) {
+    let (up, was) = (f.s19.pieces.x8f8 != 0, f.s19.pieces.x8f9);
+    let q = &mut f.s19.pieces.p[i];
+    let n = q.left;
+    if q.falls == 0 {
+        q.falls = u8::from(n == 0 || was == 1);
+        if q.falls == 0 {
+            q.left = n - 1;
+            return;
+        }
+        q.at = q.to;
+    } else if !up {
+        if n != 0 && was != 1 {
+            q.left = n - 1;
+            return;
+        }
+        q.at = q.to;
+    } else {
+        if n != 0 && was != 0 {
+            q.left = n - 1;
+            return;
+        }
+        if was != 0 {
+            q.at = q.to;
+        }
+    }
+    piece_aim(f, i);
 }
 
 /// 0x338688: no fence broken this frame, no breaking.

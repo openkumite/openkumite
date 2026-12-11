@@ -636,6 +636,41 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             was: [b(0x65324E), b(0x65324F)],
             fall: [b(0x650810), b(0x650811)],
             at: std::array::from_fn(|i| f32::from_bits(r.u32(0x686E38 + 4 * i as u32))),
+            pieces: {
+                let fl = |a: u32| f32::from_bits(r.u32(a));
+                let v4 = |a: u32| -> [f32; 4] { std::array::from_fn(|j| fl(a + 4 * j as u32)) };
+                kumite_doa2::camera::Pieces {
+                    p: std::array::from_fn(|i| {
+                        let a = 0x6870A0 + 0x3C * i as u32;
+                        kumite_doa2::camera::Piece {
+                            at: [fl(a), fl(a + 4), fl(a + 8)],
+                            to: [fl(a + 0x10), fl(a + 0x14), fl(a + 0x18)],
+                            turn: b(a + 0x1C),
+                            frames: b(a + 0x1D),
+                            left: b(a + 0x1E),
+                            x20: r.u32(a + 0x20),
+                            x24: fl(a + 0x24),
+                            rot: [r.u32(a + 0x28), r.u32(a + 0x2C), r.u32(a + 0x30)],
+                            x34: fl(a + 0x34),
+                            falls: b(a + 0x38),
+                        }
+                    }),
+                    stack: std::array::from_fn(|i| b(0x687EB0 + i as u32) as i8),
+                    top: r.u32(0x653264).wrapping_sub(0x687EB0) as u8,
+                    from: v4(0x687EF0),
+                    kicks: std::array::from_fn(|i| b(0x687F00 + i as u32)),
+                    kick_side: std::array::from_fn(|i| b(0x687FF0 + i as u32) as i8),
+                    groups: std::array::from_fn(|i| b(0x687FE0 + i as u32)),
+                    was: std::array::from_fn(|p| std::array::from_fn(|k| v4(0x687F30 + 0x40 * p as u32 + 0x10 * k as u32))),
+                    x8f1: b(0x653261),
+                    x8f8: b(0x653268),
+                    x8f9: b(0x653269),
+                    x8fa: b(0x65326A),
+                    x8fc: b(0x65326C),
+                    x8fd: b(0x65326D),
+                    shake: [b(0x650818), b(0x650819)],
+                }
+            },
         };
     }
     if f.e2e0 == 31 {
