@@ -10,9 +10,12 @@ use serde_json::Value;
 
 mod fields;
 
-/// Callees not ported yet: calls that reach them are skipped.
-const PORTED: [&str; 17] =
-    ["202f50", "202f60", "202f70", "209920", "2b45f0", "20b1a8", "20b5a8", "20b5f0", "20b658", "20b960", "20b9b0", "20ba20", "20c530", "2bef20", "371c70", "398a70", "203260"];
+/// The callees ported: calls that reach others are skipped.
+const PORTED: [&str; 37] = [
+    "202f50", "202f60", "202f70", "209920", "2b45f0", "20b1a8", "20b5a8", "20b5f0", "20b658", "20b960", "20b9b0", "20ba20", "20c530", "2bef20", "371c70",
+    "398a70", "203260", "20a198", "20a510", "20a708", "20a9e0", "203158", "28cfd0", "28d068", "305e90", "306090", "306258", "371b38", "28d210", "3063a0",
+    "3a3dd8", "3a3510", "3a3cc0", "3a4c78", "3a4050", "3a33e0", "3a41e8",
+];
 
 #[test]
 fn the_cpu_does_what_the_game_does() {
@@ -23,6 +26,7 @@ fn the_cpu_does_what_the_game_does() {
     let c = Common::from_json(&json("common")).unwrap();
     let t: Value = serde_json::from_slice(&std::fs::read(trace).unwrap()).unwrap();
     let mut ram = fields::Ram(Default::default());
+    let mut g = None;
     let (mut run, mut skipped) = (0, 0);
     for u in t["units"].as_array().unwrap() {
         ram.put(&u["in"]);
@@ -30,9 +34,15 @@ fn the_cpu_does_what_the_game_does() {
             skipped += 1;
             continue;
         }
+        let g = g.get_or_insert_with(|| {
+            let stages: Value = serde_json::from_slice(&std::fs::read(root.join("../stage_data/index.json")).unwrap()).unwrap();
+            let st = &stages[format!("stage{:02}", ram.u8(0x64E2E0 + u32::from(ram.u8(0x64E34E))))];
+            let data = std::fs::read(root.join("../stage_data").join(st["file"].as_str().unwrap())).unwrap();
+            kumite_doa2::ground::Ground::new(&st["ground"][usize::from(ram.u8(0x64E313))], &data).unwrap()
+        });
         let side = usize::from(ram.u8(0x64DC22));
         let mut f = fields::all(&ram, [0, 0]);
-        kumite_doa2::cpu::choose(&mut f, [&d[0], &d[1]], &c, side);
+        kumite_doa2::cpu::choose(&mut f, [&d[0], &d[1]], &c, g, side);
         let mut out = fields::Ram(ram.0.clone());
         out.put(&u["out"]);
         let want = fields::all(&out, [0, 0]);

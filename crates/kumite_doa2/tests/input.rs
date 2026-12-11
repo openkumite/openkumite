@@ -37,7 +37,7 @@ fn the_input_step_does_what_the_game_does() {
         for (m, w) in f.sides.iter_mut().zip(want.sides) {
             (m.facing, m.ga0, m.gcb0) = (w.facing, w.ga0, w.gcb0);
         }
-        input::frame(&mut f, [&d[0], &d[1]], &common, pads);
+        input::frame(&mut f, [&d[0], &d[1]], &common, &Default::default(), pads);
         // the fixture does not hold 0x201834's CPU parameters (no [64E4CC] / [64E520] in it); tests/frame.rs checks them
         let mut want = want;
         (want.dce8, want.dbb0, want.db88) = (f.dce8, f.dbb0, f.db88);

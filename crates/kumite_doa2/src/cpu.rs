@@ -7,6 +7,8 @@
 
 use crate::chooser::{Common, Fighter};
 use crate::commands::{Fight, Side};
+use crate::ground::Ground;
+use crate::vmath::{cos16, sin16};
 
 const NONE: u16 = 0xFFFF;
 
@@ -67,14 +69,15 @@ impl Cpu {
 }
 
 /// The CPU step of `side` this frame (0x2040C8; the input task calls it in place of the set chooser).
-pub fn choose(f: &mut Fight, d: [&Fighter; 2], c: &Common, side: usize) {
-    let mut a = Ai { f, d, c, side: side & 1 };
+pub fn choose(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground, side: usize) {
+    let mut a = Ai { f, d, c, g, side: side & 1 };
     a.frame();
 }
 
 /// 0x203F10: the record of `side` set up afresh (the input task's resets; the CPU's start when its character changes).
 pub fn reset(f: &mut Fight, d: [&Fighter; 2], c: &Common, side: usize) {
-    let mut a = Ai { f, d, c, side: side & 1 };
+    let g = Ground::default();
+    let mut a = Ai { f, d, c, g: &g, side: side & 1 };
     a.reset();
 }
 
@@ -101,6 +104,7 @@ struct Ai<'a> {
     f: &'a mut Fight,
     d: [&'a Fighter; 2],
     c: &'a Common,
+    g: &'a Ground,
     side: usize,
 }
 
@@ -132,6 +136,21 @@ impl Ai<'_> {
     /// the four weights at bin offset `at`
     fn ai4(&self, at: u32) -> [u8; 4] {
         std::array::from_fn(|i| self.ai(at + i as u32))
+    }
+    /// 0x203260: a random number below `n` (0 for 0, no draw)
+    fn below(&mut self, n: u16) -> u16 {
+        if n == 0 { 0 } else { (self.f.rand() as i32 % i32::from(n)) as u16 }
+    }
+    /// 0x203158: whether `dist` from this side's place at way `angle` is a wall (the ground's kind 8 or more)
+    fn wall_at(&self, angle: u32, dist: f32) -> bool {
+        let p = self.s().pos;
+        let x = p[0] + cos16(angle as i32) * dist;
+        let z = p[2] - sin16(angle as i32) * dist;
+        self.g.wall(x, z).kind >= 8
+    }
+    /// the fighters' distance [64E45C] against a double (gcc's soft compare 0x3A3DD8 of its f64)
+    fn farther(&self, x: f64) -> bool {
+        f64::from(self.f.e45c) > x
     }
     /// 0x209920: whether a random byte is at most `n` (never for 0)
     fn chance(&mut self, n: u8) -> bool {
@@ -277,9 +296,11 @@ impl Ai<'_> {
             } else {
                 // shortcut: the decision 0x206A30 is not ported yet
             }
+        } else if self.s().state == 0 {
+            self.standing();
         } else {
-            // shortcut: the per-state steps (switch 0x612410: 0x20AF38, 0x20A920, 0x20AD58, 0x205318, 0x205178,
-            // 0x20A198, 0x205468, 0x20A9E0, 0x206608, 0x202ED8, 0x208ED0.., 0x2067E0, 0x208CF0, 0x209838) are not ported yet
+            // shortcut: the other states' steps (switch 0x612410: 0x206608, 0x202ED8, 0x208ED0.., 0x2067E0, 0x208CF0,
+            // 0x209838) are not ported yet
         }
         // the foe low on health: actions 0x86 / 0x89 are dropped unless the foe is in state 5 with +0x34 1, +0x39 not 2
         let foe = self.foe();
@@ -294,6 +315,287 @@ impl Ai<'_> {
             self.me().next = a;
         }
         self.guard_flag();
+    }
+
+    /// 0x204C0C (state 0): the think timer rec +0 (set while the fight opens, [64E4E1] 1; else on 0 a step: 0x205178
+    /// or 0x205318, then 0x20A198 if none), the turn toward the foe 0x20A920, the timed moves (+0x19) and 0x20A9E0.
+    fn standing(&mut self) {
+        let side = self.side;
+        let s = self.s();
+        if self.f.e4e1 == 1 && self.f.dd4c != 1 {
+            let level = u16::from(self.f.e4d5);
+            if (2..4).contains(&self.f.e2e2) {
+                let k = 3u16.wrapping_sub(self.f.e520.into()) & 0xFF;
+                let v = self.below(15u16.wrapping_sub(level).wrapping_sub(k));
+                let t = u16::from(self.param(0)).wrapping_add(v).wrapping_add(k);
+                self.r().set_h(0, t);
+            } else {
+                let v = self.below(15u16.wrapping_sub(level));
+                let t = u16::from(self.param(0)).wrapping_add(v);
+                self.r().set_h(0, t);
+            }
+            if self.rec().h(0) != 0 {
+                self.r().0[0x19] = 1;
+            } else {
+                self.r().0[0x19] = 0;
+                self.retime();
+            }
+        } else if s.state != s.gd30 {
+            // shortcut: 0x20AF38 (into state 0) is not ported yet
+        }
+        if self.s().ga0 != 0 {
+            if self.rec().h(0) as i16 > 0 {
+                let t = self.rec().h(0).wrapping_sub(1);
+                self.r().set_h(0, t);
+            } else if self.s().chr == 0xD && self.rec().0[0x1C] == 1 && self.foe().state == 9 {
+                // shortcut: 0x205318 is not ported yet
+            } else {
+                // shortcut: 0x205468 is not ported yet
+            }
+        } else {
+            let way = self.s().b14.wrapping_sub(self.f.e460.into()).wrapping_add((side as u32) << 15).wrapping_add(0xAAA) & 0xFFFF;
+            if way >= 0x1555 && !(f64::from(self.f.e45c) < 1.8) && self.rec().0[0xF1] == 0 {
+                // shortcut: 0x20A920 (the turn) is not ported yet
+            } else if self.rec().0[0x17] == 1 {
+                // shortcut: 0x20AD58 is not ported yet
+            } else if self.rec().h(0) as i16 <= 0 {
+                if self.rec().0[0x1C] == 1 {
+                    // shortcut: 0x205318 is not ported yet
+                } else {
+                    // shortcut: 0x205178 is not ported yet
+                }
+                if self.f.action == NONE {
+                    self.close_in();
+                }
+            } else if self.rec().0[0x19] == 1 {
+                let t = self.rec().h(0).wrapping_sub(1);
+                self.r().set_h(0, t);
+                if t as i16 <= 0 {
+                    self.r().0[0x19] = 0;
+                    self.retime();
+                }
+            } else {
+                self.close_in();
+                let t = self.rec().h(0).wrapping_sub(1);
+                self.r().set_h(0, t);
+            }
+        }
+        if self.rec().0[6] == 0 {
+            self.keep_clear();
+        }
+    }
+
+    /// rec +0 = params [0] + a random number below params [1]
+    fn retime(&mut self) {
+        let v = self.below(self.param(1).into());
+        let t = u16::from(self.param(0)).wrapping_add(v);
+        self.r().set_h(0, t);
+    }
+
+    /// 0x20A198: the step toward the foe: the reach 2.0 against a foe in state 0xC (0xD attacking 0x202F50, 3 side stepping
+    /// 0x202F60), else 1.3 [64A9CC]; Hitomi-like +0x62 sides 0x20A510; walking (0x15..0x24) on or the walk's side steps
+    /// (+8 / +0x10) when no wall is 1.0 aside (0x203158); else the foe's queued action [64DD48] or 0x20A708.
+    fn close_in(&mut self) {
+        let (foe, d) = (self.foe(), self.f.e45c);
+        let r = if foe.state == 0xC || (foe.state == 0xD && attack(foe.action)) || (foe.state == 3 && side_step(foe.action)) { 2.0 } else { 1.3 };
+        let me = self.s();
+        if me.b62 != 0xFF {
+            return self.close_in_62(r);
+        }
+        if (0x15..0x25).contains(&me.action) {
+            if self.farther(f64::from(2.8f32)) || me.g48 >= 0x79 {
+                self.approach(r);
+                if self.f.action == me.action {
+                    self.f.action = NONE;
+                }
+            } else if d < r - 0.1 {
+                match me.action {
+                    0x19 => self.f.action = 0x18,
+                    0x1A => self.f.action = 0x17,
+                    _ => {}
+                }
+            }
+            let me = self.s();
+            let (turn, add) = match me.action {
+                0x20 | 0x21 | 0x23 => (me.b3a != 0, 8),
+                0x1F | 0x22 | 0x24 => (me.b3a == 0, 8),
+                0x18 | 0x19 | 0x1B => (me.b3a != 0, 0x10),
+                0x17 | 0x1A | 0x1C => (me.b3a == 0, 0x10),
+                _ => return,
+            };
+            let way = if turn { me.b14.wrapping_add(0x4000) } else { me.b14.wrapping_sub(0x4000) };
+            if self.wall_at(way, 1.0) {
+                self.f.action = me.action.wrapping_add(add);
+            }
+            return;
+        }
+        let a = me.gd48;
+        match a {
+            1 | 5 => {
+                if me.action == 5 {
+                    if r - 0.1 < d {
+                        self.f.action = 1;
+                    }
+                } else if 2.3 < d {
+                    self.approach(r);
+                } else if r - 0.1 < d {
+                    self.f.action = 1;
+                }
+            }
+            0xB => {
+                if 2.3 < d {
+                    self.approach(r);
+                } else if r - 0.1 < d {
+                    self.f.action = 0xB;
+                }
+            }
+            _ => {
+                if me.gd30 == 0 && a != NONE && me.g48 < 0xA {
+                    self.f.action = a;
+                } else {
+                    self.approach(r);
+                }
+            }
+        }
+    }
+
+    /// 0x20A510: 0x20A198 for sides with +0x62 set (a human-like stance; Lei Fang 4 her own walk 0xE8 / 0xEC)
+    fn close_in_62(&mut self, r: f32) {
+        let (me, d) = (self.s(), self.f.e45c);
+        let t = d - r;
+        if me.chr == 4 {
+            if me.action == 0xEC {
+                if 2.3 < d {
+                    self.f.action = 0xE8;
+                }
+            } else if 2.0 < t {
+                self.f.action = 0xE8;
+            } else if r - 0.1 < d {
+                self.f.action = 4;
+            }
+            return;
+        }
+        let a = me.gd48;
+        if a == 0xE9 || a == 0xEE {
+            if me.action == 0xEE {
+                return;
+            }
+            if 2.3 < d {
+                self.f.action = if 2.0 < t { 0xEB } else { 0xE9 };
+            } else if r - 0.1 < d {
+                self.f.action = 0xE9;
+            }
+            if self.f.action == 0xE9 && self.wall_at(me.b14, 1.0) {
+                self.f.action = 0xF3 + ((self.f.rand() >> 1) & 1);
+            }
+        } else if me.gd30 == 0 && a != NONE && me.g48 < 0xA {
+            self.f.action = a;
+        } else if self.chance(self.param(6)) {
+            if 2.0 < t {
+                self.f.action = 0xEB;
+            } else if r - 0.1 < self.f.e45c {
+                self.f.action = 0xE9;
+            }
+        }
+    }
+
+    /// 0x20A708: by chance params [6] a run (5; Tengu 0x11 0xE8 / 0x1D) from 2.0 past the reach `r`, a dash (3) or
+    /// the walk aside (0x21 / 0x22) from 0.4, a step (1) or walk (0x1F / 0x20) inside; level 5 up walks aside past 1.0.
+    /// Stages 0x12 / 0x1A have no walk aside but for Tengu.
+    fn approach(&mut self, r: f32) {
+        let (me, d) = (self.s(), self.f.e45c);
+        let t = d - r;
+        let walks = me.chr == 0x11 || (self.f.e2e0 != 0x12 && self.f.e2e0 != 0x1A);
+        if self.chance(self.param(6)) {
+            if 2.0 < t {
+                if me.chr != 0x11 {
+                    self.f.action = 5;
+                } else if me.state == 0 && (me.action == 0x1D || me.action == 0x15) {
+                    self.f.action = NONE;
+                } else {
+                    self.f.action = if self.below(100) < 0x3D { 0xE8 } else { 0x1D };
+                }
+            } else if 0.4 < t {
+                let a = self.f.rand();
+                if a & 1 != 0 {
+                    self.f.action = 3;
+                } else if walks {
+                    self.f.action = 0x21 + ((a >> 1) & 1);
+                }
+            } else if 0.0 < t {
+                let a = self.f.rand();
+                if a & 1 != 0 {
+                    self.f.action = 1;
+                } else if walks {
+                    self.f.action = 0x1F + ((a >> 1) & 1);
+                }
+            }
+        } else if self.f.e4d5 >= 5 && self.farther(1.0) && walks && !(0x15..0x25).contains(&me.action) {
+            self.f.action = 0x1F + ((self.f.rand() >> 1) & 1);
+        }
+    }
+
+    /// 0x20A9E0: the chosen move dropped (or turned into a side walk, 0x20C468) when a wall is behind it.
+    fn keep_clear(&mut self) {
+        let (me, a) = (self.s(), self.f.action);
+        let level5 = self.f.e4d5 >= 5;
+        // the walk aside 0x20C468 at the near / far limits `near` / `far` (`dist` to the wall)
+        let wall_ahead = |ai: &mut Self, dist: f32, far: f64, near: f64, keep_far: bool| {
+            if !ai.wall_at(me.b14, dist) && ai.farther(far) {
+                return;
+            }
+            if ai.farther(near) {
+                ai.aside();
+            } else if keep_far && level5 && ai.farther(1.0) && ai.f.rand() & 1 != 0 {
+                ai.aside();
+            } else {
+                ai.f.action = NONE;
+            }
+        };
+        let side_way = |turn: bool| if turn { me.b14.wrapping_add(0x4000) } else { me.b14.wrapping_sub(0x4000) };
+        match a {
+            1 | 5 => {
+                if me.action == 5 {
+                    wall_ahead(self, 1.8, 1.8, 1.8, true);
+                } else {
+                    wall_ahead(self, 1.0, 1.0, 1.0, true);
+                }
+            }
+            0xB => {
+                if !self.wall_at(me.b14, 1.0) && self.farther(1.0) {
+                    return;
+                }
+                if self.farther(1.0) {
+                    self.aside();
+                } else {
+                    self.f.action = 0xA;
+                }
+            }
+            2 | 0xC => {
+                if self.wall_at(me.b14.wrapping_add(0x8000), 1.0) {
+                    self.f.action = if a == 2 { NONE } else { 0xA };
+                }
+            }
+            3 | 0x10 => wall_ahead(self, 1.2, 1.2, 1.2, false),
+            4 | 0x11 => {
+                if self.wall_at(me.b14.wrapping_add(0x8000), 1.2) {
+                    self.f.action = NONE;
+                }
+            }
+            0x20 | 0x21 | 0x23 | 0x1F | 0x22 | 0x24 => {
+                let turn = (me.b3a != 0) == matches!(a, 0x20 | 0x21 | 0x23);
+                if self.wall_at(side_way(turn), 1.0) {
+                    self.f.action = NONE;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 0x20C468: the walk aside (0x21 / 0x22) toward the side with the farther wall (0x306E88 at the ways +0x8000 and
+    /// +0); not on stages 0x12 / 0x1A but for Tengu.
+    fn aside(&mut self) {
+        // shortcut: 0x306E88 (the wall's distance along a way) is not ported yet; the choice is left as it was
     }
 
     /// The switch 0x612380 on a change of this side's state.
@@ -603,6 +905,15 @@ impl Ai<'_> {
 }
 
 /// Byte `a` of the executable's data the CPU reads (Common::cpu's blocks; 0 outside them).
+/// 0x202F50: actions 0x40..0x68 (the attacks)
+fn attack(a: u16) -> bool {
+    (0x40..0x68).contains(&a)
+}
+/// 0x202F60: actions 0xA4 / 0xA5 (the side steps)
+fn side_step(a: u16) -> bool {
+    (0xA4..0xA6).contains(&a)
+}
+
 fn exe(c: &Common, a: u32) -> u8 {
     c.cpu.iter().find_map(|(at, b)| a.checked_sub(*at).and_then(|i| b.get(i as usize)).copied()).unwrap_or(0)
 }

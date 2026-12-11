@@ -65,7 +65,7 @@ pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 
 /// A frame of the input task for both sides of `f` (fighter tables `d` by side). The facing [64DCA8], [64DCA0] and
 /// [64DCB0] (0x202A28, from the positions) must already be this frame's.
-pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
+pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground, pads: [Pad; 2]) {
     // the sides' resets by [64E34D] / [64E358] (the queue, then the CPU's record 0x203F10 unless [64EF60] /
     // [64DB90]) and [64ED7D] (both records). shortcut: [64EE28] / 0x203758 is the tag battles'; port with tag
     if f.e34d != 0 || f.e358 != 0 {
@@ -120,7 +120,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
             if s.b0 == 1 {
                 chooser::choose(f, d, c, side);
             } else if f.e2e2 != 7 && f.e2e2 != 0xB && f.e4e1 != 0 {
-                crate::cpu::choose(f, d, c, side);
+                crate::cpu::choose(f, d, c, g, side);
             }
         }
         let s = f.sides[side];

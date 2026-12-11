@@ -47,7 +47,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     // the HUD task (0x66BC50, 0x2500F8) keeps the phase of its last frame (+0x2A) as the physics task does [64F4A8]
     let hud_reset = f.e4e1 == 0 && f.f4a8 != 0;
     input::facing(f, d, c);
-    input::frame(f, d, c, pads);
+    input::frame(f, d, c, g, pads);
     action::fight(f, d, c, g);
     // the physics task 0x29D428 ([64E4E1] 0 / 1 / 2 / 4): shortcut: its 0x2A2000 is not ported (it changed nothing the
     // traces hold so far)
