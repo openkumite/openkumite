@@ -611,7 +611,7 @@ fn blast(f: &mut Fight) {
 /// camera's zone and [653259] the one before, [65325A] the breaking's state (1 broken, 2 falling, 3 done),
 /// [65325C] its frames left, [65325E] the last broken, [65325F] how many broke, [653260] 1 when two broke at once,
 /// [65324E] / [65324F] the round [64E4CE] and [64E32D] it saw, [650810] / [650811] the sides' falls, 0x686E38 the
-/// place of the last fence hit (0x339A00: where one falling with it lands).
+/// place of the last fence hit (0x339A00: where one falling with it lands), 0x6865A0 the broken fences' frames falling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fences {
     pub obj: [u8; 24],
@@ -626,6 +626,7 @@ pub struct Fences {
     pub was: [u8; 2],
     pub fall: [u8; 2],
     pub at: [f32; 3],
+    pub falls: [u32; 24],
     pub pieces: Pieces,
 }
 
@@ -736,7 +737,7 @@ const KICKS: [[u32; 4]; 46] = [
 impl Default for Fences {
     /// The stage's load (0x3351A0: 0x338688, the zone before 0xFF).
     fn default() -> Fences {
-        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3], pieces: Pieces::default() }
+        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3], falls: [0; 24], pieces: Pieces::default() }
     }
 }
 
@@ -816,9 +817,11 @@ fn nineteen(f: &mut Fight) {
             s.state = 3;
         }
     }
-    // 0x3354D8
+    // 0x3354D8 (shortcut: its 0x687040 halfwords, the falls' draw, are not kept)
     if s.was[0] != f.e4ce {
-        s.obj.iter_mut().filter(|o| **o == 2).for_each(|o| *o = 3);
+        for (o, n) in s.obj.iter_mut().zip(&mut s.falls).filter(|(o, _)| **o == 2) {
+            (*o, *n) = (3, 0);
+        }
     }
     // 0x335548 (the lights)
     (s.was[0], s.was[1]) = (f.e4ce, f.e32d);
@@ -848,6 +851,15 @@ fn nineteen(f: &mut Fight) {
         }
     }
     s.zone[1] = s.zone[0];
+    // 0x336F40 (the fences' draw): a broken one falls 0x54 frames (counted but paused), then lies down. shortcut: the
+    // replay modes 0xE / 0x11 (counted by the replay's speed) are not ported
+    for (o, n) in s.obj.iter_mut().zip(&mut s.falls).filter(|(o, _)| **o == 2) {
+        if *n >= 0x54 {
+            *o = 3;
+        } else if f.e452 == 0 {
+            *n += 1;
+        }
+    }
     // 0x338160 (on the lower floor): the pieces
     if f.e32d != 0 {
         pieces(f);

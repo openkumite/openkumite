@@ -636,6 +636,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             was: [b(0x65324E), b(0x65324F)],
             fall: [b(0x650810), b(0x650811)],
             at: std::array::from_fn(|i| f32::from_bits(r.u32(0x686E38 + 4 * i as u32))),
+            falls: std::array::from_fn(|i| r.u32(0x6865A0 + 4 * i as u32)),
             pieces: {
                 let fl = |a: u32| f32::from_bits(r.u32(a));
                 let v4 = |a: u32| -> [f32; 4] { std::array::from_fn(|j| fl(a + 4 * j as u32)) };
