@@ -15,7 +15,8 @@ pub fn scene(f: &mut Fight) {
     match f.ed14 {
         1 => fight_scene(f),
         2 => ko_scene(f),
-        // shortcut: scenes 0 and 3.. (the round's start, the replay, the win) are not ported
+        3 => replay_scene(f),
+        // shortcut: scenes 0 and 4.. (the round's start, the win) are not ported
         _ => {}
     }
 }
@@ -78,6 +79,49 @@ fn ko_scene(f: &mut Fight) {
     }
     f.ed14 = 3;
     f.ed64 = f.e45c;
+}
+
+/// 0x2687B8 (scene 3, the replay; a thread looping on its own yields): at its start [64E4E1] 3, the replay's time
+/// 60.0 (its int [64E4F6] too), 300 frames to go at the speed 0.5 and [64E4F1] 0xA; none after a double K.O. or a
+/// time over at 0. Each frame after: past the first 60 the speed grows by [64B358] (1/240) up to 1; the time goes on
+/// by it below [64B35C] (299), else it ends. At the end the time 299 ([64B364]) and scene 4.
+/// shortcut: the modes 0xE / 0xF / 0x11 / 0x12 (0x2771A8, 0x21DD90), the winner's win pose by the held buttons
+/// (0x3A5B48, the lists 0x4F1808), the skip by a human's buttons (0x2814C8 / 0x276458), its end's 0x2C6400 and the
+/// HUD's 0x273780 are not ported.
+fn replay_scene(f: &mut Fight) {
+    let r = &mut f.replay;
+    if f.e4e1 != 3 {
+        f.e4e1 = 3;
+        (r.time, r.int, r.left, r.speed, r.skip) = (60.0, 60, 0x12C, 0.5, 0);
+        if f.e4e4 == 2 || f.e453 == 0 && f.e454 == 0 {
+            r.left = 0;
+        } else {
+            f.e4f1 = 0xA;
+        }
+        if r.left != 0 {
+            return;
+        }
+    } else {
+        if r.left < 0xF1 {
+            r.speed += 1.0 / 240.0;
+            if 1.0 < r.speed {
+                r.speed = 1.0;
+            }
+        }
+        r.left -= 1;
+        if r.time < 299.0 {
+            r.time += r.speed;
+        } else {
+            r.left = 0;
+        }
+        r.int = r.time as i32 as u16;
+        if r.left != 0 {
+            return;
+        }
+    }
+    // (the thread's own registers end with it)
+    (r.int, r.time, r.left, r.speed, r.skip) = (0x12B, 299.0, 0, 0.0, 0);
+    f.ed14 = 4;
 }
 
 /// One frame of the round task.

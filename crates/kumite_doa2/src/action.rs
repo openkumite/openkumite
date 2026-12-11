@@ -874,6 +874,15 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
 /// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
 pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    if f.e4e1 == 3 {
+        // 0x2C7BF0 (the replay): no next actions, [64FD05], then the per player copies
+        for s in &mut f.sides {
+            s.next = 0xFFFF;
+        }
+        f.fd05 = f.e4e0;
+        copies_end(f);
+        return;
+    }
     Ac { f: &mut *f, d, c }.places();
     Ac { f: &mut *f, d, c }.face_foes();
     Ac { f: &mut *f, d, c }.take_damage();
@@ -885,6 +894,11 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     frame(f, d, c);
     move_start(f, d, c);
     (f.x2eb3, f.fd05) = (0, f.e4e0);
+    copies_end(f);
+}
+
+/// 0x2C7C68: per player the frame's copies at the fight logic's end.
+fn copies_end(f: &mut Fight) {
     for s in &mut f.sides {
         s.fcf0 = 0;
         (s.b50, s.b3d, s.b64, s.fa98, s.faa0) = (s.x2ec0.into(), s.fae8, s.fba0, s.action, s.b3c.into());

@@ -476,7 +476,7 @@ fn turn_towards(t: f32, a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 }
 
 /// 0x2417E8, or (`by` given) 0x298B00: `b` turned by `by` about y first.
-fn turn_towards_by(t: f32, a: [i32; 3], b: [i32; 3], by: Option<i32>) -> [i32; 3] {
+pub(crate) fn turn_towards_by(t: f32, a: [i32; 3], b: [i32; 3], by: Option<i32>) -> [i32; 3] {
     let rot = |m: &mut Mat, [x, y, z]: [i32; 3]| {
         m.rot_z(z);
         m.rot_y(y);
@@ -587,7 +587,7 @@ fn heading(a: [i32; 3], b: [i32; 3]) -> u16 {
 }
 
 /// 0x241A70: hinge angles `a` and `b` (elevation, azimuth) weighted `w` through their directions.
-fn hinge_towards(w: [f32; 2], a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
+pub(crate) fn hinge_towards(w: [f32; 2], a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
     let dir = |h: [i32; 2], k: f32| {
         let c = cos16(h[0]) * k;
         [c * sin16(h[1]), -sin16(h[0]) * k, c * cos16(h[1])]
@@ -726,10 +726,15 @@ pub fn hurt_parts(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 }
 
 /// 0x29A948: the motion task's frame end (unless [64E452]): per player [64E590] and [64F0F8] count down, the motion's
-/// end 0x294258, [64F1C0] keeps +0x14; [64F0D1] counts to 0x40; then [64F0D2] = 0. shortcut: the replay's record
-/// 0x29BDA0 ([64F414]) and [652E1C] are not kept; port with replays
+/// end 0x294258, [64F1C0] keeps +0x14; [64F0D1] counts to 0x40; then [64F0D2] = 0. Before them with [64E4E1] below 3
+/// the replay's record (0x29BDA0). shortcut: [652E1C] is not kept
 pub fn task_end(f: &mut Fight, c: &Common) {
     if f.e452 == 0 {
+        if f.e4e1 < 3 {
+            for p in 0..2 {
+                crate::replay::record(f, p);
+            }
+        }
         for p in 0..2 {
             let sc = &mut f.sides[p].sc;
             (sc.e590, sc.f0f8) = (sc.e590.saturating_sub(1), sc.f0f8.saturating_sub(1));

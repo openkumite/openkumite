@@ -451,7 +451,7 @@ pub struct Was {
 }
 
 /// The fight the input code sees: both sides, the mode [64E54D] and globals [64DNNN] (`cNNN`, `dNNN`, `eNNN`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fight {
     pub sides: [Side; 2],
     /// the camera task's main camera (crate::camera) and stage 9's clocks [6530E8] / [653102] (crate::camera::stage_task)
@@ -603,6 +603,12 @@ pub struct Fight {
     /// 0x2BF4B0's for Gen Fu's 0x12D: [64FBCA], [64FBEA] (the third slots of [64FBC8] / [64FBE8])
     pub fbca: i8,
     pub fbea: i8,
+    /// the stage slot [64E34E], [64E313] (the ground), [64E343] (the replay keeps them per record)
+    pub e34e: u8,
+    pub e313: u8,
+    pub e343: u8,
+    /// the replay (crate::replay)
+    pub replay: crate::replay::Replay,
 }
 
 /// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,

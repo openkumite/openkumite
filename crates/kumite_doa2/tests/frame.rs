@@ -58,15 +58,18 @@ fn our_frames_are_the_games() {
     let s = setup(&root, &ram);
     let mut f = fields::all(&ram, s.3);
     let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    f.replay.ring = fields::replay_ring(&ram);
     let start = ram.0.clone();
     let mut fixture = (Vec::new(), Vec::new());
     for (k, u) in units.iter().enumerate().skip(1) {
         let p = pads(&ram);
         step(&mut f, &s, p);
         ram.put(&u["in"]);
-        let want = fields::all(&ram, s.3);
+        let mut want = fields::all(&ram, s.3);
+        want.replay.ring = fields::replay_ring(&ram);
         if f != want {
-            panic!("frame {k} (step {}): {}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")));
+            let ring = f.replay.ring.0.iter().zip(&want.replay.ring.0).position(|(a, b)| format!("{a:?}") != format!("{b:?}")).map(|i| format!("\nring {i}: {:?}\n game: {:?}", f.replay.ring.0[i], want.replay.ring.0[i]));
+            panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
         }
         fixture.0.push(p);
         fixture.1.push(hash(&want));

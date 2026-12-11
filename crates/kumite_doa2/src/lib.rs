@@ -11,6 +11,7 @@ pub mod ground;
 pub mod input;
 pub mod mot;
 pub mod motion;
+pub mod replay;
 pub mod round;
 pub mod script;
 pub mod skeleton;
@@ -50,12 +51,15 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
         action::slides(f, d, c);
         action::airborne(f, d, c, g);
     }
-    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 are not ported yet
-    // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets
-    // (0x295BB8); the replay's record (0x29B4C0) is not ported; port with replays
-    script::reset_sounds(f);
+    // shortcut: 0x2A1060 / 0x2A1930 are not ported
+    // shortcut: of the motion task's prep 0x29A7F0 only the replay (0x29B4C0) and the look targets (0x295BB8)
+    replay::prep(f);
     skeleton::targets(f);
-    if f.e4e1 != 3 && f.e452 == 0 {
+    if f.e4e1 == 3 {
+        for p in 0..2 {
+            replay::play(f, p);
+        }
+    } else if f.e452 == 0 {
         for p in 0..2 {
             motion::frame(f, d, c, p);
         }

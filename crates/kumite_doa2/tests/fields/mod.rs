@@ -421,7 +421,58 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8, f.x3102) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32, r.u16(0x653102));
     f.sway = [0, 4, 6, 8, 0xA, 0x38, 0x3A, 0x3C, 0x3E].map(|o| if o == 0 { r.u8(0x5E1890).into() } else { r.u16(0x5E1890 + o) });
+    (f.e34e, f.e313, f.e343) = (r.u8(0x64E34E), r.u8(0x64E313), r.u8(0x64E343));
+    let (h, fl) = (|a: u32| r.u16(a) as i16, |a: u32| f32::from_bits(r.u32(a)));
+    let p = &mut f.replay;
+    (p.newest, p.f404, p.oldest, p.cur, p.next, p.frac, p.size) = (h(0x64F402), h(0x64F404), h(0x64F406), h(0x64F408), h(0x64F40A), fl(0x64F410), h(0x64F428));
+    (p.wrapped, p.same, p.f3fc, p.f3fd, p.f3fe, p.f3ff, p.f400) = (r.u8(0x64E3C5), [0, 1, 2].map(|i| r.u8(0x64F3F8 + i)), r.u8(0x64F3FC), r.u8(0x64F3FD), r.u8(0x64F3FE), r.u8(0x64F3FF), r.u8(0x64F400));
+    (p.time, p.int, p.time_was, p.int_was, p.phase_was) = (fl(0x64E2F4), r.u16(0x64E4F6), fl(0x652E20), r.u16(0x652E24), r.u8(0x652E26));
+    // scene 3's loop: its thread's registers as its yield 0x20044C saved them (s3, s5, f20)
+    if f.ed14 == 3 && f.e4e1 == 3 {
+        (p.left, p.skip, p.speed) = (r.u32(0x6646E0) as i32, r.u8(0x664700), fl(0x664790));
+    }
     f
+}
+
+/// The replay's ring (0x100000 + 0x190 i, [64F428] records; crate::replay::Rec) as the RAM holds it.
+pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
+    use kumite_doa2::replay::{Part, Rec, Ring};
+    let n = r.u16(0x64F428).min(0x12C) as u32;
+    Ring(
+        (0..n)
+            .map(|i| {
+                let a = 0x100000 + 0x190 * i;
+                let f = |o: u32| f32::from_bits(r.u32(a + o));
+                let h = |o: u32| r.u16(a + o) as i16;
+                let part = |p: u32| {
+                    let (k, b) = (0x10 + 16 * p, 0x50 + 0xA0 * p);
+                    Part {
+                        b4c: r.u8(a + k + 0xC),
+                        b40: r.u8(a + k + 0xD),
+                        b63: r.u8(a + k + 0xE),
+                        alive: r.u8(a + k + 0xF),
+                        pos: [f(b), f(b + 4), f(b + 8)],
+                        rise: f(b + 0xC),
+                        ends: std::array::from_fn(|l| [0, 4, 8].map(|o| f(b + 0x10 + 12 * l as u32 + o))),
+                        limbs: std::array::from_fn(|l| std::array::from_fn(|j| h(b + 0x40 + 10 * l as u32 + 2 * j as u32))),
+                        rot: std::array::from_fn(|k| std::array::from_fn(|j| h(b + 0x68 + 6 * k as u32 + 2 * j as u32))),
+                        look: std::array::from_fn(|j| h(b + 0x74 + 2 * j as u32)),
+                        scale: f(b + 0x7C),
+                        yaw: r.u16(a + b + 0x88),
+                        voice: r.u16(a + b + 0x8A),
+                        f300: [r.u8(a + b + 0x90), r.u8(a + b + 0x91)],
+                        flags: r.u8(a + b + 0x92),
+                        fcb0: r.u8(a + b + 0x96),
+                    }
+                };
+                let mut head = [0; 16];
+                for i in [0, 1, 2, 3, 4, 5, 0xF] {
+                    head[i] = r.u8(a + i as u32);
+                }
+                Rec { head, sides: [part(0), part(1)] }
+            })
+            .collect(),
+    )
 }
 
 /// The main camera (slot 0 of 0x4438E0) and its globals as the RAM holds them (crate::camera::Camera).
