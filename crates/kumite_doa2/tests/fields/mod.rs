@@ -434,6 +434,14 @@ pub fn tables(r: &Ram) -> [(u8, u32); 3] {
     [(0, at(0xB4_0054, 0xB4_6AC8)), (1, at(0xEA_8054, 0xEA_EF88)), (2, 0xB3_0008)]
 }
 
+/// Move `a` as [`at`] decodes its script pointer: the first move of its table whose script starts where its own does
+/// (the tables alias moves: common 0x65..0x67 one script).
+pub fn first_alias(r: &Ram, a: At) -> At {
+    let Some(&(_, t)) = tables(r).iter().find(|(b, _)| *b == a.bin) else { return a };
+    let s = r.u32(t + 4 * u32::from(a.id));
+    (0..a.id).find(|&i| r.u32(t + 4 * u32::from(i)) == s).map_or(a, |id| At { id, ..a })
+}
+
 /// The fighters' gameplay files by the game's character id (0x48C311 + 0x68 p).
 pub fn fighter(chr: u8) -> &'static str {
     match chr {

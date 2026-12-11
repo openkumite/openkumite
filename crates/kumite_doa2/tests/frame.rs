@@ -40,6 +40,15 @@ fn hash(f: &kumite_doa2::commands::Fight) -> String {
     format!("{h:016x}")
 }
 
+/// Ours as the RAM shows it: the moves by their scripts' first alias (fields::first_alias).
+fn seen(f: &kumite_doa2::commands::Fight, r: &fields::Ram) -> kumite_doa2::commands::Fight {
+    let mut f = f.clone();
+    for s in &mut f.sides {
+        s.sc.at = fields::first_alias(r, s.sc.at);
+    }
+    f
+}
+
 /// One frame of ours from the pads read.
 fn step(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4]) {
     let pads = [0, 1].map(|i| Pad::from_pad(p[2 * i], p[2 * i + 1]));
@@ -87,16 +96,17 @@ fn our_frames_are_the_games() {
                     w.parts = e.parts;
                 }
             }
-            if f != want {
-                let ring = f
+            let ours = seen(&f, &ram);
+            if ours != want {
+                let ring = ours
                     .replay
                     .ring
                     .0
                     .iter()
                     .zip(&want.replay.ring.0)
                     .position(|(a, b)| format!("{a:?}") != format!("{b:?}"))
-                    .map(|i| format!("\nring {i}:\n{}", diff(&format!("{:#?}", f.replay.ring.0[i]), &format!("{:#?}", want.replay.ring.0[i]))));
-                panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
+                    .map(|i| format!("\nring {i}:\n{}", diff(&format!("{:#?}", ours.replay.ring.0[i]), &format!("{:#?}", want.replay.ring.0[i]))));
+                panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{ours:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
             }
             fixture.0.push(p);
             fixture.1.push(hash(&want));
@@ -157,7 +167,7 @@ fn our_frames_are_the_fixtures() {
         for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(hashes).enumerate() {
             let p: [u16; 4] = serde_json::from_value(p.clone()).unwrap();
             step(&mut f, &s, p);
-            assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's (DOA2_TRACE=its trace shows the fields)", k + 1);
+            assert_eq!(hash(&seen(&f, &ram)), h.as_str().unwrap(), "{name} frame {}: not the game's (DOA2_TRACE=its trace shows the fields)", k + 1);
             // DOA2_STILL=DIR: every 60th frame our bones and camera as an ee dump line (DIR/NAME.jsonl; app --ee FILE:K)
             if let Some(dir) = std::env::var_os("DOA2_STILL").filter(|_| (k + 1) % 60 == 0) {
                 let bones: Vec<Vec<Vec<f32>>> = f.sides.iter().map(|s| s.sk.bones.iter().map(|m| m.0.concat()).collect()).collect();
@@ -185,7 +195,7 @@ fn the_cpus_frames_are_the_fixtures() {
         f.replay.ring = fields::replay_ring(&ram);
         for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
             step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
-            assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
+            assert_eq!(hash(&seen(&f, &ram)), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
         }
     }
 }

@@ -96,7 +96,75 @@ impl Ac<'_> {
                 return;
             }
         }
-        // shortcut: 0x2C1DD8 (state 0xE: 0x2CD3C8) is not ported
+        // 0x2C1DD8: an attack of state 0xE met a fighter on the ground (states 9..0xC; 0xD on 0x40..0x67 but
+        // 0x50..0x57; state 3 with [64FB78])
+        for p in 0..2 {
+            let (s, v) = (self.s(p), self.s(p ^ 1));
+            let down = match v.state {
+                9..=0xC => true,
+                0xD => (0x40..0x68).contains(&v.action) && !(0x50..0x58).contains(&v.action),
+                3 => v.fb78 == 1,
+                _ => false,
+            };
+            if s.state == 0xE && s.b3e == 1 && down {
+                self.hit_down(p, g);
+                return;
+            }
+        }
+    }
+
+    /// 0x2CD3C8: `p`'s attack hits `v` on the ground: the reaction from the attacker's bin [5] row (its attack's bin
+    /// [4] byte 0x1C) by `v`'s way: standing low ([64FC60] 1) 6 / 7 from behind (0x2C0578; +0x45 0xA / 0xB, the attacker's
+    /// +0x5E counted with +0x5D), else by +0x35 (3) and +0x47 1 / 2 (+1 / +2), `v` turned along its pelvis (0x531170 to
+    /// 0x531B80, back with +0x35) in states 9..0xB / 0xD; the hit's record on the attacker; 0x17E / 0x17F low over the
+    /// floor (0.4, [64B5D8]) fall into 0x15C / 0x15D (0x2BF908).
+    fn hit_down(&mut self, p: usize, g: &Ground) {
+        let v = p ^ 1;
+        let s = self.s(v);
+        let k = if s.fc60 == 1 {
+            let k = if self.hit_from_behind(v) { 7 } else { 6 };
+            if self.s(p).b5d == 1 {
+                self.me(p).b5e = self.s(p).b5e.wrapping_add(1);
+            }
+            k
+        } else {
+            let k = if s.b35 == 1 { 3 } else { 0 }
+                + match s.b47 {
+                    1 => 1,
+                    2 => 2,
+                    _ => 0,
+                };
+            if matches!(s.state, 9..=0xB | 0xD) {
+                let (pl, up) = (s.place[0], s.sk.up);
+                let (mut dz, mut dx) = (pl[2] - up[2], pl[0] - up[0]);
+                if s.b35 == 1 {
+                    (dz, dx) = (-dz, -dx);
+                }
+                self.me(v).b14 = u32::from(atan2(-dz, dx));
+            }
+            k
+        };
+        let at = self.attack(p);
+        let a = self.s(p).action;
+        let m = self.me(p);
+        (m.faa8, m.fc50, m.fae0) = (a, 0xFF, at);
+        let d = self.bin(p);
+        let row = d.attack_downs.get(usize::from(at)).copied().unwrap_or(0);
+        let r = d.b5.get(usize::from(row) * 8 + k).copied().unwrap_or(0);
+        let thrown = r >= 0x25D;
+        let m = self.me(v);
+        (m.b3b, m.action, m.b32, m.next) = (0, r, u8::from(thrown), NONE);
+        let state = self.record16_now(v)[3];
+        let m = self.me(v);
+        (m.state, m.b3c, m.b5a, m.b46) = (state, 1, 1, 0);
+        if k >= 6 {
+            self.me(v).b45 = if k == 6 { 0xA } else { 0xB };
+            let bin = if thrown { p } else { v };
+            self.me(v).b46 = u8::from(self.record16(bin, r)[0xC] != 0xFF);
+        }
+        if (0x17E..0x180).contains(&r) && self.s(v).sk.joints[0][1] <= self.floor(v, g) + 0.4 {
+            self.fall(if self.s(v).b45 == 0xA { 0x15C } else { 0x15D }, v);
+        }
     }
 
     /// 0x2C1A68: `p` holding (state 5) against the foe's attack (states 2 / 3, +0x49 1) that met it (its +0x3E, or
