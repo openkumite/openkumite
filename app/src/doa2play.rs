@@ -127,6 +127,8 @@ pub struct Bout {
     clock: i32,
     /// the frames drawn (stage 14's flip-books: [6508D4])
     drawn: u32,
+    /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
+    lit: [u8; 9],
     pub names: [&'static str; 2],
 }
 
@@ -163,7 +165,7 @@ impl Bout {
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, names: who.map(|w| w.3) })
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, lit: [1; 9], names: who.map(|w| w.3) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -221,6 +223,11 @@ impl Bout {
         match self.f.e2e0 {
             9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            10 => {
+                kumite_doa2::stage::ten_lights(&mut self.lit, &self.f);
+                let t = kumite_doa2::stage::Ten { eye: cam.e480, yaw: cam.e46c as u16, fighters: [self.f.sides[0].pos, self.f.sides[1].pos], lit: self.lit };
+                self.scenery.place(r, &kumite_doa2::stage::ten(&t));
+            }
             18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
             _ => {}
         }

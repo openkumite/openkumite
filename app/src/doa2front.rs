@@ -45,7 +45,7 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
 /// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
-/// code places its chunks itself (stage `number` 9's, 14's, 18's) keeps them all so, placed each frame (`Scenery::place`).
+/// code places its chunks itself (stage `number` 9's, 10's, 14's, 18's) keeps them all so, placed each frame (`Scenery::place`).
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
 pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
@@ -54,7 +54,7 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         let Some(t) = tex.get(m.texture) else { continue };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 14 | 18)) {
+        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18)) {
             let v = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
             out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, copies: Vec::new(), shown: 0 });
             continue;
@@ -266,7 +266,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             r.update_bones(m, &skin);
         }
     }
-    // stage 9's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
+    // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
     // fight's start, the `frame`th draw)
     let ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
     let draws = match (ee, number) {
@@ -274,6 +274,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
+        (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),
         _ => Vec::new(),
     };
     scenery.place(&r, &draws);
