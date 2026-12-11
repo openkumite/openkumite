@@ -379,7 +379,11 @@ pub fn start(f: &mut Fight, p: usize, k: i16) -> i16 {
         a => a,
     };
     (e.on, e.start) = (2, 1);
-    if k < 0 { -i16::from(e.kind) } else { i16::from(e.kind) }
+    if k < 0 {
+        -i16::from(e.kind)
+    } else {
+        i16::from(e.kind)
+    }
 }
 
 /// 0x23BCC8: player `p`'s slot's effect stopped (0x23BD58 with [652D90] 0: off, no kind).
