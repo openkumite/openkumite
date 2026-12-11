@@ -91,7 +91,6 @@ fn our_frames_are_the_games() {
         }
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
-        let faces_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("667eb8")));
         let msgs_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("669c08")));
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
             k += 1;
@@ -110,15 +109,9 @@ fn our_frames_are_the_games() {
                     w.parts = e.parts;
                 }
             }
-            for (w, o) in want.faces.iter_mut().flatten().zip(f.faces.iter().flatten()) {
-                if faces_traced {
-                    // (+0 points in the voice tables: ours stands in)
-                    w.keys = o.keys;
-                } else {
-                    // traces before re/frame.py kept 0x667EB8.. / 0x6682B8.. lack the face players: ours stands in
-                    *w = *o;
-                }
-            }
+            // the face players (0x667EB8.., 0x6682B8..; traced since session 30) follow a pointer into the bin's voice
+            // keys (+0) that a trace started mid-voice cannot name: ours stands in, the_faces_are_the_games checks them
+            want.faces = f.faces;
             if !msgs_traced {
                 // traces before re/frame.py kept 0x669C08.. lack the HUD's text records: ours stands in
                 want.msgs = f.msgs;
