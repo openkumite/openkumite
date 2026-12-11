@@ -506,11 +506,242 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
             f.rng_f();
             f.rng_f();
         }
+        37 => thirty_seven(f),
         38 => thirty_eight(f, g),
         _ => {}
     }
     // 0x309420 (after the stage's task): [65081D] the phase it saw
     f.x081d = f.e4e1;
+}
+
+/// Stage 37's fire (task 0x35BFC8, its state 0x692520): +0x4C the frames (unless paused), +0x44 the flicker, +0x50
+/// the glow's scroll, `was` +0x54 / +0x55 and +0x56 / +0x57 per side the +0x61 and 0x2C76E8 the frame before (0xFF / 0
+/// with +0x53 0), +0x58 [64E4E1] the frame before; the fighters' burns 0x693030 (+4 the frames left, -1 none; +6 their
+/// count), the 48 sparks 0x693150 (0x3C apart: +0x30 the frames left, -1 free; +0x3A whose: 0 the rails', 1 / 2 a
+/// side's), the 12 flames 0x693CE0 (0x60 apart: +0x50 the frames left) and the blast 0x694160 (+0 its frames, -1
+/// none; +4 the place it faces; +8 the frames since the last). shortcut: the sparks' and flames' places, sizes and
+/// frames (for the draws) are not kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fire {
+    pub frames: i32,
+    pub flicker: f32,
+    pub glow: f32,
+    pub was: [u8; 5],
+    pub burn: [(i16, i16); 2],
+    pub sparks: [(i16, u8); 48],
+    pub flames: [i16; 12],
+    pub blast: [i32; 3],
+}
+
+impl Default for Fire {
+    /// The stage's load 0x35BDB8 (0x35D9B0, 0x35DFD0, 0x35F1E0, 0x35EE78), the burns' count [64E3D0] left to round::start.
+    fn default() -> Fire {
+        Fire { frames: 0, flicker: 0.0, glow: 0.0, was: [0xFF, 0xFF, 0, 0, 0xFF], burn: [(-1, 0); 2], sparks: [(-1, 0); 48], flames: [-1; 12], blast: [-1, 0, 0] }
+    }
+}
+
+/// Stage 37's 8 places a blast faces (0x5F6090, 16 bytes apart).
+const BLASTS: [[u32; 3]; 8] = [
+    [0xC18E0000, 0x41846665, 0xC22B851E], [0xC22B7CCC, 0x41846665, 0xC18E2821], [0xC22B851B, 0x41846665, 0x418DFFF9],
+    [0xC18E2822, 0x41846665, 0x422B7CC8], [0x418DFFF3, 0x41846665, 0x422B8519], [0x422B7CC4, 0x41846665, 0x418E2821],
+    [0x422B8516, 0x41846665, 0xC18DFFEC], [0x418E2822, 0x41846665, 0xC22B7CBF],
+];
+
+/// 0x35E098 / 0x35EEB0: the first free slot (life < 0), else with `force` the first with the fewest frames left.
+fn slot<T>(v: &[T], life: impl Fn(&T) -> i32, force: bool) -> Option<usize> {
+    let free = v.iter().position(|x| life(x) < 0);
+    if free.is_some() || !force {
+        return free;
+    }
+    let mut best = (i32::MAX, None);
+    for (i, x) in v.iter().enumerate() {
+        if life(x) < best.0 {
+            best = (life(x), Some(i));
+        }
+    }
+    best.1
+}
+
+/// 0x35E130: two sparks' rails of one in 16 (a rand % 3 each), a half second, two rands for the draws.
+fn rail_spark(f: &mut Fight, s: &mut Fire, force: bool) {
+    if f.e452 != 0 {
+        return;
+    }
+    let Some(i) = slot(&s.sparks, |x| i32::from(x.0), force) else { return };
+    f.rand();
+    f.rand();
+    s.sparks[i] = (i16::from(f.e3d0 >> 1), 0);
+    f.rand();
+    f.rand();
+}
+
+/// Stage 37's task 0x35BFC8, its parts that keep state or take random numbers, in its order: unless paused the frames,
+/// 0x35E350 (a fighter at +0x40 4 or +0x63 2 sparks from the nearest rail and itself), 0x35F250 (a blast: 1 in 256
+/// frames past 5 seconds, none burning; facing the place most ahead of the camera; in replays from the record's
+/// +0x38 / +0x39), 0x35F600 (its 48 sparks and 12 flames at its start, then its frames); 0x35FFE0 (a float while it
+/// burns); unless paused 0x35E2C0 (a rail spark 1 frame in 4 when none blasts), 0x35D2B0, 0x35D820, 0x35DA40 (two
+/// floats a burn); a side's +0x61 changing ends its sparks and burn, the phase turning 0 / 3, a jump back or a side's
+/// 0x2C76E8 changing all; then the sparks and flames age (0x35E788, 0x35EF48). shortcut: [4898F0] (+0x64), the
+/// fighters' weights 0x2470C8 (+0x63, taken as below 4: all 48 sparks and 12 flames), [64E4DF] 2 with [64E4F4] 1,
+/// the sounds (0x35C6C0, 0x2B0928), the lights (0x35FFE0 / 0x3601F0) and the draws are not ported.
+fn thirty_seven(f: &mut Fight) {
+    let mut s = f.s37;
+    let paused = f.e452 != 0;
+    let fps = i32::from(f.e3d0);
+    // a blast's frames (1.5 seconds)
+    let start = (3 * fps) >> 1;
+    if !paused {
+        s.frames += 1;
+    }
+    let now: [(u8, u8); 2] = std::array::from_fn(|p| if f.sides[p].b53 != 0 { (u8::from(crate::skeleton::story_hold(f, p)), f.sides[p].b61) } else { (0, 0xFF) });
+    if !paused {
+        // 0x35E350
+        let skip = f.ef60 != 0 || f.e4df == 0 || f.e4e1 == 3 && (f.replay.f3fd == 0 || f.replay.f3fe != 0);
+        for p in 0..2 {
+            if skip || f.sides[p].b40 != 4 && f.sides[p].b63 != 2 {
+                continue;
+            }
+            // (the nearest rail by 0x28D760 picks the sparks' places: not kept)
+            rail_spark(f, &mut s, true);
+            rail_spark(f, &mut s, true);
+            let n = (f32::from(f.e3d0) * 0.75) as i32 as i16;
+            s.burn[p] = (n, n);
+            for _ in 0..6 {
+                let Some(i) = slot(&s.sparks, |x| i32::from(x.0), true) else { break };
+                f.rand();
+                f.rng_f();
+                f.rng_f();
+                s.sparks[i] = (n, 1 + p as u8);
+                f.rand();
+                f.rand();
+            }
+        }
+        // 0x35F250
+        if f.e4e1 == 3 {
+            let rec = f.replay.played().map(|r| r.fire);
+            if let Some(r) = rec.filter(|r| r[0] != 0 && f.replay.f3fe == 0 && f.replay.f400 == 0 && f.replay.f3fd != 0) {
+                if s.blast[0] < 0 && s.blast[2] >= 3 * fps {
+                    s.blast = [start, i32::from(r[1] as i8), 0];
+                }
+            }
+        } else {
+            let record = !matches!(f.e4df, 0 | 2) && f.e4e1 < 3;
+            if record {
+                if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+                    r.fire = [0, 0];
+                }
+            }
+            if s.frames >= 5 * fps && !matches!(f.e4e1, 0 | 4) && f.e4df == 1 && s.burn[0].0 < 0 && s.burn[1].0 < 0 {
+                if 4.0 < f.cam.e490[1] {
+                    f.rand();
+                }
+                if f.rand() & 0xFF == 0 && s.blast[0] < 0 && s.blast[2] >= 3 * fps {
+                    let (eye, to) = (f.cam.e480, f.cam.e490);
+                    let aim: [f32; 3] = std::array::from_fn(|k| to[k] - eye[k]);
+                    s.blast = [start, 0, 0];
+                    let mut best = 0.0;
+                    for (i, b) in BLASTS.iter().enumerate() {
+                        let d: [f32; 3] = std::array::from_fn(|k| f32::from_bits(b[k]) - eye[k]);
+                        let dot = aim[0] * d[0] + aim[1] * d[1] + aim[2] * d[2];
+                        if best < dot {
+                            (s.blast[1], best) = (i as i32, dot);
+                        }
+                    }
+                    if record {
+                        if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+                            r.fire = [1, s.blast[1] as u8];
+                        }
+                    }
+                }
+            }
+        }
+        // 0x35F600
+        s.blast[2] += 1;
+        if s.blast[0] >= 0 && s.blast[1] >= 0 {
+            if s.blast[0] == start {
+                s.sparks.iter_mut().filter(|x| x.1 == 0).for_each(|x| x.0 = -1);
+                for _ in 0..48 {
+                    let Some(i) = slot(&s.sparks, |x| i32::from(x.0), true) else { break };
+                    s.sparks[i] = (i16::from(f.e3d0), 0);
+                    f.rand();
+                    f.rand();
+                }
+                // the three rings of 4 flames: 3, 4 and 4 floats each
+                for floats in [3, 3, 4] {
+                    for _ in 0..4 {
+                        let Some(i) = slot(&s.flames, |x| i32::from(*x), false) else { break };
+                        (0..floats).for_each(|_| _ = f.rng_f());
+                        s.flames[i] = (3 * fps / 4) as i16;
+                        f.rand();
+                        f.rand();
+                    }
+                }
+            }
+            s.blast[0] -= 1;
+        }
+    }
+    // 0x35FFE0
+    if s.frames >= 5 * fps && s.blast[0] > 0 && !paused {
+        f.rng_f();
+    }
+    if !paused {
+        // 0x35E2C0
+        if !matches!(f.e4e1, 0 | 4) && s.blast[0] < 0 && f.rand() & 3 == 0 {
+            f.rand();
+            rail_spark(f, &mut s, false);
+        }
+        // 0x35D2B0: the glow's scroll
+        s.glow -= f32::from_bits(0x3D4CCCCD);
+        if s.glow < -4.0 {
+            s.glow += 8.0;
+        }
+        // 0x35D820: the flicker lit 1 frame in 128, out while a blast burns
+        if f.rand() & 0x7F == 0 {
+            s.flicker = 1.0;
+        }
+        if 0.0 < s.flicker {
+            s.flicker -= f32::from_bits(0x3D4CCCCD);
+        }
+        if s.blast[0] >= 0 {
+            s.flicker = 0.0;
+        }
+        // 0x35DA40
+        for b in &mut s.burn {
+            if b.0 >= 0 {
+                f.rng_f();
+                f.rng_f();
+                b.0 -= 1;
+            }
+        }
+    }
+    for p in 0..2 {
+        if now[p].1 != s.was[p] {
+            off(&mut s, p);
+        }
+    }
+    let phase = f.e4e1;
+    if phase != s.was[4] && matches!(phase, 0 | 3) || phase == 3 && f.replay.f400 != 0 || now[0].0 != s.was[2] || now[1].0 != s.was[3] {
+        // 0x35D9B0, 0x35DFD0
+        s.burn = [(-1, i16::from(f.e3d0)); 2];
+        s.sparks.iter_mut().for_each(|x| *x = (-1, 0));
+    }
+    if phase == 3 && f.replay.f3fe != 0 {
+        off(&mut s, 0);
+        off(&mut s, 1);
+    }
+    if !paused {
+        s.sparks.iter_mut().filter(|x| x.0 >= 0).for_each(|x| x.0 -= 1);
+        s.flames.iter_mut().filter(|x| **x >= 0).for_each(|x| *x -= 1);
+    }
+    s.was = [now[0].1, now[1].1, now[0].0, now[1].0, phase];
+    f.s37 = s;
+}
+
+/// 0x35E010 / 0x35D9F0: side `p`'s sparks and burn end.
+fn off(s: &mut Fire, p: usize) {
+    let whose = 1 + p as u8;
+    s.sparks.iter_mut().filter(|x| x.1 == whose).for_each(|x| *x = (-1, 0));
+    s.burn[p].0 = -1;
 }
 
 /// A stage 0 puff (0x40 bytes, 64 from [652FD4] (0x1C60000 in VS)): +0 / +4 / +8 its place, +0x10 / +0x14 / +0x18

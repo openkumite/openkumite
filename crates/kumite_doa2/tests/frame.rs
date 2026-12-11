@@ -152,10 +152,10 @@ fn our_frames_are_the_games() {
 fn our_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    // the fixture in files under 200 KB each: the RAM, f21, f31; g41; m2; t
+    // the fixture in files under 200 KB each: the RAM, f21, f31; g41; m2 (two); t
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
     fx["g41"] = serde_json::from_str::<Value>(include_str!("frame_vs_g41.json")).unwrap()["g41"].take();
-    fx["m2"] = serde_json::from_str::<Value>(include_str!("frame_vs_m2.json")).unwrap()["m2"].take();
+    fx["m2"] = fields::m2();
     fx["t"] = serde_json::from_str::<Value>(include_str!("frame_vs_t.json")).unwrap()["t"].take();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
@@ -238,9 +238,10 @@ fn a_match_starts_from_its_choices() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
-    for (name, text) in [("boot", include_str!("frame_vs_boot.json")), ("g41", include_str!("frame_vs_g41.json")), ("m2", include_str!("frame_vs_m2.json")), ("t", include_str!("frame_vs_t.json"))] {
+    for (name, text) in [("boot", include_str!("frame_vs_boot.json")), ("g41", include_str!("frame_vs_g41.json")), ("t", include_str!("frame_vs_t.json"))] {
         fx[name] = serde_json::from_str::<Value>(text).unwrap()[name].take();
     }
+    fx["m2"] = fields::m2();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
@@ -295,14 +296,14 @@ fn stage_38_runs_as_the_game() {
     run(&mut f, "t38", 1);
 }
 
-/// Stages 2, 8, 20, 24 and 31 (their tasks, the sway's wind; camera::stage_task): t2 .. t31 (doa2draw scratch p3: from
-/// the fight's start vs2.bin .. vs31.bin, boot.json's menus with the stage poked, then light/p1.txt and p2.txt; 600
-/// frames) hash as the game's fields.
+/// Stages 0, 2, 8, 20, 24, 31 and 37 (their tasks, the sway's wind; camera::stage_task): t0 .. t37 (doa2draw scratch
+/// p3: from the fight's start v0.bin .. v37.bin, boot.json's menus with the stage poked, then light/p1.txt and
+/// p2.txt; 600 frames) hash as the game's fields.
 #[test]
 fn stages_run_as_the_game() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    for (name, text) in [("t2", include_str!("frame_vs2.json")), ("t8", include_str!("frame_vs8.json")), ("t20", include_str!("frame_vs20.json")), ("t24", include_str!("frame_vs24.json")), ("t31", include_str!("frame_vs31.json"))] {
+    for (name, text) in [("t0", include_str!("frame_vs0.json")), ("t2", include_str!("frame_vs2.json")), ("t8", include_str!("frame_vs8.json")), ("t20", include_str!("frame_vs20.json")), ("t24", include_str!("frame_vs24.json")), ("t31", include_str!("frame_vs31.json")), ("t37", include_str!("frame_vs37.json"))] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
         ram.put(&fx["ram"]);
