@@ -721,6 +721,9 @@ pub struct Fight {
     /// per player its hands' players (crate::face::Hand) and their asks (0x667E10 + 0x18p: the pose and frames)
     pub hands: [[crate::face::Hand; 2]; 2],
     pub hand_asks: [[Option<(i16, i32)>; 2]; 2],
+    /// per player in the round's fight the frame before (0x667C80 + 0x78p, +0xD) and all its hands to draw (+0x28)
+    pub hands_fight: [bool; 2],
+    pub hands_force: [bool; 2],
     /// per player its chest's spring (crate::face::Chest)
     pub chests: [crate::face::Chest; 2],
 }
