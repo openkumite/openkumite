@@ -851,7 +851,7 @@ impl Ai<'_> {
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
     /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA wait (frames, a random
     /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
-    /// 0x4E a random jump, 0x19 another script, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
+    /// 0x4E a random jump, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
         // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
         for _ in 0..64 {
@@ -991,6 +991,12 @@ impl Ai<'_> {
                 // 0x2083C8: script `arg` started; it runs on
                 0x19 => {
                     self.script(arg);
+                    continue;
+                }
+                // 0x2084E4: a call: back to the next opcode (+0x10) at 0x22
+                0x21 => {
+                    self.script(arg);
+                    self.r().0[0x10..0x14].copy_from_slice(&(pc + 4).to_le_bytes());
                     continue;
                 }
                 // shortcut: the other opcodes are not ported yet; the script waits on them
