@@ -71,10 +71,22 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
     let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new(), order: Vec::new() };
     for m in st.sky.iter().chain(&st.meshes) {
         let Some(t) = tex.get(m.texture) else { continue };
-        let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+        // (a lit batch: the shader lights it by the VU1's program (normal.w 128 more), its colour scale in the colour, the
+        // highlight's colour x its scale and the lights' scale in the cell, 128 = 1)
+        let lit = |v: &kumite_assets::Vertex, y: f32| match m.doa2_light {
+            Some([z, w, r, g, b, _, hr, hg, hb]) => StaticVertex {
+                pos: [v.pos[0], v.pos[1] + y, v.pos[2]],
+                uv: v.uv,
+                color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]],
+                cell: [hr * z / 128.0, hg * z / 128.0, hb * z / 128.0, w],
+                normal: [v.normal[0], v.normal[1], v.normal[2], v.normal[3] + 128.0],
+            },
+            None => StaticVertex { pos: [v.pos[0], v.pos[1] + y, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal },
+        };
+        let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
         if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18 | 38)) {
-            let v = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+            let v = m.vertices.iter().map(|v| lit(v, 0.0)).collect();
             out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, copies: Vec::new(), shown: 0 });
             continue;
         }
@@ -244,6 +256,18 @@ fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat)>> {
     Ok(f["draws3d"].as_array().into_iter().flatten().filter(mine).filter_map(draw).collect())
 }
 
+/// Stage 9's draw inputs from a PINE dump's line (`misc`: RAM 0x6530E0.., the clock at +8, the turn at +0x18; `yaw`,
+/// `pitch`); None for an ee line.
+fn pine_nine(spec: &str) -> Option<kumite_doa2::stage::Nine> {
+    let (file, k) = spec.rsplit_once(':')?;
+    let text = kumite_fs::read(Path::new(file)).ok()?;
+    let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
+    let misc = f["misc"].as_str()?;
+    let word = |o: usize| Some(i32::from_le_bytes(u32::from_str_radix(misc.get(2 * o..2 * o + 8)?, 16).ok()?.to_be_bytes()));
+    let t = word(8)?;
+    Some(kumite_doa2::stage::Nine { t, shaft: t, turn: word(0x18)?, pick: 1, yaw: f["yaw"].as_u64()? as u32 as i32, pitch: f["pitch"].as_u64()? as u32 as i32 })
+}
+
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
 pub(crate) fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
@@ -303,7 +327,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
     let draws = match (ee, number) {
         (Some(d), _) => d,
-        (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0, pitch: 0 }, None),
+        (None, 9) => {
+            let n = arg(args, "--ee").and_then(|s| pine_nine(&s)).unwrap_or(kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0, pitch: 0 });
+            let intro = kumite_fs::read(&root.join("stage_data/s09_dat.bin")).ok().and_then(|d| kumite_doa2::stage::Intro::new(&d));
+            kumite_doa2::stage::nine(&n, intro.as_ref())
+        }
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
         (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),
