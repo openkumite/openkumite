@@ -288,7 +288,6 @@ fn clear(f: &mut Fight, p: usize) {
     let s = &mut f.sides[p];
     let sc = &mut s.sc;
     (sc.x2fe3a, sc.f300, sc.f398, sc.f360, sc.f3a0, sc.f388, sc.f160) = (0, [0; 2], 0, 0xFFFF, 0, 0, 0);
-    // shortcut: 0x23B738 (p, 2, 0, -1) stops the voice; the sound phase adds it
     (sc.f2c8, sc.f2f0, sc.f2f8, sc.f2a0, sc.f178, sc.f100, sc.f108, sc.f2b8, sc.f2a8) = (1.0, 0, 0, 0.0, 0, 0, 0, 0, 0);
     (sc.f258, sc.f240, sc.f350, sc.f288, sc.f390, sc.f2c0, sc.f2d0) = (0, 0, 0, 0, 0, 0, 0.0);
     if sc.f0f8 == 0 {
@@ -299,6 +298,8 @@ fn clear(f: &mut Fight, p: usize) {
     if s.chr == 0x11 && (s.state != 0 || !(0x15..0x30).contains(&s.action)) {
         script::op_53(f, p, 0, 0x14);
     }
+    // 0x28F280: both hands back (0x23B738)
+    crate::face::hand_ask(f, p, 2, 0, -1);
 }
 
 /// 0x291BF0: the hit parts a move starts with (0x291E80's list by the state, the action and the character).

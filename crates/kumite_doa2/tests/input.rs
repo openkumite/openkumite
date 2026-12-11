@@ -41,7 +41,7 @@ fn the_input_step_does_what_the_game_does() {
         chose += usize::from(want.sides.iter().any(|s| s.g70 != kumite_doa2::commands::NONE));
         // (the HUD's records, its combo throw text's [64DDA8] among them: no field of the fixture)
         f.msgs = want.msgs;
-        f.faces = want.faces;
+        (f.faces, f.hands, f.hand_asks) = (want.faces, want.hands, want.hand_asks);
         if f != want {
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));
             let diff: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();

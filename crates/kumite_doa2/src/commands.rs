@@ -718,6 +718,11 @@ pub struct Fight {
     pub msgs: crate::hud::Msgs,
     /// per player its face channels' players (crate::face): channel 0's (the brows and eyes), channel 2's (the mouth)
     pub faces: [[crate::face::Morph; 2]; 2],
+    /// per player its hands' players (crate::face::Hand) and their asks (0x667E10 + 0x18p: the pose and frames)
+    pub hands: [[crate::face::Hand; 2]; 2],
+    pub hand_asks: [[Option<(i16, i32)>; 2]; 2],
+    /// per player its chest's spring (crate::face::Chest)
+    pub chests: [crate::face::Chest; 2],
 }
 
 /// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,
