@@ -651,12 +651,12 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
 
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
 /// 12's glass 38..45, stage 14's flip-books; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
-/// plus 3/4 of what is behind; shortcut: drawn as added).
+/// plus 3/4 of what is behind; shortcut: drawn as added) and stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 130 | 133 | 135 | 148) => Some(3),
-        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 171..=201) => Some(3),
-        (14, 75) => Some(1),
+        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
+        (14, 75) | (38, 171) => Some(1),
         _ => None,
     }
 }
