@@ -543,7 +543,7 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
             if b.1 >= 90 {
                 b.0 = 0;
             }
-        } else if f.rand() % 120 == 0 {
+        } else if f.rand().is_multiple_of(120) {
             f.s38.bolts[i] = (1, 0);
         }
     }

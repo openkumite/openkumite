@@ -500,12 +500,162 @@ pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
     out
 }
 
+/// Stage 38's draw tables from the pack's `stage_data/index.json` "storm" (ok_doa2_converter `storm`): the arms'
+/// four 120-frame curves (0x5F62C0 / 0x5F64A0 turns about x, 0x5F6680 a height, 0x5F6860 a turn about y), "beat"
+/// 0x5F6A40, the intro smoke's places 0x5F6B30 and turns 0x5F72B0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StormTables {
+    pub swing: [Vec<f32>; 4],
+    pub beat: Vec<i32>,
+    pub smoke: Vec<[f32; 3]>,
+    pub smoke_turn: Vec<i32>,
+}
+
+impl StormTables {
+    pub fn from_json(v: &Value) -> Option<StormTables> {
+        let f = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect::<Vec<_>>());
+        let i = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_i64).map(|x| x as i32).collect::<Vec<_>>());
+        let smoke = v["smoke"].as_array()?.iter().map(|p| f(p).and_then(|p| p.try_into().ok())).collect::<Option<Vec<[f32; 3]>>>()?;
+        Some(StormTables { swing: [f(&v["swing"][0])?, f(&v["swing"][1])?, f(&v["swing"][2])?, f(&v["swing"][3])?], beat: i(&v["beat"])?, smoke, smoke_turn: i(&v["smoke_turn"])? })
+    }
+}
+
+/// 0x5F7890: the flip-book's chunk by its frame [5F7B46] (50, 5 frames each).
+const FLIP: [u32; 10] = [114, 115, 116, 117, 118, 119, 120, 121, 122, 123];
+/// 0x5F7728: a bolt's chunk by its frames (90, 3 each), from 172; 0x5F7970: the bolts' places (x, z; y 15).
+const BOLT_AT: [[f32; 2]; 6] = [[32.0, 241.0], [-115.0, 173.0], [-152.0, 46.0], [-57.0, 56.0], [-23.0, 89.5], [41.5, 59.0]];
+/// 0x5F79F0: the flash's turn by its bolt (3..5).
+const FLASH_YAW: [i32; 3] = [0x5555, 0x8000, 0xAAAA];
+
+/// What stage 38's task 0x360790 draws (lifted 1 m, [5F7B40] 1 as camera::stage_task keeps it), in its order:
+/// 0x361DA8 the six sectors' sides by the yaw (0 / 1 / 2) and the two hidden toward an eye on a wall cell (0x305E90
+/// 8..); 0x360E40 chunks 153, 154; 0x361488 chunk 124, the bolts' mirror images (y and z turned), list 0x5F7958, chunk
+/// 171; 0x360F48 the flip-book's frame; list 0x5F7638; 0x360FB8 the bolts striking (turned to the camera); 0x361090
+/// the six arms (chunks 51, 52, 49, 50 by the swing curves, 56, and 128 with 129 where shown); lists 0x5F7600 and
+/// 0x5F7668; then 0x360A58 (0x361658 with the intro smoke: chunks 55 and 54 by its tables, list 0x5F76C0) the flash
+/// (chunk 111) and each shown sector's 125..127, its list and wheels 83..89 by [5F7B64] and [5F7B68].
+/// `before`: the bolts before the frame (0x361488 draws before the update). shortcut: the jitters 0x361090 / 0x360A58
+/// add (a random number each, kept in no RAM: up to 5 / 7.5 mm) are left at 0, and 0x30B3F0's vertex animation (153,
+/// 154) is not ported.
+pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16, i32); 6], g: &crate::ground::Ground) -> Vec<(u32, Mat)> {
+    let s = &f.s38;
+    let (yaw, eye) = (f.cam.e46c, f.cam.e480);
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    // 0x361DA8
+    let side: [u8; 6] = std::array::from_fn(|i| match (yaw as u32).wrapping_sub(0x2AAA * i as u32) & 0xFFFF {
+        0..0x1000 => 0,
+        0x1000..=0x7FFF => 1,
+        0x8000..=0xDFFF => 2,
+        _ => 0,
+    });
+    let mut hidden = [false; 7];
+    if g.wall(eye[0], eye[2]).kind >= 8 {
+        let a = 0xD555u32.wrapping_sub(u32::from(crate::vmath::atan2(eye[2], eye[0])));
+        for d in [0xAAA, 0u32.wrapping_sub(0xAAA)] {
+            if let Some(h) = hidden.get_mut((a.wrapping_add(d) & 0xFFFF) as usize / 0x2AAA) {
+                *h = true;
+            }
+        }
+    }
+    let list = |l: &[u32], m: Mat| l.iter().map(|&k| (k, m)).collect::<Vec<_>>();
+    let bolt = |i: usize, b: (u16, i32), mirror: bool| {
+        let mut m = base;
+        let [x, z] = BOLT_AT[i];
+        m.translate([x, if mirror { -15.0 } else { 15.0 }, z]);
+        m.rot_y(yaw);
+        if mirror {
+            m.rot_z(0x8000);
+        }
+        (172 + (b.1.clamp(0, 89) / 3) as u32, m)
+    };
+    let mut out = list(&[153, 154, 124], base);
+    out.extend(before.iter().enumerate().filter(|b| b.1.0 != 0).map(|(i, &b)| bolt(i, b, true)));
+    out.extend(list(&[158, 159, 160, 161, 162, 163, 171], base));
+    out.push((FLIP[usize::from(s.flip / 5).min(9)], base));
+    out.extend(list(&[70, 72, 74, 76, 78, 80], base));
+    out.extend(s.bolts.iter().enumerate().filter(|b| b.1.0 != 0).map(|(i, &b)| bolt(i, b, false)));
+    // 0x361090: the arms' pointers stop 0x77 frames into the 0xB5 cycle (the cycle here is the one after)
+    let k = (((i32::from(s.cycle) + 0xB4) % 0xB5).min(0x77)) as usize;
+    let curve = |c: usize| t.swing[c].get(k).copied().unwrap_or(0.0);
+    let (turn, height) = ([0, 1, 3].map(|c| curve(c) as i32), curve(2));
+    let level = s.level;
+    let arm = [0.0, 2.193 + 0.178 * level, -9.536 - 1.36 * level];
+    for i in 0..6 {
+        let mut sector = base;
+        sector.rot_y(0x2AAA * i);
+        let mut m = sector;
+        m.translate([0.0, height - 0.5, -15.024]);
+        out.push((51, m));
+        m.translate([0.0, -0.8, 0.454]);
+        m.rot_y(turn[2]);
+        out.push((52, m));
+        let mut m = sector;
+        m.translate([0.0, 8.632, -15.351]);
+        m.rot_x(turn[0]);
+        out.push((49, m));
+        m.translate([0.0, -2.661, 0.0]);
+        m.rot_x(turn[1]);
+        out.push((50, m));
+        let mut m = sector;
+        m.translate(arm);
+        out.push((56, m));
+        if !hidden[i as usize] {
+            out.extend(list(&[128, 129], sector));
+        }
+    }
+    out.extend(list(&[62, 63, 64, 82, 112, 113, 164, 165, 166, 167, 168, 169, 170], base));
+    out.extend(list(&[60, 61, 65, 66, 67, 68, 69, 156, 157], base));
+    // 0x360A58 / 0x361658
+    let mut m = base;
+    m.rot_y(FLASH_YAW.get(s.flash.3 as usize).copied().unwrap_or(0));
+    out.push((111, m));
+    let beat = t.beat.get((usize::from(s.beat as u16) + 59) % 60).copied().unwrap_or(0);
+    let smoke = s.smoke.0 != 0;
+    for i in 0..6 {
+        if hidden[i] {
+            continue;
+        }
+        let mut sector = base;
+        sector.rot_y(0x2AAA * i as i32);
+        let (l, wheels): (&[u32], &[u32]) = if smoke {
+            let n = s.smoke.1 as usize;
+            let mut m = sector;
+            m.translate(t.smoke.get(n).copied().unwrap_or_default());
+            out.push((55, m));
+            let mut m = sector;
+            m.translate([6.4479, 3.5602, -11.1772]);
+            m.rot_y(-0x1555);
+            m.rot_x(t.smoke_turn.get(n).copied().unwrap_or(0));
+            out.push((54, m));
+            (&[125, 126, 127, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136], &[83, 85, 86, 87, 88, 89])
+        } else {
+            match side[i] {
+                1 => (&[125, 127, 53, 57, 59, 109, 131, 133, 134, 136], &[83, 86, 87, 89]),
+                2 => (&[125, 126, 53, 57, 58, 109, 131, 132, 134, 135], &[83, 85, 87, 88]),
+                _ => (&[125, 126, 127, 53, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136], &[83, 85, 86, 87, 88, 89]),
+            }
+        };
+        out.extend(list(l, sector));
+        let mut m = sector;
+        m.translate([0.0, 3.672, -11.067]);
+        m.rot_x(s.spin);
+        out.extend(list(wheels, m));
+        let mut m = sector;
+        m.translate([1.598, 4.022, -14.35]);
+        m.rot_x(beat);
+        out.push((84, m));
+    }
+    out
+}
+
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
 /// 12's glass 38..45, stage 14's flip-books; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
 /// plus 3/4 of what is behind; shortcut: drawn as added).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 130 | 133 | 135 | 148) => Some(3),
+        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 171..=201) => Some(3),
         (14, 75) => Some(1),
         _ => None,
     }

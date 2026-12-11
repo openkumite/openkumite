@@ -73,7 +73,7 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         let Some(t) = tex.get(m.texture) else { continue };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18)) {
+        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18 | 38)) {
             let v = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
             out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, copies: Vec::new(), shown: 0 });
             continue;
