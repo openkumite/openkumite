@@ -139,8 +139,8 @@ pub fn prep(f: &mut Fight) {
                 }
                 s.voice(s.sc.f310);
                 let hands = s.sc.f300;
-                for k in 0..2 {
-                    crate::face::hand_ask(f, p, k as i16, hands[k].into(), 0);
+                for (k, h) in hands.into_iter().enumerate() {
+                    crate::face::hand_ask(f, p, k as i16, h.into(), 0);
                 }
             }
         }
