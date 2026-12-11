@@ -313,7 +313,7 @@ pub struct HitTables {
     pub thrown: Vec<Vec<u16>>,
     /// 0x5AE4C0: a throw's kind on a downed foe by where it stands (0x2C1258)
     pub down_kinds: Vec<u16>,
-    /// f64 [634990] / [634998]: a throw's range scale on a foe in state 5 / down in front (0x2CEFF0)
+    /// f64 [634990] / [634998]: added to a throw's range on a foe in state 5 / down in front (0x2CEFF0)
     pub range_scale: [f64; 2],
     /// 0x5AADA8: per character the 16-byte records of the attacks that blow the foe away (u16 action first; 0x2C4938);
     /// 0x5AC4E8: the reactions a wall near behind changes (u16 move, f32 distance, s32 turn, u32; 0x2C4A30)

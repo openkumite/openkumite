@@ -520,14 +520,15 @@ impl Ac<'_> {
             // [64B5F0]
             range = 1.2;
         }
-        let scale = |r: f32, k: f64| (f64::from(r) * k) as f32;
+        // (soft doubles: 0x3A37F0 adds)
+        let more = |r: f32, k: f64| (f64::from(r) + k) as f32;
         if foe.state == 5 {
-            range = scale(range, self.c.hits.range_scale[0]);
+            range = more(range, self.c.hits.range_scale[0]);
         }
         if foe.state == 0xC {
             match self.around(p) {
-                1 | 5 => range = scale(range, 0.5),
-                0 | 4 => range = scale(range, self.c.hits.range_scale[1]),
+                1 | 5 => range = more(range, 0.5),
+                0 | 4 => range = more(range, self.c.hits.range_scale[1]),
                 _ => {}
             }
         }
