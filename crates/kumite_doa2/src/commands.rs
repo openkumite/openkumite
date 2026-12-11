@@ -358,6 +358,10 @@ pub struct Side {
     pub fbc8: u8,
     pub fc88: i32,
     pub fc28: u8,
+    /// the throw landing's (0x2CF568 / 0x2BF4B0 / 0x2BF3A8): [64FBE8 + p], [64FC78 + p], [64FCD0 + p]
+    pub fbe8: u8,
+    pub fc78: u8,
+    pub fcd0: u8,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
@@ -495,6 +499,9 @@ pub struct Fight {
     pub f500: [f32; 2],
     /// the walls': s8 [64F0E2] (both players' [64F0E0] when they are pushed together)
     pub f0e2: i8,
+    /// 0x2BF4B0's for Gen Fu's 0x12D: [64FBCA], [64FBEA] (the third slots of [64FBC8] / [64FBE8])
+    pub fbca: i8,
+    pub fbea: i8,
 }
 
 impl Fight {

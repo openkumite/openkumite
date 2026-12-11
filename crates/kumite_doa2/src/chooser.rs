@@ -30,6 +30,10 @@ pub struct Fighter {
     pub attack_turns: Vec<u8>,
     /// the 16-byte records of the actions below 0x1E and from 0x25D (bin [8], index action - 0x23F; 0x2C0490)
     pub actions_b: Vec<[u8; 16]>,
+    /// bins [6] / [7]: per attack index the throws' / holds' 0x18-byte records (0x2BFCA8; f32 +0 the distance 0x2BF4B0
+    /// keeps)
+    pub throws: Vec<[u8; 24]>,
+    pub holds: Vec<[u8; 24]>,
     /// per bin [4] record its damage list (0x2BFEB0: by the hit count)
     pub throw_damage: Vec<Vec<u8>>,
     /// bin [3] / [32] as u16s: per attack 6 / 17 actions (0x2C1060 / 0x2C11E8)
@@ -120,6 +124,8 @@ impl Fighter {
             attacks: v["attacks"].as_array()?.iter().map(Attack::from_json).collect::<Option<_>>()?,
             attack_turns: bytes(&v["attack_turns"])?,
             actions_b: v["actions_b"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
+            throws: v["throws"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
+            holds: v["holds"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             throw_damage: v["throw_damage"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
             b3: u16s(&v["b3"])?,
             b32: u16s(&v["b32"])?,
