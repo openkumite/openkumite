@@ -52,7 +52,9 @@ impl Choices {
             let data = kumite_fs::read(&root.join("stage_data").join(index[st.as_str()]["file"].as_str()?)).ok()?;
             Ground::new(&index[st.as_str()]["ground"][0], &data).map(|_| ())
         };
-        let stages: Vec<String> = stages.into_iter().filter(|st| reads(st).is_some()).collect();
+        // (the arenas of VERSUS's stage list, stage_data's "vs"; all in packs before it: stage 14, a 3 m set, is not one)
+        let old = index.as_object().is_some_and(|i| i.values().all(|e| e.get("vs").is_none()));
+        let stages: Vec<String> = stages.into_iter().filter(|st| (old || index[st.as_str()]["vs"] == true) && reads(st).is_some()).collect();
         anyhow::ensure!(!stages.is_empty(), "the Dead or Alive 2 pack has no stages");
         Ok(Choices { costumes, stages })
     }
