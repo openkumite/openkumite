@@ -137,8 +137,9 @@ fn our_frames_are_the_games() {
     fields::READS.with(|r| *r.borrow_mut() = Some(Default::default()));
     let s = setup(&root, &ram);
     let mut f = fields::all(&ram, s.3);
-    let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    // (the replay's ring too: a trace may replay records from before its start)
     f.replay.ring = fields::replay_ring(&ram);
+    let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
     let lists = face_lists(&root, &ram);
     if t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("667eb8"))) {
         fields::faces(&mut f, &ram, face_keys(&lists, &ram));
@@ -147,6 +148,7 @@ fn our_frames_are_the_games() {
     let mut hud = kumite_doa2::hud::Hud { was: f.e4e1, ..Default::default() };
     let start = ram.0.clone();
     let mut fixture = (Vec::new(), Vec::new());
+    let mut msgs = Vec::new();
     let mut k = 0;
     for (i, path) in paths.iter().enumerate() {
         if i != 0 {
@@ -157,6 +159,7 @@ fn our_frames_are_the_games() {
         let traced = |a: &str| t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with(a)));
         let (msgs_traced, faces_traced, wings_traced, blast_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"), traced("688060"));
         let hands_traced = traced("667900") && traced("668660");
+        let s5_traced = traced("650874") && traced("65307c");
         // a field a trace lacks is not checked (blank in both); fixtures are made only from traces with them all
         let unchecked = |x: &mut kumite_doa2::commands::Fight| {
             if !parts_traced {
@@ -178,6 +181,9 @@ fn our_frames_are_the_games() {
             if !blast_traced {
                 x.s20 = Default::default();
             }
+            if !s5_traced {
+                x.s5 = Default::default();
+            }
             if !hands_traced {
                 (x.hands, x.hands_fight, x.hands_force, x.chests) = Default::default();
             }
@@ -186,7 +192,7 @@ fn our_frames_are_the_games() {
             x.hands.iter_mut().flatten().for_each(|h| h.drawn = Default::default());
         };
         assert!(
-            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced && hands_traced),
+            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced && hands_traced && s5_traced),
             "a fixture needs a trace with all the fields (re/frame.py)"
         );
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
@@ -207,7 +213,9 @@ fn our_frames_are_the_games() {
             face_canon(&lists, &mut ours);
             unchecked(&mut ours);
             unchecked(&mut want);
-            if ours != want {
+            // DOA2_MSGS_OUT=FILE: per frame the hash of the game's small texts' records (msgs_vs_*.json), every frame kept
+            msgs.push(fnv(&format!("{:?}", want.msgs)));
+            if ours != want && std::env::var_os("DOA2_MSGS_OUT").is_none() {
                 let ring = ours
                     .replay
                     .ring
@@ -248,7 +256,44 @@ fn our_frames_are_the_games() {
         v[name] = serde_json::json!({"pads": fixture.0, "hashes": fixture.1});
         std::fs::write(out, serde_json::to_string(&v).unwrap()).unwrap();
     }
+    if let Some(out) = std::env::var_os("DOA2_MSGS_OUT") {
+        std::fs::write(out, serde_json::to_string(&serde_json::json!({ "pads": fixture.0, "hashes": msgs })).unwrap()).unwrap();
+    }
     eprintln!("{k} frames equal");
+}
+
+fn fnv(text: &str) -> String {
+    format!("{:016x}", text.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3)))
+}
+
+/// The small texts' records (kumite_doa2::hud::Msgs) as the game has them, from ee/vs.bin: f21 (COMBO THROW, steps
+/// 2193..2235; doa2core scratch/s30/f21.json) and h8 (CRITICAL HOLD, steps 2260..2988: P1 triangle every 8 frames from
+/// 2151, P2 right+square every 7 from 2170; doa2face scratch tr/h8.json); msgs_vs_*.json: DOA2_MSGS_OUT of
+/// our_frames_are_the_games on the re/frame.py trace (its 0x669C08 range): per frame the pads and FNV-1a of the records'
+/// Debug text.
+#[test]
+fn the_small_texts_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    for (name, text) in [("f21", include_str!("msgs_vs_f21.json")), ("h8", include_str!("msgs_vs_h8.json"))] {
+        let game: Value = serde_json::from_str(text).unwrap();
+        let (pads, game) = (game["pads"].as_array().unwrap(), game["hashes"].as_array().unwrap());
+        assert_eq!(pads.len(), game.len(), "{name}: the fixture's frames");
+        let mut f = fields::all(&ram, s.3);
+        let mut hud = kumite_doa2::hud::Hud { was: f.e4e1, ..Default::default() };
+        let mut wrong = Vec::new();
+        for (k, p) in pads.iter().enumerate() {
+            step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), Some(&mut hud));
+            if game[k].as_str() != Some(fnv(&format!("{:?}", f.msgs)).as_str()) {
+                wrong.push(k + 1);
+            }
+        }
+        assert!(wrong.is_empty(), "{name}: {} frames not the game's small texts, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+    }
 }
 
 /// The traces f21 / f31 (doa2core scratch/s20/fx: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1;
@@ -291,15 +336,19 @@ fn our_frames_are_the_fixtures() {
 }
 
 /// The CPU's traces as fixtures, each with its own first RAM: c21 (doa2core scratch/s27/c21.json: ee/vs.bin with
-/// player 2 the CPU (+0 = 0) at [64E520] 0, player 1 randpad 21; a K.O., its replay; 1500 frames).
+/// player 2 the CPU (+0 = 0) at [64E520] 0, player 1 randpad 21; a K.O., its replay; 1500 frames) and f21ko (doa2core
+/// scratch/s31: f21 with player 2's health poked to 1 at step 2592, saved at 2593: a K.O. whose replay starts Kasumi's
+/// op 0x49 effect again (0x29C768 at step 2900) and shakes by stage 9's clock; 759 frames).
 #[test]
 fn the_cpus_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    for (name, text) in [("c21", include_str!("frame_cpu_c21.json"))] {
+    // (f21ko's first RAM in two files under 200 KB: the second's "ram" the rest)
+    for (name, text, more) in [("c21", include_str!("frame_cpu_c21.json"), r#"{"ram": {}}"#), ("f21ko", include_str!("frame_f21ko.json"), include_str!("frame_f21ko_b.json"))] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
         ram.put(&fx["ram"]);
+        ram.put(&serde_json::from_str::<Value>(more).unwrap()["ram"]);
         let s = setup(&root, &ram);
         let mut f = fields::all(&ram, s.3);
         f.replay.ring = fields::replay_ring(&ram);

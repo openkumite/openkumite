@@ -522,6 +522,16 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
                 }
             }
         }
+        // 0x31DB68's end (0x31EADC). shortcut: its draws and the values at the stage's load are not ported
+        5 => {
+            if f.s5[0] == f.s5[1].wrapping_add(0x78).wrapping_mul(2) {
+                f.s5[0] = 0;
+                f.s5[1] = (f.rng_f() * 3.0 * 60.0) as u32;
+            }
+            if f.e452 == 0 {
+                f.s5[0] = f.s5[0].wrapping_add(1);
+            }
+        }
         24 => twenty_four(f),
         31 => thirty_one(f),
         // 0x321FC8's 0x323CF8 (with [64E4DF], even paused): two floats for its draws. shortcut: its skip in replays
@@ -1239,16 +1249,6 @@ fn nine(f: &mut Fight) {
             }
         }
     }
-    if f.e452 == 0 {
-        match f.x30e8 {
-            0x243 => f.cam.shake(4),
-            0x3BF | 0x3FB | 0x5DB | 0x617 => f.cam.shake(3),
-            _ => {}
-        }
-        if f.ef60 == 0 && f.e4df != 0 && f.e4e1 != 3 && f.mode != 7 && matches!(f.x3102, 0x1BE | 0x1D7 | 0x1F0 | 0x20E | 0x617) {
-            f.cam.shake(1);
-        }
-    }
     // 0x328504 (with [653848] 1, always so far): the clock into the replay's record (+0x30)
     if f.e4e1 < 3 {
         let clock = f.x30e8 as u16;
@@ -1265,6 +1265,17 @@ fn nine(f: &mut Fight) {
     if f.e4e1 == 3 {
         if let Some(r) = f.replay.played() {
             f.x30e8 = r.stage.into();
+        }
+    }
+    // 0x32A2B8 / 0x32A3A0 (last: a replay's shakes by the clock just played)
+    if f.e452 == 0 {
+        match f.x30e8 {
+            0x243 => f.cam.shake(4),
+            0x3BF | 0x3FB | 0x5DB | 0x617 => f.cam.shake(3),
+            _ => {}
+        }
+        if f.ef60 == 0 && f.e4df != 0 && f.e4e1 != 3 && f.mode != 7 && matches!(f.x3102, 0x1BE | 0x1D7 | 0x1F0 | 0x20E | 0x617) {
+            f.cam.shake(1);
         }
     }
 }

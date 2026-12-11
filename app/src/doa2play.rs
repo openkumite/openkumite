@@ -298,7 +298,9 @@ impl Bout {
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads, Some(&mut self.hud));
         self.lights = self.c.light.as_ref().map(|t| [kumite_doa2::light::stage(t, &self.f), self.light.frame(t, &self.f)]);
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
-        for (p, c) in self.chains.iter_mut().enumerate() {
+        // (0x234EE0: a side off the stage, +0x53 0 (the other's intro turn, the loser in the win pose), is neither
+        // drawn nor its chains stepped)
+        for (p, c) in self.chains.iter_mut().enumerate().filter(|(p, _)| self.f.sides[*p].b53 != 0) {
             let bones = &self.f.sides[p].sk.bones;
             let inv: Vec<_> = bones.iter().take(15).map(kumite_doa2::vmath::Mat::rigid_inverse).collect();
             if self.chains_on {
@@ -398,7 +400,8 @@ impl Bout {
         }
         let statics = self.scenery.shown(r, cam.e480);
         // both fighters' opaque parts before any blended one
-        let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().flatten().collect();
+        let on = |p: &usize| self.f.sides[*p].b53 != 0;
+        let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().enumerate().filter(|(p, _)| on(p)).flat_map(|(_, b)| b).collect();
         models.sort_by_key(|m| m.0);
         let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
         r.render_with(&camera, &[], &statics, &models, None, &[], overlay)?;

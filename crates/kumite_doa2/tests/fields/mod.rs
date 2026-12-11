@@ -507,7 +507,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
         c.hp20 = std::array::from_fn(|i| pair(0x48C290 + 0x20 * p + 2 * i as u32));
         c.hp34 = std::array::from_fn(|i| pair(0x48B5E0 + 8 * p + 2 * i as u32));
         let sq = 0x531870 + 0x28 * p;
-        (c.sn, c.sounds, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
+        (c.sn, c.sounds, c.s1c, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x1C), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
         (c.e440, c.e590, c.e438, c.fcb0, c.fb10, c.x0818) = (h(0x64E440) as i16, h(0x64E590), b(0x64E438), b(0x64FCB0), b(0x64FB10), b(0x650818));
         (c.x2fe38, c.x2fe3a) = (r.u8(0x52FE38 + 0x1C * p), r.u8(0x52FE3A + 0x1C * p));
         (c.f0d8, c.f140, c.f148, c.f228, c.f238, c.f288, c.f2e0, c.f2e8) = (b(0x64F0D8), b(0x64F140), h(0x64F148), b(0x64F228), wf(0x64F238), b(0x64F288), h(0x64F2E0), b(0x64F2E8));
@@ -537,6 +537,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
+    f.s5 = [r.u32(0x650874), r.u32(0x65307C)];
     f.s20 = [u16::from(r.u8(0x688064)), r.u16(0x688062), r.u16(0x65327C)];
     // the physics task's first records (0x447530 + 0x5D00p + 0x1AC0): of kind 5 the wings (skeleton::Wing at +0x10;
     // the keys followed: +0x2C bone 0's pointer, at the rest ones +0x44 or in its table +0x38, 6 bytes a key)
@@ -563,7 +564,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             (h.t, h.rate, h.pose, h.next, h.last) = (fl(a + 8), fl(a + 0xC), r.u16(a + 0x18) as i16, r.u16(a + 0x1A) as i16, r.u16(a + 0x1C) as i16);
             h.wait = r.u32(0x667CC4 + 0x78 * p + 4 * k) as i32;
         }
-        (f.hands_fight[i], f.hands_force[i]) = (r.u8(0x667C8D + 0x78 * p) != 0, r.u8(0x667CA8 + 0x78 * p) != 0);
+        (f.hands_fight[i], f.hands_force[i]) = (r.u8(0x667C8D + 0x78 * p) != 0, r.u32(0x667CA8 + 0x78 * p) != 0);
         let (a, c) = (0x667900 + 0x80 * p, &mut f.chests[i]);
         (c.at, c.at_was, c.off, c.off_was, c.d) = (v3(a + 0x10), v3(a + 0x20), v3(a + 0x30), v3(a + 0x40), v3(a + 0x50));
         (c.drop, c.vel, c.w, c.settle, c.out) = (fl(a + 0x64), fl(a + 0x68), fl(a + 0x6C), r.u8(a + 0x70), fl(0x668660 + 4 * p));
