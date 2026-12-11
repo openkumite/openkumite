@@ -499,13 +499,11 @@ impl Ai<'_> {
                 t
             }
         } else if hit {
-            if g == 0xA && self.habit(3) != 0xFF {
-                0
-            } else if self.chance(self.rec().0[0x21]) && self.open_to(self.rec().0[0x20]) {
-                0
-            } else if self.chance(self.rec().0[0x23]) && self.open_to(self.rec().0[0x22]) {
-                0
-            } else if self.f.e4d5 >= 3 && self.f.e520 != 0 {
+            let at_once = (g == 0xA && self.habit(3) != 0xFF)
+                || (self.chance(self.rec().0[0x21]) && self.open_to(self.rec().0[0x20]))
+                || (self.chance(self.rec().0[0x23]) && self.open_to(self.rec().0[0x22]))
+                || (self.f.e4d5 >= 3 && self.f.e520 != 0);
+            if at_once {
                 0
             } else {
                 7u16.wrapping_sub(self.f.e4d5.into())
@@ -1266,8 +1264,8 @@ impl Ai<'_> {
     }
 
     /// 0x208FC8 (state 8): the throw escape's mash: not in story's first fights at EASY / NORMAL, and (but Tengu)
-    /// only while it is below half its health and the foe not; at the first frame the chance rec +0xF0 ([64DBB0]
-    /// + 1 more each time; 0x209278(6)) to try, after 30 - [64DBB0] / 2 frames an action of [64DBA0] (0x6C, 0x6E,
+    /// only while it is below half its health and the foe not; at the first frame the chance rec +0xF0 (more by
+    /// [64DBB0] + 1 each time; 0x209278(6)) to try, after 30 - [64DBB0] / 2 frames an action of [64DBA0] (0x6C, 0x6E,
     /// 0x6F, 0x70) by the weights +0xEC (Kasumi / Bass: list 0x27 for the third).
     fn mash(&mut self) {
         const ACTIONS: [u16; 4] = [0x6C, 0x6E, 0x6F, 0x70];
@@ -1277,11 +1275,8 @@ impl Ai<'_> {
             r.0[0xEB] = 0;
             r.set_h(0, 0);
         };
-        if self.f.e2e2 == 2 && self.f.e4cc < 2 && self.f.e520 < 2 {
-            off(self);
-        } else if me.chr != 0x11 && foe.health < foe.e4e8 >> 1 {
-            off(self);
-        } else if me.chr != 0x11 && me.health >= me.e4e8 >> 1 {
+        let weak = me.chr == 0x11 || (foe.health >= foe.e4e8 >> 1 && me.health < me.e4e8 >> 1);
+        if (self.f.e2e2 == 2 && self.f.e4cc < 2 && self.f.e520 < 2) || !weak {
             off(self);
         } else if me.g48 == 1 {
             if me.gd30 == 8 || self.rec().0[0xEB] != 0 {
@@ -1374,9 +1369,7 @@ impl Ai<'_> {
         if me.b5b != 1 {
             return;
         }
-        let k = if me.state == 0xA || me.gd30 == 0xA || me.state == 0xB || me.gd30 == 0xB {
-            2
-        } else if self.foe_move_listed() {
+        let k = if me.state == 0xA || me.gd30 == 0xA || me.state == 0xB || me.gd30 == 0xB || self.foe_move_listed() {
             2
         } else {
             let r = self.below(5) as u8;
@@ -1954,9 +1947,7 @@ impl Ai<'_> {
                 // 0x204A30: in story's first fights at EASY / NORMAL always; else when either side has 61 health up by
                 // chance (1 - level / 8) x 100 x (1 - the foe's health ratio) (soft doubles)
                 let me = self.s();
-                let go = if me.gdd8 != 0 && me.state == 0 {
-                    true
-                } else if me.health < 0x3D && foe.health < 0x3D {
+                let go = if (me.gdd8 != 0 && me.state == 0) || (me.health < 0x3D && foe.health < 0x3D) {
                     true
                 } else {
                     let r = f64::from(self.below(100) as i32 as f32);
