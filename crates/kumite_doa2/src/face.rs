@@ -6,7 +6,9 @@
 //! their normals): asked by the scripts (0x23B738), taken by 0x23B850, played by 0x239A60 / 0x239C58.
 //! The chest (channel 3): a spring (0x234320) on the chest bone's motion, its weight moving the costume's two targets
 //! (up or down).
-//! shortcut: the sound itself, channel 12 (0x23BB48's), the faces set apart (0x23BA38: no
+//! Channels 9, 10 and 12 draw nothing in a fight: 9 and 10 are off (their .apv header words below 0), and no costume's
+//! .apv has 12's block (+0x34: its header ends before 0x30).
+//! shortcut: the sound itself, the faces set apart (0x23BA38: no
 //! caller found), the channels' resets by [64E349] / [64E34A] (0 in the traces), the third record (the announcer),
 //! [64EF60] and the record's +0x24 (1 in the traces) are not ported; 0x23B130 (faces by the action) is not: its tables
 //! 0x479A68 are empty in SLUS_200.71; the record's +0xC is taken as +0x53 now (the task copies it at its end for the next
