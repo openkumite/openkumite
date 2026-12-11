@@ -1184,7 +1184,7 @@ fn reset(f: &mut Fight) {
         (s.faa8, s.b50, s.b3d, s.b64, s.x750, s.x2eb8, s.fab0, s.fab8, s.x2ec8, s.x2ed0, s.x2ed8, s.x2ee0) = (0, 0, 0, 0, [0.0; 3], 0, 0, 0, 0, 0, 0, 0);
         (s.fb80, s.fb88, s.fb90, s.fb98, s.fba0, s.fba8, s.fbb0, s.fbb8, s.fbc8, s.fbd0, s.fbd8, s.fbe0, s.fbe8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         (s.fc88, s.fbf0, s.fbf8, s.fc00, s.fc08, s.fc10, s.fc18, s.fc28, s.fc40, s.fc50, s.fc58, s.fc60, s.fc68) = (-1, 0, foe, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0);
-        (s.fc78, s.fc90, s.fca0, s.fca8, s.sc.fcb0, s.fcc0, s.fcc8, s.fcd0, s.fcd8, s.fce0) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (s.fc78, s.fc90, s.fca0, s.fca8, s.sc.fcb0, s.fcc0, s.fcc8, s.fcd0, s.fcd8, s.fce0, s.fce8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         s.hit = Hit { b14: s.b14, action: s.action, next: s.next, b32: s.b32, state: s.state, b36: s.b36, b3a: s.b3a, b3c: s.b3c, b45: s.b45, b46: s.b46, b4b: s.b4b };
         s.was = Was { b34: s.b34, b3b: s.b3b, b46: s.b46, b4b: s.b4b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
         s.was2 = s.was;
@@ -1888,9 +1888,9 @@ impl Ac<'_> {
     /// 0x2CD8C0 (0x2C8930's second): a player hit (+0x56, then cleared; [64FAD0] its hit count) but in state 0xD
     /// takes the damage 0x2BFEB0 x the scale 0x2CDBD0 into +0x22 (the round task takes it off the health) and +0x26 (the
     /// combo's, from the first hit), the foe's hit record +0x16; the foe's [64FCD8] / [64FCE0] count the unscaled damage
-    /// ([64FBA0] 0 / 2) or 0x2BFE40's (1).
-    /// shortcut: [64FAD8], the hit record's +0x1C (the scale), the sound's [64E525] / [64E526], the hold bonus
-    /// (0x2B8EA0 kind 6: 0x2B46D8) and [64FCE8] are not kept; no trace reaches them yet.
+    /// ([64FBA0] 0 / 2) or 0x2BFE40's (1); then a blow into a wall's [64FCE8].
+    /// shortcut: [64FAD8], the hit record's +0x1C (the scale), the sound's [64E525] / [64E526] and the hold bonus
+    /// (0x2B8EA0 kind 6: 0x2B46D8) are not kept; no trace reaches them yet.
     fn take_damage(&mut self) {
         for p in 0..2 {
             let (s, q) = (self.s(p), p ^ 1);
@@ -1918,6 +1918,13 @@ impl Ac<'_> {
             if let Some(v) = extra {
                 o.fcd8 = v;
                 o.fce0 = if s.fba0 == 1 { o.fce0.wrapping_add(v) } else { (f32::from(o.fce0) + raw) as i32 as u16 };
+            }
+            // 0x2CDA94: a blow into a wall's damage
+            let w = self.s(p).fce8;
+            if w != 0 {
+                let m = self.me(p);
+                (m.fce8, m.b22, m.b26) = (0, m.b22.wrapping_add(w), m.b26.wrapping_add(w));
+                self.me(q).h16 = self.me(q).h16.wrapping_add(w);
             }
         }
     }

@@ -256,8 +256,7 @@ impl Ac<'_> {
             let s = self.s(p);
             let st = self.f.e2e0;
             // +0x40 4 (walls 0xC / 0xD / 0x18) as 1 but for a blow ([64FBA0] 2 / 4) on the danger zones' stages
-            // (0x2B6220); shortcut: those (0x2B62DC..) and [64FCE8] (0x2B654C, read only by the modes' 0x2C5570) are
-            // not ported
+            // (0x2B6220); shortcut: those (0x2B62DC..) are not ported
             let zone = matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x13 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28 | 0x29);
             if !(s.b40 == 1 || (s.b40 == 4 && !(matches!(s.fba0, 2 | 4) && zone))) {
                 continue;
@@ -298,6 +297,15 @@ impl Ac<'_> {
             };
             self.fall(a, p);
             let s = self.s(p);
+            // 0x2B654C: on +0x40 4 the blow's damage by 0x5A7790's row [64E5A8] (always 2): [64FBA0] 4 0.16 x
+            // [64FBD0] + 4, 2 10
+            if s.b40 == 4 {
+                match s.fba0 {
+                    4 => self.me(p).fce8 = (f32::from(s.fbd0) * f32::from_bits(0x3E23_F141) + 4.0) as i32 as u16,
+                    2 => self.me(p).fce8 = 10,
+                    _ => {}
+                }
+            }
             if s.fbb0 == 0 {
                 let m = self.me(p);
                 if matches!(s.fba0, 2 | 4) && s.fc10 == 1 {

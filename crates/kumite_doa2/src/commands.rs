@@ -323,6 +323,8 @@ pub struct Side {
     pub faf0: u8,
     pub fcd8: u16,
     pub fce0: u16,
+    /// [64FCE8 + 2 side]: the damage of a blow into a wall of +0x40 4 (0x2B654C), taken with the next hit's (0x2CD8C0)
+    pub fce8: u16,
     /// the hits' (crate::action::hits): [64FC08 + side] (a guard / hit ended into a move this frame), [64FB00 + side],
     /// [64FB98 + side], [652EC8 + side] / [652ED0 + side] the side a throw
     /// takes this one from (0x2C0DE0, 0x2BEF20), u16 [652ED8 + 2 side] / [652EE0 + 2 side] the throw's kind and action

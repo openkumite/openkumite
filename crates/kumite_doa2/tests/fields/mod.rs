@@ -284,6 +284,7 @@ impl Ram {
             s.f9a2 = self.u8(0x48F9A2 + p);
             (s.b3d, s.b5f, s.b64, s.x2ec0, s.fa98, s.faa0, s.fcc8) = (self.u8(b + 0x3D), self.u8(b + 0x5F), self.u8(b + 0x64), w(0x652EC0), h(0x64FA98), h(0x64FAA0), w(0x64FCC8));
             (s.fc60, s.fc68, s.fb60, s.fb61, s.fcd8, s.fce0) = (w(0x64FC60), h(0x64FC68), self.u8(0x64FB60 + 2 * p), self.u8(0x64FB61 + 2 * p), h(0x64FCD8), h(0x64FCE0));
+            s.fce8 = h(0x64FCE8);
             (s.b3e, s.b47, s.e448, s.e450) = (self.u8(b + 0x3E), self.u8(b + 0x47), w(0x64E448), w(0x64E450));
             (s.b40, s.b5d, s.x2ea8, s.faf0) = (self.u8(b + 0x40), self.u8(b + 0x5D), w(0x652EA8), w(0x64FAF0));
             (s.fa90, s.fbd0) = (self.u32(0x64FA90 + 4 * p), self.u8(0x64FBD0 + 2 * p));
