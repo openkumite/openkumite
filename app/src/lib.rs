@@ -2938,6 +2938,7 @@ impl App {
                 match movie::Movie::load(&self.assets.root.join("t4"), n) {
                     Ok(mut m) => {
                         m.subtitles = self.t4front.as_ref().map(|f| f.subtitles(n)).unwrap_or_default();
+                        m.across = self.graphics.enhance.wide_hud;
                         self.screen = Some(Screen::Movie(Box::new(m), menu::AfterMovie::T4));
                         return;
                     }
@@ -8391,19 +8392,20 @@ impl App {
                     }
                     if let Some((doc, plates, h, shown, labels, banners, practice)) = &t4_hud {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
-                        // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
-                        // close around the timer)
+                        // (the wide HUD moves each side's bars, names and banners out to the window's sides, the timer
+                        // kept in the middle; what stands over the scene stays on the 4:3 screen's places)
                         let v = art::Screen::fit(ctx.content_rect());
+                        let hud_v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
                             match &h.force {
                                 Some(fh) => {
-                                    hud::t4_force(&painter, &v, art, t4_root, doc, h, fh);
+                                    hud::t4_force(&painter, &hud_v, art, t4_root, doc, h, fh);
                                     if let (Some(f), Some((name, at))) = (self.t4front.as_ref(), self.scene.as_ref().and_then(|s| s.force_name.as_ref())) {
                                         f.draw_force_name(&painter, &v, art, name, *at);
                                     }
                                 }
-                                None => hud::t4(&painter, &v, art, t4_root, doc, *plates, h),
+                                None => hud::t4(&painter, &hud_v, art, t4_root, doc, *plates, h),
                             }
                             if let Some((p, damage, marks, lines, combo, said)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
@@ -8412,7 +8414,7 @@ impl App {
                                 p.combo(&painter, &v, art, t4_root, combo, said);
                             }
                         }
-                        let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
+                        let v = hud_v;
                         hud::t4_banners(&painter, &v, art, t4_root, doc, banners);
                         // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
                         // PCSX2 recording; upgrade from the attract scene's draw

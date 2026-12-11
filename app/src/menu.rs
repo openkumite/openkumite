@@ -1899,7 +1899,12 @@ impl Screen {
             Screen::Results(r) => r.draw(&painter, &v, art, roster),
             Screen::ForceResults(r) => r.draw(&painter, &v, art, roster),
             Screen::Records(r) => r.draw(&painter, &v, art, roster),
-            Screen::Movie(m, _) => m.draw(ctx, &painter, v.rect),
+            // (the whole window: a movie shown across it)
+            Screen::Movie(m, _) => {
+                let mut p = painter.clone();
+                p.set_clip_rect(window);
+                m.draw(ctx, &p, v.rect)
+            }
             Screen::Theater(t) => t.draw(&painter, &v, art),
             Screen::StaffRoll(r) => r.draw(&painter, &v, art),
         }
