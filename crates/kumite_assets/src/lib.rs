@@ -1796,8 +1796,9 @@ impl Stage {
                 let fading = !moving && fade.is_some() && meshes.iter().all(|m| matches!(m.blend, 1..=4 | 10 | 11));
                 if fading {
                     meshes = mesh_data(m, Mat4::IDENTITY)?;
-                } else if let (false, Some(f)) = (moving, fade) {
-                    // (a still node with solid layers fades too, 0x1814f4 on every node: its blended layers by their
+                } else if let (false, Some(f)) = (moving && !face, fade) {
+                    // (a still node, or one turned to the eye (0x180EF0: TEKKEN FORCE stage 2's trees), with solid layers
+                    // fades too, 0x1814f4 on every node: its blended layers by their
                     // colours, its opaque ones swapped for a blended copy while under 1; the converter's axis is the
                     // runtime node's +0x20, PCSX2 RAM, Hon-Maru: the railing gone with the eye beyond it)
                     // (a node of floors only: `Fade::floors`)
