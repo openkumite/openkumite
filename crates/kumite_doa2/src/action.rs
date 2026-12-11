@@ -522,8 +522,16 @@ impl Ac<'_> {
     /// a foe in state 0xF); at the move's end (+0x3B 1, or +0x42 3) its attack's bin [4] follow-up: +0x18 onto a foe
     /// in state 0xF unless byte 8 is 1 ([64FCA0] 1), else +0x1A; none: the move ends (0x2CE1C8). Running with byte 8
     /// 1 onto a foe in state 0xF at +0x42 2: on reaching the floor (0.2 over it, [64B5C4]) +0x18 once ([652EB8]).
-    /// shortcut: Tengu's (0x11) 0x14A with +0x48 1 by a wall within 2 (0x306E88) or turned away is not ported
+    /// First Tengu's (0x11) 0x14A at +0x48 1 ends (+0x42 3) by a wall within 2 a quarter turn from +0x18 (0x306E88), or
+    /// turned away (0x2C05E0) with the fighters over 2 apart.
     fn ground_attack(&mut self, p: usize, g: &Ground) {
+        let s = self.s(p);
+        if s.chr == 0x11 && s.action == 0x14A && s.b48 == 1 {
+            let (kind, d) = g.first_hit(s.pos[0], s.pos[2], s.b18.wrapping_add(0x4000), 0);
+            if (kind >= 8 && d < 2.0) || (self.turned(p) && 2.0 < self.f.e45c) {
+                self.me(p).b42 = 3;
+            }
+        }
         let s = self.s(p);
         let foe_down = self.s(p ^ 1).state == 0xF;
         if s.b3b == 2 && s.next != NONE && !foe_down {

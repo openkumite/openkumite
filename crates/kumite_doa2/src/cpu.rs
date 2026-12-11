@@ -1955,7 +1955,13 @@ impl Ai<'_> {
     /// 0x20C468: the walk aside (0x21 / 0x22) toward the side with the farther wall (0x306E88 at the ways +0x8000 and
     /// +0); not on stages 0x12 / 0x1A but for Tengu.
     fn aside(&mut self) {
-        // shortcut: 0x306E88 (the wall's distance along a way) is not ported yet; the choice is left as it was
+        let me = self.s();
+        if me.chr != 0x11 && (self.f.e2e0 == 0x12 || self.f.e2e0 == 0x1A) {
+            return;
+        }
+        let back = self.g.first_hit(me.pos[0], me.pos[2], me.b14.wrapping_add(0x8000), 0).1;
+        let ahead = self.g.first_hit(me.pos[0], me.pos[2], me.b14, 0).1;
+        self.f.action = if (back <= ahead) == (me.b3a != 0) { 0x22 } else { 0x21 };
     }
 
     /// The switch 0x612380 on a change of this side's state.
