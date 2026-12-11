@@ -121,6 +121,8 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
         o.color = vec4(ttt_light(o, look), select(1.0, model_light.ambient.a, look.y > 6.5));
+        // (Dead or Alive 2's fighters: every strip fogged as the stage's (FGE; M10 GS dump, F 225 at the near clamp))
+        if (look.y > 6.5) { o.fog = fog_of(vec4(0.0, 0.0, 0.0, 16.0), o.clip.w); }
         if (look.y > 1.5 && look.y < 2.5) {
             o.env = vec4(ttt_env(o.normal), look.zw);
         }
@@ -754,7 +756,7 @@ fn lit(i: VsOut, t: vec3<f32>) -> vec3<f32> {
         if (g.key_color.w > 1.5) {
             // Tekken Tag's three lights (each side's light block, 0x353918), per vertex (vs_skinned), the GS's
             // modulation saturating at 255
-            return min(t * i.color.rgb, vec3(1.0));
+            return mix(min(t * i.color.rgb, vec3(1.0)), g.fog_colour.rgb, i.fog);
         }
         let lum = g.ambient.rgb + g.key_color.rgb * max(0.0, dot(n, g.light_dir.xyz)) + g.fill.rgb * max(0.0, n.y);
         return min(t * (g.material.rgb * lum + hit), vec3(1.0));
