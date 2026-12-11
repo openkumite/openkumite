@@ -470,10 +470,144 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
 /// (0x32A2B8), then [653102] at 0x1BE, 0x1D7, 0x1F0, 0x20E and 0x617 (1; 0x32A3A0). shortcut: the clocks' start
 /// ([64EF60], [65081C]), [64E4DF] 0 / 2, [64E54D] 7 on [6530E8], 0x32A3A0's sound check 0x272A08 (taken as loaded),
 /// the sounds and the other stages' tasks are not ported.
-pub fn stage_task(f: &mut Fight) {
-    if f.e2e0 != 9 {
+pub fn stage_task(f: &mut Fight, g: &Ground) {
+    match f.e2e0 {
+        9 => nine(f),
+        38 => thirty_eight(f, g),
+        _ => {}
+    }
+    // 0x309420 (after the stage's task): [65081D] the phase it saw
+    f.x081d = f.e4e1;
+}
+
+/// Stage 38's task 0x360790's state (the storm): its 6 bolts (0x5F7A60 + 0x20 i: +0x1C 1 striking, +0x14 its frames,
+/// to 90), the flash of a bolt 3..5 (0x5F7B20: +0x1C 7 struck / 1 lit / 0, +0x14 its frames, +0x18 the bolt's yaw
+/// (0x5F7A60 + 0x20 i + 0x18), +0x1E the bolt - 3), the flash's flicker [650A08] (0x2B4618), the 50-frame flip-book's
+/// frame [5F7B46], the cycles [5F7B6C] (0..180) and [5F7B6E] (0..59), [5F7B64] (0..0x2AAB by 0x28), [5F7B60] (0..1 by
+/// 0.0072), the intro's smoke 0x5F7B70 (+0xC on, +8 its frames, to 120) by [64E308] ([5F7B43] the one before, [5F7B4C]
+/// its changes, [5F7B4E] the frames since).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Storm {
+    pub bolts: [(u16, i32); 6],
+    pub flash: (i16, i32, u32, i16),
+    pub flicker: f32,
+    pub flip: u16,
+    pub cycle: i16,
+    pub beat: i16,
+    pub spin: i32,
+    pub level: f32,
+    pub smoke: (u32, u32),
+    pub was_e308: u8,
+    pub intro: [u16; 2],
+    /// the splashes' pool 0x5E2830 (8 of 0x30: +0x14 in use, +0x16 its frames)
+    pub splash: [(u16, i16); 8],
+}
+
+/// 0x360790's parts that keep state or take random numbers, in its order: 0x362028 (the smoke by the intro's side;
+/// [5F7B40] the bolts' set: 1, all six), 0x361910 (the flash), 0x361B20 (the bolts, a random number for each one not
+/// striking: 1 in 120 strikes), 0x361ED0 (the shake 2 at the cycle's 0x6A), 0x361090 and 0x360A58 (a float each).
+/// shortcut: [5F7B40] 0 (bolts 3..5 only: a player's +0x53 and [64E3C7] set and the save's play records past 0x2470C8 /
+/// 0x2471A0's limits) and the sounds (0x2B0928) are not ported; the water (0x30F580..) is crate::water's.
+fn thirty_eight(f: &mut Fight, g: &Ground) {
+    let s = &mut f.s38;
+    if matches!(f.e308, 1 | 2) {
+        if f.e308 != s.was_e308 {
+            if s.intro[0] == 0 {
+                s.smoke = (1, 0);
+            }
+            s.intro = [s.intro[0].wrapping_add(1), 0];
+        }
+        if s.intro[0] == 2 && s.intro[1] < 0x50 {
+            s.smoke = (1, 0);
+        }
+        s.intro[1] = s.intro[1].wrapping_add(1);
+    }
+    s.was_e308 = f.e308;
+    if f.e452 != 0 {
         return;
     }
+    // 0x361910: a bolt 3..5 struck the frame before (its frames 0) flashes for 90 frames
+    if s.flash.0 != 0 {
+        s.flash.0 = 1;
+        s.flash.1 += 1;
+        if s.flash.1 >= 90 {
+            s.flash.0 = 0;
+        }
+    } else if let Some(i) = (3..6).find(|&i| s.bolts[i].0 != 0 && s.bolts[i].1 == 0) {
+        s.flash = (7, 0, BOLT_YAW[i], i as i16 - 3);
+    }
+    f.s38.flicker = f.rng_f();
+    // 0x361B20
+    let s = &mut f.s38;
+    s.flip = if s.flip + 1 < 50 { s.flip + 1 } else { 0 };
+    for i in 0..6 {
+        if f.s38.bolts[i].0 != 0 {
+            let b = &mut f.s38.bolts[i];
+            b.1 += 1;
+            if b.1 >= 90 {
+                b.0 = 0;
+            }
+        } else if f.rand() % 120 == 0 {
+            f.s38.bolts[i] = (1, 0);
+        }
+    }
+    let s = &mut f.s38;
+    if s.cycle == 0x6A && f.e4e1 != 4 {
+        f.cam.shake(2);
+    }
+    s.spin = if s.spin + 0x28 < 0x2AAB { s.spin + 0x28 } else { 0 };
+    s.cycle = if s.cycle + 1 < 0xB5 { s.cycle + 1 } else { 0 };
+    s.beat = if s.beat + 1 < 0x3C { s.beat + 1 } else { 0 };
+    // ([64D4F8] 0.0072)
+    s.level += f32::from_bits(0x3BEB_EDFA);
+    if 1.0 <= s.level {
+        s.level = 0.0;
+    }
+    if s.smoke.0 != 0 {
+        s.smoke.1 += 1;
+        if s.smoke.1 >= 120 {
+            s.smoke.0 = 0;
+        }
+    }
+    f.rng_f();
+    if f.s38.smoke.0 == 0 {
+        f.rng_f();
+    }
+    // 0x30F580 (with [65081D] the phase): a limb (0x5E1EB0's bones) of a side with +0x53 out of the water (0x30FD50: 2.9
+    // high) from a cell of attribute 5 / 6 (0x30AA08) spawns a splash (0x30E818: two floats; none with the pool full).
+    // shortcut: the way in (0x30F770..) only splashes past 1.2 over the water by 0x30FCD0's ring (0x66E5B0), which only
+    // other stages fill (0x30FC38), so it is left out; when a stage that fills it is ported, port it.
+    if f.x081d == f.e4e1 {
+        for p in 0..2 {
+            if f.sides[p].b53 == 0 {
+                continue;
+            }
+            for b in [2, 1, 3, 9, 5, 11] {
+                let [now, was] = f.sides[p].sk.joints_was[b];
+                if matches!(g.attr(was[0], was[2]), 5 | 6) && 2.9 < now[1] && was[1] <= 2.9 {
+                    if let Some(s) = f.s38.splash.iter_mut().find(|s| s.0 == 0) {
+                        *s = (1, 0);
+                        f.rng_f();
+                        f.rng_f();
+                    }
+                }
+            }
+        }
+    }
+    // 0x30E950: a splash lasts 36 frames
+    for s in f.s38.splash.iter_mut().filter(|s| s.0 != 0) {
+        s.1 += 1;
+        if s.1 >= 0x24 {
+            s.0 = 0;
+        }
+    }
+}
+
+/// The bolts' yaws (0x5F7A60 + 0x20 i + 0x18, 0x371B38 of 0x5F7970's places at the stage's load 0x3604F0).
+const BOLT_YAW: [u32; 6] = [0x3AA0, 0x57E7, 0x7407, 0x605D, 0x4A3F, 0x2707];
+
+/// 0x325578 (stage 9's task).
+fn nine(f: &mut Fight) {
     // the intro's second side's turn ([64E308] changed twice, now 1 or 2) starts [6530E8] at [653102]. shortcut: its
     // [6530F8] is not ported
     if f.e308 != f.x3100[0] {
