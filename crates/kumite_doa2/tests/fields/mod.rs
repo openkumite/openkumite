@@ -327,7 +327,11 @@ impl Ram {
         f.ed64 = f32::from_bits(self.u32(0x64ED64));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
-        (f.e336, f.x2b40, f.e543, f.e4ce) = (self.u8(0x64E336), self.u8(0x652B40), self.u8(0x64E543), self.u8(0x64E4CE));
+        (f.e336, f.x2b40, f.e543, f.e4ce, f.e455) = (self.u8(0x64E336), self.u8(0x652B40), self.u8(0x64E543), self.u8(0x64E4CE), self.u8(0x64E455));
+        if f.ed14 == 0 && self.u32(0x664740) == 0x270258 {
+            // scene 0's wait (0x270138: the yield's saved ra and s1)
+            f.start = (1, self.u32(0x664760));
+        }
         (f.e4cc, f.fd04, f.fd06) = (self.u8(0x64E4CC), self.u8(0x64FD04), self.u8(0x64FD06));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
         if f.ed14 == 4 && f.e4e1 == 4 {

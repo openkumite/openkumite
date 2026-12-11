@@ -6,6 +6,7 @@
 
 use crate::chooser::Common;
 use crate::commands::Fight;
+use crate::ground::Ground;
 use crate::input::Pad;
 
 /// 0x267BC8 (the scene [64ED14] 1, the fight; 0x2672A8 runs it after the main loop's random number, before the
@@ -13,13 +14,13 @@ use crate::input::Pad;
 /// the match would end: the side [64E4D6] with [64E4E0], else the CPU's foe) and goes to scene 2. shortcut: its
 /// start (0x273D80, the scene's change 0x30AB50 / 0x273A70), the frames [64C414], the modes 5 / 9 / 0xA / 0xF
 /// (0x26D718 / 0x26D498 / 0x26DA38), the effects' 0x276F68 / 0x200770 and scenes 0, 2.. are not ported.
-pub fn scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
+pub fn scene(f: &mut Fight, c: &Common, g: &Ground, pads: [Pad; 2]) {
     match f.ed14 {
+        0 => start_scene(f, g),
         1 => fight_scene(f),
         2 => ko_scene(f),
         3 => replay_scene(f, c, pads),
         4 => win_scene(f),
-        // shortcut: scene 0.. (the round's start) is not ported
         _ => {}
     }
 }
@@ -347,5 +348,67 @@ fn win_scene(f: &mut Fight) {
             (f.ed14, f.win) = (0, (0, 0));
         }
         _ => {}
+    }
+}
+
+/// 0x267960 (scene 0, a round's start; `start` = (in its wait 0x270138, the frames left)): [64E4E1] = [64ED14],
+/// the places (0x26AB50), [64E453] = [64E455], [64E4F1] 4, then 60 frames ([64ED84] counts them) to [64E4F1] 0x14,
+/// [64E4ED] 1 and scene 1. shortcut: the round's first frame with [64E4DC] 1 (0x267A04 / 0x267A3C..), the modes 7 /
+/// 0xB / 0x11 / 0x12 and [64E4E0] 4, the sounds (0x2B1028, 0x2B2498, 0x2B2300 0x50B) and the stage's 0x273B20 are not
+/// ported.
+fn start_scene(f: &mut Fight, g: &Ground) {
+    if f.start.0 == 0 {
+        (f.e4e1, f.e308) = (f.ed14 as u8, 0);
+        f.ed7d = 0;
+        places(f, g);
+        (f.e453, f.e454, f.ed84) = (f.e455, 0, 0);
+        f.e4f1 = 4;
+        f.start = (1, 59);
+        return;
+    }
+    if f.ed84 <= 0xFFFE {
+        f.ed84 += 1;
+    }
+    if f.start.1 > 0 {
+        f.start.1 -= 1;
+        return;
+    }
+    (f.e4f1, f.e4ed, f.ed14, f.e4dc, f.e308, f.start) = (0x14, 1, 1, 0, 0, (0, 0));
+}
+
+/// 0x26AB50: a round's places: the loser at 2/3 of its place, facing the winner [64E4E4] (0x28D210) that is put 2
+/// away from it (on the ground, 0x305668), both facing each other; then the sides' reset (0x26AA40: health
+/// [64E4E8], +0x10 1.0, +0x53 1, +0x62 0xFF, the rest 0) and [64E350] the health. shortcut: a double down ([64E4E4]
+/// 2), stage kind 5 (0x26ABF0..) and the places in a wall (0x307D18 below 0) are not ported; kinds 0x15 / 0x1F keep
+/// the place
+fn places(f: &mut Fight, g: &Ground) {
+    if f.e4e4 < 2 {
+        let (w, l) = (usize::from(f.e4e4), usize::from(f.e4e4) ^ 1);
+        let way = |f: &Fight| crate::vmath::atan2(-(f.sides[w].pos[2] - f.sides[l].pos[2]), f.sides[w].pos[0] - f.sides[l].pos[0]);
+        let a = u32::from(way(f));
+        if !matches!(f.e2e0, 0x15 | 0x1F) {
+            let p = &mut f.sides[l].pos;
+            (p[0], p[2]) = ((p[0] / 3.0) + (p[0] / 3.0), (p[2] / 3.0) + (p[2] / 3.0));
+        }
+        let back = (a + 0x8000) & 0xFFFF;
+        let lp = f.sides[l].pos;
+        f.sides[l].pos[1] = g.height(lp[0], lp[2]);
+        (f.sides[l].b1c, f.sides[l].b14) = (a, a);
+        let (x, z) = (lp[0] + (0.0 - 2.0 * crate::vmath::cos16(back as i32)), lp[2] + 2.0 * crate::vmath::sin16(back as i32));
+        let s = &mut f.sides[w];
+        (s.pos[0], s.pos[2], s.b1c, s.b14) = (x, z, back, back);
+        s.pos[1] = g.height(x, z);
+        let a = u32::from(way(f));
+        f.sides[l].b14 = a;
+        f.sides[w].b14 = (a + 0x8000) & 0xFFFF;
+    }
+    for s in &mut f.sides {
+        // 0x26AA40
+        (s.b2c, s.b3b, s.b58, s.f10, s.b22, s.b24, s.b26, s.b28, s.action, s.b32, s.next) = (0, 0, 0, 1.0, 0, 0, 0, 0, 0, 0, 0);
+        (s.state, s.b34, s.b35, s.b36, s.b37, s.b38, s.b39, s.b3a, s.b3c, s.b3e, s.b3f) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (s.b40, s.b41, s.b42, s.b43, s.b44, s.b45, s.b46, s.b47, s.b48, s.b49, s.b4a, s.b4b) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (s.b4c, s.health, s.b4e, s.b52, s.b53, s.b54, s.b55, s.b56) = (0, s.e4e8, 0, 0, 1, 0, 0, 0);
+        (s.b59, s.b5a, s.b5b, s.b5d, s.b5e, s.b5f, s.b60, s.b62) = (0, 0, 0, 0, 0, 0, 0, 0xFF);
+        s.e350 = s.e4e8;
     }
 }

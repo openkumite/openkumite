@@ -93,7 +93,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     face::frame(f);
     face::effects(f);
     f.rand();
-    round::scene(f, c, pads);
+    round::scene(f, c, g, pads);
     round::frame(f);
 }
 
