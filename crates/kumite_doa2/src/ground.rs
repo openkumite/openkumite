@@ -17,6 +17,8 @@ pub struct Ground {
     rows: u32,
     row: u32,
     grid: Vec<u8>,
+    /// stage 2: 0x305668 / 0x3059A8 take its grid as level at base + 1 (the pack's "level")
+    level: bool,
     /// [6507AC] the walls' points (x, z), [6507B0] their edges
     points: Vec<[f32; 2]>,
     edges: Vec<Edge>,
@@ -80,17 +82,18 @@ impl Ground {
             rows: u32::try_from(g["rows"].as_u64()?).ok()?,
             row: u32::try_from(g["row"].as_u64()?).ok()?,
             grid: data.get(at..)?.to_vec(),
+            level: g["level"].as_bool().unwrap_or(false),
         })
     }
 
-    /// 0x305668: the height at (`x`, `z`): the grid's four corners weighted (x the rows), + base + 1; off the grid
+    /// 0x305668: the height at (`x`, `z`): the grid's four corners weighted (x the rows), + base + 1 (level: always); off the grid
     /// base + 1.
     pub fn height(&self, x: f32, z: f32) -> f32 {
         if self.grid.is_empty() {
             return self.flat;
         }
         let ([x0, z0], [x1, z1], cell) = (self.min, self.max, self.cell);
-        if x < x0 || x1 < x || z < z0 || z1 < z {
+        if self.level || x < x0 || x1 < x || z < z0 || z1 < z {
             return self.base + 1.0;
         }
         let (i, j) = (((x - x0) / cell) as i32, ((z - z0) / cell) as i32);
@@ -446,7 +449,7 @@ impl Ground {
     /// slopes taken over their neighbours (central differences) and weighted, else the cell's own slopes.
     pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
         let ([x0, z0], [x1, z1], cell) = (self.min, self.max, self.cell);
-        if self.grid.is_empty() || x < x0 || x1 < x || z < z0 || z1 < z {
+        if self.grid.is_empty() || self.level || x < x0 || x1 < x || z < z0 || z1 < z {
             return [0.0, 1.0, 0.0];
         }
         let (i, j) = (((x - x0) / cell) as i32, ((z - z0) / cell) as i32);
