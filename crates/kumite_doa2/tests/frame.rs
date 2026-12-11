@@ -177,6 +177,8 @@ fn our_frames_are_the_games() {
             if !blast_traced {
                 x.s20 = Default::default();
             }
+            // (the hands and chests are not traced here: the_hands_are_the_games / the_chests_are_the_games check them)
+            (x.hands, x.hand_asks, x.hands_fight, x.hands_force, x.chests) = Default::default();
         };
         assert!(
             std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced),
