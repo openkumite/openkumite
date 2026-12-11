@@ -534,7 +534,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     (s.cycle, s.beat, s.spin, s.level) = (sh(0x5F7B6C), sh(0x5F7B6E), r.u32(0x5F7B64) as i32, fl(0x5F7B60));
     (s.smoke, s.was_e308, s.intro) = ((r.u32(0x5F7B7C), r.u32(0x5F7B78)), r.u8(0x5F7B43), [r.u16(0x5F7B4C), r.u16(0x5F7B4E)]);
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
-    f.x081d = r.u8(0x65081D);
+    (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
     if f.e2e0 == 0 {
         let fl = |a: u32| f32::from_bits(r.u32(a));

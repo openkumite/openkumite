@@ -505,6 +505,9 @@ pub struct Fight {
     /// stage 38's task's state (crate::camera::Storm); [65081D] the phase [64E4E1] the stage's task saw last (0x309420)
     pub s38: crate::camera::Storm,
     pub x081d: u8,
+    /// [652DA8] a Tengu's gust was started this round, [65081E] 1 then each frame (0x24373C; the K.O. skips the replay)
+    pub x2da8: u8,
+    pub x081e: u8,
     /// stage 20's u16 [65329C] (+0x400 a frame unless paused, 0x33B9E8; 0 from the stage's load 0x33B5B4)
     pub x329c: u16,
     /// stage 24's 16 drifting bits 0x68D050 (crate::camera::Drift)

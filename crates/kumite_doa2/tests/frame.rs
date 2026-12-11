@@ -99,6 +99,7 @@ fn our_frames_are_the_games() {
             }
             if !gust_traced {
                 // traces before re/frame.py kept 0x668FC0.. / 0x652DA8.. lack Tengu's gust: ours stands in
+                want.x2da8 = f.x2da8;
                 for (w, o) in want.sides.iter_mut().zip(&f.sides) {
                     (w.tg36, w.tg38, w.tg39, w.tg_move, w.tg_e4e1) = (o.tg36, o.tg38, o.tg39, o.tg_move, o.tg_e4e1);
                 }

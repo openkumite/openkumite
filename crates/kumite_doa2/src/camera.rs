@@ -2878,8 +2878,8 @@ fn matrices(f: &mut Fight) {
 }
 
 /// One op of a camera program (0x446418): 0 the stage's matrix as is, 4 at a fighter (its jump start) on the ground,
-/// turned by its yaw, 5 kind 2 mirrors by the fighter, 12 a track's program, 14 a wait. shortcut: the other ops are
-/// stepped over.
+/// turned by its yaw, 5 kind 2 mirrors by the fighter, 11 on to another program, 12 a track's program, 14 a wait.
+/// shortcut: the other ops are stepped over.
 fn program_op(f: &mut Fight, c: &Common, g: &Ground) {
     let d = &c.camera;
     let pc = f.cam.x72c;
@@ -2945,6 +2945,30 @@ fn program_op(f: &mut Fight, c: &Common, g: &Ground) {
         }
         // 0x228938: +0x7CF (a cut)
         8 => k.x7cf = d.u8(pc + 4),
+        11 => {
+            // 0x2289D8: on to program +8 ([0x4335A4] + 4 index; < 0: the next op) when the kind's test holds: 0 the
+            // fighter +0x7DD's +0x3A, 2 +0x7DD ^ +0x735, 4 that ^ the fighter's +0x3A, 5 the fighters' midpoint's
+            // nearest wall (0x307CD8) away from the side the camera is on; 3 never.
+            // shortcut: kind 1 (by the fighter's action record's points, 0x21DAA8 / 0x22AAF8) is not ported (never on)
+            let me = &f.sides[usize::from(k.x7dd & 1)];
+            let on = match d.u32(pc + 4) {
+                0 => me.b3a != 0,
+                2 => k.x7dd ^ k.x735 != 0,
+                4 => (k.x7dd != k.x735) != (me.b3a != 0),
+                5 => {
+                    let (a, b) = (f.sides[0].pos, f.sides[1].pos);
+                    let w = near(g, (a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5);
+                    let way = u32::from(f.e460).wrapping_add(if k.x7dd != 0 { 0x8000 } else { 0 });
+                    let v = w.angle.wrapping_add(0xC000).wrapping_sub(way) & 0xFFFF;
+                    !(0x4001..0xC000).contains(&v) && wall(w.kind)
+                }
+                _ => false,
+            };
+            let to = d.u32(pc + 8) as i32;
+            if on && to >= 0 {
+                k.x72c = d.u32(d.u32(0x4335A4).wrapping_add(4 * to as u32));
+            }
+        }
         12 => {
             let (n, i) = (d.u32(pc + 4), d.u32(pc + 8));
             let prog = |t: u32| d.u32(d.u32(t).wrapping_add(i.wrapping_mul(4)));

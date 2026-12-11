@@ -33,6 +33,7 @@ pub fn stop(f: &mut Fight, p: usize) {
 /// shortcut: the particles' places (0x23D2F0, 0x23C218; no random numbers), the kinds 5..16 and the slot's owner check
 /// (0x466448) are not ported.
 pub fn effects(f: &mut Fight) {
+    f.x081e = 0;
     for p in 0..2 {
         slot(f, p);
         tengu(f, p);
@@ -79,7 +80,7 @@ fn tengu(f: &mut Fight, p: usize) {
     let e4e1 = f.e4e1;
     let s = &mut f.sides[p];
     if e4e1 == 0 && s.tg_e4e1 != 0 {
-        (s.tg_move, s.tg38) = (0, 0);
+        (s.tg_move, s.tg38, f.x2da8) = (0, 0, 0);
     }
     s.tg_e4e1 = e4e1;
     if s.chr != 0x11 || e4e1 == 3 {
@@ -96,7 +97,7 @@ fn tengu(f: &mut Fight, p: usize) {
         (s.tg_move, s.tg38) = (0, 0);
     }
     if mv == s.b2c && mv != s.tg_move {
-        (s.tg38, s.tg36) = (1, frames);
+        (s.tg38, s.tg36, f.x2da8) = (1, frames, 1);
     }
     let pause = f.e452 != 0;
     match s.tg38 {
@@ -133,6 +134,9 @@ fn tengu(f: &mut Fight, p: usize) {
     }
     let s = &mut f.sides[p];
     s.tg_move = s.b2c;
+    if f.x2da8 != 0 {
+        f.x081e = 1;
+    }
 }
 
 /// 0x23D6D0: the particles' timers (states 1 / 3 wait, then fly: 2, 4 or 5 by the kind; 5 then 2; 2 ends; 4 turns back

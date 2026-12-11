@@ -92,7 +92,7 @@ fn count(f: &mut Fight) {
 /// 0x267E88 (scene 2, a thread looping on its own yields 0x20044C): the K.O.'s 120 frames ([64ED78]): at its start
 /// the kind kept ([64E4F1] = [64E4F3], that 0xFF), the winner and loser, [64E4E1] 2; at their end scene 3. shortcut:
 /// modes 2 / 5 / 0xA / 0xE / 0xF, [64E4E0] 1's records ([64E370]), a double K.O., the match's end (0x26822C..), its
-/// [64E342], time out at the end (0x26859C) and the scene's flags [64E3C5] / [65081E] / [65081F], the HUD's
+/// [64E342], time out at the end (0x26859C) and the scene's flags [64E3C5] / [65081F], the HUD's
 /// 0x30AB58 / 0x30AB50 and 0x273780 are not ported.
 fn ko_scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
     if f.e4e1 != 2 {
@@ -122,6 +122,12 @@ fn ko_scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
         if f.e4e4 != 2 {
             crate::action::win_pose(f, c, pads);
         }
+        return;
+    }
+    if f.x081e == 1 {
+        // 0x268650: a Tengu's gust this round: no replay
+        f.ed14 = 4;
+        crate::action::win_pose(f, c, pads);
         return;
     }
     f.ed14 = 3;
