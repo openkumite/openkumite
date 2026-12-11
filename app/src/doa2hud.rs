@@ -22,8 +22,7 @@ pub struct Hud {
     sprites: HashMap<u16, Art>,
     /// the two sides' portrait and name
     fighters: [[Option<Art>; 2]; 2],
-    /// by png and brightened (alpha over 1: the texture's colour and alpha doubled, as the GS's 0x80-based modulate)
-    tex: HashMap<(String, bool), Option<TextureHandle>>,
+    tex: HashMap<String, Option<TextureHandle>>,
 }
 
 impl Hud {
@@ -41,20 +40,12 @@ impl Hud {
         (0..0xD11).map(|id| self.sprites.get(&id).map_or(0, |a| (a.2[0] * 16.0) as i32)).collect()
     }
 
-    fn texture(&mut self, ctx: &egui::Context, png: &str, bright: bool) -> Option<TextureHandle> {
+    fn texture(&mut self, ctx: &egui::Context, png: &str) -> Option<TextureHandle> {
         let dir = &self.dir;
         self.tex
-            .entry((png.to_string(), bright))
+            .entry(png.to_string())
             .or_insert_with(|| match crate::art::load_png(&dir.join(png)) {
-                Ok(mut img) => {
-                    if bright {
-                        img.pixels_mut().iter_mut().for_each(|p| {
-                            let [r, g, b, a] = p.to_srgba_unmultiplied().map(|c| c.saturating_mul(2));
-                            *p = Color32::from_rgba_unmultiplied(r, g, b, a);
-                        });
-                    }
-                    Some(ctx.load_texture(png, img, egui::TextureOptions::LINEAR))
-                }
+                Ok(img) => Some(ctx.load_texture(png, img, egui::TextureOptions::LINEAR)),
                 Err(e) => {
                     log::warn!("hud/{png}: {e:#}");
                     None
@@ -77,8 +68,6 @@ impl Hud {
                 Pic::Fighter(p, k) => self.fighters.get(p).and_then(|f| f[k].clone()),
             };
             let Some((png, [u, v, du, dv], [w, h])) = a else { continue };
-            let bright = s.alpha > 1.0;
-            let Some(t) = self.texture(ctx, &png, bright) else { continue };
             let (w, h) = (w * s.sx, h * s.sy);
             let x0 = s.x - w * f32::from(s.anchor & 15) / 2.0;
             let y0 = s.y - h * f32::from(s.anchor >> 4) / 2.0;
@@ -89,6 +78,12 @@ impl Hud {
             };
             let at = |x: f32, y: f32| pos2(r.left() + shift + x * r.width() / 640.0, r.top() + y * r.height() / 448.0);
             let (p0, p1) = (at(x0, y0), at(x0 + w, y0 + h));
+            // (alpha over 1, the messages': the GS's blend, the background inverted under the letters)
+            if s.alpha > 1.0 {
+                crate::subtract::bright(&painter, Rect::from_two_pos(p0, p1), self.dir.join(&png), [u, v, du, dv].map(|n| n as u32));
+                continue;
+            }
+            let Some(t) = self.texture(ctx, &png) else { continue };
             let [tw, th] = t.resolution().map(|n| n.max(1) as f32);
             let (mut u0, mut v0, mut u1, mut v1) = (u / tw, v / th, (u + du) / tw, (v + dv) / th);
             if p0.x > p1.x {
@@ -98,8 +93,7 @@ impl Hud {
                 (v0, v1) = (v1, v0);
             }
             let mut mesh = egui::Mesh::with_texture(t.id());
-            let alpha = if bright { 1.0 } else { s.alpha.clamp(0.0, 1.0) };
-            mesh.add_rect_with_uv(Rect::from_two_pos(p0, p1), Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), Color32::from_white_alpha((alpha * 255.0) as u8));
+            mesh.add_rect_with_uv(Rect::from_two_pos(p0, p1), Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), Color32::from_white_alpha((s.alpha.clamp(0.0, 1.0) * 255.0) as u8));
             painter.add(egui::Shape::mesh(mesh));
         }
     }
