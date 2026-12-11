@@ -64,12 +64,13 @@ pub struct View {
 }
 
 /// A point track of a program (0xA0 bytes: the target's +0x420, the eye's +0x4C0): the start and end in the matrix's
-/// space (+0 / +0x30), the point (+0x40), the matrix (+0x50: its offset in the camera, 0x620 the stage's), the kind
-/// (+0x6C: 2 eased) and the one before (+0x70), the easing (+0x74), the frames (+0x78), the frame (+0x7C) and its
+/// space (+0 / +0x30) and a curve's middle points (+0x10 / +0x20), the point (+0x40), the matrix (+0x50: its offset in the camera, 0x620 the stage's), the kind
+/// (+0x6C: 1 a point, 2 eased, 3 a curve) and the one before (+0x70), the easing (+0x74), the frames (+0x78), the frame (+0x7C) and its
 /// sub-frame (+0x80), the wait (+0x84) and its counter (+0x88), +0x8C, the program (+0x94, an address).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Track {
     pub start: [f32; 4],
+    pub mid: [[f32; 4]; 2],
     pub end: [f32; 4],
     pub out: [f32; 4],
     pub mat: u32,
@@ -213,6 +214,11 @@ pub struct Camera {
     /// mode 5's frames left and all (+0x740 / +0x744)
     pub x740: i32,
     pub x744: i32,
+    /// mode 4's frames and frame (+0x790 / +0x794), the eye behind (+0x798), +0x79A
+    pub x790: i32,
+    pub x794: i32,
+    pub x798: u16,
+    pub x79a: u16,
     /// mode 11's (win_mode): the winner's +0x14, the frame, the view record, the character, costume, pose, +0x3A
     pub x764: u32,
     pub x768: i32,
@@ -375,7 +381,7 @@ impl Camera {
 
     /// 0x21C558 (after the slot's 0x860 bytes zeroed): the easing (0x21D558), the matrices identity, the views at
     /// 0.925 high, 3.5 away, the field of view [64ABA4], the phase 5, mode 1.
-    fn set_up(&mut self, e4e0: u8, e2e0: u8) {
+    pub(crate) fn set_up(&mut self, e4e0: u8, e2e0: u8) {
         self.init();
         let one = Mat([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
         (self.stage, self.players) = (one, [one, one]);
@@ -393,7 +399,7 @@ impl Camera {
     }
 
     /// 0x21DD90: mode `mode` asked for (with `req`, else none).
-    fn request(&mut self, mode: u8, req: Option<[u32; 6]>) {
+    pub(crate) fn request(&mut self, mode: u8, req: Option<[u32; 6]>) {
         (self.x408, self.x409, self.req) = (mode, 1, req.unwrap_or_default());
     }
 
@@ -427,10 +433,11 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
         match f.cam.x7cb {
             1 => fight_mode(f, c, g),
             3 => program_mode(f, c, g),
+            4 => opening_mode(f, g),
             5 => throw_mode(f, c, g),
             8 => replay_mode(f, g),
             0xB => win_mode(f, c),
-            // shortcut: modes 0, 2, 4, 6, 7, 9.. (the round's start and end) are not ported
+            // shortcut: modes 0, 2, 6, 7, 9.. (the round's start and end) are not ported
             _ => {}
         }
         f.cam.x7cc = 0;
@@ -463,6 +470,15 @@ pub fn stage_task(f: &mut Fight) {
     if f.e2e0 != 9 {
         return;
     }
+    // the intro's second side's turn ([64E308] changed twice, now 1 or 2) starts [6530E8] at [653102]. shortcut: its
+    // [6530F8] is not ported
+    if f.e308 != f.x3100[0] {
+        f.x3100[1] = f.x3100[1].wrapping_add(1);
+    }
+    if matches!(f.e308, 1 | 2) && f.x3100[1] == 2 {
+        f.x30e8 = (f.x3102 as i16).into();
+    }
+    f.x3100[0] = f.e308;
     if f.e4e1 != 3 && f.e452 == 0 {
         let v = f.x3102.wrapping_add(1);
         f.x3102 = if (v as i16) < 0x77F { v } else { 0x707 };
@@ -610,6 +626,9 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
     if f.cam.x7d5 != f.e4e1 && f.e4e1 == 0 {
         round_start(f, g);
     }
+    if f.cam.x7d6 != f.e308 {
+        intro_view(f, c);
+    }
     if f.cam.x7d1 != 0 && f.e4df != 0 {
         triggers(f, c, g);
     }
@@ -633,6 +652,19 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
 /// shortcut: without them (mode 4, the round's opening view, its request by the way to the fighters) is not ported.
 fn round_start(f: &mut Fight, g: &Ground) {
     if f.e309 == 0 && f.e4df != 2 && !matches!(f.mode, 0xB | 7) {
+        // 0x218D78: the round's opening view, mode 4 (flags 0x68: +0x790 [64E3D0], +0x798 1 when the view's yaw is
+        // past the fighters' way's back half, +0x79A 1), or with +0x7DF mode 1 at once on that side
+        let k = &mut f.cam;
+        k.x3ec = 0;
+        let back = u32::from((k.cur.yaw.wrapping_add(0x4000).wrapping_sub(i32::from(f.e460)) & 0xFFFF) > 0x8000);
+        let req = [1 << 16, 0x68, u32::from(f.e3d0), back, 1, 0];
+        if k.x7df != 0 {
+            (k.x7cf, k.x7db) = (0, back as u8);
+            k.request(1, Some(req));
+            k.x7df = 0;
+        } else {
+            k.request(4, Some(req));
+        }
         return;
     }
     let k = &mut f.cam;
@@ -666,6 +698,55 @@ fn round_start(f: &mut Fight, g: &Ground) {
     let (one, two) = (near(g, mid[0] + dx, mid[1] + dz), near(g, mid[0] - dx, mid[1] - dz));
     let side = one.dist < 1.0 && wall(two.kind) && one.dist < two.dist;
     (k.x7db, k.x7dc) = (u8::from(side), u8::from(side));
+}
+
+/// 0x219548 (the intro's side [64E308] changed): side 1 / 2's turn shows a program (mode 3 at that fighter, flags 3)
+/// by its character and action (0x21D8B0) or 0x15B (0x15A with [64E4D6]; the story's 0x15C / 0x15D); the intro's
+/// end ([64E308] 0) mode 1 at once with [64E309] or in the story modes, else the opening view (mode 4, flags 0x68).
+fn intro_view(f: &mut Fight, c: &Common) {
+    let story = matches!(f.mode, 9 | 0xB | 0xD | 0xF | 0x12);
+    let k = &mut f.cam;
+    k.x3ec = 0;
+    match f.e308 {
+        0 if f.e309 != 0 || story => {
+            (k.x7db, k.x7dc, k.x7cf) = (0, 0, 1);
+            k.request(1, None);
+        }
+        0 => k.request(4, Some([1 << 16, 0x68, u32::from(f.e3d0), 0, 0, 0])),
+        1 | 2 => {
+            let p = usize::from(f.e308 - 1);
+            let s = &f.sides[p];
+            let prog = match intro_program(&c.camera, story, s.chr, s.action) {
+                0 => match (story, p) {
+                    (true, 0) => 0x15D,
+                    (true, _) => 0x15C,
+                    _ if f.e4d6 != 0 => 0x15A,
+                    _ => 0x15B,
+                },
+                r if story => c.camera.u32(r + if p == 0 { 8 } else { 4 }),
+                r => c.camera.u32(r + if f.e4d6 == 0 { 8 } else { 4 }),
+            };
+            f.cam.request(3, Some([1 << 16, 3, p as u32, prog, 0, 0]));
+        }
+        _ => {}
+    }
+}
+
+/// 0x21D8B0: the intro's program record (0x443618: 16 bytes {s16 character, s16 action, u32 program, u32 program
+/// with [64E4D6] 0, u32 flags}, to a negative character) of a character's action: flags 1 outside the story modes,
+/// 2 in them (not for action 0xA6); 0 none.
+fn intro_program(d: &Data, story: bool, chr: u8, action: u16) -> u32 {
+    for r in (0x443618..).step_by(0x10).take(1024) {
+        let ch = d.u16(r) as i16;
+        if ch < 0 {
+            break;
+        }
+        let fl = d.u32(r + 0xC);
+        if i32::from(ch) == i32::from(chr) && d.u16(r + 2) as i16 as i32 == i32::from(action as i16) && fl & if story { 2 } else { 1 } != 0 {
+            return if story && action == 0xA6 { 0 } else { r };
+        }
+    }
+    0
 }
 
 /// 0x223D80 (mode 8, the replay's): the target between the fighters ([64ACE4] the field of view), its height
@@ -889,6 +970,18 @@ fn pending(f: &mut Fight, c: &Common) {
                 k.x740 = k.req[3] as i32;
             }
         }
+        // 0x21A338
+        if h2 != 0 && k.x7cb == 4 {
+            if k.req[1] & 0x20 != 0 {
+                k.x790 = k.req[2] as i32;
+            }
+            if k.req[1] & 0x40 != 0 {
+                k.x798 = k.req[3] as u16;
+            }
+            if k.req[1] & 8 != 0 {
+                k.x79a = k.req[4] as u16;
+            }
+        }
         // 0x21A418
         if h2 != 0 && k.x7cb == 0xB {
             if k.req[1] & 1 != 0 {
@@ -908,6 +1001,65 @@ fn pending(f: &mut Fight, c: &Common) {
     }
     if old != k.x7cb {
         k.x7cc = 1;
+    }
+}
+
+/// 0x2221E8 (mode 4, the match's opening view): over +0x790 frames the eye eases from the view kept (+0x70) to one
+/// at 0x2217E0's distance along the fighters' way (behind with +0x798) above the ground, 0.925 up, and the field of
+/// view to 35.5 degrees; the target the same from a quarter of the time in; then mode 1. shortcut: +0x79A set
+/// (0x222234..) and a roll kept past half a turn (0x222890 / 0x222904, 0x371AA8) are not ported.
+fn opening_mode(f: &mut Fight, g: &Ground) {
+    let k = &mut f.cam;
+    if k.x79a != 0 {
+        return;
+    }
+    if k.x7cc != 0 {
+        k.init();
+        (k.x7b2, k.x7ca, k.x7c9, k.x7b0, k.x7b1, k.x7b3) = (1, 1, 1, 0, 1, 0);
+        k.keep = View { eye: k.cur.eye, target: k.cur.target, fov: k.cur.fov, roll: k.cur.roll, ..k.keep };
+        k.x794 = 0;
+    }
+    k.x790 = k.x790.max(1);
+    k.x794 += 1;
+    let (a, b) = (f.sides[0].pos, f.sides[1].pos);
+    let d = distance(g, [a, b], 0, k.x7c0, f32::from_bits(0x3F1E_9D93));
+    let half = 0.5f32;
+    let w = &mut k.want;
+    (w.target[0], w.target[2]) = ((a[0] + b[0]) * half, (a[2] + b[2]) * half);
+    let h = g.height(w.target[0], w.target[2]);
+    let top = if b[1] < a[1] { a[1] } else { b[1] };
+    let over = if h + 1.8 < top { top - (h + 1.8) } else { 0.0 };
+    w.target[1] = h + 0.925 + over * half;
+    let (s, c) = (d * sin16(i32::from(f.e460)), d * cos16(i32::from(f.e460)));
+    if k.x798 == 0 {
+        (w.eye[0], w.eye[2]) = (w.target[0] + s, w.target[2] + c);
+    } else {
+        (w.eye[0], w.eye[2]) = (w.target[0] - s, w.target[2] - c);
+    }
+    let he = g.height(w.eye[0], w.eye[2]);
+    w.eye[1] = if he < h { h } else { he } + 0.925;
+    // the share eased by a half turn of cos: an angle of 180 degrees x the share, in doubles (0x3A38B0 / 0x3A3B58)
+    let ease = |t: f32| {
+        let t = if 1.0 < t { 1.0 } else { t };
+        let t = if t < 0.0 { 0.0 } else { t };
+        let a = (f64::from(t * 180.0) * 65536.0 / 360.0) as i32;
+        cos16(a.wrapping_add(0x8000)) * half + half
+    };
+    let (all, n) = (k.x790 as f32, k.x794 as f32);
+    let t = ease(n / (all * 0.75));
+    let u = 1.0 - t;
+    for j in 0..3 {
+        k.cur.eye[j] = k.keep.eye[j] * u + k.want.eye[j] * t;
+    }
+    k.cur.roll = k.keep.roll * u;
+    k.cur.fov = k.keep.fov * u + t * f32::from_bits(0x3F1E_9D93);
+    let t = ease((n - all * 0.25) / (all * 0.75));
+    let u = 1.0 - t;
+    for j in 0..3 {
+        k.cur.target[j] = k.keep.target[j] * u + k.want.target[j] * t;
+    }
+    if k.x790 <= k.x794 {
+        k.request(1, None);
     }
 }
 
@@ -1725,19 +1877,37 @@ fn program_op(f: &mut Fight, c: &Common, g: &Ground) {
             (k.x7b1, k.x7b3, k.x720, k.x734, k.x735) = (0, 0, 0, 0, k.x7db);
         }
         4 => {
+            // 0x228290: the stage's matrix at a fighter (0 / 1 by number, 2.. by +0x7DD: 2 / 4 / 6.. it, 3 / 5 the
+            // other) on the ground, turned by the fighters' way (kinds 0..3) or its own (6..)
             let fcb = f.sides[0].sc.fcb0 != 0 || f.sides[1].sc.fcb0 != 0;
             let arg = d.u32(pc + 4) as i32;
-            // shortcut: fighters 0..1 by number and kinds 2..5 (0x228304..0x22848C) are not ported
-            if !(6..).contains(&arg) {
-                return;
-            }
-            let s = &f.sides[usize::from(k.x7dd != 0)];
-            let (x, z) = if s.sc.x2fe3a != 0 && !fcb { (s.sk.shift[0], s.sk.shift[1]) } else { (s.pos[0], s.pos[2]) };
+            let me = k.x7dd != 0;
+            let (p, kind) = match arg {
+                ..2 => (arg as usize, 0),
+                2 => (usize::from(me), 0),
+                3 => (usize::from(!me), 0),
+                4 => (usize::from(me), 1),
+                5 => (usize::from(!me), 1),
+                _ => (usize::from(me), 2),
+            };
+            let at = |s: &crate::commands::Side| if s.sc.x2fe3a != 0 && !fcb { (s.sk.shift[0], s.sk.shift[1]) } else { (s.pos[0], s.pos[2]) };
+            let (x, z) = at(&f.sides[p]);
             let y = g.height(x, z);
-            let angle = (s.b14 as i32).wrapping_add(0x4000);
+            let quarter = |w: i32| w.wrapping_add(if p == 0 { 0x4000 } else { 0xC000 });
+            let angle = match kind {
+                0 if f.sides[0].sc.x2fe3a != 0 || f.sides[1].sc.x2fe3a != 0 => {
+                    // the jump starts' (or places') way
+                    let pt = |s: &crate::commands::Side| if s.sc.x2fe3a != 0 { (s.sk.shift[0], s.sk.shift[1]) } else { (s.pos[0], s.pos[2]) };
+                    let (a, b) = (pt(&f.sides[0]), pt(&f.sides[1]));
+                    quarter(i32::from(atan2(a.1 - b.1, b.0 - a.0)))
+                }
+                0 => quarter(i32::from(f.e460)),
+                // shortcut: kind 1 (away from the nearest wall, 0x305E90 / 0x306050) is not ported
+                1 => return,
+                _ => (f.sides[p].b14 as i32).wrapping_add(0x4000),
+            } & 0xFFFF;
             k.x7b1 = 1;
-            // shortcut: [64E54D] 9 / 0xB / 0xD / 0xF / 0x12 (0x2285A4) are not ported
-            k.x7b3 = 0;
+            k.x7b3 = u8::from(matches!(f.mode, 9 | 0xB | 0xD | 0xF | 0x12));
             let mut m = Mat::IDENTITY;
             m.translate([x, y, z]);
             m.rot_y(angle);
@@ -1745,11 +1915,20 @@ fn program_op(f: &mut Fight, c: &Common, g: &Ground) {
             (k.tracks[0].mat, k.tracks[1].mat, k.x720) = (0x620, 0x620, 1);
         }
         5 => {
-            // shortcut: its kinds but 2 (0x228688..) are not ported
-            if d.u32(pc + 4) == 2 {
-                k.x734 = k.x7dd ^ k.x735;
-            }
+            // 0x228620: +0x734 (mirrored): 0 / 1, +0x7DD ^ +0x735 (2) or not (3), the fighter +0x7DD's +0x3A (4),
+            // flipped (6). shortcut: kind 5 (by the walls left and right, 0x305E90 / 0x306050) is not ported
+            let kind = d.u32(pc + 4);
+            k.x734 = match kind {
+                0 | 1 => kind as u8,
+                2 => k.x7dd ^ k.x735,
+                3 => u8::from(k.x7dd ^ k.x735 == 0),
+                4 => f.sides[usize::from(k.x7dd & 1)].b3a as u8,
+                6 => u8::from(k.x734 == 0),
+                _ => k.x734,
+            };
         }
+        // 0x228938: +0x7CF (a cut)
+        8 => k.x7cf = d.u8(pc + 4),
         12 => {
             let (n, i) = (d.u32(pc + 4), d.u32(pc + 8));
             let prog = |t: u32| d.u32(d.u32(t).wrapping_add(i.wrapping_mul(4)));
@@ -1784,8 +1963,12 @@ fn tracks(f: &mut Fight, c: &Common) {
         let moved = track_step(f, c, i);
         let k = &mut f.cam;
         if moved {
-            // shortcut: mirrored (+0x734 1, 0x2290C4) and a track without a matrix are not ported
-            if let Some(m) = k.mat(k.tracks[i].mat).filter(|_| k.x734 != 1) {
+            // mirrored (+0x734 1): x flipped in the matrix's space
+            if k.x734 == 1 {
+                k.tracks[i].out[0] = 0.0 - k.tracks[i].out[0];
+            }
+            // shortcut: a track without a matrix (+0x50 0: none applied) is not ported
+            if let Some(m) = k.mat(k.tracks[i].mat) {
                 let o = k.tracks[i].out;
                 let p = m.apply([o[0], o[1], o[2]], o[3]);
                 let p = [p[0], p[1], p[2]];
@@ -1805,7 +1988,9 @@ fn tracks(f: &mut Fight, c: &Common) {
     k.scalars[0].val = k.scalars[0].cur;
     if scalar_step(&mut f.cam.scalars[0], c) {
         let k = &mut f.cam;
-        // shortcut: mirrored (+0x734 1, 0x22933C) is not ported
+        if k.x734 == 1 {
+            k.scalars[0].val = 0.0 - k.scalars[0].val;
+        }
         k.scalars[0].cur = k.scalars[0].val;
         k.cur.roll = rad(k.scalars[0].cur);
     }
@@ -1850,12 +2035,16 @@ fn track_step(f: &mut Fight, c: &Common, i: usize) -> bool {
     }
     let k = &mut f.cam;
     let t = &mut k.tracks[i];
-    // shortcut: kinds 1, 3..5 (0x2294D8, 0x229548..) are not ported
-    let moved = t.kind == 2;
+    // shortcut: kinds 4 and 5 (0x229588, 0x2295C8) are not ported
+    let moved = matches!(t.kind, 1..=3);
     if moved {
         let s = eased(t.step, t.total, t.ease, t.sub);
         for j in 0..3 {
-            t.out[j] = t.start[j] + (t.end[j] - t.start[j]) * s;
+            t.out[j] = match t.kind {
+                1 => t.start[j],
+                2 => t.start[j] + (t.end[j] - t.start[j]) * s,
+                _ => lagrange([t.start[j], t.mid[0][j], t.mid[1][j], t.end[j]], f32::from_bits(0x3EAA_AAAB), f32::from_bits(0x3F2A_AAAB), s),
+            };
         }
         t.out[3] = 1.0;
     }
@@ -1867,14 +2056,43 @@ fn track_step(f: &mut Fight, c: &Common, i: usize) -> bool {
     moved
 }
 
-/// A point track's op (0x446458): 5 an eased move to a point from where it is now, 8 a wait. shortcut: the others are
+/// 0x21F4F8: the value at `t` of the polynomial through `y` at 0, `x1`, `x2` and 1 (Lagrange's form).
+fn lagrange(y: [f32; 4], x1: f32, x2: f32, t: f32) -> f32 {
+    let x = [0.0, x1, x2, 1.0];
+    let mut sum = 0.0;
+    for i in 0..4 {
+        let (mut num, mut den) = (1.0f32, 1.0f32);
+        for j in (0..4).filter(|&j| j != i) {
+            num *= t - x[j];
+            den *= x[i] - x[j];
+        }
+        num *= y[i];
+        if den != 0.0 {
+            sum += num / den;
+        }
+    }
+    sum
+}
+
+/// A point track's op (0x446458): 1 a point, 2 an eased move, 3 a curve through four points, 5 an eased move to a point from where it is now, 8 a wait. shortcut: the others are
 /// stepped over; [64E3C8], [64E54D] 9.., a mirrored start, no matrix, [64FCB0] are not ported.
 fn track_op(f: &mut Fight, c: &Common, i: usize) {
     let d = &c.camera;
     let k = &mut f.cam;
     let pc = k.tracks[i].pc;
     let (op, next) = d.op(pc);
+    let p = |o: u32| [d.f32(pc + o), d.f32(pc + o + 4), d.f32(pc + o + 8), 1.0];
     match op {
+        1 => (k.tracks[i].kind, k.tracks[i].start, k.tracks[i].total, k.tracks[i].step, k.tracks[i].sub) = (1, p(4), 0, 0, 0),
+        2 | 3 => {
+            let t = &mut k.tracks[i];
+            (t.kind, t.total, t.step, t.sub, t.ease, t.start) = (i32::from(op), d.u32(pc + 4) as i32, 0, 0, d.u32(pc + 8) as i32, p(0xC));
+            if op == 2 {
+                t.end = p(0x18);
+            } else {
+                (t.mid, t.end) = ([p(0x18), p(0x24)], p(0x30));
+            }
+        }
         5 => {
             let at = if i == 0 { k.cur.target } else { k.cur.eye };
             let m = k.mat(k.tracks[i].mat);

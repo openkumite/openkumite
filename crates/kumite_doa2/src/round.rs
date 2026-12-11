@@ -8,6 +8,32 @@ use crate::chooser::Common;
 use crate::commands::Fight;
 use crate::ground::Ground;
 use crate::input::Pad;
+use serde_json::Value;
+
+/// A round's start's tables (the pack's common.json "round"): per stage the count of the places picked at random
+/// (0x4F18D0, 0xFF none), per stage the 12 kinds' place records (0x4F11B8), the place records {x, z, way, apart}
+/// (0x4F0E38).
+#[derive(Debug, Default)]
+pub struct Tables {
+    pub counts: Vec<u8>,
+    pub kinds: Vec<Vec<u8>>,
+    pub places: Vec<([f32; 2], u32, f32)>,
+}
+
+impl Tables {
+    pub fn from_json(v: &Value) -> Option<Tables> {
+        let bytes = |v: &Value| v.as_array()?.iter().map(|x| u8::try_from(x.as_u64()?).ok()).collect::<Option<Vec<u8>>>();
+        Some(Tables {
+            counts: bytes(&v["counts"])?,
+            kinds: v["kinds"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
+            places: v["places"]
+                .as_array()?
+                .iter()
+                .map(|r| Some(([r[0].as_f64()? as f32, r[1].as_f64()? as f32], u32::try_from(r[2].as_u64()?).ok()?, r[3].as_f64()? as f32)))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
 
 /// 0x267BC8 (the scene [64ED14] 1, the fight; 0x2672A8 runs it after the main loop's random number, before the
 /// round task): a round over ([64E4DB]) counts a won round (+3) to the winner [64E4E4] (both down: both, or one when
@@ -16,7 +42,7 @@ use crate::input::Pad;
 /// (0x26D718 / 0x26D498 / 0x26DA38), the effects' 0x276F68 / 0x200770 and scenes 0, 2.. are not ported.
 pub fn scene(f: &mut Fight, c: &Common, g: &Ground, pads: [Pad; 2]) {
     match f.ed14 {
-        0 => start_scene(f, g),
+        0 => start_scene(f, c, g),
         1 => fight_scene(f),
         2 => ko_scene(f, c, pads),
         3 => replay_scene(f, c, pads),
@@ -480,30 +506,106 @@ fn win_scene(f: &mut Fight) {
     }
 }
 
-/// 0x267960 (scene 0, a round's start; `start` = (in its wait 0x270138, the frames left)): [64E4E1] = [64ED14],
-/// the places (0x26AB50), [64E453] = [64E455], [64E4F1] 4, then 60 frames ([64ED84] counts them) to [64E4F1] 0x14,
-/// [64E4ED] 1 and scene 1. shortcut: the round's first frame with [64E4DC] 1 (0x267A04 / 0x267A3C..), the modes 7 /
-/// 0xB / 0x11 / 0x12 and [64E4E0] 4, the sounds (0x2B1028, 0x2B2498, 0x2B2300 0x50B) and the stage's 0x273B20 are not
-/// ported.
-fn start_scene(f: &mut Fight, g: &Ground) {
-    if f.start.0 == 0 {
-        (f.e4e1, f.e308) = (f.ed14 as u8, 0);
-        f.ed7d = 0;
-        places(f, g);
-        f.e309 = 1;
-        (f.e453, f.e454, f.ed84) = (f.e455, 0, 0);
-        f.e4f1 = 4;
-        f.start = (1, 59);
-        return;
+/// 0x267960 (scene 0, a round's start; `start` = (where its thread waits: 1 in 0x270138, 2..5 in the match's
+/// intro 0x26FAD8; its countdown)): [64E4E1] = [64ED14], the places (0x26AB50; the match's first round [64E4DC] 1:
+/// 0x26A8A8 and the intro), [64E453] = [64E455], [64E4F1] 4, then 60 frames ([64ED84] counts them) to [64E4F1] 0x14,
+/// [64E4ED] 1 and scene 1. shortcut: the modes 7 / 0xB / 0x11 / 0x12 and [64E4E0] 4, the sounds (0x2B1028,
+/// 0x2B2498, 0x2B2300 0x50B, the music 0x26B388, the voices 0x2753F8 / 0x275880 / 0x275B08), the name plates
+/// (0x24FA78) and the stage's 0x273B20 are not ported.
+fn start_scene(f: &mut Fight, c: &Common, g: &Ground) {
+    match f.start.0 {
+        0 => {
+            (f.e4e1, f.e308) = (f.ed14 as u8, 0);
+            f.ed7d = 0;
+            if f.e4dc == 1 {
+                first_places(f, c, g);
+                f.e309 = 0;
+            } else {
+                places(f, g);
+                f.e309 = 1;
+            }
+            (f.e453, f.e454, f.ed84) = (f.e455, 0, 0);
+            if f.e4dc != 1 {
+                wait(f);
+                return;
+            }
+            // 0x26FAD8: the side [64E4D6] ^ 1 shows itself first ([64E308] side + 1, only it +0x53), then the other
+            f.e2f0 = 1;
+            intro_side(f, usize::from(f.e4d6 == 0));
+            f.start = (2, 0);
+        }
+        // its yield after a side's set up; then (0x24FA78, the name plate) up to 300 frames until the side's move ends
+        2 | 4 => f.start = (f.start.0 + 1, 299),
+        3 | 5 => {
+            let s = usize::from(f.e308.wrapping_sub(1) & 1);
+            if f.sides[s].b3b != 1 && f.start.1 != 0 {
+                f.start.1 -= 1;
+            } else if f.start.0 == 3 {
+                intro_side(f, s ^ 1);
+                f.start = (4, 0);
+            } else {
+                // 0x273138: the first side put 2 away from the second, facing its way; both stand
+                let (a, b) = (s, s ^ 1);
+                let (pa, way) = (f.sides[a].pos, f.sides[b].b14);
+                place(&mut f.sides[b], g, [pa[0], pa[2]], way, 2.0);
+                for s in &mut f.sides {
+                    (s.state, s.b53) = (0, 1);
+                }
+                f.e308 = 0;
+                wait(f);
+            }
+        }
+        _ => {
+            if f.ed84 <= 0xFFFE {
+                f.ed84 += 1;
+            }
+            if f.start.1 > 0 {
+                f.start.1 -= 1;
+                return;
+            }
+            (f.e4f1, f.e4ed, f.ed14, f.e4dc, f.e308, f.start) = (0x14, 1, 1, 0, 0, (0, 0));
+        }
     }
-    if f.ed84 <= 0xFFFE {
-        f.ed84 += 1;
+}
+
+/// 0x270138's start: [64E4F1] 4 and 60 frames.
+fn wait(f: &mut Fight) {
+    f.e4f1 = 4;
+    f.start = (1, 59);
+}
+
+/// 0x26FAD8's set up of side `s`'s turn in the intro: [64E308] s + 1, its +0x53 1, the other's 0.
+fn intro_side(f: &mut Fight, s: usize) {
+    f.e308 = s as u8 + 1;
+    (f.sides[s].b53, f.sides[s ^ 1].b53) = (1, 0);
+}
+
+/// 0x26A8A8 (the match's first round): the stage's place kind (0x276548: at random among [0x4F18D0 + stage] + 4,
+/// none 0), both put by it (0x272FB8), then the sides' reset (0x26AA40). shortcut: only [64E4E0] non-zero (VERSUS);
+/// the story's and the modes 2 / 5 / 7 / 0xB places are not ported.
+fn first_places(f: &mut Fight, c: &Common, g: &Ground) {
+    let stage = usize::from(f.e2e0);
+    let kind = match c.round.counts.get(stage) {
+        Some(&n) if n != 0xFF && n != 0 => (f.rand() % u16::from(n) + 4) as usize,
+        _ => 0,
+    };
+    // 0x272FB8: stages from 0x2E read stage 6's row
+    let row = if stage < 0x2E { stage } else { 6 };
+    let rec = c.round.kinds.get(row).and_then(|k| k.get(kind)).and_then(|&i| c.round.places.get(usize::from(i))).copied().unwrap_or_default();
+    let (at, way, apart) = rec;
+    for (p, s) in f.sides.iter_mut().enumerate() {
+        place(s, g, at, if p == 0 { way } else { way.wrapping_add(0x8000) }, apart * 0.5);
     }
-    if f.start.1 > 0 {
-        f.start.1 -= 1;
-        return;
-    }
-    (f.e4f1, f.e4ed, f.ed14, f.e4dc, f.e308, f.start) = (0x14, 1, 1, 0, 0, (0, 0));
+    reset_sides(f);
+}
+
+/// 0x2730A0: a side put `d` back from `at` along `way` (u16 angle; on the ground 0x305668), facing `way`.
+fn place(s: &mut crate::commands::Side, g: &Ground, at: [f32; 2], way: u32, d: f32) {
+    let x = at[0] - d * crate::vmath::cos16(way as i32);
+    let z = at[1] + d * crate::vmath::sin16(way as i32);
+    s.pos = [x, g.height(x, z), z];
+    let way = way & 0xFFFF;
+    (s.b1c, s.b14) = (way, way);
 }
 
 /// 0x26AB50: a round's places: the loser at 2/3 of its place, facing the winner [64E4E4] (0x28D210) that is put 2
@@ -532,13 +634,85 @@ fn places(f: &mut Fight, g: &Ground) {
         f.sides[l].b14 = a;
         f.sides[w].b14 = (a + 0x8000) & 0xFFFF;
     }
+    reset_sides(f);
+}
+
+/// 0x26AA40: the sides' reset (health [64E4E8], +0x10 1.0, +0x53 1, +0x62 0xFF, the rest 0) and [64E350] the health.
+fn reset_sides(f: &mut Fight) {
     for s in &mut f.sides {
-        // 0x26AA40
         (s.b2c, s.b3b, s.b58, s.f10, s.b22, s.b24, s.b26, s.b28, s.action, s.b32, s.next) = (0, 0, 0, 1.0, 0, 0, 0, 0, 0, 0, 0);
         (s.state, s.b34, s.b35, s.b36, s.b37, s.b38, s.b39, s.b3a, s.b3c, s.b3e, s.b3f) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         (s.b40, s.b41, s.b42, s.b43, s.b44, s.b45, s.b46, s.b47, s.b48, s.b49, s.b4a, s.b4b) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         (s.b4c, s.health, s.b4e, s.b52, s.b53, s.b54, s.b55, s.b56) = (0, s.e4e8, 0, 0, 1, 0, 0, 0);
         (s.b59, s.b5a, s.b5b, s.b5d, s.b5e, s.b5f, s.b60, s.b62) = (0, 0, 0, 0, 0, 0, 0, 0xFF);
         s.e350 = s.e4e8;
+    }
+}
+
+/// A VS match's choices: the fighters' characters and costumes, the stage; and what the menus before leave: the
+/// random seed three numbers before the fight's first frame and the fighters' blink timers (0x652D88, drawn there).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Match {
+    pub chr: [u8; 2],
+    pub costume: [u8; 2],
+    pub stage: u8,
+    pub seed: u32,
+    pub blink: [i32; 2],
+}
+
+/// A VS match's first frame (the fight scene's first input, [64E4E1] 5) from its choices: per fighter its load
+/// (0x295618: the limbs' lengths 0x2956A0 from the character's bone offsets), the scene's set up (0x265BCC..) and the
+/// camera's (0x21C558).
+pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
+    let mut f = Fight::default();
+    for p in 0..2 {
+        let s = &mut f.sides[p];
+        (s.chr, s.b2) = (m.chr[p], m.costume[p]);
+        limbs(&mut s.sk, c.bones.get(usize::from(s.chr)).copied().unwrap_or_default());
+        // the fight's per fighter set up: full health 240, no move queued
+        (s.health, s.e350, s.gd50, s.e4e8, s.h00, s.h2c, s.b0, s.f10) = (240, 240, 240, 240, 1, 0xFF, 1, 1.0);
+        (s.fac0, s.fac8, s.fad0, s.fc98, s.faa0, s.e5b0, s.fd60, s.face_e, s.voice_age, s.b3c, s.hit.b3c) = (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        (s.g78, s.g80, s.gd40, s.gd48, s.gdc8, s.fd00, s.next, s.hit.next, s.queue) = (0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, [0xFFFF; 4]);
+        (s.fb48, s.fc50, s.b62, s.fc38, s.fc88) = (0xFF, 0xFF, 0xFF, -1, -1);
+        // 1 either side of the middle, 1.0 high, facing each other
+        s.pos = [if p == 0 { -1.0 } else { 1.0 }, 1.0, 0.0];
+        let way = if p == 0 { 0 } else { 0x8000 };
+        (s.b14, s.b18, s.b1c, s.hit.b14, s.was.b14, s.was.b1c, s.was2.b14, s.was2.b1c) = (way, way, way, way, way, way, way, way);
+        (s.sk.look.dur, s.f4f0, s.idle) = (1.0, 0x532640, m.blink[p]);
+    }
+    (f.sides[0].fbf8, f.sides[1].b61) = (1, 1);
+    (f.e2e0, f.rng) = (m.stage, m.seed);
+    // the VS mode's globals: mode 4, the first round of a match won at 2 ([64E4E5]), 60 seconds, the intro's 60 frames
+    (f.mode, f.e2e2, f.e4e0, f.e4e5, f.e4dc, f.e4df, f.lang) = (4, 4, 1, 2, 1, 1, 1);
+    (f.e4e1, f.e4f1, f.f4a8, f.f0d0, f.f0d1, f.f0d2) = (5, 0xFF, 0xFF, 2, 120, 1);
+    (f.e456, f.e455, f.e3d0, f.fa70, f.x5b1a10) = (60, 40, 60, 8, 15);
+    (f.fd62, f.e5a6, f.e524, f.e522, f.e5a9, f.fbca, f.fbea) = (1, 1, 1, 1, 1, -1, -1);
+    (f.e45c, f.fd08, f.e3cc, f.e314, f.f508) = (2.0, 3.0, 1.0, 1.0, 0.8);
+    (f.replay.size, f.replay.phase_was) = (300, 0xFF);
+    // the stages' sway (0x30C260's kind 1: +8 = +4 + rand % +6), then two frames' numbers of the main loop; stage 9's
+    // clocks (0x325020)
+    f.sway[..3].copy_from_slice(&[1, 200, 100]);
+    f.sway[3] = 200 + f.rand() % 100;
+    f.rand();
+    f.rand();
+    (f.x3102, f.x30e8) = (256, 330);
+    // the camera set up (0x21C558) and its fight view cut to at once (mode 1, +0x7CF)
+    f.cam.set_up(f.e4e0, f.e2e0);
+    f.cam.x7cf = 1;
+    crate::camera::frame(&mut f, c, g);
+    // mode 1 asked again, no win view
+    f.cam.request(1, None);
+    f.cam.x2a84 = 0xFF;
+    f
+}
+
+/// 0x2956A0: the limbs' IK lengths from the bone offsets: the arms' by the bones' x (10 / 11, 4 / 5; their size),
+/// the legs' by their y (13 / 9, 7 / 3), all made positive.
+fn limbs(k: &mut crate::skeleton::Body, off: [[f32; 3]; 23]) {
+    let abs = |v: f32| if 0.0 < v { v } else { -v };
+    let lens = [(off[10][0], off[11][0]), (off[4][0], off[5][0]), (off[13][1], off[9][1]), (off[7][1], off[3][1])].map(|(a, b)| (abs(a), abs(b)));
+    for (l, (a, b)) in k.limbs.iter_mut().zip(lens) {
+        let r = a + b;
+        (l.upper, l.lower, l.reach, l.upper2, l.lower2, l.reach2) = (a, b, r, a * a, b * b, r * r);
     }
 }

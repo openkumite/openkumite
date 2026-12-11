@@ -36,6 +36,8 @@ enum Now {
     Data(Box<Data>),
     Game(Box<App>),
     Vf4(Box<crate::vf4front::Play>),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    Doa2(Box<crate::doa2play::Play>),
 }
 
 impl Root {
@@ -45,7 +47,18 @@ impl Root {
         if let Now::Vf4(app) = &mut self.now {
             app.result()?;
         }
+        #[cfg(not(target_os = "android"))]
+        if let Now::Doa2(app) = &mut self.now {
+            app.result()?;
+        }
         Ok(())
+    }
+
+    /// Dead or Alive 2 straight away.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn doa2(root: PathBuf, args: Vec<String>) -> Self {
+        let game = crate::doa2play::Play::new(&packs::game_root(&root, packs::Game::Doa2), &args);
+        Self { root, args, now: Now::Doa2(Box::new(game)) }
     }
 
     pub fn vf4(root: PathBuf, args: Vec<String>) -> Self {
@@ -74,6 +87,10 @@ impl Root {
             Now::Vf4(app) if app.game_data => {
                 self.now = Now::Data(Box::new(Data::new(&self.root, app.window.take(), app.renderer.take())));
             }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Now::Doa2(app) if app.game_data => {
+                self.now = Now::Data(Box::new(Data::new(&self.root, app.window.take(), app.renderer.take())));
+            }
             Now::Game(app) if app.game_data => {
                 let mut d = Data::new(&self.root, app.window.take(), app.renderer.take());
                 d.message = app.data_message.take();
@@ -94,6 +111,16 @@ impl Root {
                 let root = packs::game_root(&self.root, packs::activate(&self.root).game);
                 #[cfg(target_arch = "wasm32")]
                 let root = self.root.clone();
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                if crate::save::main_game().as_deref() == Some("doa2") {
+                    let mut app = crate::doa2play::Play::new(&root, &self.args);
+                    match (d.window.take(), d.renderer.take()) {
+                        (Some(w), Some(r)) => app.attach(w, r),
+                        _ => app.resumed(event_loop),
+                    }
+                    self.now = Now::Doa2(Box::new(app));
+                    return;
+                }
                 if crate::save::main_game().as_deref() == Some("vf4") {
                     let mut app = crate::vf4front::Play::new(&root, &self.args);
                     if let (Some(w), Some(r)) = (d.window.take(), d.renderer.take()) {
@@ -136,6 +163,8 @@ impl ApplicationHandler for Root {
         match &mut self.now {
             Now::Game(app) => app.resumed(event_loop),
             Now::Vf4(app) => app.resumed(event_loop),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Now::Doa2(app) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
     }
@@ -144,6 +173,8 @@ impl ApplicationHandler for Root {
         match &mut self.now {
             Now::Game(app) => app.window_event(event_loop, id, event),
             Now::Vf4(app) => app.window_event(event_loop, id, event),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Now::Doa2(app) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, event),
         }
         self.switch(event_loop);
@@ -153,6 +184,8 @@ impl ApplicationHandler for Root {
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
             Now::Vf4(app) => app.about_to_wait(event_loop),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Now::Doa2(app) => app.about_to_wait(event_loop),
             Now::Data(d) => {
                 d.arrived();
                 event_loop.set_control_flow(ControlFlow::wait_duration(std::time::Duration::from_millis(33)));

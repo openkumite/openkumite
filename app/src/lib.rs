@@ -62,6 +62,8 @@ mod demo;
 mod direct;
 #[cfg(not(target_arch = "wasm32"))]
 mod doa2front;
+#[cfg(not(target_arch = "wasm32"))]
+mod doa2play;
 mod files;
 mod forcerun;
 mod gamedata;
@@ -11310,15 +11312,26 @@ pub fn main() -> Result<()> {
     }
     let game_root = packs::game_root(&root, state.game);
     anyhow::ensure!(game_root.is_dir(), "{}: its pack has no {}", gamedata::NOT_YET, game_root.display());
-    // shortcut: Dead or Alive 2 is listed, not played: no fight of its own yet (the work's PLAN.md phase 6), only
-    // its headless stills
+    // (Dead or Alive 2: a game of its own; `--ee` stills of the game's own poses, a headless run, or its window)
     if state.game == packs::Game::Doa2 {
-        let out = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1));
-        let out = out.context("Dead or Alive 2 Hardcore (alpha) is not playable yet: choose another MAIN GAME on the Game data screen")?;
         #[cfg(not(target_arch = "wasm32"))]
-        return doa2front::shot(&game_root, &args, Path::new(out));
-        #[cfg(target_arch = "wasm32")]
-        anyhow::bail!("{}: no stills in the browser", out);
+        {
+            let has = |f: &str| args.iter().any(|a| a == f);
+            if has("--ee") {
+                let out = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).context("--ee needs --shot FILE.png")?;
+                return doa2front::shot(&game_root, &args, Path::new(out));
+            }
+            if batch || has("--video") {
+                return doa2play::headless(&game_root, &args);
+            }
+            #[cfg(not(target_os = "android"))]
+            return datascreen::Root::doa2(root, args).run();
+        }
+        // shortcut: no Dead or Alive 2 in the browser or on Android yet; upgrade: their input and surface paths
+        #[allow(unreachable_code)]
+        {
+            anyhow::bail!("Dead or Alive 2 Hardcore (alpha) plays on the desktop only so far: choose another MAIN GAME on the Game data screen");
+        }
     }
     // (Virtua Fighter 4: a game of its own, its own front end)
     if state.game == packs::Game::Vf4 {

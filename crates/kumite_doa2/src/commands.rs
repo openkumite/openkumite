@@ -472,6 +472,8 @@ pub struct Fight {
     pub cam: crate::camera::Camera,
     pub x30e8: i32,
     pub x3102: u16,
+    /// [653100] the intro's side [64E308] the stage's task saw last, [653101] its changes (0x325578)
+    pub x3100: [u8; 2],
     /// the stages' sway 0x5E1890 (crate::camera::sway): +0 its kind, the u16s +4 / +6 / +8 / +0xA and +0x38 / +0x3A /
     /// +0x3C / +0x3E
     pub sway: [u16; 9],
@@ -632,6 +634,10 @@ pub struct Fight {
     pub e35a: u8,
     /// [64E309] (a round's start keeps the fight camera: 0x218C18)
     pub e309: u8,
+    /// [64E3D0] (the round's opening view's +0x790, 0x218D78)
+    pub e3d0: u8,
+    /// [64E2F0] (0x308E64: the stage's own task and sway 0x30C260 run; the match's intro 0x26FAD8 sets it)
+    pub e2f0: u8,
     /// [64F0D0] (1 after a fight frame's motion prep: the next round's start resets the motions, 0x29A7F0), [64F4A8]
     /// the phase [64E4E1] the physics task ran in last (0x29D428)
     pub f0d0: u8,

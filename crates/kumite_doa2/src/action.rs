@@ -989,6 +989,11 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
         copies_end(f);
         return;
     }
+    if f.e4e1 == 5 {
+        // 0x2C7C68 (before the match's first round): only the copies
+        copies_end(f);
+        return;
+    }
     if f.e4e1 == 3 {
         // 0x2C7BF0 (the replay): no next actions, [64FD05], then the per player copies
         for s in &mut f.sides {
@@ -1071,6 +1076,21 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         if a.f.sides[p].b3b == 1 {
             a.move_end(p);
         }
+    }
+    if a.f.e308 != 0 {
+        // the match's intro: the side [64E308] - 1 shows itself once standing (0x2C7060; shortcut: the modes 9 / 0xB /
+        // 0xD / 0xF's 0x2C7200 are not ported)
+        let p = usize::from(a.f.e308 - 1) & 1;
+        if a.f.ef5c == 0 && a.f.sides[p].state == 0 {
+            a.f.sides[p].fb68 = 3;
+            let k = intro_action(a.f, c, p);
+            a.set_action(k, p, 0);
+            a.set_action(0, p ^ 1, 0);
+        }
+        for s in &mut a.f.sides {
+            s.next = NONE;
+        }
+        return;
     }
     let [s, t] = a.f.sides;
     if s.state == 0 && s.action == 0 && t.state == 0 && t.action == 0 {
@@ -1860,6 +1880,34 @@ fn win_test(f: &Fight, c: &Common, w: usize, t: u8) -> bool {
         0xFD => swaps() == 0,
         0xFF => true,
         _ => false,
+    }
+}
+
+/// 0x2C6E10: side `p`'s intro action: in VERSUS ([64E4E0] 1) the champion [64E4D6]'s by its wins in a row [64E4D7]
+/// (0x5AD0E8: the first record with no more wins needed; Ryu (4) before Kasumi 0xD9, Bass (9) before Tina 0xDF and
+/// Tina before Bass 0xD7), else the 7th of its win list (0x2C6358); Bass's 0xA6 before a foe of 0x5AC088 0xD9, Leon's
+/// (0x18) 0xD9 on odd wins 0xDA. shortcut: the story's lists (mode 2, [64E4E0] 0: 0x5AD2F8 / 0x5AD460) are not ported.
+fn intro_action(f: &Fight, c: &Common, p: usize) -> u16 {
+    let t = &c.fight;
+    let (me, foe) = (f.sides[p].chr, f.sides[p ^ 1].chr);
+    let mut a = 0xFFFF;
+    if f.e4e0 == 1 && p == usize::from(f.e4d6) {
+        a = match (me, foe) {
+            (4, 5) => 0xD9,
+            (9, 1) => 0xDF,
+            (1, 9) => 0xD7,
+            _ => t.intro.get(usize::from(me)).and_then(|l| l.iter().find(|r| f.e4d7 >= r.0)).map_or(0xFFFF, |r| r.1),
+        };
+    }
+    if a == 0xFFFF {
+        a = t.win_lists.iter().find(|r| r.0 == me && win_test(f, c, p, r.1)).map_or(t.win_none, |r| r.2)[6];
+    }
+    if me == 9 && a == 0xA6 && t.swap_by_character.get(usize::from(foe)).is_some_and(|&b| b != 0) {
+        0xD9
+    } else if me == 0x18 && a == 0xD9 && f.e4d7 & 1 != 0 {
+        0xDA
+    } else {
+        a
     }
 }
 

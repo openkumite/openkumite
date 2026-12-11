@@ -42,6 +42,8 @@ pub fn manifest(root: &Path) -> Result<Value> {
 /// the fight logic 0x2C7B18 (the state machines, the move start), the motion task 0x29A5C8 (the motions, the skeletons
 /// on the stage's ground `g`).
 pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2]) {
+    // the HUD task (0x66BC50, 0x2500F8) keeps the phase of its last frame (+0x2A) as the physics task does [64F4A8]
+    let hud_reset = f.e4e1 == 0 && f.f4a8 != 0;
     input::facing(f, d, c);
     input::frame(f, d, c, pads);
     action::fight(f, d, c, g);
@@ -103,10 +105,18 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     // the camera task's 0x217EA4, the stage's task (0x308E84), then the next frame's main loop 0x2B4524 (one random
     // number a frame)
     camera::frame(f, c, g);
-    camera::stage_task(f);
-    camera::sway(f);
+    if f.e2f0 != 0 {
+        camera::stage_task(f);
+        camera::sway(f);
+    }
     face::frame(f);
     face::effects(f);
+    // the HUD task 0x2500F8: [64E4E1] newly 0 resets the HUD (0x248E1C → 0x249168), whose 0x24D728 drops the round
+    // message [64E4F3] when [64E4F1] is the one shown (shortcut: the HUD's drawing is not ported, the message shown
+    // [66A008] taken as none, 0xFF)
+    if hud_reset && f.e4f1 == 0xFF {
+        f.e4f3 = 0xFF;
+    }
     f.rand();
     round::scene(f, c, g, pads);
     round::frame(f);

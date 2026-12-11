@@ -1,0 +1,592 @@
+//! Dead or Alive 2 Hardcore's fight (alpha), on kumite_doa2's rules: a VS match from its choices (round::start), then
+//! kumite_doa2::frame every 60th of a second (rounds, K.O., replay, win as the game runs them), drawn from the
+//! fight's own bones and camera, 16:9 (the game's vertical field of view kept: Hor+). In a window: the fighter and
+//! stage select, the fight, a minimal HUD (health, timer, rounds won). Headless (`--frames N` with `--shot F.png`,
+//! `--hash-log N` and / or `--video F.mp4`): matches one after another with both sides the dummy.
+//! shortcut: no CPU (the opponent is a seeded random-pad dummy), no sound, no menus of the game's own; upgrade: the
+//! game's AI code, menu.json, the sound banks (doa2core PLAN.md phase 7).
+
+use anyhow::{Context, Result};
+use glam::{Mat4, Vec3};
+use kumite_assets::{Character, Stage};
+use kumite_doa2::chooser::{Common, Fighter};
+use kumite_doa2::commands::Fight;
+use kumite_doa2::ground::Ground;
+use kumite_render::{Camera, Renderer, SkinnedModel, StaticMesh};
+use serde_json::Value;
+use std::path::Path;
+
+/// The fighters: their fight data's name, costume prefix, character id (the game's, 0x5A5AE0 + 1 a side) and name.
+const ROSTER: [(&str, &str, u8, &str); 14] = [
+    ("kasumi", "kas", 5, "KASUMI"),
+    ("ayane", "aya", 13, "AYANE"),
+    ("zack", "zac", 0, "ZACK"),
+    ("tina", "tin", 1, "TINA"),
+    ("janlee", "jan", 2, "JANN LEE"),
+    ("karate", "kte", 3, "EIN"),
+    ("ryu", "ryu", 4, "RYU HAYABUSA"),
+    ("genfu", "gen", 6, "GEN FU"),
+    ("hika", "hik", 7, "HITOMI"),
+    ("bayman", "bay", 8, "BAYMAN"),
+    ("bass", "bas", 9, "BASS"),
+    ("leifang", "lei", 12, "LEI FANG"),
+    ("tengu", "tng", 17, "TENGU"),
+    ("sambo", "sam", 24, "LEON"),
+];
+
+/// What the pack offers: each fighter's costumes (their numbers) and the stages (`stageNN`).
+pub struct Choices {
+    costumes: Vec<Vec<u8>>,
+    stages: Vec<String>,
+}
+
+impl Choices {
+    pub fn of(root: &Path) -> Result<Choices> {
+        let m = kumite_doa2::manifest(root)?;
+        let list = |k: &str| -> Vec<String> { m[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+        let (fighters, stages) = (list("fighters"), list("stages"));
+        let costumes = ROSTER.iter().map(|r| fighters.iter().filter_map(|id| id.strip_prefix(r.1)?.parse().ok()).collect()).collect();
+        anyhow::ensure!(!stages.is_empty(), "the Dead or Alive 2 pack has no stages");
+        Ok(Choices { costumes, stages })
+    }
+}
+
+/// A match's choices: roster indexes, costume numbers, a stage of [`Choices::stages`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pick {
+    pub fighter: [usize; 2],
+    pub costume: [u8; 2],
+    pub stage: usize,
+}
+
+/// A side's PS2 pad bits (0x5A5AE4 +4: active high) from the app's pad: the directions, and the four buttons by their
+/// places on the pad (KEY CONFIGURATION's square / triangle / cross / circle = DOA2's FREE / P / F+P / K).
+fn ps2(p: kumite_sim::input::Pad) -> u16 {
+    let bit = |on: bool, b: u16| if on { b } else { 0 };
+    bit(p.left, 0x8000) | bit(p.down, 0x4000) | bit(p.right, 0x2000) | bit(p.up, 0x1000) | [(1, 0x80), (2, 0x10), (4, 0x40), (8, 0x20)].iter().fold(0, |v, &(b, x)| v | bit(p.buttons & b != 0, x))
+}
+
+/// The opponent: runs of 1..8 frames of a random direction and button set, idle `idle` of the time (doa2core
+/// re/randpad.py's). Seeded, so a run is the same every time.
+pub struct Dummy {
+    rng: u32,
+    left: u32,
+    pad: u16,
+    idle: u32,
+}
+
+impl Dummy {
+    pub fn new(seed: u32, idle_percent: u32) -> Dummy {
+        Dummy { rng: seed | 1, left: 0, pad: 0, idle: idle_percent }
+    }
+
+    fn next(&mut self, n: u32) -> u32 {
+        // xorshift32
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        self.rng % n
+    }
+
+    pub fn pad(&mut self) -> u16 {
+        const DIRS: [u16; 9] = [0, 0x1000, 0x4000, 0x8000, 0x2000, 0x9000, 0x3000, 0xC000, 0x6000];
+        const KEYS: [u16; 8] = [0, 0x80, 0x10, 0x20, 0x90, 0x30, 0xA0, 0x08];
+        if self.left == 0 {
+            self.left = 1 + self.next(8);
+            self.pad = if self.next(100) < self.idle { 0 } else { DIRS[self.next(9) as usize] | KEYS[self.next(8) as usize] };
+        }
+        self.left -= 1;
+        self.pad
+    }
+}
+
+/// A match: the fight and what draws it.
+pub struct Bout {
+    d: [Fighter; 2],
+    c: Common,
+    /// The stage's grounds by [64E313] (its tiers).
+    grounds: Vec<Ground>,
+    pub f: Fight,
+    before: [u16; 2],
+    chars: [Character; 2],
+    bodies: [Vec<(bool, SkinnedModel)>; 2],
+    scenery: Vec<StaticMesh>,
+    pub names: [&'static str; 2],
+}
+
+impl Bout {
+    pub fn load(r: &Renderer, root: &Path, ch: &Choices, pick: Pick, seed: u32) -> Result<Bout> {
+        let json = |name: &str| -> Result<Value> { serde_json::from_slice(&kumite_fs::read(&root.join(name))?).with_context(|| format!("{name}: not JSON")) };
+        let index = json("motion/index.json")?;
+        let mot = |name: &str| -> Result<kumite_doa2::mot::Mot> {
+            let file = index[name].as_str().with_context(|| format!("motion/index.json: no {name}"))?;
+            Ok(kumite_doa2::mot::Mot(kumite_fs::read(&root.join("motion").join(file))?))
+        };
+        let who = pick.fighter.map(|k| ROSTER.get(k).copied().unwrap_or(ROSTER[0]));
+        let fighter = |k: usize| -> Result<Fighter> {
+            let mut d = Fighter::from_json(&json(&format!("gameplay/{}.json", who[k].0))?).with_context(|| format!("gameplay/{}.json: not a fighter's", who[k].0))?;
+            d.mot = mot(who[k].0)?;
+            Ok(d)
+        };
+        let d = [fighter(0)?, fighter(1)?];
+        let mut c = Common::from_json(&json("gameplay/common.json")?).context("gameplay/common.json: not the common tables")?;
+        c.mot = mot("common")?;
+        c.camera.bytes = kumite_fs::read(&root.join("gameplay/camera.bin"))?;
+        let stage = ch.stages.get(pick.stage).context("no such stage")?;
+        let st = &json("stage_data/index.json")?[stage.as_str()];
+        let data = kumite_fs::read(&root.join("stage_data").join(st["file"].as_str().with_context(|| format!("stage_data: no {stage}"))?))?;
+        let grounds: Vec<Ground> = st["ground"].as_array().into_iter().flatten().filter_map(|g| Ground::new(g, &data)).collect();
+        anyhow::ensure!(!grounds.is_empty(), "stage_data: {stage} has no ground");
+        let number: u8 = stage.trim_start_matches("stage").parse().with_context(|| format!("{stage}: not a stage number"))?;
+        let ids = [0, 1].map(|k| format!("{}{:02}", who[k].1, pick.costume[k]));
+        let setup = kumite_doa2::setup(root, [&ids[0], &ids[1]], stage)?;
+        let m = kumite_doa2::round::Match { chr: who.map(|w| w.2), costume: pick.costume, stage: number, seed, blink: [54, 120] };
+        let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
+        let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
+        let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
+        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?);
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, bodies, scenery, names: who.map(|w| w.3) })
+    }
+
+    /// One frame from both sides' PS2 pad bits.
+    pub fn step(&mut self, held: [u16; 2]) {
+        let pads = [0, 1].map(|p| kumite_doa2::input::Pad::from_pad(held[p], self.before[p]));
+        self.before = held;
+        let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
+        kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
+    }
+
+    /// The match is over: its end's menu (0x26E6B8) is up.
+    pub fn over(&self) -> bool {
+        matches!(self.f.win.0, 6 | 7)
+    }
+
+    /// FNV-1a of the fight's state (its Debug text: every field; the replay ring's is empty).
+    pub fn hash(&self) -> u64 {
+        format!("{:?}", self.f).bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3))
+    }
+
+    pub fn draw(&self, r: &mut Renderer, overlay: Option<&mut dyn kumite_render::Overlay>) -> Result<()> {
+        for k in 0..2 {
+            // (the game's bone matrices are row vectors: their rows are glam's columns)
+            let nodes: Vec<Mat4> = (0..self.chars[k].nodes.len()).map(|b| self.f.sides[k].sk.bones.get(b).map_or(Mat4::IDENTITY, |m| Mat4::from_cols_slice(&m.0.concat()))).collect();
+            let skin = self.chars[k].skin_matrices(&nodes, Mat4::IDENTITY);
+            for (_, m) in &self.bodies[k] {
+                r.update_bones(m, &skin);
+            }
+        }
+        let cam = &self.f.cam;
+        let camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
+        let statics: Vec<&StaticMesh> = self.scenery.iter().collect();
+        // both fighters' opaque parts before any blended one
+        let mut models: Vec<&(bool, SkinnedModel)> = self.bodies.iter().flatten().collect();
+        models.sort_by_key(|m| m.0);
+        let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
+        r.render_with(&camera, &[], &statics, &models, None, &[], overlay)?;
+        Ok(())
+    }
+
+    /// The HUD: health bars with the names and rounds won, the timer.
+    pub fn hud(&self, ctx: &egui::Context) {
+        let rect = ctx.content_rect();
+        let p = ctx.layer_painter(egui::LayerId::background());
+        let (w, u) = (rect.width(), rect.height() / 720.0);
+        let font = |s: f32| egui::FontId::proportional(s * u);
+        for k in 0..2 {
+            let s = &self.f.sides[k];
+            let full = f32::from(s.e4e8.max(1));
+            let left = (f32::from(s.health) / full).clamp(0.0, 1.0);
+            let (x0, x1) = if k == 0 { (40.0 * u, w / 2.0 - 70.0 * u) } else { (w / 2.0 + 70.0 * u, w - 40.0 * u) };
+            let bar = egui::Rect::from_min_max(egui::pos2(x0, 30.0 * u), egui::pos2(x1, 50.0 * u));
+            p.rect_filled(bar.expand(2.0 * u), 0.0, egui::Color32::from_black_alpha(180));
+            p.rect_filled(bar, 0.0, egui::Color32::from_rgb(120, 20, 20));
+            let lw = bar.width() * left;
+            let fill = if k == 0 { egui::Rect::from_min_size(bar.min, egui::vec2(lw, bar.height())) } else { egui::Rect::from_min_max(egui::pos2(bar.max.x - lw, bar.min.y), bar.max) };
+            p.rect_filled(fill, 0.0, egui::Color32::from_rgb(240, 200, 60));
+            let (align, x) = if k == 0 { (egui::Align2::LEFT_TOP, x0) } else { (egui::Align2::RIGHT_TOP, x1) };
+            p.text(egui::pos2(x, 56.0 * u), align, self.names[k], font(22.0), egui::Color32::WHITE);
+            for r in 0..usize::from(self.f.e4e5) {
+                let won = r < usize::from(s.b3);
+                let cx = if k == 0 { x1 - 10.0 * u - r as f32 * 22.0 * u } else { x0 + 10.0 * u + r as f32 * 22.0 * u };
+                let c = egui::pos2(cx, 66.0 * u);
+                p.circle_filled(c, 7.0 * u, if won { egui::Color32::from_rgb(240, 200, 60) } else { egui::Color32::from_black_alpha(160) });
+            }
+        }
+        p.text(egui::pos2(w / 2.0, 22.0 * u), egui::Align2::CENTER_TOP, self.f.e453.to_string(), font(44.0), egui::Color32::WHITE);
+    }
+}
+
+/// The dummy's seed of a side of match `n`.
+fn dummy_seed(n: u32, side: u32) -> u32 {
+    (n.wrapping_mul(0x9E37_79B1) ^ (side + 1).wrapping_mul(0x85EB_CA6B)) | 1
+}
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// Headless: `--frames N` (default 600) of matches with both sides the dummy (`--p1 kas00 --p2 aya00 --stage
+/// stage09` the first; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
+/// the last frame, `--hash-log N` the fight's hash every N frames, `--video F.mp4` every frame (60 a second, no
+/// sound), `--seed S` the first match's random seed.
+pub fn headless(root: &Path, args: &[String]) -> Result<()> {
+    let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1280, 720));
+    let frames: u64 = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(600);
+    let hash_every: Option<u64> = arg(args, "--hash-log").and_then(|n| n.parse().ok()).filter(|&n| n > 0);
+    let seed: u32 = arg(args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(0xE3FB_C9E7);
+    let ch = Choices::of(root)?;
+    let costume = |id: Option<String>| -> Option<(usize, u8)> {
+        let id = id?;
+        let k = ROSTER.iter().position(|r| id.starts_with(r.1))?;
+        Some((k, id.get(3..)?.parse().ok()?))
+    };
+    let (a, b) = (costume(arg(args, "--p1")).unwrap_or((0, 0)), costume(arg(args, "--p2")).unwrap_or((1, 0)));
+    let stage = arg(args, "--stage").and_then(|s| ch.stages.iter().position(|x| *x == s)).unwrap_or(0);
+    let mut pick = Pick { fighter: [a.0, b.0], costume: [a.1, b.1], stage };
+    let mut r = Renderer::headless(size.0, size.1)?;
+    let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
+    let mut video = arg(args, "--video").map(|v| crate::video::Writer::new(Path::new(&v), size.0, size.1)).transpose()?;
+    let (mut n, mut step) = (0u32, 0u64);
+    while step < frames {
+        let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n))?;
+        log::info!("DOA2 match {}: {} vs {} on {}", n + 1, bout.names[0], bout.names[1], ch.stages[pick.stage]);
+        let mut dummies = [Dummy::new(dummy_seed(n, 0), 20), Dummy::new(dummy_seed(n, 1), 40)];
+        // (a second after the match's end, the next)
+        let mut after = 0;
+        while step < frames && after < 60 {
+            bout.step([dummies[0].pad(), dummies[1].pad()]);
+            step += 1;
+            after += u32::from(bout.over());
+            if hash_every.is_some_and(|n| step.is_multiple_of(n)) {
+                log::info!("HASH {} {:016x}", step, bout.hash());
+            }
+            if video.is_some() || step == frames {
+                let mut frame = egui.run(None, [size.0, size.1], |ctx| bout.hud(ctx));
+                bout.draw(&mut r, Some(&mut frame))?;
+                drop(frame);
+                if let Some(v) = video.as_mut() {
+                    v.frame(r.capture()?.rgba)?;
+                }
+            }
+        }
+        if step == frames {
+            if let Some(out) = arg(args, "--shot") {
+                crate::write_png(Path::new(&out), &r.capture()?)?;
+            }
+        }
+        // the next match: other fighters, costumes, stage
+        n += 1;
+        let next = |k: usize, by: usize| (k + by) % ROSTER.len();
+        pick.fighter = [next(pick.fighter[0], 3), next(pick.fighter[1], 5)];
+        for k in 0..2 {
+            let have = &ch.costumes[pick.fighter[k]];
+            pick.costume[k] = have.get(n as usize % have.len().max(1)).copied().unwrap_or(0);
+        }
+        pick.stage = (pick.stage + 7) % ch.stages.len();
+    }
+    if let Some(v) = video {
+        v.finish(&[])?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub use window::Play;
+
+/// In a window: the select (P1's keys / pad: up / down a row, left / right its choice, START or a button: fight;
+/// Escape: the Game data screen), the fight (Escape: back to the select). P2: the dummy, or with `--vs` the second
+/// keyboard layout / pad.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod window {
+    use super::*;
+    use crate::menu::Key;
+    use std::sync::Arc;
+    use winit::application::ApplicationHandler;
+    use winit::event::{ElementState, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    use winit::window::{Window, WindowId};
+
+    pub struct Play {
+        root: std::path::PathBuf,
+        pub window: Option<Arc<Window>>,
+        pub renderer: Option<Renderer>,
+        pub game_data: bool,
+        egui: Option<crate::debug::EguiLayer>,
+        controls: crate::controls::Controls,
+        gamepads: crate::gamepad::Gamepads,
+        held: std::collections::HashSet<KeyCode>,
+        choices: Option<Choices>,
+        pick: Pick,
+        /// The select's row (P1 fighter, P1 costume, P2 fighter, P2 costume, stage).
+        row: usize,
+        versus: bool,
+        bout: Option<Bout>,
+        dummy: Dummy,
+        /// Frames since the start (the match's seed: how long the select took, as the game's is).
+        frames: u32,
+        clock: web_time::Instant,
+        steps: u64,
+        pub message: Option<String>,
+        error: Option<anyhow::Error>,
+    }
+
+    impl Play {
+        pub fn new(root: &Path, args: &[String]) -> Self {
+            if let Some(message) = crate::save::lock() {
+                log::warn!("{message}");
+            }
+            let choices = Choices::of(root);
+            let message = choices.as_ref().err().map(|e| format!("{e:#}"));
+            Self {
+                root: root.to_path_buf(),
+                window: None,
+                renderer: None,
+                game_data: false,
+                egui: None,
+                controls: crate::save::Records::load(&[], &[]).controls,
+                gamepads: crate::gamepad::Gamepads::new(),
+                held: Default::default(),
+                choices: choices.ok(),
+                pick: Pick { fighter: [0, 1], costume: [0, 0], stage: 9 },
+                row: 0,
+                versus: args.iter().any(|a| a == "--vs"),
+                bout: None,
+                dummy: Dummy::new(1, 40),
+                frames: 0,
+                clock: web_time::Instant::now(),
+                steps: 0,
+                message,
+                error: None,
+            }
+        }
+
+        pub fn result(&mut self) -> Result<()> {
+            self.error.take().map_or(Ok(()), Err)
+        }
+
+        /// The window and renderer of the Game data screen (or a new window's).
+        pub fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) {
+            window.set_title(&format!("OpenKumite: Dead or Alive 2 Hardcore{}", crate::gamedata::stage_note(crate::gamedata::Part::Doa2)));
+            let size = window.inner_size();
+            renderer.resize(size.width.max(1), size.height.max(1));
+            self.egui = Some(crate::debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), Some(&window)));
+            self.window = Some(window);
+            self.renderer = Some(renderer);
+        }
+
+        fn fight(&mut self) {
+            let (Some(r), Some(ch)) = (self.renderer.as_ref(), self.choices.as_ref()) else { return };
+            let seed = self.frames.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+            match Bout::load(r, &self.root, ch, self.pick, seed) {
+                Ok(b) => {
+                    (self.bout, self.message, self.dummy) = (Some(b), None, Dummy::new(seed, 40));
+                    (self.clock, self.steps) = (web_time::Instant::now(), 0);
+                }
+                Err(e) => self.message = Some(format!("The fight did not start: {e:#}")),
+            }
+        }
+
+        fn menu(&mut self, key: Key) {
+            let Some(ch) = self.choices.as_ref() else { return };
+            let turn = |v: usize, n: usize, by: isize| (v as isize + by).rem_euclid(n.max(1) as isize) as usize;
+            match key {
+                Key::Up => self.row = turn(self.row, 5, -1),
+                Key::Down => self.row = turn(self.row, 5, 1),
+                Key::Left | Key::Right => {
+                    let by = if key == Key::Left { -1 } else { 1 };
+                    let side = usize::from(matches!(self.row, 2 | 3));
+                    match self.row {
+                        0 | 2 => {
+                            self.pick.fighter[side] = turn(self.pick.fighter[side], ROSTER.len(), by);
+                            self.pick.costume[side] = ch.costumes[self.pick.fighter[side]].first().copied().unwrap_or(0);
+                        }
+                        1 | 3 => {
+                            let have = &ch.costumes[self.pick.fighter[side]];
+                            let at = have.iter().position(|&c| c == self.pick.costume[side]).unwrap_or(0);
+                            self.pick.costume[side] = have.get(turn(at, have.len(), by)).copied().unwrap_or(0);
+                        }
+                        _ => self.pick.stage = turn(self.pick.stage, ch.stages.len(), by),
+                    }
+                }
+                Key::Start | Key::Button(_) => self.fight(),
+                Key::Back => self.game_data = true,
+            }
+        }
+
+        fn select_ui(&self, ctx: &egui::Context) {
+            let Some(ch) = self.choices.as_ref() else { return };
+            let rect = ctx.content_rect();
+            let p = ctx.layer_painter(egui::LayerId::background());
+            p.rect_filled(rect, 0.0, egui::Color32::from_rgb(12, 10, 16));
+            let u = rect.height() / 720.0;
+            let font = |s: f32| egui::FontId::proportional(s * u);
+            let c = rect.center().x;
+            p.text(egui::pos2(c, 70.0 * u), egui::Align2::CENTER_CENTER, "DEAD OR ALIVE 2 HARDCORE (ALPHA)", font(40.0), egui::Color32::from_rgb(242, 193, 78));
+            let p2 = if self.versus { "P2" } else { "P2 (DUMMY)" };
+            let rows = [
+                ("P1", ROSTER[self.pick.fighter[0]].3.to_string()),
+                ("P1 COSTUME", (self.pick.costume[0] + 1).to_string()),
+                (p2, ROSTER[self.pick.fighter[1]].3.to_string()),
+                ("P2 COSTUME", (self.pick.costume[1] + 1).to_string()),
+                ("STAGE", ch.stages.get(self.pick.stage).map_or(String::new(), |s| s.to_uppercase())),
+            ];
+            for (k, (label, value)) in rows.iter().enumerate() {
+                let y = (180.0 + 70.0 * k as f32) * u;
+                let colour = if k == self.row { egui::Color32::WHITE } else { egui::Color32::from_rgb(150, 146, 140) };
+                p.text(egui::pos2(c - 40.0 * u, y), egui::Align2::RIGHT_CENTER, *label, font(30.0), colour);
+                let v = if k == self.row { format!("<  {value}  >") } else { value.clone() };
+                p.text(egui::pos2(c + 40.0 * u, y), egui::Align2::LEFT_CENTER, v, font(30.0), colour);
+            }
+            let help = "UP / DOWN: row   LEFT / RIGHT: change   START or a button: FIGHT   ESC: game data";
+            p.text(egui::pos2(c, rect.bottom() - 60.0 * u), egui::Align2::CENTER_CENTER, help, font(20.0), egui::Color32::from_rgb(150, 146, 140));
+            if let Some(m) = &self.message {
+                p.text(egui::pos2(c, rect.bottom() - 110.0 * u), egui::Align2::CENTER_CENTER, m, font(20.0), egui::Color32::from_rgb(255, 107, 107));
+            }
+        }
+
+        fn redraw(&mut self) {
+            self.frames = self.frames.wrapping_add(1);
+            // the fight's frames due by the clock (at most 6 at once after a stall)
+            let mut due = (self.clock.elapsed().as_secs_f64() * 60.0) as u64;
+            if due.saturating_sub(self.steps) > 6 {
+                due = self.steps + 6;
+                self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(due as f64 / 60.0);
+            }
+            if self.bout.is_some() {
+                while self.steps < due {
+                    let keys = self.controls.keyboard_pads(self.versus, |k| self.held.contains(&k));
+                    let pads = self.gamepads.pads4(&self.controls);
+                    let side = |p: usize| ps2(pads[p].map_or(keys[p], |g| crate::controls::merge(g, keys[p])));
+                    let p2 = if self.versus { side(1) } else { self.dummy.pad() };
+                    let p1 = side(0);
+                    if let Some(b) = self.bout.as_mut() {
+                        b.step([p1, p2]);
+                    }
+                    self.steps += 1;
+                }
+                if self.bout.as_ref().is_some_and(Bout::over) {
+                    self.bout = None;
+                }
+            }
+            if self.renderer.is_none() || self.egui.is_none() {
+                return;
+            }
+            // (out while the select draws from self)
+            let (Some(mut r), Some(mut egui)) = (self.renderer.take(), self.egui.take()) else { return };
+            let size = r.size();
+            let window = self.window.as_deref();
+            let result = match &self.bout {
+                Some(b) => {
+                    let mut frame = egui.run(window, size, |ctx| b.hud(ctx));
+                    b.draw(&mut r, Some(&mut frame))
+                }
+                None => {
+                    let mut data = false;
+                    let mut frame = egui.run(window, size, |ctx| {
+                        self.select_ui(ctx);
+                        data = crate::datascreen::game_data_button(ctx);
+                    });
+                    let done = r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame)).map(|_| ());
+                    drop(frame);
+                    self.game_data |= data;
+                    done
+                }
+            };
+            if let Err(e) = result {
+                log::error!("{e:#}");
+            }
+            (self.renderer, self.egui) = (Some(r), Some(egui));
+        }
+    }
+
+    impl ApplicationHandler for Play {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            if self.window.is_some() {
+                return;
+            }
+            let made = (|| -> Result<()> {
+                let attrs = Window::default_attributes().with_title("OpenKumite: Dead or Alive 2 Hardcore").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+                let window = Arc::new(el.create_window(attrs)?);
+                let size = window.inner_size();
+                let r = Renderer::new(window.clone(), size.width.max(1), size.height.max(1))?;
+                self.attach(window, r);
+                Ok(())
+            })();
+            if let Err(e) = made {
+                self.error = Some(e);
+                el.exit();
+            }
+        }
+
+        fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            if let (Some(egui), Some(w), None) = (self.egui.as_mut(), self.window.as_deref(), self.bout.as_ref()) {
+                if egui.on_event(w, &event) {
+                    return;
+                }
+            }
+            match event {
+                WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::Focused(false) => self.held.clear(),
+                WindowEvent::Resized(s) => {
+                    if let Some(r) = &mut self.renderer {
+                        r.resize(s.width.max(1), s.height.max(1));
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } => {
+                    let PhysicalKey::Code(c) = event.physical_key else { return };
+                    if event.state == ElementState::Released {
+                        self.held.remove(&c);
+                        return;
+                    }
+                    self.held.insert(c);
+                    if event.repeat && self.bout.is_some() {
+                        return;
+                    }
+                    if c == KeyCode::Escape {
+                        if self.bout.take().is_none() {
+                            self.game_data = true;
+                        }
+                        return;
+                    }
+                    if self.bout.is_none() {
+                        if let Some((_, k)) = self.controls.menu_key(c) {
+                            self.menu(k);
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested => self.redraw(),
+                _ => {}
+            }
+        }
+
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            for (_, _, key) in self.gamepads.poll(&self.controls) {
+                if let (Some(k), None) = (key, self.bout.as_ref()) {
+                    self.menu(k);
+                } else if key == Some(Key::Back) {
+                    self.bout = None;
+                }
+            }
+            el.set_control_flow(ControlFlow::Poll);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pad_bits_are_the_ps2_drivers() {
+        let p = kumite_sim::input::Pad { left: true, up: true, buttons: 1 | 8, ..Default::default() };
+        // left + up, square (FREE) + circle (K)
+        assert_eq!(ps2(p), 0x8000 | 0x1000 | 0x80 | 0x20);
+        let mut a = Dummy::new(7, 40);
+        let mut b = Dummy::new(7, 40);
+        assert!((0..500).all(|_| a.pad() == b.pad()));
+    }
+}

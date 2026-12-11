@@ -14,7 +14,7 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 /// A costume as drawn: one skinned model a picture (its primitives' vertices only), and whether it is blended.
-fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
+pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
     // (the costumes' texture coordinates run past 0..1: the face's, v from -0.8, wraps as the GS's REPEAT does)
     let tex: Vec<_> = ch.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     let mut models = Vec::new();
@@ -43,7 +43,7 @@ fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1.
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
-fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
+pub(crate) fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     (st.sky.iter().chain(&st.meshes))
         .filter_map(|m| {
