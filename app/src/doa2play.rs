@@ -327,6 +327,8 @@ impl Bout {
         let mut camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
         // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
         camera.background = Some([0, 0, 0]);
+        // (the GS modulates, fogs and blends the VU1's byte colours: the frame's bytes)
+        camera.gamma = true;
         camera.clip = Some(kumite_doa2::stage::CLIP);
         camera.light = self.lights.as_ref().map(crate::doa2front::fighter_light);
         if let Some(t) = &self.c.light {

@@ -91,11 +91,15 @@ pub struct Director {
 impl Director {
     /// One frame's lights for the fighters of `f` (after its fight frame) on its stage. shortcut: [64ED73]'s light
     /// (0x2D0264, x582: a pause's?), the demo's 0x2D05B8.. ([64EF60]), 0x2D4A50 (scene 0) and the grey lights
-    /// ([64E344]) are not ported; a stage's draw code's own lights (stage 10's ambient 0x2A5FC8, restored; stage 11's light 2
-    /// 0x32E2F0) are not either.
+    /// ([64E344]) are not ported; a stage's draw code's own lights other than stage 9's (stage 10's ambient 0x2A5FC8,
+    /// restored; stage 11's light 2 0x32E2F0) are not either.
     pub fn frame(&mut self, t: &Tables, f: &Fight) -> Lights {
         self.task(t, f);
         let mut rec = t.stages.get(usize::from(f.e2e0)).copied().unwrap_or_default();
+        // (stage 9's task 0x325578: its light 0 by the clock, 0x32A4F8; not in a demo [64EF60])
+        if f.e2e0 == 9 && f.ef60 == 0 {
+            dawn(&mut rec[0], f.x30e8);
+        }
         let mut out = Lights::default();
         for (i, r) in rec.iter().enumerate() {
             set(&mut out, i, r);
@@ -209,6 +213,26 @@ impl Director {
         rec[0].colour = self.saved.colour.map(|c| c * c0);
         rec[1].colour = rec[1].colour.map(|c| c * c1);
         true
+    }
+}
+
+/// 0x32A4F8: stage 9's light 0 by its clock `t` ([6530E8]): off until 0x21B, then red ([64C114] 0.6) climbing (pitch
+/// t * 0x400 + 0x8000), dimmed over 60 frames from 0x5DB, then blue rising over 240 from 0x617 (pitch t * 0x200 - 0x1000).
+fn dawn(r: &mut Record, t: i32) {
+    if t < 0x21B {
+        r.kind = 0;
+        return;
+    }
+    r.kind = 1;
+    r.yaw = 0;
+    if t < 0x617 {
+        r.pitch = (t << 10).wrapping_add(0x8000) as u32;
+        // [64C118] 0.6
+        r.colour = [if t < 0x5DB { 0.6 } else { (0x617 - t) as f32 * 0.6 / 60.0 }, 0.0, 0.0];
+    } else {
+        r.pitch = (t << 9).wrapping_sub(0x1000) as u32;
+        let x = (t.min(0x707) - 0x617) as f32;
+        r.colour = [0.0, x * 0.5 / 240.0, x * 1.5 / 240.0];
     }
 }
 

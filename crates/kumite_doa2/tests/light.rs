@@ -84,3 +84,24 @@ fn our_fog_is_the_games() {
     assert_eq!((line[2], ceiling), (125.0, 225.0));
     assert_eq!(colour.map(|c| (c * 255.0).round()), [140.0, 95.0, 45.0]);
 }
+
+/// Stage 9's light 0 against the game's (0x32A4F8): light_s9.json, `ee` on the s22 boot on stage 9 at 0x32A678 (its
+/// 0x2D3050 done; steps 1..4200, each clock once): [[6530E8], light 0 on ([532EA0]), its way +0x30 and colour +0x70
+/// (little-endian hex)].
+#[test]
+fn our_stage9_light_is_the_games() {
+    let root = std::env::var("OPENKUMITE_ASSETS").unwrap_or_else(|_| "assets".into());
+    let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
+    let t = Tables::from_json(&common["light"]).unwrap();
+    let fx: Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/light_s9.json")).unwrap()).unwrap();
+    let rows = fx.as_array().unwrap();
+    for r in rows {
+        let f = Fight { e2e0: 9, x30e8: r[0].as_i64().unwrap() as i32, ..Default::default() };
+        let h = r[2].as_str().unwrap();
+        let w: Vec<f32> = (0..6).map(|i| f32::from_bits(u32::from_str_radix(&h[8 * i..8 * i + 8], 16).unwrap().swap_bytes())).collect();
+        let on = r[1].as_u64().unwrap() != 0;
+        let (way, colour) = Director::default().frame(&t, &f).lights[0];
+        assert_eq!((way, colour), ([w[0], w[1], w[2]], if on { [w[3], w[4], w[5]] } else { [0.0; 3] }), "clock {}", r[0]);
+    }
+    assert!(rows.len() > 1500, "{} clocks", rows.len());
+}

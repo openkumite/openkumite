@@ -653,7 +653,14 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                 for (i, h) in head.iter_mut().enumerate() {
                     *h = r.u8(a + i as u32);
                 }
-                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30), flash: if nine { r.u16(a + 0x32) } else { 0 }, lamp: [r.u8(a + 0x49), r.u8(a + 0x4A)], fire: if stage == 37 { [r.u8(a + 0x38), r.u8(a + 0x39)] } else { [0; 2] } }
+                Rec {
+                    head,
+                    sides: [part(0), part(1)],
+                    stage: r.u16(a + 0x30),
+                    flash: if nine { r.u16(a + 0x32) } else { 0 },
+                    lamp: [r.u8(a + 0x49), r.u8(a + 0x4A)],
+                    fire: if stage == 37 { [r.u8(a + 0x38), r.u8(a + 0x39)] } else { [0; 2] },
+                }
             })
             .collect(),
     )
