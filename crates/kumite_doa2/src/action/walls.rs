@@ -387,7 +387,6 @@ impl Ac<'_> {
                 }
             }
             2 => self.f.fbca = 3,
-            3.. => return,
             _ => {}
         }
         // (the fall to the lower floor switched the ground)
