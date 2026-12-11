@@ -649,8 +649,9 @@ impl Cloths {
     }
 
     /// 0x2315A8's matrix of the held item (0x45EAB0) the cloths hang from: its bone's moved and turned (z, y, x).
-    // shortcut: as it starts (0x231540: mode 0's place and scale 1); the item's modes 1..4 ([64E2F8 + p], easing it
-    // and the fan's length: 0x2312B0 / 0x231348) are not ported
+    // (mode [64E2F8 + p] stays 0 through VS fights, ee-traced 9000 frames each side: its rest place and scale 1)
+    // shortcut: modes 1..4 (easing it and the fan's length: 0x2312B0 / 0x231348) are not ported; 0x235270 sets them by
+    // the player's 0x466448 kind and pose outside the fight; port with the intros and wins
     pub fn held(&self, bones: &[Mat; 23]) -> Option<Mat> {
         let (b, at, turn) = self.cloths.iter().find_map(|c| c.held)?;
         let mut m = *bones.get(b)?;
