@@ -9,7 +9,7 @@
 //!
 //! The LOOK: ORIGINAL (the default: drawn as the original hardware does), ENHANCED (OpenKumite's improvements, all
 //! of them: [`Enhance::ENHANCED`]) or CUSTOM (some of them, chosen on its rows): `--look original|enhanced`,
-//! `--aa off|2x|4x` (anti-aliasing), `--textures filtered` (mipmaps, trilinear and anisotropic), `--hud 4:3|wide`,
+//! `--aa off|2x|4x` (anti-aliasing), `--textures filtered` (mipmaps, trilinear and anisotropic), `--hud wide|4:3` (the screen),
 //! `--shadows original|soft`, `--glow on|off`, `--motion original|smooth`.
 //!
 //! Only what the display and the GPU can show is offered ([`Display`]): the monitor's video modes for full screen,
@@ -231,7 +231,7 @@ impl Display {
         Graphics { stats: g.stats, arcade_stages: g.arcade_stages, ..self.preset(p) }
     }
 
-    /// The defaults (a 960x720 window at 1X), as this display can show them.
+    /// The defaults (a 1280x720 window at 1X), as this display can show them.
     pub fn defaults(&self) -> Graphics {
         self.fit(Graphics::default())
     }
@@ -332,19 +332,22 @@ pub struct Graphics {
 
 impl Default for Graphics {
     fn default() -> Self {
-        Self { display: DisplayMode::Window, resolution: [960, 720], scale: 1.0, vsync: true, smooth_textures: false, arcade_stages: true, stats: false, enhance: Enhance::default() }
+        Self { display: DisplayMode::Window, resolution: [1280, 720], scale: 1.0, vsync: true, smooth_textures: false, arcade_stages: true, stats: false, enhance: Enhance::default() }
     }
 }
 
 /// OpenKumite's improvements over the original's picture (the LOOK rows); render-only, the game the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Enhance {
     /// Anti-aliasing: the 3D scene's samples a pixel (0 or 1: none; 2, 4).
     pub msaa: u32,
     /// TEXTURES FILTERED: mipmaps, trilinear and anisotropic (over SHARP or SMOOTH).
     pub mipmaps: bool,
-    /// HUD WIDE: the fight's HUD out to a wider window's edges (else in the 4:3 picture).
+    /// SCREEN WIDE (the default, in ORIGINAL too): the 3D across the whole window and the fight's HUD out to its
+    /// edges; 4:3: the HUD in the original's 4:3 picture (Tekken 4: the picture too, its sides barred). Saved under
+    /// a new name: a save from before, whose ORIGINAL had it off, starts wide.
+    #[serde(rename = "widescreen")]
     pub wide_hud: bool,
     /// SHADOWS SOFT: Tekken Tag's shadows finer, their edges soft.
     pub soft_shadows: bool,
@@ -361,6 +364,12 @@ pub enum Look {
     Original,
     Enhanced,
     Custom,
+}
+
+impl Default for Enhance {
+    fn default() -> Self {
+        Enhance { msaa: 0, mipmaps: false, wide_hud: true, soft_shadows: false, glow: false, smooth_motion: false }
+    }
 }
 
 impl Enhance {
@@ -607,5 +616,9 @@ mod tests {
         assert!(g.render().mipmaps && !g.render().smooth_textures);
         // (a row's option over the LOOK, whatever their order)
         assert!(!args(&["--textures", "sharp", "--look", "enhanced"]).unwrap().render().mipmaps);
+        // widescreen in ORIGINAL too, 4:3 on request; a save from before (its HUD 4:3) starts wide
+        assert!(args(&["--look", "original"]).unwrap().enhance.wide_hud && !args(&["--hud", "4:3"]).unwrap().enhance.wide_hud);
+        let old: Enhance = serde_json::from_str(r#"{"msaa":0,"wide_hud":false}"#).unwrap();
+        assert_eq!(old.look(enhanced), Look::Original);
     }
 }

@@ -2134,7 +2134,7 @@ impl GraphicsMenu {
             ("SHADOWS", Some(if g.enhance.soft_shadows { "SOFT" } else { "ORIGINAL" }.to_string())),
             ("GLOW", Some(if g.enhance.glow { "ON" } else { "OFF" }.to_string())),
             ("MOTION", Some(if g.enhance.smooth_motion { "SMOOTH" } else { "ORIGINAL" }.to_string())),
-            ("HUD", Some(if g.enhance.wide_hud { "WIDE" } else { "4:3" }.to_string())),
+            ("SCREEN", Some(if g.enhance.wide_hud { "WIDE" } else { "4:3" }.to_string())),
             ("RECOMMENDED", None),
             ("DEFAULT", None),
             ("EXIT", None),
