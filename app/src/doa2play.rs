@@ -123,6 +123,8 @@ pub struct Bout {
     scenery: crate::doa2front::Scenery,
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
     clock: i32,
+    /// the frames drawn (stage 14's flip-books: [6508D4])
+    drawn: u32,
     pub names: [&'static str; 2],
 }
 
@@ -157,9 +159,9 @@ impl Bout {
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
-        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number == 9);
+        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, names: who.map(|w| w.3) })
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, names: who.map(|w| w.3) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -209,9 +211,14 @@ impl Bout {
             }
         }
         let cam = &self.f.cam;
-        let camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
-        if self.f.e2e0 == 9 {
-            self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock)));
+        let mut camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
+        // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
+        camera.background = Some([0, 0, 0]);
+        self.drawn = self.drawn.wrapping_add(1);
+        match self.f.e2e0 {
+            9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),
+            14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            _ => {}
         }
         let statics = self.scenery.shown(r, cam.e480);
         // both fighters' opaque parts before any blended one
