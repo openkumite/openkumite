@@ -101,7 +101,8 @@ fn our_frames_are_the_games() {
 }
 
 /// The traces f21 / f31 (doa2core scratch/s18: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1; 600
-/// RAM states, 599 frames each) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
+/// RAM states, 599 frames each) and g41 (scratch/s19/fx: re/scriptpad.py 41 def / 42 att, guards, holds, a K.O. and
+/// its 120 frames; 1504 frames) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
 #[test]
 fn our_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
@@ -110,10 +111,10 @@ fn our_frames_are_the_fixtures() {
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
-    for name in ["f21", "f31"] {
+    for (name, n) in [("f21", 599), ("f31", 599), ("g41", 1504)] {
         let mut f = fields::all(&ram, s.3);
         let hashes = fx[name]["hashes"].as_array().unwrap();
-        assert_eq!(hashes.len(), 599, "{name}: the fixture's frames");
+        assert_eq!(hashes.len(), n, "{name}: the fixture's frames");
         for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(hashes).enumerate() {
             let p: [u16; 4] = serde_json::from_value(p.clone()).unwrap();
             step(&mut f, &s, p);
