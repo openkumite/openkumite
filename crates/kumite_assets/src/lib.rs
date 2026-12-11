@@ -225,9 +225,9 @@ pub struct Character {
     pub textures: Vec<Image>,
     pub parts: Vec<[usize; 3]>,
     /// Dead or Alive 2's: each part's VU1 lighting (its primitive's extras `doa2_light`: the highlight's and the lights'
-    /// scales, the colour scale rgba and the highlight's colour, 128 = 1; character.md 11), its vertices' `look`
-    /// lighting 7; empty elsewhere.
-    pub part_lights: Vec<[f32; 9]>,
+    /// scales, the colour scale rgba, the highlight's colour, 128 = 1, and the program's variant (4 in packs before it);
+    /// character.md 12), its vertices' `look` lighting 7; empty elsewhere.
+    pub part_lights: Vec<[f32; 10]>,
     /// The texture's sampler asks for linear filtering (Tekken Tag's fighters: TEX1 0x61, 0x521CE0); else its texels
     /// are sharp.
     pub filtered: bool,
@@ -424,7 +424,8 @@ impl Character {
                 vertices.push(SkinVertex { pos, uv, joints, weights, normal: nm.get(i).copied().unwrap_or_default(), look: [a, b, c, d] });
             }
             let of = prim.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok());
-            if let Some(l) = of.as_ref().and_then(|e| serde_json::from_value::<[f32; 9]>(e["doa2_light"].clone()).ok()) {
+            let light = of.as_ref().and_then(|e| serde_json::from_value::<Vec<f32>>(e["doa2_light"].clone()).ok()).filter(|l| matches!(l.len(), 9 | 10));
+            if let Some(l) = light.map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(4.0))) {
                 part_lights.push(l);
                 vertices[base as usize..].iter_mut().for_each(|v| v.look = [0.0, 7.0, 0.0, 0.0]);
             }

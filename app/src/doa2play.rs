@@ -38,9 +38,10 @@ const ROSTER: [(&str, &str, u8, &str); 14] = [
     ("sambo", "sam", 24, "BAYMAN"),
 ];
 
-/// What the pack offers: each fighter's costumes (their numbers) and the stages (`stageNN`).
+/// What the pack offers: each fighter's costumes (the game's numbers) and their folders (`zac01`), the stages (`stageNN`).
 pub struct Choices {
     costumes: Vec<Vec<u8>>,
+    folders: Vec<Vec<String>>,
     stages: Vec<String>,
 }
 
@@ -49,7 +50,21 @@ impl Choices {
         let m = kumite_doa2::manifest(root)?;
         let list = |k: &str| -> Vec<String> { m[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
         let (fighters, stages) = (list("fighters"), list("stages"));
-        let costumes = ROSTER.iter().map(|r| fighters.iter().filter_map(|id| id.strip_prefix(r.1)?.parse().ok()).collect()).collect();
+        // (a costume's folder by 0x2EF710's table, common.json "costumes": the game's rows whose folder is the fighter's own
+        // and not an earlier row's (the others fall back on kas00, aya00, bay01); folder NN = costume NN in packs before it)
+        let common: Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/common.json"))?).context("gameplay/common.json: not JSON")?;
+        let folders: Vec<Vec<String>> = ROSTER
+            .iter()
+            .map(|r| match common["costumes"][usize::from(r.2)].as_array() {
+                Some(rows) => rows.iter().map(|f| f.as_str().unwrap_or_default().to_string()).collect(),
+                None => (0..100).map(|n| format!("{}{n:02}", r.1)).collect(),
+            })
+            .collect();
+        let costumes = ROSTER
+            .iter()
+            .zip(&folders)
+            .map(|(r, f)| (0..f.len()).filter(|&c| f[c].starts_with(r.1) && fighters.contains(&f[c]) && !f[..c].contains(&f[c])).filter_map(|c| u8::try_from(c).ok()).collect())
+            .collect();
         // (only the stages whose ground reads: stage25's does not yet)
         let index: Value = serde_json::from_slice(&kumite_fs::read(&root.join("stage_data/index.json"))?).context("stage_data/index.json: not JSON")?;
         let reads = |st: &String| -> Option<()> {
@@ -60,7 +75,7 @@ impl Choices {
         let old = index.as_object().is_some_and(|i| i.values().all(|e| e.get("vs").is_none()));
         let stages: Vec<String> = stages.into_iter().filter(|st| (old || index[st.as_str()]["vs"] == true) && reads(st).is_some()).collect();
         anyhow::ensure!(!stages.is_empty(), "the Dead or Alive 2 pack has no stages");
-        Ok(Choices { costumes, stages })
+        Ok(Choices { costumes, folders, stages })
     }
 }
 
@@ -217,7 +232,8 @@ impl Bout {
         let grounds: Vec<Ground> = st["ground"].as_array().into_iter().flatten().filter_map(|g| Ground::new(g, &data)).collect();
         anyhow::ensure!(!grounds.is_empty(), "stage_data: {stage} has no ground");
         let number: u8 = stage.trim_start_matches("stage").parse().with_context(|| format!("{stage}: not a stage number"))?;
-        let ids = [0, 1].map(|k| format!("{}{:02}", who[k].1, pick.costume[k]));
+        let folder = |k: usize| ch.folders.get(pick.fighter[k]).and_then(|f| f.get(usize::from(pick.costume[k]))).cloned().unwrap_or_default();
+        let ids = [folder(0), folder(1)];
         let setup = kumite_doa2::setup(root, [&ids[0], &ids[1]], stage)?;
         let m = kumite_doa2::round::Match { chr: who.map(|w| w.2), costume: pick.costume, stage: number, seed, blink: [54, 120], cpu };
         let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
@@ -394,10 +410,11 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let hash_every: Option<u64> = arg(args, "--hash-log").and_then(|n| n.parse().ok()).filter(|&n| n > 0);
     let seed: u32 = arg(args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(0xE3FB_C9E7);
     let ch = Choices::of(root)?;
+    // (`--p1 zac01`: the costume drawn from that folder)
     let costume = |id: Option<String>| -> Option<(usize, u8)> {
         let id = id?;
         let k = ROSTER.iter().position(|r| id.starts_with(r.1))?;
-        Some((k, id.get(3..)?.parse().ok()?))
+        Some((k, *ch.costumes[k].iter().find(|&&c| ch.folders[k][usize::from(c)] == id)?))
     };
     let (a, b) = (costume(arg(args, "--p1")).unwrap_or((0, 0)), costume(arg(args, "--p2")).unwrap_or((1, 0)));
     // `--stage stage09,stage10`: the matches' stages in turn
