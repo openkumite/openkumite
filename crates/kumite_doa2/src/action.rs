@@ -1038,12 +1038,12 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 
 /// 0x2A1060 (the motion task's after the push): fighters over 6.0 apart each pulled to 6.0 from the foe's place
 /// (0x531B80), not while 0x2C5D50 holds them ([64E312] 1, [64FBB0] / [64FBB1] 1 (0x2B95D8), [64FC80] 1, [64FC00] /
-/// [64FC01], [64FBD8] / [64FBD9] 1, a side in state 0xD at 0xC3..0xC5, [64E4DF] 3..5).
+/// [64FC01], [64FBD8] / [64FBD9] 1, a side in state 0xD at 0xC3..0xC5, [64E4E1] 3..5).
 pub fn apart(f: &mut Fight) {
     let held = f.e312 == 1
         || f.sides.iter().any(|s| s.fbb0 == 1 || s.fc00 != 0 || s.fbd8 == 1 || (s.state == 0xD && (0xC3..=0xC5).contains(&s.action)))
         || f.fc80 == 1
-        || (3..=5).contains(&f.e4df);
+        || (3..=5).contains(&f.e4e1);
     let [a, b] = [f.sides[0].pos, f.sides[1].pos];
     let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
     if held || !(6.0 < (dx * dx + dz * dz).sqrt()) {

@@ -79,6 +79,7 @@ fn our_frames_are_the_games() {
             t = load(path);
         }
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
+        let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
             k += 1;
             let p = pads(&ram);
@@ -94,6 +95,12 @@ fn our_frames_are_the_games() {
                 // traces before re/frame.py kept 0x487F80.. lack the particles: their end shows in the effects' `on`
                 for (w, e) in want.effects.iter_mut().zip(&f.effects) {
                     w.parts = e.parts;
+                }
+            }
+            if !gust_traced {
+                // traces before re/frame.py kept 0x668FC0.. / 0x652DA8.. lack Tengu's gust: ours stands in
+                for (w, o) in want.sides.iter_mut().zip(&f.sides) {
+                    (w.tg36, w.tg38, w.tg39, w.tg_move, w.tg_e4e1) = (o.tg36, o.tg38, o.tg39, o.tg_move, o.tg_e4e1);
                 }
             }
             let ours = seen(&f, &ram);

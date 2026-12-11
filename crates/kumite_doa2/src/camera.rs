@@ -1835,7 +1835,7 @@ fn replay_mode(f: &mut Fight, g: &Ground) {
         w.eye[2] = w.target[2] + r * cos16(yaw);
         k.keep.pitch = (k.keep.pitch as f32 * 0.75) as i32;
     }
-    if f.e4df == 5 || k.x7d5 == 5 || f.replay.f400 != 0 {
+    if f.e4e1 == 5 || k.x7d5 == 5 || f.replay.f400 != 0 {
         k.x7cf = 1;
     }
 }

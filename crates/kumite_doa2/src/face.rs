@@ -34,10 +34,16 @@ pub fn stop(f: &mut Fight, p: usize) {
 /// (0x466448) are not ported.
 pub fn effects(f: &mut Fight) {
     for p in 0..2 {
+        slot(f, p);
+        tengu(f, p);
+    }
+}
+
+fn slot(f: &mut Fight, p: usize) {
         let i = usize::from(f.sides[p].b61);
-        let Some(&e) = f.effects.get(i) else { continue };
+        let Some(&e) = f.effects.get(i) else { return };
         if !(1..=2).contains(&e.on) || !(1..=4).contains(&e.kind) {
-            continue;
+            return;
         }
         if e.start == 1 {
             // 0x23CEB0: kind 1 waits 100 + rand & 15 frames, 2 and 3 by the particle (3 by the table 0x487D50)
@@ -61,7 +67,72 @@ pub fn effects(f: &mut Fight) {
         if f.e452 == 0 {
             parts(e);
         }
+}
+
+/// 0x243428 (after the slot's effect, per player): Tengu's (0x11) gust, by the record 0x668FC0 + 0x3C p (+0x36 its
+/// frames, +0x38 the phase, +0x39 stage 0x12's kind), [652DB0 + 2p] the move the frame before, [652DB8 + p] [64E4E1]
+/// the frame before (back to 0: all reset). Its move (+0x2C: the CPU's 0x6F, else 0xD9) starting sets phase 1 for
+/// 0x52 / 0x1B frames (0x243760 / 0x244850), then phase 2 for 0x5A; its frames 0x55 / 0x53 / 0x51 put out 3 bits
+/// each (0x243F50 -> 0x243E74: two float and three integer random numbers a bit).
+/// shortcut: the gust's places and draws, the replay's (0x244C28) and the story's (0x244658) are not ported.
+fn tengu(f: &mut Fight, p: usize) {
+    let e4e1 = f.e4e1;
+    let s = &mut f.sides[p];
+    if e4e1 == 0 && s.tg_e4e1 != 0 {
+        (s.tg_move, s.tg38) = (0, 0);
     }
+    s.tg_e4e1 = e4e1;
+    if s.chr != 0x11 || e4e1 == 3 {
+        return;
+    }
+    s.tg39 = 0;
+    let (mv, frames) = if s.b0 == 0 {
+        s.tg39 = u8::from(f.e2e0 == 0x12);
+        (0x6F, 0x52)
+    } else {
+        (0xD9, 0x1B)
+    };
+    if mv != s.b2c {
+        (s.tg_move, s.tg38) = (0, 0);
+    }
+    if mv == s.b2c && mv != s.tg_move {
+        (s.tg38, s.tg36) = (1, frames);
+    }
+    let pause = f.e452 != 0;
+    match s.tg38 {
+        1 => {
+            if !pause {
+                s.tg36 = s.tg36.wrapping_sub(1);
+            }
+            if s.tg36 == 0 {
+                (s.tg38, s.tg36) = (2, 0x5A);
+            }
+        }
+        2 => {
+            if s.tg36 != 0 && !pause {
+                let n = 0x5A - i32::from(s.tg36);
+                if (0..10).contains(&n) && n & 1 == 1 && n >= 4 {
+                    for _ in 0..3 {
+                        f.rng_f();
+                        f.rng_f();
+                        f.rand();
+                        f.rand();
+                        f.rand();
+                    }
+                }
+            }
+            let s = &mut f.sides[p];
+            if !pause {
+                s.tg36 = s.tg36.wrapping_sub(1);
+            }
+            if s.tg36 == 0 {
+                s.tg38 = 0;
+            }
+        }
+        _ => {}
+    }
+    let s = &mut f.sides[p];
+    s.tg_move = s.b2c;
 }
 
 /// 0x23D6D0: the particles' timers (states 1 / 3 wait, then fly: 2, 4 or 5 by the kind; 5 then 2; 2 ends; 4 turns back

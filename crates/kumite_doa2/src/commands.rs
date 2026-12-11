@@ -433,6 +433,12 @@ pub struct Side {
     /// the K.O.'s: [64FD58 + 2p], [64FD60 + p] (a perfect's)
     pub fd58: u16,
     pub fd60: u8,
+    /// Tengu's gust (crate::face): 0x668FC0 + 0x3C p +0x36 / +0x38 / +0x39, [652DB0 + 2p], [652DB8 + p]
+    pub tg36: u16,
+    pub tg38: u8,
+    pub tg39: u8,
+    pub tg_move: u16,
+    pub tg_e4e1: u8,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):

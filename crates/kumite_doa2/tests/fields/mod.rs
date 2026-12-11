@@ -319,6 +319,8 @@ impl Ram {
             s.e5b3 = w(0x64E5B3);
             (s.fd78, s.fd80, s.fd88, s.fd90) = (l(0x64FD78), l(0x64FD80), l(0x64FD88), l(0x64FD90));
             (s.fd58, s.fd60) = (self.u16(0x64FD58 + 2 * p), w(0x64FD60));
+            let g = 0x668FC0 + 0x3C * p;
+            (s.tg36, s.tg38, s.tg39, s.tg_move, s.tg_e4e1) = (self.u16(g + 0x36), self.u8(g + 0x38), self.u8(g + 0x39), self.u16(0x652DB0 + 2 * p), w(0x652DB8));
             let c = 0x5AE670 + 0x68 * p;
             s.hit = kumite_doa2::commands::Hit {
                 b14: self.u32(c + 0x14),
