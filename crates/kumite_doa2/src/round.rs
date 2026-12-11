@@ -395,9 +395,12 @@ fn win_scene(f: &mut Fight) {
             if f.e2e2 != 0xA && f.sides[w].b3 >= f.e4e5 && f.e4e0 != 0 {
                 // 0x269388: the match's end: the champion [64E4D6] and its wins; past [64E524] wins the VS ends
                 // ([64E4E0] 3, both CPUs), else the next fight ([64E4E0] 0). shortcut: [64E318], [64ED3A], [64E5A4],
-                // [64FD6A..], [64ED28], 0x274D20 and 0x26F110 are not held
+                // [64FD6A..], [64ED28], the rest of 0x274D20 and 0x26F110 are not held
                 if f.e4d6 != f.e4e4 {
                     f.e4d6 = f.e4e4;
+                    // a new champion: 0x274D20 sets the match up again; of it here the CPUs' foe rings to empty
+                    // ([64E340 + side], crate::cpu::reset)
+                    f.e340 = [1, 1];
                 }
                 f.e4d7 = f.e36b;
                 if f.e524 == 0 || f.e4d7 < f.e524 {
@@ -665,6 +668,8 @@ pub struct Match {
 /// camera's (0x21C558).
 pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
     let mut f = Fight::default();
+    // the match's set up 0x274D20: the CPUs' foe rings empty at their first reset
+    f.e340 = [1, 1];
     for p in 0..2 {
         let s = &mut f.sides[p];
         (s.chr, s.b2) = (m.chr[p], m.costume[p]);

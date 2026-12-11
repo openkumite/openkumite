@@ -60,6 +60,11 @@ pub struct Fighter {
     pub look_points: Vec<[f32; 3]>,
     /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
     pub mot: crate::mot::Mot,
+    /// the CPU's data (crate::cpu): the bin's bytes from [29] to [9]'s end, read by file offset from `ai_base`
+    pub ai_base: u32,
+    /// bin [9]'s offset (its first 10 u32s point into [29])
+    pub ai_nine: u32,
+    pub ai: Vec<u8>,
 }
 
 /// A character's head tables (0x52FAF8 + 16 chr): its look limits (3 records: the usual, with +0x34, Hitomi's
@@ -149,6 +154,9 @@ impl Fighter {
             },
             look_points: if v["look"].is_null() { Vec::new() } else { float_lists(&v["look"]["points"])? },
             mot: Default::default(),
+            ai_base: v["ai"]["base"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
+            ai_nine: v["ai"]["nine"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
+            ai: if v["ai"].is_null() { Vec::new() } else { bytes(&v["ai"]["bytes"])? },
         })
     }
 }
@@ -334,6 +342,8 @@ impl HitTables {
 /// The executable's tables (the pack's `gameplay/common.json`: "commands", "input", "fight").
 #[derive(Debug, Default)]
 pub struct Common {
+    /// the executable's data the CPU reads (crate::cpu), as (address, bytes) blocks
+    pub cpu: Vec<(u32, Vec<u8>)>,
     pub commands: Vec<Vec<Vec<u8>>>,
     /// 0x3B7FB0: actions a queued action may stay (0x203480)
     pub keep: Vec<u16>,
@@ -478,6 +488,10 @@ impl Common {
             facing_backs: u16s(&i["facing"]["backs"])?,
             sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
+            cpu: match v["cpu"]["blocks"].as_array() {
+                Some(b) => b.iter().map(|b| Some((u32::try_from(b[0].as_u64()?).ok()?, bytes(&b[1])?))).collect::<Option<_>>()?,
+                None => Vec::new(),
+            },
             round: crate::round::Tables::from_json(&v["round"])?,
             camera: crate::camera::Data {
                 base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?,

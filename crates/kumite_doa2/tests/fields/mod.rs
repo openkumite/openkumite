@@ -215,6 +215,24 @@ impl Ram {
     pub fn fight(&self) -> Fight {
         let mut f = Fight::default();
         for p in 0..2u32 {
+            // the CPU records, their pointers into the side's bin (by its slot +0x61, 0x2AEB90) as bin offsets
+            let at = 0x3B8288 + 0xF8 * p;
+            let base = [0xB4_0000, 0xEA_8000, 0x121_8000, 0x157_8000][usize::from(self.u8(0x48C371 + 0x68 * p).min(3))];
+            let r = &mut f.cpu[p as usize].0;
+            for (i, b) in r.iter_mut().enumerate() {
+                *b = self.u8(at + i as u32);
+            }
+            for o in (0x78..0x98).step_by(4) {
+                let v = self.u32(at + o as u32);
+                if (base..base + 0x10_0000).contains(&v) {
+                    r[o..o + 4].copy_from_slice(&(v - base).to_le_bytes());
+                }
+            }
+        }
+        (f.dce8, f.dbb0, f.dcf4, f.ddcd, f.e520) = (self.u32(0x64DCE8), self.u8(0x64DBB0), self.u8(0x64DCF4), self.u8(0x64DDCD), self.u8(0x64E520));
+        f.db88 = self.u8(0x64DB88);
+        (f.e340, f.dbb8) = ([self.u8(0x64E340), self.u8(0x64E341)], [self.u8(0x64DBB8), self.u8(0x64DBB9)]);
+        for p in 0..2u32 {
             let b = 0x48C310 + 0x68 * p;
             let (h, w) = (|o: u32| self.u16(o + 2 * p), |o: u32| self.u8(o + p));
             let s = &mut f.sides[p as usize];

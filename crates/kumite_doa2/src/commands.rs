@@ -468,6 +468,18 @@ pub struct Was {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fight {
     pub sides: [Side; 2],
+    /// the CPU players' records 0x3B8288 + 0xF8 side (crate::cpu) and globals: [64DCE8] the parameters' address,
+    /// [64DBB0] / [64DB88] (by the mode's stage count), [64DCF4], [64DDCD], [64E520] the CPU difficulty
+    pub cpu: [crate::cpu::Cpu; 2],
+    pub dce8: u32,
+    pub dbb0: u8,
+    pub db88: u8,
+    pub dcf4: u8,
+    pub ddcd: u8,
+    pub e520: u8,
+    /// [64E340 + side] (1: the CPU's foe ring is emptied at its next reset), [64DBB8 + side]
+    pub e340: [u8; 2],
+    pub dbb8: [u8; 2],
     /// the camera task's main camera (crate::camera) and stage 9's clocks [6530E8] / [653102] (crate::camera::stage_task)
     pub cam: crate::camera::Camera,
     pub x30e8: i32,

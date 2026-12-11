@@ -66,19 +66,27 @@ pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// A frame of the input task for both sides of `f` (fighter tables `d` by side). The facing [64DCA8], [64DCA0] and
 /// [64DCB0] (0x202A28, from the positions) must already be this frame's.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
-    // shortcut: the sides' resets by [64E34D] / [64E358] / [64ED7D] also run 0x203F10 (the CPU's state), and
-    // [64EE28] / 0x203758 is the tag battles'; port with the round flow / the CPU / tag
+    // the sides' resets by [64E34D] / [64E358] (the queue, then the CPU's record 0x203F10 unless [64EF60] /
+    // [64DB90]) and [64ED7D] (both records). shortcut: [64EE28] / 0x203758 is the tag battles'; port with tag
     if f.e34d != 0 || f.e358 != 0 {
         for side in 0..2 {
             if (f.e358 | f.e34d) & (side as u8 + 1) != 0 {
                 clear(f, side);
+                if f.ef60 == 0 && f.db90 == 0 {
+                    crate::cpu::reset(f, d, c, side);
+                }
             }
         }
         f.e358 = 0;
     }
+    if f.ed7d != 0 {
+        for side in 0..2 {
+            crate::cpu::reset(f, d, c, side);
+        }
+    }
     f.ed7d = 0;
-    start(f);
-    // shortcut: [64E2E2]'s CPU levels ([64DBB0], [64DB88], [64DCE8] from 0x3B8AB0) are the CPU's; port with it
+    start(f, d, c);
+    crate::cpu::params(f, c);
     for side in 0..2 {
         let s = f.sides[side];
         if (s.state == 4 || s.state == 6) && s.next != NONE {
@@ -106,10 +114,14 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
         f.sides[side].gda0 = 0;
         f.action = NONE;
         let s = f.sides[side];
-        // shortcut: [64EF60] / [64DB90] run 0x203688 instead, the CPU (+0 != 1) 0x2040C8 / 0x20CD68 and the demo
-        // ([64E2E2] 7 / 0xB) 0x372288; port with them
-        if f.ef60 == 0 && f.db90 == 0 && (f.e4e1 < 2 || (f.e4e1 == 2 && usize::from(f.e4e4) == side)) && s.b0 == 1 {
-            chooser::choose(f, d, c, side);
+        // shortcut: [64EF60] / [64DB90] run 0x203688 instead, phase 0's CPU 0x20CD68 and the demo ([64E2E2] 7 / 0xB)
+        // 0x372288; port with them
+        if f.ef60 == 0 && f.db90 == 0 && (f.e4e1 < 2 || (f.e4e1 == 2 && usize::from(f.e4e4) == side)) {
+            if s.b0 == 1 {
+                chooser::choose(f, d, c, side);
+            } else if f.e2e2 != 7 && f.e2e2 != 0xB && f.e4e1 != 0 {
+                crate::cpu::choose(f, d, c, side);
+            }
         }
         let s = f.sides[side];
         if (2..=3).contains(&s.state) && 0xC000 < s.gdb0.wrapping_sub(f.e460).wrapping_add(0x6000) {
@@ -158,7 +170,7 @@ fn clear(f: &mut Fight, side: usize) {
 
 /// 0x202830: the fight start's countdowns [64DD7A] and [64DD7B]; when input opens again ([64DD4C] set, [64E4E1] 0)
 /// the free steps end and, a frame later, the queues empty.
-fn start(f: &mut Fight) {
+fn start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     if f.e4dc != f.dd54 && f.e4dc == 1 {
         // shortcut: [64DDD8] / [64DDDC] (story / survival) and 0x372268; port with the modes
         f.dd7a = 0;
@@ -181,10 +193,11 @@ fn start(f: &mut Fight) {
     if a1 >= 0 {
         f.dd7b = a1.wrapping_sub(1);
         if f.dd7b < 0 {
-            // shortcut: 0x203F10 per side and 0x3B8288 + 0xF8 side + 0xF1 = 0 (the CPU's state) are not ported
             for side in 0..2 {
                 clear(f, side);
                 f.sides[side].next = NONE;
+                crate::cpu::reset(f, d, c, side);
+                f.cpu[side].0[0xF1] = 0;
             }
             // 0x20CE48: the rings emptied (the newest 0, the first entry 0, the last one 999 frames old)
             for s in &mut f.sides {

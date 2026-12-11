@@ -1,0 +1,626 @@
+//! The CPU player (SLUS_200.71): per frame of a fight the input task runs 0x2040C8 for a side whose player +0 is 0
+//! (instead of the set chooser 0x20CEF0). It picks the next action itself ([64DC28] -> +0x30; no pad) and keeps a
+//! record 0x3B8288 + 0xF8 side: timers, adaptive weights (4 bytes and their u16 sum at +0x2A / +0x30, 0x20B5A8 /
+//! 0x20B5F0 / 0x20B658), and a ring of the foe's last 16 actions at +0xA8 by +0xE8 (0x20BA20: it learns the
+//! player's habits). Its parameters are 27-byte records of the executable ([64DCE8]); its data is the fighter's bin
+//! [29] (record pointers into it are kept as bin offsets). doa2core RE.md "Session 24".
+
+use crate::chooser::{Common, Fighter};
+use crate::commands::{Fight, Side};
+
+const NONE: u16 = 0xFFFF;
+
+/// A CPU record (0x3B8288 + 0xF8 side), the game's bytes; its pointers (+0x78..+0x94) are offsets in the bin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cpu(pub [u8; 0xF8]);
+
+impl Default for Cpu {
+    fn default() -> Cpu {
+        Cpu([0; 0xF8])
+    }
+}
+
+impl Cpu {
+    fn h(&self, o: usize) -> u16 {
+        u16::from_le_bytes([self.0[o], self.0[o + 1]])
+    }
+    fn set_h(&mut self, o: usize, v: u16) {
+        self.0[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn w(&self, o: usize) -> u32 {
+        u32::from_le_bytes([self.0[o], self.0[o + 1], self.0[o + 2], self.0[o + 3]])
+    }
+
+    /// 0x20B5A8: weights at `o` (4 bytes, their sum u16 at `o` + 4) copied from `src`.
+    fn copy_weights(&mut self, o: usize, src: [u8; 4]) {
+        self.0[o..o + 4].copy_from_slice(&src);
+        self.set_h(o + 4, src.iter().map(|&b| u16::from(b)).sum());
+    }
+
+    /// 0x20B5F0: weight `i` at `o` plus `d`, kept in 0..=255, the sum with it.
+    fn add_weight(&mut self, o: usize, i: usize, d: i8) {
+        let w = self.0[o + i];
+        let v = i32::from(w) + i32::from(d);
+        let sum = self.h(o + 4);
+        if v < 0 {
+            self.set_h(o + 4, sum.wrapping_sub(u16::from(w)));
+            self.0[o + i] = 0;
+        } else if v >= 0x100 {
+            self.set_h(o + 4, sum.wrapping_add(0xFF - u16::from(w)));
+            self.0[o + i] = 0xFF;
+        } else {
+            self.0[o + i] = v as u8;
+            self.set_h(o + 4, sum.wrapping_add(d as i16 as u16));
+        }
+    }
+
+    /// 0x20B658: the four weights at `o` plus `d`, each kept in 1..=255, and their sum.
+    fn add_weights(&mut self, o: usize, d: [i8; 4]) {
+        let mut sum = 0u16;
+        for (i, d) in d.iter().enumerate() {
+            let v = (i16::from(self.0[o + i]) + i16::from(*d)).clamp(1, 0xFF);
+            self.0[o + i] = v as u8;
+            sum = sum.wrapping_add(v as u16);
+        }
+        self.set_h(o + 4, sum);
+    }
+}
+
+/// The CPU step of `side` this frame (0x2040C8; the input task calls it in place of the set chooser).
+pub fn choose(f: &mut Fight, d: [&Fighter; 2], c: &Common, side: usize) {
+    let mut a = Ai { f, d, c, side: side & 1 };
+    a.frame();
+}
+
+/// 0x203F10: the record of `side` set up afresh (the input task's resets; the CPU's start when its character changes).
+pub fn reset(f: &mut Fight, d: [&Fighter; 2], c: &Common, side: usize) {
+    let mut a = Ai { f, d, c, side: side & 1 };
+    a.reset();
+}
+
+/// The input task's choice of the CPU's parameters (0x201834): [64DCE8] a 27-byte record of the table 0x3B8AB0
+/// [[64E520]] by the mode and its stage count [64E4CC] (mode 0: 0x3B8AC8), [64DBB0] / [64DB88] with it.
+pub fn params(f: &mut Fight, c: &Common) {
+    let n = f.e4cc;
+    if f.e2e2 == 0 {
+        (f.dbb0, f.dce8) = (4, 0x3B_8AC8);
+        return;
+    }
+    let (row, b0) = match f.e2e2 {
+        9 | 0xD => (n.wrapping_add(2), n),
+        5 => (n % 10, n % 10),
+        0xA => (n.wrapping_add(2), n.wrapping_add(2)),
+        2 if n >= 5 => (n.wrapping_add(5), n),
+        _ => (n, n),
+    };
+    let t = u32::from_le_bytes(std::array::from_fn(|i| exe(c, 0x3B_8AB0 + 4 * u32::from(f.e520) + i as u32)));
+    (f.db88, f.dbb0, f.dce8) = (row, b0, t.wrapping_add(0x1B * u32::from(row)));
+}
+
+struct Ai<'a> {
+    f: &'a mut Fight,
+    d: [&'a Fighter; 2],
+    c: &'a Common,
+    side: usize,
+}
+
+impl Ai<'_> {
+    fn s(&self) -> Side {
+        self.f.sides[self.side]
+    }
+    fn foe(&self) -> Side {
+        self.f.sides[self.side ^ 1]
+    }
+    fn me(&mut self) -> &mut Side {
+        &mut self.f.sides[self.side]
+    }
+    fn r(&mut self) -> &mut Cpu {
+        &mut self.f.cpu[self.side]
+    }
+    fn rec(&self) -> Cpu {
+        self.f.cpu[self.side]
+    }
+    /// byte `o` of the parameters [64DCE8] (the executable's)
+    fn param(&self, o: u32) -> u8 {
+        exe(self.c, self.f.dce8.wrapping_add(o))
+    }
+    /// byte at bin offset `at` of this side's CPU data (bin [29] on)
+    fn ai(&self, at: u32) -> u8 {
+        let d = self.d[self.side];
+        at.checked_sub(d.ai_base).and_then(|i| d.ai.get(i as usize)).copied().unwrap_or(0)
+    }
+    /// the four weights at bin offset `at`
+    fn ai4(&self, at: u32) -> [u8; 4] {
+        std::array::from_fn(|i| self.ai(at + i as u32))
+    }
+    /// 0x209920: whether a random byte is at most `n` (never for 0)
+    fn chance(&mut self, n: u8) -> bool {
+        n != 0 && (self.f.rand() & 0xFF) as u8 <= n
+    }
+
+    /// the u32 at bin offset `at` (the game's pointers there are bin offsets in the file)
+    fn ai32(&self, at: u32) -> u32 {
+        u32::from_le_bytes(self.ai4(at))
+    }
+
+    /// 0x203F10
+    fn reset(&mut self) {
+        let (dbb0, first) = (self.f.dbb0, self.f.e4dc == 1);
+        let r = self.r();
+        r.0[0x22] = 0xFF;
+        r.set_h(0, 0);
+        (r.0[2], r.0[6]) = (0, 0);
+        r.0[0x10..0x14].fill(0);
+        r.0[0x14..0x19].fill(0);
+        (r.0[0x1A], r.0[0x1C], r.0[0x20], r.0[0x24]) = (0xFF, 0, 0xFF, 0);
+        if first {
+            (r.0[0x28], r.0[0x26], r.0[0xF0], r.0[0x21], r.0[0x23], r.0[0x25], r.0[0x27]) = (0x7F, 0x40, dbb0 << 3, 0, 0, 0x7F, 0x7F);
+        }
+        r.0[0xF2..0xF6].fill(0);
+        let nine = self.d[self.side].ai_nine;
+        let (p78, p7c, p80, p84) = (self.ai32(nine), self.ai32(nine + 0x18), self.ai32(nine + 0x24), self.ai32(nine + 0xC));
+        let (w2a, w30) = (self.ai4(p84 + 0x14), self.ai4(p84 + 0x18));
+        let r = self.r();
+        for (o, v) in [(0x78, p78), (0x7C, p7c), (0x80, p80), (0x84, p84)] {
+            r.0[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        r.copy_weights(0x2A, w2a);
+        r.copy_weights(0x30, w30);
+        for (list, slot) in [(6, 0), (7, 1), (0xB, 2), (0xC, 3)] {
+            self.mask(list, slot);
+        }
+        if self.f.e340[self.side] != 0 {
+            // 0x20B8F8: both sides' foe rings emptied
+            for r in &mut self.f.cpu {
+                for k in 0..16 {
+                    r.set_h(0xA8 + 4 * k, NONE);
+                    r.0[0xAA + 4 * k] = 0;
+                }
+                (r.0[0xEA], r.0[0xE8]) = (0, 0);
+            }
+            // 0x209260
+            self.r().0[0xEC..0xF0].fill(0x19);
+            self.f.e340[self.side] = 0;
+        }
+        self.f.dbb8[self.side] = 0;
+    }
+
+    /// 0x209B80: the bits of list `list`'s 6-byte records (to one with byte 4 == 9) whose byte 5 has the level's bit
+    /// (0x80 >> level), into the u32s +0x88 / +0x8C + 8 `slot`; Ryu's / Hitomi's records' byte 1 also asks for a human
+    /// (-1: +0x62 0xFF) or not (1: +0x62 0), 0 either.
+    fn mask(&mut self, list: u32, slot: usize) {
+        let bit = (0x80u32 >> self.f.e4d5) as u8;
+        let mut p = self.ai32(self.rec().w(0x78) + 4 * list);
+        let s = self.s();
+        let mut m = 0u32;
+        if p != 0 {
+            let mut b = 1u32;
+            // shortcut: at most 64 records (the game reads on to a 9; the lists end well before)
+            for _ in 0..64 {
+                if self.ai(p + 4) == 9 {
+                    break;
+                }
+                if self.ai(p + 5) & bit != 0 {
+                    let ok = if s.chr == 4 || s.chr == 7 {
+                        match self.ai(p + 1) as i8 {
+                            0 => true,
+                            -1 => s.b62 == 0xFF,
+                            1 => s.b62 == 0,
+                            _ => false,
+                        }
+                    } else {
+                        true
+                    };
+                    if ok {
+                        m |= b;
+                    }
+                }
+                p += 6;
+                b = b.wrapping_shl(1);
+            }
+        }
+        let r = self.r();
+        r.0[0x88 + 8 * slot..0x8C + 8 * slot].copy_from_slice(&m.to_le_bytes());
+        r.0[0x8C + 8 * slot..0x90 + 8 * slot].copy_from_slice(&m.to_le_bytes());
+    }
+
+    /// 0x2040C8
+    fn frame(&mut self) {
+        self.f.action = NONE;
+        self.f.ddcd = 0;
+        self.f.dcf4 = 0;
+        self.me().b41 = 0;
+        if self.f.mode == 9 || self.f.e2e2 == 0xD || self.f.e2e2 == 0xF {
+            // shortcut: tag battles' 0x20C190 (and 0x203F10 when it says so) are not ported; port with tag
+            return;
+        }
+        let p84 = self.rec().w(0x84);
+        let s = self.s();
+        if s.state != s.gd30 {
+            self.r().0[0x24] = s.gd30;
+        }
+        if s.state != 7 && s.state != 0 {
+            self.r().0[0xF5] = 0;
+        }
+        self.habits();
+        let s = self.s();
+        if s.action != s.gd40 {
+            if (2..4).contains(&s.state) {
+                let r = self.r();
+                (r.0[0x1C], r.0[0x1E], r.0[0x1F]) = (1, 0, 0);
+            } else if s.state == 4 && s.gd30 == 0x10 {
+                let w = self.ai4(p84 + 0x14);
+                self.r().copy_weights(0x2A, w);
+            }
+        }
+        let foe = self.foe();
+        if (8..10).contains(&foe.state) && foe.g48 == 1 {
+            self.r().0[0x1E] = 1;
+            let w = self.ai4(p84 + 0x14);
+            self.r().copy_weights(0x2A, w);
+        }
+        let s = self.s();
+        if s.state != s.gd30 {
+            let r = self.r();
+            (r.0[0x14], r.0[0x19]) = (0, 0);
+            self.my_state_changed();
+            let s = self.s();
+            if s.gd30 == 0x10 && s.state != 4 {
+                self.r().0[6] = 0;
+            }
+        }
+        self.foe_state_changed();
+        if self.rec().0[6] == 1 {
+            let s = self.s();
+            if (s.state == 4 || s.state == 6) && self.f.dda4 as i16 >= 2 {
+                self.r().0[6] = 0;
+            } else {
+                // shortcut: the decision 0x206A30 is not ported yet
+            }
+        } else {
+            // shortcut: the per-state steps (switch 0x612410: 0x20AF38, 0x20A920, 0x20AD58, 0x205318, 0x205178,
+            // 0x20A198, 0x205468, 0x20A9E0, 0x206608, 0x202ED8, 0x208ED0.., 0x2067E0, 0x208CF0, 0x209838) are not ported yet
+        }
+        // the foe low on health: actions 0x86 / 0x89 are dropped unless the foe is in state 5 with +0x34 1, +0x39 not 2
+        let foe = self.foe();
+        if foe.health < 0x15 && (self.f.action == 0x86 || self.f.action == 0x89) {
+            if !(foe.state == 5 && foe.b34 == 1 && foe.b39 != 2) {
+                self.f.action = NONE;
+                self.r().0[6] = 0;
+            }
+        }
+        if self.f.action != NONE {
+            let a = self.f.action;
+            self.me().next = a;
+        }
+        self.guard_flag();
+    }
+
+    /// The switch 0x612380 on a change of this side's state.
+    fn my_state_changed(&mut self) {
+        let s = self.s();
+        match s.state {
+            0 => {
+                self.r().0[0x16] = 0;
+                self.me().next = NONE;
+                let mut gone = false;
+                if (7..13).contains(&s.gd30) || s.gd30 == 15 {
+                    if self.rec().0[0x18] == 1 && self.chance(self.param(8)) {
+                        self.r().0[0x17] = 1;
+                        gone = true;
+                    }
+                }
+                if !gone && (2..4).contains(&s.gd30) && self.rec().0[0x1F] == 0 {
+                    let d = match self.rec().0[0x1E] {
+                        0 => self.param(0x1A) as i8,
+                        2 => self.param(0x19) as i8,
+                        _ => 0,
+                    };
+                    let i = usize::from(self.rec().0[0x1B] == 1);
+                    self.r().add_weight(0x2A, i, d);
+                    self.r().0[0x1F] = 1;
+                }
+                if self.s().action == 0xA {
+                    self.me().gd48 = 0xA;
+                }
+                self.r().0[0x18] = 0;
+            }
+            2 | 3 | 5 | 0x10 => self.a4_a5(true),
+            6 | 7 => {
+                if (0xA4..0xA6).contains(&self.foe().gd40) {
+                    self.r().0[0x25] = 0x7F;
+                }
+                if s.state == 7 {
+                    if self.f.ef60 == 0 && self.f.db90 == 0 {
+                        self.r().0[6] = 0;
+                    }
+                    self.r().0[0x16] = 0;
+                    self.me().next = NONE;
+                }
+            }
+            8 | 9 => self.hit_taken(),
+            10 => {
+                self.level_mark(2);
+                self.r().add_weights(0x30, [-4, -4, 10, -2]);
+                self.r().0[6] = 0;
+                self.me().next = NONE;
+                if self.rec().0[0xEB] == 1 && self.rec().0[0xF0] as i8 >= 0xB {
+                    let r = self.r();
+                    r.0[0xF0] = r.0[0xF0].wrapping_sub(10);
+                }
+            }
+            11 => {
+                if (0x6A..0x76).contains(&self.foe().gd40) {
+                    self.r().0[0x1E] = 3;
+                    let dl = self.param(0x18) as i8;
+                    let i = usize::from(self.rec().0[0x1D] == 3);
+                    self.r().add_weight(0x2A, i, dl);
+                    self.r().0[0x1F] = 1;
+                } else {
+                    self.level_mark(3);
+                    self.r().add_weights(0x30, [-4, -2, -4, 10]);
+                }
+                self.r().0[6] = 0;
+                self.me().next = NONE;
+            }
+            12 | 15 => {
+                let r = self.r();
+                (r.0[6], r.0[0x16]) = (0, 0);
+                self.me().next = NONE;
+            }
+            13 => self.a4_a5(false),
+            _ => {}
+        }
+    }
+
+    /// States 2 / 3 / 5 / 0x10 (a sidestep's 0xA4 / 0xA5: `clear` 0x18 after) and 0xD (a move 0x40..0x67): on +0x18 a
+    /// chance by parameter 8 sets +0x17.
+    fn a4_a5(&mut self, sidestep: bool) {
+        let a = self.s().action;
+        let hit = if sidestep { (0xA4..0xA6).contains(&a) } else { (0x40..0x68).contains(&a) };
+        if hit && self.rec().0[0x18] == 1 && self.chance(self.param(8)) {
+            self.r().0[0x17] = 1;
+        }
+        if sidestep {
+            self.r().0[0x18] = 0;
+        }
+    }
+
+    /// 0x20B1A8: the kind of the last hit taken (`k`) and its count +0x21 (+ parameter 0xA a repeat; else +0x23 = the
+    /// count / (9 - level), parameter 9 the new count).
+    fn level_mark(&mut self, k: u8) {
+        let (pa, p9) = (self.param(0xA), self.param(9));
+        let level = self.f.e4d5;
+        let r = self.r();
+        if r.0[0x20] == k {
+            r.0[0x21] = (u16::from(r.0[0x21]) + u16::from(pa)).min(0xFF) as u8;
+        } else {
+            r.0[0x22] = r.0[0x20];
+            let n = 9i32 - i32::from(level);
+            r.0[0x23] = if n == 0 { 0 } else { (i32::from(r.0[0x21]) / n) as u8 };
+            r.0[0x20] = k;
+            r.0[0x21] = p9;
+        }
+    }
+
+    /// States 8 / 9 (a hit taken) on their start.
+    fn hit_taken(&mut self) {
+        let foe = self.foe();
+        if foe.b4e == 3 {
+            self.level_mark(1);
+            self.r().add_weights(0x30, [-2, 10, -4, -4]);
+            match foe.b58 {
+                5 => self.r().0[0x28] = (u16::from(self.rec().0[0x28]) + 0x40).min(0xFF) as u8,
+                4 => self.r().0[0x28] = self.rec().0[0x28].saturating_sub(0x40),
+                _ => {}
+            }
+        } else {
+            self.level_mark(0);
+            self.r().add_weights(0x30, [10, -2, -4, -4]);
+            match foe.b58 {
+                3 => self.r().0[0x27] = (u16::from(self.rec().0[0x27]) + 0x40).min(0xFF) as u8,
+                2 => self.r().0[0x27] = self.rec().0[0x27].saturating_sub(0x40),
+                _ => {}
+            }
+        }
+        let foe = self.foe();
+        if (0xA4..0xA6).contains(&foe.gd40) {
+            let v = self.rec().0[0x25];
+            self.r().0[0x25] = if foe.b4e == 3 { v.saturating_sub(0x20) } else { (u16::from(v) + 0x20).min(0xFF) as u8 };
+        }
+        let v = self.rec().0[0x26];
+        self.r().0[0x26] = if self.foe().state == 2 { (u16::from(v) + 0x30).min(0xFF) as u8 } else { v.saturating_sub(0xC) };
+        let s = self.s();
+        if (2..4).contains(&s.gd30) || s.gd30 == 5 || s.gd30 == 0x10 {
+            self.r().0[0x18] = 1;
+        }
+        let r = self.r();
+        (r.0[6], r.0[0xF3], r.0[0xF2]) = (0, 0, 0);
+        self.me().next = NONE;
+        let s = self.s();
+        let nine = s.gd30 == 8 && s.state == 9;
+        if nine {
+            let n = self.f.dbb0.wrapping_add(self.rec().0[0xF0]).wrapping_add(1);
+            self.r().0[0xF0] = n;
+        }
+        if self.rec().0[0xEB] != 0 || nine {
+            // shortcut: 0x209278 (6 / 9) is not ported yet
+            self.r().0[0xEB] = 0;
+        }
+    }
+
+    /// The switch 0x6123D0 on a change of the foe's state (below 0xE).
+    fn foe_state_changed(&mut self) {
+        let foe = self.foe();
+        if foe.state == foe.gd30 {
+            return;
+        }
+        let p84 = self.rec().w(0x84);
+        match foe.state {
+            0 => self.r().0[0x15] = 0,
+            7 => self.r().0[0x1E] = 2,
+            8..=0xB => {
+                let w = self.ai4(p84 + 0x18);
+                self.r().copy_weights(0x30, w);
+            }
+            0xC => {
+                let r = self.r();
+                (r.0[0x1C], r.0[6]) = (0, 0);
+            }
+            0xD => {
+                if (0x40..0x68).contains(&foe.action) {
+                    self.r().0[6] = 0;
+                }
+            }
+            5 => {
+                // shortcut: 0x204A30 (the foe thrown: 0x20C770 by a chance from the level and the foe's health) is not
+                // ported yet
+            }
+            _ => {}
+        }
+    }
+
+    /// 0x20BA20: the foe's habits, its actions as they start into the ring +0xA8 (while +0xE9: set by the foe's
+    /// [64DC48] 1, its first frame).
+    fn habits(&mut self) {
+        let foe = self.foe();
+        if foe.g48 == 1 {
+            self.r().0[0xE9] = 1;
+        }
+        if self.rec().0[0xE9] != 1 {
+            return;
+        }
+        match foe.state {
+            0 => {
+                if foe.g48 != 0xA {
+                    return;
+                }
+                let e8 = usize::from(self.rec().0[0xE8]);
+                if self.rec().h(0xA8 + 4 * (e8.wrapping_sub(1) & 0xF)) == 0 || self.s().state == 0xA {
+                    self.r().0[0xE9] = 0;
+                    return;
+                }
+                self.push(0, foe.b34);
+            }
+            1 => {
+                if foe.g48 == 0xA && (0xA0..0xA4).contains(&foe.action) {
+                    self.push(foe.action - 0xA, foe.b34);
+                }
+            }
+            2 | 3 => {
+                if (1..3).contains(&foe.b39) && (foe.next != NONE || foe.b4b == 0) {
+                    if foe.gd30 == 0xA {
+                        self.repeat();
+                    }
+                    let foe = self.foe();
+                    self.push(foe.action, foe.b34);
+                }
+            }
+            5 | 0x10 => {
+                if foe.b39 != foe.gd38 && foe.b39 == 1 {
+                    self.push(foe.action, foe.b34);
+                }
+            }
+            8..=0xB => {
+                if foe.state != foe.gd30 {
+                    self.push(NONE, foe.b34);
+                }
+            }
+            0xD => {
+                if foe.g48 == 0xA && !(0x40..0x68).contains(&foe.action) {
+                    self.push(foe.action, foe.b34);
+                }
+            }
+            4 | 6 | 7 | 0xC | 0xE | 0xF => self.r().0[0xE9] = 0,
+            _ => {}
+        }
+    }
+
+    /// 0x20B960: an entry into the foe ring.
+    fn push(&mut self, a: u16, b34: u8) {
+        let r = self.r();
+        let i = usize::from(r.0[0xE8] & 0xF);
+        r.set_h(0xA8 + 4 * i, a);
+        r.0[0xAA + 4 * i] = b34;
+        r.0[0xE8] = (r.0[0xE8].wrapping_add(1)) & 0xF;
+        (r.0[0xE9], r.0[0xEA]) = (0, 0);
+    }
+
+    /// 0x20B9B0: the ring's last entry again.
+    fn repeat(&mut self) {
+        let r = self.r();
+        let i = usize::from(r.0[0xE8] & 0xF);
+        let j = (i.wrapping_sub(1)) & 0xF;
+        let (a, b) = (r.h(0xA8 + 4 * j), r.0[0xAA + 4 * j]);
+        r.set_h(0xA8 + 4 * i, a);
+        r.0[0xAA + 4 * i] = b;
+        r.0[0xE8] = (r.0[0xE8].wrapping_add(1)) & 0xF;
+        (r.0[0xE9], r.0[0xEA]) = (0, 0);
+    }
+
+    /// 0x20C530: the guard this frame (+0x41: 1 standing, 2 crouching) from the action and the next, as the human's
+    /// 0x20FBA8.
+    fn guard_flag(&mut self) {
+        let s = self.s();
+        if s.ga0 != 0 || s.state != 0 {
+            return;
+        }
+        let a = s.action;
+        let mut g = None;
+        if a == 2 || a == 0xC6 || (a == 0xC8 && s.g48 >= 8) || (s.chr == 7 && a == 0xF0 && s.g48 >= 6) {
+            g = Some(1);
+        } else if a == 0xC || a == 0xC7 || (a == 0xC9 && s.g48 >= 8) || (s.chr == 7 && a == 0xF1 && s.g48 != 0) {
+            g = Some(2);
+        }
+        if s.next == 2 || s.next == 0xC6 {
+            g = Some(1);
+        } else if s.next == 0xC || s.next == 0xC7 {
+            g = Some(2);
+        }
+        if let Some(g) = g {
+            self.me().b41 = g;
+        }
+        if !(0x15..0x25).contains(&a) {
+            return;
+        }
+        let g = if a == 0x1E || a == 0x16 {
+            1
+        } else if i32::from(s.b3a) != i32::from(self.f.e45a ^ self.side as u8 ^ s.x2e78) {
+            match a {
+                0x1F | 0x17 | 0x24 | 0x1C => 2,
+                0x23 | 0x1B => 1,
+                _ => return,
+            }
+        } else {
+            match a {
+                0x20 | 0x18 | 0x23 | 0x1B => 2,
+                0x24 | 0x1C => 1,
+                _ => return,
+            }
+        };
+        self.me().b41 = g;
+    }
+}
+
+/// Byte `a` of the executable's data the CPU reads (Common::cpu's blocks; 0 outside them).
+fn exe(c: &Common, a: u32) -> u8 {
+    c.cpu.iter().find_map(|(at, b)| a.checked_sub(*at).and_then(|i| b.get(i as usize)).copied()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cpu;
+
+    #[test]
+    fn weights_clamp_as_the_game() {
+        let mut r = Cpu::default();
+        r.copy_weights(0x30, [1, 250, 0, 10]);
+        assert_eq!(r.h(0x34), 261);
+        r.add_weight(0x30, 1, 10);
+        assert_eq!((r.0[0x31], r.h(0x34)), (255, 266));
+        r.add_weight(0x30, 0, -5);
+        assert_eq!((r.0[0x30], r.h(0x34)), (0, 265));
+        r.add_weights(0x30, [-4, 10, 0, -20]);
+        assert_eq!((&r.0[0x30..0x34], r.h(0x34)), (&[1u8, 255, 1, 1][..], 258));
+    }
+}

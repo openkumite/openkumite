@@ -7,6 +7,7 @@ pub mod camera;
 pub mod chains;
 pub mod chooser;
 pub mod commands;
+pub mod cpu;
 pub mod face;
 pub mod ground;
 pub mod input;
