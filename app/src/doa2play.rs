@@ -46,6 +46,13 @@ impl Choices {
         let list = |k: &str| -> Vec<String> { m[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
         let (fighters, stages) = (list("fighters"), list("stages"));
         let costumes = ROSTER.iter().map(|r| fighters.iter().filter_map(|id| id.strip_prefix(r.1)?.parse().ok()).collect()).collect();
+        // (only the stages whose ground reads: stage25's does not yet)
+        let index: Value = serde_json::from_slice(&kumite_fs::read(&root.join("stage_data/index.json"))?).context("stage_data/index.json: not JSON")?;
+        let reads = |st: &String| -> Option<()> {
+            let data = kumite_fs::read(&root.join("stage_data").join(index[st.as_str()]["file"].as_str()?)).ok()?;
+            Ground::new(&index[st.as_str()]["ground"][0], &data).map(|_| ())
+        };
+        let stages: Vec<String> = stages.into_iter().filter(|st| reads(st).is_some()).collect();
         anyhow::ensure!(!stages.is_empty(), "the Dead or Alive 2 pack has no stages");
         Ok(Choices { costumes, stages })
     }

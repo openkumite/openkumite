@@ -11321,7 +11321,7 @@ pub fn main() -> Result<()> {
                 let out = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).context("--ee needs --shot FILE.png")?;
                 return doa2front::shot(&game_root, &args, Path::new(out));
             }
-            if batch || has("--video") {
+            if batch || has("--video") || has("--frames") {
                 return doa2play::headless(&game_root, &args);
             }
             #[cfg(not(target_os = "android"))]
