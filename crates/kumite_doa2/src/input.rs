@@ -179,10 +179,16 @@ fn start(f: &mut Fight) {
     if a1 >= 0 {
         f.dd7b = a1.wrapping_sub(1);
         if f.dd7b < 0 {
-            // shortcut: then 0x203F10 per side, 0x3B8288 + 0xF8 side + 0xF1 = 0 and 0x20CE48 (the CPU's); port with it
+            // shortcut: 0x203F10 per side and 0x3B8288 + 0xF8 side + 0xF1 = 0 (the CPU's state) are not ported
             for side in 0..2 {
                 clear(f, side);
                 f.sides[side].next = NONE;
+            }
+            // 0x20CE48: the rings emptied (the newest 0, the first entry 0, the last one 999 frames old)
+            for s in &mut f.sides {
+                s.ring.newest = 0;
+                s.ring.at[0] = Default::default();
+                s.ring.at[15] = crate::commands::Input { frames: 999, ..Default::default() };
             }
         }
     }

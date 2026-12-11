@@ -5,7 +5,7 @@
 //! are commands::Side's.
 
 use crate::chooser::{Common, Fighter};
-use crate::commands::{Fight, Side, Was, NONE};
+use crate::commands::{Fight, Hit, Side, Was, NONE};
 use crate::vmath::{atan2, cos16, sin16};
 
 mod hits;
@@ -977,6 +977,17 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
 /// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
 pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    if f.e4e1 == 0 {
+        // 0x2C7A64 (a round's start): 0x2C8638, the move start, no +0x54, [64FD04] 0xFF, the copies
+        round_start(f, d, c);
+        move_start(f, d, c);
+        for s in &mut f.sides {
+            s.b54 = 0;
+        }
+        f.fd04 = 0xFF;
+        copies_end(f);
+        return;
+    }
     if f.e4e1 == 3 {
         // 0x2C7BF0 (the replay): no next actions, [64FD05], then the per player copies
         for s in &mut f.sides {
@@ -1015,6 +1026,90 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     }
     f.fd05 = f.e4e0;
     copies_end(f);
+}
+
+/// 0x2C8638 (the fight logic in a round's start, a state machine on [652EB3]): 3 (the thread's start) both sides
+/// action 0 and the reset; 0 both sides action 0 (0xA6 on [64E4DC] 1 but in the intro / [64EF60] / [64E35A] / [64E4E0]
+/// 4), the reset, [64E32D] by the stage (0x2B6B80), 1; then (1) the moves ended (0x2C85D0) until both stand: 2; (2) the
+/// fight frame without the hits. shortcut: [64E308] (the intro: 0x2C7060 / 0x2C7200), the pads' vibration 0x2CF718
+/// (0x5B1E00) and in the modes 9 / 0xB / 0xD / 0xF [4898F0] are not ported; 0x2B5A50 / 0x2B4D68 as in `fight`.
+fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    let mut a = Ac { f, d, c };
+    match a.f.x2eb3 {
+        3 => {
+            a.f.x2eb3 = 0;
+            a.set_action(0, 0, 0);
+            a.set_action(0, 1, 0);
+            reset(a.f);
+            (a.f.e313, a.f.e32d) = (0, 0);
+        }
+        0 => {
+            a.f.x2eb3 = 1;
+            let f = &a.f;
+            let k = if f.ef60 != 1 && f.e35a == 0 && f.e308 == 0 && f.e4e0 != 4 && f.e4dc == 1 { 0xA6 } else { 0 };
+            a.set_action(k, 0, 0);
+            a.set_action(k, 1, 0);
+            reset(a.f);
+            a.f.e32d = if matches!(a.f.e2e0, 5 | 0x13 | 0x15 | 0x28) { a.f.e313 } else { 0 };
+        }
+        _ => {}
+    }
+    if a.f.x2eb3 == 2 {
+        drop(a);
+        Ac { f: &mut *f, d, c }.places();
+        Ac { f: &mut *f, d, c }.face_foes();
+        Ac { f: &mut *f, d, c }.take_damage();
+        clear_flags(f);
+        copies(f, d, c);
+        frame(f, d, c);
+        return;
+    }
+    for p in 0..2 {
+        if a.f.sides[p].b3b == 1 {
+            a.move_end(p);
+        }
+    }
+    let [s, t] = a.f.sides;
+    if s.state == 0 && s.action == 0 && t.state == 0 && t.action == 0 {
+        a.f.x2eb3 = 2;
+    }
+    for s in &mut a.f.sides {
+        s.next = NONE;
+    }
+}
+
+/// 0x2C7D08: a round's reset of the players' fight flags (and 0x2BD758's, 0x2C61C8's), the reaction set up and the
+/// copies a frame and two before taken from the players. shortcut: the fields commands::Side does not hold are left out.
+fn reset(f: &mut Fight) {
+    for p in 0..2 {
+        let foe = f.sides[p ^ 1].b61;
+        let s = &mut f.sides[p];
+        (s.fb60, s.fa98, s.faa0, s.fc98, s.faf0, s.faf8, s.fb00, s.fb08, s.x2ea8, s.fb28) = (0, 0, 0, 1, 0, 0.0, 0, 0, 0, 0);
+        (s.fb30, s.fb38, s.fb40, s.fb48, s.fb50, s.fb58, s.sc.fb10, s.fb18, s.fb20, s.fb61) = (0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0);
+        (s.fac0, s.fac8, s.fb68, s.fb70, s.fb78, s.fa90, s.fad0, s.fae0, s.fae8, s.x2ec0, s.x2eb0) = (0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
+        (s.faa8, s.b50, s.b3d, s.b64, s.x750, s.x2eb8, s.fab0, s.fab8, s.x2ec8, s.x2ed0, s.x2ed8, s.x2ee0) = (0, 0, 0, 0, [0.0; 3], 0, 0, 0, 0, 0, 0, 0);
+        (s.fb80, s.fb88, s.fb90, s.fb98, s.fba0, s.fba8, s.fbb0, s.fbb8, s.fbc8, s.fbd0, s.fbd8, s.fbe0, s.fbe8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (s.fc88, s.fbf0, s.fbf8, s.fc00, s.fc08, s.fc10, s.fc18, s.fc28, s.fc40, s.fc50, s.fc58, s.fc60, s.fc68) = (-1, 0, foe, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0);
+        (s.fc78, s.fc90, s.fca0, s.fca8, s.sc.fcb0, s.fcc0, s.fcc8, s.fcd0, s.fcd8, s.fce0) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        s.hit = Hit { b14: s.b14, action: s.action, next: s.next, b32: s.b32, state: s.state, b36: s.b36, b3a: s.b3a, b3c: s.b3c, b45: s.b45, b46: s.b46, b4b: s.b4b };
+        s.was = Was { b34: s.b34, b3b: s.b3b, b46: s.b46, b4b: s.b4b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
+        s.was2 = s.was;
+        // 0x2BD758, 0x2C61C8
+        (s.fa80, s.x2e70, s.x2e78, s.x2e80, s.x2e88, s.x2e90, s.x2e98, s.x2ea0) = (0, 0, 0, 0, 0, 0, 0, 0);
+        (s.fd00, s.fcf0) = (NONE, 0);
+    }
+    (f.fbea, f.x2eb2, f.e312, f.fbba, f.fbca, f.e51, f.fca2, f.fc80) = (-1, 0, 0, 0, -1, [0; 6], 0, 0);
+    (f.fd04, f.fd05, f.fd06) = (0, 0, 0);
+}
+
+/// 0x29D6D8: the physics reset: [64E314] 1.0, per player (0x29D500) its walk records 0x532640, its speeds, places,
+/// flights and slides 0. shortcut: the fields commands::Side does not hold are left out.
+pub fn reset_physics(f: &mut Fight) {
+    f.e314 = 1.0;
+    for s in &mut f.sides {
+        (s.moved, s.f4f0, s.vel, s.f468, s.f490, s.x2e28, s.f4d8, s.f4e0, s.f4e8, s.f4f8) = ([0.0; 2], 0x532640, [0.0; 3], 0, 0.0, 0, 0, 0.0, 0, 0);
+        (s.kept, s.flown, s.place) = ([0.0; 3], [0.0; 3], [[0.0; 3]; 2]);
+    }
 }
 
 /// 0x2C7C68: per player the frame's copies at the fight logic's end.

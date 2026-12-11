@@ -773,9 +773,13 @@ pub(crate) fn word(d: [&Fighter; 2], c: &Common, at: At, k: u16) -> i16 {
 /// 0x29B880 (the motion task's prep, 0x29B7E8, unless [64E452]): both players' sound queues emptied (the sound task
 /// played them the frame before).
 pub fn reset_sounds(f: &mut Fight) {
-    if f.e452 != 0 {
-        return;
+    if f.e452 == 0 {
+        empty_sounds(f);
     }
+}
+
+/// 0x29B880: both players' sound queues emptied.
+pub(crate) fn empty_sounds(f: &mut Fight) {
     for s in &mut f.sides {
         let c = &mut s.sc;
         (c.sn, c.s4, c.sounds, c.s20, c.s22, c.s24) = (0, 0, [0xFFFF; 4], 0xFFFF, 0, 0xFF);

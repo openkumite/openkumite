@@ -50,9 +50,17 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
         action::walks(f, d, c);
         action::slides(f, d, c);
         action::airborne(f, d, c, g);
+    } else if f.e4e1 == 0 && f.f4a8 != 0 {
+        // phase 0 (0x29D4A4): its first frame resets the physics (0x29D6D8), then without the slides
+        action::reset_physics(f);
+    } else if f.e4e1 == 0 {
+        action::walks(f, d, c);
+        action::airborne(f, d, c, g);
     }
+    f.f4a8 = f.e4e1;
     // shortcut: 0x2A1060 / 0x2A1930 are not ported
-    // shortcut: of the motion task's prep 0x29A7F0 only the replay (0x29B4C0) and the look targets (0x295BB8)
+    // the motion task's prep 0x29A7F0: the round start's reset, the replay (0x29B4C0), the look targets (0x295BB8)
+    motion::prep(f, c);
     replay::prep(f);
     skeleton::targets(f);
     if f.e4e1 == 3 {

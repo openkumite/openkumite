@@ -156,6 +156,24 @@ fn start(f: &mut Fight) {
     (r.time_was, r.int_was) = (0.0, 0xFFFF);
 }
 
+/// 0x29B430 (a round's start): the ring's size by the mode (0xA3D in 0xE / 0x11, 0x750 in 0xF / 0x12, else 300),
+/// emptied unless [64E4DF] 3, [652E26] 0xFF, not wrapped, the flags and the sound queues cleared. shortcut: [64F424],
+/// [64F414], [64F40C] and [64F420] are not held.
+pub(crate) fn reset(f: &mut Fight) {
+    let r = &mut f.replay;
+    if f.e4df != 3 {
+        (r.newest, r.oldest) = (0, 0);
+    }
+    r.size = match f.e2e2 {
+        0xE | 0x11 => 0xA3D,
+        0xF | 0x12 => 0x750,
+        _ => 0x12C,
+    };
+    (r.phase_was, r.wrapped) = (0xFF, 0);
+    clear(r);
+    crate::script::empty_sounds(f);
+}
+
 /// 0x29B868: the playback's flags cleared.
 fn clear(r: &mut Replay) {
     (r.f400, r.f3fc, r.f3fd, r.f3fe, r.f3ff) = (0, 0, 0, 0, 0);

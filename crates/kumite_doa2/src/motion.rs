@@ -9,6 +9,59 @@ use crate::mot::{self, Mot, Pose};
 use crate::script::{self, At};
 use crate::vmath::{atan2, cos16, euler_turned, sin16, Mat};
 
+/// 0x29A7F0's round start: [64F0D0] 1 after a frame of a fight phase; in a round's start ([64E4E1] 0, or 5, or
+/// [64F0D0] 2) with it set the motions, scripts and looks reset (0x295158) and [64F0D0] / [64F0D1] 0. shortcut: 0x29AE58
+/// and [64F0FC] (the intros' looks: 0x29AF18 in place of 0x295158), the costume change 0x295618 and [64F3F4]'s 0x23BC68
+/// (the win's effect) are not ported.
+pub fn prep(f: &mut Fight, c: &Common) {
+    if f.f0d0 != 2 && !matches!(f.e4e1, 0 | 5) {
+        f.f0d0 = 1;
+    } else if f.f0d0 != 0 {
+        reset(f, c);
+        (f.f0d0, f.f0d1) = (0, 0);
+    }
+}
+
+/// 0x295158: per player the script's, motion's and look's state reset, [64F314] 0, [64E440] 1, the effects (0x23BC60)
+/// and the replay ring (0x29B430). shortcut: 0x23F550 (0x4898F0) and [48B0F0] (by [64E4B8] / [64E4BC]) are not held.
+fn reset(f: &mut Fight, c: &Common) {
+    f.f314 = 0;
+    for p in 0..2 {
+        let s = &mut f.sides[p];
+        let height = c.head.get(usize::from(s.chr)).map_or(0.0, |h| h.k);
+        (s.f0f0, s.f0e8) = (0, 0);
+        let k = &mut s.sk;
+        (k.mirror, k.nudged, k.yaw, k.kept_yaw, k.f118) = (0, 0, 0, 0, 0);
+        for v in [&mut k.fwd, &mut k.up] {
+            v[..3].fill(0.0);
+        }
+        let sc = &mut s.sc;
+        sc.e440 = 1;
+        (sc.f100, sc.f128, sc.f108, sc.f288, sc.f2f0, sc.f318, sc.f160, sc.f2c0, sc.f2b0, sc.f138, sc.f2d8, sc.f2b8, sc.f2f8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (sc.f338, sc.f380, sc.f320, sc.f130, sc.f0d8, sc.f340, sc.f330, sc.f2a0, sc.f1a8, sc.f298, sc.f328, sc.f310) = (0, 0, 1.0, 1, 0, 0, 0, 0.0, 0, 5, 0, 0);
+        (sc.f2c8, sc.f290, sc.f2d0, sc.f280, sc.f268, sc.f270, sc.f278, sc.f258, sc.f250, sc.f240, sc.f220, sc.f1d0) = (1.0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0);
+        (sc.f260, sc.f248, sc.f210, sc.f1e0, sc.f1e8, sc.f1f0, sc.f1a0, sc.f200, sc.f208, sc.f218) = (0, 0, 1, 0.0, 0, 0, 0, 0xFFFF, -1, 0);
+        (sc.f300, sc.f1c8, sc.f1c0, sc.f398, sc.f3a0) = ([0; 2], 0, 0, 0, 0);
+        // 0x2959B8: the look (with [64F0FC] 0 its angles 0..5 too), its height the character's
+        let l = &mut s.sk.look;
+        l.ang = [0; 10];
+        (l.target, l.dist, l.height, l.on, l.pc, l.src, l.h4c, l.kind, l.side, l.held) = ([0.0; 3], 0.0, height, false, None, [(0, None); 2], 0, -1, 0, 0);
+        // 0x2958C8: the motion's pose buffers
+        let sc = &mut s.sc;
+        (sc.f2e8, sc.f2e0, sc.f178, sc.e590, sc.f0f8, sc.f110, sc.f308) = (0xFF, 0xFF, 0, 0, 0, 0, 0);
+        s.sk.f118 = 0;
+        (s.mp.cur, s.mp.slots) = (0, [0, 1, 2]);
+        for q in &mut s.mp.poses {
+            q.frame = -1;
+        }
+    }
+    // 0x23BC60: the effects' slots
+    for e in &mut f.effects {
+        (e.on, e.kind, e.start) = (0, 0, 0);
+    }
+    crate::replay::reset(f);
+}
+
 /// 0x28D820: player `p`'s move (+0x2C) starts: the motion clock restarts, 0x28E800 points the script at the move's,
 /// and the frames the move's start is drawn out over (slow frames [64F1A0 + 2p], counted by the mode [64F318 + p])
 /// by the move, the action and the action before.

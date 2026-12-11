@@ -607,6 +607,12 @@ pub struct Fight {
     pub ef62: u8,
     pub e35b: u8,
     pub e308: u8,
+    /// [64E35A] (the round start's first action: 0xA6 only without it, 0x2C8638)
+    pub e35a: u8,
+    /// [64F0D0] (1 after a fight frame's motion prep: the next round's start resets the motions, 0x29A7F0), [64F4A8]
+    /// the phase [64E4E1] the physics task ran in last (0x29D428)
+    pub f0d0: u8,
+    pub f4a8: u8,
     pub f0d1: i8,
     pub ee3b: u8,
     pub x4f1b90: [[f32; 3]; 2],
