@@ -294,7 +294,11 @@ pub struct Targets {
 /// The VU's float ops round toward zero: `x` (exact in f64) chopped to f32.
 fn chop(x: f64) -> f32 {
     let r = x as f32;
-    if f64::from(r).abs() > x.abs() { f32::from_bits(r.to_bits() - 1) } else { r }
+    if f64::from(r).abs() > x.abs() {
+        f32::from_bits(r.to_bits() - 1)
+    } else {
+        r
+    }
 }
 
 impl Targets {

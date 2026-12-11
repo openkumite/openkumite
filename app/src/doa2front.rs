@@ -48,6 +48,35 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel, Vec
     models
 }
 
+/// A costume's face targets (`<id>.face.json` beside its glb; none in packs before them) and the parts of `body` they
+/// move.
+pub(crate) fn face_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (kumite_doa2::face::Targets, Vec<usize>) {
+    let v = kumite_fs::read(&glb.with_extension("face.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let t = kumite_doa2::face::Targets::from_json(&v.unwrap_or_default());
+    let moved: std::collections::BTreeSet<u32> = t.moved().filter_map(|v| u32::try_from(v).ok()).collect();
+    let parts = body.iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
+    (t, parts)
+}
+
+/// The costume's face drawn with the weights of `faces`: its parts' vertices placed by the targets.
+pub(crate) fn face(r: &Renderer, ch: &Character, body: &[(bool, SkinnedModel, Vec<u32>)], (targets, parts): &(kumite_doa2::face::Targets, Vec<usize>), faces: &[kumite_doa2::face::Morph; 2]) {
+    if parts.is_empty() {
+        return;
+    }
+    let mut pos: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.pos).collect();
+    targets.apply(faces, &mut pos);
+    for (_, m, of) in parts.iter().filter_map(|&i| body.get(i)) {
+        let v: Vec<SkinVertex> = of
+            .iter()
+            .filter_map(|&i| {
+                let v = ch.vertices.get(i as usize)?;
+                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look })
+            })
+            .collect();
+        r.update_vertices(m, 0, &v);
+    }
+}
+
 /// The lights the fighters are drawn with (kumite_doa2::light) as the renderer's: light 0 the key, 1 and 2 the others,
 /// each towards the light.
 pub(crate) fn fighter_light(l: &kumite_doa2::light::Lights) -> kumite_render::StageLight {
@@ -298,6 +327,23 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let skin = chars[k].skin_matrices(&poses[k], places[k]);
         for (_, m, _) in &bodies[k] {
             r.update_bones(m, &skin);
+        }
+    }
+    // the faces' weights of the dump's line (its "faces": per player channel 0's and 2's 24 weights; none: at rest)
+    if let Some((file, k)) = arg(args, "--ee").as_deref().and_then(|s| s.rsplit_once(':')) {
+        let text = kumite_fs::read(Path::new(file))?;
+        let line = k.parse().ok().and_then(|k: usize| text.split(|&b| b == b'\n').nth(k));
+        let f: serde_json::Value = line.and_then(|l| serde_json::from_slice(l).ok()).unwrap_or_default();
+        for k in 0..2 {
+            let mut m = [kumite_doa2::face::Morph::default(); 2];
+            for (c, m) in m.iter_mut().enumerate() {
+                for (i, w) in m.weights.iter_mut().enumerate() {
+                    if let Some(x) = f["faces"][k][c][i].as_f64() {
+                        *w = x as f32;
+                    }
+                }
+            }
+            face(&r, &chars[k], &bodies[k], &face_of(&setup.fighters[k], &bodies[k]), &m);
         }
     }
     // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the

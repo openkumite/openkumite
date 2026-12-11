@@ -442,3 +442,28 @@ fn the_faces_are_the_games() {
     }
     assert!(wrong.is_empty(), "{} frames not the game's faces, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
+
+/// The face morph (kumite_doa2::face::Targets::local) as the game's VU0 program leaves it in memory
+/// (face_vs_m4.json: PCSX2 save states of a VERSUS fight, Kasumi kas07 vs Hayabusa ryu00, at a hit, a shout and a win
+/// pose): per player and face channel ours from the same weights equal the game's face buffer bit for bit (y's bit 0
+/// aside: the game keeps its part's own there, 0x2365E4).
+#[test]
+fn the_face_morphs_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("face_vs_m4.json")).unwrap();
+    for e in fx["faces"].as_array().unwrap() {
+        let id = e["costume"].as_str().unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(root.join(format!("models/char/{id}.face.json"))).unwrap()).unwrap();
+        let t = kumite_doa2::face::Targets::from_json(&v);
+        let mut m = kumite_doa2::face::Morph::default();
+        for (w, b) in m.weights.iter_mut().zip(e["weights"].as_array().unwrap()) {
+            *w = f32::from_bits(b.as_u64().unwrap() as u32);
+        }
+        let ours = t.local(usize::from(e["channel"].as_u64() == Some(2)), &m);
+        assert_eq!(ours.len() as u64, e["vertices"].as_u64().unwrap(), "{id}: the vertices");
+        let bytes: Vec<u8> = ours.iter().flat_map(|v| [v[0].to_bits(), v[1].to_bits() & !1, v[2].to_bits()]).flat_map(u32::to_le_bytes).collect();
+        let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        assert_eq!(format!("{h:016x}"), e["hash"].as_str().unwrap(), "state {} player {} channel {}: not the game's face", e["state"], e["player"], e["channel"]);
+    }
+}

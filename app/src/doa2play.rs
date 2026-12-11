@@ -16,7 +16,7 @@ use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::commands::Fight;
 use kumite_doa2::ground::Ground;
 use kumite_game::sound::{Sound, Track};
-use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel};
+use kumite_render::{Camera, Renderer, SkinnedModel};
 use serde_json::Value;
 use std::path::Path;
 
@@ -229,13 +229,7 @@ impl Bout {
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
-        let faces = [0, 1].map(|k| {
-            let v = kumite_fs::read(&setup.fighters[k].with_extension("face.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            let t = kumite_doa2::face::Targets::from_json(&v.unwrap_or_default());
-            let moved: std::collections::BTreeSet<u32> = t.moved().filter_map(|v| u32::try_from(v).ok()).collect();
-            let parts = bodies[k].iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
-            (t, parts)
-        });
+        let faces = [0, 1].map(|k| crate::doa2front::face_of(&setup.fighters[k], &bodies[k]));
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
         let storm = kumite_doa2::stage::StormTables::from_json(&st["storm"]).unwrap_or_default();
@@ -334,21 +328,9 @@ impl Bout {
             }
             // the face's vertices moved by its weights when they change (0x238D70: the channel's +0x130)
             let weights = self.f.faces[k].map(|m| m.weights);
-            let (targets, parts) = &self.faces[k];
-            if weights != self.faces_shown[k] && !parts.is_empty() {
+            if weights != self.faces_shown[k] {
                 self.faces_shown[k] = weights;
-                let mut pos: Vec<[f32; 3]> = self.chars[k].vertices.iter().map(|v| v.pos).collect();
-                targets.apply(&self.f.faces[k], &mut pos);
-                for (_, m, of) in parts.iter().filter_map(|&i| self.bodies[k].get(i)) {
-                    let v: Vec<SkinVertex> = of
-                        .iter()
-                        .filter_map(|&i| {
-                            let v = self.chars[k].vertices.get(i as usize)?;
-                            Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look })
-                        })
-                        .collect();
-                    r.update_vertices(m, 0, &v);
-                }
+                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k]);
             }
         }
         let cam = &self.f.cam;
