@@ -322,6 +322,18 @@ fn pine_nine(spec: &str) -> Option<kumite_doa2::stage::Nine> {
     Some(kumite_doa2::stage::Nine { t, shaft: t, turn: word(0x18)?, pick: 1, yaw: f["yaw"].as_u64()? as u32 as i32, pitch: f["pitch"].as_u64()? as u32 as i32 })
 }
 
+/// A dump line's "lights" (doa2face_scratch tools/dchains.py from a save state's RAM): the ambient 0x533020 and per
+/// light of the table 0x532EA0 + 0x80 i its way +0x30 and colour +0x70 (none when +0 is 0), as the fighters were drawn.
+fn ee_lights(spec: &str) -> Option<kumite_doa2::light::Lights> {
+    let (file, k) = spec.rsplit_once(':')?;
+    let text = kumite_fs::read(Path::new(file)).ok()?;
+    let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
+    let l = &f["lights"];
+    let v3 = |v: &serde_json::Value| Some([v[0].as_f64()? as f32, v[1].as_f64()? as f32, v[2].as_f64()? as f32]);
+    let lights = [0, 1, 2].map(|i| Some((v3(&l["lights"][i][0])?, v3(&l["lights"][i][1])?)));
+    Some(kumite_doa2::light::Lights { ambient: v3(&l["ambient"])?, lights: [lights[0]?, lights[1]?, lights[2]?] })
+}
+
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
 pub(crate) fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
@@ -419,8 +431,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.background = Some([0, 0, 0]);
     cam.gamma = true;
     cam.clip = Some(kumite_doa2::stage::CLIP);
-    // shortcut: the stage's lights as in a round (not the intros' or the win's); upgrade: the dump's 0x532EA0
+    // (the stage's lights as in a round, or the ones the game drew the fighters with when the line has them)
     light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or(0x3EF, |n| n.t), &mut cam);
+    if let Some(l) = arg(args, "--ee").and_then(|s| ee_lights(&s)) {
+        cam.light = Some(fighter_light(&l));
+    }
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = bodies.iter().flatten().collect();

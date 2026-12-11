@@ -191,7 +191,7 @@ impl Hand {
         if t < 0.0 && self.rate < 0.0 && self.next != 0 {
             (self.pose, self.next, self.t, self.rate) = (self.next, 0, 0.0 - t, 0.0 - self.rate);
         }
-        self.t = self.t.min(1.0).max(0.0);
+        self.t = self.t.clamp(0.0, 1.0);
         if self.t != t0 || self.pose != self.last || force || self.wait != 0 {
             self.wait += 1;
         }
@@ -227,7 +227,7 @@ fn hands_drawn(f: &mut Fight) {
 pub fn hand_ask(f: &mut Fight, p: usize, k: i16, pose: i16, frames: i32) {
     let frames = if frames > 0 { frames * i32::from(f.e3d0) / 60 } else { frames };
     let chr = f.sides[p].chr;
-    for h in 0..2 {
+    for (h, ask) in f.hand_asks[p].iter_mut().enumerate() {
         if (k + 1) & (2 - h as i16) == 0 {
             continue;
         }
@@ -236,7 +236,7 @@ pub fn hand_ask(f: &mut Fight, p: usize, k: i16, pose: i16, frames: i32) {
             (0x11, 1, 0) => 0x14,
             _ => pose,
         };
-        f.hand_asks[p][h] = Some((pose, frames));
+        *ask = Some((pose, frames));
     }
 }
 
@@ -614,7 +614,7 @@ impl Targets {
     pub fn from_json(v: &Value) -> Targets {
         let xyz = |v: &Value| -> Option<Vec<[i16; 3]>> {
             let n: Vec<i16> = v.as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?;
-            Some(n.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+            Some(n.as_chunks::<3>().0.to_vec())
         };
         let i16s = |v: &Value| -> Option<Vec<i16>> { v.as_array()?.iter().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok())).collect() };
         let ch = |c: &Value| -> Option<Channel> {
@@ -663,7 +663,7 @@ impl Targets {
                 }
             }
             5..=8 => {
-                let h = hands[usize::from(ch % 2 == 0)];
+                let h = hands[usize::from(ch.is_multiple_of(2))];
                 let keys = c.poses.get(usize::try_from(h.pose).unwrap_or(0)).map_or(&[][..], |k| &k[..]);
                 let n = keys.len() as i32;
                 let x = h.t * n as f32;
