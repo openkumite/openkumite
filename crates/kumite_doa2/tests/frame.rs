@@ -103,7 +103,9 @@ fn our_frames_are_the_games() {
                     w.parts = e.parts;
                 }
             }
-            // the physics records (0x447530 + 0x5D00 side ..) are not traced: ours stands in
+            // the HUD's text records (0x669C08..) and the physics records (0x447530 + 0x5D00 side ..) are not traced:
+            // ours stands in
+            want.msgs = f.msgs;
             for (w, o) in want.sides.iter_mut().zip(&f.sides) {
                 w.wing = o.wing;
             }
