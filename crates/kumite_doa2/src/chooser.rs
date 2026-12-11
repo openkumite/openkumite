@@ -375,6 +375,8 @@ pub struct Common {
     /// gameplay/camera.bin at "camera" "base" (its bytes loaded apart from the JSON)
     pub camera: crate::camera::Data,
     pub round: crate::round::Tables,
+    /// common.json "light" (none in a pack before it: the fighters drawn as before)
+    pub light: Option<crate::light::Tables>,
 }
 
 /// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
@@ -479,6 +481,7 @@ impl Common {
             sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
             round: crate::round::Tables::from_json(&v["round"])?,
+            light: crate::light::Tables::from_json(&v["light"]),
             camera: crate::camera::Data {
                 base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?,
                 bytes: Vec::new(),

@@ -119,7 +119,7 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     if (look.y > 4.5 && look.x < 0.0) { o.single_sided = select(1u, 2u, determinant(g.view_proj) > 0.0); }
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
-        o.color = vec4(ttt_light(o, look), 1.0);
+        o.color = vec4(ttt_light(o, look), select(1.0, model_light.ambient.a, look.y > 6.5));
         if (look.y > 1.5 && look.y < 2.5) {
             o.env = vec4(ttt_env(o.normal), look.zw);
         }
@@ -141,9 +141,11 @@ fn ttt_to_eye() -> vec3<f32> {
 // A Tekken Tag fighter's vertex colour (128 = 1), by its lighting `look.y`: 0 the ambient and three lights on its
 // summed normal (program 0x000, not normalised), 1 and 2 none (the GS's decal), 3 those on the normalised normal and
 // light 0's highlight added to light 0 (0x04A), 4 the highlight alone (0x0EA): (R . L0)^(2^n) x strength, R the
-// way to the eye reflected about the normal, 5 Virtua Fighter 4's; the hit light as in Tekken 3's. Saturating at 255.
+// way to the eye reflected about the normal, 5 Virtua Fighter 4's, 7 Dead or Alive 2's; the hit light as in Tekken 3's.
+// Saturating at 255.
 fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let mode = look.y;
+    if (mode > 6.5) { return doa2_light(o.normal); }
     if (mode > 0.5 && mode < 2.5) { return vec3(1.0); }
     var n = o.normal;
     var s = 0.0;
@@ -176,6 +178,26 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let l = g.ambient.rgb + g.key_color.rgb * (max(0.0, dot(n, g.light_dir.xyz)) + s)
         + g.lights[1].rgb * max(0.0, dot(n, g.lights[0].xyz)) + l2[1].rgb * max(0.0, dot(n, l2[0].xyz));
     return min(l, cap) + hit;
+}
+
+// A Dead or Alive 2 fighter's vertex colour (128 = 1), as its VU1 program's loop (L011..L0CC) makes it: per light
+// (0..2: towards each, its colour) d = max(0, n . L x the lights' scale) and s = max(0, R . E) x the highlight's scale,
+// R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
+// d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_doa2).
+fn doa2_light(n: vec3<f32>) -> vec3<f32> {
+    let e = -g.forward.xyz;
+    let scale = model_light.lights[1].xy;
+    var d = vec3(0.0);
+    var s = vec3(0.0);
+    for (var i = 0; i < 3; i++) {
+        var l = g.light_dir.xyz;
+        var c = g.key_color.rgb;
+        if (i > 0) { l = g.lights[i * 2 - 2].xyz; c = g.lights[i * 2 - 1].rgb; }
+        let k = dot(n, l);
+        d += c * max(0.0, k * scale.y);
+        s += c * max(0.0, dot(2.0 * k * n - l, e)) * scale.x;
+    }
+    return min(model_light.ambient.rgb * (g.ambient.rgb + d) + model_light.lights[0].rgb * s, vec3(255.0 / 128.0));
 }
 
 // A Tekken Tag fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
@@ -687,7 +709,8 @@ fn cloth_face(i: VsOut, front: bool) {
 // A character's texel; an environment map's repeating over its part of the texture.
 // (one sample, outside any branch: browsers reject textureSample in non-uniform control flow)
 fn fighter_texel(i: VsOut) -> vec4<f32> {
-    let t = texel(i.uv + select(vec2(0.0), fract(i.env.xy) * i.env.zw, i.env.z > 0.0));
+    // (its alpha by the vertex's: Dead or Alive 2's colour scale; 1 elsewhere)
+    let t = texel(i.uv + select(vec2(0.0), fract(i.env.xy) * i.env.zw, i.env.z > 0.0)) * vec4(1.0, 1.0, 1.0, i.color.a);
     if (dot(g.reflection_clip.xyz, g.reflection_clip.xyz) > 0.5 && dot(vec4(i.world, 1.0), g.reflection_clip) < 0.0) { discard; }
     return t;
 }

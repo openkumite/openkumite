@@ -10,6 +10,7 @@ pub mod commands;
 pub mod face;
 pub mod ground;
 pub mod input;
+pub mod light;
 pub mod mot;
 pub mod motion;
 pub mod replay;
