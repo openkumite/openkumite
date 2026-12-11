@@ -219,7 +219,7 @@ impl Ai<'_> {
     }
 
     /// 0x209B80: the bits of list `list`'s 6-byte records (to one with byte 4 == 9) whose byte 5 has the level's bit
-    /// (0x80 >> level), into the u32s +0x88 / +0x8C + 8 `slot`; Ryu's / Hitomi's records' byte 1 also asks for a human
+    /// (0x80 >> level), into the u32s +0x88 / +0x8C + 8 `slot`; Ryu's / Helena's records' byte 1 also asks for a human
     /// (-1: +0x62 0xFF) or not (1: +0x62 0), 0 either.
     fn mask(&mut self, list: u32, slot: usize) {
         let bit = (0x80u32 >> self.f.e4d5) as u8;
@@ -244,7 +244,7 @@ impl Ai<'_> {
         r.0[0x8C + 8 * slot..0x90 + 8 * slot].copy_from_slice(&m.to_le_bytes());
     }
 
-    /// Whether a list's 6-byte record at `p` is for this level (byte 5 has `bit`) and, for Ryu / Hitomi (4 / 7), byte 1
+    /// Whether a list's 6-byte record at `p` is for this level (byte 5 has `bit`) and, for Ryu / Helena (4 / 7), byte 1
     /// asks for a human +0x62 (-1: 0xFF, 1: 0) or either (0).
     fn takes(&self, p: u32, bit: u8) -> bool {
         let s = self.s();
@@ -1755,7 +1755,7 @@ impl Ai<'_> {
     }
 
     /// 0x20A198: the step toward the foe: the reach 2.0 against a foe in state 0xC (0xD attacking 0x202F50, 3 side stepping
-    /// 0x202F60), else 1.3 [64A9CC]; Hitomi-like +0x62 sides 0x20A510; walking (0x15..0x24) on or the walk's side steps
+    /// 0x202F60), else 1.3 [64A9CC]; Helena-like +0x62 sides 0x20A510; walking (0x15..0x24) on or the walk's side steps
     /// (+8 / +0x10) when no wall is 1.0 aside (0x203158); else the foe's queued action [64DD48] or 0x20A708.
     fn close_in(&mut self) {
         let (foe, d) = (self.foe(), self.f.e45c);

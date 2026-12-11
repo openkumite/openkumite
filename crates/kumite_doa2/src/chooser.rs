@@ -72,7 +72,7 @@ pub struct Fighter {
     pub ai: Vec<u8>,
 }
 
-/// A character's head tables (0x52FAF8 + 16 chr): its look limits (3 records: the usual, with +0x34, Hitomi's
+/// A character's head tables (0x52FAF8 + 16 chr): its look limits (3 records: the usual, with +0x34, Helena's
 /// special moves'; s16 pitch min / max, yaw max / min, pitch / yaw offsets, lean / roll per yaw, 0x296308), its eyes'
 /// limit polygon (9 points, 0x297010) and f32 +0xC.
 #[derive(Clone, Copy, Debug, Default)]
@@ -658,7 +658,7 @@ impl Ch<'_> {
             let a = self.f.action;
             self.me().next = a;
         }
-        // shortcut: Hitomi's 0xF3 / 0xF7 (0x212C88) and character 24's 0xE2 / 0xE3 (0x212D60) are not ported yet
+        // shortcut: Helena's 0xF3 / 0xF7 (0x212C88) and character 24's 0xE2 / 0xE3 (0x212D60) are not ported yet
         let s = self.s();
         if s.next == 0xC3 {
             // shortcut: in tag battles 0xC3 is the tag (0x26D6A0, 0x203F10); outside them it becomes the stance below

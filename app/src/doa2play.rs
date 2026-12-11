@@ -30,7 +30,7 @@ const ROSTER: [(&str, &str, u8, &str); 14] = [
     ("karate", "kte", 3, "EIN"),
     ("ryu", "ryu", 4, "RYU HAYABUSA"),
     ("genfu", "gen", 6, "GEN FU"),
-    ("hika", "hik", 7, "HITOMI"),
+    ("hika", "hik", 7, "HELENA"),
     ("bayman", "bay", 8, "BAYMAN"),
     ("bass", "bas", 9, "BASS"),
     ("leifang", "lei", 12, "LEI FANG"),
