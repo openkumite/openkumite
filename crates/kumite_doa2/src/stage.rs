@@ -1,6 +1,6 @@
 //! What a stage's own draw code shows of it by the camera (drawing only: nothing here is fought with).
 
-use crate::vmath::{normalize, sin16, Mat};
+use crate::vmath::{Mat, normalize, sin16};
 use serde_json::Value;
 
 /// A wall chunk 0x32E568 (stage 12's draw) shows by the eye: its point and outward normal (the stage's frame, the
@@ -363,8 +363,7 @@ pub fn ten_lights(lit: &mut [u8; 9], f: &crate::commands::Fight) {
 /// below 3: 149, 132, 134, 8 x 147 and the lit of 9 x 129; else 149, 133, 135, 8 x 147 and 9 x 129 faded); the
 /// boxes and lamps the yaw faces; 25, 99; the audience (0x32C048: a seat nearer the eye than the farther fighter and
 /// within 0.8 rad of the eye's way to the centre also draws its second chunk). All lifted 1 m.
-/// shortcut: the faded curtain's and seats' alpha (0x2A94D8 / 0x2A9308 by the eye's distance) is not ported: drawn
-/// with their pictures' alpha; the replay's cases and 0x32C2F0's flare are not ported.
+/// The alphas of the faded ones: ten_fades. shortcut: the replay's cases and 0x32C2F0's flare are not ported.
 pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
     let mut base = Mat::IDENTITY;
     base.translate([0.0, 1.0, 0.0]);
@@ -438,18 +437,44 @@ pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
     boxes(&mut out, 0, None);
     lamp(&mut out, 0);
     out.extend([25, 99].map(|k| (k, base)));
-    let dist = |p: [f32; 3]| ((p[0] - t.eye[0]).powi(2) + (p[1] - t.eye[1]).powi(2) + (p[2] - t.eye[2]).powi(2)).sqrt();
-    let far = dist(t.fighters[0]).max(dist(t.fighters[1]));
-    for &(a, b, p) in &SEATS {
+    let near = seats_near(t);
+    for (&(a, b, _), near) in SEATS.iter().zip(near) {
         out.push((a, base));
-        if dist(p) < far {
-            let (u, v) = (normalize([p[0] - t.eye[0], 0.0, p[2] - t.eye[2], 0.0]), normalize([-p[0], 0.0, -p[2], 0.0]));
-            if (u[0] * v[0] + u[2] * v[2]).abs().min(1.0).acos() < 0.8 {
-                out.push((b, base));
-            }
+        if near.is_some() {
+            out.push((b, base));
         }
     }
     out
+}
+
+/// 0x32C048: per seat, the angle between the eye's way to it and its way to the centre when it is nearer the eye than
+/// the farther fighter and that angle is below 0.8 rad.
+fn seats_near(t: &Ten) -> [Option<f32>; 10] {
+    let dist = |p: [f32; 3]| ((p[0] - t.eye[0]).powi(2) + (p[1] - t.eye[1]).powi(2) + (p[2] - t.eye[2]).powi(2)).sqrt();
+    let far = dist(t.fighters[0]).max(dist(t.fighters[1]));
+    SEATS.map(|(_, _, p)| {
+        let (u, v) = (normalize([p[0] - t.eye[0], 0.0, p[2] - t.eye[2], 0.0]), normalize([-p[0], 0.0, -p[2], 0.0]));
+        Some((u[0] * v[0] + u[2] * v[2]).abs().min(1.0).acos()).filter(|&a| dist(p) < far && a < 0.8)
+    })
+}
+
+/// The alphas stage 10's draw code draws chunks with: the curtain's lights by the eye's z (0x32AC8C: above 3.7, 148 and
+/// 130 by 0x2A94D8 at (z - 4.1) / 6, at most 0.2, none below 0 (taken as 0); 0x32AEF4: from 3 to 3.7, 147 and 129 by
+/// 0x2A9308 at (3.7 - z) x 10 / 7); a near seat's first chunk (0x32C1E0: by 0x2A9308 at 1.5625 x its angle squared,
+/// at least 0.3). The others are drawn whole.
+pub fn ten_fades(t: &Ten) -> Vec<(u32, f32)> {
+    let z = t.eye[2];
+    let curtain = if 3.7 < z {
+        let a = ((z - 4.1) / 6.0).clamp(0.0, 0.2);
+        [(148, a), (130, a)]
+    } else if z < 3.0 {
+        [(147, 1.0), (129, 1.0)]
+    } else {
+        let a = (3.7 - z) * 10.0 / 7.0;
+        [(147, a), (129, a)]
+    };
+    let seats = SEATS.iter().zip(seats_near(t)).map(|(s, a)| (s.0, a.map_or(1.0, |a| (a * a * 1.5625).max(0.3))));
+    curtain.into_iter().chain(seats).collect()
 }
 
 /// 0x5E79D8: stage 10's 70 chunks drawn as they are.
@@ -647,11 +672,11 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
 }
 
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
-/// 12's glass 38..45, stage 14's flip-books; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
+/// 12's glass 38..45, stage 14's flip-books, stage 10's seats; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
 /// plus 3/4 of what is behind; shortcut: drawn as added) and stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
-        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 130 | 133 | 135 | 148) => Some(3),
+        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         (14, 75) | (38, 171) => Some(1),
         _ => None,
@@ -672,5 +697,15 @@ mod tests {
         let a = w(true).alpha([4.0, 0.0, -7.0]).unwrap();
         assert!((a - 2.0 / 17f32.sqrt()).abs() < 1e-6);
         assert_eq!(w(true).alpha([4.0, 0.0, -8.0]), None);
+    }
+
+    #[test]
+    fn stage_tens_fades_are_the_draw_codes() {
+        let mut t = Ten { eye: [-17.0, 2.0, -1.6], yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] };
+        let s = ten_fades(&t);
+        assert_eq!(s[2], (108, 0.3));
+        assert_eq!(s[7], (121, 1.0));
+        t.eye[2] = 3.9;
+        assert_eq!(ten_fades(&t)[..2], [(148, 0.0), (130, 0.0)], "an eye 3.7 to 4.1 out: the lights hidden");
     }
 }

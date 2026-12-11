@@ -324,7 +324,7 @@ impl Bout {
             10 => {
                 kumite_doa2::stage::ten_lights(&mut self.lit, &self.f);
                 let t = kumite_doa2::stage::Ten { eye: cam.e480, yaw: cam.e46c as u16, fighters: [self.f.sides[0].pos, self.f.sides[1].pos], lit: self.lit };
-                self.scenery.place(r, &kumite_doa2::stage::ten(&t));
+                self.scenery.place_faded(r, &kumite_doa2::stage::ten(&t), &kumite_doa2::stage::ten_fades(&t));
             }
             18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
             38 => {
