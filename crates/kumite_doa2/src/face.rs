@@ -273,52 +273,101 @@ fn parts(e: &mut Effect) {
     }
 }
 
-/// A costume's face targets (the pack's `<id>.face.json`): per face channel (0, 2) the target per expression slot (-1:
-/// none) and each target's moves of the model's vertices.
+/// A face channel's data (`<id>.face.json`): the target per expression slot (-1: none), the base's and each target's
+/// i16 x, y, z a vertex (1/32768, the head's space), and per vertex the model's vertices it is.
+#[derive(Debug, Default)]
+struct Channel {
+    slots: Vec<i16>,
+    base: Vec<[i16; 3]>,
+    targets: Vec<Vec<[i16; 3]>>,
+    places: Vec<Vec<usize>>,
+}
+
+/// A costume's face targets (the pack's `<id>.face.json`): channels 0 and 2 and the head's bind frame (x, y, z axes,
+/// origin) placing their vertices in the model.
 #[derive(Debug, Default)]
 pub struct Targets {
-    channels: [(Vec<i16>, Vec<Vec<(usize, [f32; 3])>>); 2],
+    channels: [Channel; 2],
+    frame: [[f32; 3]; 4],
+}
+
+/// The VU's float ops round toward zero: `x` (exact in f64) chopped to f32.
+fn chop(x: f64) -> f32 {
+    let r = x as f32;
+    if f64::from(r).abs() > x.abs() { f32::from_bits(r.to_bits() - 1) } else { r }
 }
 
 impl Targets {
     /// From `<id>.face.json` (none, or not that shape: no targets).
     pub fn from_json(v: &Value) -> Targets {
         let mut t = Targets::default();
+        let f: Vec<f32> = v["frame"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_f64()? as f32)).collect();
+        if let Some(f) = f.get(..12) {
+            t.frame = [0, 1, 2, 3].map(|k| [f[3 * k], f[3 * k + 1], f[3 * k + 2]]);
+        }
+        let xyz = |v: &Value| -> Option<Vec<[i16; 3]>> {
+            let n: Vec<i16> = v.as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?;
+            Some(n.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+        };
         for c in v["channels"].as_array().into_iter().flatten() {
             let at = match c["channel"].as_u64() {
                 Some(0) => 0,
                 Some(2) => 1,
                 _ => continue,
             };
-            let slots = c["slots"].as_array().into_iter().flatten().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok()).unwrap_or(-1)).collect();
-            let moves = |m: &Value| -> Option<(usize, [f32; 3])> {
-                let n = |k: usize| Some(m.get(k)?.as_f64()? as f32);
-                Some((usize::try_from(m.get(0)?.as_u64()?).ok()?, [n(1)?, n(2)?, n(3)?]))
+            let ch = || -> Option<Channel> {
+                let ch = Channel {
+                    slots: c["slots"].as_array()?.iter().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok())).collect::<Option<_>>()?,
+                    base: xyz(&c["base"])?,
+                    targets: c["targets"].as_array()?.iter().map(xyz).collect::<Option<_>>()?,
+                    places: c["places"].as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| usize::try_from(i.as_u64()?).ok()).collect()).collect::<Option<_>>()?,
+                };
+                (ch.targets.iter().all(|t| t.len() == ch.base.len()) && ch.places.len() == ch.base.len()).then_some(ch)
             };
-            let targets = c["targets"].as_array().into_iter().flatten().map(|t| t.as_array().into_iter().flatten().filter_map(moves).collect()).collect();
-            t.channels[at] = (slots, targets);
+            if let Some(ch) = ch() {
+                t.channels[at] = ch;
+            }
         }
         t
     }
 
-    /// The vertices these targets move.
+    /// The model's vertices these targets move.
     pub fn moved(&self) -> impl Iterator<Item = usize> + '_ {
-        self.channels.iter().flat_map(|c| c.1.iter().flatten().map(|m| m.0))
+        self.channels.iter().flat_map(|c| c.places.iter().flatten().copied())
     }
 
-    /// 0x236880 (0x238EC0 / 0x239588 the weights): the model's vertices `pos` (at rest) moved by each slot's target
-    /// times the slot's weight in `faces` (clamped to 0..1; slot 0, the rest, moves none).
-    pub fn apply(&self, faces: &[Morph; 2], pos: &mut [[f32; 3]]) {
-        for ((slots, targets), m) in self.channels.iter().zip(faces) {
-            for (slot, &w) in m.weights.iter().enumerate().skip(1) {
-                let w = w.clamp(0.0, 1.0);
-                let Some(t) = slots.get(slot).and_then(|&t| usize::try_from(t).ok()).and_then(|t| targets.get(t)) else { continue };
-                if w == 0.0 {
-                    continue;
+    /// 0x236880 and the VU0 program 0x3B18FC: channel `ch`'s (0 or 1: channel 2) vertices in the head's space by the
+    /// weights of `m`: the base (ITOF15), then per slot 1.. with a target and a weight (clamped to 0..1) not 0 the target
+    /// (ITOF15) times it added (MUL, ADD: VU floats, chopped). (The game keeps its part's own bit 0 of y, 0x2365E4.)
+    pub fn local(&self, ch: usize, m: &Morph) -> Vec<[f32; 3]> {
+        let Some(c) = self.channels.get(ch) else { return Vec::new() };
+        let mut out: Vec<[f32; 3]> = c.base.iter().map(|v| v.map(|x| f32::from(x) / 32768.0)).collect();
+        for (slot, &w) in m.weights.iter().enumerate().skip(1) {
+            let w = w.clamp(0.0, 1.0);
+            let Some(t) = c.slots.get(slot).and_then(|&t| usize::try_from(t).ok()).and_then(|t| c.targets.get(t)) else { continue };
+            if w == 0.0 {
+                continue;
+            }
+            for (o, t) in out.iter_mut().zip(t) {
+                for i in 0..3 {
+                    let d = chop(f64::from(f32::from(t[i]) / 32768.0) * f64::from(w));
+                    o[i] = chop(f64::from(o[i]) + f64::from(d));
                 }
-                for &(v, d) in t {
-                    if let Some(p) = pos.get_mut(v) {
-                        (0..3).for_each(|i| p[i] += w * d[i]);
+            }
+        }
+        out
+    }
+
+    /// The model's vertices `pos` moved to their places by the weights of `faces` (each channel's, placed by the head's
+    /// bind frame).
+    pub fn apply(&self, faces: &[Morph; 2], pos: &mut [[f32; 3]]) {
+        let [x, y, z, o] = self.frame;
+        for (ch, m) in faces.iter().enumerate() {
+            for (v, at) in self.local(ch, m).iter().zip(&self.channels[ch].places) {
+                let p: [f32; 3] = [0, 1, 2].map(|i| x[i] * v[0] + y[i] * v[1] + z[i] * v[2] + o[i]);
+                for &i in at {
+                    if let Some(q) = pos.get_mut(i) {
+                        *q = p;
                     }
                 }
             }
@@ -403,13 +452,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn targets_move_by_clamped_weights_and_rest_moves_none() {
-        let v = serde_json::json!({"channels": [{"channel": 2, "slots": [0, 1, -1], "targets": [[[0, 1.0, 0.0, 0.0]], [[1, 0.0, 2.0, 0.0]]]}]});
+    fn targets_add_by_clamped_weights_and_rest_adds_none() {
+        let v = serde_json::json!({"frame": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0], "channels": [{"channel": 2, "slots": [0, 1, -1],
+            "base": [16384, 0, 0, 0, 0, 0], "targets": [[100, 0, 0, 0, 0, 0], [0, 0, 0, 0, 16384, 0]], "places": [[0], [1, 2]]}]});
         let t = Targets::from_json(&v);
         let mut m = [Morph::default(); 2];
         m[1].weights[1] = 1.5;
-        let mut pos = [[0.0; 3]; 2];
+        let mut pos = [[9.0; 3]; 3];
         t.apply(&m, &mut pos);
-        assert_eq!(pos, [[0.0; 3], [0.0, 2.0, 0.0]]);
+        assert_eq!(pos, [[0.5, 1.0, 0.0], [0.0, 1.5, 0.0], [0.0, 1.5, 0.0]]);
+    }
+
+    #[test]
+    fn vu_floats_chop() {
+        assert_eq!(chop(1.0 / 3.0), f32::from_bits(0x3EAA_AAAA));
+        assert_eq!(chop(-1.0 / 3.0), f32::from_bits(0xBEAA_AAAA));
+        assert_eq!(chop(0.5), 0.5);
     }
 }
