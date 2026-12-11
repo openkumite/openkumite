@@ -463,12 +463,15 @@ impl T4Fight {
                         }
                         let (h, k) = half(a);
                         let f = if h == 0 { &mut *self } else { &mut b.mates };
-                        f.play(k, match (win, won.is_some()) {
-                            (true, true) => "win",
-                            (true, false) => "round_win",
-                            (false, true) => "lose",
-                            (false, false) => "round_lose",
-                        });
+                        f.play(
+                            k,
+                            match (win, won.is_some()) {
+                                (true, true) => "win",
+                                (true, false) => "round_win",
+                                (false, true) => "lose",
+                                (false, false) => "round_lose",
+                            },
+                        );
                         f.shot = None;
                         b.melee.actors[a] = f.fight.p[k].clone();
                     }
