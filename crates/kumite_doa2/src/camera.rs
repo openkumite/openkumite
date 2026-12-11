@@ -1935,7 +1935,17 @@ fn triggers(f: &mut Fight, c: &Common, g: &Ground) {
             _ => {}
         }
     }
-    // shortcut: the requests of states 6 / 4 (0x219FC8..) are not ported
+    // 0x219F78: none asked yet: a side's state 6 against the foe's 0xB (4 against 0xA) that it was in itself a frame
+    // before (+0x2A20 + 0x20p +0x17), with its record's +0x11, asks for mode 1
+    for p in 0..2 {
+        if f.cam.x409 != 0 || f.cam.x7cc != 0 {
+            break;
+        }
+        let (me, foe) = (f.sides[p].state, f.sides[p ^ 1].state);
+        if f.cam.rec[p].b11 != 0 && matches!((me, foe), (6, 0xB) | (4, 0xA)) && f.cam.last[p].b17 == foe {
+            f.cam.request(1, None);
+        }
+    }
     // 0x21A040: the records' +0x10 differing, a fighter's action listed at 0x440E50 flips the camera's side with a cut
     // when 0x22AC58 says so (mode 1, flags 1)
     if f.cam.rec[0].b10 != f.cam.rec[1].b10 {
