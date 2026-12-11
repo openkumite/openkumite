@@ -106,6 +106,22 @@ impl Ground {
         (iu * iv * h(0) + iu * v * h(2) + u * iv * h(r) + u * v * h(r + 2)) * f32::from_bits(0x3A80_0000) + self.base + 1.0
     }
 
+    /// 0x305848: the height of the cell nearest (`x`, `z`) (no corners weighted), + base + 1; off the grid base + 1,
+    /// without a grid 1.
+    pub fn cell_height(&self, x: f32, z: f32) -> f32 {
+        if self.grid.is_empty() {
+            return 1.0;
+        }
+        let ([x0, z0], [x1, z1], cell) = (self.min, self.max, self.cell);
+        if x < x0 || x1 < x || z < z0 || z1 < z {
+            return self.base + 1.0;
+        }
+        let (i, j) = (((x - x0) / cell + 0.5) as i32, ((z - z0) / cell + 0.5) as i32);
+        let at = 2 * (i.wrapping_mul(self.row as i32) as u32).wrapping_add(j as u32) as usize;
+        let h = u16::from_le_bytes([self.grid.get(at).copied().unwrap_or(0), self.grid.get(at.wrapping_add(1)).copied().unwrap_or(0)]) & 0xFFF;
+        f32::from(h) * f32::from_bits(0x3A80_0000) + self.base + 1.0
+    }
+
     /// A wall edge's two points.
     fn ends(&self, e: &Edge) -> ([f32; 2], [f32; 2]) {
         let p = |i: u16| self.points.get(usize::from(i)).copied().unwrap_or_default();

@@ -170,6 +170,13 @@ pub fn normalize(v: [f32; 4]) -> [f32; 4] {
     [v[0] * q, v[1] * q, v[2] * q, v[3]]
 }
 
+/// 0x379418: a x b (VOPMULA, then VOPMSUB: the product taken from the rounded first one in f64, rounded once), w 0.
+pub fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let acc = [a[1] * b[2], a[2] * b[0], a[0] * b[1]];
+    let msub = |acc: f32, x: f32, y: f32| (f64::from(acc) - f64::from(x) * f64::from(y)) as f32;
+    [msub(acc[0], b[1], a[2]), msub(acc[1], b[2], a[0]), msub(acc[2], b[0], a[1]), 0.0]
+}
+
 /// A VU0 matrix (rows vf24..vf27, row vectors: p' = p * M).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mat(pub [[f32; 4]; 4]);
@@ -238,6 +245,16 @@ impl Mat {
     /// 0x378B68
     pub fn transpose(&self) -> Mat {
         Mat(std::array::from_fn(|i| std::array::from_fn(|j| self.0[j][i])))
+    }
+
+    /// 0x379C30: the inverse of a rotation and a place (the rotation's rows transposed, w 0; the place -(t * R^T),
+    /// w the place's).
+    pub fn rigid_inverse(&self) -> Mat {
+        let m = &self.0;
+        let r: [[f32; 4]; 3] = std::array::from_fn(|i| [m[0][i], m[1][i], m[2][i], 0.0]);
+        let t = m[3];
+        let p: [f32; 4] = std::array::from_fn(|k| madd(madd(r[0][k] * t[0], r[1][k], t[1]), r[2][k], t[2]));
+        Mat([r[0], r[1], r[2], [0.0 - p[0], 0.0 - p[1], 0.0 - p[2], t[3]]])
     }
 
     /// The Euler angles (x, y, z) of the rotation part (0x2417E8's decomposition).
