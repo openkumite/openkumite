@@ -399,33 +399,33 @@ pub fn effects(f: &mut Fight) {
 }
 
 fn slot(f: &mut Fight, p: usize) {
-        let i = usize::from(f.sides[p].b61);
-        let Some(&e) = f.effects.get(i) else { return };
-        if !(1..=2).contains(&e.on) || !(1..=4).contains(&e.kind) {
-            return;
-        }
-        if e.start == 1 {
-            // 0x23CEB0: kind 1 waits 100 + rand & 15 frames, 2 and 3 by the particle (3 by the table 0x487D50)
-            const WAIT3: [u8; 16] = [4, 7, 8, 10, 11, 12, 15, 19, 25, 28, 31, 34, 37, 40, 43, 46];
-            for k in 0..16u8 {
-                let part = match e.kind {
-                    1 => [1, 100, (f.rand() & 0xF) as u8, 0],
-                    2 => [3, 0x5F - 5 * k, 3 * k, 0],
-                    3 => [3, 0x20 - 2 * k, WAIT3[usize::from(k)], 0],
-                    _ => [0; 4],
-                };
-                for _ in 0..[2, 2, 2, 0][usize::from(e.kind - 1)] {
-                    f.rand();
-                }
-                f.effects[i].parts[usize::from(k)] = part;
+    let i = usize::from(f.sides[p].b61);
+    let Some(&e) = f.effects.get(i) else { return };
+    if !(1..=2).contains(&e.on) || !(1..=4).contains(&e.kind) {
+        return;
+    }
+    if e.start == 1 {
+        // 0x23CEB0: kind 1 waits 100 + rand & 15 frames, 2 and 3 by the particle (3 by the table 0x487D50)
+        const WAIT3: [u8; 16] = [4, 7, 8, 10, 11, 12, 15, 19, 25, 28, 31, 34, 37, 40, 43, 46];
+        for k in 0..16u8 {
+            let part = match e.kind {
+                1 => [1, 100, (f.rand() & 0xF) as u8, 0],
+                2 => [3, 0x5F - 5 * k, 3 * k, 0],
+                3 => [3, 0x20 - 2 * k, WAIT3[usize::from(k)], 0],
+                _ => [0; 4],
+            };
+            for _ in 0..[2, 2, 2, 0][usize::from(e.kind - 1)] {
+                f.rand();
             }
-            (f.effects[i].start, f.effects[i].frames) = (2, 0);
+            f.effects[i].parts[usize::from(k)] = part;
         }
-        let e = &mut f.effects[i];
-        e.on = 1;
-        if f.e452 == 0 {
-            parts(e);
-        }
+        (f.effects[i].start, f.effects[i].frames) = (2, 0);
+    }
+    let e = &mut f.effects[i];
+    e.on = 1;
+    if f.e452 == 0 {
+        parts(e);
+    }
 }
 
 /// 0x243428 (after the slot's effect, per player): Tengu's (0x11) gust, by the record 0x668FC0 + 0x3C p (+0x36 its
