@@ -165,6 +165,8 @@ pub struct Side {
     pub gcb8: i16,
     pub gcc0: i16,
     pub gcc8: u8,
+    /// [64DDD8 + 4 side] 1: story's first fights at EASY / NORMAL (0x202830 at the fight's start)
+    pub gdd8: u32,
     pub gcd0: u8,
     /// [64DD30] +0x33 the frame before
     pub gd30: u8,

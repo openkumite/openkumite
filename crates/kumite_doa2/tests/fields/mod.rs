@@ -278,6 +278,7 @@ impl Ram {
                 (w(0x64FBA0), w(0x64FBA8), w(0x64FBB0), w(0x64FBB8), w(0x64FBF0), w(0x64FBF8), w(0x64FC00), w(0x64FC10), w(0x64FC98), w(0x64FCA0), w(0x64FCF0));
             (s.x2e70, s.x2e78, s.x2e80, s.x2ea0, s.x2eb8, s.e310) = (w(0x652E70), w(0x652E78), w(0x652E80), w(0x652EA0), w(0x652EB8), w(0x64E310));
             s.gb98 = self.u32(0x64DB98 + 4 * p);
+            s.gdd8 = self.u32(0x64DDD8 + 4 * p);
             let fl = |a: u32| [0, 4, 8].map(|o| f32::from_bits(self.u32(a + o)));
             (s.b18, s.b38, s.b58, s.pos, s.x770) = (self.u32(b + 0x18), self.u8(b + 0x38), self.u8(b + 0x58), fl(b + 4), fl(0x5AE770 + 16 * p));
             s.f9a2 = self.u8(0x48F9A2 + p);

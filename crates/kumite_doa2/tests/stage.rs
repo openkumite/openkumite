@@ -71,7 +71,10 @@ fn our_stage_eighteen_is_the_games() {
     let fx: Value = serde_json::from_str(include_str!("stage_eighteen_vs.json")).unwrap();
     for f in fx.as_array().unwrap() {
         let calls = f["n"].as_array().unwrap().iter().zip(f["yaw"].as_array().unwrap());
-        let ours = calls.flat_map(|(n, y)| eighteen(u32::try_from(n.as_u64().unwrap()).unwrap(), i32::try_from(y.as_i64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        let ours = calls
+            .flat_map(|(n, y)| eighteen(u32::try_from(n.as_u64().unwrap()).unwrap(), i32::try_from(y.as_i64().unwrap()).unwrap()))
+            .map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4])))
+            .collect();
         same_draws(ours, drawn(f), &format!("frame {} yaw {}", f["frame"], f["yaw"]));
     }
 }

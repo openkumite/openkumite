@@ -172,8 +172,12 @@ fn clear(f: &mut Fight, side: usize) {
 /// the free steps end and, a frame later, the queues empty.
 fn start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     if f.e4dc != f.dd54 && f.e4dc == 1 {
-        // shortcut: [64DDD8] / [64DDDC] (story / survival) and 0x372268; port with the modes
+        // shortcut: 0x372268 (survival); port with the modes
         f.dd7a = 0;
+        let easy = u32::from(f.e4cc < 2 && f.e2e2 == 2 && f.e520 < 2);
+        for s in &mut f.sides {
+            s.gdd8 = easy;
+        }
     }
     if f.dd7a >= 0 {
         f.dd7a = f.dd7a.wrapping_sub(1);

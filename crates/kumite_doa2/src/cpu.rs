@@ -493,7 +493,11 @@ impl Ai<'_> {
         } else if self.rec().0[0x17] == 1 {
             let v = self.below(self.param(3).into());
             let t = u16::from(self.param(2)).wrapping_add(v);
-            if hit { 0 } else { t }
+            if hit {
+                0
+            } else {
+                t
+            }
         } else if hit {
             if g == 0xA && self.habit(3) != 0xFF {
                 0
@@ -1947,11 +1951,44 @@ impl Ai<'_> {
                 }
             }
             5 => {
-                // shortcut: 0x204A30 (the foe thrown: 0x20C770 by a chance from the level and the foe's health) is not
-                // ported yet
+                // 0x204A30: in story's first fights at EASY / NORMAL always; else when either side has 61 health up by
+                // chance (1 - level / 8) x 100 x (1 - the foe's health ratio) (soft doubles)
+                let me = self.s();
+                let go = if me.gdd8 != 0 && me.state == 0 {
+                    true
+                } else if me.health < 0x3D && foe.health < 0x3D {
+                    true
+                } else {
+                    let r = f64::from(self.below(100) as i32 as f32);
+                    let t = (1.0 - f64::from(f32::from(self.f.e4d5) * 0.125)) * 100.0;
+                    r < t * (1.0 - f64::from(f32::from(foe.health) / f32::from(foe.e4e8)))
+                };
+                if go && me.state == 0 {
+                    self.throw_answer();
+                }
             }
             _ => {}
         }
+    }
+
+    /// 0x20C770: against the foe's throw (0x6A..0x71) within 2.0 the answer script: 0x106 / 0x109, 0x107 / 0x108
+    /// (0x10A with the foe's [48F9A2] 0).
+    fn throw_answer(&mut self) {
+        if !(self.f.e45c < 2.0) {
+            return;
+        }
+        // shortcut: in tag battles the partner (0x203B68) is the one asked; port with tag
+        let foe = self.foe();
+        let id = match foe.action {
+            0x6A | 0x6C | 0x6D => 0x106,
+            0x6B | 0x70 | 0x71 => 0x109,
+            0x6E if foe.f9a2 == 0 => 0x10A,
+            0x6E => 0x107,
+            0x6F if foe.f9a2 == 0 => 0x10A,
+            0x6F => 0x108,
+            _ => return,
+        };
+        self.script(id);
     }
 
     /// 0x20BA20: the foe's habits, its actions as they start into the ring +0xA8 (while +0xE9: set by the foe's
