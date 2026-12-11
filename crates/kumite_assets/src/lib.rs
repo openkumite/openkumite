@@ -1681,7 +1681,8 @@ impl Stage {
     /// the arcade stages' model); a node that moves (its animation: helicopters' flights and rotors), faces the eye
     /// (`ps2_billboard`: light glows, turned about y) or follows it (`camera_locked`: the far scenery) is a chain of
     /// joints. Its underlay floors (`ps2_underlay`) are drawn first without depth, as the PS2 draws them (blended ones 50 cm lower). Its fog
-    /// (`ps2_fog`: colour, near and far in m) is the GS's line, full at near, none at far; its fighter light is kept.
+    /// (`ps2_fog`: colour, near and far in m, the coefficient at each) is the GS's line; the PS2 clears to black, not to
+    /// the fog's colour; its fighter light is kept.
     fn t4_nodes<'a>(st: &mut Stage, doc: &'a gltf::Document, scene: &gltf::Scene<'a>, buffers: &[gltf::buffer::Data], mesh_data: &impl Fn(gltf::Mesh<'a>, Mat4) -> Result<Vec<Mesh>>) -> Result<()> {
         let get = |b: gltf::Buffer| Some(&buffers.get(b.index())?.0[..]);
         let extras = |x: Option<&Box<serde_json::value::RawValue>>| x.and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
@@ -1690,9 +1691,10 @@ impl Stage {
         let fog = &v["ps2_fog"];
         let near = fog["near"].as_f64().unwrap_or(0.0);
         if let Some(far) = fog["far"].as_f64().filter(|f| *f > near) {
-            let k = 255.0 / ((far - near) * 1000.0);
-            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(255.0 + k * near * 1000.0) as f32, -k as f32, 0.0]));
-            st.background = [0, 1, 2].map(|c| (fog["color"][c].as_f64().unwrap_or(0.0) * 255.0).clamp(0.0, 255.0) as u8);
+            // (0x2534D0: the coefficient `at_near` at near to `at_far` at far; older packs: 255 to 0)
+            let (a, b) = (fog["at_near"].as_f64().unwrap_or(255.0), fog["at_far"].as_f64().unwrap_or(0.0));
+            let k = (b - a) / ((far - near) * 1000.0);
+            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(a - k * near * 1000.0) as f32, k as f32, 0.0]));
         }
         st.fighter_light = v.get("fighter_light").cloned();
         // (the effects it starts: the way out the record's z turned by its YXZ angles, in the arena's place)
