@@ -46,6 +46,13 @@ impl Choices {
         let list = |k: &str| -> Vec<String> { m[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
         let (fighters, stages) = (list("fighters"), list("stages"));
         let costumes = ROSTER.iter().map(|r| fighters.iter().filter_map(|id| id.strip_prefix(r.1)?.parse().ok()).collect()).collect();
+        // (only the stages whose ground reads: stage25's does not yet)
+        let index: Value = serde_json::from_slice(&kumite_fs::read(&root.join("stage_data/index.json"))?).context("stage_data/index.json: not JSON")?;
+        let reads = |st: &String| -> Option<()> {
+            let data = kumite_fs::read(&root.join("stage_data").join(index[st.as_str()]["file"].as_str()?)).ok()?;
+            Ground::new(&index[st.as_str()]["ground"][0], &data).map(|_| ())
+        };
+        let stages: Vec<String> = stages.into_iter().filter(|st| reads(st).is_some()).collect();
         anyhow::ensure!(!stages.is_empty(), "the Dead or Alive 2 pack has no stages");
         Ok(Choices { costumes, stages })
     }
@@ -109,6 +116,9 @@ pub struct Bout {
     pub f: Fight,
     before: [u16; 2],
     chars: [Character; 2],
+    /// The costumes' chains (cords, ponytails, ...), moved each frame as 0x22B538 does (None until the first).
+    chains: [kumite_doa2::chains::Chains; 2],
+    chains_on: bool,
     bodies: [Vec<(bool, SkinnedModel)>; 2],
     scenery: crate::doa2front::Scenery,
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
@@ -145,10 +155,11 @@ impl Bout {
         let m = kumite_doa2::round::Match { chr: who.map(|w| w.2), costume: pick.costume, stage: number, seed, blink: [54, 120] };
         let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
+        let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number == 9);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, bodies, scenery, clock, names: who.map(|w| w.3) })
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, names: who.map(|w| w.3) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -158,6 +169,17 @@ impl Bout {
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         self.clock = self.f.x30e8;
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
+        // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
+        for (p, c) in self.chains.iter_mut().enumerate() {
+            let bones = &self.f.sides[p].sk.bones;
+            let inv: Vec<_> = bones.iter().take(15).map(kumite_doa2::vmath::Mat::rigid_inverse).collect();
+            if self.chains_on {
+                c.step(bones, &inv, g);
+            } else {
+                c.reset(bones, &inv, g);
+            }
+        }
+        self.chains_on = true;
     }
 
     /// The match is over: its end's menu (0x26E6B8) is up.
@@ -173,7 +195,14 @@ impl Bout {
     pub fn draw(&mut self, r: &mut Renderer, overlay: Option<&mut dyn kumite_render::Overlay>) -> Result<()> {
         for k in 0..2 {
             // (the game's bone matrices are row vectors: their rows are glam's columns)
-            let nodes: Vec<Mat4> = (0..self.chars[k].nodes.len()).map(|b| self.f.sides[k].sk.bones.get(b).map_or(Mat4::IDENTITY, |m| Mat4::from_cols_slice(&m.0.concat()))).collect();
+            let bones = &self.f.sides[k].sk.bones;
+            let mut nodes: Vec<Mat4> = (0..self.chars[k].nodes.len()).map(|b| bones.get(b).map_or(Mat4::IDENTITY, |m| Mat4::from_cols_slice(&m.0.concat()))).collect();
+            let inv: Vec<_> = bones.iter().take(15).map(kumite_doa2::vmath::Mat::rigid_inverse).collect();
+            for (j, m) in self.chains[k].joints(bones, &inv) {
+                if let Some(n) = nodes.get_mut(j) {
+                    *n = Mat4::from_cols_slice(&m.0.concat());
+                }
+            }
             let skin = self.chars[k].skin_matrices(&nodes, Mat4::IDENTITY);
             for (_, m) in &self.bodies[k] {
                 r.update_bones(m, &skin);
