@@ -299,9 +299,9 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
-/// The near and far clip distances DOA2 is drawn with: its skies are domes up to ~1150 m out (stage 18's chunk 90).
-// shortcut: the game's own culling distance is not read; upgrade: read it from its projection / VU cull code
-pub const CLIP: (f32, f32) = (0.05, 2000.0);
+/// The near and far distances DOA2 projects with: [64E4A4] / [64E4A8], set by 0x21DBE0 to [64A2EC] (0.3) and 32768 (its
+/// skies are domes ~1150 m out, stage 18's chunk 90), read into the projection by 0x21B6C8.
+pub const CLIP: (f32, f32) = (0.3, 32768.0);
 
 /// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [653228] / [65322C] are 0 at the
 /// stage's start 0x333660 and add 0x888 / 0x2D8 a call) with the camera's yaw [64E46C] `yaw`, in a fight ([64EF60] 0:
