@@ -145,7 +145,8 @@ impl Morph {
 }
 
 /// A hand's player (0x668670 + 0x50p channel 5, + 0x28 channel 6): its pose (+0x18; 0: easing back), the pose next
-/// after easing back (+0x1A), the pose last frame (+0x1C), the way along its targets (+8, 0..1) and its step (+0xC).
+/// after easing back (+0x1A), the pose last frame (+0x1C), the way along its targets (+8, 0..1) and its step (+0xC);
+/// the frames it has waited to be drawn (0x667C80 + 0x78p, +0x44 / +0x48) and the pose and way it was drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hand {
     pub pose: i16,
@@ -153,35 +154,69 @@ pub struct Hand {
     pub last: i16,
     pub t: f32,
     pub rate: f32,
+    pub wait: i32,
+    pub drawn: (i16, f32),
 }
 
 impl Hand {
-    /// 0x239858 / 0x239948 (then 0x239838): pose 1 at its start; characters 0 and 3 with it whole, 0x11's second hand
-    /// with pose 0x14 whole.
+    /// 0x239858 / 0x239948 (then 0x239838): pose 1 at its start (the last too); characters 0 and 3 with it whole,
+    /// 0x11's second hand with pose 0x14 whole.
     pub fn new(chr: u8, second: bool) -> Hand {
-        let mut h = Hand { pose: 1, next: 0, last: 0, t: 0.0, rate: 0.0 };
+        let mut h = Hand { pose: 1, ..Default::default() };
         if chr == 0 || chr == 3 || second && chr == 0x11 {
             (h.t, h.rate) = (1.0, 1.0);
         }
         if second && chr == 0x11 {
             h.pose = 0x14;
         }
+        // shortcut: taken as drawn at its start
+        (h.last, h.drawn) = (h.pose, (h.pose, h.t));
         h
     }
 
+    /// The hand as last drawn (the part's buffer has this).
+    pub fn shown(&self) -> Hand {
+        Hand { pose: self.drawn.0, t: self.drawn.1, ..Default::default() }
+    }
+
     /// 0x239A60 / 0x239C58: a frame: the way on by the step (past 0 when easing back to a next pose: that pose, turned
-    /// forward), kept in 0..1; then (0x23A080's) a pose past 22 or below 0 taken as 0.
-    /// shortcut: the reset each frame with [64E34B] (0 in the traces) is not ported.
-    fn frame(&mut self) {
+    /// forward), kept in 0..1; waiting to be drawn one frame more when it moved, changed pose or `force`d, or already
+    /// waits; then (0x23A080's) a pose past 22 or below 0 taken as 0.
+    /// shortcut: the reset each frame with [64E34B] and the checks by [64EF60] / [64E32C] (0 in the traces) are not
+    /// ported.
+    fn frame(&mut self, force: bool) {
+        let t0 = self.t;
         let t = self.t + self.rate;
         self.t = t;
         if t < 0.0 && self.rate < 0.0 && self.next != 0 {
             (self.pose, self.next, self.t, self.rate) = (self.next, 0, 0.0 - t, 0.0 - self.rate);
         }
         self.t = self.t.min(1.0).max(0.0);
+        if self.t != t0 || self.pose != self.last || force || self.wait != 0 {
+            self.wait += 1;
+        }
         self.last = self.pose;
         if !(0..0x17).contains(&self.pose) {
             self.pose = 0;
+        }
+    }
+}
+
+/// 0x238410..0x238670: the hands that waited drawn. In the win (e4e1 4) all; else only the one waiting the longest (the
+/// first: player 0's first hand, its second, player 1's...), and all waiting of a player forced.
+/// shortcut: the win's modes [64E54D] 9, 0xB, 0xD, 0xF, 0x12 (one at a time there too) and [64EF60] / [64EF62] (0 in a
+/// fight) are not ported.
+fn hands_drawn(f: &mut Fight) {
+    let all = f.e4e1 == 4;
+    let most = f.hands.iter().flatten().map(|h| h.wait).fold(1, i32::max);
+    for p in 0..2 {
+        for h in &mut f.hands[p] {
+            if all && h.wait > 0 || !all && (h.wait == most || h.wait > 0 && f.hands_force[p]) {
+                (h.drawn, h.wait) = ((h.pose, h.t), 0);
+                if !all && !f.hands_force[p] {
+                    return;
+                }
+            }
         }
     }
 }
@@ -645,8 +680,14 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         // else)
         let (held, s) = (crate::skeleton::story_hold(f, p), &f.sides[p]);
         f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
-        f.hands[p].iter_mut().for_each(Hand::frame);
+        // 0x2381F0: all redrawn the frame the round's fight (e4e1 1, 2) ends
+        let fight = (1..=2).contains(&f.e4e1);
+        let force = f.hands_fight[p] && !fight;
+        f.hands_fight[p] = fight;
+        f.hands[p].iter_mut().for_each(|h| h.frame(force));
+        f.hands_force[p] = force;
     }
+    hands_drawn(f);
     for p in 0..2 {
         let s = f.sides[p];
         if s.b53 == 0 || s.state != 0 || s.face != 0 {

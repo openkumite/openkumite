@@ -329,10 +329,11 @@ impl Bout {
             }
             // the face's, hands' and chest's vertices moved by their weights and poses when they change (0x238D70: the
             // channel's +0x130; the hands' +0x44)
-            let shown = Some((self.f.faces[k].map(|m| m.weights), self.f.hands[k], self.f.chests[k].out));
+            let hands = self.f.hands[k].map(|h| h.shown());
+            let shown = Some((self.f.faces[k].map(|m| m.weights), hands, self.f.chests[k].out));
             if shown != self.faces_shown[k] {
                 self.faces_shown[k] = shown;
-                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &self.f.hands[k], self.f.chests[k].out);
+                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &hands, self.f.chests[k].out);
             }
         }
         let cam = &self.f.cam;

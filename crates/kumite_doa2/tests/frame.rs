@@ -454,8 +454,8 @@ fn the_faces_are_the_games() {
     assert!(wrong.is_empty(), "{} frames not the game's faces, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
 
-/// The hands (kumite_doa2::face::Hand) over m2: each frame both players' hands' poses and ways as the game has them
-/// (hand_vs_m2.json: the ee's peeks of 0x668670).
+/// The hands (kumite_doa2::face::Hand) over m2: each frame both players' hands' poses and ways and their waits to be
+/// drawn as the game has them (hand_vs_m2.json: the ee's peeks of 0x668670, 0x667CC4 and 0x667D3C).
 #[test]
 fn the_hands_are_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
@@ -470,10 +470,15 @@ fn the_hands_are_the_games() {
     let mut f = fields::all(&ram, s.3);
     for (h, v) in f.hands.iter_mut().flatten().zip(game["start"].as_array().unwrap()) {
         let n = |i: usize| v[i].as_i64().unwrap();
-        *h = kumite_doa2::face::Hand { pose: n(0) as i16, next: n(1) as i16, last: n(2) as i16, t: f32::from_bits(n(3) as u32), rate: f32::from_bits(n(4) as u32) };
+        *h = kumite_doa2::face::Hand { pose: n(0) as i16, next: n(1) as i16, last: n(2) as i16, t: f32::from_bits(n(3) as u32), rate: f32::from_bits(n(4) as u32), ..Default::default() };
     }
+    for (h, w) in f.hands.iter_mut().flatten().zip(game["wait_start"].as_array().unwrap()) {
+        h.wait = w.as_i64().unwrap() as i32;
+    }
+    let waits = game["waits"].as_array().unwrap().clone();
     let game = game["hashes"].as_array().unwrap();
     let mut wrong = Vec::new();
+    let mut late = Vec::new();
     for (k, p) in m2["pads"].as_array().unwrap().iter().enumerate() {
         step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), None);
         let bytes: Vec<u8> = f
@@ -483,15 +488,24 @@ fn the_hands_are_the_games() {
             .flat_map(|h| [h.pose.to_le_bytes(), h.next.to_le_bytes(), h.last.to_le_bytes()].concat().into_iter().chain(h.t.to_le_bytes()).chain(h.rate.to_le_bytes()))
             .collect();
         let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
-        let Some(want) = (2150 + k).checked_sub(first).and_then(|i| game.get(i)) else { continue };
-        if want.as_str() != Some(format!("{h:016x}").as_str()) {
+        let w: Vec<u8> = f.hands.iter().flatten().flat_map(|h| h.wait.to_le_bytes()).collect();
+        let w = w.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        let Some(i) = (2150 + k).checked_sub(first) else { continue };
+        if game.get(i).and_then(Value::as_str) != Some(format!("{h:016x}").as_str()) {
             if std::env::var_os("DOA2_FACE").is_some() && wrong.len() < 5 {
                 eprintln!("{k} {:?}", f.hands);
             }
             wrong.push(k);
         }
+        if waits.get(i).and_then(Value::as_str) != Some(format!("{w:016x}").as_str()) {
+            if std::env::var_os("DOA2_FACE").is_some() && late.len() < 5 {
+                eprintln!("{k} waits {:?}", f.hands.map(|h| h.map(|h| h.wait)));
+            }
+            late.push(k);
+        }
     }
     assert!(wrong.is_empty(), "{} frames not the game's hands, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+    assert!(late.is_empty(), "{} frames not the game's waits to draw, first {:?}", late.len(), &late[..late.len().min(20)]);
 }
 
 /// The chests (kumite_doa2::face::Chest) over m2: each frame both players' springs and weights as the game has them
@@ -558,8 +572,8 @@ fn the_chests_are_the_games() {
 }
 
 /// The face, hand and chest morphs (kumite_doa2::face::Targets::local) as the game's VU0 program leaves them in memory
-/// (face_vs_m4.json: PCSX2 save states of a VERSUS fight, Kasumi kas07 vs Hayabusa ryu00, at a hit, a shout and a win
-/// pose): per player and channel ours from the same weights, hand poses or chest weight equal the game's part buffer
+/// (face_vs_m4.json: PCSX2 save states of VERSUS fights, Kasumi kas07 vs Hayabusa ryu00, Tina vs Lei Fang, Zack vs
+/// Ayane and Bass vs Gen Fu, at the intro, a hit, a shout, a win pose and the result): per player and channel ours from the same weights, hand poses or chest weight equal the game's part buffer
 /// bit for bit
 /// (y's bit 0 aside: the game keeps its part's own there, 0x2365E4).
 #[test]
@@ -582,7 +596,10 @@ fn the_face_morphs_are_the_games() {
         let chest = e["w"].as_u64().map_or(0.0, |w| f32::from_bits(w as u32));
         let ours = t.local(ch, &faces, &hands, chest).unwrap_or_default();
         assert_eq!(ours.len() as u64, e["vertices"].as_u64().unwrap(), "{id} channel {ch}: the vertices");
-        let bytes: Vec<u8> = ours.iter().flat_map(|v| [v[0].to_bits(), v[1].to_bits() & !1, v[2].to_bits()]).flat_map(u32::to_le_bytes).collect();
+        // (the vertices channel 2 writes after channel 0: the buffer has 2's, as Targets::apply leaves them)
+        let later: Vec<u64> = e["later"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        let kept = ours.iter().enumerate().filter(|(i, _)| !later.contains(&(*i as u64))).map(|(_, v)| v);
+        let bytes: Vec<u8> = kept.flat_map(|v| [v[0].to_bits(), v[1].to_bits() & !1, v[2].to_bits()]).flat_map(u32::to_le_bytes).collect();
         let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
         assert_eq!(format!("{h:016x}"), e["hash"].as_str().unwrap(), "state {} player {} channel {ch}: not the game's", e["state"], e["player"]);
     }
