@@ -53,25 +53,76 @@ pub(crate) fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
         .collect()
 }
 
-/// Line `k` of an ee dump: both fighters' 23 bone world matrices and the camera (eye, target, fov degrees).
-fn ee_frame(spec: &str) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
+/// An ee dump's fight line: both fighters' 23 bone world matrices (the game's rows) and the camera (eye, target, fov
+/// degrees).
+fn ee_line(f: &serde_json::Value) -> Option<([[[f32; 16]; 23]; 2], Vec3, Vec3, f32)> {
+    let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
+    let bones = |p: usize| std::array::from_fn(|b| std::array::from_fn(|i| f["bones"][p][b][i].as_f64().unwrap_or(0.0) as f32));
+    f["bones"].as_array().is_some_and(|b| b.len() == 2).then(|| ([bones(0), bones(1)], v3(&f["cam"]["eye"]), v3(&f["cam"]["tgt"]), f["cam"]["fov"].as_f64().unwrap_or(35.5) as f32))
+}
+
+/// Line `k` of an ee dump (its fight lines up to `k` move the costumes' chains: reset on the first, a step each after,
+/// as 0x22B538 does each drawn frame): both fighters' bones and chain joints as the costumes' glb nodes' world
+/// matrices, and the camera.
+fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &kumite_doa2::ground::Ground, chars: &[Character; 2]) -> Result<([Vec<Mat4>; 2], Vec3, Vec3, f32)> {
+    use kumite_doa2::vmath::Mat;
     let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
     let k: usize = k.parse().context("--ee: the line number")?;
     let text = kumite_fs::read(Path::new(file))?;
-    let line = text.split(|&b| b == b'\n').nth(k).context("--ee: the dump has no such line")?;
-    let f: serde_json::Value = serde_json::from_slice(line)?;
-    let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
-    let bones = |p: usize| -> Vec<Mat4> {
-        (0..23)
-            .map(|b| {
-                let m: Vec<f32> = (0..16).map(|i| f["bones"][p][b][i].as_f64().unwrap_or(0.0) as f32).collect();
-                // (row vectors in the game: its rows are glam's columns)
-                Mat4::from_cols_slice(&m)
-            })
-            .collect()
+    let mut last = None;
+    for line in text.split(|&b| b == b'\n').take(k + 1) {
+        let f: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+        let Some(l) = ee_line(&f) else {
+            last = None;
+            continue;
+        };
+        for (p, c) in chains.iter_mut().enumerate() {
+            let bones: [Mat; 23] = l.0[p].map(|m| Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i]))));
+            let inv: Vec<Mat> = bones.iter().take(15).map(Mat::rigid_inverse).collect();
+            if last.is_none() {
+                c.reset(&bones, &inv, ground);
+            } else {
+                c.step(&bones, &inv, ground);
+            }
+            // a PINE dump's chain nodes (doa2core ps2/pine.py) as the game had them
+            let b: Option<Vec<u8>> = f["chains"][p].as_str().and_then(|h| (0..h.len() / 2).map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect());
+            if let Some(b) = b {
+                anyhow::ensure!(c.put(&b), "--ee: the line's chain nodes are not the costume's");
+            }
+        }
+        last = Some(l);
+    }
+    let (bones, eye, target, fov) = last.context("--ee: that line is not in a fight")?;
+    // the game's matrices are the bones' world places already (row vectors: its rows are glam's columns)
+    let nodes = |p: usize| -> Vec<Mat4> {
+        let game: [Mat; 23] = bones[p].map(|m| Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i]))));
+        let mut n: Vec<Mat4> = (0..chars[p].nodes.len()).map(|k| bones[p].get(k).map_or(Mat4::IDENTITY, |m| Mat4::from_cols_slice(m))).collect();
+        let inv: Vec<Mat> = game.iter().take(15).map(Mat::rigid_inverse).collect();
+        for (j, m) in chains[p].joints(&game, &inv) {
+            if let Some(n) = n.get_mut(j) {
+                *n = Mat4::from_cols_slice(&m.0.concat());
+            }
+        }
+        n
     };
-    anyhow::ensure!(f["bones"].as_array().is_some_and(|b| b.len() == 2), "--ee: that line is not in a fight");
-    Ok(([bones(0), bones(1)], v3(&f["cam"]["eye"]), v3(&f["cam"]["tgt"]), f["cam"]["fov"].as_f64().unwrap_or(35.5) as f32))
+    Ok(([nodes(0), nodes(1)], eye, target, fov))
+}
+
+/// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
+/// ([64E313] 0: its first).
+fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
+    let v = kumite_fs::read(&glb.with_extension("chains.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    kumite_doa2::chains::Chains::from_json(&v.unwrap_or_default())
+}
+
+fn ground_of(root: &Path, stage: &str) -> Result<kumite_doa2::ground::Ground> {
+    let flat = || kumite_doa2::ground::Ground::new(&serde_json::json!({"flat": 1.0}), &[]);
+    let index: Option<serde_json::Value> = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let g = index.and_then(|i| {
+        let data = kumite_fs::read(&root.join("stage_data").join(i[stage]["file"].as_str()?)).ok()?;
+        kumite_doa2::ground::Ground::new(&i[stage]["ground"][0], &data)
+    });
+    g.or_else(flat).context("the stage's ground")
 }
 
 pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
@@ -85,10 +136,9 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let (poses, places, eye, target, fov) = match arg(args, "--ee") {
         Some(spec) => {
-            let (bones, eye, target, fov) = ee_frame(&spec)?;
-            // the game's matrices are the bones' world places already
-            let node = |ch: &Character, b: &[Mat4]| -> Vec<Mat4> { ch.nodes.iter().enumerate().map(|(k, _)| b.get(k).copied().unwrap_or(Mat4::IDENTITY)).collect() };
-            ([node(&chars[0], &bones[0]), node(&chars[1], &bones[1])], [Mat4::IDENTITY; 2], eye, target, fov)
+            let mut chains = setup.fighters.each_ref().map(|f| chains_of(f));
+            let (nodes, eye, target, fov) = ee_frame(&spec, &mut chains, &ground_of(root, &st)?, &chars)?;
+            (nodes, [Mat4::IDENTITY; 2], eye, target, fov)
         }
         None => {
             // shortcut: the stance (each costume's first move) facing each other 2 m apart, a fixed eye; upgrade: the

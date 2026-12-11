@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod camera;
+pub mod chains;
 pub mod chooser;
 pub mod commands;
 pub mod face;
