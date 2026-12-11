@@ -94,6 +94,15 @@ pub(crate) fn fighter_light(l: &kumite_doa2::light::Lights) -> kumite_render::St
     kumite_render::StageLight { ambient: Vec3::from(l.ambient), key: a.0, toward: a.1, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([b, c]) }
 }
 
+/// The fighter's `parts` lit by lights 0 and 1 of `own` where they are not the `stage`'s (0x2D3308 turns them after
+/// the stage's draw).
+pub(crate) fn own_lights(r: &Renderer, parts: &[(bool, SkinnedModel, Vec<u32>)], stage: &kumite_doa2::light::Lights, own: &kumite_doa2::light::Lights) {
+    let l = (own.lights[..2] != stage.lights[..2]).then(|| [0, 1].map(|i| (-Vec3::from(own.lights[i].0), Vec3::from(own.lights[i].1))));
+    for (_, m, _) in parts {
+        r.set_model_doa2_lights(m, l);
+    }
+}
+
 /// Stage `number`'s fog on `cam` (kumite_doa2::light::Tables::fog; none in packs before it), after its field of view: the
 /// VU's depth is the eye's times the tangent of half of it (0x48AFE0's w column: 0.3201 at 35.5 degrees).
 pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, number: u8) {
@@ -103,16 +112,15 @@ pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, number: 
     }
 }
 
-/// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`.
-fn light_of(root: &Path, number: u8, x30e8: i32, cam: &mut Camera) {
-    let Some(t) =
-        kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]))
-    else {
-        return;
-    };
-    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, ..Default::default() };
-    cam.light = Some(fighter_light(&kumite_doa2::light::Director::default().frame(&t, &f)));
+/// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`;
+/// the lights.
+fn light_of(root: &Path, number: u8, x30e8: i32, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
+    let t =
+        kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]))?;
+    let l = kumite_doa2::light::stage(&t, &kumite_doa2::commands::Fight { e2e0: number, x30e8, ..Default::default() });
+    cam.light = Some(fighter_light(&l));
     set_fog(cam, &t, number);
+    Some(l)
 }
 
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
@@ -322,6 +330,19 @@ fn pine_nine(spec: &str) -> Option<kumite_doa2::stage::Nine> {
     Some(kumite_doa2::stage::Nine { t, shaft: t, turn: word(0x18)?, pick: 1, yaw: f["yaw"].as_u64()? as u32 as i32, pitch: f["pitch"].as_u64()? as u32 as i32 })
 }
 
+/// The fighters' lights in a PINE dump's 0x532EA0 (0x190 bytes; none in older dumps): per light (0x80 each) its way
+/// (+0x30) and colour (+0x70), the ambient at +0x180.
+fn pine_lights(spec: &str) -> Option<kumite_doa2::light::Lights> {
+    let (file, k) = spec.rsplit_once(':')?;
+    let text = kumite_fs::read(Path::new(file)).ok()?;
+    let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
+    let hex = f["light"].as_str()?;
+    let word = |o: usize| Some(f32::from_bits(u32::from_be_bytes(u32::from_str_radix(hex.get(2 * o..2 * o + 8)?, 16).ok()?.to_le_bytes())));
+    let v3 = |o: usize| Some([word(o)?, word(o + 4)?, word(o + 8)?]);
+    let light = |i: usize| Some((v3(0x80 * i + 0x30)?, v3(0x80 * i + 0x70)?));
+    Some(kumite_doa2::light::Lights { ambient: v3(0x180)?, lights: [light(0)?, light(1)?, light(2)?] })
+}
+
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
 pub(crate) fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
@@ -419,8 +440,13 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.background = Some([0, 0, 0]);
     cam.gamma = true;
     cam.clip = Some(kumite_doa2::stage::CLIP);
-    // shortcut: the stage's lights as in a round (not the intros' or the win's); upgrade: the dump's 0x532EA0
-    light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or(0x3EF, |n| n.t), &mut cam);
+    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or(0x3EF, |n| n.t), &mut cam);
+    // (the fighters' lights from the dump when it has them: an intro's or a win's camera light is not the stage's)
+    if let (Some(own), Some(stage)) = (arg(args, "--ee").and_then(|s| pine_lights(&s)), stage) {
+        for b in &bodies {
+            own_lights(&r, b, &stage, &own);
+        }
+    }
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = bodies.iter().flatten().collect();

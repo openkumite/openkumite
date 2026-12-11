@@ -185,20 +185,23 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
 // (0..2: towards each, its colour) d = max(0, n . L x the lights' scale) and s = max(0, R . E)^power x the highlight's scale,
 // R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
 // d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_doa2).
+// Lights 0 and 1 the model's own when set (set_model_doa2_lights: 0x2D3308's for the fighters).
 fn doa2_light(n: vec3<f32>) -> vec3<f32> {
-    return doa2_lit(n, model_light.lights[1].xyz, model_light.ambient.rgb, model_light.lights[0].rgb);
+    var l = mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1]);
+    if (model_light.lights[2].w > 0.5) { l = mat4x4<f32>(model_light.lights[2], model_light.lights[3], model_light.lights[4], model_light.lights[5]); }
+    return doa2_lit(n, model_light.lights[1].xyz, model_light.ambient.rgb, model_light.lights[0].rgb, l);
 }
 
 // `doa2_light` by the values given: the highlight's and the lights' scales and its power, the colour scale, the highlight's
-// colour.
-fn doa2_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f32>) -> vec3<f32> {
+// colour, lights 0 and 1 (towards each, its colour; light 2 the stage's).
+fn doa2_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f32>, l01: mat4x4<f32>) -> vec3<f32> {
     let e = -g.forward.xyz;
     var d = vec3(0.0);
     var s = vec3(0.0);
     for (var i = 0; i < 3; i++) {
-        var l = g.light_dir.xyz;
-        var c = g.key_color.rgb;
-        if (i > 0) { l = g.lights[i * 2 - 2].xyz; c = g.lights[i * 2 - 1].rgb; }
+        var l = g.lights[2].xyz;
+        var c = g.lights[3].rgb;
+        if (i < 2) { l = l01[i * 2].xyz; c = l01[i * 2 + 1].rgb; }
         let k = dot(n, l);
         d += c * max(0.0, k * scale.y);
         s += c * pow(max(0.0, dot(2.0 * k * n - l, e)), scale.z) * scale.x;
@@ -210,7 +213,7 @@ fn doa2_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f
 // highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12:
 // 0x2A5C70 turns the lights for an unmoved chunk as 0x2A6180 for a fighter).
 fn doa2_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
-    return vec4(doa2_lit(normal.xyz, vec3(1.0, cell.w, 1.0), color.rgb, cell.rgb), color.a);
+    return vec4(doa2_lit(normal.xyz, vec3(1.0, cell.w, 1.0), color.rgb, cell.rgb, mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1])), color.a);
 }
 
 // A Tekken Tag fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
