@@ -40,10 +40,7 @@ impl Tables {
             let a = s.as_array()?;
             Some([record(a.first()?)?, record(a.get(1)?)?, record(a.get(2)?)?])
         };
-        Some(Tables {
-            stages: v["stages"].as_array()?.iter().map(stage).collect::<Option<_>>()?,
-            chr: v["chr"].as_array()?.iter().map(|c| u8::try_from(c.as_u64()?).ok()).collect::<Option<_>>()?,
-        })
+        Some(Tables { stages: v["stages"].as_array()?.iter().map(stage).collect::<Option<_>>()?, chr: v["chr"].as_array()?.iter().map(|c| u8::try_from(c.as_u64()?).ok()).collect::<Option<_>>()? })
     }
 }
 

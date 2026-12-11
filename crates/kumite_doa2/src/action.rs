@@ -1865,7 +1865,7 @@ impl Ac<'_> {
                 continue;
             }
             let raw = f32::from(self.damage(p));
-            let dmg = (raw * self.scale(p)) as i32 as u16;
+            let dmg = (raw * self.scale(p, true)) as i32 as u16;
             let m = self.me(p);
             m.b22 = m.b22.wrapping_add(dmg);
             m.b26 = if m.fad0 < 2 { m.b22 } else { m.b26.wrapping_add(dmg) };

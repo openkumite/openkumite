@@ -1862,9 +1862,12 @@ fn matrices(f: &mut Fight) {
     }
     let s = &f.sides[usize::from(k.x7dd & 1)];
     let mut d = [s.pos[0] - s.kept[0], s.pos[2] - s.kept[2]];
-    // shortcut: [4898F0] and the position jump's other steps (0x227E30) are not ported
+    // a position jump's first step takes all of it off, the others their step (0x227E30). shortcut: [4898F0] is not
+    // ported
     if s.sc.x2fe3a != 0 && s.sk.shift_k == 2 {
         d = [d[0] - (s.pos[0] - s.sk.shift[0]), d[1] - (s.pos[2] - s.sk.shift[1])];
+    } else if s.sc.x2fe3a != 0 {
+        d = [d[0] - s.sk.shift[2], d[1] - s.sk.shift[3]];
     }
     k.stage.0[3][0] += d[0];
     k.stage.0[3][2] += d[1];

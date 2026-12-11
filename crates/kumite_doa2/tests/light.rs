@@ -20,7 +20,10 @@ fn our_lights_are_the_games() {
     let t = Tables::from_json(&common["light"]).unwrap();
     let path = std::env::var("OK_DOA2_LIGHT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/light_vs.json").into());
     let fx: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let hex = |v: &Value| -> Vec<u8> { let s = v.as_str().unwrap(); (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() };
+    let hex = |v: &Value| -> Vec<u8> {
+        let s = v.as_str().unwrap();
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    };
     let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
     let f32_at = |b: &[u8], o: usize| f32::from_bits(u32_at(b, o));
     let f3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
@@ -35,15 +38,7 @@ fn our_lights_are_the_games() {
             yaw: u32_at(&s, 11 + 0x34),
             kind: u16::from_le_bytes([s[11 + 0x38], s[11 + 0x39]]),
         };
-        let mut d = Director {
-            e2fc: s[0],
-            timer: u16::from_le_bytes([s[1], s[2]]),
-            state: u32_at(&s, 3),
-            fd38: u32_at(&s, 7),
-            saved,
-            was_e308: s[75],
-            was_e4e1: s[76],
-        };
+        let mut d = Director { e2fc: s[0], timer: u16::from_le_bytes([s[1], s[2]]), state: u32_at(&s, 3), fd38: u32_at(&s, 7), saved, was_e308: s[75], was_e4e1: s[76] };
         let mut f = Fight::default();
         let mut want = Vec::new();
         for step in w["steps"].as_array().unwrap() {

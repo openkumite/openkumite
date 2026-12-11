@@ -170,6 +170,26 @@ fn our_frames_are_the_fixtures() {
     }
 }
 
+/// The CPU's traces as fixtures, each with its own first RAM: c21 (doa2core scratch/s27/c21.json: ee/vs.bin with
+/// player 2 the CPU (+0 = 0) at [64E520] 0, player 1 randpad 21; a K.O., its replay; 1500 frames).
+#[test]
+fn the_cpus_frames_are_the_fixtures() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    for (name, text) in [("c21", include_str!("frame_cpu_c21.json"))] {
+        let fx: Value = serde_json::from_str(text).unwrap();
+        let mut ram = fields::Ram(Default::default());
+        ram.put(&fx["ram"]);
+        let s = setup(&root, &ram);
+        let mut f = fields::all(&ram, s.3);
+        f.replay.ring = fields::replay_ring(&ram);
+        for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
+            step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
+            assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
+        }
+    }
+}
+
 /// The lines of two pretty Debug texts that differ, each with its path (field names, element indices).
 fn diff(a: &str, b: &str) -> String {
     // (indent, name, children seen)

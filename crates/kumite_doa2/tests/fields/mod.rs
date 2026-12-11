@@ -275,7 +275,7 @@ impl Ram {
             (s.fae0, s.fae8, s.fb08, s.fb18, s.fb28, s.fb48, s.fb58, s.fb68, s.fb78) =
                 (w(0x64FAE0), w(0x64FAE8), w(0x64FB08), w(0x64FB18), w(0x64FB28) as i8, w(0x64FB48), w(0x64FB58), w(0x64FB68), w(0x64FB78));
             (s.fba0, s.fba8, s.fbb0, s.fbb8, s.fbf0, s.fbf8, s.fc00, s.fc10, s.fc98, s.fca0, s.fcf0) =
-                (w(0x64FBA0), w(0x64FBA8), w(0x64FBB0), w(0x64FBB8), w(0x64FBF0), w(0x64FBF8), w(0x64FC00), w(0x64FC10), w(0x64FC98), w(0x64FCA0), w(0x64FCF0));
+                (w(0x64FBA0), w(0x64FBA8), w(0x64FBB0), w(0x64FBB8), w(0x64FBF0), self.u8(0x64FBF8 + p), w(0x64FC00), w(0x64FC10), w(0x64FC98), w(0x64FCA0), w(0x64FCF0));
             (s.x2e70, s.x2e78, s.x2e80, s.x2ea0, s.x2eb8, s.e310) = (w(0x652E70), w(0x652E78), w(0x652E80), w(0x652EA0), w(0x652EB8), w(0x64E310));
             s.gb98 = self.u32(0x64DB98 + 4 * p);
             s.gdd8 = self.u32(0x64DDD8 + 4 * p);

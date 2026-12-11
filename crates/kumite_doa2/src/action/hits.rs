@@ -609,7 +609,7 @@ impl Ac<'_> {
             }
             self.me(v).fb08 = 0;
         }
-        let dmg = (self.attack_damage(q) as f32 * self.scale(v)) as i32 as u16;
+        let dmg = (self.attack_damage(q) as f32 * self.scale(v, false)) as i32 as u16;
         // shortcut: a lifted victim (+0x36 1: 0x2CB564..0x2CB680, 0x2A1BA8, the reactions 0x168..0x16B by [64B5C8]) is
         // not ported
         let a = self.s(v).hit.action;
@@ -1105,11 +1105,19 @@ impl Ac<'_> {
         let (mut pitch, mut speed, kind) = h.falls.get(usize::from(k)).copied().unwrap_or_default();
         let kind = h.fall_kinds.get(usize::from(kind)).copied().unwrap_or_default();
         let q = p ^ 1;
-        let at = self.bin(q).attacks.get(usize::from(self.s(q).fae0)).map_or(0, |a| a.r1e[3]);
+        // +0x64 2 / 4: the turns 0x5324B8, else by the foe's attack (+0x21)
+        let at = if matches!(s.b64, 2 | 4) { 2 } else { self.bin(q).attacks.get(usize::from(self.s(q).fae0)).map_or(0, |a| a.r1e[3]) };
         let (dp, sp) = h.turns.get(usize::from(at)).and_then(|t| t.get(usize::from(s.b45))).copied().unwrap_or_default();
         speed = speed * sp * h.speeds.get(chr).copied().unwrap_or(0.0);
         pitch = pitch.wrapping_add(dp);
-        let yaw = (s.b14.wrapping_sub(0x8000) & 0xFFFF) as i32;
+        if s.fb00 != 0 && pitch & 0xFFFF <= 0x4000 {
+            // in a juggle a low launch flattens: x 0.9 ([64B4B8]) ^ ([64FB00] - 1). shortcut: 0x3719F0 (libm's pow in
+            // soft doubles) as a product of doubles, as in `scale`
+            let k = (1..s.fb00).fold(1.0, |p, _| p * f64::from(0.9f32)) as f32;
+            pitch = ((pitch & 0xFFFF) as f32 * k) as i32;
+        }
+        // the reactions 1 / 4 / 6 / 9 / 0xB fly the way the victim faces, the others away
+        let yaw = (if matches!(s.b45, 1 | 4 | 6 | 9 | 0xB) { s.b14 } else { s.b14.wrapping_sub(0x8000) } & 0xFFFF) as i32;
         let up = cos16(pitch) * speed;
         let m = self.me(p);
         (m.f4b0, m.f4b8, m.f4c0) = (kind[0], kind[1], kind[2]);
@@ -1164,21 +1172,22 @@ impl Ac<'_> {
 
     /// 0x2CDBD0: the damage scale of `v`'s reaction (+ 0.0001): states 0xA / 0xB by [64FB10] (1: 1.5, 2: 1.25); states
     /// 8 / 9 by the kind, how `v` was caught ([64FB18], [64FB20]), [652EA8] ([64FCC0] 1) and [652EB0] ([64FAF8]);
-    /// x 0.7^([64FB00] - 1) in a juggle; [64FCC0] cleared first. Only with [64FBA0] 0 or 2.
-    pub(crate) fn scale(&mut self, v: usize) -> f32 {
+    /// x 0.7^([64FB00] - 1) in a juggle; [64FCC0] cleared first. Only with [64FBA0] 0 or 2. The state and kind are the
+    /// reaction's (0x5AE670) on a hit, `v`'s own (`own`) when the damage is taken (0x2CD958).
+    pub(crate) fn scale(&mut self, v: usize, own: bool) -> f32 {
         let s = self.s(v);
         self.me(v).fcc0 = 0;
         let mut f = 1.0f32;
         if s.fba0 == 0 || s.fba0 == 2 {
-            let h = s.hit;
-            if h.state == 0xA || h.state == 0xB {
+            let (state, b45) = if own { (s.state, s.b45) } else { (s.hit.state, s.hit.b45) };
+            if state == 0xA || state == 0xB {
                 f = match s.sc.fb10 {
                     1 => 1.5,
                     2 => 1.25,
                     _ => 1.0,
                 };
-            } else if h.state == 8 || h.state == 9 {
-                let mut k = h.b45;
+            } else if state == 8 || state == 9 {
+                let mut k = b45;
                 let mut kinds = (10..=11).contains(&k);
                 if kinds && (s.was.b4b == 0 || s.was.b4b == 2) {
                     k = if s.was.b34 == 1 { 5 } else { 0 };
