@@ -612,8 +612,10 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
 pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
     use kumite_doa2::replay::{Part, Rec, Ring};
     let n = r.u16(0x64F428).min(0x12C) as u32;
-    // (+0x32.. is the stage's own: stage 9's lamps' flash; stage 8's 0x6530A8.. (0x32207C) not ported)
-    let nine = r.u8(0x64E2E0 + u32::from(r.u8(0x64E34E))) == 9;
+    // (+0x32.. is the stage's own: stage 9's lamps' flash, stage 37's fire; stage 8's 0x6530A8.. (0x32207C) and the
+    // others' not ported)
+    let stage = r.u8(0x64E2E0 + u32::from(r.u8(0x64E34E)));
+    let nine = stage == 9;
     Ring(
         (0..n)
             .map(|i| {
@@ -646,7 +648,7 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                 for (i, h) in head.iter_mut().enumerate() {
                     *h = r.u8(a + i as u32);
                 }
-                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30), flash: if nine { r.u16(a + 0x32) } else { 0 }, lamp: [r.u8(a + 0x49), r.u8(a + 0x4A)], fire: [r.u8(a + 0x38), r.u8(a + 0x39)] }
+                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30), flash: if nine { r.u16(a + 0x32) } else { 0 }, lamp: [r.u8(a + 0x49), r.u8(a + 0x4A)], fire: if stage == 37 { [r.u8(a + 0x38), r.u8(a + 0x39)] } else { [0; 2] } }
             })
             .collect(),
     )

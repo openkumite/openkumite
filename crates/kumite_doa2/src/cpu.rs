@@ -851,7 +851,7 @@ impl Ai<'_> {
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
     /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA / 0xD..0xF / 0xB wait (frames, a random
     /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
-    /// 0x4E a random jump, 0x10 / 0x11 waits on the foe, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
+    /// 0x4E a random jump, 0x10 / 0x11 waits on the foe, 0x43 a switch on the action, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
         // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
         for _ in 0..64 {
@@ -1028,6 +1028,27 @@ impl Ai<'_> {
                         self.f.action = s.gd48;
                     } else {
                         self.set_pc(pc + 4);
+                    }
+                }
+                // 0x2086FC: a switch on this side's action: `arg` entries (action, opcodes on) after it, +8 1 once
+                // looked; then while the action is the one before [64DD40] (or +8 past 1) it waits for the down timer
+                // [64DCB8] at 0x3D and no action to end the script; a second look with no match ends it; one a frame
+                0x43 => {
+                    let t = self.rec().h(8);
+                    if t > 1 || (t == 1 && s.action == s.gd40) {
+                        if s.gcb8 as u16 >= 0x3D && s.action == 0 {
+                            self.r().0[6] = 0;
+                        }
+                    } else {
+                        if let Some(e) = (0..u32::from(arg)).map(|i| pc + 4 + 4 * i).find(|&e| self.sc16(e) == s.action) {
+                            self.r().set_h(8, 0);
+                            self.set_pc(e + 4 * u32::from(self.sc16(e + 2)));
+                        }
+                        if self.rec().h(8) == 1 {
+                            self.r().0[6] = 0;
+                        } else {
+                            self.r().set_h(8, 1);
+                        }
                     }
                 }
                 // shortcut: the other opcodes are not ported yet; the script waits on them
