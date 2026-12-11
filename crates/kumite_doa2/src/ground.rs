@@ -131,6 +131,22 @@ impl Ground {
         u32::from(self.raw(((x - x0) / cell) as i32, ((z - z0) / cell) as i32) >> 12) & 7
     }
 
+    /// 0x30AA28: the floor's kind at (`x`, `z`) by the stage's function (0x5CE3C0): 0x30AA08 the cell's attribute;
+    /// stages 1, 15, 34 (0x36FF30) and 16, 26, 35 (0x371910) the same, but 5 / 6 only up to 1.0 / 1.31 [64D99C] high.
+    pub fn floor(&self, stage: u8, x: f32, z: f32) -> u32 {
+        let a = self.attr(x, z);
+        let top = match stage {
+            1 | 15 | 34 => 1.0,
+            16 | 26 | 35 => f32::from_bits(0x3FA7_AE14),
+            _ => return a,
+        };
+        if matches!(a, 5 | 6) && top < self.height(x, z) {
+            0
+        } else {
+            a
+        }
+    }
+
     /// A wall edge's two points.
     fn ends(&self, e: &Edge) -> ([f32; 2], [f32; 2]) {
         let p = |i: u16| self.points.get(usize::from(i)).copied().unwrap_or_default();
