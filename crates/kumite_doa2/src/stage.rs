@@ -402,29 +402,26 @@ pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
     }
     let yaw = u32::from(t.yaw);
     let (back, left) = (yaw.wrapping_sub(0x8800) > 0x5000, yaw.wrapping_sub(0x2800) > 0x5000);
-    let boxes = |out: &mut Vec<(u32, Mat)>, k: usize, first: Option<u32>, lamps: bool| {
-        for i in k..k + 3 {
+    let boxes = |out: &mut Vec<(u32, Mat)>, k: usize, first: Option<u32>| {
+        for (i, &(p, h)) in BOXES[k..k + 3].iter().enumerate() {
             first.into_iter().for_each(|c| out.push((c, base)));
-            let (p, h) = BOXES[i];
             let mut m = if first.is_some() { base } else { Mat::IDENTITY };
             m.translate(if first.is_some() { p } else { [p[0], p[1] + 1.0, p[2]] });
             m.rot_y(h);
-            if i != k + 2 || first.is_none() {
+            if i != 2 || first.is_none() {
                 out.push((100, m));
             }
-            if lamps {
-                m.translate([0.0, -2.4, 0.0]);
-                out.push((87, m));
-                m.translate([0.0, 2.4, 0.0]);
-                out.push((86, m));
-            }
+            m.translate([0.0, -2.4, 0.0]);
+            out.push((87, m));
+            m.translate([0.0, 2.4, 0.0]);
+            out.push((86, m));
         }
     };
     if back {
-        boxes(&mut out, 3, Some(24), true);
+        boxes(&mut out, 3, Some(24));
     }
     if left {
-        boxes(&mut out, 6, Some(98), true);
+        boxes(&mut out, 6, Some(98));
     }
     let lamp = |out: &mut Vec<(u32, Mat)>, k: usize| {
         for &(p, h) in &LAMPS[k..k + 3] {
@@ -440,7 +437,7 @@ pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
     if left {
         lamp(&mut out, 6);
     }
-    boxes(&mut out, 0, None, true);
+    boxes(&mut out, 0, None);
     lamp(&mut out, 0);
     out.extend([25, 99].map(|k| (k, base)));
     let dist = |p: [f32; 3]| ((p[0] - t.eye[0]).powi(2) + (p[1] - t.eye[1]).powi(2) + (p[2] - t.eye[2]).powi(2)).sqrt();
