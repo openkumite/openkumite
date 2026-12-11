@@ -107,14 +107,8 @@ impl Ac<'_> {
     fn hold(&mut self, p: usize) -> bool {
         // 0x5AC358 / 0x5AC390: per character the answers to the foe's 0x96 / 0x98 and 0x97 / 0x99 (and under test 0x16)
         const ANSWER: [[u16; 25]; 2] = [
-            [
-                0x161, 0x190, 0x152, 0x159, 0x1A3, 0x16F, 0x14D, 0x181, 0x191, 0x18F, NONE, NONE, 0x166, 0x182, NONE, NONE, NONE, NONE, NONE, NONE,
-                NONE, NONE, NONE, NONE, 0x1A5,
-            ],
-            [
-                NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x193, NONE, NONE, NONE, 0x168, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
-                NONE, NONE, 0x1A7,
-            ],
+            [0x161, 0x190, 0x152, 0x159, 0x1A3, 0x16F, 0x14D, 0x181, 0x191, 0x18F, NONE, NONE, 0x166, 0x182, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x1A5],
+            [NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x193, NONE, NONE, NONE, 0x168, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x1A7],
         ];
         // 0x5ACC60: the misses' actions by 0xFFEB..
         const MISSED: [u16; 21] = [0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xA9];
@@ -764,7 +758,11 @@ impl Ac<'_> {
         }
         let behind = matches!(self.s(v).hit.b45, 1 | 4 | 6 | 9 | 0xB);
         let a = if kind != 2 && self.s(v).b36 == 1 {
-            if behind { 0x232 } else { 0x231 }
+            if behind {
+                0x232
+            } else {
+                0x231
+            }
         } else {
             WALLED.get(2 * usize::from(kind) + usize::from(behind)).copied().unwrap_or(NONE)
         };

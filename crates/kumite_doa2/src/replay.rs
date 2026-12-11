@@ -359,11 +359,7 @@ pub fn play(f: &mut Fight, p: usize) {
 fn look(t: f32, a: [i16; 4], b: [i16; 4]) -> [i16; 4] {
     let way = |v: i32| if v > 0x8000 { 0x10000 - v } else { v };
     let d = [0, 1, 2].map(|i| (i32::from(b[i]) - i32::from(a[i])) & 0xFFFF);
-    let alt = [
-        (0x8000 - i32::from(a[0]) - i32::from(b[0])) & 0xFFFF,
-        (i32::from(b[1]) - (i32::from(a[1]) - 0x8000)) & 0xFFFF,
-        (i32::from(b[2]) - (i32::from(a[2]) - 0x8000)) & 0xFFFF,
-    ];
+    let alt = [(0x8000 - i32::from(a[0]) - i32::from(b[0])) & 0xFFFF, (i32::from(b[1]) - (i32::from(a[1]) - 0x8000)) & 0xFFFF, (i32::from(b[2]) - (i32::from(a[2]) - 0x8000)) & 0xFFFF];
     let d = if d.iter().map(|&v| way(v)).sum::<i32>() - alt.iter().map(|&v| way(v)).sum::<i32>() > 0 { alt } else { d };
     let signed = |v: i32| if v > 0x7FFF { v - 0x10000 } else { v };
     let d3 = signed((i32::from(b[3]) - i32::from(a[3])) & 0xFFFF);

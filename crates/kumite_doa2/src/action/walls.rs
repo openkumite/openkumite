@@ -249,7 +249,16 @@ impl Ac<'_> {
             self.bedc0(p, way.wrapping_sub(s.f0f0), 1);
             let blow = s.fc10 == 1 && s.fc40 != 0;
             let a = if matches!(s.fba0, 2 | 4) {
-                self.wall_reaction(p, if blow { 5 } else if !self.breaks(s.fc28) { 7 } else { 0 })
+                self.wall_reaction(
+                    p,
+                    if blow {
+                        5
+                    } else if !self.breaks(s.fc28) {
+                        7
+                    } else {
+                        0
+                    },
+                )
             } else if matches!(s.b2c, 0x202C | 0x2211 | 0x2213) {
                 // 0x2BA5C8: by the move's frames [64FAC8 + 2p]
                 let list: &[(u16, u16)] = match s.b2c {

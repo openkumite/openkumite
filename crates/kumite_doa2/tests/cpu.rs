@@ -11,10 +11,12 @@ use serde_json::Value;
 mod fields;
 
 /// The callees ported: calls that reach others are skipped.
-const PORTED: [&str; 57] = [
+const PORTED: &[&str] = &[
     "202f50", "202f60", "202f70", "209920", "2b45f0", "20b1a8", "20b5a8", "20b5f0", "20b658", "20b960", "20b9b0", "20ba20", "20c530", "2bef20", "371c70", "398a70", "203260", "20a198", "20a510",
     "20a708", "20a9e0", "203158", "28cfd0", "28d068", "305e90", "306090", "306258", "371b38", "28d210", "3063a0", "3a3dd8", "3a3510", "3a3cc0", "3a4c78", "3a4050", "3a33e0", "3a41e8", "205468",
     "206590", "204098", "209960", "209fd0", "2069d0", "20a920", "206a30", "203020", "208cb8", "205178", "206498", "2065c8", "205818", "209d20", "20b728", "20b790", "205620", "20b7d0", "20bc48",
+    "208cf0", "202bf8", "2aeb90", "2032e8", "208e58", "20cdf8", "209558", "2032a8", "209688", "203408", "208ed0", "208fc8", "209278", "209838", "2033a0", "2067e0", "206608", "206798", "206988",
+    "202ed8",
 ];
 
 #[test]
@@ -46,11 +48,13 @@ fn the_cpu_does_what_the_game_does() {
         let mut out = fields::Ram(ram.0.clone());
         out.put(&u["out"]);
         let want = fields::all(&out, [0, 0]);
-        let got = (f.cpu[side], f.action, f.sides[side].next, f.sides[side].b41, f.sides[side].gd48);
-        let exp = (want.cpu[side], want.action, want.sides[side].next, want.sides[side].b41, want.sides[side].gd48);
+        let got = (f.cpu[side], f.action, f.sides, f.rng);
+        let exp = (want.cpu[side], want.action, want.sides, want.rng);
         if got != exp {
             let diff: Vec<String> = (0..0xF8).filter(|&i| got.0 .0[i] != exp.0 .0[i]).map(|i| format!("+{i:x}: {:02x} (game {:02x})", got.0 .0[i], exp.0 .0[i])).collect();
-            panic!("step {} callees {}: record {:?}; action / next / +0x41 / gd48 {:?} (game {:?})", u["step"], u["callees"], diff, (got.1, got.2, got.3, got.4), (exp.1, exp.2, exp.3, exp.4));
+            let (a, b) = (format!("{:?}", got.2), format!("{:?}", exp.2));
+            let sides: Vec<String> = a.split(", ").zip(b.split(", ")).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} (game: {y})")).collect();
+            panic!("step {} callees {}: record {:?}; action {:x} (game {:x}); rng {:x} (game {:x}); sides {}", u["step"], u["callees"], diff, got.1, exp.1, got.3, exp.3, sides.join("; "));
         }
         run += 1;
     }

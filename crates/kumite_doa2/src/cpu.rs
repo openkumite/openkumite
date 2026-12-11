@@ -139,7 +139,11 @@ impl Ai<'_> {
     }
     /// 0x203260: a random number below `n` (0 for 0, no draw)
     fn below(&mut self, n: u16) -> u16 {
-        if n == 0 { 0 } else { (self.f.rand() as i32 % i32::from(n)) as u16 }
+        if n == 0 {
+            0
+        } else {
+            (self.f.rand() as i32 % i32::from(n)) as u16
+        }
     }
     /// 0x203158: whether `dist` from this side's place at way `angle` is a wall (the ground's kind 8 or more)
     fn wall_at(&self, angle: u32, dist: f32) -> bool {
@@ -153,13 +157,23 @@ impl Ai<'_> {
         f64::from(self.f.e45c) > x
     }
     /// 0x209920: whether a random byte is at most `n` (never for 0)
-    fn chance(&mut self, n: u8) -> bool {
-        n != 0 && (self.f.rand() & 0xFF) as u8 <= n
+    fn chance(&mut self, n: impl Into<u16>) -> bool {
+        let n = n.into();
+        n != 0 && (self.f.rand() & 0xFF) <= n
     }
 
     /// the u32 at bin offset `at` (the game's pointers there are bin offsets in the file)
     fn ai32(&self, at: u32) -> u32 {
         u32::from_le_bytes(self.ai4(at))
+    }
+    /// the u16 / u32 at bin offset `at` of side `of`'s CPU data
+    fn ai16_of(&self, of: usize, at: u32) -> u16 {
+        let d = self.d[of & 1];
+        let b = |i: u32| (at + i).checked_sub(d.ai_base).and_then(|i| d.ai.get(i as usize)).copied().unwrap_or(0);
+        u16::from_le_bytes([b(0), b(1)])
+    }
+    fn ai32_of(&self, of: usize, at: u32) -> u32 {
+        u32::from(self.ai16_of(of, at)) | u32::from(self.ai16_of(of, at + 2)) << 16
     }
 
     /// 0x203F10
@@ -637,7 +651,11 @@ impl Ai<'_> {
 
     /// a byte of a list or script: the executable's (0x3B7AE8..) or at a bin offset
     fn sc8(&self, at: u32) -> u8 {
-        if at >= 0x10_0000 { exe(self.c, at) } else { self.ai(at) }
+        if at >= 0x10_0000 {
+            exe(self.c, at)
+        } else {
+            self.ai(at)
+        }
     }
 
     /// 0x2069D0: script `id` started (rec +6 = 1, +8 = 0, +0xC its address: the executable's 0x3B7C58 table from
@@ -807,11 +825,8 @@ impl Ai<'_> {
             } else {
                 self.decide();
             }
-        } else if self.s().state == 0 {
-            self.standing();
         } else {
-            // shortcut: the other states' steps (switch 0x612410: 0x206608, 0x202ED8, 0x208ED0.., 0x2067E0, 0x208CF0,
-            // 0x209838) are not ported yet
+            self.by_state();
         }
         // the foe low on health: actions 0x86 / 0x89 are dropped unless the foe is in state 5 with +0x34 1, +0x39 not 2
         let foe = self.foe();
@@ -826,6 +841,411 @@ impl Ai<'_> {
             self.me().next = a;
         }
         self.guard_flag();
+    }
+
+    /// The switch 0x612410 on this side's state when no script runs: 0 0x204C0C; 4 / 6 the hold answers 0x206608 (0x22
+    /// / 0x23, not right after state 0xA / 0xB); 7 the guard 0x202ED8; 8 the mash 0x208ED0 / 0x208FC8; 9..0xB the
+    /// escapes 0x2067E0 (0x22 / 0x23) and 0x80 by chance, then 0x209688 / 0x209558; 0xC the wake-up 0x208CF0; 0xD
+    /// 0x209838 in an attack; 0xE Kasumi's 0xAE -> 0x164 by chance; 0xF [64DCD0] the foe's action on entry.
+    fn by_state(&mut self) {
+        let (side, me) = (self.side, self.s());
+        let before = self.rec().0[0x24];
+        match me.state {
+            0 => self.standing(),
+            4 if before != 0xA => self.hold_answer(0x22),
+            6 if before != 0xB => self.hold_answer(0x23),
+            7 => self.guard(),
+            8 => {
+                self.mash_speed();
+                self.mash();
+            }
+            9..=0xB => {
+                if me.state == 0xA && before != 4 {
+                    if me.action != 0x7F {
+                        self.escape(0x22);
+                    } else if me.g48 < 2 {
+                        let p = u16::from(self.param(0xF));
+                        let p = match me.gd30 {
+                            5 | 0x10 => p >> 1,
+                            2 | 3 => p - (p >> 2),
+                            _ => p,
+                        };
+                        if self.chance(p) {
+                            self.f.action = 0x80;
+                        }
+                    }
+                } else if me.state == 0xB && before != 6 {
+                    self.escape(0x23);
+                }
+                self.rise();
+                self.rise_sway();
+            }
+            0xC => self.wake_up(),
+            0xD if attack(me.action) => self.attack_on(),
+            0xE => {
+                if me.chr == 0 && me.action == 0xAE && me.g48 == 0xA && self.f.rand() & 1 != 0 {
+                    self.f.action = 0x164;
+                }
+            }
+            0xF if me.state != me.gd30 => self.f.sides[side].gcd0 = self.foe().action as u8,
+            _ => {}
+        }
+    }
+
+    /// 0x206608: in a hold (state 4 / 6) at its third frame ([64DC48] 3) the answer's delay rec +4 (by chance 10 / 100
+    /// [64DD98], else [64DD98] + params [4] + a random number below params [5]; [64DDA4] 1 at chance params [0xD] the
+    /// answer now, Lei Fang 4 waits too), then counted down while [64DC38] is 1; at 0 (or with the frames past
+    /// [64DDA2]) list `k`'s answer to its own action 0x206798.
+    fn hold_answer(&mut self, k: u32) {
+        let (side, list) = (self.side, self.ai32(self.rec().w(0x78).wrapping_add(4 * k)));
+        if list == 0 {
+            return;
+        }
+        let me = self.s();
+        if me.g48 == 3 {
+            if self.f.dda4 as i16 == 1 && me.chr != 4 {
+                self.r().0[2] = 0;
+                if self.chance(self.param(0xD)) {
+                    self.answer_to(list, me.action, 2, side);
+                }
+            } else {
+                self.r().0[2] = 1;
+                let t = if self.below(100) < 10 {
+                    me.gd98 as u16
+                } else {
+                    let v = self.below(self.param(5).into());
+                    v.wrapping_add(me.gd98 as u16).wrapping_add(self.param(4).into())
+                };
+                self.r().set_h(4, t);
+            }
+        }
+        self.held_answer(list, me.action, 2, side);
+    }
+
+    /// 0x2067E0: thrown or held (states 0xA / 0xB, the foe's list `k`) the escape's delay rec +4 at the first frames
+    /// ([64DC48] below 2: [64DD98], by chance 91 / 100 plus params [4] + a random number below params [5]; after
+    /// state 0xA half of [4] and below twice [5]; 5 more outside story), then as 0x206608 the foe's list's escape
+    /// from the foe's action 0x206988.
+    fn escape(&mut self, k: u32) {
+        let foe = self.side ^ 1;
+        let list = self.ai32_of(foe, self.f.cpu[foe].w(0x78).wrapping_add(4 * k));
+        if list == 0 {
+            return;
+        }
+        let me = self.s();
+        if me.g48 < 2 {
+            self.r().0[2] = 1;
+            let t = if self.below(100) >= 0x5B {
+                me.gd98 as u16
+            } else if me.gd30 == 0xA {
+                let v = self.below(u16::from(self.param(5)) << 1);
+                v.wrapping_add(me.gd98 as u16).wrapping_add((self.param(4) >> 1).into())
+            } else {
+                let v = self.below(self.param(5).into());
+                v.wrapping_add(me.gd98 as u16).wrapping_add(self.param(4).into())
+            };
+            self.r().set_h(4, t);
+            if self.f.e2e2 == 0 {
+                let t = self.rec().h(4).wrapping_add(5);
+                self.r().set_h(4, t);
+            }
+        }
+        let a = self.foe().action;
+        self.held_answer(list, a, 4, foe);
+    }
+
+    /// The count down of rec +4 while [64DC38] is 1 (rec +2 set): at 0, or before the frames reach [64DDA2], the
+    /// answer to `a` in `list` (the bin of `of`).
+    fn held_answer(&mut self, list: u32, a: u16, at: u32, of: usize) {
+        if self.rec().0[2] != 1 {
+            return;
+        }
+        if self.s().gc38 != 1 {
+            self.r().0[2] = 0;
+            return;
+        }
+        let t = self.rec().h(4).wrapping_sub(1);
+        self.r().set_h(4, t);
+        if t as i16 > 0 && i32::from(self.s().g48) < i32::from(self.f.dda2) {
+            return;
+        }
+        self.answer_to(list, a, at, of);
+        self.r().0[2] = 0;
+    }
+
+    /// 0x206798 / 0x206988: in `list` (6-byte records to 0xFFFF, the bin of `of`) the record for action `a`; its u16
+    /// at `at` the action.
+    fn answer_to(&mut self, list: u32, a: u16, at: u32, of: usize) {
+        // shortcut: at most 256 records (the game reads on to a 0xFFFF; the lists end well before)
+        for i in 0..256 {
+            let q = list + 6 * i;
+            let x = self.ai16_of(of, q);
+            if x == NONE {
+                return;
+            }
+            if x == a {
+                self.f.action = self.ai16_of(of, q + at);
+                return;
+            }
+        }
+    }
+
+    /// 0x202ED8 (state 7, guarding): +0x41 by the foe's attack's height +0x4E (2 standing, 3 crouching, 1 as my +0x34).
+    fn guard(&mut self) {
+        let k = self.foe().b4e;
+        let b34 = self.s().b34;
+        let g = match k {
+            2 => 1,
+            1 => {
+                if b34 != 0 {
+                    2
+                } else {
+                    1
+                }
+            }
+            3 => 2,
+            _ => return,
+        };
+        self.me().b41 = g;
+    }
+
+    /// 0x208ED0 (state 8): the mash speed [64DDD0] (1.0 on +0x5A 1) up by [64A9C0] to 2.0 at chance params [0x10],
+    /// else down by [64A9C4] to 1.0; into +0x10.
+    fn mash_speed(&mut self) {
+        if self.s().b5a == 1 {
+            self.me().gdd0 = 1.0;
+        }
+        let v = if self.chance(self.param(0x10)) { (self.s().gdd0 + 0.03).min(2.0) } else { (self.s().gdd0 - 0.01).max(1.0) };
+        let m = self.me();
+        (m.gdd0, m.f10) = (v, v);
+    }
+
+    /// 0x208FC8 (state 8): the throw escape's mash: not in story's first fights at EASY / NORMAL, and (but Tengu)
+    /// only while it is below half its health and the foe not; at the first frame the chance rec +0xF0 ([64DBB0]
+    /// + 1 more each time; 0x209278(6)) to try, after 30 - [64DBB0] / 2 frames an action of [64DBA0] (0x6C, 0x6E,
+    /// 0x6F, 0x70) by the weights +0xEC (Kasumi / Bass: list 0x27 for the third).
+    fn mash(&mut self) {
+        const ACTIONS: [u16; 4] = [0x6C, 0x6E, 0x6F, 0x70];
+        let (me, foe) = (self.s(), self.foe());
+        let off = |ai: &mut Self| {
+            let r = ai.r();
+            r.0[0xEB] = 0;
+            r.set_h(0, 0);
+        };
+        if self.f.e2e2 == 2 && self.f.e4cc < 2 && self.f.e520 < 2 {
+            off(self);
+        } else if me.chr != 0x11 && foe.health < foe.e4e8 >> 1 {
+            off(self);
+        } else if me.chr != 0x11 && me.health >= me.e4e8 >> 1 {
+            off(self);
+        } else if me.g48 == 1 {
+            if me.gd30 == 8 || self.rec().0[0xEB] != 0 {
+                let n = self.f.dbb0.wrapping_add(self.rec().0[0xF0]).wrapping_add(1);
+                self.r().0[0xF0] = n;
+                self.mash_shift(6);
+            }
+            if self.rec().0[0xF0] as i8 >= 0x65 {
+                self.r().0[0xF0] = 0x64;
+            }
+            let p = i32::from(self.rec().0[0xF0] as i8);
+            if i32::from(self.below(100)) < p {
+                let t = 0x1E - i32::from((self.f.dbb0 as i8) >> 1);
+                let r = self.r();
+                r.0[0xEB] = 1;
+                r.set_h(0, t as u16);
+            } else {
+                off(self);
+            }
+        }
+        if self.rec().0[0xEB] != 1 {
+            return;
+        }
+        let t = self.rec().h(0).wrapping_sub(1);
+        self.r().set_h(0, t);
+        if t as i16 > 0 {
+            return;
+        }
+        let foe = self.foe();
+        if foe.b39 == 2 || foe.state == 1 {
+            self.r().set_h(0, 1);
+            return;
+        }
+        let r = self.below(100);
+        let w = self.rec().0;
+        let mut acc = u16::from(w[0xEC]) as i8 as u16;
+        let mut i = 0;
+        while r >= acc && i < 4 {
+            i += 1;
+            acc = acc.wrapping_add(w[0xEC + i] as i8 as u16);
+        }
+        // the game reads a fifth entry past its four (a stack word) when the weights sum below 100; none here
+        self.f.action = ACTIONS.get(i).copied().unwrap_or(NONE);
+        if i == 2 && (me.chr == 5 || me.chr == 0xD) {
+            self.f.action = NONE;
+            self.pick(0x27);
+        }
+    }
+
+    /// 0x209278: the mash weights +0xEC..+0xEF shifted by `n` toward the one for the foe's throw +0x58 (0 / 1 the
+    /// first, 2, 3, 4 / 5 the last): the others lose `n` / 3 each (what they lack below 0 off the gain).
+    fn mash_shift(&mut self, n: i8) {
+        let k = match self.foe().b58 {
+            0 | 1 => 0,
+            2 => 1,
+            3 => 2,
+            4 | 5 => 3,
+            _ => return,
+        };
+        let (mut gain, cut) = (n, (n / 3) as u8);
+        let r = self.r();
+        for j in (0..4).filter(|&j| j != k) {
+            let v = r.0[0xEC + j].wrapping_sub(cut);
+            r.0[0xEC + j] = v;
+            if (v as i8) < 0 {
+                gain = gain.wrapping_add(v as i8);
+                r.0[0xEC + j] = 0;
+            }
+        }
+        r.0[0xEC + k] = r.0[0xEC + k].wrapping_add(gain as u8);
+    }
+
+    /// 0x209688 (states 9..0xB): the roll out: on the ground (+0x4B 1, [64DD70] not) by chance params [0x16] +
+    /// params [0x17] / 16 x the frames down past 10 (to 16; at once from 6 when +0x28 is below 60 in or after state
+    /// 9) +0x5B = 1, rec +0x16; then +0x5B 1 -> 2 after state 0xA / 0xB or against the foe's listed move (0x203408),
+    /// else 2..4 by a random number below 5 (3 for 0 / 1), | 0x80.
+    fn rise(&mut self) {
+        let me = self.s();
+        if me.b4b == 1 && me.gd70 != 1 {
+            let n = if me.g48 == 1 { (me.g50.wrapping_add(1)) as i16 } else { me.g48 as i16 };
+            let n = n.wrapping_sub(10).clamp(0, 0x10);
+            let p = u16::from(self.param(0x16)).wrapping_add(u16::from(self.param(0x17) >> 4).wrapping_mul(n as u16)).min(0xFF);
+            let now = me.b28 < 0x3C && (me.state == 9 || me.gd30 == 9) && n >= 6;
+            if now || self.chance(p) {
+                self.me().b5b = 1;
+                self.r().0[0x16] = 1;
+            }
+        }
+        let me = self.s();
+        if me.b5b != 1 {
+            return;
+        }
+        let k = if me.state == 0xA || me.gd30 == 0xA || me.state == 0xB || me.gd30 == 0xB {
+            2
+        } else if self.foe_move_listed() {
+            2
+        } else {
+            let r = self.below(5) as u8;
+            if r > 1 {
+                r
+            } else {
+                3
+            }
+        };
+        self.me().b5b = k | 0x80;
+    }
+
+    /// 0x203408: the foe's move +0x50 is in its character's list 0x3B52D8.
+    fn foe_move_listed(&self) -> bool {
+        let foe = self.foe();
+        self.c.foe_moves.get(usize::from(foe.chr)).is_some_and(|l| l.contains(&foe.b50))
+    }
+
+    /// 0x209558 (states 9..0xB in the sways 0x23B / 0x23C): rec +0x17 at chance params [8]; at the fifth frame with
+    /// nothing queued, by a chance 0x3B7F90 [level] (+ 50 against a foe in state 2 / 3, + 30 within 1.1) the sway
+    /// up or down at random (0x2032A8).
+    fn rise_sway(&mut self) {
+        let me = self.s();
+        if !(0x23B..0x23D).contains(&me.action) {
+            return;
+        }
+        if self.chance(self.param(8)) {
+            self.r().0[0x17] = 1;
+        }
+        let me = self.s();
+        if me.next != NONE || me.g48 != 5 {
+            return;
+        }
+        let mut add = if (2..4).contains(&self.foe().state) { 0x32 } else { 0 };
+        if f64::from(self.f.e45c) < 1.1 {
+            add += 0x1E;
+        }
+        let p = (exe32(self.c, 0x3B_7F90 + 4 * u32::from(self.f.e4d5)) as i32).wrapping_add(add);
+        if i32::from(self.below(100)) < p {
+            let up = self.f.rand() & 1 != 0;
+            self.f.action = match (me.action == 0x23C, up) {
+                (true, true) => 0xCD,
+                (true, false) => 0xCC,
+                (false, true) => 0xCB,
+                (false, false) => 0xCA,
+            };
+        }
+    }
+
+    /// 0x208CF0 (state 0xC, down): the down timer 0x202BF8 on entry; while it runs ([64DCC8] 0) 0x208E58 counts it
+    /// down (4 more at chance params [0x11]) and opens the wake-ups at 0 unless the foe's [64FC00] is 1 ([64DCC0]
+    /// 20); then at chance params [0x12] a wake-up by a random direction (0x2032E8), else at the end of [64DCC0] the
+    /// plain one.
+    fn wake_up(&mut self) {
+        let side = self.side;
+        if self.s().state != self.s().gd30 {
+            crate::chooser::down_timer(self.f, self.d, side);
+        }
+        match self.s().gcc8 {
+            0 => {
+                let t = self.s().gcb8.wrapping_sub(1);
+                self.me().gcb8 = t;
+                if self.chance(self.param(0x11)) {
+                    let t = self.s().gcb8.wrapping_sub(4);
+                    self.me().gcb8 = t;
+                }
+                if self.s().gcb8 < 0 {
+                    self.me().gcb8 = 0;
+                }
+                if self.s().gcb8 > 0 || self.foe().fc00 == 1 {
+                    return;
+                }
+                let m = self.me();
+                (m.gcc8, m.gcc0) = (1, 20);
+            }
+            1 => {
+                if self.chance(self.param(0x12)) {
+                    let dir = self.below(5);
+                    self.f.action = crate::chooser::wake_up(self.f, self.c, side, dir);
+                }
+                if self.f.action != NONE {
+                    return;
+                }
+                let t = self.s().gcc0.wrapping_sub(1);
+                self.me().gcc0 = t;
+                if t < 0 {
+                    self.f.action = crate::chooser::wake_up(self.f, self.c, side, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 0x209838 (state 0xD, attacking): once (rec +0x14) within 1.7 [64A9C8] at the hit's frame ([64DC40] 1,
+    /// [64DD78] 0xC) by chance params [0x13] a side step 0xA4 / 0xA5 after a punch or kick not of group 2 (0x2033A0).
+    fn attack_on(&mut self) {
+        let me = self.s();
+        if !(self.f.e45c < 1.7) || self.rec().0[0x14] != 0 || me.gc40 != 1 || me.gd78 != 0xC {
+            return;
+        }
+        if self.chance(self.param(0x13)) {
+            let g = match me.action {
+                0x40..=0x47 => 0,
+                0x48..=0x4F => 1,
+                0x50..=0x57 => 2,
+                0x58..=0x5F => 3,
+                0x60..=0x67 => 4,
+                _ => 0xFF,
+            };
+            if g != 2 && g != 0xFF {
+                self.f.action = if self.f.rand() & 1 != 0 { 0xA5 } else { 0xA4 };
+            }
+        }
+        self.r().0[0x14] = 1;
     }
 
     /// 0x204C0C (state 0): the think timer rec +0 (set while the fight opens, [64E4E1] 1; else on 0 a step: 0x205178
@@ -1257,7 +1677,7 @@ impl Ai<'_> {
             self.r().0[0xF0] = n;
         }
         if self.rec().0[0xEB] != 0 || nine {
-            // shortcut: 0x209278 (6 / 9) is not ported yet
+            self.mash_shift(if nine { 9 } else { 6 });
             self.r().0[0xEB] = 0;
         }
     }

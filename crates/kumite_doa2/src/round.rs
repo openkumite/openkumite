@@ -302,7 +302,13 @@ fn time_over(f: &mut Fight) {
     }
     let left = |s: &crate::commands::Side| i32::from(s.health) * 10000 / i32::from(s.e4e8).max(1);
     let (a, b) = (left(&f.sides[0]), left(&f.sides[1]));
-    f.e4e4 = if b < a { 0 } else if a < b { 1 } else { 2 };
+    f.e4e4 = if b < a {
+        0
+    } else if a < b {
+        1
+    } else {
+        2
+    };
 }
 
 /// 0x2D56F0: per player the damage +0x22 taken off the health (all of it when it is less; kept in the modes 7 / 0xC /
@@ -385,7 +391,11 @@ fn win_scene(f: &mut Fight) {
             f.e4f1 = if f.e4e4 != 2 {
                 human(&f.sides[usize::from(f.e4e4 & 1)])
             } else if (f.e4e5 * 2).wrapping_sub(1) == f.e4cd {
-                if f.e4e0 != 0 { 8 } else { 9 }
+                if f.e4e0 != 0 {
+                    8
+                } else {
+                    9
+                }
             } else if f.sides[0].b3 == f.sides[1].b3 || f.sides[w].b3 < f.e4e5 {
                 0xB
             } else {

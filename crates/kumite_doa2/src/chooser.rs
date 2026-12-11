@@ -249,11 +249,7 @@ impl Tables {
             swap_by_character: bytes(&v["swap_by_character"])?,
             swaps: v["swaps"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
             turned_moves: u16s(&v["turned_moves"])?,
-            win_last: v["win_last"]
-                .as_array()?
-                .iter()
-                .map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(*u16s(r)?.first()?).ok()?, *u16s(r)?.get(1)?))).collect())
-                .collect::<Option<_>>()?,
+            win_last: v["win_last"].as_array()?.iter().map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(*u16s(r)?.first()?).ok()?, *u16s(r)?.get(1)?))).collect()).collect::<Option<_>>()?,
             win_lists: v["win_lists"]
                 .as_array()?
                 .iter()
@@ -261,7 +257,11 @@ impl Tables {
                 .collect::<Option<_>>()?,
             win_none: u16s(&v["win_none"])?.try_into().ok()?,
             win_state_c: u16s(&v["win_state_c"])?.try_into().ok()?,
-            intro: v["intro"].as_array()?.iter().map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(r[0].as_u64()?).ok()?, u16::try_from(r[1].as_u64()?).ok()?))).collect()).collect::<Option<_>>()?,
+            intro: v["intro"]
+                .as_array()?
+                .iter()
+                .map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(r[0].as_u64()?).ok()?, u16::try_from(r[1].as_u64()?).ok()?))).collect())
+                .collect::<Option<_>>()?,
         })
     }
 }
@@ -1188,7 +1188,7 @@ impl Ch<'_> {
     fn down(&mut self) {
         let s = self.s();
         if s.state != s.gd30 {
-            self.down_timer();
+            down_timer(self.f, self.d, self.side);
             let m = self.me();
             (m.gf8, m.gc00) = (0, 180);
         }
@@ -1261,37 +1261,6 @@ impl Ch<'_> {
             d
         } else {
             d & 0x3F | (d & 0x80) >> 1 | (d & 0x40) << 1
-        }
-    }
-
-    /// 0x202BF8: the down timer [64DCB8] by the state before ([64DD30]): 9 +0x26 - 14 (at least 1; + 60 when
-    /// [64FB90] is 1); 10 / 11 +0x26 + the foe's [29] for the action before; 15 the foe's [26] for its throw; else my
-    /// [25] for the action before. Run out already: the wake-ups open.
-    fn down_timer(&mut self) {
-        let s = self.s();
-        let find = |l: &[(u16, u16)], k: u16| l.iter().find(|p| p.0 == k).map_or(0, |p| p.1);
-        let (mine, foe) = (self.d[self.side], self.d[self.side ^ 1]);
-        let t = match s.gd30 {
-            9 => {
-                let mut t = s.b26.wrapping_sub(14);
-                if t as i16 <= 0 {
-                    t = 1;
-                }
-                if s.fb90 == 1 {
-                    t = t.wrapping_add(60);
-                }
-                t
-            }
-            10 | 11 => s.b26.wrapping_add(find(&foe.down_time_foe, s.gd40)),
-            15 => find(&foe.down_time_thrown, u16::from(s.gcd0)),
-            _ => find(&mine.down_time, s.gd40),
-        };
-        let m = self.me();
-        m.gcb8 = t as i16;
-        if m.gcb8 <= 0 {
-            (m.gcc8, m.gcc0) = (1, 20);
-        } else {
-            m.gcc8 = 0;
         }
     }
 
@@ -1666,6 +1635,37 @@ impl Ch<'_> {
         }
         self.me().next = NONE;
         self.pop();
+    }
+}
+
+/// 0x202BF8: the down timer [64DCB8] of `side` by the state before ([64DD30]): 9 +0x26 - 14 (at least 1; + 60 when
+/// [64FB90] is 1); 10 / 11 +0x26 + the foe's [29] for the action before; 15 the foe's [26] for its throw; else my
+/// [25] for the action before. Run out already: the wake-ups open.
+pub(crate) fn down_timer(f: &mut Fight, d: [&Fighter; 2], side: usize) {
+    let s = f.sides[side];
+    let find = |l: &[(u16, u16)], k: u16| l.iter().find(|p| p.0 == k).map_or(0, |p| p.1);
+    let (mine, foe) = (d[side], d[side ^ 1]);
+    let t = match s.gd30 {
+        9 => {
+            let mut t = s.b26.wrapping_sub(14);
+            if t as i16 <= 0 {
+                t = 1;
+            }
+            if s.fb90 == 1 {
+                t = t.wrapping_add(60);
+            }
+            t
+        }
+        10 | 11 => s.b26.wrapping_add(find(&foe.down_time_foe, s.gd40)),
+        15 => find(&foe.down_time_thrown, u16::from(s.gcd0)),
+        _ => find(&mine.down_time, s.gd40),
+    };
+    let m = &mut f.sides[side];
+    m.gcb8 = t as i16;
+    if m.gcb8 <= 0 {
+        (m.gcc8, m.gcc0) = (1, 20);
+    } else {
+        m.gcc8 = 0;
     }
 }
 

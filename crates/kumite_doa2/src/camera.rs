@@ -312,7 +312,11 @@ fn turn_to(v: &mut i32, to: i32, dz: i32, div: f32, max: i32) {
         let by = |e: i32| {
             let t = ((e - dz) as f32 / div) as i32;
             let t = if max < t { max } else { t };
-            if (t as f32) < 0.0 { 0 } else { t }
+            if (t as f32) < 0.0 {
+                0
+            } else {
+                t
+            }
         };
         *v = if d <= 0x8000 { v.wrapping_add(by(d)) } else { v.wrapping_sub(by(0x10000 - d)) };
     }
@@ -1632,7 +1636,15 @@ fn end(f: &mut Fight, g: &Ground) {
     // ported
     if !matches!(f.e4df, 0 | 2) && f.e4e1 < 3 {
         let (b13, x2a80, b15) = (u8::from(k.rec[0].b13 != 0 || k.rec[1].b13 != 0), k.x2a80 as u16, [k.rec[0].b15, k.rec[1].b15]);
-        let (kind, side, fbd8) = (match k.x7cb { 0xF => 0x90, 7 => 0xA0, _ => 0xFF }, k.x7dd & 1, [f.sides[0].fbd8, f.sides[1].fbd8]);
+        let (kind, side, fbd8) = (
+            match k.x7cb {
+                0xF => 0x90,
+                7 => 0xA0,
+                _ => 0xFF,
+            },
+            k.x7dd & 1,
+            [f.sides[0].fbd8, f.sides[1].fbd8],
+        );
         if let Some(h) = f.replay.newest_mut(f.e4e1, f.e2e2).map(|r| &mut r.head) {
             h[6] = kind;
             (h[7], h[8], h[9], h[0xC], h[0xD]) = (fbd8[0], fbd8[1], b13, b15[0], b15[1]);
@@ -2186,8 +2198,7 @@ pub fn win_eye(f: &mut Fight, c: &Common, g: &Ground, w: usize, pose: u16) -> Op
         let mut by = 0u32;
         while by <= 0xFFFF {
             let first = at(a0.wrapping_add(by), r0);
-            let found = near(g, first[0], first[1]).kind < 8
-                || clear(first) && clear(at(a1.wrapping_add(by), r1)) && clear(at(mid.wrapping_add(by), (r0 + r1) * 0.5));
+            let found = near(g, first[0], first[1]).kind < 8 || clear(first) && clear(at(a1.wrapping_add(by), r1)) && clear(at(mid.wrapping_add(by), (r0 + r1) * 0.5));
             if found {
                 f.cam.x2a84 = k as u8;
                 let a = base.wrapping_add(by);
@@ -2210,7 +2221,6 @@ pub fn win_eye(f: &mut Fight, c: &Common, g: &Ground, w: usize, pose: u16) -> Op
     }
     Some([me.pos[0] + 10.0 * cos16(best.1 as i32), foe.pos[1], me.pos[2] - 10.0 * sin16(best.1 as i32)])
 }
-
 
 /// 0x224F40 (mode 11, a win pose's view; [x7dd] the winner): the target over the winner (bone 1's y - 0.05); at the
 /// start the easing set (24 / 16 frames 0, [x12C] 0.01), the winner's +0x14, character, costume, pose (0xA7.. /
@@ -2241,8 +2251,7 @@ fn win_mode(f: &mut Fight, c: &Common) {
     }
     k.x768 += 1;
     let n = k.x768;
-    let Some(&r) = d.win_views.get(usize::from(k.x770)).and_then(|l| l.get(k.x774.max(0) as usize)).and_then(|l| l.get(k.x76c.max(0) as usize))
-    else {
+    let Some(&r) = d.win_views.get(usize::from(k.x770)).and_then(|l| l.get(k.x774.max(0) as usize)).and_then(|l| l.get(k.x76c.max(0) as usize)) else {
         return;
     };
     let i = |o: u32| d.u32(r + o) as i32;
