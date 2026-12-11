@@ -297,9 +297,171 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
-/// The near and far clip distances DOA2 is drawn with: its skies are domes up to ~1150 m out (stage 18's chunk 90).
-// shortcut: the game's own culling distance is not read; upgrade: read it from its projection / VU cull code
-pub const CLIP: (f32, f32) = (0.05, 2000.0);
+/// 0x5E6128 / 0x5E61B8: stage 10's boxes and their lamps (x, y, z, its turn about y), 9 each.
+const BOXES: [([f32; 3], i32); 9] = [
+    ([0.0, 0.0, -14.0], 0),
+    ([-5.342, 0.0, -13.533], 1820),
+    ([5.342, 0.0, -13.533], -1820),
+    ([-14.751, 0.0, -8.9], 8192),
+    ([-17.323, 0.0, -4.428], 13653),
+    ([-18.028, 0.0, 0.854], 16384),
+    ([14.751, 0.0, -8.9], -8192),
+    ([17.323, 0.0, -4.428], -13653),
+    ([18.028, 0.0, 0.854], -16384),
+];
+const LAMPS: [([f32; 3], i32); 9] = [
+    ([0.0, 3.8, -17.904], 0),
+    ([-6.019, 3.8, -17.374], 1820),
+    ([6.019, 3.8, -17.374], -1820),
+    ([-17.331, 3.8, -11.478], 8192),
+    ([-20.867, 3.8, -5.371], 13653),
+    ([-21.279, 3.8, 0.864], 16384),
+    ([17.331, 3.8, -11.478], -8192),
+    ([20.867, 3.8, -5.371], -13653),
+    ([21.279, 3.8, 0.864], -16384),
+];
+/// 0x5E7C00 / 0x5E7C28: the audience's two chunks each, at 0x5E7D20 (x, y, z).
+const SEATS: [(u32, u32, [f32; 3]); 10] = [
+    (108, 112, [-18.9, 1.0, -1.8]),
+    (113, 114, [-17.2, 1.0, -7.25]),
+    (115, 116, [-14.3, 1.0, -11.55]),
+    (117, 118, [-8.208, 1.0, -14.279]),
+    (119, 120, [-2.7, 1.0, -15.0]),
+    (121, 122, [2.7, 1.0, -15.0]),
+    (123, 124, [8.208, 1.0, -14.279]),
+    (125, 126, [14.3, 1.0, -11.55]),
+    (127, 128, [17.2, 1.0, -7.25]),
+    (109, 110, [18.9, 1.0, -1.8]),
+];
+
+/// Stage 10's draw code 0x32AAC8's inputs: the eye [64E480], the camera's yaw u16 [64E46C], the fighters' places
+/// (0x48C310 + 0x68 p, +4) and its 9 curtain lights 0x682FE0 (1 lit).
+pub struct Ten {
+    pub eye: [f32; 3],
+    pub yaw: u16,
+    pub fighters: [[f32; 3]; 2],
+    pub lit: [u8; 9],
+}
+
+/// 0x32B640 in a fight: a fighter whose +0x40 is 4 (first side first) breaks the light 0x5E7DC0 (x -15 .. 15 by
+/// 3.75, z 3.7) nearest it: the others are lit again (0x32B3E0).
+pub fn ten_lights(lit: &mut [u8; 9], f: &crate::commands::Fight) {
+    let Some(p) = f.sides.iter().find(|s| s.b40 == 4).map(|s| s.pos) else { return };
+    let mut best = (100000.0, 0);
+    for k in 0..9 {
+        let d = (-15.0 + 3.75 * k as f32 - p[0]).hypot(3.7 - p[2]);
+        if d < best.0 {
+            best = (d, k);
+        }
+    }
+    *lit = [1; 9];
+    lit[best.1] = 0;
+}
+
+/// What stage 10's draw code 0x32AAC8 draws in a fight ([64E4E1] not 3, [64EF60] 0): chunk 0; 11, 13, 14, 16 (0x32C2B0);
+/// 1 and list 0x5E79D8; the curtain by the eye's z (above 3.7: 149, 133, 135, 8 x 148, the lit of 9 x 130 and 150;
+/// below 3: 149, 132, 134, 8 x 147 and the lit of 9 x 129; else 149, 133, 135, 8 x 147 and 9 x 129 faded); the
+/// boxes and lamps the yaw faces; 25, 99; the audience (0x32C048: a seat nearer the eye than the farther fighter and
+/// within 0.8 rad of the eye's way to the centre also draws its second chunk). All lifted 1 m.
+/// shortcut: the faded curtain's and seats' alpha (0x2A94D8 / 0x2A9308 by the eye's distance) is not ported: drawn
+/// with their pictures' alpha; the replay's cases and 0x32C2F0's flare are not ported.
+pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let mut out: Vec<(u32, Mat)> = [0, 11, 13, 14, 16, 1].map(|k| (k, base)).to_vec();
+    out.extend(L79D8.iter().map(|&k| (k, base)));
+    let z = t.eye[2];
+    let (rail, light, extra): (&[u32], (u32, u32), bool) = if 3.7 < z {
+        (&[149, 133, 135], (148, 130), true)
+    } else if z < 3.0 {
+        (&[149, 132, 134], (147, 129), false)
+    } else {
+        (&[149, 133, 135], (147, 129), false)
+    };
+    out.extend(rail.iter().map(|&k| (k, base)));
+    let mut m = base;
+    m.translate([-13.125, 0.0, 3.5]);
+    for _ in 0..8 {
+        out.push((light.0, m));
+        m.translate([3.75, 0.0, 0.0]);
+    }
+    let mut m = base;
+    m.translate([-15.0, 0.0, 3.7]);
+    for &on in &t.lit {
+        if on != 0 {
+            out.push((light.1, m));
+        }
+        m.translate([3.75, 0.0, 0.0]);
+    }
+    if extra {
+        let mut m = base;
+        m.translate([0.0, 0.0, 1.2]);
+        out.push((150, m));
+    }
+    let yaw = u32::from(t.yaw);
+    let (back, left) = (yaw.wrapping_sub(0x8800) > 0x5000, yaw.wrapping_sub(0x2800) > 0x5000);
+    let boxes = |out: &mut Vec<(u32, Mat)>, k: usize, first: Option<u32>| {
+        for (i, &(p, h)) in BOXES[k..k + 3].iter().enumerate() {
+            first.into_iter().for_each(|c| out.push((c, base)));
+            let mut m = if first.is_some() { base } else { Mat::IDENTITY };
+            m.translate(if first.is_some() { p } else { [p[0], p[1] + 1.0, p[2]] });
+            m.rot_y(h);
+            if i != 2 || first.is_none() {
+                out.push((100, m));
+            }
+            m.translate([0.0, -2.4, 0.0]);
+            out.push((87, m));
+            m.translate([0.0, 2.4, 0.0]);
+            out.push((86, m));
+        }
+    };
+    if back {
+        boxes(&mut out, 3, Some(24));
+    }
+    if left {
+        boxes(&mut out, 6, Some(98));
+    }
+    let lamp = |out: &mut Vec<(u32, Mat)>, k: usize| {
+        for &(p, h) in &LAMPS[k..k + 3] {
+            let mut m = Mat::IDENTITY;
+            m.translate([p[0], p[1] + 1.0, p[2]]);
+            m.rot_y(h);
+            out.push((100, m));
+        }
+    };
+    if back {
+        lamp(&mut out, 3);
+    }
+    if left {
+        lamp(&mut out, 6);
+    }
+    boxes(&mut out, 0, None);
+    lamp(&mut out, 0);
+    out.extend([25, 99].map(|k| (k, base)));
+    let dist = |p: [f32; 3]| ((p[0] - t.eye[0]).powi(2) + (p[1] - t.eye[1]).powi(2) + (p[2] - t.eye[2]).powi(2)).sqrt();
+    let far = dist(t.fighters[0]).max(dist(t.fighters[1]));
+    for &(a, b, p) in &SEATS {
+        out.push((a, base));
+        if dist(p) < far {
+            let (u, v) = (normalize([p[0] - t.eye[0], 0.0, p[2] - t.eye[2], 0.0]), normalize([-p[0], 0.0, -p[2], 0.0]));
+            if (u[0] * v[0] + u[2] * v[2]).abs().min(1.0).acos() < 0.8 {
+                out.push((b, base));
+            }
+        }
+    }
+    out
+}
+
+/// 0x5E79D8: stage 10's 70 chunks drawn as they are.
+const L79D8: [u32; 70] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 18, 20, 22, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+    47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 67, 68, 69, 70, 80, 81, 82, 83, 84, 85,
+    88, 90, 91, 94, 95, 102, 104, 103, 105,
+];
+
+/// The near and far distances DOA2 projects with: [64E4A4] / [64E4A8], set by 0x21DBE0 to [64A2EC] (0.3) and 32768 (its
+/// skies are domes ~1150 m out, stage 18's chunk 90), read into the projection by 0x21B6C8.
+pub const CLIP: (f32, f32) = (0.3, 32768.0);
 
 /// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [653228] / [65322C] are 0 at the
 /// stage's start 0x333660 and add 0x888 / 0x2D8 a call) with the camera's yaw [64E46C] `yaw`, in a fight ([64EF60] 0:
@@ -341,7 +503,7 @@ pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
 /// plus 3/4 of what is behind; shortcut: drawn as added).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
-        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) => Some(3),
+        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 130 | 133 | 135 | 148) => Some(3),
         (14, 75) => Some(1),
         _ => None,
     }
