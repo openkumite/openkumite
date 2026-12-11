@@ -43,6 +43,9 @@ pub struct Fighter {
     pub capsules: Vec<[f32; 7]>,
     /// bin [13] the attack spheres (x, y, z, radius) (0x292360)
     pub hit_spheres: Vec<[f32; 4]>,
+    /// bin [18] / [17] the push shapes' spheres and capsules, as [16] / [14] (0x2926C8)
+    pub push_spheres: Vec<[f32; 4]>,
+    pub push_capsules: Vec<[f32; 7]>,
     /// bin [23] the head's look programs (0x296A00, 0x296BB8): the bytes, program n's offset in them ([n - 1]; None:
     /// none), the points they look at
     pub look_code: Vec<u8>,
@@ -125,6 +128,8 @@ impl Fighter {
             spheres: float_lists(&v["spheres"])?,
             capsules: float_lists(&v["capsules"])?,
             hit_spheres: float_lists(&v["hit_spheres"])?,
+            push_spheres: float_lists(&v["push_spheres"])?,
+            push_capsules: float_lists(&v["push_capsules"])?,
             look_code: if v["look"].is_null() { Vec::new() } else { bytes(&v["look"]["code"])? },
             look_programs: if v["look"].is_null() {
                 Vec::new()

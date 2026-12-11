@@ -980,13 +980,13 @@ pub fn contacts(f: &mut Fight) {
 }
 
 /// 0x278C28: sphere `b` within `r` of `a` (each axis first).
-fn touch_sphere(a: [f32; 4], b: [f32; 4], r: f32) -> bool {
+pub(crate) fn touch_sphere(a: [f32; 4], b: [f32; 4], r: f32) -> bool {
     let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     dy.abs() <= r && dx.abs() <= r && dz.abs() <= r && dx * dx + dy * dy + dz * dz <= r * r
 }
 
 /// 0x278D38: point `b` within `r` of the capsule `c`'s segment, beside it only (not past its ends).
-fn touch_capsule(c: [[f32; 4]; 2], b: [f32; 4], r: f32) -> bool {
+pub(crate) fn touch_capsule(c: [[f32; 4]; 2], b: [f32; 4], r: f32) -> bool {
     let [a, e] = c;
     let (ex, ey, ez) = (e[0] - a[0], e[1] - a[1], e[2] - a[2]);
     let (bx, by, bz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);

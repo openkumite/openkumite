@@ -345,6 +345,12 @@ pub struct Side {
     /// the player struct a frame before (0x5AE4D0 + 0x68 side, copied by 0x2BFBDC) and the copy after it (0x5AE5A0)
     pub was: Was,
     pub was2: Was,
+    /// the push's (crate::action::push): +0x53 (0 on either side: no push), the position kept before it (0x531C30 +
+    /// 16p), what it and the move moved x / z (0x531C20 + 8p), [64F468 + 4p]
+    pub b53: u8,
+    pub kept: [f32; 3],
+    pub moved: [f32; 2],
+    pub f468: u32,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
@@ -475,6 +481,11 @@ pub struct Fight {
     pub f0d1: i8,
     pub ee3b: u8,
     pub x4f1b90: [[f32; 3]; 2],
+    /// the push's: f32 [64E314] the push shapes' scale, [64F508] the one the next frame starts with, [64F500 + 4p]
+    /// the push apart growing while they touch
+    pub e314: f32,
+    pub f508: f32,
+    pub f500: [f32; 2],
 }
 
 impl Fight {

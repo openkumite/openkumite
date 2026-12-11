@@ -9,6 +9,7 @@ use crate::commands::{Fight, Side, Was, NONE};
 use crate::vmath::{atan2, cos16, sin16};
 
 mod hits;
+mod push;
 
 pub(crate) struct Ac<'a> {
     pub(crate) f: &'a mut Fight,
@@ -766,6 +767,11 @@ impl Ac<'_> {
             (m.fb28, m.fb38, m.fb40, m.fb48, m.fb30) = (1, m.health, 0x28, 0xFF, 0);
         }
     }
+}
+
+/// 0x2A1188: the push between the fighters (crate::action::push).
+pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    Ac { f, d, c }.push();
 }
 
 /// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts

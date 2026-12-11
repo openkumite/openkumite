@@ -40,8 +40,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     input::facing(f, d, c);
     input::frame(f, d, c, pads);
     action::fight(f, d, c, g);
-    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1188 / 0x2A1060 / 0x2A1930 and 0x2949E8 are
-    // not ported yet
+    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 and 0x2949E8 are not ported yet
     // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets
     // (0x295BB8); the replay's record (0x29B4C0) is not ported; port with replays
     script::reset_sounds(f);
@@ -54,6 +53,11 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     }
     for p in 0..2 {
         skeleton::place(f, p);
+    }
+    // 0x29A654: not with [64EF60] and not [64EF62], nor for Mama / Wakabs / Loran (0xA, 0xE, 0x10)
+    let odd = f.sides.iter().any(|s| matches!(s.chr, 0xA | 0xE | 0x10));
+    if f.e4e1 != 3 && f.e452 == 0 && (f.ef60 == 0 || f.ef62 != 0) && !odd {
+        action::push(f, d, c);
     }
     for p in 0..2 {
         skeleton::frame(f, d, c, g, p);

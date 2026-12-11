@@ -263,6 +263,7 @@ impl Ram {
             s.place = [0, 0x10].map(|o| fl(0x531B80 + 0x20 * p + o));
             (s.b4c, s.b5e, s.fbd8, s.f490, s.fab0, s.fab8, s.faf8, s.x2eb0) =
                 (self.u8(b + 0x4C), self.u8(b + 0x5E), w(0x64FBD8), f32::from_bits(self.u32(0x64F490 + 4 * p)), w(0x64FAB0), h(0x64FAB8), f32::from_bits(self.u32(0x64FAF8 + 4 * p)), w(0x652EB0));
+            (s.b53, s.kept, s.moved, s.f468) = (self.u8(b + 0x53), fl(0x531C30 + 16 * p), [0, 4].map(|o| f32::from_bits(self.u32(0x531C20 + 8 * p + o))), self.u32(0x64F468 + 4 * p));
             let c = 0x5AE670 + 0x68 * p;
             s.hit = kumite_doa2::commands::Hit {
                 b14: self.u32(c + 0x14),
@@ -284,6 +285,8 @@ impl Ram {
             *e = self.u16(0x64E510 + 2 * i as u32);
         }
         (f.fca2, f.fc80) = (self.u8(0x64FCA2), self.u32(0x64FC80));
+        let fl = |a: u32| f32::from_bits(self.u32(a));
+        (f.e314, f.f508, f.f500) = (fl(0x64E314), fl(0x64F508), [fl(0x64F500), fl(0x64F504)]);
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
