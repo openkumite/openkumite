@@ -976,7 +976,6 @@ pub fn contacts(f: &mut Fight) {
             if st != 5 {
                 s.sc.e438 = 1;
             }
-            return;
         }
     }
 }

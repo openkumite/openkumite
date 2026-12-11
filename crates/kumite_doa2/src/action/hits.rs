@@ -81,10 +81,8 @@ impl Ac<'_> {
             // shortcut: both attacks hit at once (0x2CCB20 x2, 0x2C03A8, 0x2CB3B8, 0x2CD198, 0x2CD378) is not ported
             return;
         }
-        // shortcut: 0x2C1A68 (a throw's state 5 against an attack) is not ported past its tests
         for p in 0..2 {
-            let (s, foe) = (self.s(p), self.s(p ^ 1));
-            if s.state == 5 && (2..=3).contains(&foe.state) && foe.b49 == 1 && (s.b3e == 1 || (s.b39 == 1 && foe.b3e == 1)) {
+            if self.hold(p) {
                 return;
             }
         }
@@ -99,6 +97,238 @@ impl Ac<'_> {
             }
         }
         // shortcut: 0x2C1DD8 (state 0xE: 0x2CD3C8) is not ported
+    }
+
+    /// 0x2C1A68: `p` holding (state 5) against the foe's attack (states 2 / 3, +0x49 1) that met it (its +0x3E, or
+    /// `p`'s +0x39 with the foe's +0x3E): the hold's answer (0x2C1700); a wrong hold under test 0x11 (not on 0x6C..0x71)
+    /// fails (0xFFEB / 0xFFF5 by 0x2C20F0); the characters' own answers to the foe's 0x96..0x99 (0x5AC358 / 0x5AC390;
+    /// Kasumi's 0x6A / 0x6B: 0x818B) and under test 0x16; a move id lands the hold (0x2CD6E8), 0xFFEB.. a miss of its
+    /// kind (0x2C0C88) starts 0x5ACC60's action. Whether it was taken.
+    fn hold(&mut self, p: usize) -> bool {
+        // 0x5AC358 / 0x5AC390: per character the answers to the foe's 0x96 / 0x98 and 0x97 / 0x99 (and under test 0x16)
+        const ANSWER: [[u16; 25]; 2] = [
+            [
+                0x161, 0x190, 0x152, 0x159, 0x1A3, 0x16F, 0x14D, 0x181, 0x191, 0x18F, NONE, NONE, 0x166, 0x182, NONE, NONE, NONE, NONE, NONE, NONE,
+                NONE, NONE, NONE, NONE, 0x1A5,
+            ],
+            [
+                NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x193, NONE, NONE, NONE, 0x168, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
+                NONE, NONE, 0x1A7,
+            ],
+        ];
+        // 0x5ACC60: the misses' actions by 0xFFEB..
+        const MISSED: [u16; 21] = [0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xA9];
+        let q = p ^ 1;
+        let (me, foe) = (self.s(p), self.s(q));
+        if me.state != 5 || !(2..=3).contains(&foe.state) || foe.b49 != 1 || !(me.b3e == 1 || (me.b39 == 1 && foe.b3e == 1)) {
+            return false;
+        }
+        let holding = (0x6C..0x72).contains(&me.action);
+        let answer = |k: usize| ANSWER[k].get(usize::from(me.chr)).copied().unwrap_or(NONE);
+        let mut code = self.hold_answer(p);
+        if code <= 0xFFEA && self.test(q, 0x11) && !holding {
+            code = if miss_kind(code) { 0xFFEB } else { 0xFFF5 };
+        }
+        if code == NONE {
+            return false;
+        }
+        if code > 0xFFEA {
+            if me.chr == 5 && (0x6A..=0x6B).contains(&me.action) {
+                code = 0x818B;
+            } else if answer(0) != NONE && matches!(foe.action, 0x96 | 0x98) && holding {
+                code = answer(0);
+            } else if answer(1) != NONE && matches!(foe.action, 0x97 | 0x99) && holding {
+                code = answer(1);
+            }
+        }
+        if holding && self.test(q, 0x16) {
+            let a = answer(usize::from(miss_kind(code)));
+            if a != NONE {
+                code = a;
+            }
+        }
+        if code <= 0xFFEA {
+            self.hold_lands(code, p);
+            return true;
+        }
+        if code == NONE || !self.hold_fits(code, p) {
+            return false;
+        }
+        self.set_action(MISSED.get(usize::from(code - 0xFFEB)).copied().unwrap_or(0), p, 0);
+        self.me(p).b14 = foe.b18.wrapping_sub(0x8000) & 0xFFFF;
+        true
+    }
+
+    /// 0x2C1700 / 0x2C17B8: the answer of `p`'s hold to the foe's attack: with a hold from the front (0x2C0578) or
+    /// under the foe's test 2, the attack record's +0x18: a hold kind (0x2C1060) or 0xFFEB.. when it fits (0x2C0C88);
+    /// else the same for the attack after it (0x2C4720; a kind then moves the foe on to its next action). 0xFFFF: none.
+    fn hold_answer(&mut self, p: usize) -> u16 {
+        let q = p ^ 1;
+        let (me, foe) = (self.s(p), self.s(q));
+        if me.state != 5 || !(2..=3).contains(&foe.state) || foe.b49 != 1 || (self.from_behind(p) && !self.test(q, 2)) {
+            return NONE;
+        }
+        let hold_of = |k: u8| self.bin(q).attacks.get(usize::from(k)).map_or(NONE, |r| r.hold as u16);
+        let c = hold_of(self.attack(q));
+        let r = if c <= 0xFFEA {
+            self.hold_move(c, p)
+        } else if c != NONE && self.hold_fits(c, p) {
+            c
+        } else {
+            NONE
+        };
+        if r != NONE {
+            return r;
+        }
+        let k = self.combo_attack(q);
+        if k == 0xFF {
+            return NONE;
+        }
+        let c = hold_of(k);
+        if c > 0xFFEA {
+            return c;
+        }
+        let r = self.hold_move(c, p);
+        let foe = self.me(q);
+        foe.action = foe.action.wrapping_add(1);
+        r
+    }
+
+    /// 0x2C1060: the move of `p`'s hold for hold kind `c` (bin [3]: per hold record 6 kinds), else the other of 0x6E /
+    /// 0x6F's when the human (+0) has no [48F9A2]. shortcut: the tag modes' side ([64E54D] 9 / 0xB / 0xD / 0xF:
+    /// 0x203B68) are not ported.
+    fn hold_move(&self, c: u16, p: usize) -> u16 {
+        if c == 0xFF {
+            return NONE;
+        }
+        let b = self.bin(p);
+        let at = |i: u16| b.b3.get(usize::from(i) * 6 + usize::from(c)).copied().unwrap_or(NONE);
+        let r = at(u16::from(self.attack(p)));
+        let me = self.s(p);
+        if r != NONE || self.s(if me.b0 == 0 { p ^ 1 } else { p }).f9a2 != 0 || !(0x6E..=0x6F).contains(&me.action) {
+            return r;
+        }
+        at(self.record(p, me.action ^ 1)[3])
+    }
+
+    /// 0x2C0C88: whether miss `c` fits the foe's attack: its level (0x2BD860: 2 / 6 / 10 mid, 3 / 7 / 11 low, else
+    /// high) and `c` (0xFFF5..: kinds 0 / 2 / 4, else 1 / 3 / 5) name a kind `p`'s hold has (0x2C1060).
+    fn hold_fits(&self, c: u16, p: usize) -> bool {
+        let q = p ^ 1;
+        let level = self.bin(q).attacks.get(usize::from(self.attack(q))).map_or(0, |r| r.level);
+        let h = if level < 12 {
+            match level & 3 {
+                2 => 1,
+                3 => 2,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        self.hold_move(2 * h + u16::from(c <= 0xFFF4), p) != NONE
+    }
+
+    /// 0x2CD6E8: `p`'s hold `code` lands: the foe's [64FB10] (0x2C09A8); 0x8000 set: `p` alone goes into its action
+    /// facing the camera's way; else the pair as a throw (0x2CE878's): the foe's side (0x2C13E0) on both, actions code /
+    /// code + 1, the yaw the camera's, then placed (0x2BF4B0 by 0x2C0578). shortcut: the pad's rumble (0x24C410 /
+    /// 0x24BE68) is outside the fight.
+    fn hold_lands(&mut self, code: u16, p: usize) {
+        let q = p ^ 1;
+        let t = self.hold_timing(p);
+        self.me(q).sc.fb10 = t;
+        let cam = u32::from(self.f.e460);
+        let yaw = if p == 0 { cam } else { cam.wrapping_sub(0x8000) & 0xFFFF };
+        if code & 0x8000 != 0 {
+            self.set_action(code & 0x7FFF, p, 0);
+            self.me(p).b14 = yaw;
+            return;
+        }
+        let side = self.hold_side(q);
+        (self.me(q).b3a, self.me(p).b3a) = (side, side);
+        (self.me(p).action, self.me(q).action) = (code, code.wrapping_add(1));
+        if self.s(p).b32 == 0 {
+            self.me(q).b32 = 1;
+        }
+        for i in [p, q] {
+            let s = self.me(i);
+            (s.b3b, s.next, s.b3c) = (0, NONE, 1);
+        }
+        self.me(p).state = self.state_of(code, p);
+        self.me(q).state = self.state_of(code.wrapping_add(1), q);
+        (self.me(p).b14, self.me(q).b14) = (yaw, yaw);
+        let s = self.me(p);
+        (s.b5e, s.b5f, s.b5d) = (0, 1, 1);
+        let k = u8::from(self.from_behind(q));
+        self.throw_place(p, k);
+        self.me(q).b5b = 0;
+        self.f.x2eb2 = 1;
+    }
+
+    /// 0x2C09A8: how late `p` held (its hold 0x6C..0x71 a frame before): 1 within 3 frames of its frame data's first,
+    /// 2 to 10, 3 later; 0 otherwise.
+    fn hold_timing(&mut self, p: usize) -> u8 {
+        let s = self.s(p);
+        let mut t = i32::from(s.fac8);
+        if s.state == 5 {
+            self.frames_of(s.action, p);
+            t -= i32::from(self.f.e51[0]);
+        }
+        if s.was.state != 5 || !(0x6C..0x72).contains(&s.was.action) {
+            0
+        } else if t < 4 {
+            1
+        } else if t <= 10 {
+            2
+        } else {
+            3
+        }
+    }
+
+    /// 0x2C13E0: the side the held foe `q` goes: its limbs' (0x2C14F0; both: its +0x3A, turned by 0x2C05E0; else
+    /// swapped unless [64E440] 1), swapped for a kick hold (+0x18 1 / 3 / 5) and under test 0xA.
+    fn hold_side(&mut self, q: usize) -> i8 {
+        let v = self.limb_side(q);
+        let mut side = if v == 2 {
+            let b = self.s(q).b3a;
+            if self.turned(q) {
+                b ^ 1
+            } else {
+                b
+            }
+        } else if self.s(q).sc.e440 == 1 {
+            v
+        } else {
+            v ^ 1
+        };
+        let h = self.bin(q).attacks.get(usize::from(self.attack(q))).map_or(0, |r| r.hold as u16);
+        if matches!(h, 1 | 3 | 5) {
+            side ^= 1;
+        }
+        if self.test(q, 0xA) {
+            side ^= 1;
+        }
+        side
+    }
+
+    /// 0x2C14F0: the limb `q` attacks with (0x2C1600 on its hit parts 0x48C250: 0 the first of a pair, 1 the second, 2
+    /// both / none): arms (5 / 0xB, 4 / 0xA, 8 / 0xE) for a punch hold kind, legs (3 / 9, 7 / 0xD, 6 / 0xC) for a
+    /// kick; 2 for others.
+    fn limb_side(&self, q: usize) -> i8 {
+        let h = self.bin(q).attacks.get(usize::from(self.attack(q))).map_or(0, |r| r.hold as u16);
+        if h >= 6 {
+            return 2;
+        }
+        let hp = self.s(q).sc.hp19;
+        let pairs = if h % 2 == 0 { [(5, 0xB), (4, 0xA), (8, 0xE)] } else { [(3, 9), (7, 0xD), (6, 0xC)] };
+        pairs
+            .iter()
+            .map(|&(a, b): &(usize, usize)| match (hp[a][0] != 0, hp[b][0] != 0) {
+                (true, false) => 0,
+                (false, true) => 1,
+                _ => 2,
+            })
+            .find(|&r| r != 2)
+            .unwrap_or(2)
     }
 
     /// 0x2CEDD0: whether `p` may be thrown now (after 0x2C5EA8 sets +0x65).
@@ -1299,3 +1529,8 @@ const BLOWN: [[u16; 24]; 3] = [
 
 /// 0x2C4478's table 0x5ABF40: (action, its K.O. reaction); the action after each takes the same.
 const KO_REMAP: [(u16, u16); 5] = [(0x60, 0x114), (0x5C, 0x88), (0x5E, 0x8A), (0x66, 0x3E), (0x72, 0x144)];
+
+/// 0x2C20F0: a hold code that misses ([64FAB0]-free slides read it too): 0xFFEB..0xFFF4 and kinds 1 / 3 / 5.
+fn miss_kind(c: u16) -> bool {
+    matches!(c, 1 | 3 | 5 | 0xFFEB..=0xFFF4)
+}

@@ -472,6 +472,7 @@ pub fn camera(r: &Ram) -> Camera {
     Camera {
         cur: view(0),
         want: view(0x38),
+        keep: view(0x70),
         fin: view(0xA8),
         was: [view(0x818), view(0x7E0)],
         xe0: f(0xE0),
@@ -528,6 +529,8 @@ pub fn camera(r: &Ram) -> Camera {
         x734: b(0x734),
         x735: b(0x735),
         x737: b(0x737),
+        x740: w(0x740) as i32,
+        x744: w(0x744) as i32,
         x7b0: b(0x7B0),
         x7b1: b(0x7B1),
         x7b2: b(0x7B2),
