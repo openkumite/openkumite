@@ -915,12 +915,13 @@ impl Ac<'_> {
         self.set_action(a, p, 0);
     }
 
-    /// 0x2BF908: `p` falls into `a` (0x1A4..0x1A7): no next action, its state, +0x46 1 when its record's byte 0xC is
+    /// 0x2BF908: `p` falls into `a` (0x1A4..0x1A7, a wall's reaction): no next action, its state, +0x46 1 when its record's byte 0xC is
     /// not 0xFF (0x2C0548), +0x3B 0, +0x3C 1.
     fn fall(&mut self, a: u16, p: usize) {
         let m = self.me(p);
         (m.next, m.action, m.b32) = (NONE, a, u8::from(a >= 0x25D));
-        let state = self.state_now(p);
+        // 0x2BD9F8: byte 3 of its 16-byte record
+        let state = self.record16_now(p)[3];
         let b46 = u8::from(self.record16(p, a)[0xC] != 0xFF);
         let m = self.me(p);
         (m.state, m.b46, m.b3b, m.b3c) = (state, b46, 0, 1);
@@ -975,7 +976,7 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts
 /// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
-/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
+/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50's (`walled`) parts, 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
 pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
     if f.e4e1 == 0 {
         // 0x2C7A64 (a round's start): 0x2C8638, the move start, no +0x54, [64FD04] 0xFF, the copies
@@ -1015,6 +1016,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     if win {
         Ac { f: &mut *f, d, c }.win_frame(g);
     }
+    Ac { f: &mut *f, d, c }.walled();
     frame(f, d, c);
     move_start(f, d, c);
     if !win {
@@ -1061,6 +1063,7 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         Ac { f: &mut *f, d, c }.take_damage();
         clear_flags(f);
         copies(f, d, c);
+        Ac { f: &mut *f, d, c }.walled();
         frame(f, d, c);
         return;
     }
@@ -1100,6 +1103,20 @@ fn reset(f: &mut Fight) {
     }
     (f.fbea, f.x2eb2, f.e312, f.fbba, f.fbca, f.e51, f.fca2, f.fc80) = (-1, 0, 0, 0, -1, [0; 6], 0, 0);
     (f.fd04, f.fd05, f.fd06) = (0, 0, 0);
+}
+
+/// 0x2A1930 (the motion task's after the push): per player on the ground its height at its place (0x2A02F0), not
+/// with [64FBB0] 1 off a raised floor (+0x4C 0), in state 1's 0x35 nor held back (0x2A00B8).
+pub fn grounded(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    for p in 0..2 {
+        let s = f.sides[p];
+        if s.fbb0 == 1 && s.b4c == 0 || s.state == 1 && s.action == 0x35 || (Ac { f: &mut *f, d, c }).held_back(p) {
+            continue;
+        }
+        let e312 = f.e312;
+        let kept = s.b4c == 0 && (e312 == 0 && s.fbb0 == 1 || e312 == 1 && s.fbb0 != 2) || s.fbd8 == 1;
+        f.sides[p].pos[1] = if kept { s.f490 } else { g.height(s.pos[0], s.pos[2]) };
+    }
 }
 
 /// 0x2A0210: per player the ground's height under it [64F490 + 4p] (0x305668), but not with [64FBD8] 1, nor without

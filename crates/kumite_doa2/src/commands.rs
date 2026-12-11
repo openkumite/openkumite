@@ -365,6 +365,9 @@ pub struct Side {
     pub fb80: u8,
     pub fb88: u8,
     pub fc18: u32,
+    /// [64FC20 + 4p] the wall's distance, [64FC38 + 4p] the stage object's (-1: a wall) (crate::action::hits)
+    pub fc20: f32,
+    pub fc38: i32,
     pub x750: [f32; 3],
     /// the throw landing's (0x2CF568 / 0x2BF4B0 / 0x2BF3A8): [64FBE8 + p], [64FC78 + p], [64FCD0 + p]
     pub fbe8: u8,

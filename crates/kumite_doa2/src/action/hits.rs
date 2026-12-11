@@ -636,9 +636,8 @@ impl Ac<'_> {
             if let Some(r) = self.blow(q) {
                 let k = self.s(v).hit.b45;
                 if r[0xD] == 0 || r[0xD] == 1 && (matches!(k, 3 | 4 | 8..=11) || dmg >= self.s(v).health) {
-                    // shortcut: the blow's way checked for stage objects (0x3066E8) and walls (0x307290 x2; a wall
-                    // in it makes the reaction a wall hit, 0x2CB998..0x2CBF10) is not ported past this
                     self.me(v).fc10 = 0;
+                    self.wall_hit(v, q, r, g);
                 }
             }
         }
@@ -710,6 +709,69 @@ impl Ac<'_> {
             self.me(v).fb20 = self.s(v).fb18;
         }
         // shortcut: the pad's rumble (0x24BAA8 / 0x24BE68 / 0x24B7B8, outside the fight) is not ported
+    }
+
+    /// 0x2CB8CC (in 0x2CB3B8): a blow's way (from 0.3 [64B5CC] behind `v`, the attacker's +0x18 + 0x4000, a half turn
+    /// more for kind 2 on a +0x4B 3; its reach +4, 2.5 at most with [64FCA2], + 0.3) into a wall (0x307290 mode 1 in a
+    /// cone 0x11C7, else 0x31C7: [64FC40 + v] 0 / 1 / 2 by which and its side): the wall kept (0x5AE750 + 16v where it
+    /// is met, [64FC18 + 4v] its way, [64FC20 + 4v], [64FC28 + v], [64FC38 + 4v] -1, [64FC10 + v] 1) and the reaction
+    /// 0x5AAE10's by the blow's kind (+0xC) and a hit from behind (0x2C2728 swaps the kind first for kind 2), 0x231 /
+    /// 0x232 when lifted (+0x36), its yaw to the wall, [64FBA8 + v] 2. shortcut: the stage objects first (0x3066E8:
+    /// stages 1, 13, 15, 19, 34, 41, 42) are not ported, and [64FC30 + 4v] (0 here) is not held.
+    fn wall_hit(&mut self, v: usize, q: usize, r: [u8; 16], g: &Ground) {
+        const WALLED: [u16; 6] = [0x223, 0x224, 0x22D, 0x22E, 0x273, 0x274];
+        let walls = |k: u32| matches!(k, 0xA..=0xD | 0x10 | 0x11 | 0x14 | 0x15 | 0x18);
+        let s = self.s(v);
+        let mut reach = f32::from_le_bytes([r[4], r[5], r[6], r[7]]);
+        if self.f.fca2 != 0 && 2.5 < reach {
+            reach = 2.5;
+        }
+        let mut way = self.s(q).b18.wrapping_add(0x4000);
+        if r[0xC] == 2 && s.b4b == 3 {
+            way = way.wrapping_add(0x8000);
+        }
+        let back = f32::from_bits(0x3E99_999A);
+        let (x, z) = (s.pos[0] - sin16(way as i32) * back, s.pos[2] - cos16(way as i32) * back);
+        let reach = reach + back;
+        let mut w = g.ray((reach, 0xAAA, 0x11C7), x, z, way, 1);
+        if walls(w.kind) {
+            self.me(v).fc40 = 0;
+        } else {
+            w = g.ray((reach, 0xAAA, 0x31C7), x, z, way, 1);
+            if walls(w.kind) {
+                self.me(v).fc40 = if w.off & 0xFFFF > 0x7FFF { 2 } else { 1 };
+            }
+        }
+        if !walls(w.kind) {
+            return;
+        }
+        let m = self.me(v);
+        m.x750 = [x + sin16(w.angle as i32) * w.dist, 0.0, z + cos16(w.angle as i32) * w.dist];
+        (m.fc18, m.fc20, m.fc28, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, -1, 1);
+        let to = w.angle.wrapping_sub(0x4000);
+        let mut kind = r[0xC];
+        if kind == 2 {
+            if self.s(v).b4b == 3 {
+                let b45 = &mut self.me(v).hit.b45;
+                *b45 = match *b45 {
+                    k @ (0 | 3 | 5 | 8 | 0xA) => k + 1,
+                    k @ (1 | 4 | 6 | 9 | 0xB) => k - 1,
+                    k => k,
+                };
+            } else {
+                kind = 0;
+            }
+        }
+        let behind = matches!(self.s(v).hit.b45, 1 | 4 | 6 | 9 | 0xB);
+        let a = if kind != 2 && self.s(v).b36 == 1 {
+            if behind { 0x232 } else { 0x231 }
+        } else {
+            WALLED.get(2 * usize::from(kind) + usize::from(behind)).copied().unwrap_or(NONE)
+        };
+        let a = self.sided(a, v);
+        self.set_up(a, v);
+        self.me(v).hit.b14 = if behind { to } else { to.wrapping_add(0x8000) };
+        self.me(v).fba8 = 2;
     }
 
     /// 0x2CC0B8 (in 0x2CB3B8): a hit that takes `v`'s last health: a guard or a hit turned into the attack's knock-out

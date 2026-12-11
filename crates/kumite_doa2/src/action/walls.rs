@@ -4,6 +4,7 @@
 //! "Session 14").
 
 use super::Ac;
+use crate::commands::NONE;
 use crate::ground::{Ground, Wall};
 use crate::vmath::{atan2, cos16, sin16};
 
@@ -218,6 +219,107 @@ impl Ac<'_> {
     /// not ported.
     fn wall_at(&self, g: &Ground, at: [f32; 3]) -> Wall {
         g.wall(at[0], at[2])
+    }
+
+    /// 0x2B5A50 (the fight frame's after the hits): 0x2B5F48: per player held by a wall (+0x40 1) its wall reaction:
+    /// +0x36 1 when the pelvis's y axis is below bone 2's height (0x531170 + 16p, 0x531B80 + 0x20p), +0x1C its way
+    /// (from the place 0x531B80 to 0x531150), 0x2BEDC0 kind 1; with [64FBA0] 2 / 4 the reaction 0x2BA4F8 of kind 5
+    /// after a blow into the wall ([64FC10] 1, [64FC40] set), 7 on a wall 0x2BBDC0 breaks, else 0; else by its move
+    /// (0x2BA5C8); then (not with [64FBB0]) after the blow its side by [64FC40], its yaw to the wall and the place it
+    /// met it (0x5AE750), else turned by [652E70]; [64FBD0] 0, [64FBA8] 1, [64FB90] 1. shortcut: 0x2B5D00 (the raised
+    /// floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA] (0x2B5AA8..), 0x2B4D68, +0x40 4 (the danger
+    /// zones', never set: 0x2B62DC.., 0x2B654C..) and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
+    pub(crate) fn walled(&mut self) {
+        for p in 0..2 {
+            let s = self.s(p);
+            if s.b40 != 1 {
+                continue;
+            }
+            let st = self.f.e2e0;
+            if matches!(st, 0xD | 0x29 | 0x2A) && !(st == 0x29 && s.f0e8 != 0x18) && (0xA..=0xB).contains(&s.state) {
+                continue;
+            }
+            let b36 = u8::from(!(0.0 <= s.sk.up[1] - s.place[0][1]));
+            let pl = s.place[0];
+            let mut way = u32::from(atan2(-(s.sk.fwd[2] - pl[2]), s.sk.fwd[0] - pl[0]));
+            if b36 == 1 {
+                way = (way + 0x8000) & 0xFFFF;
+            }
+            (self.me(p).b36, self.me(p).b1c) = (b36, way);
+            self.bedc0(p, way.wrapping_sub(s.f0f0), 1);
+            let blow = s.fc10 == 1 && s.fc40 != 0;
+            let a = if matches!(s.fba0, 2 | 4) {
+                self.wall_reaction(p, if blow { 5 } else if !self.breaks(s.fc28) { 7 } else { 0 })
+            } else if matches!(s.b2c, 0x202C | 0x2211 | 0x2213) {
+                // 0x2BA5C8: by the move's frames [64FAC8 + 2p]
+                let list: &[(u16, u16)] = match s.b2c {
+                    0x202C => &[(0x44, 0x253), (0x33, 0x252), (0x2A, 0x251), (0x24, 0x253), (0x1C, 0x252), (1, 0x251)],
+                    0x2211 => &[(0x31, 0x252), (0x2A, 0x251), (0x23, 0x253), (0x1D, 0x252), (1, 0x251)],
+                    _ => &[(0x1E, 0x252), (0x15, 0x251), (0xD, 0x253), (7, 0x252), (1, 0x251)],
+                };
+                list.iter().find(|e| s.fac8 >= e.0).map_or(NONE, |e| e.1)
+            } else {
+                self.wall_reaction(p, if s.b2c == 0x2212 { 6 } else { 0 })
+            };
+            self.fall(a, p);
+            let s = self.s(p);
+            if s.fbb0 == 0 {
+                let m = self.me(p);
+                if matches!(s.fba0, 2 | 4) && s.fc10 == 1 {
+                    match s.fc40 {
+                        1 => m.b3a = 0,
+                        2 => m.b3a = 1,
+                        _ => {}
+                    }
+                    let behind = matches!(s.b45, 1 | 4 | 6 | 9 | 0xB);
+                    m.b14 = if behind { s.fc18.wrapping_sub(0x4000) } else { s.fc18.wrapping_add(0x4000) };
+                    (m.pos[0], m.pos[2]) = (s.x750[0], s.x750[2]);
+                } else {
+                    m.b14 = if s.x2e70 == 1 { s.f0f0.wrapping_add(0x8000) } else { s.f0f0 };
+                }
+                m.b1c = m.b14;
+            }
+            let m = self.me(p);
+            if m.fba0 != 4 {
+                m.fbd0 = 0;
+            }
+            (m.fba8, m.fb90) = (1, 1);
+        }
+    }
+
+    /// 0x2BA4F8: the wall reaction of `kind` (0x5A7D30: front, behind, lifted front, lifted behind).
+    fn wall_reaction(&self, p: usize, kind: usize) -> u16 {
+        const WALL: [[u16; 4]; 9] = [
+            [0x227, 0x228, 0x235, 0x236],
+            [0x20E, 0x20F, 0x210, 0x211],
+            [0x180, 0x181, 0x16A, 0x16B],
+            [0x216, 0x217, 0x219, 0x21A],
+            [0x218, 0x217, 0x219, 0x21A],
+            [0x237, 0x238, 0x239, 0x23A],
+            [0x251, 0x251, 0x252, 0x252],
+            [0x24D, 0x24E, 0x24F, 0x250],
+            [0x212, 0x213, 0x214, 0x215],
+        ];
+        let s = self.s(p);
+        let behind = matches!(s.b45, 1 | 4 | 6 | 9 | 0xB);
+        WALL.get(kind).map_or(NONE, |r| r[2 * usize::from(s.b36 == 1) + usize::from(behind)])
+    }
+
+    /// 0x2BBDC0: whether a wall of `kind` breaks on this stage (the walls 0xC / 0xD / 0x18 but on stages 0xC, 0x29,
+    /// 0x13 and 0x15's 0xD where some stages keep them; 0x10 / 0x11 on stages 0xA / 0xB).
+    fn breaks(&self, kind: u8) -> bool {
+        let st = self.f.e2e0;
+        match kind {
+            0xC | 0xD | 0x18 => {
+                if matches!(st, 0x12 | 0x25) {
+                    return false;
+                }
+                let kept = matches!(st, 0xA..=0xC | 0xF | 1 | 0x22 | 0x10 | 0x1A | 0x23 | 8 | 0x15 | 0x28 | 0x29) || st == 0x13 && self.f.e32d == 0;
+                !kept || matches!(st, 0xC | 0x29 | 0x13) || st == 0x15 && kind == 0xD
+            }
+            0x10 | 0x11 => matches!(st, 0xA | 0xB),
+            _ => false,
+        }
     }
 
     /// 0x2BD690: the stages whose walls hold a thrown fighter: 13 and 42, 41 with [64FC28] 0x18.

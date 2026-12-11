@@ -61,7 +61,6 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
         action::airborne(f, d, c, g);
     }
     f.f4a8 = f.e4e1;
-    // shortcut: 0x2A1060 / 0x2A1930 are not ported
     // the motion task's prep 0x29A7F0: the round start's reset, the replay (0x29B4C0), the look targets (0x295BB8)
     motion::prep(f, c);
     replay::prep(f);
@@ -81,8 +80,12 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     }
     // 0x29A654: not with [64EF60] and not [64EF62], nor for Mama / Wakabs / Loran (0xA, 0xE, 0x10)
     let odd = f.sides.iter().any(|s| matches!(s.chr, 0xA | 0xE | 0x10));
-    if f.e4e1 != 3 && f.e452 == 0 && (f.ef60 == 0 || f.ef62 != 0) && !odd {
-        action::push(f, d, c);
+    if f.e4e1 != 3 && f.e452 == 0 {
+        if (f.ef60 == 0 || f.ef62 != 0) && !odd {
+            // shortcut: 0x2A1060 after it (the fighters over 6.0 apart pulled in) is not ported
+            action::push(f, d, c);
+        }
+        action::grounded(f, d, c, g);
     }
     for p in 0..2 {
         skeleton::frame(f, d, c, g, p);
