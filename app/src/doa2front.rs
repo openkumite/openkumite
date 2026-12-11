@@ -1,5 +1,5 @@
 //! Dead or Alive 2 Hardcore's front (alpha): two costumes on a stage, headless (`--shot FILE.png --frames N`).
-//! Options: `--p1 kas00 --p2 aya00 --stage stage12`, `--size WxH`; `--ee DUMP.jsonl:K` poses both fighters and the
+//! Options: `--p1 kas00 --p2 aya00 --stage stage12`, `--size WxH` (default 1920x1080: 16:9, the game's vertical view kept); `--ee DUMP.jsonl:K` poses both fighters and the
 //! camera as the game's own code had them on line K of a `doa2conv game --dump` (bone world matrices 0x48C4E0 +
 //! 0x5C0 per player, camera 0x64E480 in SLUS_200.71), to compare our drawing with the game's.
 
@@ -236,7 +236,7 @@ fn ground_of(root: &Path, stage: &str) -> Result<kumite_doa2::ground::Ground> {
 }
 
 pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
-    let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((640, 448));
+    let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1920, 1080));
     let (p1, p2, st) = (arg(args, "--p1").unwrap_or("kas00".into()), arg(args, "--p2").unwrap_or("aya00".into()), arg(args, "--stage").unwrap_or("stage12".into()));
     let setup = kumite_doa2::setup(root, [&p1, &p2], &st)?;
     let mut r = Renderer::headless(size.0, size.1)?;
