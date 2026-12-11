@@ -288,6 +288,122 @@ impl Ai<'_> {
         NONE
     }
 
+    /// 0x209D20: 0x209960 on list `k` (0x204098) with the records also in the record's mask +0x88 + 8 `slot` (bit i
+    /// for record i); the one picked leaves the mask, refilled from +0x8C when empty.
+    fn pick_masked(&mut self, k: u32, slot: usize) {
+        let p = self.ai32(self.rec().w(0x78).wrapping_add(4 * k));
+        if p == 0 {
+            return;
+        }
+        let (bit, o) = ((0x80u32 >> self.f.e4d5) as u8, 0x88 + 8 * slot);
+        let m = self.rec().w(o);
+        let mut sum = 0u16;
+        // shortcut: at most 32 records (the mask's bits)
+        for i in 0..32 {
+            let q = p + 6 * i;
+            if self.sc8(q + 4) == 9 {
+                break;
+            }
+            if m & (1 << i) != 0 && self.takes(q, bit) {
+                sum = sum.wrapping_add(self.sc8(q).into());
+            }
+        }
+        if sum == 0 {
+            return;
+        }
+        let at = self.below(sum);
+        let mut acc = 0u16;
+        for i in 0..32 {
+            let q = p + 6 * i;
+            if self.sc8(q + 4) == 9 {
+                break;
+            }
+            if m & (1 << i) != 0 && self.takes(q, bit) {
+                acc = acc.wrapping_add(self.sc8(q).into());
+                if at < acc {
+                    let a = self.run(self.sc16(q + 2), self.sc8(q + 4));
+                    self.f.action = a;
+                    let left = self.rec().w(o) & !(1 << i);
+                    let left = if left == 0 { self.rec().w(o + 4) } else { left };
+                    self.r().0[o..o + 4].copy_from_slice(&left.to_le_bytes());
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 0x205818: the answer's kind by the weights +0x2A (0x20B728; 0x20B790 against a foe in state 8; again while
+    /// [64DBB8] says 1 and it is 1) into +0x1B: 0 / 1 lists 0..2 / 3..5 by the distance bands at +0x84 (f32s; [64DBB8]
+    /// 0 / 1), 2 / 3 within 1.8 of a foe open to it (0x20B8D8) the masked lists 6 / 7 or 0xB / 0xC by its +0x34 (list 8
+    /// with [64DCB0] of the foe).
+    fn weigh(&mut self) {
+        let (side, foe) = (self.side, self.foe());
+        self.r().0[0x1A] = 0;
+        let k = if foe.state == 8 {
+            self.two_ways()
+        } else if self.f.dbb8[side] == 1 {
+            let mut k = self.three_ways();
+            while k == 1 {
+                k = self.three_ways();
+            }
+            k
+        } else {
+            self.three_ways()
+        };
+        self.r().0[0x1B] = k;
+        let open = foe.b4b == 0 && foe.b36 == 0;
+        match k {
+            0 | 1 => {
+                self.f.dbb8[side] = k;
+                let p = self.rec().w(0x84);
+                let d = self.f.e45c;
+                for i in 0..3 {
+                    if d <= f32::from_le_bytes(self.ai4(p + 4 * i)) {
+                        return self.pick(3 * u32::from(k) + i);
+                    }
+                }
+            }
+            2 if open && self.f.e45c < 1.8 => {
+                self.f.dbb8[side] = 2;
+                if self.f.sides[side ^ 1].gcb0 != 0 {
+                    self.pick(8);
+                } else if foe.b34 != 0 {
+                    self.pick_masked(7, 1);
+                } else {
+                    self.pick_masked(6, 0);
+                }
+            }
+            3 if open && self.f.e45c < 1.8 => {
+                if foe.b34 != 0 {
+                    self.pick_masked(0xC, 3);
+                } else {
+                    self.pick_masked(0xB, 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 0x20B728: of the weights +0x2A (u16 sum at +0x2E) 0 for a random number up to the first, else 1 up to the
+    /// second, else 2
+    fn three_ways(&mut self) -> u8 {
+        let (w0, w1, sum) = (u16::from(self.rec().0[0x2A]), u16::from(self.rec().0[0x2B]), self.rec().h(0x2E));
+        let r = self.below(sum);
+        if r <= w0 && w0 != 0 {
+            0
+        } else if w0 + w1 < r || w1 == 0 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// 0x20B790: 1 for a random number below the first two weights' sum at or past the first, else 0
+    fn two_ways(&mut self) -> u8 {
+        let (w0, w1) = (u16::from(self.rec().0[0x2A]), u16::from(self.rec().0[0x2B]));
+        u8::from(self.below(w0 + w1) >= w0)
+    }
+
     /// 0x209FD0: a picked record of kind `kind`: 0 the action `id`, 1 it if facing away ([64DCA0] 1), 2 if in state
     /// 1, 4 if the foe's +0x4A is 1, 3 it plus the character's 0x3B7E68, 5 the script `id` (0x2069D0) run now by
     /// the decision 0x206A30.
@@ -464,7 +580,8 @@ impl Ai<'_> {
                 }
             }
             13 if attack(foe.action) => self.counter(),
-            // shortcut: 0x205620 (0, 7, 11, 13, 14), 0x205818 (8), 0x2060F8 (9), 0x2062A8 (12) are not ported yet
+            8 => self.weigh(),
+            // shortcut: 0x205620 (0, 7, 11, 13, 14), 0x2060F8 (9), 0x2062A8 (12) are not ported yet
             _ => {}
         }
     }
