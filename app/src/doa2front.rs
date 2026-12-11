@@ -135,14 +135,21 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         let Some(t) = tex.get(m.texture) else { continue };
         // (a lit batch: the shader lights it by the VU1's program (normal.w 128 more), its colour scale in the colour, the
         // highlight's colour x its scale and the lights' scale in the cell, 128 = 1)
+        // (its program, character.md 12: 4, L328, no highlight and the lights' scale 1; 6, L3C8, the colour scale unlit)
         let lit = |v: &kumite_assets::Vertex, y: f32| match m.doa2_light {
-            Some([z, w, r, g, b, _, hr, hg, hb]) => StaticVertex {
-                pos: [v.pos[0], v.pos[1] + y, v.pos[2]],
-                uv: v.uv,
-                color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]],
-                cell: [hr * z / 128.0, hg * z / 128.0, hb * z / 128.0, w],
-                normal: [v.normal[0], v.normal[1], v.normal[2], v.normal[3] + 128.0],
-            },
+            Some([_, _, r, g, b, _, _, _, _, 6.0]) => {
+                StaticVertex { pos: [v.pos[0], v.pos[1] + y, v.pos[2]], uv: v.uv, color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]], cell: v.cell, normal: v.normal }
+            }
+            Some([z, w, r, g, b, _, hr, hg, hb, program]) => {
+                let (z, w) = if program == 4.0 { (0.0, 1.0) } else { (z, w) };
+                StaticVertex {
+                    pos: [v.pos[0], v.pos[1] + y, v.pos[2]],
+                    uv: v.uv,
+                    color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]],
+                    cell: [hr * z / 128.0, hg * z / 128.0, hb * z / 128.0, w],
+                    normal: [v.normal[0], v.normal[1], v.normal[2], v.normal[3] + 128.0],
+                }
+            }
             None => StaticVertex { pos: [v.pos[0], v.pos[1] + y, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal },
         };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
