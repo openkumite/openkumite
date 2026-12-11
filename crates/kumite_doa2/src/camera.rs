@@ -474,7 +474,17 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
     match f.e2e0 {
         // 0x30FE80's 0x3103C8 (with [64E4DF]). shortcut: its skips with [64E4DF] 2 / [64E4F4] 1 and in replays
         // ([64EF60], [64E35B] 0x2B / 0x1B / 0x29) are not ported
-        0 if f.e4df != 0 => zero(f, g),
+        0 => {
+            // 0x30FE50: [64E4E1] newly 0 or 3 (the round, the replay) loads the puffs again (0x310268)
+            if f.e4e1 != f.x081d && matches!(f.e4e1, 0 | 3) {
+                // (the puffs' places, the list and the puffers' places and counts kept)
+                let s = f.s0;
+                f.s0 = Puffs { puff: s.puff.map(|p| Puff { used: 0, ..p }), last: -1, feet: [[0; 5]; 2], puffer: s.puffer.map(|u| (u.0, 0x78, u.2, 0)), wait: 0, ..s };
+            }
+            if f.e4df != 0 {
+                zero(f, g);
+            }
+        }
         9 => nine(f),
         // 0x3151D0 (the draws while [65301A] < 0x1E): 0x317CA0's eight floats (unless paused), then while it is < 0x14
         // 0x317758's two floats (with [64E4DF]) 8 times, 4 more when the target is above 3.0. shortcut: [65301A] (0x46

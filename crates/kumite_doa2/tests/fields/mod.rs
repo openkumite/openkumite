@@ -536,6 +536,19 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
+    // the physics task's first records (0x447530 + 0x5D00p + 0x1AC0): of kind 5 the wings (skeleton::Wing at +0x10;
+    // the keys followed: +0x2C bone 0's pointer, at the rest ones +0x44 or in its table +0x38, 6 bytes a key)
+    for (p, a) in [0x448FF0u32, 0x44ECF0].into_iter().enumerate() {
+        if r.u32(a) != 5 {
+            continue;
+        }
+        let w = &mut f.sides[p].wing;
+        (w.mode, w.speed, w.phase, w.looping) = (r.u8(a + 0x10), r.u8(a + 0x11), r.u8(a + 0x12), r.u8(a + 0x13));
+        (w.count, w.frame) = (r.u16(a + 0x14) as i16, r.u16(a + 0x16));
+        w.ang = std::array::from_fn(|b| std::array::from_fn(|i| r.u16(a + 0x1A + 6 * b as u32 + 2 * i as u32)));
+        let (cur, table, rest) = (r.u32(a + 0x2C), r.u32(a + 0x38), r.u32(a + 0x44));
+        w.key = (cur != rest).then(|| (cur.wrapping_sub(table) / 6) as u16);
+    }
     // the HUD's text records (hud::Msgs; words)
     let (m, w) = (&mut f.msgs, |a: u32| r.u32(a) as i32);
     for p in 0..2u32 {
@@ -1006,4 +1019,17 @@ pub fn m2() -> Value {
         a[k].as_array_mut().unwrap().extend(rest);
     }
     a
+}
+
+/// The face players (kumite_doa2::face::Morph: channel 0 0x667EB8 + 0x154p, channel 2 0x6682B8 + 0x138p) with their
+/// voices and next keys `keys` (tests/frame.rs face_keys).
+pub fn faces(f: &mut Fight, r: &Ram, keys: [[Option<(u16, u16)>; 2]; 2]) {
+    for p in 0..2u32 {
+        for (ch, a) in [0x667EB8 + 0x154 * p, 0x6682B8 + 0x138 * p].into_iter().enumerate() {
+            let m = &mut f.faces[p as usize][ch];
+            let fl = |o: u32| f32::from_bits(r.u32(a + o));
+            (m.keys, m.played, m.length) = (keys[p as usize][ch], fl(8), fl(0xC));
+            (m.from, m.to, m.weights) = (std::array::from_fn(|i| fl(0x10 + 4 * i as u32)), std::array::from_fn(|i| fl(0x70 + 4 * i as u32)), std::array::from_fn(|i| fl(0xD0 + 4 * i as u32)));
+        }
+    }
 }

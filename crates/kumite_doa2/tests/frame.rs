@@ -64,6 +64,54 @@ fn step_hud(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kum
     kumite_doa2::frame(f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads, hud);
 }
 
+/// Per side and face channel the voices' key lists' addresses (the pack's "faces_at": the fighter's in its bin, slot
+/// +0x61, and common.json's; 0: none).
+fn face_lists(root: &std::path::Path, ram: &fields::Ram) -> [[Vec<(u16, u32)>; 2]; 2] {
+    let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
+    let t = &json("common")["faces"]["at"];
+    let at = |v: &Value, ch: usize| v[ch].as_u64().unwrap() as u32;
+    std::array::from_fn(|p| {
+        let base = [0xB4_0000, 0xEA_8000, 0x121_8000, 0x157_8000][usize::from(ram.u8(0x48C371 + 0x68 * p as u32).min(3))];
+        let own = json(fields::fighter(ram.u8(0x48C311 + 0x68 * p as u32)));
+        let common = t["common"].as_array().unwrap();
+        std::array::from_fn(|ch| {
+            let mut l: Vec<(u16, u32)> = common.iter().enumerate().map(|(i, v)| (i as u16, at(v, ch))).collect();
+            l.extend(own["faces_at"].as_array().unwrap().iter().enumerate().map(|(i, v)| ((common.len() + i) as u16, at(v, ch) + base)));
+            for (k, n) in [("x2f00", 0x2F00), ("x3f00", 0x3F00)] {
+                l.extend(t[k].as_array().unwrap().iter().enumerate().map(|(i, v)| (n + i as u16, at(v, ch))));
+            }
+            l.extend(t["x7f00"].as_array().unwrap().iter().enumerate().flat_map(|(i, l)| l.as_array().unwrap().iter().map(move |v| (0x7F00 + i as u16, at(v, ch)))));
+            l.retain(|&(_, a)| a != 0 && a != base);
+            l
+        })
+    })
+}
+
+/// The face players' voices and next keys (kumite_doa2::face::Morph.keys) from their next key's pointer (0x667EB8 +
+/// 0x154p, 0x6682B8 + 0x138p, +0): the list starting last at or before it; voices sharing a list named by the first.
+fn face_keys(lists: &[[Vec<(u16, u32)>; 2]; 2], ram: &fields::Ram) -> [[Option<(u16, u16)>; 2]; 2] {
+    std::array::from_fn(|p| {
+        std::array::from_fn(|ch| {
+            let ptr = ram.u32([0x667EB8 + 0x154 * p as u32, 0x6682B8 + 0x138 * p as u32][ch]);
+            let &(v, a) = lists[p][ch].iter().filter(|&&(_, a)| a <= ptr).max_by_key(|&&(v, a)| (a, std::cmp::Reverse(v)))?;
+            (ptr != 0).then_some((v, ((ptr - a) / 8) as u16))
+        })
+    })
+}
+
+/// Our face players' voices named as face_keys does (the first voice of the same list).
+fn face_canon(lists: &[[Vec<(u16, u32)>; 2]; 2], f: &mut kumite_doa2::commands::Fight) {
+    for (p, m) in f.faces.iter_mut().enumerate() {
+        for (ch, m) in m.iter_mut().enumerate() {
+            let l = &lists[p][ch];
+            if let Some((v, k)) = m.keys {
+                let a = l.iter().find(|e| e.0 == v).map(|e| e.1);
+                m.keys = Some((l.iter().filter(|e| Some(e.1) == a).map(|e| e.0).min().unwrap_or(v), k));
+            }
+        }
+    }
+}
+
 #[test]
 fn our_frames_are_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
@@ -80,6 +128,10 @@ fn our_frames_are_the_games() {
     let mut f = fields::all(&ram, s.3);
     let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
     f.replay.ring = fields::replay_ring(&ram);
+    let lists = face_lists(&root, &ram);
+    if t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("667eb8"))) {
+        fields::faces(&mut f, &ram, face_keys(&lists, &ram));
+    }
     // the HUD task runs each frame (its small texts count down the records); its own state from the phase
     let mut hud = kumite_doa2::hud::Hud { was: f.e4e1, ..Default::default() };
     let start = ram.0.clone();
@@ -91,7 +143,31 @@ fn our_frames_are_the_games() {
         }
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
-        let msgs_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("669c08")));
+        let traced = |a: &str| t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with(a)));
+        let (msgs_traced, faces_traced, wings_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"));
+        // a field a trace lacks is not checked (blank in both); fixtures are made only from traces with them all
+        let unchecked = |x: &mut kumite_doa2::commands::Fight| {
+            if !parts_traced {
+                x.effects.iter_mut().for_each(|e| e.parts = Default::default());
+            }
+            if !gust_traced {
+                x.x2da8 = 0;
+                x.sides.iter_mut().for_each(|s| (s.tg36, s.tg38, s.tg39, s.tg_move, s.tg_e4e1) = Default::default());
+            }
+            if !msgs_traced {
+                x.msgs = Default::default();
+            }
+            if !faces_traced {
+                x.faces = Default::default();
+            }
+            if !wings_traced {
+                x.sides.iter_mut().for_each(|s| s.wing = Default::default());
+            }
+        };
+        assert!(
+            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced),
+            "a fixture needs a trace with all the fields (re/frame.py)"
+        );
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
             k += 1;
             let p = pads(&ram);
@@ -103,31 +179,13 @@ fn our_frames_are_the_games() {
             ram.put(&u["in"]);
             let mut want = fields::all(&ram, s.3);
             want.replay.ring = fields::replay_ring(&ram);
-            if !parts_traced {
-                // traces before re/frame.py kept 0x487F80.. lack the particles: their end shows in the effects' `on`
-                for (w, e) in want.effects.iter_mut().zip(&f.effects) {
-                    w.parts = e.parts;
-                }
+            if faces_traced {
+                fields::faces(&mut want, &ram, face_keys(&lists, &ram));
             }
-            // the face players (0x667EB8.., 0x6682B8..; traced since session 30) follow a pointer into the bin's voice
-            // keys (+0) that a trace started mid-voice cannot name: ours stands in, the_faces_are_the_games checks them
-            want.faces = f.faces;
-            if !msgs_traced {
-                // traces before re/frame.py kept 0x669C08.. lack the HUD's text records: ours stands in
-                want.msgs = f.msgs;
-            }
-            // the physics records (0x447530 + 0x5D00 side ..) are not traced: ours stands in
-            for (w, o) in want.sides.iter_mut().zip(&f.sides) {
-                w.wing = o.wing;
-            }
-            if !gust_traced {
-                // traces before re/frame.py kept 0x668FC0.. / 0x652DA8.. lack Tengu's gust: ours stands in
-                want.x2da8 = f.x2da8;
-                for (w, o) in want.sides.iter_mut().zip(&f.sides) {
-                    (w.tg36, w.tg38, w.tg39, w.tg_move, w.tg_e4e1) = (o.tg36, o.tg38, o.tg39, o.tg_move, o.tg_e4e1);
-                }
-            }
-            let ours = seen(&f, &ram);
+            let mut ours = seen(&f, &ram);
+            face_canon(&lists, &mut ours);
+            unchecked(&mut ours);
+            unchecked(&mut want);
             if ours != want {
                 let ring = ours
                     .replay
