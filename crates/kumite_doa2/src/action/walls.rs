@@ -349,7 +349,7 @@ impl Ac<'_> {
     }
 
     /// 0x2BBDC0: whether a wall of `kind` breaks on this stage (the walls 0xC / 0xD / 0x18 but on stages 0xC, 0x29,
-    /// 0x13 and 0x15's 0xD where some stages keep them; 0x10 / 0x11 on stages 0xA / 0xB).
+    /// 0x13 and 0x15's 0xD where some stages keep them; 0x10 / 0x11 on stages 0xA / 0xB; never 0x14 / 0x15; all others).
     fn breaks(&self, kind: u8) -> bool {
         let st = self.f.e2e0;
         match kind {
@@ -361,7 +361,8 @@ impl Ac<'_> {
                 !kept || matches!(st, 0xC | 0x29 | 0x13) || st == 0x15 && kind == 0xD
             }
             0x10 | 0x11 => matches!(st, 0xA | 0xB),
-            _ => false,
+            0x14 | 0x15 => false,
+            _ => true,
         }
     }
 
