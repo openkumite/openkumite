@@ -16,6 +16,7 @@ pub mod replay;
 pub mod round;
 pub mod script;
 pub mod skeleton;
+pub mod stage;
 pub mod vmath;
 
 use anyhow::{bail, Context, Result};

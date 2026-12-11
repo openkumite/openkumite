@@ -792,6 +792,8 @@ pub struct Mesh {
     /// A Tekken 4 mask's, the pass reading its alpha's or a batch at Z 0's: its first batch's place in the arena's draw
     /// (primitive extras `ps2_order`).
     pub order: Option<u32>,
+    /// A Dead or Alive 2 stage chunk's number (primitive extras `chunk`): the stage's draw code shows it by the eye.
+    pub chunk: Option<u32>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1357,7 +1359,9 @@ impl Stage {
                 if indices.iter().any(|&i| i as usize >= pos.len()) {
                     bail!("an index past the vertices");
                 }
-                let order = prim.extras().as_ref().and_then(|e| serde_json::from_str::<serde_json::Value>(e.get()).ok()).and_then(|v| v["ps2_order"].as_u64()).and_then(|o| u32::try_from(o).ok());
+                let prim_extras = prim.extras().as_ref().and_then(|e| serde_json::from_str::<serde_json::Value>(e.get()).ok()).unwrap_or_default();
+                let order = prim_extras["ps2_order"].as_u64().and_then(|o| u32::try_from(o).ok());
+                let chunk = prim_extras["chunk"].as_u64().and_then(|o| u32::try_from(o).ok());
                 let motion = match prim.extras() {
                     Some(e) => {
                         let v: serde_json::Value = serde_json::from_str(e.get())?;
@@ -1431,7 +1435,7 @@ impl Stage {
                     Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
-                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order });
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk });
             }
             Ok(out)
         };
