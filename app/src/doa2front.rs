@@ -100,44 +100,51 @@ pub(crate) struct Scenery {
 }
 
 /// A chunk's mesh the draw code moves: its vertices in the chunk's frame, and a copy for each time it is drawn
-/// (with the matrix it was placed by), the first `shown` drawn this frame.
+/// (with the matrix and alpha it was placed by), the first `shown` drawn this frame.
 pub(crate) struct Part {
     chunk: u32,
     v: Vec<StaticVertex>,
     indices: Vec<u32>,
     texture: std::sync::Arc<kumite_render::Texture>,
     blend: u8,
-    copies: Vec<(StaticMesh, Mat)>,
+    copies: Vec<(StaticMesh, Mat, f32)>,
     shown: usize,
 }
 
 impl Scenery {
     /// The draw code's chunks this frame: (chunk table number, its matrix: the game's rows), each drawn so.
     pub(crate) fn place(&mut self, r: &Renderer, draws: &[(u32, Mat)]) {
+        self.place_faded(r, draws, &[]);
+    }
+
+    /// `place`, the chunks in `fades` drawn with their vertices' alpha times its (0x2A9308).
+    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], fades: &[(u32, f32)]) {
         let mut order = Vec::new();
         for (k, p) in self.parts.iter_mut().enumerate() {
             p.shown = 0;
+            let a = fades.iter().find(|f| f.0 == p.chunk).map_or(1.0, |f| f.1);
             for (d, (_, m)) in draws.iter().enumerate().filter(|d| d.1.0 == p.chunk) {
                 order.push((d, k, p.shown));
                 let moved = |p: &Part| -> Vec<StaticVertex> {
                     p.v.iter()
                         .map(|v| {
                             let n = m.apply([v.normal[0], v.normal[1], v.normal[2]], 0.0);
-                            StaticVertex { pos: m.point(v.pos), normal: [n[0], n[1], n[2], v.normal[3]], ..*v }
+                            let color = [v.color[0], v.color[1], v.color[2], v.color[3] * a];
+                            StaticVertex { pos: m.point(v.pos), normal: [n[0], n[1], n[2], v.normal[3]], color, ..*v }
                         })
                         .collect()
                 };
                 match p.copies.get_mut(p.shown) {
-                    Some(c) if c.1 == *m => {}
+                    Some(c) if c.1 == *m && c.2 == a => {}
                     Some(_) => {
                         let v = moved(p);
                         let c = &mut p.copies[p.shown];
                         r.move_mesh(&mut c.0, &v);
-                        c.1 = *m;
+                        (c.1, c.2) = (*m, a);
                     }
                     None => {
                         let mesh = r.sorted_mesh(&moved(p), &p.indices, p.texture.clone()).blended(p.blend);
-                        p.copies.push((mesh, *m));
+                        p.copies.push((mesh, *m, a));
                     }
                 }
                 p.shown += 1;
