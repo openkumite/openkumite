@@ -44,7 +44,7 @@ pub struct Rec {
 /// +0x32, +0x30), the scale (+0x7C, 1.0 without [64F2C0]), the kept yaw [64F1B8] (+0x88), [64F310] (+0x8A),
 /// [64F300] (+0x90), the flags +0x92 (1: [64E440] -1, 2: +0x3A, 4: [64F118]), the sound queue's +0x24 (+0x93, a
 /// shake), [64FCB0] (+0x96), op 0x53's pair (+0x8E its first | 0x2000, +0x8C its second; shortcut: the effects' records
-/// (+0x8E the sound record's +0x1C | 0x1000, +0x8C 0x23E240's) are kept as none, 0).
+/// (+0x8E the sound record's +0x1C | 0x1000) kept as none; else +0x8C 0x23E240's).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Part {
     pub b4c: u8,
@@ -280,6 +280,18 @@ fn same(f: &mut Fight, mut on: bool) -> bool {
     on
 }
 
+/// 0x23E240: player `p`'s effect for the record: Zack's (character 0) slot (+0x61) with kind 9 starting (+0x2C 9,
+/// +0x2D 2) 9, else 0xA; other characters 0.
+fn effect_kept(f: &Fight, p: usize) -> u16 {
+    let s = &f.sides[p];
+    let e = f.effects.get(usize::from(s.b61)).copied().unwrap_or_default();
+    match s.chr {
+        0 if e.kind == 9 && e.start == 2 => 9,
+        0 => 0xA,
+        _ => 0,
+    }
+}
+
 /// 0x29A948's 0x29BDE0 (the motion task's end, [64E4E1] below 3, not [64E452]): player `p` into the record.
 pub fn record(f: &mut Fight, p: usize) {
     let r = &f.replay;
@@ -307,7 +319,7 @@ pub fn record(f: &mut Fight, p: usize) {
         s24: sc.s24,
         fcb0: sc.fcb0,
         x8e: if sc.s20 != 0xFFFF { sc.s20 | 0x2000 } else { 0 },
-        x8c: if sc.s20 != 0xFFFF { sc.s22 } else { 0 },
+        x8c: if sc.s20 != 0xFFFF { sc.s22 } else { effect_kept(f, p) },
     };
     if let Some(rec) = f.replay.ring.0.get_mut(i) {
         rec.sides[p] = part;
@@ -319,8 +331,9 @@ pub fn record(f: &mut Fight, p: usize) {
 /// the scale, the rise, the limbs' IK ends, the pose's limbs (turned by the yaw's change 0x298B00 / 0x298D00) and
 /// rotations A and C, the look's angles (0x29C7E0), [64E440], +0x3A, [64F118], [64FCB0], the voice [64F310] (asked
 /// again 0x23B090 when it changes or all again).
-/// shortcut: [64F300]'s voices (0x23B738), the sounds (0x2B0F28 / 0x2B0A88 / 0x23E2C8 / 0x21DF90) and
-/// the effects (+0x8E 0x1000: 0x23BEB0) of the records are not ported.
+/// shortcut: [64F300]'s voices (0x23B738), the sounds (0x2B0F28 / 0x2B0A88 / 0x21DF90), the effects' starts (+0x8E
+/// 0x1000: 0x23BEB0; the sound record's +0x1C, only ever reset to 0xFF so far) and their +1 (the character) are not
+/// ported.
 pub fn play(f: &mut Fight, p: usize) {
     let r = &f.replay;
     let (Some(a), Some(b)) = (r.slot(3, f.e2e2, r.cur), r.slot(3, f.e2e2, r.next)) else { return };
@@ -370,6 +383,16 @@ pub fn play(f: &mut Fight, p: usize) {
         let slot = usize::from(f.sides[p].b61);
         if let (Some(x), Some(y)) = (f.e258.get_mut(slot), f.e260.get_mut(slot)) {
             (*x, *y) = ((a.x8e & 0xF) as u8, a.x8c as u8);
+        }
+    }
+    // 0x23E2C8: the record's effect again (9: starting again, 0xA: off with that kind)
+    if a.x8e & 0x2000 == 0 {
+        if let Some(e) = f.effects.get_mut(usize::from(f.sides[p].b61)) {
+            match a.x8c {
+                9 => (e.on, e.start, e.kind) = (1, 2, 9),
+                0xA => (e.on, e.kind, e.start) = (0, 0xA, 0),
+                _ => {}
+            }
         }
     }
     if a.s24 != 0xFF && whole != 0 {

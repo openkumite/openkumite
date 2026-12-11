@@ -11,14 +11,27 @@ use crate::vmath::{atan2, cos16, euler_turned, sin16, Mat};
 
 /// 0x29A7F0's round start: [64F0D0] 1 after a frame of a fight phase; in a round's start ([64E4E1] 0, or 5, or
 /// [64F0D0] 2) with it set the motions, scripts and looks reset (0x295158) and [64F0D0] / [64F0D1] 0. shortcut: 0x29AE58
-/// and [64F0FC] (the intros' looks: 0x29AF18 in place of 0x295158), the costume change 0x295618 and [64F3F4]'s 0x23BC68
-/// (the win's effect) are not ported.
+/// and [64F0FC] (the intros' looks: 0x29AF18 in place of 0x295158) and the costume change 0x295618 are not ported.
+/// Then in phase 4, once ([64F3F4]) the side [64E4E4] has +0x3C 1: the effects kept (0x23BC68: a starting one goes
+/// on, Zack's kind 9 starting stays, the others end); [64F3F4] 0 out of phase 4.
 pub fn prep(f: &mut Fight, c: &Common) {
     if f.f0d0 != 2 && !matches!(f.e4e1, 0 | 5) {
         f.f0d0 = 1;
     } else if f.f0d0 != 0 {
         reset(f, c);
         (f.f0d0, f.f0d1) = (0, 0);
+    }
+    if f.e4e1 != 4 {
+        f.f3f4 = 0;
+    } else if f.f3f4 == 0 && f.sides.get(usize::from(f.e4e4)).is_some_and(|s| s.b3c == 1) {
+        for e in &mut f.effects {
+            if e.on == 2 {
+                e.on = 1;
+            } else if !(e.kind == 9 && e.start == 2) {
+                (e.on, e.kind, e.start) = (0, 0, 0);
+            }
+        }
+        f.f3f4 = 1;
     }
 }
 

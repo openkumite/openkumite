@@ -694,6 +694,8 @@ pub struct Fight {
     pub f0d0: u8,
     pub f4a8: u8,
     pub f0d1: i8,
+    /// [64F3F4] 1 once the K.O. phase kept the winner's effect (0x29A8E0)
+    pub f3f4: u8,
     pub ee3b: u8,
     pub x4f1b90: [[f32; 3]; 2],
     /// the push's: f32 [64E314] the push shapes' scale, [64F508] the one the next frame starts with, [64F500 + 4p]

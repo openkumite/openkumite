@@ -521,6 +521,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     (f.e4df, f.e312, f.e570, f.e574) = (r.u8(0x64E4DF), r.u8(0x64E312), f32::from_bits(r.u32(0x64E570)), f32::from_bits(r.u32(0x64E574)));
     (f.ef62, f.e35b, f.e308, f.f0d1, f.ee3b, f.e35a) = (r.u8(0x64EF62), r.u8(0x64E35B), r.u8(0x64E308), r.u8(0x64F0D1) as i8, r.u8(0x64EE3B), r.u8(0x64E35A));
     (f.f0d0, f.f4a8, f.e309, f.e2f0, f.e3d0) = (r.u8(0x64F0D0), r.u8(0x64F4A8), r.u8(0x64E309), r.u8(0x64E2F0), r.u8(0x64E3D0));
+    f.f3f4 = r.u8(0x64F3F4);
     let f4 = |a: u32| f32::from_bits(r.u32(a));
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8, f.x3102) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32, r.u16(0x653102));
@@ -672,8 +673,8 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                         s24: r.u8(a + b + 0x93),
                         fcb0: r.u8(a + b + 0x96),
                         // ours keeps only op 0x53's records (crate::replay::Part)
-                        x8e: if r.u16(a + b + 0x8E) & 0x2000 != 0 { r.u16(a + b + 0x8E) } else { 0 },
-                        x8c: if r.u16(a + b + 0x8E) & 0x2000 != 0 { r.u16(a + b + 0x8C) } else { 0 },
+                        x8e: r.u16(a + b + 0x8E),
+                        x8c: r.u16(a + b + 0x8C),
                     }
                 };
                 let mut head = [0; 16];
