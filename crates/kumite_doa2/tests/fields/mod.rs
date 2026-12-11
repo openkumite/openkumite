@@ -215,14 +215,14 @@ impl Ram {
     pub fn fight(&self) -> Fight {
         let mut f = Fight::default();
         for p in 0..2u32 {
-            // the CPU records, their pointers into the side's bin (by its slot +0x61, 0x2AEB90) as bin offsets
+            // the CPU records, their pointers (the script +0xC / +0x10, the lists +0x78..) into the side's bin (by its slot +0x61, 0x2AEB90) as bin offsets
             let at = 0x3B8288 + 0xF8 * p;
             let base = [0xB4_0000, 0xEA_8000, 0x121_8000, 0x157_8000][usize::from(self.u8(0x48C371 + 0x68 * p).min(3))];
             let r = &mut f.cpu[p as usize].0;
             for (i, b) in r.iter_mut().enumerate() {
                 *b = self.u8(at + i as u32);
             }
-            for o in (0x78..0x98).step_by(4) {
+            for o in [0xC, 0x10].into_iter().chain((0x78..0x98).step_by(4)) {
                 let v = self.u32(at + o as u32);
                 if (base..base + 0x10_0000).contains(&v) {
                     r[o..o + 4].copy_from_slice(&(v - base).to_le_bytes());

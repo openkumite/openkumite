@@ -306,11 +306,120 @@ impl Ai<'_> {
             5 => {
                 self.script(id);
                 self.r().0[0x10..0x14].fill(0);
-                // shortcut: the decision 0x206A30 is not ported yet
+                self.decide();
                 self.f.action
             }
             _ => NONE,
         }
+    }
+
+    /// 0x206A30: the decision: the script at rec +0xC (u16 opcodes and their u16, 4 bytes) run while rec +6 is 1 until
+    /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
+    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C wait (frames, a random
+    /// number, scaled by 7 - level / 16; the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
+    /// 0x4E a random jump. Actions and waits only when free (0x203020).
+    fn decide(&mut self) {
+        // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
+        for _ in 0..64 {
+            if self.rec().0[6] != 1 {
+                return;
+            }
+            let pc = self.rec().w(0xC);
+            let (op, arg) = (self.sc16(pc), self.sc16(pc + 2));
+            let (s, free) = (self.s(), self.free());
+            match op {
+                0 | 1 => {
+                    if free {
+                        if s.ga0 == op as u8 {
+                            self.take(arg, pc);
+                        } else {
+                            self.r().0[6] = 0;
+                        }
+                    }
+                }
+                2 | 3 => {
+                    let ok = if op == 2 { ((2..7).contains(&s.state) || s.state == 0xD) && s.next == NONE && (s.gc40 == 1 || s.gc38 == 1) } else { s.state == 1 };
+                    if ok {
+                        self.take(arg, pc);
+                    }
+                    if s.state == 0 {
+                        self.r().0[6] = 0;
+                    }
+                }
+                4 => self.take(arg, pc),
+                5 => {
+                    if free && self.foe().state != 8 {
+                        // shortcut: the tag battles' turns ([64E54D] 9, modes 0xD / 0xF) are not ported; port with tag
+                        self.f.action = arg.wrapping_add(exe16(self.c, 0x3B_7E68 + 2 * u32::from(s.chr)));
+                    } else {
+                        self.r().0[6] = 0;
+                    }
+                    self.set_pc(pc + 4);
+                }
+                8 | 0x2A | 0x2B | 0x2C => {
+                    if free {
+                        if self.rec().h(8) == 0 {
+                            let t = match op {
+                                0x2B => self.below(arg),
+                                0x2C => ((i32::from(arg) * (7 - i32::from(self.f.e4d5))) >> 4) as u16,
+                                _ => arg,
+                            };
+                            self.r().set_h(8, t);
+                        }
+                        // 0x208CB8: the wait counted down; at 0 the script goes on
+                        let t = self.rec().h(8).wrapping_sub(1);
+                        self.r().set_h(8, t);
+                        if t as i16 <= 0 {
+                            self.r().set_h(8, 0);
+                            self.set_pc(pc + 4);
+                        }
+                    }
+                    if op != 8 && self.s().ga0 == 0 {
+                        self.close_in();
+                    }
+                }
+                0x22 => {
+                    let back = self.rec().w(0x10);
+                    if back == 0 {
+                        self.r().0[6] = 0;
+                    } else {
+                        self.set_pc(back);
+                        self.r().0[0x10..0x14].fill(0);
+                        continue;
+                    }
+                }
+                0x4E => {
+                    let p = pc + 4 + 4 * u32::from(self.below(arg));
+                    let to = p.wrapping_add(4 * u32::from(self.sc16(p + 2)));
+                    self.set_pc(to);
+                    continue;
+                }
+                // shortcut: the other opcodes are not ported yet; the script waits on them
+                _ => {}
+            }
+            return;
+        }
+    }
+
+    /// 0x203020: whether this side is free to act (state 0, or 7 / 9 with +0x48 1)
+    fn free(&self) -> bool {
+        let s = self.s();
+        s.state == 0 || ((s.state == 7 || s.state == 9) && s.b48 == 1)
+    }
+
+    /// an opcode's action taken and the script on
+    fn take(&mut self, a: u16, pc: u32) {
+        self.f.action = a;
+        self.set_pc(pc + 4);
+    }
+
+    fn set_pc(&mut self, pc: u32) {
+        self.r().0[0xC..0x10].copy_from_slice(&pc.to_le_bytes());
+    }
+
+    /// the u16 at a script address: the executable's (0x3B7AE8..) or a bin offset
+    fn sc16(&self, at: u32) -> u16 {
+        if at >= 0x10_0000 { exe16(self.c, at) } else { u16::from_le_bytes([self.ai(at), self.ai(at + 1)]) }
     }
 
     /// 0x2069D0: script `id` started (rec +6 = 1, +8 = 0, +0xC its address: the executable's 0x3B7C58 table from
@@ -428,7 +537,7 @@ impl Ai<'_> {
             if (s.state == 4 || s.state == 6) && self.f.dda4 as i16 >= 2 {
                 self.r().0[6] = 0;
             } else {
-                // shortcut: the decision 0x206A30 is not ported yet
+                self.decide();
             }
         } else if self.s().state == 0 {
             self.standing();
