@@ -542,9 +542,14 @@ impl Default for Fire {
 
 /// Stage 37's 8 places a blast faces (0x5F6090, 16 bytes apart).
 const BLASTS: [[u32; 3]; 8] = [
-    [0xC18E0000, 0x41846665, 0xC22B851E], [0xC22B7CCC, 0x41846665, 0xC18E2821], [0xC22B851B, 0x41846665, 0x418DFFF9],
-    [0xC18E2822, 0x41846665, 0x422B7CC8], [0x418DFFF3, 0x41846665, 0x422B8519], [0x422B7CC4, 0x41846665, 0x418E2821],
-    [0x422B8516, 0x41846665, 0xC18DFFEC], [0x418E2822, 0x41846665, 0xC22B7CBF],
+    [0xC18E0000, 0x41846665, 0xC22B851E],
+    [0xC22B7CCC, 0x41846665, 0xC18E2821],
+    [0xC22B851B, 0x41846665, 0x418DFFF9],
+    [0xC18E2822, 0x41846665, 0x422B7CC8],
+    [0x418DFFF3, 0x41846665, 0x422B8519],
+    [0x422B7CC4, 0x41846665, 0x418E2821],
+    [0x422B8516, 0x41846665, 0xC18DFFEC],
+    [0x418E2822, 0x41846665, 0xC22B7CBF],
 ];
 
 /// 0x35E098 / 0x35EEB0: the first free slot (life < 0), else with `force` the first with the fewest frames left.
@@ -1361,7 +1366,11 @@ fn wave(kind: u8, h: f32, frame: i16, period: i16) -> f32 {
         1 => h * ((cos16(step(period) + 0x8000) + 1.0) * 0.5),
         5 => {
             let a = (step(period) - 0x8000) & 0xFFFF;
-            if 0x7FFF < a { h * ((cos16(a) + 1.0) * 0.5) } else { 0.0 }
+            if 0x7FFF < a {
+                h * ((cos16(a) + 1.0) * 0.5)
+            } else {
+                0.0
+            }
         }
         2 => {
             let half = period / 2;
@@ -1373,14 +1382,26 @@ fn wave(kind: u8, h: f32, frame: i16, period: i16) -> f32 {
         }
         3 => {
             let v = sin16(step(period));
-            if 0.0 < v { h * v } else { h * -v }
+            if 0.0 < v {
+                h * v
+            } else {
+                h * -v
+            }
         }
         4 => {
             let v = cos16(step(period));
-            if 0.0 < v { h * (1.0 - v) } else { v * h + h }
+            if 0.0 < v {
+                h * (1.0 - v)
+            } else {
+                v * h + h
+            }
         }
         6 => {
-            if period / 2 < frame { 0.0 } else { h }
+            if period / 2 < frame {
+                0.0
+            } else {
+                h
+            }
         }
         _ => h,
     }

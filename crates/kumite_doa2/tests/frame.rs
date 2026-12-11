@@ -303,7 +303,15 @@ fn stage_38_runs_as_the_game() {
 fn stages_run_as_the_game() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    for (name, text) in [("t0", include_str!("frame_vs0.json")), ("t2", include_str!("frame_vs2.json")), ("t8", include_str!("frame_vs8.json")), ("t20", include_str!("frame_vs20.json")), ("t24", include_str!("frame_vs24.json")), ("t31", include_str!("frame_vs31.json")), ("t37", include_str!("frame_vs37.json"))] {
+    for (name, text) in [
+        ("t0", include_str!("frame_vs0.json")),
+        ("t2", include_str!("frame_vs2.json")),
+        ("t8", include_str!("frame_vs8.json")),
+        ("t20", include_str!("frame_vs20.json")),
+        ("t24", include_str!("frame_vs24.json")),
+        ("t31", include_str!("frame_vs31.json")),
+        ("t37", include_str!("frame_vs37.json")),
+    ] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
         ram.put(&fx["ram"]);
