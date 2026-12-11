@@ -332,6 +332,103 @@ impl Ai<'_> {
         }
     }
 
+    /// 0x205620: the answer: after the foe's guard break (+0xF5, foe +0x39 2) or a hit / throw ([64DD30] 7..12 / 15 /
+    /// 0xD after 0xB1) at level 3 up a push by 0x20B7D0 (the weights +0x2A 10 / 10 / -10 / -10 after 8..12 / 15) into
+    /// 0x205AF8, else 0x205D58 (0xD: 0x205818); otherwise the foe's habit 0x20BC48(2) countered by 0x20BDF8, or 0x205818.
+    fn answer(&mut self) {
+        let (side, foe) = (self.side, self.foe());
+        if self.rec().0[0xF5] == 1 && foe.b39 == 2 {
+            self.r().0[0xF5] = 0;
+            // shortcut: 0x205AF8 is not ported yet
+            return;
+        }
+        let g = self.s().gd30;
+        let press = |ai: &mut Self| ai.f.e4d5 >= 3 && ai.f.e520 != 0 && ai.foe().b39 == 2;
+        if (8..13).contains(&g) || g == 0xF {
+            if press(self) && self.f.sides[side ^ 1].gd18 as i16 >= 5 && self.press_chance() {
+                self.r().add_weights(0x2A, [10, 10, -10, -10]);
+                // shortcut: 0x205AF8 is not ported yet
+            } else {
+                // shortcut: 0x205D58 is not ported yet
+            }
+        } else if g == 7 {
+            if press(self) && self.press_chance() {
+                // shortcut: 0x205AF8 is not ported yet
+            } else {
+                // shortcut: 0x205D58 is not ported yet
+            }
+        } else if g == 0xD && self.s().gd40 == 0xB1 {
+            if press(self) && self.press_chance() {
+                // shortcut: 0x205AF8 is not ported yet
+            } else {
+                self.weigh();
+            }
+        } else {
+            let k = if self.rec().0[0xEA] == 0 { self.habit(2) } else { 0xFF };
+            if k != 0xFF {
+                // shortcut: 0x20BDF8 (the counter to the foe's habit `k`) is not ported yet
+            } else {
+                self.weigh();
+            }
+        }
+    }
+
+    /// 0x20B7D0: against a foe guarding (+0x39 2, nothing queued) a chance by its guarded hits [64DD18] (table 0x612640)
+    fn press_chance(&mut self) -> bool {
+        const T: [u16; 30] = [0, 0, 16, 32, 48, 64, 80, 96, 112, 128, 64, 48, 32, 16, 16, 8, 8, 16, 32, 48, 64, 80, 96, 128, 160, 192, 208, 224, 240, 256];
+        let foe = self.foe();
+        if foe.b39 != 2 || foe.next != NONE {
+            return false;
+        }
+        let n = self.f.sides[self.side ^ 1].gd18;
+        let t = T[if n < 0x1E { usize::from(n as u8) } else { 0x1D }];
+        (self.f.rand() & 0xFF) < t
+    }
+
+    /// 0x20BC48: the foe's habit: in its action ring (+0xA8, 16 x 4 bytes, newest at +0xE8 - 1) the entries after
+    /// earlier runs of `n` actions equal to its newest ones (up to 8, not empty); one of them at random, else 0xFF.
+    /// Not in story's first two fights at EASY / NORMAL with the foe below half its health.
+    fn habit(&mut self, n: u8) -> u8 {
+        let foe = self.f.sides[self.side ^ 1];
+        if self.f.e2e2 == 2 && self.f.e4cc < 2 && self.f.e520 < 2 && (i32::from(foe.health) * 2) < i32::from(foe.e4e8) {
+            return 0xFF;
+        }
+        let r = self.rec();
+        let at = |i: usize| r.h(0xA8 + 4 * (i & 15));
+        let newest = usize::from(r.0[0xE8]).wrapping_sub(1) & 15;
+        if at(newest) == NONE {
+            return 0xFF;
+        }
+        let mut found = Vec::new();
+        let mut a3 = newest.wrapping_sub(1) & 15;
+        while a3 != newest && found.len() < 8 {
+            if at(a3) == at(newest) {
+                let (mut k, mut t0, mut a2) = (0i32, newest, a3);
+                loop {
+                    k += 1;
+                    a2 = a2.wrapping_sub(1) & 15;
+                    t0 = t0.wrapping_sub(1) & 15;
+                    if k >= i32::from(n) {
+                        let next = (a3 + 1) & 15;
+                        if at(next) != NONE {
+                            found.push(next as u8);
+                        }
+                        break;
+                    }
+                    if at(t0) != at(a2) {
+                        break;
+                    }
+                }
+            }
+            a3 = a3.wrapping_sub(1) & 15;
+        }
+        if found.is_empty() {
+            return 0xFF;
+        }
+        let i = self.below(found.len() as u16);
+        found[usize::from(i)]
+    }
+
     /// 0x205818: the answer's kind by the weights +0x2A (0x20B728; 0x20B790 against a foe in state 8; again while
     /// [64DBB8] says 1 and it is 1) into +0x1B: 0 / 1 lists 0..2 / 3..5 by the distance bands at +0x84 (f32s; [64DBB8]
     /// 0 / 1), 2 / 3 within 1.8 of a foe open to it (0x20B8D8) the masked lists 6 / 7 or 0xB / 0xC by its +0x34 (list 8
@@ -564,7 +661,7 @@ impl Ai<'_> {
                 if side_step(foe.action) {
                     self.counter();
                 } else if (foe.b39 == 2 && foe.next == NONE) || (0x6A..0x76).contains(&foe.action) {
-                    // shortcut: 0x205620 is not ported yet
+                    self.answer();
                 } else {
                     // shortcut: 0x205D58 is not ported yet
                 }
@@ -576,12 +673,13 @@ impl Ai<'_> {
                         self.pick(if u16::from(self.rec().0[0x26]) < r { 0x1A } else { 0xD });
                     }
                 } else {
-                    // shortcut: 0x205620 is not ported yet
+                    self.answer();
                 }
             }
             13 if attack(foe.action) => self.counter(),
             8 => self.weigh(),
-            // shortcut: 0x205620 (0, 7, 11, 13, 14), 0x2060F8 (9), 0x2062A8 (12) are not ported yet
+            0 | 7 | 11 | 13 | 14 => self.answer(),
+            // shortcut: 0x2060F8 (9), 0x2062A8 (12) are not ported yet
             _ => {}
         }
     }
