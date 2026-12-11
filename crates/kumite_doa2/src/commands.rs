@@ -499,6 +499,8 @@ pub struct Fight {
     /// stage 38's task's state (crate::camera::Storm); [65081D] the phase [64E4E1] the stage's task saw last (0x309420)
     pub s38: crate::camera::Storm,
     pub x081d: u8,
+    /// stage 20's u16 [65329C] (+0x400 a frame unless paused, 0x33B9E8; 0 from the stage's load 0x33B5B4)
+    pub x329c: u16,
     /// the stages' sway 0x5E1890 (crate::camera::sway): +0 its kind, the u16s +4 / +6 / +8 / +0xA and +0x38 / +0x3A /
     /// +0x3C / +0x3E
     pub sway: [u16; 9],
