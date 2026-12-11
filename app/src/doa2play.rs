@@ -220,6 +220,7 @@ impl Bout {
         match self.f.e2e0 {
             9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
             _ => {}
         }
         let statics = self.scenery.shown(r, cam.e480);

@@ -1,6 +1,6 @@
 //! What a stage's own draw code shows of it by the camera (drawing only: nothing here is fought with).
 
-use crate::vmath::{normalize, Mat};
+use crate::vmath::{normalize, sin16, Mat};
 use serde_json::Value;
 
 /// A wall chunk 0x32E568 (stage 12's draw) shows by the eye: its point and outward normal (the stage's frame, the
@@ -299,12 +299,47 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
+/// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [6508B8] / [6508BC] are 0 at the
+/// stage's start 0x333660 and add 0x888 / 0x2D8 a call) with the camera's yaw [64E46C] `yaw`, in a fight ([64EF60] 0:
+/// 0x3347E0 sets [6508C4] 1, [6508D0] stays 0): all lifted 1 m. Lists 0x5E9A30, 0x5E9B18, 0x5E9B58; 0x5E9A00 (through
+/// 0x2A9668); chunk 90; chunks 103 and 104 while the yaw is 0x1801..=0xDFFF; lists 0x5E9AD8 and 0x5E9AC0 (0x2A9668);
+/// list 0x5E9A20 bobbing (0, sin [6508B8] * 0.004 - 0.004, 0); chunk 10; list 0x5E9AF0 (its first only while the yaw
+/// is 0x8001..=0xEFFF); chunk 89 at 0x5E97E8 turned z, y, then x by 1441 + sin [6508BC] * 1456.
+/// shortcut: the vertex animation 0x30B3F0 (0x5E9A00's, chunk 90's), the texture scroll 0x30A380 and the replay's
+/// cases ([64EF60] set) are not ported.
+pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let list = |l: &[u32]| l.iter().map(|&k| (k, base)).collect::<Vec<_>>();
+    let mut out = list(&[65, 66, 67, 68, 69, 70, 71, 72]);
+    out.extend(list(&[37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 77, 78, 79, 80]));
+    out.extend(list(&[19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 63, 64, 96, 97, 99, 100, 101, 102, 98]));
+    out.extend(list(&[48, 50, 49, 52, 51, 53, 90]));
+    if (yaw as u32).wrapping_sub(0x1801) <= 0xC7FE {
+        out.extend(list(&[103, 104]));
+    }
+    out.extend(list(&[91, 92, 93, 94, 95, 14, 15, 16, 17, 18]));
+    let mut m = base;
+    m.translate([0.0, sin16(0x888_u32.wrapping_mul(n) as i32) * 0.004 + -0.004, 0.0]);
+    out.extend([73, 74, 75, 76].map(|k| (k, m)));
+    out.push((10, base));
+    let gate = (yaw as u32).wrapping_sub(0x8001) < 0x6FFF;
+    out.extend(list(&[54, 55, 56, 57, 58, 59, 60, 61, 62, 105][usize::from(!gate)..]));
+    let mut m = base;
+    m.translate([1.538, 1.066, 8.78]);
+    m.rot_z(218);
+    m.rot_y(2266);
+    m.rot_x(1441 + (sin16(0x2D8_u32.wrapping_mul(n) as i32) * 1456.0) as i32);
+    out.push((89, m));
+    out
+}
+
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
-/// 12's glass 38..45, stage 14's flip-books), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
+/// 12's glass 38..45, stage 14's flip-books; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
 /// plus 3/4 of what is behind; shortcut: drawn as added).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
-        (12, 38..=45) | (14, 5..=68) => Some(3),
+        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) => Some(3),
         (14, 75) => Some(1),
         _ => None,
     }
