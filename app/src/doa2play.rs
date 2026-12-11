@@ -1,7 +1,7 @@
 //! Dead or Alive 2 Hardcore's fight (alpha), on kumite_doa2's rules: a VS match from its choices (round::start), then
 //! kumite_doa2::frame every 60th of a second (rounds, K.O., replay, win as the game runs them), drawn from the
 //! fight's own bones and camera, 16:9 (the game's vertical field of view kept: Hor+). In a window: the fighter and
-//! stage select, the fight, a minimal HUD (health, timer, rounds won). Headless (`--frames N` with `--shot F.png`,
+//! stage select, the fight with the game's own HUD (crate::doa2hud). Headless (`--frames N` with `--shot F.png`,
 //! `--hash-log N` and / or `--video F.mp4`): matches one after another, both sides the CPU.
 //! Sound (audio/sound.json): the sounds the move scripts ask for (the queue 0x531870, equal to the game's per frame),
 //! the announcer by the messages [64E4F1] / [64E4F3] the round sets, the VS music by the game's rotation.
@@ -189,6 +189,9 @@ pub struct Bout {
     sounds: Option<Sounds>,
     /// [64E4F1] / [64E4F3] the frame before (the announcer speaks on a change)
     said: (u8, u8),
+    /// the HUD task (its last frame's sprites) and their pictures (None: the pack has no hud/)
+    hud: kumite_doa2::hud::Hud,
+    art: Option<crate::doa2hud::Hud>,
 }
 
 impl Bout {
@@ -225,6 +228,10 @@ impl Bout {
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
         let storm = kumite_doa2::stage::StormTables::from_json(&st["storm"]).unwrap_or_default();
+        let art = crate::doa2hud::Hud::load(root, who.map(|w| w.2));
+        if art.is_none() {
+            log::warn!("hud/index.json: missing or not the HUD's (convert the game again): no HUD");
+        }
         Ok(Bout {
             d,
             c,
@@ -246,6 +253,8 @@ impl Bout {
             names: who.map(|w| w.3),
             sounds: Sounds::load(root),
             said: (0xFF, 0xFF),
+            hud: kumite_doa2::hud::Hud { widths: art.as_ref().map(|a| a.widths()).unwrap_or_default(), ..Default::default() },
+            art,
         })
     }
 
@@ -255,7 +264,7 @@ impl Bout {
         self.before = held;
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
-        kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
+        kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads, Some(&mut self.hud));
         self.lights = self.c.light.as_ref().map(|t| self.light.frame(t, &self.f));
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
         for (p, c) in self.chains.iter_mut().enumerate() {
@@ -342,33 +351,11 @@ impl Bout {
         Ok(())
     }
 
-    /// The HUD: health bars with the names and rounds won, the timer.
-    pub fn hud(&self, ctx: &egui::Context) {
-        let rect = ctx.content_rect();
-        let p = ctx.layer_painter(egui::LayerId::background());
-        let (w, u) = (rect.width(), rect.height() / 720.0);
-        let font = |s: f32| egui::FontId::proportional(s * u);
-        for k in 0..2 {
-            let s = &self.f.sides[k];
-            let full = f32::from(s.e4e8.max(1));
-            let left = (f32::from(s.health) / full).clamp(0.0, 1.0);
-            let (x0, x1) = if k == 0 { (40.0 * u, w / 2.0 - 70.0 * u) } else { (w / 2.0 + 70.0 * u, w - 40.0 * u) };
-            let bar = egui::Rect::from_min_max(egui::pos2(x0, 30.0 * u), egui::pos2(x1, 50.0 * u));
-            p.rect_filled(bar.expand(2.0 * u), 0.0, egui::Color32::from_black_alpha(180));
-            p.rect_filled(bar, 0.0, egui::Color32::from_rgb(120, 20, 20));
-            let lw = bar.width() * left;
-            let fill = if k == 0 { egui::Rect::from_min_size(bar.min, egui::vec2(lw, bar.height())) } else { egui::Rect::from_min_max(egui::pos2(bar.max.x - lw, bar.min.y), bar.max) };
-            p.rect_filled(fill, 0.0, egui::Color32::from_rgb(240, 200, 60));
-            let (align, x) = if k == 0 { (egui::Align2::LEFT_TOP, x0) } else { (egui::Align2::RIGHT_TOP, x1) };
-            p.text(egui::pos2(x, 56.0 * u), align, self.names[k], font(22.0), egui::Color32::WHITE);
-            for r in 0..usize::from(self.f.e4e5) {
-                let won = r < usize::from(s.b3);
-                let cx = if k == 0 { x1 - 10.0 * u - r as f32 * 22.0 * u } else { x0 + 10.0 * u + r as f32 * 22.0 * u };
-                let c = egui::pos2(cx, 66.0 * u);
-                p.circle_filled(c, 7.0 * u, if won { egui::Color32::from_rgb(240, 200, 60) } else { egui::Color32::from_black_alpha(160) });
-            }
+    /// The HUD (crate::doa2hud).
+    pub fn hud(&mut self, ctx: &egui::Context) {
+        if let Some(a) = self.art.as_mut() {
+            a.draw(ctx, &self.hud.sprites);
         }
-        p.text(egui::pos2(w / 2.0, 22.0 * u), egui::Align2::CENTER_TOP, self.f.e453.to_string(), font(44.0), egui::Color32::WHITE);
     }
 }
 
