@@ -1,5 +1,5 @@
 //! The input task's frame against the game's own (`ee` running SLUS_200.71, doa2core re/ftrace.py): VERSUS Kasumi vs
-//! Ayane, both pads random; per frame what the body 0x2016F0..0x2016E8 read (both sides' player structs, globals and
+//! Ayane, both pads random (re/randpad.py 21 / 22 from step 2150, 1300 frames: the first 110 and all that picked an action kept); per frame what the body 0x2016F0..0x2016E8 read (both sides' player structs, globals and
 //! rings, the fight's globals) and what it left. Needs the pack's gameplay (OK_DOA2_ASSETS = the pack's game root).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
@@ -32,15 +32,12 @@ fn the_input_step_does_what_the_game_does() {
             continue;
         }
         let (mut f, want): (Fight, Fight) = (read(&fr["in"]), read(&fields::patched(&fr["in"], &fr["out"])));
-        // the pads' game buttons (0x201410) and the facing (0x202A28, from the positions) as the game had them
+        // the pads' game buttons (0x201410) and the facing (0x202A28, from the positions; its 0x2BEDC0 leaves [652E78]) as the game had them
         let pads = want.sides.map(|s| Pad { held: s.held, pressed: s.pressed, before: s.before, mash: s.mash });
         for (m, w) in f.sides.iter_mut().zip(want.sides) {
-            (m.facing, m.ga0, m.gcb0) = (w.facing, w.ga0, w.gcb0);
+            (m.facing, m.ga0, m.gcb0, m.x2e78) = (w.facing, w.ga0, w.gcb0, w.x2e78);
         }
         input::frame(&mut f, [&d[0], &d[1]], &common, &Default::default(), pads);
-        // the fixture does not hold 0x201834's CPU parameters (no [64E4CC] / [64E520] in it); tests/frame.rs checks them
-        let mut want = want;
-        (want.dce8, want.dbb0, want.db88) = (f.dce8, f.dbb0, f.db88);
         chose += usize::from(want.sides.iter().any(|s| s.g70 != kumite_doa2::commands::NONE));
         if f != want {
             let (a, b) = (format!("{f:?}"), format!("{want:?}"));

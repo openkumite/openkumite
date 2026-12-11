@@ -162,6 +162,11 @@ pub fn fight(names: &[String], v: &[Value], sides: [Side; 2]) -> Fight {
             "dd4c" => f.dd4c = n as u8,
             "e4e4" => f.e4e4 = n as u8,
             "e2e2" => f.e2e2 = n as u8,
+            "e4cc" => f.e4cc = n as u8,
+            "e520" => f.e520 = n as u8,
+            "dce8" => f.dce8 = n as u32,
+            "dbb0" => f.dbb0 = n as u8,
+            "db88" => f.db88 = n as u8,
             "e34d" => f.e34d = n as u8,
             "e358" => f.e358 = n as u8,
             "ed7d" => f.ed7d = n as u8,
@@ -358,7 +363,13 @@ impl Ram {
         } else if f.ed14 == 0 && self.u8(0x64E308) != 0 {
             // the match's intro 0x26FAD8 (its yields' saved ra and s7)
             let s7 = self.u32(0x664750);
-            f.start = match self.u32(0x6646D0) { 0x26FE28 => (2, 0), 0x26FE40 => (3, s7), 0x26FEE4 => (4, 0), 0x26FEF8 => (5, s7), _ => (0, 0) };
+            f.start = match self.u32(0x6646D0) {
+                0x26FE28 => (2, 0),
+                0x26FE40 => (3, s7),
+                0x26FEE4 => (4, 0),
+                0x26FEF8 => (5, s7),
+                _ => (0, 0),
+            };
         }
         (f.e4cc, f.fd04, f.fd06) = (self.u8(0x64E4CC), self.u8(0x64FD04), self.u8(0x64FD06));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
@@ -371,7 +382,14 @@ impl Ram {
                 0x26E6C0 => (6, 0),
                 // (inside the menu's 0x25B8D8, called from 0x26E808)
                 _ if self.u32(0x664700) == 0x26E810 => (7, 0),
-                _ => (match self.u32(0x6646D0) { 0x2695D0 => 1, 0x269A38 => 2, _ => 3 }, self.u32(0x664740)),
+                _ => (
+                    match self.u32(0x6646D0) {
+                        0x2695D0 => 1,
+                        0x269A38 => 2,
+                        _ => 3,
+                    },
+                    self.u32(0x664740),
+                ),
             };
         }
         self.input(&mut f);
@@ -474,7 +492,8 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     let (h, fl) = (|a: u32| r.u16(a) as i16, |a: u32| f32::from_bits(r.u32(a)));
     let p = &mut f.replay;
     (p.newest, p.f404, p.oldest, p.cur, p.next, p.frac, p.size) = (h(0x64F402), h(0x64F404), h(0x64F406), h(0x64F408), h(0x64F40A), fl(0x64F410), h(0x64F428));
-    (p.wrapped, p.same, p.f3fc, p.f3fd, p.f3fe, p.f3ff, p.f400) = (r.u8(0x64E3C5), [0, 1, 2].map(|i| r.u8(0x64F3F8 + i)), r.u8(0x64F3FC), r.u8(0x64F3FD), r.u8(0x64F3FE), r.u8(0x64F3FF), r.u8(0x64F400));
+    (p.wrapped, p.same, p.f3fc, p.f3fd, p.f3fe, p.f3ff, p.f400) =
+        (r.u8(0x64E3C5), [0, 1, 2].map(|i| r.u8(0x64F3F8 + i)), r.u8(0x64F3FC), r.u8(0x64F3FD), r.u8(0x64F3FE), r.u8(0x64F3FF), r.u8(0x64F400));
     (p.time, p.int, p.time_was, p.int_was, p.phase_was) = (fl(0x64E2F4), r.u16(0x64E4F6), fl(0x652E20), r.u16(0x652E24), r.u8(0x652E26));
     // scene 3's loop: its thread's registers as its yield 0x20044C saved them (s3, s5, f20)
     if f.ed14 == 3 && f.e4e1 == 3 {
