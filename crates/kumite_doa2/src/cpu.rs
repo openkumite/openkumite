@@ -210,7 +210,6 @@ impl Ai<'_> {
     fn mask(&mut self, list: u32, slot: usize) {
         let bit = (0x80u32 >> self.f.e4d5) as u8;
         let mut p = self.ai32(self.rec().w(0x78) + 4 * list);
-        let s = self.s();
         let mut m = 0u32;
         if p != 0 {
             let mut b = 1u32;
@@ -219,20 +218,8 @@ impl Ai<'_> {
                 if self.ai(p + 4) == 9 {
                     break;
                 }
-                if self.ai(p + 5) & bit != 0 {
-                    let ok = if s.chr == 4 || s.chr == 7 {
-                        match self.ai(p + 1) as i8 {
-                            0 => true,
-                            -1 => s.b62 == 0xFF,
-                            1 => s.b62 == 0,
-                            _ => false,
-                        }
-                    } else {
-                        true
-                    };
-                    if ok {
-                        m |= b;
-                    }
+                if self.takes(p, bit) {
+                    m |= b;
                 }
                 p += 6;
                 b = b.wrapping_shl(1);
@@ -241,6 +228,153 @@ impl Ai<'_> {
         let r = self.r();
         r.0[0x88 + 8 * slot..0x8C + 8 * slot].copy_from_slice(&m.to_le_bytes());
         r.0[0x8C + 8 * slot..0x90 + 8 * slot].copy_from_slice(&m.to_le_bytes());
+    }
+
+    /// Whether a list's 6-byte record at `p` is for this level (byte 5 has `bit`) and, for Ryu / Hitomi (4 / 7), byte 1
+    /// asks for a human +0x62 (-1: 0xFF, 1: 0) or either (0).
+    fn takes(&self, p: u32, bit: u8) -> bool {
+        let s = self.s();
+        self.ai(p + 5) & bit != 0
+            && (!(s.chr == 4 || s.chr == 7)
+                || match self.ai(p + 1) as i8 {
+                    0 => true,
+                    -1 => s.b62 == 0xFF,
+                    1 => s.b62 == 0,
+                    _ => false,
+                })
+    }
+
+    /// 0x206590: list `k` of the record's (+0x78; 0x204098) picked from by 0x209960, as the action.
+    fn pick(&mut self, k: u32) {
+        let list = self.ai32(self.rec().w(0x78).wrapping_add(4 * k));
+        if list != 0 {
+            self.f.action = self.pick_from(list);
+        }
+    }
+
+    /// 0x209960: a record of the list at `p` (to one with byte 4 == 9) at random by the weights (byte 0) of those it
+    /// takes, run by 0x209FD0 (its u16 at +2, its kind byte 4); none from none.
+    fn pick_from(&mut self, p: u32) -> u16 {
+        let bit = (0x80u32 >> self.f.e4d5) as u8;
+        let mut sum = 0u16;
+        // shortcut: at most 64 records (the game reads on to a 9; the lists end well before)
+        for i in 0..64 {
+            let q = p + 6 * i;
+            if self.ai(q + 4) == 9 {
+                break;
+            }
+            if self.takes(q, bit) {
+                sum = sum.wrapping_add(self.ai(q).into());
+            }
+        }
+        if sum == 0 {
+            return NONE;
+        }
+        let at = self.below(sum);
+        let mut acc = 0u16;
+        for i in 0..64 {
+            let q = p + 6 * i;
+            if self.ai(q + 4) == 9 {
+                break;
+            }
+            if self.takes(q, bit) {
+                acc = acc.wrapping_add(self.ai(q).into());
+            }
+            if at < acc {
+                let id = u16::from_le_bytes([self.ai(q + 2), self.ai(q + 3)]);
+                return self.run(id, self.ai(q + 4));
+            }
+        }
+        NONE
+    }
+
+    /// 0x209FD0: a picked record of kind `kind`: 0 the action `id`, 1 it if facing away ([64DCA0] 1), 2 if in state
+    /// 1, 4 if the foe's +0x4A is 1, 3 it plus the character's 0x3B7E68, 5 the script `id` (0x2069D0) run now by
+    /// the decision 0x206A30.
+    fn run(&mut self, id: u16, kind: u8) -> u16 {
+        let s = self.s();
+        match kind {
+            0 => id,
+            1 if s.ga0 == 1 => id,
+            2 if s.state == 1 => id,
+            3 => {
+                // shortcut: the tag battles' turns ([64E54D] 9, modes 0xD / 0xF: 0x2C38C8 / 0x2C38A8 / 0x2C3888 by
+                // 0x3B7F48 / 0x3B7F10 / 0x3B7ED8) are not ported; port with tag
+                id.wrapping_add(exe16(self.c, 0x3B_7E68 + 2 * u32::from(s.chr)))
+            }
+            4 if self.foe().b4a == 1 => id,
+            5 => {
+                self.script(id);
+                self.r().0[0x10..0x14].fill(0);
+                // shortcut: the decision 0x206A30 is not ported yet
+                self.f.action
+            }
+            _ => NONE,
+        }
+    }
+
+    /// 0x2069D0: script `id` started (rec +6 = 1, +8 = 0, +0xC its address: the executable's 0x3B7C58 table from
+    /// 0xFC, else the record's list +0x80).
+    fn script(&mut self, id: u16) {
+        let at = if id >= 0xFC { exe32(self.c, 0x3B_7C58 + 4 * u32::from(id - 0xFC)) } else { self.ai32(self.rec().w(0x80).wrapping_add(4 * u32::from(id))) };
+        let r = self.r();
+        r.0[6] = 1;
+        r.set_h(8, 0);
+        r.0[0xC..0x10].copy_from_slice(&at.to_le_bytes());
+        (r.0[0xF3], r.0[0xF2]) = (0, 0);
+    }
+
+    /// 0x205468 (state 0 facing away, the timer out): within 1.8 [64A984] of the foe a pick from list 0x1E / 0x1F
+    /// by its state (on its own the turn 0x12 by chance params [6]); farther the turn by chance (Bass 0xD 0xE2, Ryu 7
+    /// 0xEC / 0xED by +0x62).
+    fn facing_away(&mut self) {
+        let (me, foe) = (self.s(), self.foe());
+        if self.f.e45c <= 1.8 {
+            match foe.state {
+                7..=11 | 14 => self.pick(0x1E),
+                2 | 3 | 5 | 16 => {
+                    if foe.b39 == 2 && foe.next == NONE && self.f.rand() & 1 != 0 {
+                        self.pick(0x1E);
+                    } else {
+                        self.pick(0x1F);
+                    }
+                }
+                13 if attack(foe.action) => {}
+                0 | 1 | 4 | 6 | 13 => {
+                    let k = if self.f.rand() & 1 != 0 { 0x1E } else { 0x1F };
+                    self.pick(k);
+                }
+                12 | 15 => {
+                    if self.chance(self.param(6)) && me.chr != 0xD && me.chr != 7 {
+                        self.f.action = 0x12;
+                    }
+                }
+                _ => {}
+            }
+        } else if self.chance(self.param(6)) {
+            self.f.action = match me.chr {
+                0xD => 0xE2,
+                7 if me.b62 != 0xFF => 0xEC,
+                7 => 0xED,
+                _ => 0x12,
+            };
+        }
+    }
+
+    /// 0x20A920 (state 0, the foe off to the side): the turn: +0x62 sides 0xE9; walking (0x15..0x24) on; a run (5)
+    /// stops; else a step (1 / 2: closer than 1.8) or, with +0x34, 0xB / 0xC.
+    fn turn(&mut self) {
+        let me = self.s();
+        if me.b62 != 0xFF {
+            self.f.action = 0xE9;
+        } else if (0x15..0x25).contains(&me.action) {
+        } else if me.action == 5 {
+            self.f.action = NONE;
+        } else if me.b34 == 0 {
+            self.f.action = if f64::from(self.f.e45c) < 1.8 { 2 } else { 1 };
+        } else {
+            self.f.action = if f64::from(self.f.e45c) < 1.8 { 0xC } else { 0xB };
+        }
     }
 
     /// 0x2040C8
@@ -350,12 +484,12 @@ impl Ai<'_> {
             } else if self.s().chr == 0xD && self.rec().0[0x1C] == 1 && self.foe().state == 9 {
                 // shortcut: 0x205318 is not ported yet
             } else {
-                // shortcut: 0x205468 is not ported yet
+                self.facing_away();
             }
         } else {
             let way = self.s().b14.wrapping_sub(self.f.e460.into()).wrapping_add((side as u32) << 15).wrapping_add(0xAAA) & 0xFFFF;
             if way >= 0x1555 && !(f64::from(self.f.e45c) < 1.8) && self.rec().0[0xF1] == 0 {
-                // shortcut: 0x20A920 (the turn) is not ported yet
+                self.turn();
             } else if self.rec().0[0x17] == 1 {
                 // shortcut: 0x20AD58 is not ported yet
             } else if self.rec().h(0) as i16 <= 0 {
@@ -912,6 +1046,14 @@ fn attack(a: u16) -> bool {
 /// 0x202F60: actions 0xA4 / 0xA5 (the side steps)
 fn side_step(a: u16) -> bool {
     (0xA4..0xA6).contains(&a)
+}
+
+fn exe16(c: &Common, a: u32) -> u16 {
+    u16::from_le_bytes([exe(c, a), exe(c, a + 1)])
+}
+
+fn exe32(c: &Common, a: u32) -> u32 {
+    u32::from_le_bytes(std::array::from_fn(|i| exe(c, a + i as u32)))
 }
 
 fn exe(c: &Common, a: u32) -> u8 {
