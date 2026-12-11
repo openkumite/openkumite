@@ -156,6 +156,7 @@ fn our_frames_are_the_games() {
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
         let traced = |a: &str| t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with(a)));
         let (msgs_traced, faces_traced, wings_traced, blast_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"), traced("688060"));
+        let hands_traced = traced("667900") && traced("668660");
         // a field a trace lacks is not checked (blank in both); fixtures are made only from traces with them all
         let unchecked = |x: &mut kumite_doa2::commands::Fight| {
             if !parts_traced {
@@ -177,11 +178,15 @@ fn our_frames_are_the_games() {
             if !blast_traced {
                 x.s20 = Default::default();
             }
-            // (the hands and chests are not traced here: the_hands_are_the_games / the_chests_are_the_games check them)
-            (x.hands, x.hand_asks, x.hands_fight, x.hands_force, x.chests) = Default::default();
+            if !hands_traced {
+                (x.hands, x.hands_fight, x.hands_force, x.chests) = Default::default();
+            }
+            // (the hands' asks 0x667E10 and the pose and way drawn: their layout is not read yet)
+            x.hand_asks = Default::default();
+            x.hands.iter_mut().flatten().for_each(|h| h.drawn = Default::default());
         };
         assert!(
-            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced),
+            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced && hands_traced),
             "a fixture needs a trace with all the fields (re/frame.py)"
         );
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {

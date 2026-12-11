@@ -551,6 +551,23 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
         let (cur, table, rest) = (r.u32(a + 0x2C), r.u32(a + 0x38), r.u32(a + 0x44));
         w.key = (cur != rest).then(|| (cur.wrapping_sub(table) / 6) as u16);
     }
+    // the hands' players (face::Hand: 0x668670 + 0x50p + 0x28 a hand), their waits to be drawn and the round's fight
+    // the frame before / all to draw (0x667C80 + 0x78p: +0x44 + 4 a hand, +0xD, +0x28) and the chests' springs
+    // (face::Chest: 0x667900 + 0x80p, the weight drawn [668660 + 4p])
+    let fl = |a: u32| f32::from_bits(r.u32(a));
+    let v3 = |a: u32| [0, 4, 8].map(|o| fl(a + o));
+    for p in 0..2u32 {
+        let i = p as usize;
+        for k in 0..2u32 {
+            let (a, h) = (0x668670 + 0x50 * p + 0x28 * k, &mut f.hands[i][k as usize]);
+            (h.t, h.rate, h.pose, h.next, h.last) = (fl(a + 8), fl(a + 0xC), r.u16(a + 0x18) as i16, r.u16(a + 0x1A) as i16, r.u16(a + 0x1C) as i16);
+            h.wait = r.u32(0x667CC4 + 0x78 * p + 4 * k) as i32;
+        }
+        (f.hands_fight[i], f.hands_force[i]) = (r.u8(0x667C8D + 0x78 * p) != 0, r.u8(0x667CA8 + 0x78 * p) != 0);
+        let (a, c) = (0x667900 + 0x80 * p, &mut f.chests[i]);
+        (c.at, c.at_was, c.off, c.off_was, c.d) = (v3(a + 0x10), v3(a + 0x20), v3(a + 0x30), v3(a + 0x40), v3(a + 0x50));
+        (c.drop, c.vel, c.w, c.settle, c.out) = (fl(a + 0x64), fl(a + 0x68), fl(a + 0x6C), r.u8(a + 0x70), fl(0x668660 + 4 * p));
+    }
     // the HUD's text records (hud::Msgs; words)
     let (m, w) = (&mut f.msgs, |a: u32| r.u32(a) as i32);
     for p in 0..2u32 {
