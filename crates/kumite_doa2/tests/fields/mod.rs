@@ -290,6 +290,7 @@ impl Ram {
             (s.face_c, s.face_e, s.face_1a) = (self.u8(0x667C8C + 0x78 * p), self.u16(0x667C8E + 0x78 * p) as i16, self.u16(0x667C9A + 0x78 * p) != 0);
             (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));
             (s.b24, s.b28, s.b2a, s.fd68, s.e4e8, s.e5b0) = (self.u16(b + 0x24), self.u16(b + 0x28), self.u16(b + 0x2A), w(0x64FD68), h(0x64E4E8), w(0x64E5B0));
+            s.e5b3 = w(0x64E5B3);
             (s.fd78, s.fd80, s.fd88, s.fd90) = (l(0x64FD78), l(0x64FD80), l(0x64FD88), l(0x64FD90));
             (s.fd58, s.fd60) = (self.u16(0x64FD58 + 2 * p), w(0x64FD60));
             let c = 0x5AE670 + 0x68 * p;

@@ -421,6 +421,8 @@ pub struct Side {
     pub fd90: u32,
     pub e4e8: u16,
     pub e5b0: u8,
+    /// [64E5B3 + p]: the index of the health time over calls even (5: none)
+    pub e5b3: u8,
     /// the K.O.'s: [64FD58 + 2p], [64FD60 + p] (a perfect's)
     pub fd58: u16,
     pub fd60: u8,

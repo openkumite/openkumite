@@ -959,7 +959,7 @@ fn fight_mode(f: &mut Fight, c: &Common, g: &Ground) {
 fn place_want(f: &mut Fight, c: &Common, g: &Ground) {
     let k = &mut f.cam;
     let v = ((k.x418.wrapping_sub(0x8000)) & 0xFFFF) - 0x8000;
-    let base = v.clamp(-0x2AAA, 0x2AAA);
+    let mut base = v.clamp(-0x2AAA, 0x2AAA);
     k.x418 = base;
     let mut pos = [[0.0f32; 3]; 2];
     for (p, at) in pos.iter_mut().enumerate() {
@@ -970,8 +970,12 @@ fn place_want(f: &mut Fight, c: &Common, g: &Ground) {
     let k = &mut f.cam;
     (k.want.fov, k.want.roll) = (f32::from_bits(0x3F1E_9D93), 0.0);
     let any_b19 = (0..2).any(|p| k.last[p].b19 != 0 && k.last[p].b1a >= 2 && f.sides[p].b5d == 0);
-    // shortcut: a turn past 0x2000 (0x220934..0x220D34: eased back) is not ported; it takes the path below
-    k.x414 -= 0.1;
+    if base.abs() < 0x2001 {
+        k.x414 -= 0.1;
+    } else {
+        base = turn_back(f, c, g, pos, base);
+    }
+    let k = &mut f.cam;
     let h = if 3.0 < k.x414 { 3.0 } else { k.x414 };
     k.x414 = if h < 0.0 { 0.0 } else { h };
     place(f, g, pos);
@@ -1059,6 +1063,43 @@ fn place_want(f: &mut Fight, c: &Common, g: &Ground) {
         y = h;
     }
     k.want.eye[1] = y + 0.925;
+}
+
+/// 0x220934: a turn past 0x2000: the view from the other side (its flag +0x7DB / +0x7DC turned) straight on, else
+/// turned 0x2000 the other way from this side; taken when the eye is off the walls (0x307CD8 below 8, or 1.5 from
+/// one and seeing both fighters): a cut (+0x7CF 1, +0x414 0; the other side's also +0x3C0 0 and +0x3C4 marked).
+/// Else the turn kept and +0x414 0.1 more. The turn the search then starts from.
+fn turn_back(f: &mut Fight, c: &Common, g: &Ground, pos: [[f32; 3]; 2], base: i32) -> i32 {
+    let t0 = f.cam.rec[0].b13 != 0 || f.cam.rec[1].b13 != 0;
+    let flip = |k: &mut Camera| {
+        let s = if t0 { &mut k.x7dc } else { &mut k.x7db };
+        *s = u8::from(*s == 0);
+    };
+    let free = |f: &mut Fight, x418: i32, any: bool| {
+        f.cam.x418 = x418;
+        place(f, g, pos);
+        let w = near(g, f.cam.want.eye[0], f.cam.want.eye[2]);
+        w.kind < 8 && any || 1.5 < w.dist && seen(f, c)
+    };
+    flip(&mut f.cam);
+    let other = free(f, 0, true) || free(f, 0x2000, false) || free(f, -0x2000, false);
+    flip(&mut f.cam);
+    let k = &mut f.cam;
+    if other {
+        flip(k);
+        (k.x418, k.x414, k.x7cf, k.x3c0) = (0, 0.0, 1, 0);
+        if let Some(b) = k.x3c4.get_mut(k.x3c2 as usize) {
+            *b = 1;
+        }
+        return 0;
+    }
+    let turn = if 0 < base { -0x2000 } else { 0x2000 };
+    if free(f, turn, false) {
+        (f.cam.x7cf, f.cam.x414) = (1, 0.0);
+        return turn;
+    }
+    (f.cam.x418, f.cam.x414) = (base, f.cam.x414 + 0.1);
+    base
 }
 
 /// 0x220E48 / 0x221158: whether the wanted eye sees both fighters past the stage's pieces (0x21D5E8).

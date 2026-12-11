@@ -33,8 +33,8 @@ impl Pad {
 /// 0x202A28 (the input task's, after 0x202830; here before the rest of its frame, which reads what it sets): per side
 /// the facing [64DCA8] (forward is left: side ^ [64E45A], ^ 1 when 0x2BEC68 says turned away, except on actions
 /// 0x8A..0x8F; not in holds 4 / 6), [64DCA0] (0x2BEC68) and [64DCB0] (+0x1C against the way to the foe: 0 towards,
-/// 1 away, 0xFF across; a half turn more when Ryu faces back). shortcut: the camera's 0x21EA40 below 15 flips the
-/// facing; the camera is not ported (its 0x7FFF never flips); port with the camera
+/// 1 away, 0xFF across; a half turn more when Ryu faces back); flipped while the camera's 0x21EA40 is below 15.
+/// shortcut: the camera 0 ([446365]) with +0x7C8 set (else 0x7FFF) is the only one held
 pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     for side in 0..2 {
         let mut a = crate::action::Ac { f: &mut *f, d, c };
@@ -46,7 +46,9 @@ pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         }
         if s.state != 4 && s.state != 6 {
             let away = !(0x8A..0x90).contains(&s.action) && a.side_of(side);
-            a.f.sides[side].facing = side as u8 ^ a.f.e45a ^ u8::from(away);
+            // within 15 frames of the camera's cut to the other side (0x21EA40: its +0x3C0) the facing stays
+            let cut = u8::from(a.f.cam.x3c0 < 0xF);
+            a.f.sides[side].facing = side as u8 ^ a.f.e45a ^ u8::from(away) ^ cut;
         }
         let ga0 = u8::from(a.side_of(side));
         let m = &mut f.sides[side];

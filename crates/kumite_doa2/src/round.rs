@@ -1,7 +1,7 @@
 //! The round task 0x2D4E18 (SLUS_200.71; it runs after the main loop, before the input task): the combo damage shown
 //! per side, the damage +0x22 / health +0x24 taken into the health (0x2D56F0), the round timer (0x2D5598).
-//! The K.O. (a health at 0: 0x2D51E0.. / 0x2D52B4..). shortcut: time over ([64FD63] 1: 0x2D5430..), the round's start
-//! ([64E4ED] 1, [64E4DC] 1: 0x2D4CC0, [64E4EC] copies 0x2D4FEC..), the modes [64E2E2] 0 / 9 / 0xA / 0xF and
+//! The K.O. (a health at 0: 0x2D51E0.. / 0x2D52B4..), time over (0x2D5430). shortcut: the round's set up
+//! ([64E4DC] 1: 0x2D4CC0, [64E4EC] copies 0x2D4FEC..), the modes [64E2E2] 0 / 9 / 0xA / 0xF and
 //! [64E4DB] 1 (0x2D554C..) are not ported.
 
 use crate::chooser::Common;
@@ -184,20 +184,27 @@ pub fn frame(f: &mut Fight) {
         // 0x2D5088: the round's clock starts
         (f.fd53, f.fd50, f.e4ed, f.fd63) = (1, f.e456.wrapping_sub(1), 0, 0);
     }
-    if f.fd53 == 0 || f.fd63 == 1 || f.e2e2 == 0 {
-        // shortcut: time over (0x2D53C0..) and mode 0 (0x2D50D4) are not ported
-        return;
-    }
-    health(f);
-    if matches!(f.e2e2, 9 | 0xA | 0xF) {
-        // shortcut: the modes 9 / 0xA / 0xF (0x2D511C / 0x2D5134..) are not ported
+    if f.fd53 == 0 || f.fd63 != 1 && f.e2e2 == 0 {
+        // shortcut: mode 0 (0x2D50D4) is not ported
         return;
     }
     let [a, b] = [f.sides[0].health, f.sides[1].health];
-    if a == 0 || b == 0 {
-        ko(f);
-    } else if f.fdab != 1 && !matches!(f.e2e2, 7 | 0xC | 0xD | 0x11 | 0x12) {
-        timer(f);
+    if f.fd63 == 1 {
+        if a != 0 && b != 0 {
+            time_over(f);
+        }
+    } else {
+        health(f);
+        if matches!(f.e2e2, 9 | 0xA | 0xF) {
+            // shortcut: the modes 9 / 0xA / 0xF (0x2D511C / 0x2D5134..) are not ported
+            return;
+        }
+        let [a, b] = [f.sides[0].health, f.sides[1].health];
+        if a == 0 || b == 0 {
+            ko(f);
+        } else if f.fdab != 1 && !matches!(f.e2e2, 7 | 0xC | 0xD | 0x11 | 0x12) {
+            timer(f);
+        }
     }
     if f.e4db == 1 {
         // 0x2D554C: the round is over
@@ -239,6 +246,25 @@ fn ko(f: &mut Fight) {
     } else {
         0xE
     };
+}
+
+/// 0x2D5430: time over: the round over, the kind [64E4F3] 7, the winner [64E4E4] the one with more of its full health
+/// left (in 1/10000), 2 when even or when both healths are the table 0x5C5650's at [64E5B3 + p] (5: none).
+/// shortcut: the announcer's 0x508 is the sound's; the modes 9 / 0xF (0x2D5BF8) are not ported.
+fn time_over(f: &mut Fight) {
+    const HEALTHS: [u16; 5] = [20, 45, 60, 75, 90];
+    (f.fd63, f.e4f3, f.e454, f.e4db) = (0, 7, 0, 1);
+    for s in &mut f.sides {
+        s.fd60 = 0;
+    }
+    let even = |s: &crate::commands::Side| HEALTHS.get(usize::from(s.e5b3)) == Some(&s.health);
+    if even(&f.sides[0]) && even(&f.sides[1]) {
+        f.e4e4 = 2;
+        return;
+    }
+    let left = |s: &crate::commands::Side| i32::from(s.health) * 10000 / i32::from(s.e4e8).max(1);
+    let (a, b) = (left(&f.sides[0]), left(&f.sides[1]));
+    f.e4e4 = if b < a { 0 } else if a < b { 1 } else { 2 };
 }
 
 /// 0x2D56F0: per player the damage +0x22 taken off the health (all of it when it is less; kept in the modes 7 / 0xC /
