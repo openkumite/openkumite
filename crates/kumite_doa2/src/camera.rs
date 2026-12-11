@@ -390,17 +390,23 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
     end(f, g);
 }
 
-/// 0x325578 (stage 9's task, by [64E2E0] from 0x5CBDA0 at 0x308E84): its clock [6530E8] (in the fight +1 a frame,
-/// 0x77F.. back to 0x707) shakes the camera at 0x243 (4) and 0x3BF, 0x3FB, 0x5DB, 0x617 (3) (0x32A2B8). shortcut: the
-/// clock's start ([64EF60], [65081C]), [64E4DF] 0 / 2 and [64E54D] 7, the other stages' tasks are not ported.
+/// 0x325578 (stage 9's task, by [64E2E0] from 0x5CBDA0 at 0x308E84): its clocks [653102] and [6530E8] (in the fight
+/// +1 a frame, 0x77F.. back to 0x707) shake the camera: [6530E8] at 0x243 (4) and 0x3BF, 0x3FB, 0x5DB, 0x617 (3)
+/// (0x32A2B8), then [653102] at 0x1BE, 0x1D7, 0x1F0, 0x20E and 0x617 (1; 0x32A3A0). shortcut: the clocks' start
+/// ([64EF60], [65081C]), [64E4DF] 0 / 2, [64E54D] 7 on [6530E8], 0x32A3A0's sound check 0x272A08 (taken as loaded),
+/// the sounds and the other stages' tasks are not ported.
 pub fn stage_task(f: &mut Fight) {
     if f.e2e0 != 9 {
         return;
     }
-    if f.e4e1 != 3 && f.e452 == 0 && f.e4df == 1 && f.mode != 7 {
-        f.x30e8 += 1;
-        if f.x30e8 >= 0x77F {
-            f.x30e8 = 0x707;
+    if f.e4e1 != 3 && f.e452 == 0 {
+        let v = f.x3102.wrapping_add(1);
+        f.x3102 = if (v as i16) < 0x77F { v } else { 0x707 };
+        if f.e4df == 1 && f.mode != 7 {
+            f.x30e8 += 1;
+            if f.x30e8 >= 0x77F {
+                f.x30e8 = 0x707;
+            }
         }
     }
     if f.e452 == 0 {
@@ -408,6 +414,9 @@ pub fn stage_task(f: &mut Fight) {
             0x243 => f.cam.shake(4),
             0x3BF | 0x3FB | 0x5DB | 0x617 => f.cam.shake(3),
             _ => {}
+        }
+        if f.ef60 == 0 && f.e4df != 0 && f.e4e1 != 3 && f.mode != 7 && matches!(f.x3102, 0x1BE | 0x1D7 | 0x1F0 | 0x20E | 0x617) {
+            f.cam.shake(1);
         }
     }
 }
