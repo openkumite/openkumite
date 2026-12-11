@@ -320,6 +320,9 @@ impl Bout {
         camera.background = Some([0, 0, 0]);
         camera.clip = Some(kumite_doa2::stage::CLIP);
         camera.light = self.lights.as_ref().map(crate::doa2front::fighter_light);
+        if let Some(t) = &self.c.light {
+            crate::doa2front::set_fog(&mut camera, t, self.f.e2e0);
+        }
         self.drawn = self.drawn.wrapping_add(1);
         match self.f.e2e0 {
             9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock), self.intro.as_ref())),

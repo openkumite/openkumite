@@ -27,6 +27,9 @@ pub struct Record {
 pub struct Tables {
     pub stages: Vec<[Record; 3]>,
     pub chr: Vec<u8>,
+    /// Per stage its fog (0x5C9EB8, 0x30A4D0): two depths, the GS's F at the second and at the first, the colour rgb
+    /// (0..255); none in packs before it.
+    pub fog: Vec<[f32; 7]>,
 }
 
 impl Tables {
@@ -40,7 +43,27 @@ impl Tables {
             let a = s.as_array()?;
             Some([record(a.first()?)?, record(a.get(1)?)?, record(a.get(2)?)?])
         };
-        Some(Tables { stages: v["stages"].as_array()?.iter().map(stage).collect::<Option<_>>()?, chr: v["chr"].as_array()?.iter().map(|c| u8::try_from(c.as_u64()?).ok()).collect::<Option<_>>()? })
+        let fog = |s: &Value| Some(std::array::from_fn(|i| s[i].as_f64().unwrap_or(0.0) as f32));
+        Some(Tables {
+            stages: v["stages"].as_array()?.iter().map(stage).collect::<Option<_>>()?,
+            chr: v["chr"].as_array()?.iter().map(|c| u8::try_from(c.as_u64()?).ok()).collect::<Option<_>>()?,
+            fog: v["fog"].as_array().into_iter().flatten().filter_map(fog).collect(),
+        })
+    }
+
+    /// Stage `stage`'s fog as the VU program makes the GS's F (0x2A5268, 0x2A5328): A + B / depth, clamped between 255
+    /// less the F at the second depth and 255 less the F at the first; with its colour (0..1). None without a fog
+    /// (depths alike).
+    /// shortcut: the table's fog, as 0x30A4D0 sets it at the stage's start; stage code that moves it each frame (stage
+    /// 12's 0x328230, 0x315B2C) is not ported; upgrade: port them.
+    pub fn fog(&self, stage: u8) -> Option<([f32; 3], [f32; 3], f32)> {
+        let &[z1, z0, f0, f1, r, g, b] = self.fog.get(usize::from(stage))?;
+        if z1 == z0 {
+            return None;
+        }
+        let a = ((f1 - f0) * (z1 + z0) / (z1 - z0) + (f1 + f0)) * 0.5;
+        let k = z1 * z0 * (f0 - f1) / (z1 - z0);
+        Some(([r / 255.0, g / 255.0, b / 255.0], [a, k, 255.0 - f0], 255.0 - f1))
     }
 }
 
