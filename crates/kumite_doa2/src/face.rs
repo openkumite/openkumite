@@ -169,8 +169,9 @@ impl Hand {
         if second && chr == 0x11 {
             h.pose = 0x14;
         }
-        // shortcut: taken as drawn at its start
-        (h.last, h.drawn) = (h.pose, (h.pose, h.t));
+        // (0x239838 leaves the last pose 0: its first frame waits to be drawn, m10's Lei.) shortcut: taken as drawn
+        // at its start
+        h.drawn = (h.pose, h.t);
         h
     }
 
@@ -751,10 +752,12 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
             let keys = m.keys.and_then(|(k, _)| self::faces(c, d[p], f.lang, k)).and_then(|v| v.get(ch));
             m.frame(keys.map_or(&[][..], |k| &k[..]), f.e3cc);
         }
-        // shortcut: the chest and hands play whether or not the costume has them (the game: when its .apv does; unseen
-        // else)
+        // the chest only with the costume's .apv channel 3 (its coefficients 0 without: 0x667900's record stays 0, m10's
+        // Bayman). shortcut: the hands play whether or not the costume has them (the game: when its .apv does)
         let (held, s) = (crate::skeleton::story_hold(f, p), &f.sides[p]);
-        f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
+        if d[p].chest != [0.0; 4] {
+            f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
+        }
         // 0x2381F0: all redrawn the frame the round's fight (e4e1 1, 2) ends
         let fight = (1..=2).contains(&f.e4e1);
         let force = f.hands_fight[p] && !fight;

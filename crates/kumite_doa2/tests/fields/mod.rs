@@ -564,7 +564,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             (h.t, h.rate, h.pose, h.next, h.last) = (fl(a + 8), fl(a + 0xC), r.u16(a + 0x18) as i16, r.u16(a + 0x1A) as i16, r.u16(a + 0x1C) as i16);
             h.wait = r.u32(0x667CC4 + 0x78 * p + 4 * k) as i32;
         }
-        (f.hands_fight[i], f.hands_force[i]) = (r.u8(0x667C8D + 0x78 * p) != 0, r.u8(0x667CA8 + 0x78 * p) != 0);
+        (f.hands_fight[i], f.hands_force[i]) = (r.u8(0x667C8D + 0x78 * p) != 0, r.u32(0x667CA8 + 0x78 * p) != 0);
         let (a, c) = (0x667900 + 0x80 * p, &mut f.chests[i]);
         (c.at, c.at_was, c.off, c.off_was, c.d) = (v3(a + 0x10), v3(a + 0x20), v3(a + 0x30), v3(a + 0x40), v3(a + 0x50));
         (c.drop, c.vel, c.w, c.settle, c.out) = (fl(a + 0x64), fl(a + 0x68), fl(a + 0x6C), r.u8(a + 0x70), fl(0x668660 + 4 * p));
