@@ -387,7 +387,9 @@ impl Cloth {
             let p: Vec<f32> = s["p"].as_array()?.iter().map(f).collect::<Option<_>>()?;
             Some(Shape { bone: u(&s["bone"])?, kind: u8::try_from(s["kind"].as_u64()?).ok()?, p: p.try_into().ok()? })
         });
-        let lists = |v: &Value| -> Option<Vec<Vec<Vec<u32>>>> { v.as_array()?.iter().map(|r| r.as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| i.as_u64().and_then(|i| u32::try_from(i).ok())).collect()).collect()).collect() };
+        let lists = |v: &Value| -> Option<Vec<Vec<Vec<u32>>>> {
+            v.as_array()?.iter().map(|r| r.as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| i.as_u64().and_then(|i| u32::try_from(i).ok())).collect()).collect()).collect()
+        };
         let verts = lists(&c["verts"])?;
         let normals = ["clear", "tris", "copy"].map(|k| lists(&c["normals"][k]).unwrap_or_default());
         // 0x22D8F8: each row's way out of its anchor by its angle (0xFFFFFFFF: the anchor's own, atan2 of two of its

@@ -8,8 +8,8 @@
 pub mod action;
 pub mod camera;
 pub mod chains;
-pub mod cloth;
 pub mod chooser;
+pub mod cloth;
 pub mod commands;
 pub mod cpu;
 pub mod face;
