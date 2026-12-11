@@ -103,18 +103,20 @@ fn our_frames_are_the_games() {
     eprintln!("{} frames equal", units.len() - 1);
 }
 
-/// The traces f21 / f31 (doa2core scratch/s18: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1; 600
-/// RAM states, 599 frames each) and g41 (scratch/s19/fx: re/scriptpad.py 41 def / 42 att, guards, holds, a K.O. and
-/// its 120 frames; 1504 frames) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
+/// The traces f21 / f31 (doa2core scratch/s20/fx: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1;
+/// 600 RAM states, 599 frames each) and g41 (scratch/s20/fx: re/scriptpad.py 41 def / 42 att, guards, holds, a K.O.,
+/// its replay, the win and the next round's first frame; no input in steps 3900..4189; 2039 frames) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
 #[test]
 fn our_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    // the fixture in two files (each under 200 KB): the RAM, f21, f31; g41
+    let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    fx["g41"] = serde_json::from_str::<Value>(include_str!("frame_vs_g41.json")).unwrap()["g41"].take();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
-    for (name, n) in [("f21", 599), ("f31", 599), ("g41", 1504)] {
+    for (name, n) in [("f21", 599), ("f31", 599), ("g41", 2039)] {
         let mut f = fields::all(&ram, s.3);
         let hashes = fx[name]["hashes"].as_array().unwrap();
         assert_eq!(hashes.len(), n, "{name}: the fixture's frames");
