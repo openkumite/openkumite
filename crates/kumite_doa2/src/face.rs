@@ -758,14 +758,16 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         if d[p].chest != [0.0; 4] {
             f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
         }
-        // 0x2381F0: all redrawn the frame the round's fight (e4e1 1, 2) ends
+        // 0x2381F0: all redrawn the frame the round's fight (e4e1 1, 2) ends, or set up again (0x2380F0)
         let fight = (1..=2).contains(&f.e4e1);
-        let force = f.hands_fight[p] && !fight;
+        let force = f.hands_fight[p] && !fight || f.hands_force[p];
         f.hands_fight[p] = fight;
         f.hands[p].iter_mut().for_each(|h| h.frame(force));
         f.hands_force[p] = force;
     }
     hands_drawn(f);
+    // 0x2387C4: the redraws asked taken
+    f.hands_force = [false; 2];
     for p in 0..2 {
         let s = f.sides[p];
         if s.b53 == 0 || s.state != 0 || s.face != 0 {
@@ -806,6 +808,8 @@ fn set_up(f: &mut Fight, d: [&Fighter; 2]) {
             s.face = 0;
             f.faces[p] = Default::default();
             f.hands[p] = [false, true].map(|second| Hand::new(s.chr, second));
+            // (0x2380F0: +0x28, all its hands drawn this frame)
+            f.hands_force[p] = true;
             f.chests[p] = Chest::new(&s.sk.bones[0], &d[p].chest);
         }
     }
