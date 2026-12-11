@@ -1,5 +1,6 @@
 //! DOA2's fight HUD drawn: kumite_doa2::hud's sprites from the game's own pictures (the pack's hud/index.json:
-//! {"sprites": {id: S}, "fighters": {chr: [portrait, name, ..]}}, S = [png, u, v, du, dv, w, h]) on the 640 x 448
+//! {"sprites": {id: S}, "fighters": {chr: [portrait, name, ..]}, "glows": {clut: {id: S}}}, S = [png, u, v, du, dv,
+//! w, h]) on the 640 x 448
 //! frame shown 4:3; on a wider window each sprite keeps its distance to its edge (P1's left, P2's right, the timer and
 //! messages centred).
 
@@ -20,6 +21,8 @@ fn art(v: &Value) -> Option<Art> {
 pub struct Hud {
     dir: PathBuf,
     sprites: HashMap<u16, Art>,
+    /// the small font's glows by (id, CLUT entry)
+    glows: HashMap<(u16, u8), Art>,
     /// the two sides' portrait and name
     fighters: [[Option<Art>; 2]; 2],
     tex: HashMap<String, Option<TextureHandle>>,
@@ -32,7 +35,15 @@ impl Hud {
         let index: Value = kumite_fs::read(&dir.join("index.json")).ok().and_then(|d| serde_json::from_slice(&d).ok())?;
         let sprites = index["sprites"].as_object()?.iter().filter_map(|(k, v)| Some((k.parse().ok()?, art(v)?))).collect();
         let fighters = chr.map(|c| [0, 1].map(|k| art(&index["fighters"][c.to_string()][k])));
-        Some(Hud { dir, sprites, fighters, tex: HashMap::new() })
+        let mut glows = HashMap::new();
+        for (clut, by) in index["glows"].as_object().into_iter().flatten() {
+            for (id, v) in by.as_object().into_iter().flatten() {
+                if let (Ok(clut), Ok(id), Some(a)) = (clut.parse(), id.parse(), art(v)) {
+                    glows.insert((id, clut), a);
+                }
+            }
+        }
+        Some(Hud { dir, sprites, glows, fighters, tex: HashMap::new() })
     }
 
     /// The sprites' widths by id in 1/16 pixels (their definitions' +8).
@@ -54,17 +65,19 @@ impl Hud {
             .clone()
     }
 
-    /// Draw `sprites` (the queue's order): by layer, back (8) to front, in a layer the first queued in front.
+    /// Draw `sprites` (the queue's order) as the GS gets them: by layer, front the highest (8), in a layer the first
+    /// queued in front.
     pub fn draw(&mut self, ctx: &egui::Context, sprites: &[Sprite]) {
         let window = ctx.content_rect();
         let screen = crate::art::Screen::fit_wide(window);
         let (r, wide) = (screen.rect, screen.wide);
         let painter = ctx.layer_painter(egui::LayerId::background());
         let mut order: Vec<&Sprite> = sprites.iter().rev().collect();
-        order.sort_by_key(|s| std::cmp::Reverse(s.layer));
+        order.sort_by_key(|s| s.layer);
         for s in order {
             let a = match s.pic {
                 Pic::Id(id) => self.sprites.get(&id).cloned(),
+                Pic::Glow(id, clut) => self.glows.get(&(id, clut)).cloned(),
                 Pic::Fighter(p, k) => self.fighters.get(p).and_then(|f| f[k].clone()),
             };
             let Some((png, [u, v, du, dv], [w, h])) = a else { continue };

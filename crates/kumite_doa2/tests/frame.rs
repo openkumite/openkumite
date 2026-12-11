@@ -36,6 +36,8 @@ fn pads(ram: &fields::Ram) -> [u16; 4] {
 
 /// FNV-1a of a fight's pretty Debug text (the fixtures' per-frame check).
 fn hash(f: &kumite_doa2::commands::Fight) -> String {
+    // (the HUD's records: no field of the fixtures; the_hud_is_the_games has them)
+    let f = kumite_doa2::commands::Fight { msgs: Default::default(), ..f.clone() };
     let h = format!("{f:#?}").bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
     format!("{h:016x}")
 }
@@ -387,7 +389,7 @@ fn the_hud_is_the_games() {
             .iter()
             .map(|s| {
                 let pic = match s.pic {
-                    kumite_doa2::hud::Pic::Id(id) => id.to_string(),
+                    kumite_doa2::hud::Pic::Id(id) | kumite_doa2::hud::Pic::Glow(id, _) => id.to_string(),
                     kumite_doa2::hud::Pic::Fighter(_, k) => format!("F{k}"),
                 };
                 let (x, y) = (((s.x - 320.0 + 2048.0) * 16.0) as i32, ((s.y / 2.0 - 112.0 + 2048.0) * 16.0) as i32);

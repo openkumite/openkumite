@@ -1,18 +1,20 @@
 //! The fight HUD: the HUD task 0x2500F8's frame 0x248D98 as the sprites it gives the queue 0x260500 (SLUS_200.71):
 //! the timer 0x24A708, the health bars, portraits and names 0x249518, the rounds won 0x24A908 and the round's message
-//! 0x24D760 (its big letters 0x251B00). A sprite's x is in the 640-pixel frame, its y in the 448-line frame (the
-//! game's field line x 2).
+//! 0x24D760 (its big letters 0x251B00), the small texts the fight sets (combos, CRITICAL HIT, COUNTER BLOW: 0x24B220..,
+//! their small font 0x2517B0). A sprite's x is in the 640-pixel frame, its y in the 448-line frame (the game's field
+//! line x 2).
 //!
-//! shortcut: the VS HUD only: the tag battles' slide-ins (0x249518's states 2..8, 0x24ADD0), the small-font texts
-//! (combos, CRITICAL HIT, COUNTER BLOW: 0x24B220.., 0x2517B0), the arcade's (0x24D6D8, CONTINUE, DANGER REACH 0x24D040)
-//! and the training modes' 0x3730F8 are not ported; port them with those modes.
+//! shortcut: the VS HUD only: the tag battles' slide-ins (0x249518's states 2..8, 0x24ADD0), the arcade's (0x24D6D8,
+//! CONTINUE, DANGER REACH 0x24D040) and the training modes' 0x3730F8 are not ported; port them with those modes.
 
 use crate::commands::Fight;
 
-/// What a sprite shows: a sprite id (the definitions 0x499F10) or player `p`'s portrait (0) / name (1).
+/// What a sprite shows: a sprite id (the definitions 0x499F10), a small letter's glow `id` in CLUT entry `clut`
+/// (0x261C98 sets the definition's +0xE) or player `p`'s portrait (0) / name (1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pic {
     Id(u16),
+    Glow(u16, u8),
     Fighter(usize, usize),
 }
 
@@ -38,6 +40,94 @@ pub struct Sprite {
     pub sy: f32,
     pub alpha: f32,
     pub edge: Edge,
+}
+
+/// The small texts' records the fight sets (HUD memory 0x669C08..), by the side a text is on: its rows 0x669C08 +
+/// 0x24p (nine, each the kind on it: 1 combo, 2 counter, 4 combo throw, 5 critical, 6 close, 8 critical hold); the
+/// combo 0x669C50 + 0x10p (the hits shown, +4 1 while it runs, its row, frames left); CRITICAL HIT 0x669C70 + 8p and
+/// CLOSE HIT 0x669C80 + 8p (row, frames); the counters 0x669C90 + 12p and combo throws 0x669CA8 + 12p (kind, row,
+/// frames); CRITICAL HOLD 0x669CC0 + 8p; [64DDA8 + side] the input task's combo throw text on (0x2034C8).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Msgs {
+    pub was: [u8; 2],
+    pub rows: [[u8; 9]; 2],
+    pub combo: [(i32, u8, i32, i32); 2],
+    pub critical: [(i32, i32); 2],
+    pub close: [(i32, i32); 2],
+    pub counter: [(u8, i32, i32); 2],
+    pub chain: [(u8, i32, i32); 2],
+    pub hold: [(i32, i32); 2],
+}
+
+impl Msgs {
+    /// 0x24B128: side `p`'s row of `kind`, else the first free one taken (none: 0).
+    fn row(&mut self, p: usize, kind: u8) -> i32 {
+        let r = &mut self.rows[p];
+        if let Some(i) = r.iter().position(|&k| k == kind) {
+            return i as i32;
+        }
+        r.iter().position(|&k| k == 0).map_or(0, |i| {
+            r[i] = kind;
+            i as i32
+        })
+    }
+
+    /// 0x24B1B0
+    fn free(&mut self, p: usize, kind: u8) {
+        self.rows[p].iter_mut().filter(|k| **k == kind).for_each(|k| *k = 0);
+    }
+
+    /// 0x24B830 / 0x24BB20 / 0x24BF00 / 0x24C488 (a text new on side `p`): the other side's CRITICAL HIT, CLOSE HIT and
+    /// counter and `p`'s CRITICAL HOLD go to their last 8 frames (but one just set, 0x40).
+    fn cut(&mut self, p: usize) {
+        let cut = |n: &mut i32| {
+            if *n >= 9 && *n != 0x40 {
+                *n = 8;
+            }
+        };
+        cut(&mut self.critical[p ^ 1].1);
+        cut(&mut self.close[p ^ 1].1);
+        cut(&mut self.counter[p ^ 1].2);
+        cut(&mut self.hold[p].1);
+    }
+
+    /// 0x24B7B8: CRITICAL HIT on the side of `v`'s attacker.
+    pub fn critical(&mut self, v: usize) {
+        let p = v ^ 1;
+        self.critical[p] = (self.row(p, 5), 0x40);
+        self.cut(p);
+    }
+
+    /// 0x24BAA8: CLOSE HIT on the side of `v`'s attacker.
+    pub fn close(&mut self, v: usize) {
+        let p = v ^ 1;
+        self.close[p] = (self.row(p, 6), 0x40);
+        self.cut(p);
+    }
+
+    /// 0x24BE68: counter `kind` (1 COUNTER BLOW, 2 THROW, 3 HOLD, 4..6 their HI COUNTER) on the side of `v`'s foe.
+    /// shortcut: the score of mode 5 (0x2D62B0) is not kept; port it with that mode.
+    pub fn counter(&mut self, v: usize, kind: u8) {
+        let p = v ^ 1;
+        self.counter[p] = (kind, self.row(p, 2), 0x40);
+        self.cut(p);
+    }
+
+    /// 0x24C410: CRITICAL HOLD on side `p`.
+    pub fn hold(&mut self, p: usize) {
+        self.hold[p] = (self.row(p, 8), 0x40);
+        self.cut(p ^ 1);
+    }
+
+    /// 0x24C180: side `p`'s combo throw `kind` (1 COMBO THROW, 2 COMBO HOLD) shown 300 frames from its `start`, else
+    /// ended (its last 8).
+    pub fn chain(&mut self, p: usize, kind: u8, start: bool) {
+        if start {
+            self.chain[p] = (kind, self.row(p, 4), 300);
+        } else if self.chain[p].2 > 0 {
+            self.chain[p].2 = 8;
+        }
+    }
 }
 
 /// The message letters' alpha [64B240] and the big pictures' [64B1E8] (1.995: twice the texture's).
@@ -152,9 +242,53 @@ fn big(out: &mut Vec<Sprite>, s: &str, (x, y): (i32, i32), anchor: u8, scale: f3
     }
 }
 
+/// The small font's sprite of a letter (0x4A7020: digits 256.., letters 266.., '!' 293, else 292); its glow's is 38 on.
+fn small_letter(c: u8) -> u16 {
+    match c.to_ascii_uppercase() {
+        c @ b'0'..=b'9' => 256 + u16::from(c - b'0'),
+        c @ b'A'..=b'Z' => 266 + u16::from(c - b'A'),
+        b'!' => 293,
+        _ => 292,
+    }
+}
+
+/// 0x2517B0: string `s` in the small font at (x, y) (the descriptor's units, as `big`) with the anchor's nibbles, its
+/// letters (layer 6) over their glows (layer 5, centred under them, in CLUT entry `clut`), the height scaled by `sy`;
+/// digits 28 / 16 lines higher.
+fn small(out: &mut Vec<Sprite>, s: &str, (x, y): (i32, i32), anchor: u8, sy: f32, clut: u8, edge: Edge, w: &dyn Fn(u16) -> i32) {
+    let s = s.as_bytes();
+    let mut width = s.iter().map(|&c| if c == b' ' { 0x80 } else { w(small_letter(c)) } + 0x20).sum::<i32>();
+    if width != 0 {
+        width -= 0x20;
+    }
+    let mut x = match anchor & 15 {
+        1 => x - width / 2,
+        2 => x - width,
+        _ => x,
+    };
+    let y = match anchor >> 4 {
+        0 => y + 60,
+        2 => y - 60,
+        _ => y,
+    };
+    let at = |pic, x: i32, y: i32, layer| Sprite { pic, x: x as f32 / 16.0 - 1728.0, y: (y as f32 / 16.0 - 1936.0) * 2.0, layer, anchor: 0x10, sx: 1.0, sy, alpha: 1.0, edge };
+    for &c in s {
+        if c == b' ' {
+            x += 0x80;
+        } else {
+            let id = small_letter(c);
+            let y = if c.is_ascii_digit() { y - 28 } else { y };
+            out.push(at(Pic::Id(id), x, y, 6));
+            out.push(at(Pic::Glow(id + 38, clut), x + w(id) / 2 - w(id + 38) / 2, y, 5));
+            x += w(id);
+        }
+        x += 0x20;
+    }
+}
+
 impl Hud {
     /// One frame of the HUD task (crate::frame runs it after the fight's part, before the round task's): `sprites`.
-    pub fn frame(&mut self, f: &Fight) {
+    pub fn frame(&mut self, f: &mut Fight) {
         let mut out = std::mem::take(&mut self.sprites);
         out.clear();
         // 0x249048 ([64E4E1] newly 5; shortcut: not on a change of [64EF60], none in a fight) and 0x249168 (newly 0):
@@ -162,10 +296,16 @@ impl Hud {
         if (f.e4e1 == 5 || f.e4e1 == 0) && self.was != f.e4e1 {
             (self.msg, self.count, self.age) = (0xFF, -1, 0);
             self.wins = [0, 1].map(|p| (f.sides[p].b3, f.sides[p].b3, 0));
+            // 0x24B0D8, 0x24B1E8.. (the small texts)
+            f.msgs = Msgs { was: f.msgs.was, ..Msgs::default() };
         }
         self.was = f.e4e1;
         // +0x30: not in the phases 3..5 nor scenes [64E4DF] 3 / 4 (the replay, the win)
         if !(3..=5).contains(&f.e4e1) && !matches!(f.e4df, 3 | 4) && !matches!(f.mode, 0x11 | 0x12) {
+            // (the modes [64E2E2] 7 / 0xB: not while [64E452])
+            if !(matches!(f.e2e2, 7 | 0xB) && f.e452 != 0) {
+                self.texts(f, &mut out);
+            }
             self.timer(f, &mut out);
             for p in 0..2 {
                 self.side(f, p, &mut out);
@@ -174,6 +314,126 @@ impl Hud {
         }
         self.message(f, &mut out);
         self.sprites = out;
+    }
+
+    /// 0x24B220, 0x24BB98, 0x24B8A8, 0x24B5B8, 0x24BF78, 0x24C230: the small texts, side 0's from x 20, side 1's up to
+    /// 620, row r at field line 60 + 16r; squashed over their last 8 frames, counted down but while [64E452]. The combo
+    /// takes the side's hits (+0x5E, two or more while +0x5D) as "N HIT !" while it runs (with exactly two), then
+    /// "N HIT COMBO !"; CRITICAL HIT, CLOSE HIT and the counters hold their 8th last frame while the side's combo runs.
+    fn texts(&self, f: &mut Fight, out: &mut Vec<Sprite>) {
+        let widths = &self.widths;
+        let w = |id: u16| widths.get(usize::from(id)).copied().unwrap_or(0);
+        let run = f.e452 == 0;
+        let at = |p: usize, row: i32, life: i32, s: &str, clut: u8, out: &mut Vec<Sprite>| {
+            let (x, anchor, edge) = if p == 0 { (20, 0x10, Edge::Left) } else { (620, 0x12, Edge::Right) };
+            let sy = if life < 8 { life as f32 * 0.125 } else { 1.0 };
+            small(out, s, ((x - 320 + 2048) * 16, (row * 16 + 60 - 112 + 2048) * 16), anchor, sy, clut, edge, &w);
+        };
+        // (the 8th last frame held while the side's combo runs)
+        let age = |life: &mut i32, s: &crate::commands::Side| {
+            *life = if *life == 8 && s.b5d != 0 && s.b5e >= 2 { 8 } else { *life - 1 };
+        };
+        let m = &mut f.msgs;
+        for p in 0..2 {
+            let s = &f.sides[p];
+            if s.b5d == 1 && s.b5e >= 2 && m.combo[p].0 < i32::from(s.b5e) {
+                let row = m.row(p, 1);
+                m.combo[p] = (s.b5e.into(), s.b5d, row, 0x40);
+            }
+            if (s.b5d == 0 || s.b5f != 0) && m.combo[p].1 == 1 && m.combo[p].0 >= 2 {
+                m.combo[p].3 = 0x40;
+                m.combo[p].2 = m.row(p, 1);
+            }
+            let c = &mut m.combo[p];
+            if c.3 > 0 {
+                if c.1 != 0 {
+                    c.3 = c.3.max(8);
+                }
+                c.0 = c.0.clamp(2, 0x7FFF);
+                let text = if c.1 == 0 { format!("{} HIT COMBO !", c.0) } else { format!("{} HIT !", c.0) };
+                at(p, c.2, c.3, &text, 0x2E, out);
+                if run {
+                    c.3 -= 1;
+                }
+            }
+            if c.3 == 0 {
+                c.0 = 0;
+                m.free(p, 1);
+            }
+            let c = &mut m.combo[p];
+            if c.1 != 0 {
+                c.1 = u8::from(s.b5d != 0 && (s.b5f == 0 || s.b5e == 2));
+            }
+        }
+        for p in 0..2 {
+            let (kind, row, life) = m.counter[p];
+            if life == 0 {
+                continue;
+            }
+            let text = match kind {
+                1 => Some(("COUNTER BLOW", 0x32)),
+                2 => Some(("COUNTER THROW", 0x2E)),
+                3 => Some(("COUNTER HOLD", 0x30)),
+                4 => Some(("HI COUNTER BLOW", 0x32)),
+                5 => Some(("HI COUNTER THROW", 0x2E)),
+                6 => Some(("HI COUNTER HOLD", 0x30)),
+                _ => None,
+            };
+            if let Some((t, clut)) = text {
+                at(p, row, life, t, clut, out);
+            }
+            if run {
+                age(&mut m.counter[p].2, &f.sides[p]);
+                if m.counter[p].2 <= 0 {
+                    m.free(p, 2);
+                }
+            }
+        }
+        for (rec, kind, t) in [(&mut m.close, 6, "CLOSE HIT !"), (&mut m.critical, 5, "CRITICAL HIT !")] {
+            for p in 0..2 {
+                let (row, life) = rec[p];
+                if life == 0 {
+                    continue;
+                }
+                at(p, row, life, t, 0x32, out);
+                if run {
+                    age(&mut rec[p].1, &f.sides[p]);
+                    if rec[p].1 <= 0 {
+                        m.rows[p].iter_mut().filter(|k| **k == kind).for_each(|k| *k = 0);
+                    }
+                }
+            }
+        }
+        for p in 0..2 {
+            let (kind, row, life) = m.chain[p];
+            if life == 0 {
+                continue;
+            }
+            match kind {
+                1 => at(p, row, life, "COMBO THROW", 0x2E, out),
+                2 => at(p, row, life, "COMBO HOLD", 0x30, out),
+                _ => {}
+            }
+            if run {
+                m.chain[p].2 -= 1;
+                if m.chain[p].2 <= 0 {
+                    m.free(p, 4);
+                }
+            }
+        }
+        for p in 0..2 {
+            let (row, life) = m.hold[p];
+            if life == 0 {
+                continue;
+            }
+            at(p, row, life, "CRITICAL HOLD", 0x30, out);
+            if run {
+                m.hold[p].1 -= 1;
+                if m.hold[p].1 <= 0 {
+                    m.free(p, 8);
+                }
+            }
+        }
     }
 
     /// 0x24A708: the seconds [64E453] in big digits, the hundredths [64E454] in small ones, then ' and " (all nines

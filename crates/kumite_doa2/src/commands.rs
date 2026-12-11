@@ -698,6 +698,8 @@ pub struct Fight {
     pub e343: u8,
     /// the replay (crate::replay)
     pub replay: crate::replay::Replay,
+    /// the HUD's small texts the fight sets (0x669C08..)
+    pub msgs: crate::hud::Msgs,
 }
 
 /// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,
