@@ -1054,14 +1054,27 @@ impl Ac<'_> {
         self.me(p).vel = [cos16(yaw) * v, up, -(sin16(yaw) * v)];
     }
 
-    /// 0x29F058: a jump's frame: the speed added (x / z not while pushed, +0x3F 1), landing (0x2A03D0) at the floor
-    /// going down; the fall taken off, x / z slowed; +0x42 2 past the top.
-    /// shortcut: +0x3F 1 (0x29F0C8..) is not ported.
+    /// 0x29F058: a jump's frame: the speed added; while pushed (+0x3F 1) in state 1 the x / z speed halves instead
+    /// (not in action 0x38 or against a foe in 0x38 / state 0xC / 0xF), in state 2 it carries the foe along (not
+    /// against a foe in state 0xC / 0xF); landing (0x2A03D0) at the floor going down; the fall taken off, x / z
+    /// slowed; +0x42 2 past the top.
     fn jump_fly(&mut self, p: usize, g: &Ground) {
-        let m = self.me(p);
-        m.pos[1] += m.vel[1];
-        m.pos[0] += m.vel[0];
-        m.pos[2] += m.vel[2];
+        let (s, foe) = (self.s(p), self.s(p ^ 1));
+        self.me(p).pos[1] += s.vel[1];
+        let foe_free = foe.state != 0xC && foe.state != 0xF;
+        if s.b3f == 1 && s.state == 1 && s.action != 0x38 && !(foe.state == 1 && foe.action == 0x38) && foe_free {
+            let m = self.me(p);
+            (m.vel[0], m.vel[2]) = (m.vel[0] * 0.5, m.vel[2] * 0.5);
+        } else {
+            let m = self.me(p);
+            m.pos[0] += s.vel[0];
+            m.pos[2] += s.vel[2];
+            if s.b3f == 1 && s.state == 2 && foe_free {
+                let o = self.me(p ^ 1);
+                o.pos[0] += s.vel[0];
+                o.pos[2] += s.vel[2];
+            }
+        }
         if self.s(p).pos[1] <= self.floor(p, g) && self.s(p).vel[1] < 0.0 {
             self.land(p, g);
         }

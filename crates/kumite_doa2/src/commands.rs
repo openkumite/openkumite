@@ -680,13 +680,15 @@ pub struct Fight {
 }
 
 /// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,
-/// +0x2D 1 starting / 2 running.
+/// +0x2D 1 starting / 2 running, +4 its 16 particles (0x50 bytes each: +0 state, +1 / +2 timers, +3 step; their
+/// places are not kept).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Effect {
     pub on: u8,
     pub frames: u16,
     pub kind: u8,
     pub start: u8,
+    pub parts: [[u8; 4]; 16],
 }
 
 impl Side {

@@ -142,8 +142,11 @@ pub fn prep(f: &mut Fight) {
 }
 
 /// 0x29B8F8: the playback starts after the newest record (out of scene 3 / [64E4DF] 3: one on).
-/// shortcut: per player 0x29B998 (the sounds and effects stopped) is not ported
+/// Per player 0x29B998: its effect stopped (the sounds and chains are not kept here).
 fn start(f: &mut Fight) {
+    for p in 0..2 {
+        crate::face::stop(f, p);
+    }
     let r = &mut f.replay;
     let n = r.size.max(1);
     if f.e4df == 3 {
@@ -220,7 +223,11 @@ fn timing(f: &mut Fight) {
     if r.int_was == 0xFFFF {
         (r.f3fd, r.f3fc) = (1, 1);
     } else if i32::from(r.int_was) + 1 < i32::from(r.int) {
-        // shortcut: 0x29BAF8 (the effects and sounds stopped) is not ported
+        // 0x29BAF8: the effects stopped (shortcut: the tag partners' slots 2 / 3 are not kept)
+        for p in 0..2 {
+            crate::face::stop(f, p);
+        }
+        let r = &mut f.replay;
         r.f3ff = 1;
         if r.cur == r.oldest {
             r.f400 = 1;

@@ -15,8 +15,9 @@ fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, ku
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
     let index: Value = serde_json::from_slice(&std::fs::read(root.join("motion/index.json")).unwrap()).unwrap();
     let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
-    let mut d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
-    (d[0].mot, d[1].mot) = (mot("kasumi"), mot("ayane"));
+    let who = [0, 1].map(|p| fields::fighter(ram.u8(0x48C311 + 0x68 * p)));
+    let mut d = who.map(|w| Fighter::from_json(&json(w)).unwrap());
+    (d[0].mot, d[1].mot) = (mot(who[0]), mot(who[1]));
     let mut c = Common::from_json(&json("common")).unwrap();
     c.mot = mot("common");
     c.camera.bytes = std::fs::read(root.join("gameplay/camera.bin")).unwrap();
@@ -50,10 +51,12 @@ fn our_frames_are_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let Some(trace) = std::env::var_os("DOA2_TRACE") else { return };
     let root = std::path::PathBuf::from(root);
-    let t: Value = serde_json::from_slice(&std::fs::read(&trace).unwrap()).unwrap();
-    let units = t["units"].as_array().unwrap();
+    // DOA2_TRACE: one trace, or several in a row (a re/frame.py run cut by --save-state / --load-state), ':' between
+    let paths: Vec<_> = std::env::split_paths(&trace).collect();
+    let load = |p: &std::path::Path| -> Value { serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap() };
+    let mut t = load(&paths[0]);
     let mut ram = fields::Ram(Default::default());
-    ram.put(&units[0]["in"]);
+    ram.put(&t["units"][0]["in"]);
     fields::READS.with(|r| *r.borrow_mut() = Some(Default::default()));
     let s = setup(&root, &ram);
     let mut f = fields::all(&ram, s.3);
@@ -61,25 +64,43 @@ fn our_frames_are_the_games() {
     f.replay.ring = fields::replay_ring(&ram);
     let start = ram.0.clone();
     let mut fixture = (Vec::new(), Vec::new());
-    for (k, u) in units.iter().enumerate().skip(1) {
-        let p = pads(&ram);
-        step(&mut f, &s, p);
-        ram.put(&u["in"]);
-        let mut want = fields::all(&ram, s.3);
-        want.replay.ring = fields::replay_ring(&ram);
-        if f != want {
-            let ring = f
-                .replay
-                .ring
-                .0
-                .iter()
-                .zip(&want.replay.ring.0)
-                .position(|(a, b)| format!("{a:?}") != format!("{b:?}"))
-                .map(|i| format!("\nring {i}:\n{}", diff(&format!("{:#?}", f.replay.ring.0[i]), &format!("{:#?}", want.replay.ring.0[i]))));
-            panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
+    let mut k = 0;
+    for (i, path) in paths.iter().enumerate() {
+        if i != 0 {
+            t = load(path);
         }
-        fixture.0.push(p);
-        fixture.1.push(hash(&want));
+        let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
+        for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
+            k += 1;
+            let p = pads(&ram);
+            step(&mut f, &s, p);
+            if j == 0 {
+                // a later file's first unit is whole (its zeros left out)
+                ram = fields::Ram(Default::default());
+            }
+            ram.put(&u["in"]);
+            let mut want = fields::all(&ram, s.3);
+            want.replay.ring = fields::replay_ring(&ram);
+            if !parts_traced {
+                // traces before re/frame.py kept 0x487F80.. lack the particles: their end shows in the effects' `on`
+                for (w, e) in want.effects.iter_mut().zip(&f.effects) {
+                    w.parts = e.parts;
+                }
+            }
+            if f != want {
+                let ring = f
+                    .replay
+                    .ring
+                    .0
+                    .iter()
+                    .zip(&want.replay.ring.0)
+                    .position(|(a, b)| format!("{a:?}") != format!("{b:?}"))
+                    .map(|i| format!("\nring {i}:\n{}", diff(&format!("{:#?}", f.replay.ring.0[i]), &format!("{:#?}", want.replay.ring.0[i]))));
+                panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
+            }
+            fixture.0.push(p);
+            fixture.1.push(hash(&want));
+        }
     }
     // DOA2_FIXTURE_OUT: the trace into the fixture of our_frames_are_the_fixtures under its file's stem (the first RAM's
     // nonzero runs that the set up reads, the same for all traces from ee/vs.bin; per frame the pads and the game's
@@ -102,12 +123,12 @@ fn our_frames_are_the_games() {
             runs.insert(format!("{at:x}"), h.into());
         }
         let mut v: Value = std::fs::read(&out).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({}));
-        let name = std::path::Path::new(&trace).file_stem().unwrap().to_string_lossy().into_owned();
+        let name = paths[0].file_stem().unwrap().to_string_lossy().into_owned();
         v["ram"] = runs.into();
         v[name] = serde_json::json!({"pads": fixture.0, "hashes": fixture.1});
         std::fs::write(out, serde_json::to_string(&v).unwrap()).unwrap();
     }
-    eprintln!("{} frames equal", units.len() - 1);
+    eprintln!("{k} frames equal");
 }
 
 /// The traces f21 / f31 (doa2core scratch/s20/fx: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1;

@@ -4,7 +4,7 @@
 //! announcer), [64EF60] and the record's +0x24 (1 in the traces) are not ported; the record's +0xC is taken as
 //! +0x53 now (the task copies it at its end for the next frame; it does not change in a fight).
 
-use crate::commands::Fight;
+use crate::commands::{Effect, Fight};
 
 /// 0x23BEB0: the script's effect `k` started in `p`'s slot (+0x61): 4 runs as 3, 9 again as 0xA.
 /// shortcut: only the slot's kind and start are kept (no place, side or character); 7 / 0x10 by the stage are not
@@ -20,10 +20,18 @@ pub fn start(f: &mut Fight, p: usize, k: i16) {
     (e.on, e.start) = (2, 1);
 }
 
-/// 0x23C090 (0x235D18's after the voice task, per player): its slot's effect run; kinds 1..4 (0x23CEB0) put out 16
-/// particles at the start, drawing 3 / 2 / 2 / 0 random numbers each; kind 3 counts its frames (0x23D6D0).
-/// shortcut: the particles (0x23D2F0, 0x23C218), the effect's end when all are gone (0x23D6D0), the kinds 5..16 and
-/// the slot's owner check (0x466448) are not ported; the traces' effects last past their end.
+/// 0x23BCC8: player `p`'s slot's effect stopped (0x23BD58 with [652D90] 0: off, no kind).
+pub fn stop(f: &mut Fight, p: usize) {
+    if let Some(e) = f.effects.get_mut(usize::from(f.sides[p].b61)) {
+        (e.on, e.kind, e.start) = (0, 0, 0);
+    }
+}
+
+/// 0x23C090 (0x235D18's after the voice task, per player): its slot's effect run; kinds 1..4 put out 16 particles at
+/// the start (0x23CEB0, drawing 3 / 2 / 2 / 0 random numbers each) and end when none is left (0x23D6D0); kind 3 counts
+/// its frames.
+/// shortcut: the particles' places (0x23D2F0, 0x23C218; no random numbers), the kinds 5..16 and the slot's owner check
+/// (0x466448) are not ported.
 pub fn effects(f: &mut Fight) {
     for p in 0..2 {
         let i = usize::from(f.sides[p].b61);
@@ -32,16 +40,105 @@ pub fn effects(f: &mut Fight) {
             continue;
         }
         if e.start == 1 {
-            for _ in 0..16 * [3, 2, 2, 0][usize::from(e.kind - 1)] {
-                f.rand();
+            // 0x23CEB0: kind 1 waits 100 + rand & 15 frames, 2 and 3 by the particle (3 by the table 0x487D50)
+            const WAIT3: [u8; 16] = [4, 7, 8, 10, 11, 12, 15, 19, 25, 28, 31, 34, 37, 40, 43, 46];
+            for k in 0..16u8 {
+                let part = match e.kind {
+                    1 => [1, 100, (f.rand() & 0xF) as u8, 0],
+                    2 => [3, 0x5F - 5 * k, 3 * k, 0],
+                    3 => [3, 0x20 - 2 * k, WAIT3[usize::from(k)], 0],
+                    _ => [0; 4],
+                };
+                for _ in 0..[2, 2, 2, 0][usize::from(e.kind - 1)] {
+                    f.rand();
+                }
+                f.effects[i].parts[usize::from(k)] = part;
             }
             (f.effects[i].start, f.effects[i].frames) = (2, 0);
         }
         let e = &mut f.effects[i];
         e.on = 1;
-        if f.e452 == 0 && e.kind == 3 {
-            e.frames = e.frames.wrapping_add(1);
+        if f.e452 == 0 {
+            parts(e);
         }
+    }
+}
+
+/// 0x23D6D0: the particles' timers (states 1 / 3 wait, then fly: 2, 4 or 5 by the kind; 5 then 2; 2 ends; 4 turns back
+/// once (kind 3 twice) and ends); the effect is off when none is left; kind 3 counts its frames.
+fn parts(e: &mut Effect) {
+    let fly = match e.kind {
+        1 => 2,
+        2 => 5,
+        3 => 4,
+        _ => 0,
+    };
+    let mut done = true;
+    for (k, q) in e.parts.iter_mut().enumerate() {
+        let k = k as u8;
+        let tick = |t: &mut u8| {
+            *t = t.wrapping_sub(1);
+            *t as i8 > 0
+        };
+        match q[0] {
+            1 | 3 => {
+                done = false;
+                if q[2] as i8 > 0 {
+                    q[2] -= 1;
+                } else if !tick(&mut q[1]) {
+                    q[0] = fly;
+                    match e.kind {
+                        1 => q[1] = 0x28,
+                        2 => q[1] = 2 * k + 0x37,
+                        3 => (q[1], q[3]) = ([0xA, 2][usize::from(k & 1)] + k, [0, 2][usize::from(k & 1)]),
+                        _ => {}
+                    }
+                }
+            }
+            2 => {
+                if tick(&mut q[1]) {
+                    done = false;
+                } else {
+                    q[0] = 0;
+                }
+            }
+            4 => {
+                if tick(&mut q[1]) {
+                    done = false;
+                } else if q[3] == 0 {
+                    done = false;
+                    q[3] = 1;
+                    match e.kind {
+                        2 => q[1] = 0x28,
+                        3 => q[1] = 2 * k + 0xA,
+                        _ => {}
+                    }
+                } else if e.kind == 3 && q[3] == 1 {
+                    done = false;
+                    (q[3], q[1]) = (2, k);
+                } else if e.kind == 3 {
+                    q[0] = 0;
+                }
+            }
+            5 => {
+                done = false;
+                if !tick(&mut q[1]) {
+                    q[0] = 2;
+                    if k == 15 {
+                        (q[0], q[1], q[3]) = (4, 0x32, 0);
+                    } else {
+                        q[1] = if k & 1 != 0 { 0x14 - k } else { k + 0x14 };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if done {
+        e.on = 0;
+    }
+    if e.kind == 3 {
+        e.frames = e.frames.wrapping_add(1);
     }
 }
 

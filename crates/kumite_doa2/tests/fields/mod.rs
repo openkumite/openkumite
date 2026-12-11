@@ -345,7 +345,8 @@ impl Ram {
         let b = |a: u32| self.u8(a);
         for (i, e) in f.effects.iter_mut().enumerate() {
             let a = 0x487EC0 + 0x30 * i as u32;
-            *e = kumite_doa2::commands::Effect { on: b(a), frames: self.u16(a + 0x28), kind: b(a + 0x2C), start: b(a + 0x2D) };
+            let parts = std::array::from_fn(|k| std::array::from_fn(|j| b(self.u32(a + 4) + 0x50 * k as u32 + j as u32)));
+            *e = kumite_doa2::commands::Effect { on: b(a), frames: self.u16(a + 0x28), kind: b(a + 0x2C), start: b(a + 0x2D), parts };
         }
         (f.fd50, f.e456, f.e453, f.e454, f.fd63, f.fdab, f.fd70) = (b(0x64FD50), b(0x64E456), b(0x64E453), b(0x64E454), b(0x64FD63), b(0x64FDAB), self.u32(0x64FD70));
         (f.e4ec, f.fd62, f.e4ed, f.fd53, f.e5a6) = (b(0x64E4EC), b(0x64FD62), b(0x64E4ED), b(0x64FD53), b(0x64E5A6));
@@ -425,9 +426,31 @@ impl Ram {
     }
 }
 
-/// The script tables of this trace's bins ((the player whose bin, or 2: common), address; peeked at bin + 0x54:
-/// player 0's bin in slot 0 at 0xB40000, player 1's in slot 1 at 0xEA8000) and bin/anime_cm.bin's at 0xB30008.
-pub const TABLES: [(u8, u32); 3] = [(0, 0xB46AC8), (1, 0xEAEF88), (2, 0xB30008)];
+/// The script tables of this trace's bins ((the player whose bin, or 2: common), address): the players' at their
+/// bin + 0x54 (player 0's bin in slot 0 at 0xB40000, player 1's in slot 1 at 0xEA8000), bin/anime_cm.bin's at 0xB30008.
+pub fn tables(r: &Ram) -> [(u8, u32); 3] {
+    [(0, r.u32(0xB4_0054)), (1, r.u32(0xEA_8054)), (2, 0xB3_0008)]
+}
+
+/// The fighters' gameplay files by the game's character id (0x48C311 + 0x68 p).
+pub fn fighter(chr: u8) -> &'static str {
+    match chr {
+        0 => "zack",
+        1 => "tina",
+        2 => "janlee",
+        3 => "karate",
+        4 => "ryu",
+        6 => "genfu",
+        7 => "hika",
+        8 => "bayman",
+        9 => "bass",
+        12 => "leifang",
+        13 => "ayane",
+        17 => "tengu",
+        24 => "sambo",
+        _ => "kasumi",
+    }
+}
 
 /// commands::Fight with the script state the RAM holds (`code`: the players' look_code lengths).
 pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
@@ -855,7 +878,7 @@ pub fn play(r: &Ram, p: u32) -> Play {
 /// A script pointer as (bin, move, word): the script with the greatest start at or before it (the first such move).
 pub fn at(r: &Ram, ptr: u32) -> At {
     let mut best = (0, At::default());
-    for (bin, t) in TABLES {
+    for (bin, t) in tables(r) {
         for id in 0..1024 {
             let s = r.u32(t + 4 * id);
             if s != 0 && s <= ptr && s > best.0 {

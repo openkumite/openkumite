@@ -699,10 +699,7 @@ impl Ac<'_> {
             let (me, foe) = (self.s(w), self.s(w ^ 1));
             if foe.state == 0 {
                 if foe.health == 0 {
-                    // 0x2C1388
-                    let m = self.me(w ^ 1);
-                    m.next = if matches!(foe.action, 0 | 0xC6) { 0xD1 } else { NONE };
-                    m.b59 = 0;
+                    self.ko_down(w ^ 1);
                 } else if self.f.e4f1 == 2 {
                     if foe.fcf0 == 0 {
                         self.me(w ^ 1).fcf0 = 1;
@@ -737,12 +734,24 @@ impl Ac<'_> {
                 0xD if s.chr == 0x11 && s.action == 0x110 => self.set_action(0x11B, p, 0),
                 _ => {}
             }
-            // 0x2C6B50: a walk (0x15..0x24) stops
-            let s = self.s(p);
-            if s.state == 0 && (0x15..0x25).contains(&s.action) {
-                self.set_action(if s.action < 0x1D { s.action + 0x10 } else { s.action + 8 }, p, 0);
-                self.me(p).gbd0 = 0;
-            }
+            self.walk_stop(p);
+        }
+    }
+
+    /// 0x2C1388: `p` standing (state 0, actions 0 / 0xC6) at 0 health goes down (next 0xD1), else no next action.
+    fn ko_down(&mut self, p: usize) {
+        let s = self.s(p);
+        let m = self.me(p);
+        m.next = if s.state == 0 && matches!(s.action, 0 | 0xC6) && s.health == 0 { 0xD1 } else { NONE };
+        (m.b59, m.b41) = (0, 0);
+    }
+
+    /// 0x2C6B50: `p`'s walk (0x15..0x24) stops.
+    fn walk_stop(&mut self, p: usize) {
+        let s = self.s(p);
+        if s.state == 0 && (0x15..0x25).contains(&s.action) {
+            self.set_action(if s.action < 0x1D { s.action + 0x10 } else { s.action + 8 }, p, 0);
+            self.me(p).gbd0 = 0;
         }
     }
 
@@ -1010,6 +1019,23 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
         f.fd05 = f.e4e0;
         copies_end(f);
         return;
+    }
+    if f.e4e1 == 2 {
+        // 0x2C7A8C (the K.O.): the loser (both on a double K.O., [64E4E4] 2) goes down or stops walking; then as in
+        // the fight. shortcut: 0x2C5570 (modes 5 / 9 / 0xA / 0xB / 0xD / 0xF) is not ported
+        let mut a = Ac { f: &mut *f, d, c };
+        let losers: &[usize] = match a.f.e4e4 {
+            0 => &[1],
+            1 => &[0],
+            2 => &[0, 1],
+            _ => &[],
+        };
+        for &p in losers {
+            a.ko_down(p);
+        }
+        for &p in losers {
+            a.walk_stop(p);
+        }
     }
     let win = f.e4e1 == 4;
     if win {

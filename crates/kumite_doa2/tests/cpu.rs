@@ -24,7 +24,7 @@ fn the_cpu_does_what_the_game_does() {
     let (Some(root), Some(trace)) = (std::env::var_os("OK_DOA2_ASSETS"), std::env::var_os("DOA2_CPU_TRACE")) else { return };
     let root = std::path::PathBuf::from(root).join("gameplay");
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
-    let d = [Fighter::from_json(&json("kasumi")).unwrap(), Fighter::from_json(&json("ayane")).unwrap()];
+    let mut d = None;
     let c = Common::from_json(&json("common")).unwrap();
     let t: Value = serde_json::from_slice(&std::fs::read(trace).unwrap()).unwrap();
     let mut ram = fields::Ram(Default::default());
@@ -42,6 +42,7 @@ fn the_cpu_does_what_the_game_does() {
             let data = std::fs::read(root.join("../stage_data").join(st["file"].as_str().unwrap())).unwrap();
             kumite_doa2::ground::Ground::new(&st["ground"][usize::from(ram.u8(0x64E313))], &data).unwrap()
         });
+        let d = d.get_or_insert_with(|| [0, 1].map(|p| Fighter::from_json(&json(fields::fighter(ram.u8(0x48C311 + 0x68 * p)))).unwrap()));
         let side = usize::from(ram.u8(0x64DC22));
         let mut f = fields::all(&ram, [0, 0]);
         kumite_doa2::cpu::choose(&mut f, [&d[0], &d[1]], &c, g, side);
