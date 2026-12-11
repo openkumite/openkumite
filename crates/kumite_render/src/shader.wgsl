@@ -185,8 +185,10 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
 // (0..2: towards each, its colour) d = max(0, n . L x the lights' scale) and s = max(0, R . E)^power x the highlight's scale,
 // R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
 // d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_doa2).
-// Lights 0 and 1 the model's own when set (set_model_doa2_lights: 0x2D3308's for the fighters).
+// Lights 0 and 1 the model's own when set (set_model_doa2_lights: 0x2D3308's for the fighters). (program 6, L3C8:
+// the colour scale unlit)
 fn doa2_light(n: vec3<f32>) -> vec3<f32> {
+    if (model_light.lights[1].w > 0.5) { return min(model_light.ambient.rgb, vec3(255.0 / 128.0)); }
     var l = mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1]);
     if (model_light.lights[2].w > 0.5) { l = mat4x4<f32>(model_light.lights[2], model_light.lights[3], model_light.lights[4], model_light.lights[5]); }
     return doa2_lit(n, model_light.lights[1].xyz, model_light.ambient.rgb, model_light.lights[0].rgb, l);

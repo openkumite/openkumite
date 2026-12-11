@@ -225,9 +225,10 @@ pub struct Character {
     pub textures: Vec<Image>,
     pub parts: Vec<[usize; 3]>,
     /// Dead or Alive 2's: each part's VU1 lighting (its primitive's extras `doa2_light`: the highlight's and the lights'
-    /// scales, the colour scale rgba, the highlight's colour, 128 = 1, and the program's variant (4 in packs before it);
-    /// character.md 12), its vertices' `look` lighting 7; empty elsewhere.
-    pub part_lights: Vec<[f32; 10]>,
+    /// scales, the colour scale rgba, the highlight's colour, 128 = 1, the program's variant (4 in packs before it) and
+    /// the VU1 program, the batch's Q+0x24 (0 in packs before it); character.md 12), its vertices' `look` lighting 7;
+    /// empty elsewhere.
+    pub part_lights: Vec<[f32; 11]>,
     /// The texture's sampler asks for linear filtering (Tekken Tag's fighters: TEX1 0x61, 0x521CE0); else its texels
     /// are sharp.
     pub filtered: bool,
@@ -424,8 +425,8 @@ impl Character {
                 vertices.push(SkinVertex { pos, uv, joints, weights, normal: nm.get(i).copied().unwrap_or_default(), look: [a, b, c, d] });
             }
             let of = prim.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok());
-            let light = of.as_ref().and_then(|e| serde_json::from_value::<Vec<f32>>(e["doa2_light"].clone()).ok()).filter(|l| matches!(l.len(), 9 | 10));
-            if let Some(l) = light.map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(4.0))) {
+            let light = of.as_ref().and_then(|e| serde_json::from_value::<Vec<f32>>(e["doa2_light"].clone()).ok()).filter(|l| matches!(l.len(), 9..=11));
+            if let Some(l) = light.map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(if i == 9 { 4.0 } else { 0.0 }))) {
                 part_lights.push(l);
                 // (x -1: one side only, a batch the GS gets with ADC on its triangles facing away; the converter's
                 // single-sided material)
@@ -813,8 +814,8 @@ pub struct Mesh {
     /// A Dead or Alive 2 stage chunk's number (primitive extras `chunk`): the stage's draw code shows it by the eye.
     pub chunk: Option<u32>,
     /// A Dead or Alive 2 stage's lit batch's VU1 lighting (primitive extras `doa2_light`, as [`Character::part_lights`]'):
-    /// its vertices' colours are the engine's.
-    pub doa2_light: Option<[f32; 9]>,
+    /// its vertices' colours are the engine's; last the VU1 program (0 in packs before it).
+    pub doa2_light: Option<[f32; 10]>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1457,7 +1458,8 @@ impl Stage {
                     Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
-                let doa2_light = serde_json::from_value::<[f32; 9]>(prim_extras["doa2_light"].clone()).ok();
+                let doa2_light =
+                    serde_json::from_value::<Vec<f32>>(prim_extras["doa2_light"].clone()).ok().filter(|l| matches!(l.len(), 9 | 10)).map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(0.0)));
                 out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk, doa2_light });
             }
             Ok(out)
