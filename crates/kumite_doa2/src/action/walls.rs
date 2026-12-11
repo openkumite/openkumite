@@ -135,6 +135,42 @@ impl Ac<'_> {
             let (sn, cs) = (sin16(ang[p] as i32), cos16(ang[p] as i32));
             self.me(p).sk.nudge = if off { [0.0; 3] } else { [-sn * dist[p], 0.0, -cs * dist[p]] };
         }
+        for p in 0..2 {
+            self.zone_held(p);
+        }
+    }
+
+    /// 0x2B7CF8's +0x40 4 (held by a wall 0xC / 0xD / 0x18): kept only for a blow into it ([64FBA0] 2 / 4, [64FC10] 1,
+    /// [64FC40] 0, [64FC20] at most 3) on a stage whose walls hold (0x2BBDC0's list) and not in phase 4 for the side
+    /// [64E4E4] or on stages 0xC / 0x29 then, the foe not held so nor [64FBB0]; stages 9, 2, 0xD, 0x14, 0x18, 0x25,
+    /// 0x2A (5 with [64E32D] 1) keep it, 0xD / 0x2A (0x29 by its wall 0x18) but thrown (0xA / 0xB); else 1.
+    /// shortcut: its +0x63 2 part (0x306940, 0x2BA4B0), 0x30BDC0 (stages 0x13 / 0x21 / 0x24) and 0x274CC0 (the stage
+    /// below loaded in the other slot: always so in VERSUS) are not ported.
+    fn zone_held(&mut self, p: usize) {
+        let (st, e32d, s, foe) = (self.f.e2e0, self.f.e32d, self.s(p), self.s(p ^ 1));
+        if s.b40 != 4 {
+            return;
+        }
+        let thrown_only = matches!(st, 0xD | 0x2A) || st == 0x29 && s.f0e8 == 0x18;
+        let keep = if thrown_only {
+            !(0xA..=0xB).contains(&s.state)
+        } else if matches!(st, 9 | 2 | 0x14 | 0x18 | 0x25) || st == 5 && e32d == 1 {
+            true
+        } else {
+            let holds = matches!(st, 0xA..=0xC | 0xF | 1 | 0x22 | 0x10 | 0x1A | 0x23 | 8 | 0x15 | 0x28 | 0x29) || st == 0x13 && e32d == 0;
+            let open = st == 0x13 && e32d == 0;
+            holds
+                && matches!(s.fba0, 2 | 4)
+                && s.fc10 == 1
+                && (s.fc40 == 0 || open)
+                && (f64::from(s.fc20) <= 3.0 || open && s.fc40 != 0)
+                && !(self.f.e4e1 == 4 && (usize::from(self.f.e4e4) == p || matches!(st, 0xC | 0x29)))
+                && foe.b40 != 4
+                && foe.fbb0 == 0
+        };
+        if !keep {
+            self.me(p).b40 = 1;
+        }
     }
 
     /// 0x2B8478: `p` meets a wall of `kind`; +0x40: 1 held by it (the hit walls 0xA..0xD, 0x10, 0x11, 0x14, 0x15,
