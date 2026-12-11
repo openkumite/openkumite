@@ -388,6 +388,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     let f4 = |a: u32| f32::from_bits(r.u32(a));
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32);
+    f.sway = [0, 4, 6, 8, 0xA, 0x38, 0x3A, 0x3C, 0x3E].map(|o| if o == 0 { r.u8(0x5E1890).into() } else { r.u16(0x5E1890 + o) });
     f
 }
 

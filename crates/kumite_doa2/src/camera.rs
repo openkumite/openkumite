@@ -10,7 +10,7 @@
 use crate::chooser::Common;
 use crate::commands::Fight;
 use crate::ground::{Ground, Wall};
-use crate::vmath::{Mat, atan2, cos16, madd, sin16, tan};
+use crate::vmath::{atan2, cos16, madd, sin16, tan, Mat};
 
 const PI: f32 = std::f32::consts::PI;
 
@@ -412,6 +412,34 @@ pub fn stage_task(f: &mut Fight) {
     }
 }
 
+/// 0x30C260 (after the stage's task at 0x308E8C, not when [64E452]): the stages' sway 0x5E1890, kind +0 (`sway[0]`)
+/// 0: a wait +0x38 up to +0x3E, then +0x3E = +0x3A + rand % +0x3C; kind 1: +0xA up to +8, then +8 = +4 + rand % +6 and
+/// one 0x2B4618 (a float from the same seed). Only the random numbers are kept: the sway vectors (the ring 0x5E18D0)
+/// are drawn, not fought with.
+pub fn sway(f: &mut Fight) {
+    if f.e452 == 1 {
+        return;
+    }
+    // (count, limit, base, range): +0x38 / +0x3E / +0x3A / +0x3C, +0xA / +8 / +4 / +6
+    let (count, limit, base, range) = match f.sway[0] {
+        0 => (5, 8, 6, 7),
+        1 => (4, 3, 1, 2),
+        _ => return,
+    };
+    f.sway[count] = f.sway[count].wrapping_add(1);
+    if (f.sway[count] as i16) < f.sway[limit] as i16 {
+        return;
+    }
+    (f.sway[limit], f.sway[count]) = (f.sway[base], 0);
+    let r = f.sway[range] as i16;
+    if r != 0 {
+        f.sway[limit] = f.sway[limit].wrapping_add((i32::from(f.rand()) % i32::from(r)) as u16);
+    }
+    if f.sway[0] == 1 {
+        f.rand();
+    }
+}
+
 /// 0x218790: the fighters' records.
 fn records(f: &mut Fight, c: &Common) {
     for p in 0..2 {
@@ -466,7 +494,11 @@ fn records(f: &mut Fight, c: &Common) {
 
 /// 0x21DE70: the camera's mode (the one asked when pending).
 fn mode_of(k: &Camera) -> u8 {
-    if k.x409 != 0 { k.x408 } else { k.x7cb }
+    if k.x409 != 0 {
+        k.x408
+    } else {
+        k.x7cb
+    }
 }
 
 /// 0x218A68: the fight's checks. shortcut: the changes of the round's phase ([64E4E1], [64E308], [64E312], [64E4F1],
@@ -758,9 +790,7 @@ fn clear(f: &Fight, c: &Common, a: [f32; 2], b: [f32; 2]) -> bool {
     let d = &c.camera;
     let t = 0x4431D8 + 8 * u32::from(f.e2e0);
     let (list, n, by) = (d.u32(t), d.u16(t + 4) as i16, d.u16(t + 6) as i16);
-    (0..n.max(0) as u32).map(|i| list.wrapping_add(0x14 * i)).all(|s| {
-        (by != 0 && d.u32(s + 0x10) != u32::from(f.e32d)) || !crosses(a, b, [d.f32(s), d.f32(s + 4)], [d.f32(s + 8), d.f32(s + 12)])
-    })
+    (0..n.max(0) as u32).map(|i| list.wrapping_add(0x14 * i)).all(|s| (by != 0 && d.u32(s + 0x10) != u32::from(f.e32d)) || !crosses(a, b, [d.f32(s), d.f32(s + 4)], [d.f32(s + 8), d.f32(s + 12)]))
 }
 
 /// 0x21FEF8: whether lines `a`-`b` and `c`-`d` meet at an x within both segments' x ranges.
@@ -785,15 +815,15 @@ fn place(f: &mut Fight, g: &Ground, p: [[f32; 3]; 2]) {
     let (mind, fov, fin_yaw) = (k.x7c0, k.fin.fov, k.fin.yaw);
     let s1 = {
         let v = k.x418 & 0xFFFF;
-        if 0x8000 < v { v - 0x10000 } else { v }
+        if 0x8000 < v {
+            v - 0x10000
+        } else {
+            v
+        }
     };
     let mid = [(p[0][0] + p[1][0]) * 0.5, (p[0][2] + p[1][2]) * 0.5];
     // 0x221968: the yaw
-    let s2 = if !(0.25 <= f.e45c) && !t0 {
-        fin_yaw
-    } else {
-        (if side != 0 { way.wrapping_sub(0x8000) & 0xFFFF } else { way & 0xFFFF }) + s1
-    };
+    let s2 = if !(0.25 <= f.e45c) && !t0 { fin_yaw } else { (if side != 0 { way.wrapping_sub(0x8000) & 0xFFFF } else { way & 0xFFFF }) + s1 };
     let d = distance(g, p, s1, mind, fov);
     let mut t = [mid[0], mid[1]];
     let mut e = [t[0] + d * sin16(s2), t[1] + d * cos16(s2)];
@@ -831,7 +861,11 @@ fn distance(g: &Ground, p: [[f32; 3]; 2], s1: i32, mind: f32, fov: f32) -> f32 {
     if r < mind {
         r = mind;
     }
-    if 12.0 < r { 12.0 } else { r }
+    if 12.0 < r {
+        12.0
+    } else {
+        r
+    }
 }
 
 /// 0x2219B8: the easing's divisors: the eye's by how far the view is from the wanted one (24 / 48, 8 too near or
@@ -1087,19 +1121,7 @@ fn end(f: &mut Fight, g: &Ground) {
     // shortcut: the replay's record [64F414] (0x21BE5C..) is not written
     for p in 0..2 {
         let (s, r) = (f.sides[p], k.rec[p]);
-        k.last[p] = Last {
-            pos: s.pos,
-            h10: s.health,
-            h12: s.action,
-            b14: s.b0,
-            b15: s.b3e,
-            b16: s.b5a,
-            b17: s.state,
-            b18: r.b10,
-            b19: s.b5d,
-            b1a: s.b5e,
-            b1b: r.b12,
-        };
+        k.last[p] = Last { pos: s.pos, h10: s.health, h12: s.action, b14: s.b0, b15: s.b3e, b16: s.b5a, b17: s.state, b18: r.b10, b19: s.b5d, b1a: s.b5e, b1b: r.b12 };
     }
     (k.x2a74, k.x2a88) = (0, 1);
 }

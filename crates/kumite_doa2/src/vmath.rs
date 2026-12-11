@@ -76,7 +76,11 @@ pub fn tan16(a: i32) -> f32 {
 fn tan_series(x: f32) -> f32 {
     let s = series(x);
     let r = f64::from(1.0 - s * s).abs().sqrt();
-    if r != 0.0 { (f64::from(s) / r) as f32 } else { f32::MAX }
+    if r != 0.0 {
+        (f64::from(s) / r) as f32
+    } else {
+        f32::MAX
+    }
 }
 
 /// 0x28D520: tan(x), x in [-3pi/2, 3pi/2] radians (folded by pi to [-pi/2, pi/2]).
@@ -88,7 +92,11 @@ pub fn tan(x: f32) -> f32 {
     } else {
         x
     };
-    if x < 0.0 { -tan_series(-x) } else { tan_series(x) }
+    if x < 0.0 {
+        -tan_series(-x)
+    } else {
+        tan_series(x)
+    }
 }
 
 /// 0x28D068: cos of an angle.

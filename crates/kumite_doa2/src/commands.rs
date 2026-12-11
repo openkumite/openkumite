@@ -401,6 +401,9 @@ pub struct Fight {
     /// the camera task's main camera (crate::camera) and stage 9's clock [6530E8] (crate::camera::stage_task)
     pub cam: crate::camera::Camera,
     pub x30e8: i32,
+    /// the stages' sway 0x5E1890 (crate::camera::sway): +0 its kind, the u16s +4 / +6 / +8 / +0xA and +0x38 / +0x3A /
+    /// +0x3C / +0x3E
+    pub sway: [u16; 9],
     pub c84: u8,
     pub mode: u8,
     pub c8a: u8,
