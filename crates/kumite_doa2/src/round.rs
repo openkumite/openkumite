@@ -4,19 +4,22 @@
 //! ([64E4ED] 1, [64E4DC] 1: 0x2D4CC0, [64E4EC] copies 0x2D4FEC..), the modes [64E2E2] 0 / 9 / 0xA / 0xF and
 //! [64E4DB] 1 (0x2D554C..) are not ported.
 
+use crate::chooser::Common;
 use crate::commands::Fight;
+use crate::input::Pad;
 
 /// 0x267BC8 (the scene [64ED14] 1, the fight; 0x2672A8 runs it after the main loop's random number, before the
 /// round task): a round over ([64E4DB]) counts a won round (+3) to the winner [64E4E4] (both down: both, or one when
 /// the match would end: the side [64E4D6] with [64E4E0], else the CPU's foe) and goes to scene 2. shortcut: its
 /// start (0x273D80, the scene's change 0x30AB50 / 0x273A70), the frames [64C414], the modes 5 / 9 / 0xA / 0xF
 /// (0x26D718 / 0x26D498 / 0x26DA38), the effects' 0x276F68 / 0x200770 and scenes 0, 2.. are not ported.
-pub fn scene(f: &mut Fight) {
+pub fn scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
     match f.ed14 {
         1 => fight_scene(f),
         2 => ko_scene(f),
-        3 => replay_scene(f),
-        // shortcut: scenes 0 and 4.. (the round's start, the win) are not ported
+        3 => replay_scene(f, c, pads),
+        4 => win_scene(f),
+        // shortcut: scene 0.. (the round's start) is not ported
         _ => {}
     }
 }
@@ -84,11 +87,11 @@ fn ko_scene(f: &mut Fight) {
 /// 0x2687B8 (scene 3, the replay; a thread looping on its own yields): at its start [64E4E1] 3, the replay's time
 /// 60.0 (its int [64E4F6] too), 300 frames to go at the speed 0.5 and [64E4F1] 0xA; none after a double K.O. or a
 /// time over at 0. Each frame after: past the first 60 the speed grows by [64B358] (1/240) up to 1; the time goes on
-/// by it below [64B35C] (299), else it ends. At the end the time 299 ([64B364]) and scene 4.
+/// by it below [64B35C] (299), else it ends. At the end the time 299 ([64B364]), scene 4 and the win pose (0x2C6400).
 /// shortcut: the modes 0xE / 0xF / 0x11 / 0x12 (0x2771A8, 0x21DD90), the winner's win pose by the held buttons
 /// (0x3A5B48, the lists 0x4F1808), the skip by a human's buttons (0x2814C8 / 0x276458), its end's 0x2C6400 and the
 /// HUD's 0x273780 are not ported.
-fn replay_scene(f: &mut Fight) {
+fn replay_scene(f: &mut Fight, c: &Common, pads: [Pad; 2]) {
     let r = &mut f.replay;
     if f.e4e1 != 3 {
         f.e4e1 = 3;
@@ -122,6 +125,7 @@ fn replay_scene(f: &mut Fight) {
     // (the thread's own registers end with it)
     (r.int, r.time, r.left, r.speed, r.skip) = (0x12B, 299.0, 0, 0.0, 0);
     f.ed14 = 4;
+    crate::action::win_pose(f, c, pads);
 }
 
 /// One frame of the round task.
@@ -285,5 +289,53 @@ fn timer(f: &mut Fight) {
     let n = i32::from(f.e456);
     if n != 0 {
         f.e454 = ((n - i32::from(f.fd50) - 1) * 100 / n) as u8;
+    }
+}
+
+/// 0x268EC0 (scene 4, the win; a thread, `win` = (where it waits, its countdown s6)): at its start the winner
+/// [64E4E4] = [64ED5C], [64E4E1] 4, [64E4F1] 8 and 0x3C0 frames; the frame after 0x3C of them on a double down, 0xB4
+/// when the winner's action is 0xD8. Each frame then: once the winner holds its win pose ([64E336] = 0x2C76E8) the
+/// loser's +0x53 and the winner's [64E590] 0 (0xB4 frames on 0xD8); it ends once the pose's move ends (+0x3B 1,
+/// 0x2C79A8) or the frames run out. shortcut: the modes 3 / 5 / 9 / 0xA / 0xE / 0xF, the announcer (0x2B2410 0x509),
+/// the sounds (0x2B1028, 0x274F90), the HUD, the camera's 0x275E90 / 0x275B48 / 0x24F570 and the skip by a human's
+/// buttons (0x2814C8 / 0x276458) are not ported.
+fn win_scene(f: &mut Fight) {
+    match f.win.0 {
+        0 => {
+            f.e4e4 = f.ed5c;
+            (f.e4e1, f.e4f1) = (4, 8);
+            f.win = (1, 0x3C0);
+        }
+        1 => {
+            // 0x2695D0
+            let w = usize::from(f.e4e4.min(1));
+            if f.e4e4 == 2 {
+                f.win.1 = 0x3C;
+            }
+            if f.sides[w].action == 0xD8 {
+                f.win.1 = 0xB4;
+            }
+            f.win.0 = 2;
+        }
+        _ => {
+            // 0x269A38: the loop
+            let w = usize::from(f.e4e4.min(1));
+            if f.e336 == 0 && f.e4e4 != 2 {
+                f.e336 = u8::from(crate::skeleton::story_hold(f, w));
+                if f.e336 != 0 {
+                    if f.sides[w].action == 0xD8 {
+                        f.win.1 = 0xB4;
+                    }
+                    f.sides[w ^ 1].b53 = 0;
+                    f.sides[w].sc.e590 = 0;
+                }
+            }
+            let ends = f.e336 == 1 && f.x2b40 == 0 && f.sides[w].b3b == 1 && f.e2e2 != 9;
+            f.win.1 -= 1;
+            if f.e543 != 1 && f.e4e4 != 2 && ends || f.win.1 == 0 {
+                // shortcut: 0x269CA4.. (the round's end) is not ported
+                f.win.0 = 3;
+            }
+        }
     }
 }

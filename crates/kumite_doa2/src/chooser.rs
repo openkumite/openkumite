@@ -209,6 +209,12 @@ pub struct Tables {
     pub swap_by_character: Vec<u8>,
     pub swaps: Vec<[u16; 4]>,
     pub turned_moves: Vec<u16>,
+    /// the win poses' (crate::action::win_pose): per character the match's last round's (test, action), the
+    /// (character, test, 7 actions) records and the 7 when none; the actions of state 0xC by +0x35 and +0x37
+    pub win_last: Vec<Vec<(u8, u16)>>,
+    pub win_lists: Vec<(u8, u8, [u16; 7])>,
+    pub win_none: [u16; 7],
+    pub win_state_c: [u16; 8],
 }
 
 impl Tables {
@@ -233,6 +239,18 @@ impl Tables {
             swap_by_character: bytes(&v["swap_by_character"])?,
             swaps: v["swaps"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
             turned_moves: u16s(&v["turned_moves"])?,
+            win_last: v["win_last"]
+                .as_array()?
+                .iter()
+                .map(|l| l.as_array()?.iter().map(|r| Some((u8::try_from(*u16s(r)?.first()?).ok()?, *u16s(r)?.get(1)?))).collect())
+                .collect::<Option<_>>()?,
+            win_lists: v["win_lists"]
+                .as_array()?
+                .iter()
+                .map(|r| Some((u8::try_from(r[0].as_u64()?).ok()?, u8::try_from(r[1].as_u64()?).ok()?, u16s(&r[2])?.try_into().ok()?)))
+                .collect::<Option<_>>()?,
+            win_none: u16s(&v["win_none"])?.try_into().ok()?,
+            win_state_c: u16s(&v["win_state_c"])?.try_into().ok()?,
         })
     }
 }

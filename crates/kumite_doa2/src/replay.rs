@@ -122,7 +122,15 @@ pub fn prep(f: &mut Fight) {
         if phase == 3 {
             start(f);
         } else if f.replay.phase_was == 3 {
-            // shortcut: 0x29BA08 (the limbs' turn back by the kept yaw, the voices again) is not ported
+            // 0x29BA08: per player (0x29BA40) the pose's limbs' hinges back by the kept yaw [64F1B8] and the voice
+            // [64F310] again (0x23B090). shortcut: the voices of [64F300] (0x23B738) are the sound phase's
+            for s in &mut f.sides {
+                let y = s.sk.kept_yaw;
+                for l in &mut s.mp.poses[usize::from(s.mp.cur) % 3].limbs {
+                    l.hinge[1] = l.hinge[1].wrapping_sub(y);
+                }
+                s.voice(s.sc.f310);
+            }
         }
     }
     f.replay.phase_was = phase;

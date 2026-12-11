@@ -270,6 +270,7 @@ impl Ram {
             let r = 0x4FADC8 + 0x30 * p;
             (s.h00, s.h16, s.h24, s.h28, s.h29, s.h2a, s.h2c) =
                 (self.u8(r), self.u16(r + 0x16), f32::from_bits(self.u32(r + 0x24)), self.u8(r + 0x28), self.u8(r + 0x29), self.u8(r + 0x2A), self.u8(r + 0x2C));
+            s.fcf8 = w(0x64FCF8);
             (s.fc08, s.fb00, s.fb98, s.x2ec8, s.x2ed0, s.x2ed8, s.x2ee0) = (w(0x64FC08), w(0x64FB00), w(0x64FB98), w(0x652EC8), w(0x652ED0), h(0x652ED8), h(0x652EE0));
             s.place = [0, 0x10].map(|o| fl(0x531B80 + 0x20 * p + o));
             (s.b4c, s.b5e, s.fbd8, s.f490, s.fab0, s.fab8, s.faf8, s.x2eb0) =
@@ -326,7 +327,13 @@ impl Ram {
         f.ed64 = f32::from_bits(self.u32(0x64ED64));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
+        (f.e336, f.x2b40, f.e543) = (self.u8(0x64E336), self.u8(0x652B40), self.u8(0x64E543));
+        (f.e4cc, f.fd04, f.fd06, f.e512) = (self.u8(0x64E4CC), self.u8(0x64FD04), self.u8(0x64FD06), self.u8(0x64E512));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
+        if f.ed14 == 4 && f.e4e1 == 4 {
+            // the scene thread's return address and s6 its yield saved (0x20044C)
+            f.win = (match self.u32(0x6646D0) { 0x2695D0 => 1, 0x269A38 => 2, _ => 3 }, self.u32(0x664740));
+        }
         self.input(&mut f);
         f
     }

@@ -1600,3 +1600,100 @@ impl Ac<'_> {
         }
     }
 }
+
+/// 0x2C6208: whether win test `t` holds for winner `w`: Leifang (5) in costume 2 / 5 by the CPU in mode 2 only for
+/// 0xFC; else the foe's character `t`, 0xE1.. the story's stage [64E4CC] + 1 (a human in mode 2 before the match
+/// ends), 0xFE / 0xFD the foe swaps actions or not (0x5AC088), 0xFF always.
+fn win_test(f: &Fight, c: &Common, w: usize, t: u8) -> bool {
+    let (me, foe) = (&f.sides[w], &f.sides[w ^ 1]);
+    if me.chr == 5 && matches!(me.b2, 2 | 5) && f.e2e2 == 2 && me.b0 == 0 {
+        return t == 0xFC;
+    }
+    let swaps = || c.fight.swap_by_character.get(usize::from(foe.chr)).copied().unwrap_or(0);
+    match t {
+        _ if foe.chr == t => true,
+        0xE0..=0xEF if me.b0 == 1 => f.e2e2 == 2 && f.e4e0 == 0 && t & 0xF == f.e4cc.wrapping_add(1),
+        0xFE => swaps() != 0,
+        0xFD => swaps() == 0,
+        0xFF => true,
+        _ => false,
+    }
+}
+
+/// 0x2C6400 (at the replay's end): the winner [64E4E4]'s win pose [64FD00] — on the match's last round its
+/// character's first list entry whose test holds (0x5ACDB0), else one of the 7 of its list (0x2C6358: the first of
+/// its character whose test holds, else 0x5ACC88): 3 / 4 for a round without damage taken by the foe at 0 (4 on the
+/// last round but in mode 2 with [64E4E0] 0, or [64FD60] not 1), 7 (Gen Fu / Lei's own) on [64FCC8] or no double
+/// down, else a random 0 / 1 past the one before ([64FCF8]); a human's held F / P / K pick 0 / 1 / 2 ([64FD06] 1);
+/// Leifang's costumes 3, 6, 9, 0xB, 0xC turn 2 to 0 / 1, Ein (0x11) picks by the pad (a human: L 1, P.. 2, R 0, ..
+/// 3) or a random of 3, Zack (1) in costume 5 / 6 0xAA / 0xAB to 0xD3 / 0xD4.
+pub fn win_pose(f: &mut Fight, c: &Common, pads: [crate::input::Pad; 2]) {
+    let t = &c.fight;
+    let w = if f.e4e4 < 2 { usize::from(f.e4e4) } else { 0 };
+    let (me, foe) = (f.sides[w], f.sides[w ^ 1]);
+    let last = me.b3 >= f.e4e5;
+    let mut pose = 0xFFFF;
+    if last {
+        let list = t.win_last.get(usize::from(me.chr)).map_or(&[][..], |l| &l[..]);
+        if let Some(&(_, a)) = list.iter().find(|&&(test, _)| win_test(f, c, w, test)) {
+            pose = a;
+        }
+    }
+    if pose != 0xFFFF {
+        f.sides[w].fd00 = pose;
+        return;
+    }
+    let list = t.win_lists.iter().find(|r| r.0 == me.chr && win_test(f, c, w, r.1)).map_or(t.win_none, |r| r.2);
+    let mut i: i32 = -1;
+    if me.e4e8 == me.health && foe.health == 0 {
+        i = if !last || me.fd60 != 1 || f.e2e2 == 2 && f.e4e0 == 0 { 3 } else { 4 };
+    }
+    let seven = if me.fcc8 == 1 { i == -1 && me.chr == 6 } else { f.e453 == 0 && f.e454 == 0 && me.chr == 9 };
+    if seven {
+        i = 7;
+    }
+    if i < 0 {
+        i = i32::from(f.rand() & 1);
+        if i >= i32::from(me.fcf8) {
+            i += 1;
+        }
+    }
+    f.fd06 = 0;
+    if me.b0 == 1 {
+        let b = pads[w].held & 7;
+        i = match b {
+            1 | 3 => 0,
+            2 | 6 => 1,
+            4 | 5 => 2,
+            _ => i,
+        };
+        if b != 0 {
+            f.fd06 = 1;
+        }
+    }
+    if me.chr == 5 && matches!(me.b2, 3 | 6 | 9 | 0xB | 0xC) && i == 2 {
+        i = i32::from(me.fcf8 == 0);
+    }
+    pose = match i {
+        0..7 => list[i as usize],
+        _ if me.chr == 6 => 0xD4,
+        _ if me.chr == 9 => 0xD3,
+        _ => 0xA7,
+    };
+    if (0..3).contains(&i) {
+        if me.chr == 0x11 {
+            // shortcut: a human Ein's pick by the pad's L / R (0x5A5AE0 + 4 & 0xE0) is not ported (taken as none)
+            let r = i32::from(f.rand() % 3);
+            i = if r >= i32::from(me.fcf8) { r + 1 } else { r };
+            pose = if i < 3 { list[i as usize] } else { 0xD4 };
+        } else if me.chr == 1 && matches!(me.b2, 5 | 6) {
+            pose = match pose {
+                0xAA => 0xD3,
+                0xAB => 0xD4,
+                p => p,
+            };
+        }
+        f.sides[w].fcf8 = i as u8;
+    }
+    f.sides[w].fd00 = pose;
+}
