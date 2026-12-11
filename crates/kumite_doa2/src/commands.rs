@@ -479,9 +479,13 @@ pub struct Fight {
     pub x081d: u8,
     /// stage 20's u16 [65329C] (+0x400 a frame unless paused, 0x33B9E8; 0 from the stage's load 0x33B5B4)
     pub x329c: u16,
-    /// the stages' sway 0x5E1890 (crate::camera::sway): +0 its kind, the u16s +4 / +6 / +8 / +0xA and +0x38 / +0x3A /
-    /// +0x3C / +0x3E
-    pub sway: [u16; 9],
+    /// stage 24's 16 drifting bits 0x68D050 (crate::camera::Drift)
+    pub s24: [crate::camera::Drift; 16],
+    /// stage 31's gusts (crate::camera::stage_task): [6533C0] the frames since the last, [6533D4] the wind's square the
+    /// frame before, the 20 leaves 0x68F690's frames left (+0x28, 0x30 apart)
+    pub s31: (i32, f32, [i32; 20]),
+    /// the stages' sway 0x5E1890 and its wind (crate::camera::Sway)
+    pub sway: crate::camera::Sway,
     pub c84: u8,
     pub mode: u8,
     pub c8a: u8,
