@@ -95,15 +95,8 @@ impl Director {
     /// restored; stage 11's light 2 0x32E2F0) are not either.
     pub fn frame(&mut self, t: &Tables, f: &Fight) -> Lights {
         self.task(t, f);
-        let mut rec = t.stages.get(usize::from(f.e2e0)).copied().unwrap_or_default();
-        // (stage 9's task 0x325578: its light 0 by the clock, 0x32A4F8; not in a demo [64EF60])
-        if f.e2e0 == 9 && f.ef60 == 0 {
-            dawn(&mut rec[0], f.x30e8);
-        }
-        let mut out = Lights::default();
-        for (i, r) in rec.iter().enumerate() {
-            set(&mut out, i, r);
-        }
+        let mut rec = records(t, f);
+        let mut out = stage(t, f);
         if self.turns(f, &mut rec) {
             set(&mut out, 0, &rec[0]);
             set(&mut out, 1, &rec[1]);
@@ -214,6 +207,26 @@ impl Director {
         rec[1].colour = rec[1].colour.map(|c| c * c1);
         true
     }
+}
+
+/// The stage task's records for the frame of `f`: its stage's 3 lights, stage 9's light 0 by its clock.
+fn records(t: &Tables, f: &Fight) -> [Record; 3] {
+    let mut rec = t.stages.get(usize::from(f.e2e0)).copied().unwrap_or_default();
+    // (stage 9's task 0x325578: its light 0 by the clock, 0x32A4F8; not in a demo [64EF60])
+    if f.e2e0 == 9 && f.ef60 == 0 {
+        dawn(&mut rec[0], f.x30e8);
+    }
+    rec
+}
+
+/// The lights the stage is drawn with on the frame of `f`: the light table as the stage task sets it, before 0x2D3308
+/// turns lights 0 and 1 for the fighters (`Director::frame`).
+pub fn stage(t: &Tables, f: &Fight) -> Lights {
+    let mut out = Lights::default();
+    for (i, r) in records(t, f).iter().enumerate() {
+        set(&mut out, i, r);
+    }
+    out
 }
 
 /// 0x32A4F8: stage 9's light 0 by its clock `t` ([6530E8]): off until 0x21B, then red ([64C114] 0.6) climbing (pitch

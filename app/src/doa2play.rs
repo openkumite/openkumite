@@ -203,9 +203,9 @@ pub struct Bout {
     storm: kumite_doa2::stage::StormTables,
     /// stage 38's bolts before the frame (kumite_doa2::stage::thirty_eight)
     bolts: [(u16, i32); 6],
-    /// the fighters' lights' task (kumite_doa2::light) and its lights after the last frame
+    /// the fighters' lights' task (kumite_doa2::light) and the stage's and the fighters' lights after the last frame
     light: kumite_doa2::light::Director,
-    lights: Option<kumite_doa2::light::Lights>,
+    lights: Option<[kumite_doa2::light::Lights; 2]>,
     pub names: [&'static str; 2],
     sounds: Option<Sounds>,
     /// [64E4F1] / [64E4F3] the frame before (the announcer speaks on a change)
@@ -292,7 +292,7 @@ impl Bout {
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads, Some(&mut self.hud));
-        self.lights = self.c.light.as_ref().map(|t| self.light.frame(t, &self.f));
+        self.lights = self.c.light.as_ref().map(|t| [kumite_doa2::light::stage(t, &self.f), self.light.frame(t, &self.f)]);
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
         // (0x234EE0: a side off the stage, +0x53 0 (the other's intro turn, the loser in the win pose), is neither
         // drawn nor its chains stepped)
@@ -364,7 +364,12 @@ impl Bout {
         // (the GS modulates, fogs and blends the VU1's byte colours: the frame's bytes)
         camera.gamma = true;
         camera.clip = Some(kumite_doa2::stage::CLIP);
-        camera.light = self.lights.as_ref().map(crate::doa2front::fighter_light);
+        camera.light = self.lights.as_ref().map(|l| crate::doa2front::fighter_light(&l[0]));
+        if let Some([stage, own]) = &self.lights {
+            for b in &self.bodies {
+                crate::doa2front::own_lights(r, b, stage, own);
+            }
+        }
         if let Some(t) = &self.c.light {
             crate::doa2front::set_fog(&mut camera, t, self.f.e2e0);
         }

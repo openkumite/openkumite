@@ -1717,6 +1717,13 @@ impl Renderer {
         self.queue.write_buffer(&model.light, 0, bytemuck::cast_slice(&values));
     }
 
+    /// Dead or Alive 2's fighters' lights 0 and 1 (each towards the light, its colour) when they are not the stage's: 0x2D3308
+    /// turns them after the stage's draw (an intro's or a win's camera light). None: the stage's.
+    pub fn set_model_doa2_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
+        let values = lights.map_or([[0.0; 4]; 4], |[a, b]| [a.0.extend(1.0), a.1.extend(0.0), b.0.extend(0.0), b.1.extend(0.0)].map(|v| v.to_array()));
+        self.queue.write_buffer(&model.light, 3 * 16, bytemuck::cast_slice(&values));
+    }
+
     /// The model's own shadow direction, toward its source. The floor and
     /// shadow atlas remain shared, so shadows from both fighters overlap normally.
     pub fn set_model_shadow(&self, model: &SkinnedModel, toward: Option<Vec3>) {
