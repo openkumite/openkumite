@@ -492,6 +492,10 @@ pub struct Fight {
     pub x3102: u16,
     /// [653100] the intro's side [64E308] the stage's task saw last, [653101] its changes (0x325578)
     pub x3100: [u8; 2],
+    /// stage 9's 20 lamps (0x67FA18 + 0x28 i): +0x24 the state (1 hit, 2 breaking, 3 sparking, 4 out), +0x20 its timer
+    pub lamps: [(u8, u16); 20],
+    /// [6530F2]: the frames of a lamp's flash left
+    pub lamp_flash: u16,
     /// stage 38's task's state (crate::camera::Storm); [65081D] the phase [64E4E1] the stage's task saw last (0x309420)
     pub s38: crate::camera::Storm,
     pub x081d: u8,

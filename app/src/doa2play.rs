@@ -377,7 +377,7 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 /// Headless: `--frames N` (default 600) of matches with both sides the CPU (`--p1 kas00 --p2 aya00 --stage
-/// stage09` the first; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
+/// stage09` the first, `--stage stage09,stage10` the stages in turn; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
 /// the last frame, `--hash-log N` the fight's hash every N frames, `--video F.mp4` every frame (60 a second, no
 /// sound), `--seed S` the first match's random seed.
 pub fn headless(root: &Path, args: &[String]) -> Result<()> {
@@ -392,7 +392,9 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
         Some((k, id.get(3..)?.parse().ok()?))
     };
     let (a, b) = (costume(arg(args, "--p1")).unwrap_or((0, 0)), costume(arg(args, "--p2")).unwrap_or((1, 0)));
-    let stage = arg(args, "--stage").and_then(|s| ch.stages.iter().position(|x| *x == s)).unwrap_or(0);
+    // `--stage stage09,stage10`: the matches' stages in turn
+    let stages: Vec<usize> = arg(args, "--stage").map(|s| s.split(',').filter_map(|s| ch.stages.iter().position(|x| x == s)).collect()).unwrap_or_default();
+    let stage = stages.first().copied().unwrap_or(0);
     let mut pick = Pick { fighter: [a.0, b.0], costume: [a.1, b.1], stage };
     let mut r = Renderer::headless(size.0, size.1)?;
     let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
@@ -444,7 +446,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
             let have = &ch.costumes[pick.fighter[k]];
             pick.costume[k] = have.get(n as usize % have.len().max(1)).copied().unwrap_or(0);
         }
-        pick.stage = (pick.stage + 7) % ch.stages.len();
+        pick.stage = if stages.is_empty() { (pick.stage + 7) % ch.stages.len() } else { stages[n as usize % stages.len()] };
     }
     if let Some(v) = video {
         let a = audio.as_ref().and_then(|a| a.capture.as_ref().map(|c| crate::video::mix(&c.events, step, a.music_volume))).unwrap_or_default();

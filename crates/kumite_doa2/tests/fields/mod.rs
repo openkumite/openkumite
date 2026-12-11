@@ -523,6 +523,8 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8, f.x3102) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32, r.u16(0x653102));
     f.x3100 = [r.u8(0x653100), r.u8(0x653101)];
+    f.lamp_flash = r.u16(0x6530F2);
+    f.lamps = std::array::from_fn(|i| (r.u8(0x67FA3C + 0x28 * i as u32), r.u16(0x67FA38 + 0x28 * i as u32)));
     let (sh, fl) = (|a: u32| r.u16(a) as i16, |a: u32| f32::from_bits(r.u32(a)));
     let s = &mut f.s38;
     s.bolts = std::array::from_fn(|i| (r.u16(0x5F7A7C + 0x20 * i as u32), r.u32(0x5F7A74 + 0x20 * i as u32) as i32));

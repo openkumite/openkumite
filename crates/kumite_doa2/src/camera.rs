@@ -648,11 +648,81 @@ fn nine(f: &mut Fight) {
     if f.x30e8 == 0x707 {
         f.rand();
     }
+    lamps(f);
     // 0x3282C4 (after): the replay's clock from the record played. shortcut: its objects (+0x34..) are not ported
     if f.e4e1 == 3 {
         if let Some(r) = f.replay.played() {
             f.x30e8 = r.stage.into();
         }
+    }
+}
+
+/// 0x328500 / 0x328908 (stage 9's task): a fighter against a danger wall (+0x40 4 or +0x63 2; the first side's
+/// first) hits the lamp nearest it (the walls' rows of five at height 1.7, 2 apart, 10 out; the middle one's row first,
+/// within 10000): 1, then 2 frames on (2, not with [64E452]) its sparks fly (3 for 0x5A frames, then 4 out), drawing
+/// 1793 of the game's random numbers (0x329038 160 x 7, 0x329570 25 x 7, 0x3299F8 7 x 4 by 0x2B4618; 0x328F20 160 x
+/// 2, 0x329568 25 x 6 by 0x2B45F0); a hit lamp flashes 0x46 frames ([6530F2], counted down but in replays and
+/// pauses). All lit again in a replay's first frame after the flash, and when the fight's phase turns to 0.
+/// shortcut: the sparks themselves, the flash's colour and the replay's lamps are not ported
+fn lamps(f: &mut Fight) {
+    if (f.e4e1 == 4 && f.x081d != 4 && f.lamp_flash == 0) || (f.e4e1 == 0 && f.x081d != 0) {
+        f.lamps.iter_mut().for_each(|l| l.0 = 0);
+        if f.e4e1 == 0 {
+            f.lamp_flash = 0;
+        }
+    }
+    let at = |i: usize| {
+        let (w, k) = ((i / 5) as i32, (i % 5) as i32);
+        let a = (2 - k) as f32 * 2.0;
+        match w {
+            0 => [-a, 1.7, -10.0],
+            1 => [-10.0, 1.7, a],
+            2 => [a, 1.7, 10.0],
+            _ => [10.0, 1.7, -a],
+        }
+    };
+    if let Some(p) = f.sides.iter().find(|s| s.b40 == 4 || s.b63 == 2).map(|s| s.pos) {
+        let d = |i: usize| {
+            let q = at(i);
+            let (dx, dy, dz) = (p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        };
+        let (mut best, mut row) = (f32::from_bits(0x461C_4000), 0);
+        for w in 0..4 {
+            if d(5 * w + 2) < best {
+                (best, row) = (d(5 * w + 2), w);
+            }
+        }
+        let mut k = 2;
+        for j in [0, 1, 3, 4] {
+            if d(5 * row + j) < best {
+                (best, k) = (d(5 * row + j), j);
+            }
+        }
+        f.lamps[5 * row + k].0 = 1;
+    }
+    for i in 0..20 {
+        let (s, t) = f.lamps[i];
+        f.lamps[i] = match s {
+            1 => {
+                f.lamp_flash = 0x46;
+                (2, 2)
+            }
+            2 if f.e452 != 0 => (s, t),
+            2 if t > 1 => (2, t - 1),
+            2 => {
+                for _ in 0..(160 + 25) * 7 + 7 * 4 + 160 * 2 + 25 * 6 {
+                    f.rand();
+                }
+                (3, 0x5A)
+            }
+            3 if f.e452 != 0 => (s, t),
+            3 => (if t == 1 { 4 } else { 3 }, t - 1),
+            _ => (s, t),
+        };
+    }
+    if f.e4e1 != 3 && f.e452 == 0 && f.lamp_flash != 0 {
+        f.lamp_flash -= 1;
     }
 }
 
