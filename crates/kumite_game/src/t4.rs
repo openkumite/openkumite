@@ -867,6 +867,12 @@ impl T4Fight {
         kumite_sim::t4::camera_floor(self.stage, ps2.into(), eye) / crate::UNITS + up
     }
 
+    /// [`Self::camera_floor`] in the camera's frame (mm, the lower floor under the two at 0).
+    fn fight_camera_floor(&self) -> impl Fn([f32; 3]) -> f32 + '_ {
+        let ground = self.floor_y(0).min(self.floor_y(1));
+        move |p| self.camera_floor((Vec3::from(p) + Vec3::Y * ground) / crate::UNITS) * crate::UNITS - ground
+    }
+
     /// Both hips (m).
     pub fn hips(&self) -> [Vec3; 2] {
         [0, 1].map(|k| {
@@ -1710,16 +1716,12 @@ impl T4Fight {
     fn step_camera(&mut self) {
         if matches!(self.phase, Phase::Replay(..)) {
             let mut cam = std::mem::take(&mut self.replay_cam);
-            let ground = self.floor_y(0).min(self.floor_y(1));
-            let fl = self.floor.as_deref();
-            cam.step(self.shown(), [&*self.lists[0], &*self.lists[1]], |p, was| fl.map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + ground)) - ground);
+            cam.step(self.shown(), [&*self.lists[0], &*self.lists[1]], self.fight_camera_floor());
             self.replay_cam = cam;
         }
         if matches!(self.phase, Phase::Start(_) | Phase::Result(..) | Phase::Won(_)) {
             if let Some(mut cam) = self.result_cam.take() {
-                let ground = self.floor_y(0).min(self.floor_y(1));
-                let fl = self.floor.as_deref();
-                cam.step(&self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, |p, was| fl.map_or(0.0, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + ground)) - ground);
+                cam.step(&self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.fight_camera_floor());
                 self.result_cam = (!cam.over).then_some(cam);
             }
         }
@@ -1752,11 +1754,13 @@ impl T4Fight {
             return (e, t, Some(fov));
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
-        // (the result camera over the fight's by its share, 0x2191C8)
+        // (the result camera over the fight's by its share, 0x2191C8 -> 0x21E320: the eye put at the eased distance)
         if let Some((p, a, share)) = self.result_cam.as_ref().filter(|_| !self.show_loser && matches!(self.phase, Phase::Start(_) | Phase::Result(..) | Phase::Won(_))).map(|c| c.view()) {
             let up = |v: [f32; 3]| Vec3::from(v) / crate::UNITS + Vec3::Y * ground;
             let (p, a) = (up(p), up(a));
-            return (eye.lerp(p, share), aim.lerp(a, share), None);
+            let (e, t) = (eye.lerp(p, share), aim.lerp(a, share));
+            let d = eye.distance(aim) * (1.0 - share) + p.distance(a) * share;
+            return (t + (e - t).normalize_or_zero() * d, t, None);
         }
         match self.phase {
             // (a round's result looks at the loser getting up from behind it, the winner beyond: PCSX2 ref_vs 4:47)
@@ -1934,6 +1938,46 @@ mod tests {
         }
         off.sort_by(f32::total_cmp);
         assert!(off.len() > 100 && off[off.len() * 9 / 10] < 5.0, "{} frames, median {:?}, 90th {:?}", off.len(), off.get(off.len() / 2), off.get(off.len() * 9 / 10));
+    }
+
+    /// `OK_T4_PACK=… OK_T4_CAM15=<PCSX2 log, job t4force3 #15>`: round 1's READY? shot on the Jungle after Christie's
+    /// intro (slot mode 7, shot 0: 8 m off behind P2, its key 800 up) with Xiaoyu and Christie on their logged spots, the
+    /// camera as drawn (0x2191C8: the shot over the fight camera by its share, the distance eased). While the shot holds
+    /// at least half the picture (its first 20 frames; the log's slot frame one on from the shot drawn) the eye stays on
+    /// Jungle's camera floor + 200 (0x21E6E8 -> 0x21DA58): within 30 mm of the PS2's height (the keys alone: ~200 under),
+    /// 100 mm overall (P2's body turn ~0.6 degree off at 8 m), the look-at within 20 mm. Later frames follow ours'
+    /// fight camera, ~370 mm off the PS2's here (restarted on the spots, not carried from the intro).
+    #[test]
+    fn round_start_shot_as_ps2() {
+        let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
+        let st = kumite_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
+        let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = kumite_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
+        let mut f = T4Fight::load(&root, [7, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_stage(3);
+        f.place = st.t4_place;
+        // ([4] slot mode, [5] shot, [6] its frame, [7] of, [8..14] eye / look-at as drawn, [14] / [21] P1's / P2's root;
+        // PCSX2's place, mm)
+        let rows: Vec<Vec<f64>> = std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rows: Vec<&Vec<f64>> = rows.iter().filter(|r| r[4] == 7.0 && r[5] == 0.0 && r[7] == 60.0).collect();
+        let place = st.t4_place;
+        let ours = |r: &[f64], i: usize| place.transform_point3(Vec3::new(r[i] as f32, r[i + 1] as f32, r[i + 2] as f32) / crate::UNITS);
+        let (a, b) = (ours(rows[0], 14) * crate::UNITS, ours(rows[0], 21) * crate::UNITS);
+        f.set_area([a.x, a.z, b.x, b.z]);
+        f.phase = Phase::Start(1);
+        f.result_cam = kumite_sim::t4::ResultCamera::ready(None, &mut 0, &f.fight, [&*f.lists[0], &*f.lists[1]], 3, f.area);
+        let mut off = vec![];
+        for n in 0..20 {
+            f.step([Pad::default(); 2]);
+            let (eye, look, _) = f.camera();
+            // (slot frame 1 still reads the fight camera: the cut)
+            for r in rows.iter().filter(|r| n > 0 && r[6] == f64::from(n + 1)) {
+                let (e, l) = (ours(r, 8), ours(r, 11));
+                off.push([eye.distance(e), (eye.y - e.y).abs(), look.distance(l)].map(|v| v * crate::UNITS));
+            }
+        }
+        let max = |i: usize| off.iter().map(|o| o[i]).fold(0.0, f32::max);
+        assert!(off.len() >= 14 && max(0) < 100.0 && max(1) < 30.0 && max(2) < 20.0, "{} frames, eye {} (height {}), look-at {} mm", off.len(), max(0), max(1), max(2));
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: every fighter's COMMAND LIST rows, their demonstrations played against a copy of
@@ -2165,7 +2209,7 @@ mod tests {
             fight.step(l, [0, 0]);
         }
         let mut cam = kumite_sim::t4::ReplayCamera::new(&fight, l, Some(0), 0);
-        cam.step(&fight, l, |_, was| was);
+        cam.step(&fight, l, |_| f32::NEG_INFINITY);
         let (place, at) = cam.view();
         let (w, fwd) = (fight.p[0].hips, Vec3::new(0.0, 0.0, 1.0));
         let back = (Vec3::new(place[0] - w[0], 0.0, place[2] - w[2])).normalize();
@@ -2189,10 +2233,10 @@ mod tests {
         let mut cam = kumite_sim::t4::ResultCamera::pick(7, &fight, l, 5, 0, Some(0), Some(0)).unwrap();
         let point = kumite_sim::t4::Camera::point(&fight.p[0], l[0]);
         let flat = |p: [f32; 3]| Vec3::new(p[0] - point[0], 0.0, p[2] - point[2]);
-        cam.step(&fight, l, 5, |_, _| -1.0e9);
+        cam.step(&fight, l, 5, |_| -1.0e9);
         let first = flat(cam.view().0);
         for _ in 0..2000 {
-            cam.step(&fight, l, 5, |_, _| -1.0e9);
+            cam.step(&fight, l, 5, |_| -1.0e9);
         }
         let (place, at, share) = cam.view();
         let last = flat(place);
