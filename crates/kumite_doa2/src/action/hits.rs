@@ -701,8 +701,25 @@ impl Ac<'_> {
             self.me(q).fb08 = 0;
         }
         let dmg = (self.attack_damage(q) as f32 * self.scale(v, false)) as i32 as u16;
-        // shortcut: a lifted victim (+0x36 1: 0x2CB564..0x2CB680, 0x2A1BA8, the reactions 0x168..0x16B by [64B5C8]) is
-        // not ported
+        // 0x2CB564: a victim upside down (+0x36 1) whose reaction launches it (+0x46; 0x2A1BA8: the launch's speed by
+        // the record's byte 0xC, 0x531C70) takes 0x168 for 0x192..0x1A3, 0x16A from 0.1 ([64B5C8]) unless the
+        // attacker's +0x4E is 3, else 0x166; one more from behind
+        let s = self.s(v);
+        if s.b36 == 1 && s.hit.b46 != 0 {
+            let a = s.hit.action;
+            let bin = if a < 0x25D { v } else { q };
+            let k = self.record16(bin, a)[0xC];
+            let speed = self.c.hits.falls.get(usize::from(k)).map_or(0.0, |f| f.1);
+            let base = if (0x192..0x1A4).contains(&a) {
+                0x168
+            } else if f32::from_bits(0x3DCC_CCCD) <= speed && self.s(q).b4e != 3 {
+                0x16A
+            } else {
+                0x166
+            };
+            let a = self.sided(base + u16::from(matches!(s.hit.b45, 1 | 4 | 6 | 9 | 0xB)), v);
+            self.set_up(a, v);
+        }
         let a = self.s(v).hit.action;
         if self.s(v).was.b46 == 0 && (a == 0x1B6 || a == 0x1B7) {
             let a = self.sided(a + 2, v);
