@@ -1,10 +1,141 @@
 //! The voice task 0x2381A0 (SLUS_200.71; 0x235D18's, after the stage task): per player the voice requested
 //! (0x23B090) taken (0x23B1F0), and in state 0 without one the idle voice (kind 7) every 60..239 frames.
-//! shortcut: the sound itself, the faces' morphs (0x23B130, 0x23B850, 0x23BB48, 0x237ED0), the third record (the
-//! announcer), [64EF60] and the record's +0x24 (1 in the traces) are not ported; the record's +0xC is taken as
-//! +0x53 now (the task copies it at its end for the next frame; it does not change in a fight).
+//! The voice taken starts its faces: channel 0's keys (the brows and eyes) and channel 2's (the mouth), played each
+//! frame into weights per expression slot (`Morph`; the renderer adds the costume's targets by them, 0x236880).
+//! shortcut: the sound itself, the other face channels (0x23B850's, 0x23BB48's), the faces set apart (0x23BA38: no
+//! caller found), the channels' resets by [64E349] / [64E34A] (0 in the traces), the third record (the announcer),
+//! [64EF60] and the record's +0x24 (1 in the traces) are not ported; 0x23B130 (faces by the action) is not: its tables
+//! 0x479A68 are empty in SLUS_200.71; the record's +0xC is taken as +0x53 now (the task copies it at its end for the next
+//! frame; it does not change in a fight).
 
+use crate::chooser::{Common, Fighter};
 use crate::commands::{Effect, Fight};
+use serde_json::Value;
+
+/// A face key (8 bytes): the expression slot, its frames and weight.
+pub type Key = (i16, i16, f32);
+/// A voice's faces: channel 0's keys and channel 2's (empty: none), to one of 0 frames.
+pub type Voice = [Vec<Key>; 2];
+
+/// The voice task's face tables ([64E2B0]; common.json "faces"): the voices 0.., 0x2F00.., 0x3F00.. and 0x7F00.. (by
+/// the voice language [491158]).
+#[derive(Debug, Default)]
+pub struct Tables {
+    pub common: Vec<Voice>,
+    pub x2f00: Vec<Voice>,
+    pub x3f00: Vec<Voice>,
+    pub x7f00: Vec<[Voice; 2]>,
+}
+
+impl Tables {
+    pub fn from_json(v: &Value) -> Option<Tables> {
+        let x7f00 = v["x7f00"].as_array()?.iter().map(|l| Some([voice(l.get(0)?)?, voice(l.get(1)?)?])).collect::<Option<_>>()?;
+        Some(Tables { common: voices(&v["common"])?, x2f00: voices(&v["x2f00"])?, x3f00: voices(&v["x3f00"])?, x7f00 })
+    }
+}
+
+/// A list of voices' faces (`[keys | null, keys | null]` each, keys `[slot, frames, weight]`).
+pub fn voices(v: &Value) -> Option<Vec<Voice>> {
+    v.as_array()?.iter().map(voice).collect()
+}
+
+fn voice(v: &Value) -> Option<Voice> {
+    let keys = |k: &Value| -> Option<Vec<Key>> {
+        if k.is_null() {
+            return Some(Vec::new());
+        }
+        let num = |x: &Value| i16::try_from(x.as_i64()?).ok();
+        k.as_array()?.iter().map(|k| Some((num(k.get(0)?)?, num(k.get(1)?)?, k.get(2)?.as_f64()? as f32))).collect()
+    };
+    Some([keys(v.get(0)?)?, keys(v.get(1)?)?])
+}
+
+/// 0x23B1F0: voice `v`'s faces by its range: the common voices, the fighter's own from their end (0x2AEC10's bin [24]),
+/// 0x2F00.., 0x3F00.., 0x7F00.. (the second language's when [491158] is 1).
+fn faces<'a>(c: &'a Common, d: &'a Fighter, lang: u8, v: u16) -> Option<&'a Voice> {
+    let t = &c.faces;
+    let v = v as i16;
+    let at = |base: i16| usize::try_from(v - base).ok();
+    match v {
+        0x7F00.. => t.x7f00.get(at(0x7F00)?).map(|l| &l[usize::from(lang == 1)]),
+        0x3F00.. => t.x3f00.get(at(0x3F00)?),
+        0x2F00.. => t.x2f00.get(at(0x2F00)?),
+        _ => {
+            let v = usize::try_from(v).ok()?;
+            t.common.get(v).or_else(|| d.faces.get(v.checked_sub(t.common.len())?))
+        }
+    }
+}
+
+/// shortcut: a key's frames are taken times [64EE00] + 1 as 1 (0 in the traces); upgrade: when a mode sets it
+const KEY_FRAMES: f32 = 1.0;
+
+/// A face channel's player (0x667EB8 + 0x154p channel 0, 0x6682B8 + 0x138p channel 2): the voice it plays and its next
+/// key (+0), the frames played (+8) of the key's (+0xC), the weights per expression slot from (+0x10) to (+0x70) and now
+/// (+0xD0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Morph {
+    pub keys: Option<(u16, u16)>,
+    pub played: f32,
+    pub length: f32,
+    pub from: [f32; 24],
+    pub to: [f32; 24],
+    pub weights: [f32; 24],
+}
+
+impl Default for Morph {
+    /// 0x2388A8 / 0x238FB8: slot 0 (the face at rest) whole.
+    fn default() -> Morph {
+        let mut one = [0.0; 24];
+        one[0] = 1.0;
+        Morph { keys: None, played: 0.0, length: 1.0, from: one, to: one, weights: one }
+    }
+}
+
+impl Morph {
+    /// 0x23B3C8 / 0x23B4CC: voice `v`'s keys started from the weights now.
+    fn start(&mut self, v: u16, keys: &[Key]) {
+        let Some(&(slot, frames, weight)) = keys.first() else { return };
+        self.played = 0.0;
+        self.next(slot, frames, weight);
+        self.keys = Some((v, 1));
+        if frames == 0 {
+            (self.played, self.keys) = (self.length, None);
+        }
+    }
+
+    /// A key taken: its length, the weights from now to its slot's (one past 23 or below 0: slot 0).
+    fn next(&mut self, slot: i16, frames: i16, weight: f32) {
+        self.length = f32::from(frames) * KEY_FRAMES;
+        self.from = self.weights;
+        self.to = [0.0; 24];
+        self.to[usize::try_from(slot).ok().filter(|&s| s < 24).unwrap_or(0)] = weight;
+    }
+
+    /// 0x2389C8 / 0x239098: a frame of `keys` (the voice's; `step` the game's speed [64E3CC]): the weights eased
+    /// linearly to the key's, the next key at its end (none after one of 0 frames).
+    fn frame(&mut self, keys: &[Key], step: f32) {
+        let Some((v, at)) = self.keys else { return };
+        self.played += step;
+        if self.length <= 0.0 {
+            self.length = 1.0;
+        }
+        let t = (self.played / self.length).clamp(0.0, 1.0);
+        for k in 0..24 {
+            self.weights[k] = self.from[k] * (1.0 - t) + self.to[k] * t;
+        }
+        if self.length <= self.played {
+            match keys.get(usize::from(at)) {
+                Some(&(slot, frames, weight)) if frames != 0 => {
+                    self.played -= self.length;
+                    self.next(slot, frames, weight);
+                    self.keys = Some((v, at + 1));
+                }
+                _ => (self.played, self.keys) = (self.length, None),
+            }
+        }
+    }
+}
 
 /// 0x23BEB0: the script's effect `k` started in `p`'s slot (+0x61): 4 runs as 3, 9 again as 0xA.
 /// shortcut: only the slot's kind and start are kept (no place, side or character); 7 / 0x10 by the stage are not
@@ -143,7 +274,7 @@ fn parts(e: &mut Effect) {
 }
 
 /// One frame of the voice task.
-pub fn frame(f: &mut Fight) {
+pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     set_up(f);
     // 0x23B700: a pending request's frames
     for s in f.sides.iter_mut().filter(|s| s.voice.is_some()) {
@@ -152,10 +283,23 @@ pub fn frame(f: &mut Fight) {
     if f.e452 != 0 {
         return;
     }
-    // 0x23B1F0: the request taken
-    for s in f.sides.iter_mut().filter(|s| s.b53 != 0) {
-        if let Some(k) = s.voice.take() {
-            s.face = if k == 7 { 0 } else { k as i16 as u32 };
+    // 0x23B1F0: the request taken, its faces started; then the face channels' frames (0x238320)
+    for p in 0..2 {
+        if f.sides[p].b53 == 0 {
+            continue;
+        }
+        let faces = &mut f.faces[p];
+        if let Some(k) = f.sides[p].voice.take() {
+            f.sides[p].face = if k == 7 { 0 } else { k as i16 as u32 };
+            if let Some(v) = self::faces(c, d[p], f.lang, k) {
+                for (m, keys) in faces.iter_mut().zip(v) {
+                    m.start(k, keys);
+                }
+            }
+        }
+        for (ch, m) in faces.iter_mut().enumerate() {
+            let keys = m.keys.and_then(|(k, _)| self::faces(c, d[p], f.lang, k)).and_then(|v| v.get(ch));
+            m.frame(keys.map_or(&[][..], |k| &k[..]), f.e3cc);
         }
     }
     for p in 0..2 {
@@ -196,6 +340,7 @@ fn set_up(f: &mut Fight) {
         (s.face_1a, s.face_c) = (held, s.b53);
         if s.b53 != 0 && again {
             s.face = 0;
+            f.faces[p] = Default::default();
         }
     }
 }

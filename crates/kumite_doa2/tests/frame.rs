@@ -36,9 +36,12 @@ fn pads(ram: &fields::Ram) -> [u16; 4] {
 
 /// FNV-1a of a fight's pretty Debug text (the fixtures' per-frame check).
 fn hash(f: &kumite_doa2::commands::Fight) -> String {
-    // (the HUD's records: no field of the fixtures; the_hud_is_the_games has them)
+    // (the HUD's records and the faces, the last field: none of the fixtures'; the_hud_is_the_games /
+    // the_faces_are_the_games have them)
     let f = kumite_doa2::commands::Fight { msgs: Default::default(), ..f.clone() };
-    let h = format!("{f:#?}").bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+    let text = format!("{f:#?}");
+    let text = text.split_once("\n    faces: ").map_or(text.clone(), |(t, _)| format!("{t}\n}}"));
+    let h = text.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
     format!("{h:016x}")
 }
 
@@ -405,4 +408,37 @@ fn the_hud_is_the_games() {
         }
     }
     assert!(wrong.is_empty(), "{} frames not the game's HUD, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+}
+
+/// The faces (kumite_doa2::face) over m2: each frame both players' weights of face channels 0 and 2 as the game has
+/// them (face_vs_m2.json: FNV-1a of ee's 0x667EB8 + 0xD0 + 0x154p and 0x6682B8 + 0xD0 + 0x138p, 24 f32 each, p0's
+/// channels then p1's, from ee/vs.bin with m2.p1 / m2.p2, peeked before each step from "first_step"). Our frame k runs
+/// the game's step 2149 + k (its weights the peek before step 2150 + k's).
+#[test]
+fn the_faces_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let m2 = fields::m2();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let game: Value = serde_json::from_str(include_str!("face_vs_m2.json")).unwrap();
+    let first = game["first_step"].as_u64().unwrap() as usize;
+    let game = game["hashes"].as_array().unwrap();
+    let mut f = fields::all(&ram, s.3);
+    let mut wrong = Vec::new();
+    for (k, p) in m2["pads"].as_array().unwrap().iter().enumerate() {
+        step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), None);
+        let bytes: Vec<u8> = f.faces.iter().flatten().flat_map(|m| m.weights).flat_map(f32::to_le_bytes).collect();
+        let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        let Some(want) = (2150 + k).checked_sub(first).and_then(|i| game.get(i)) else { continue };
+        if want.as_str() != Some(format!("{h:016x}").as_str()) {
+            if std::env::var_os("DOA2_FACE").is_some() {
+                eprintln!("{k} {:?}", f.faces.map(|p| p.map(|m| m.weights.iter().enumerate().filter(|w| *w.1 != 0.0).map(|(i, w)| (i, *w)).collect::<Vec<_>>())));
+            }
+            wrong.push(k);
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames not the game's faces, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
