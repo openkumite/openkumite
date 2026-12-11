@@ -681,7 +681,7 @@ fn the_face_morphs_are_the_games() {
             *w = f32::from_bits(b.as_u64().unwrap() as u32);
         }
         if let (Some(pose), Some(at)) = (e["pose"].as_i64(), e["t"].as_u64()) {
-            hands[usize::from(ch % 2 == 0)] = kumite_doa2::face::Hand { pose: pose as i16, t: f32::from_bits(at as u32), ..Default::default() };
+            hands[usize::from(ch.is_multiple_of(2))] = kumite_doa2::face::Hand { pose: pose as i16, t: f32::from_bits(at as u32), ..Default::default() };
         }
         let chest = e["w"].as_u64().map_or(0.0, |w| f32::from_bits(w as u32));
         let ours = t.local(ch, &faces, &hands, chest).unwrap_or_default();
