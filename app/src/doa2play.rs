@@ -12,7 +12,7 @@ use kumite_assets::{Character, Stage};
 use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::commands::Fight;
 use kumite_doa2::ground::Ground;
-use kumite_render::{Camera, Renderer, SkinnedModel, StaticMesh};
+use kumite_render::{Camera, Renderer, SkinnedModel};
 use serde_json::Value;
 use std::path::Path;
 
@@ -110,7 +110,7 @@ pub struct Bout {
     before: [u16; 2],
     chars: [Character; 2],
     bodies: [Vec<(bool, SkinnedModel)>; 2],
-    scenery: Vec<StaticMesh>,
+    scenery: crate::doa2front::Scenery,
     pub names: [&'static str; 2],
 }
 
@@ -144,7 +144,7 @@ impl Bout {
         let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
-        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?);
+        let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]));
         Ok(Bout { d, c, grounds, f, before: [0; 2], chars, bodies, scenery, names: who.map(|w| w.3) })
     }
 
@@ -166,7 +166,7 @@ impl Bout {
         format!("{:?}", self.f).bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3))
     }
 
-    pub fn draw(&self, r: &mut Renderer, overlay: Option<&mut dyn kumite_render::Overlay>) -> Result<()> {
+    pub fn draw(&mut self, r: &mut Renderer, overlay: Option<&mut dyn kumite_render::Overlay>) -> Result<()> {
         for k in 0..2 {
             // (the game's bone matrices are row vectors: their rows are glam's columns)
             let nodes: Vec<Mat4> = (0..self.chars[k].nodes.len()).map(|b| self.f.sides[k].sk.bones.get(b).map_or(Mat4::IDENTITY, |m| Mat4::from_cols_slice(&m.0.concat()))).collect();
@@ -177,7 +177,7 @@ impl Bout {
         }
         let cam = &self.f.cam;
         let camera = Camera::new(Vec3::from(cam.e480), Vec3::from(cam.e490), cam.e4a0.to_radians());
-        let statics: Vec<&StaticMesh> = self.scenery.iter().collect();
+        let statics = self.scenery.shown(r, cam.e480);
         // both fighters' opaque parts before any blended one
         let mut models: Vec<&(bool, SkinnedModel)> = self.bodies.iter().flatten().collect();
         models.sort_by_key(|m| m.0);
@@ -476,7 +476,7 @@ mod window {
             let (Some(mut r), Some(mut egui)) = (self.renderer.take(), self.egui.take()) else { return };
             let size = r.size();
             let window = self.window.as_deref();
-            let result = match &self.bout {
+            let result = match &mut self.bout {
                 Some(b) => {
                     let mut frame = egui.run(window, size, |ctx| b.hud(ctx));
                     b.draw(&mut r, Some(&mut frame))

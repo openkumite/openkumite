@@ -6,6 +6,7 @@
 use anyhow::{Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use kumite_assets::{Character, Stage};
+use kumite_doa2::stage::Wall;
 use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
 use std::path::Path;
 
@@ -41,16 +42,49 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
 }
 
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
-/// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1.
+/// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
+/// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`).
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
-pub(crate) fn stage(r: &Renderer, st: &Stage) -> Vec<StaticMesh> {
+pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall]) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    (st.sky.iter().chain(&st.meshes))
-        .filter_map(|m| {
-            let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-            Some(r.sorted_mesh(&v, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend))
-        })
-        .collect()
+    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new() };
+    for m in st.sky.iter().chain(&st.meshes) {
+        let Some(t) = tex.get(m.texture) else { continue };
+        let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
+        let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
+        // (a fading wall drawn through 0x2A9308: blended by its vertices' alpha)
+        let blend = if wall.is_some_and(|w| w.fade) { 3 } else { m.blend };
+        out.meshes.push(r.sorted_mesh(&v, &m.indices, t.clone()).blended(blend));
+        if let Some(w) = wall {
+            out.walls.push((out.meshes.len() - 1, w.clone(), v, 1.0));
+        }
+    }
+    out
+}
+
+/// A stage's meshes and its walls: each wall mesh's index, wall, vertices and the alpha they are drawn with.
+pub(crate) struct Scenery {
+    meshes: Vec<StaticMesh>,
+    walls: Vec<(usize, Wall, Vec<StaticVertex>, f32)>,
+}
+
+impl Scenery {
+    /// The meshes the stage's draw code shows from the game's eye `eye` (0x64E480), fading walls faded.
+    pub(crate) fn shown(&mut self, r: &Renderer, eye: [f32; 3]) -> Vec<&StaticMesh> {
+        let mut hidden = vec![false; self.meshes.len()];
+        for (k, w, v, drawn) in &mut self.walls {
+            let Some(a) = w.alpha(eye) else {
+                hidden[*k] = true;
+                continue;
+            };
+            if a != *drawn {
+                let faded: Vec<StaticVertex> = v.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * a], ..*v }).collect();
+                r.move_mesh(&mut self.meshes[*k], &faded);
+                *drawn = a;
+            }
+        }
+        self.meshes.iter().zip(hidden).filter(|m| !m.1).map(|m| m.0).collect()
+    }
 }
 
 /// An ee dump's fight line: both fighters' 23 bone world matrices (the game's rows) and the camera (eye, target, fov
@@ -115,6 +149,12 @@ fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
     kumite_doa2::chains::Chains::from_json(&v.unwrap_or_default())
 }
 
+/// The stage's walls its draw code shows by the eye (none in packs before them).
+fn walls_of(root: &Path, stage: &str) -> Vec<Wall> {
+    let index: Option<serde_json::Value> = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    index.map(|i| kumite_doa2::stage::walls(&i[stage]["walls"])).unwrap_or_default()
+}
+
 fn ground_of(root: &Path, stage: &str) -> Result<kumite_doa2::ground::Ground> {
     let flat = || kumite_doa2::ground::Ground::new(&serde_json::json!({"flat": 1.0}), &[]);
     let index: Option<serde_json::Value> = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -132,7 +172,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut r = Renderer::headless(size.0, size.1)?;
     let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
     let bodies = [body(&r, &chars[0]), body(&r, &chars[1])];
-    let scenery = stage(&r, &Stage::load(&setup.stage)?);
+    let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st));
     let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let (poses, places, eye, target, fov) = match arg(args, "--ee") {
         Some(spec) => {
@@ -156,7 +196,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         }
     }
     let cam = Camera::new(eye, target, fov.to_radians());
-    let statics: Vec<&StaticMesh> = scenery.iter().collect();
+    let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();
     models.sort_by_key(|m| m.0);
