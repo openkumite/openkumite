@@ -209,8 +209,10 @@ impl Hand {
 /// fight) are not ported.
 fn hands_drawn(f: &mut Fight) {
     let all = f.e4e1 == 4;
-    let most = f.hands.iter().flatten().map(|h| h.wait).fold(1, i32::max);
-    for p in 0..2 {
+    // (only the sides on the stage at their set up: +0xC, 0x238410)
+    let on: [bool; 2] = std::array::from_fn(|p| f.sides[p].face_c != 0);
+    let most = (0..2).filter(|&p| on[p]).flat_map(|p| f.hands[p]).map(|h| h.wait).fold(1, i32::max);
+    for p in (0..2).filter(|&p| on[p]) {
         for h in &mut f.hands[p] {
             if all && h.wait > 0 || !all && (h.wait == most || h.wait > 0 && f.hands_force[p]) {
                 (h.drawn, h.wait) = ((h.pose, h.t), 0);
@@ -365,18 +367,19 @@ impl Chest {
     }
 }
 
-/// 0x23BEB0: the script's effect `k` started in `p`'s slot (+0x61): 4 runs as 3, 9 again as 0xA.
+/// 0x23BEB0: the script's effect `k` started in `p`'s slot (+0x61): 4 runs as 3, 9 again as 0xA; the kind started
+/// is returned (negative with `k`).
 /// shortcut: only the slot's kind and start are kept (no place, side or character); 7 / 0x10 by the stage are not
 /// ported.
-pub fn start(f: &mut Fight, p: usize, k: i16) {
-    let Some(e) = f.effects.get_mut(usize::from(f.sides[p].b61)) else { return };
-    let k = k.unsigned_abs() as u8;
-    e.kind = match k {
+pub fn start(f: &mut Fight, p: usize, k: i16) -> i16 {
+    let Some(e) = f.effects.get_mut(usize::from(f.sides[p].b61)) else { return k };
+    e.kind = match k.unsigned_abs() as u8 {
         4 => 3,
         9 if e.kind == 9 => 0xA,
-        _ => k,
+        a => a,
     };
     (e.on, e.start) = (2, 1);
+    if k < 0 { -i16::from(e.kind) } else { i16::from(e.kind) }
 }
 
 /// 0x23BCC8: player `p`'s slot's effect stopped (0x23BD58 with [652D90] 0: off, no kind).
@@ -724,6 +727,14 @@ impl Targets {
 
 /// One frame of the voice task.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    // 0x2381F0 (both sides, first): all redrawn the frame the round's fight (e4e1 1, 2) ends
+    let fight = (1..=2).contains(&f.e4e1);
+    for p in 0..2 {
+        if f.hands_fight[p] && !fight {
+            f.hands_force[p] = true;
+        }
+        f.hands_fight[p] = fight;
+    }
     set_up(f, d);
     // 0x23B700: a pending request's frames
     for s in f.sides.iter_mut().filter(|s| s.voice.is_some()) {
@@ -758,16 +769,14 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         if d[p].chest != [0.0; 4] {
             f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
         }
-        // 0x2381F0: all redrawn the frame the round's fight (e4e1 1, 2) ends, or set up again (0x2380F0)
-        let fight = (1..=2).contains(&f.e4e1);
-        let force = f.hands_fight[p] && !fight || f.hands_force[p];
-        f.hands_fight[p] = fight;
+        let force = f.hands_force[p];
         f.hands[p].iter_mut().for_each(|h| h.frame(force));
-        f.hands_force[p] = force;
     }
     hands_drawn(f);
-    // 0x2387C4: the redraws asked taken
-    f.hands_force = [false; 2];
+    // 0x2387C4: the redraws asked taken (a side on the stage at its set up, +0xC)
+    for p in (0..2).filter(|&p| f.sides[p].face_c != 0) {
+        f.hands_force[p] = false;
+    }
     for p in 0..2 {
         let s = f.sides[p];
         if s.b53 == 0 || s.state != 0 || s.face != 0 {

@@ -507,7 +507,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
         c.hp20 = std::array::from_fn(|i| pair(0x48C290 + 0x20 * p + 2 * i as u32));
         c.hp34 = std::array::from_fn(|i| pair(0x48B5E0 + 8 * p + 2 * i as u32));
         let sq = 0x531870 + 0x28 * p;
-        (c.sn, c.sounds, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
+        (c.sn, c.sounds, c.s1c, c.s20, c.s22, c.s24) = (r.u32(sq), std::array::from_fn(|i| r.u32(sq + 8 + 4 * i as u32)), r.u16(sq + 0x1C), r.u16(sq + 0x20), r.u16(sq + 0x22), r.u8(sq + 0x24));
         (c.e440, c.e590, c.e438, c.fcb0, c.fb10, c.x0818) = (h(0x64E440) as i16, h(0x64E590), b(0x64E438), b(0x64FCB0), b(0x64FB10), b(0x650818));
         (c.x2fe38, c.x2fe3a) = (r.u8(0x52FE38 + 0x1C * p), r.u8(0x52FE3A + 0x1C * p));
         (c.f0d8, c.f140, c.f148, c.f228, c.f238, c.f288, c.f2e0, c.f2e8) = (b(0x64F0D8), b(0x64F140), h(0x64F148), b(0x64F228), wf(0x64F238), b(0x64F288), h(0x64F2E0), b(0x64F2E8));

@@ -114,9 +114,11 @@ pub struct Script {
     pub hp19: [[u8; 2]; 15],
     pub hp20: [[u8; 2]; 16],
     pub hp34: [[u8; 2]; 4],
-    /// the sounds asked for this frame (0x29CA40: at most 4) and the record's +0x20 / +0x22 / +0x24
+    /// the sounds asked for this frame (0x29CA40: at most 4) and the record's +0x1C (op 0x49's effect, 0x29CAA0),
+    /// +0x20 / +0x22 / +0x24
     pub sn: u32,
     pub sounds: [u32; 4],
+    pub s1c: u16,
     pub s20: u16,
     pub s22: u16,
     pub s24: u8,
@@ -397,7 +399,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x48 => {
                 (s.sc.f240, s.action, s.sc.e438, s.b56, s.b39) = (0, s.action.wrapping_add(1), 0, 0, 0);
             }
-            0x49 => crate::face::start(f, p, w1),
+            0x49 => f.sides[p].sc.s1c = crate::face::start(f, p, w1) as u16,
             0x4A | 0x4B => {
                 if w1 <= 0 {
                     (s.sc.f2c8, s.sc.f2d0) = (if op == 0x4A { 1.0 } else { 0.0 }, 0.0);
@@ -786,7 +788,7 @@ pub fn reset_sounds(f: &mut Fight) {
 pub(crate) fn empty_sounds(f: &mut Fight) {
     for s in &mut f.sides {
         let c = &mut s.sc;
-        (c.sn, c.s4, c.sounds, c.s20, c.s22, c.s24) = (0, 0, [0xFFFF; 4], 0xFFFF, 0, 0xFF);
+        (c.sn, c.s4, c.sounds, c.s1c, c.s20, c.s22, c.s24) = (0, 0, [0xFFFF; 4], 0xFF, 0xFFFF, 0, 0xFF);
     }
 }
 

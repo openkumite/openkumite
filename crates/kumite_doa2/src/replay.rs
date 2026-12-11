@@ -323,7 +323,11 @@ pub fn record(f: &mut Fight, p: usize) {
         flags: u8::from(sc.e440 == -1) | if s.b3a != 0 { 2 } else { 0 } | if sk.f118 != 0 { 4 } else { 0 },
         s24: sc.s24,
         fcb0: sc.fcb0,
-        x8e: if sc.s20 != 0xFFFF { sc.s20 | 0x2000 } else { 0 },
+        x8e: match (sc.s20, sc.s1c) {
+            (0xFFFF, 0xFF) => 0,
+            (0xFFFF, k) => k | 0x1000,
+            (s, _) => s | 0x2000,
+        },
         x8c: if sc.s20 != 0xFFFF { sc.s22 } else { effect_kept(f, p) },
     };
     if let Some(rec) = f.replay.ring.0.get_mut(i) {
@@ -336,8 +340,8 @@ pub fn record(f: &mut Fight, p: usize) {
 /// the scale, the rise, the limbs' IK ends, the pose's limbs (turned by the yaw's change 0x298B00 / 0x298D00) and
 /// rotations A and C, the look's angles (0x29C7E0), [64E440], +0x3A, [64F118], [64FCB0], the voice [64F310] (asked
 /// again 0x23B090 when it changes or all again), the hands' poses [64F300] (asked 0x23B738 likewise).
-/// shortcut: the sounds (0x2B0F28 / 0x2B0A88 / 0x21DF90), the effects' starts (+0x8E 0x1000: 0x23BEB0; the sound
-/// record's +0x1C, only ever reset to 0xFF so far) and their +1 (the character) are not ported.
+/// shortcut: the sounds (0x2B0F28 / 0x2B0A88 / 0x21DF90), the effects' starts played (+0x8E 0x1000: 0x23BEB0 again)
+/// and their +1 (the character) are not ported.
 pub fn play(f: &mut Fight, p: usize) {
     let r = &f.replay;
     let (Some(a), Some(b)) = (r.slot(3, f.e2e2, r.cur), r.slot(3, f.e2e2, r.next)) else { return };
