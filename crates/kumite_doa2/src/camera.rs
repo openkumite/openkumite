@@ -851,13 +851,17 @@ fn nineteen(f: &mut Fight) {
         }
     }
     s.zone[1] = s.zone[0];
-    // 0x336F40 (the fences' draw): a broken one falls 0x54 frames (counted but paused), then lies down. shortcut: the
-    // replay modes 0xE / 0x11 (counted by the replay's speed) are not ported
-    for (o, n) in s.obj.iter_mut().zip(&mut s.falls).filter(|(o, _)| **o == 2) {
-        if *n >= 0x54 {
+    // 0x336F40 (the fences' draw): a broken one falls 0x54 frames, then lies down, its frames counted on (but paused).
+    // shortcut: the replay modes 0xE / 0x11 (counted by the replay's speed) are not ported
+    for (o, n) in s.obj.iter_mut().zip(&mut s.falls) {
+        if *o == 2 && *n >= 0x54 {
             *o = 3;
-        } else if f.e452 == 0 {
+        } else if *o == 2 && f.e452 == 0 {
             *n += 1;
+            continue;
+        }
+        if *o == 3 && f.e452 == 0 {
+            *n = n.wrapping_add(1);
         }
     }
     // 0x338160 (on the lower floor): the pieces
