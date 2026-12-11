@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 /// The pack's kind (its folder under packs/, its manifest's "pack"): ok_doa2_converter's `pack::KIND`.
 pub const KIND: &str = "doa2";
 /// The pack format this engine reads: ok_doa2_converter's `pack::FORMAT`.
-pub const FORMAT: i64 = 4;
+pub const FORMAT: i64 = 5;
 
 /// The pack's manifest (its game root's parent holds it; a folder given as the assets may hold it itself).
 pub fn manifest(root: &Path) -> Result<Value> {
