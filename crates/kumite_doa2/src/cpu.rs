@@ -849,7 +849,7 @@ impl Ai<'_> {
 
     /// 0x206A30: the decision: the script at rec +0xC (u16 opcodes and their u16, 4 bytes) run while rec +6 is 1 until
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
-    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA wait (frames, a random
+    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA / 0xD..0xF / 0xB wait (frames, a random
     /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
     /// 0x4E a random jump, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
@@ -890,26 +890,46 @@ impl Ai<'_> {
                     }
                     self.set_pc(pc + 4);
                 }
-                8 | 9 | 0xA | 0x2A | 0x2B | 0x2C => {
-                    if free {
+                8 | 9 | 0xA | 0xD | 0xE | 0xF | 0x2A | 0x2B | 0x2C => {
+                    // 0x207920: 0xD / 0xE / 0xF wait as 8 / 9 / 0xA also when not free, holding the action [64DD48]
+                    let hold = (0xD..=0xF).contains(&op);
+                    if hold {
+                        self.f.action = s.gd48;
+                    }
+                    if free || hold {
                         if self.rec().h(8) == 0 {
                             let t = match op {
-                                9 | 0x2B => self.below(arg),
-                                0xA | 0x2C => ((i32::from(arg) * (7 - i32::from(self.f.e4d5))) >> 4) as u16,
+                                9 | 0xE | 0x2B => self.below(arg),
+                                0xA | 0xF | 0x2C => ((i32::from(arg) * (7 - i32::from(self.f.e4d5))) >> 4) as u16,
                                 _ => arg,
                             };
                             self.r().set_h(8, t);
                         }
-                        // 0x208CB8: the wait counted down; at 0 the script goes on
-                        let t = self.rec().h(8).wrapping_sub(1);
-                        self.r().set_h(8, t);
-                        if t as i16 <= 0 {
-                            self.r().set_h(8, 0);
+                        self.count_down();
+                    }
+                    if matches!(op, 0x2A..=0x2C) && self.s().ga0 == 0 {
+                        self.close_in();
+                    }
+                }
+                // 0x20776C: a wait of `arg` frames counted only while the foe's hit frame ([64DC40] 1, this side
+                // not queued, +0x3B 2) or its hold window ([64DC38] 1, [64DD80] 0) is on; ends the script in state 0
+                0xB => {
+                    if self.rec().h(8) == 0 {
+                        self.r().set_h(8, arg);
+                        if arg == 0 {
                             self.set_pc(pc + 4);
+                            continue;
                         }
                     }
-                    if !matches!(op, 8 | 9 | 0xA) && self.s().ga0 == 0 {
-                        self.close_in();
+                    if s.gc40 == 1 && s.next == NONE && s.b3b == 2 {
+                        self.count_down();
+                    }
+                    let s = self.s();
+                    if s.gc38 == 1 && s.next == NONE && s.gd80 == 0 {
+                        self.count_down();
+                    }
+                    if self.s().state == 0 {
+                        self.r().0[6] = 0;
                     }
                 }
                 0x22 => {
@@ -1007,6 +1027,17 @@ impl Ai<'_> {
     }
 
     /// 0x203020: whether this side is free to act (state 0, or 7 / 9 with +0x48 1)
+    /// 0x208CB8: the wait rec +8 counted down; at 0 the script goes on
+    fn count_down(&mut self) {
+        let t = self.rec().h(8).wrapping_sub(1);
+        self.r().set_h(8, t);
+        if t as i16 <= 0 {
+            self.r().set_h(8, 0);
+            let pc = self.rec().w(0xC);
+            self.set_pc(pc + 4);
+        }
+    }
+
     fn free(&self) -> bool {
         let s = self.s();
         s.state == 0 || ((s.state == 7 || s.state == 9) && s.b48 == 1)
