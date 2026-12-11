@@ -307,6 +307,10 @@ impl Ram {
         (f.e314, f.f508, f.f500, f.f0e2) = (fl(0x64E314), fl(0x64F508), [fl(0x64F500), fl(0x64F504)], self.u8(0x64F0E2) as i8);
         (f.fbca, f.fbea) = (self.u8(0x64FBCA) as i8, self.u8(0x64FBEA) as i8);
         let b = |a: u32| self.u8(a);
+        for (i, e) in f.effects.iter_mut().enumerate() {
+            let a = 0x487EC0 + 0x30 * i as u32;
+            *e = kumite_doa2::commands::Effect { on: b(a), frames: self.u16(a + 0x28), kind: b(a + 0x2C), start: b(a + 0x2D) };
+        }
         (f.fd50, f.e456, f.e453, f.e454, f.fd63, f.fdab, f.fd70) = (b(0x64FD50), b(0x64E456), b(0x64E453), b(0x64E454), b(0x64FD63), b(0x64FDAB), self.u32(0x64FD70));
         (f.e4ec, f.fd62, f.e4ed, f.fd53, f.e5a6) = (b(0x64E4EC), b(0x64FD62), b(0x64E4ED), b(0x64FD53), b(0x64E5A6));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));

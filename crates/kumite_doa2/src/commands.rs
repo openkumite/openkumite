@@ -464,6 +464,8 @@ pub struct Fight {
     /// [64E4F1]
     pub e4e0: u8,
     pub e4f1: u8,
+    /// the effects by side slot (+0x61; 0x487EC0 + 0x30 slot; crate::face::effects)
+    pub effects: [Effect; 2],
     /// the round task's (crate::round): the timer's frames [64FD50] of [64E456] a second, the seconds left [64E453],
     /// the hundredths shown [64E454], [64FD63] 1 time over, [64FDAB], [64FD70] / [64E4EC], [64FD62] / [64E4DC], [64E4ED],
     /// [64FD53], [64E5A6]
@@ -572,6 +574,16 @@ pub struct Fight {
     /// 0x2BF4B0's for Gen Fu's 0x12D: [64FBCA], [64FBEA] (the third slots of [64FBC8] / [64FBE8])
     pub fbca: i8,
     pub fbea: i8,
+}
+
+/// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,
+/// +0x2D 1 starting / 2 running.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Effect {
+    pub on: u8,
+    pub frames: u16,
+    pub kind: u8,
+    pub start: u8,
 }
 
 impl Side {
