@@ -144,7 +144,7 @@ fn our_frames_are_the_games() {
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
         let traced = |a: &str| t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with(a)));
-        let (msgs_traced, faces_traced, wings_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"));
+        let (msgs_traced, faces_traced, wings_traced, blast_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"), traced("688060"));
         // a field a trace lacks is not checked (blank in both); fixtures are made only from traces with them all
         let unchecked = |x: &mut kumite_doa2::commands::Fight| {
             if !parts_traced {
@@ -163,9 +163,12 @@ fn our_frames_are_the_games() {
             if !wings_traced {
                 x.sides.iter_mut().for_each(|s| s.wing = Default::default());
             }
+            if !blast_traced {
+                x.s20 = Default::default();
+            }
         };
         assert!(
-            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced),
+            std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced),
             "a fixture needs a trace with all the fields (re/frame.py)"
         );
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {

@@ -536,6 +536,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
+    f.s20 = [u16::from(r.u8(0x688064)), r.u16(0x688062), r.u16(0x65327C)];
     // the physics task's first records (0x447530 + 0x5D00p + 0x1AC0): of kind 5 the wings (skeleton::Wing at +0x10;
     // the keys followed: +0x2C bone 0's pointer, at the rest ones +0x44 or in its table +0x38, 6 bytes a key)
     for (p, a) in [0x448FF0u32, 0x44ECF0].into_iter().enumerate() {

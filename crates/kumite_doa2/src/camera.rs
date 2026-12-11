@@ -507,9 +507,14 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
                 (0..2 * n).for_each(|_| _ = f.rng_f());
             }
         }
-        // 0x33B648: 0x33DB70's float, then (unless paused) a rand when [65329C] turns over (0x33BA08)
+        // 0x33B648: the blast's trigger (0x33C4F8, not in phase 3), 0x33DB70's float, the blast (0x33C7B0), then
+        // (unless paused) a rand when [65329C] turns over (0x33BA08)
         20 => {
+            if f.e4e1 != 3 {
+                blast_set_off(f);
+            }
             f.rng_f();
+            blast(f);
             if f.e452 == 0 {
                 f.x329c = f.x329c.wrapping_add(0x400);
                 if f.x329c == 0 {
@@ -531,6 +536,56 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
     }
     // 0x309420 (after the stage's task): [65081D] the phase it saw
     f.x081d = f.e4e1;
+}
+
+/// 0x33C4FC: stage 20's blast reset in phase 4 (once, [65327C] 0) and on the phase turning 0; set off (1) while a
+/// side is held by a danger wall (+0x40 4 or +0x63 2). shortcut: its place, way and the 22 barrels' flags
+/// (0x5ED898, 0x689738; drawing only) and the replay record's +0x48 are not ported.
+fn blast_set_off(f: &mut Fight) {
+    if f.e4e1 == 4 && f.x081d != 4 && f.s20[2] == 0 {
+        f.s20[0] = 0;
+    }
+    if f.e4e1 == 0 && f.x081d != 0 {
+        f.s20 = [0; 3];
+    }
+    if f.sides.iter().any(|s| s.b40 == 4 || s.b63 == 2) {
+        f.s20[0] = 1;
+    }
+}
+
+/// 0x33C7B0: stage 20's blast: set off (1) its fuse of 2 frames and [65327C] 0x32; then 0x5A frames burning (3) from
+/// 10 flames (0x33CD28: 5 floats each) and 100 sparks (0x33D1D0: 7 floats, 2 rands each); [65327C] counted down
+/// (not in phase 3, unless paused). shortcut: [64E32C] 2 while it runs (the effects read it), the burning's draws and
+/// the pad's rumble are not ported.
+fn blast(f: &mut Fight) {
+    let paused = f.e452 != 0;
+    match f.s20[0] {
+        1 => (f.s20[0], f.s20[1], f.s20[2]) = (2, 2, 0x32),
+        2 => {
+            if !paused {
+                f.s20[1] = f.s20[1].wrapping_sub(1);
+            }
+            if f.s20[1] == 0 {
+                (f.s20[0], f.s20[1]) = (3, 0x5A);
+                (0..50).for_each(|_| _ = f.rng_f());
+                for _ in 0..100 {
+                    (0..7).for_each(|_| _ = f.rng_f());
+                    f.rand();
+                    f.rand();
+                }
+            }
+        }
+        3 if !paused => {
+            f.s20[1] = f.s20[1].wrapping_sub(1);
+            if f.s20[1] == 0 {
+                f.s20[0] = 4;
+            }
+        }
+        _ => {}
+    }
+    if f.e4e1 != 3 && !paused && f.s20[2] != 0 {
+        f.s20[2] -= 1;
+    }
 }
 
 /// Stage 37's fire (task 0x35BFC8, its state 0x692520): +0x4C the frames (unless paused), +0x44 the flicker, +0x50

@@ -512,6 +512,9 @@ pub struct Fight {
     pub x081e: u8,
     /// stage 20's u16 [65329C] (+0x400 a frame unless paused, 0x33B9E8; 0 from the stage's load 0x33B5B4)
     pub x329c: u16,
+    /// stage 20's blast (0x33C4FC / 0x33C7B0): its state (0x688064: 1 set off, 2 its fuse, 3 burning, 4 done), its
+    /// frames (0x688062) and [65327C] (0x32 from its start, counted down)
+    pub s20: [u16; 3],
     /// stage 24's 16 drifting bits 0x68D050 (crate::camera::Drift)
     pub s24: [crate::camera::Drift; 16],
     /// stage 31's gusts (crate::camera::stage_task): [6533C0] the frames since the last, [6533D4] the wind's square the
