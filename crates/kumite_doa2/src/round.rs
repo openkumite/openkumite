@@ -545,7 +545,7 @@ fn start_scene(f: &mut Fight, c: &Common, g: &Ground) {
                 f.start = (4, 0);
             } else {
                 // 0x273138: the first side put 2 away from the second, facing its way; both stand
-                let (a, b) = (s ^ 1, s);
+                let (a, b) = (s, s ^ 1);
                 let (pa, way) = (f.sides[a].pos, f.sides[b].b14);
                 place(&mut f.sides[b], g, [pa[0], pa[2]], way, 2.0);
                 for s in &mut f.sides {

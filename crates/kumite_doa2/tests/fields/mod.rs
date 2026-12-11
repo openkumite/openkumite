@@ -446,10 +446,11 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     }
     (f.e4df, f.e312, f.e570, f.e574) = (r.u8(0x64E4DF), r.u8(0x64E312), f32::from_bits(r.u32(0x64E570)), f32::from_bits(r.u32(0x64E574)));
     (f.ef62, f.e35b, f.e308, f.f0d1, f.ee3b, f.e35a) = (r.u8(0x64EF62), r.u8(0x64E35B), r.u8(0x64E308), r.u8(0x64F0D1) as i8, r.u8(0x64EE3B), r.u8(0x64E35A));
-    (f.f0d0, f.f4a8, f.e309, f.e2f0) = (r.u8(0x64F0D0), r.u8(0x64F4A8), r.u8(0x64E309), r.u8(0x64E2F0));
+    (f.f0d0, f.f4a8, f.e309, f.e2f0, f.e3d0) = (r.u8(0x64F0D0), r.u8(0x64F4A8), r.u8(0x64E309), r.u8(0x64E2F0), r.u8(0x64E3D0));
     let f4 = |a: u32| f32::from_bits(r.u32(a));
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8, f.x3102) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32, r.u16(0x653102));
+    f.x3100 = [r.u8(0x653100), r.u8(0x653101)];
     f.sway = [0, 4, 6, 8, 0xA, 0x38, 0x3A, 0x3C, 0x3E].map(|o| if o == 0 { r.u8(0x5E1890).into() } else { r.u16(0x5E1890 + o) });
     (f.e34e, f.e313, f.e343) = (r.u8(0x64E34E), r.u8(0x64E313), r.u8(0x64E343));
     let (h, fl) = (|a: u32| r.u16(a) as i16, |a: u32| f32::from_bits(r.u32(a)));
@@ -518,6 +519,7 @@ pub fn camera(r: &Ram) -> Camera {
     let off = |p: u32| if p >= K && p < K + 0x860 { p - K } else { p };
     let track = |o: u32| Track {
         start: v4(o),
+        mid: [v4(o + 0x10), v4(o + 0x20)],
         end: v4(o + 0x30),
         out: v4(o + 0x40),
         mat: off(w(o + 0x50)),
@@ -618,6 +620,10 @@ pub fn camera(r: &Ram) -> Camera {
         x737: b(0x737),
         x740: w(0x740) as i32,
         x744: w(0x744) as i32,
+        x790: w(0x790) as i32,
+        x794: w(0x794) as i32,
+        x798: h(0x798),
+        x79a: h(0x79A),
         x764: w(0x764),
         x768: w(0x768) as i32,
         x76c: w(0x76C) as i32,
