@@ -548,6 +548,8 @@ pub struct Fight {
     /// the win scene's (crate::round): [64E336] (the winner holds its pose), [652B40], [64E543], its thread's (where
     /// it waits: 0 not started, 1 after its first frame, 2 its loop, 3 its end; its countdown)
     pub e336: u8,
+    /// [64E4CE]: the round (+1 at a win scene's end)
+    pub e4ce: u8,
     pub x2b40: u8,
     pub e543: u8,
     pub win: (u8, u32),

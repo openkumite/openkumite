@@ -302,6 +302,7 @@ fn timer(f: &mut Fight) {
 fn win_scene(f: &mut Fight) {
     match f.win.0 {
         0 => {
+            // shortcut: the match's last round (the winner's +3 at [64E4E5]: 0x269264..) is not ported
             f.e4e4 = f.ed5c;
             (f.e4e1, f.e4f1) = (4, 8);
             f.win = (1, 0x3C0);
@@ -317,7 +318,7 @@ fn win_scene(f: &mut Fight) {
             }
             f.win.0 = 2;
         }
-        _ => {
+        2 => {
             // 0x269A38: the loop
             let w = usize::from(f.e4e4.min(1));
             if f.e336 == 0 && f.e4e4 != 2 {
@@ -330,12 +331,21 @@ fn win_scene(f: &mut Fight) {
                     f.sides[w].sc.e590 = 0;
                 }
             }
-            let ends = f.e336 == 1 && f.x2b40 == 0 && f.sides[w].b3b == 1 && f.e2e2 != 9;
-            f.win.1 -= 1;
-            if f.e543 != 1 && f.e4e4 != 2 && ends || f.win.1 == 0 {
-                // shortcut: 0x269CA4.. (the round's end) is not ported
+            let ends = f.e543 != 1 && f.e4e4 != 2 && f.e336 == 1 && f.x2b40 == 0 && f.sides[w].b3b == 1 && f.e2e2 != 9;
+            if !ends {
+                f.win.1 -= 1;
+            }
+            if ends || f.win.1 == 0 {
                 f.win.0 = 3;
             }
         }
+        3 => {
+            // 0x269CAC: the next round ([64E4CE] + 1, [64E4CD] = [64ED5D]) from scene 0. shortcut: the waits for the pads (0x2814C8)
+            // and the match's end ([sp + 4] 5, the modes 5 / 0xA) are not ported
+            f.e4ce = f.e4ce.wrapping_add(1);
+            f.e4cd = f.ed5d;
+            (f.ed14, f.win) = (0, (0, 0));
+        }
+        _ => {}
     }
 }
