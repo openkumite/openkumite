@@ -285,6 +285,8 @@ pub struct T4Fight {
     pub said: [(u32, usize); 8],
     /// ARCADE's CONTINUE? over the won match: the loser alone, held down in its lose move, the camera before it (PCSX2).
     pub show_loser: bool,
+    /// The 3D picture's width over its height as shown (the app's; TAG BRAWL's camera frames the four across it).
+    pub aspect: f32,
     /// A player against the CPU (STORY BATTLE, ARCADE, TIME ATTACK): the CPU's round reads YOU LOSE (PCSX2 t4eng11).
     pub solo: bool,
     /// The arena's wall quads (fight space, mm: [`kumite_sim::t4::Wall`]), each new fight's.
@@ -519,6 +521,7 @@ impl T4Fight {
             combo: Default::default(),
             said: [(0, 0); 8],
             show_loser: false,
+            aspect: 4.0 / 3.0,
             solo: false,
             walls: Arc::new([]),
             swing: Default::default(),
@@ -1735,8 +1738,7 @@ impl T4Fight {
     /// by r = rise / 60: the eye 1.2 r m up, the aim 9 r mm down, the eye put back at its distance (0x218B8C).
     pub fn camera(&self) -> (Vec3, Vec3, Option<f32>) {
         if let Some(b) = &self.brawl {
-            let (e, t) = self.brawl_camera(b);
-            return (e, t, None);
+            return self.brawl_camera(b);
         }
         if let Some(f) = &self.force {
             return self.force_view(f);
