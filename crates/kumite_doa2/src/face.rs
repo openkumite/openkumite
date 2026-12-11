@@ -273,6 +273,59 @@ fn parts(e: &mut Effect) {
     }
 }
 
+/// A costume's face targets (the pack's `<id>.face.json`): per face channel (0, 2) the target per expression slot (-1:
+/// none) and each target's moves of the model's vertices.
+#[derive(Debug, Default)]
+pub struct Targets {
+    channels: [(Vec<i16>, Vec<Vec<(usize, [f32; 3])>>); 2],
+}
+
+impl Targets {
+    /// From `<id>.face.json` (none, or not that shape: no targets).
+    pub fn from_json(v: &Value) -> Targets {
+        let mut t = Targets::default();
+        for c in v["channels"].as_array().into_iter().flatten() {
+            let at = match c["channel"].as_u64() {
+                Some(0) => 0,
+                Some(2) => 1,
+                _ => continue,
+            };
+            let slots = c["slots"].as_array().into_iter().flatten().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok()).unwrap_or(-1)).collect();
+            let moves = |m: &Value| -> Option<(usize, [f32; 3])> {
+                let n = |k: usize| Some(m.get(k)?.as_f64()? as f32);
+                Some((usize::try_from(m.get(0)?.as_u64()?).ok()?, [n(1)?, n(2)?, n(3)?]))
+            };
+            let targets = c["targets"].as_array().into_iter().flatten().map(|t| t.as_array().into_iter().flatten().filter_map(moves).collect()).collect();
+            t.channels[at] = (slots, targets);
+        }
+        t
+    }
+
+    /// The vertices these targets move.
+    pub fn moved(&self) -> impl Iterator<Item = usize> + '_ {
+        self.channels.iter().flat_map(|c| c.1.iter().flatten().map(|m| m.0))
+    }
+
+    /// 0x236880 (0x238EC0 / 0x239588 the weights): the model's vertices `pos` (at rest) moved by each slot's target
+    /// times the slot's weight in `faces` (clamped to 0..1; slot 0, the rest, moves none).
+    pub fn apply(&self, faces: &[Morph; 2], pos: &mut [[f32; 3]]) {
+        for ((slots, targets), m) in self.channels.iter().zip(faces) {
+            for (slot, &w) in m.weights.iter().enumerate().skip(1) {
+                let w = w.clamp(0.0, 1.0);
+                let Some(t) = slots.get(slot).and_then(|&t| usize::try_from(t).ok()).and_then(|t| targets.get(t)) else { continue };
+                if w == 0.0 {
+                    continue;
+                }
+                for &(v, d) in t {
+                    if let Some(p) = pos.get_mut(v) {
+                        (0..3).for_each(|i| p[i] += w * d[i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One frame of the voice task.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     set_up(f);
@@ -342,5 +395,21 @@ fn set_up(f: &mut Fight) {
             s.face = 0;
             f.faces[p] = Default::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_move_by_clamped_weights_and_rest_moves_none() {
+        let v = serde_json::json!({"channels": [{"channel": 2, "slots": [0, 1, -1], "targets": [[[0, 1.0, 0.0, 0.0]], [[1, 0.0, 2.0, 0.0]]]}]});
+        let t = Targets::from_json(&v);
+        let mut m = [Morph::default(); 2];
+        m[1].weights[1] = 1.5;
+        let mut pos = [[0.0; 3]; 2];
+        t.apply(&m, &mut pos);
+        assert_eq!(pos, [[0.0; 3], [0.0, 2.0, 0.0]]);
     }
 }
