@@ -118,6 +118,14 @@ fn our_frames_are_the_fixtures() {
             let p: [u16; 4] = serde_json::from_value(p.clone()).unwrap();
             step(&mut f, &s, p);
             assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's (DOA2_TRACE=its trace shows the fields)", k + 1);
+            // DOA2_STILL=DIR: every 60th frame our bones and camera as an ee dump line (DIR/NAME.jsonl; app --ee FILE:K)
+            if let Some(dir) = std::env::var_os("DOA2_STILL").filter(|_| (k + 1) % 60 == 0) {
+                let bones: Vec<Vec<Vec<f32>>> = f.sides.iter().map(|s| s.sk.bones.iter().map(|m| m.0.concat()).collect()).collect();
+                let cam = serde_json::json!({"eye": f.cam.e480, "tgt": f.cam.e490, "fov": f.cam.e4a0});
+                let line = serde_json::json!({"frame": k + 1, "cam": cam, "bones": bones}).to_string() + "\n";
+                let file = std::path::Path::new(&dir).join(format!("{name}.jsonl"));
+                std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap(), line.as_bytes()).unwrap();
+            }
         }
     }
 }
