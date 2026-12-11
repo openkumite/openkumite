@@ -453,15 +453,25 @@ impl T4Fight {
             }
             Phase::Result(w, n) => {
                 let won = w.filter(|&w| b.wins[w] >= self.rounds_to_win);
-                // the winners standing to their round moves where they stand
-                if n == 0 {
-                    for a in w.map(|w| b.members(w).collect::<Vec<_>>()).unwrap_or_default() {
-                        if !b.melee.standing(a) {
+                // the winners standing to their round moves where they stand, the others to theirs from the floor (as VS:
+                // the loser's lose move on the result's first frame, PCSX2; else nothing on screen moved for its 2.5 s)
+                if let (0, Some(w)) = (n, w) {
+                    for a in 0..b.teams.len() {
+                        let win = b.teams[a] == w;
+                        if win && !b.melee.standing(a) {
                             continue;
                         }
                         let (h, k) = half(a);
                         let f = if h == 0 { &mut *self } else { &mut b.mates };
-                        f.play(k, if won.is_some() { "win" } else { "round_win" });
+                        f.play(
+                            k,
+                            match (win, won.is_some()) {
+                                (true, true) => "win",
+                                (true, false) => "round_win",
+                                (false, true) => "lose",
+                                (false, false) => "round_lose",
+                            },
+                        );
                         f.shot = None;
                         b.melee.actors[a] = f.fight.p[k].clone();
                     }
@@ -630,7 +640,8 @@ mod tests {
     }
 
     /// `OK_T4_PACK`: each for themselves, slot 3 and then slot 4 the last one standing wins its round and the match
-    /// (rounds won by team, the phase holding a team past the fight's two sides) through its result to the win pose.
+    /// (rounds won by team, the phase holding a team past the fight's two sides) through its result to the win pose, the
+    /// others to their lose moves.
     #[test]
     fn slots_3_and_4_win_free_for_all() {
         let Some(p) = std::env::var_os("OK_T4_PACK") else {
@@ -661,6 +672,16 @@ mod tests {
             for i in 0..60 * 20 {
                 f.step_brawl([Pad::default(); 4]);
                 let _ = (f.camera(), f.visible(0), f.visible(1));
+                // (the losers to their lose moves from the floor on the result's first frame, as VS)
+                if f.phase == Phase::Result(Some(w), 1) {
+                    let b = f.brawl.as_ref().unwrap();
+                    for a in (0..4).filter(|&a| a != w) {
+                        let (h, k) = half(a);
+                        let data = if h == 0 { &f.data[k] } else { &b.mates.data[k] };
+                        let lose: Vec<u64> = data.rounds["lose"].as_array().unwrap().iter().filter_map(|o| o["chain"][0]["move"].as_u64()).collect();
+                        assert!(lose.contains(&u64::from(b.melee.actors[a].mv)), "slot {} loser {a}: move {} not one of {lose:?}", w + 1, b.melee.actors[a].mv);
+                    }
+                }
                 if f.match_won() && line.is_none() {
                     line = Some(i);
                 }

@@ -1018,6 +1018,23 @@ fn ghosted([lo, hi]: [glam::Vec3; 2], triangles: &[[glam::Vec3; 3]], eye: glam::
     fighters.iter().any(|&f| [0.2, 0.6, 1.5].iter().map(|&h| f + glam::Vec3::Y * h).any(|t| crosses(eye, t) && triangles.iter().any(|&tri| meets(eye, t, tri))))
 }
 
+/// Does one of `triangles`' faces turned up lie on the arena's collision `floor` (within 5 cm over or under it)?
+fn on_floor(triangles: &[[glam::Vec3; 3]], floor: &[[glam::Vec3; 3]]) -> bool {
+    triangles.iter().filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y > 0.8).any(|[a, b, c]| {
+        let p = (a + b + c) / 3.0;
+        floor.iter().any(|&[q, r, t]| {
+            // (p's barycentric place over the floor triangle, across xz)
+            let (e1, e2, d) = (r - q, t - q, p - q);
+            let det = e1.x * e2.z - e1.z * e2.x;
+            if det.abs() < 1e-9 {
+                return false;
+            }
+            let (u, v) = ((d.x * e2.z - d.z * e2.x) / det, (e1.x * d.z - e1.z * d.x) / det);
+            u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (q.y + u * e1.y + v * e2.y - p.y).abs() < 0.05
+        })
+    })
+}
+
 /// A mesh of a stage that moves: its place in the scene's `sky`.
 struct Moving {
     mesh: usize,
@@ -2099,14 +2116,18 @@ impl App {
                         if bounds[1].y - bounds[0].y < 0.3 {
                             continue;
                         }
+                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
+                        let triangles: Vec<[glam::Vec3; 3]> = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
+                        // (nor a floor: Mall's steps down to its lower floor went see-through under the fighters)
+                        if on_floor(&triangles, &st.floor) {
+                            continue;
+                        }
                         let vertices = conv(m);
                         let faded: Vec<StaticVertex> = vertices.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * GHOST], ..*v }).collect();
                         let gone = vec![StaticVertex { pos: [0.0; 3], ..vertices[0] }; vertices.len()];
                         let mut faint = r.sorted_mesh(&faded, &m.indices, tex[m.texture].clone()).blended(3).t4(true);
                         r.move_mesh(&mut faint, &gone);
                         scene.sky.push(faint);
-                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
-                        let triangles = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
                         scene.ghosts.push(Ghost { opaque: k, faint: scene.sky.len() - 1, vertices, faded, bounds, triangles, on: false });
                     }
                 }
@@ -12077,6 +12098,19 @@ fn run(data: std::path::PathBuf, root: std::path::PathBuf, args: Vec<String>) ->
 
 #[cfg(test)]
 mod tests {
+    /// A step's tread on the collision floor is a floor, a crate's top a metre over it is not.
+    #[test]
+    fn a_face_on_the_collision_floor_is_a_floor() {
+        use glam::Vec3;
+        let floor = [[Vec3::new(-5.0, -0.8, -5.0), Vec3::new(5.0, -0.8, 5.0), Vec3::new(5.0, -0.8, -5.0)]];
+        let tread = |y: f32| [Vec3::new(1.0, y, 0.0), Vec3::new(2.0, y, 1.0), Vec3::new(2.0, y, 0.0)];
+        assert!(super::on_floor(&[tread(-0.79)], &floor));
+        assert!(!super::on_floor(&[tread(0.2)], &floor));
+        // (a face turned down there is no floor)
+        let [a, b, c] = tread(-0.8);
+        assert!(!super::on_floor(&[[a, c, b]], &floor));
+    }
+
     /// #416: the attract demo brings the extra fighters (Tekken 2's) too, after the original's list.
     #[test]
     fn the_demo_fights_bring_the_extra_fighters() {
