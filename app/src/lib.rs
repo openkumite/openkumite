@@ -1031,8 +1031,8 @@ enum MovingKind {
     Frames { textures: Vec<Arc<kumite_render::Texture>>, step: u32 },
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
     /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
-    /// `part`: a fading node's layer (the mesh's `fade`: 1 its opaque one, 2 that one's blended copy, 0 a blended one).
-    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], part: Option<u8> },
+    /// `fade`: a fading node's fades and layer (the mesh's: 1 its opaque one, 2 that one's blended copy, 0 a blended one).
+    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(kumite_assets::Fade, u8)> },
     /// A still Tekken 4 node's layer faded by the eye and the fighters (`kumite_assets::Mesh::fade`: its part, 0
     /// blended, 1 opaque, 2 the opaque one's blended copy), its vertices sent again only when its fade changes
     /// (`shown`); `eased`: the node's +0x74 as of the last step before this one and as of this one, with their steps
@@ -1136,7 +1136,8 @@ impl Scene {
                         mesh.set_texture(t.clone());
                     }
                 }
-                MovingKind::Track { vertices, chain, place, scroll, part } => {
+                MovingKind::Track { vertices, chain, place, scroll, fade } => {
+                    let part = fade.map(|f| f.1);
                     // (an arcade stage's helicopter, `ko_flight_K`: neither drawn nor moved until the round is over
                     // (0x801E2A2C), then the way K picked when the round started, from its first key, held on its last)
                     let way = chain.first().and_then(|j| j.name.strip_prefix("ko_flight_")).and_then(|k| k.parse::<u64>().ok());
@@ -1157,7 +1158,8 @@ impl Scene {
                     // (Jungle's and Beach's sliding tiles, from their rest: hidden ones start 1 km down); a flying
                     // one's (Building's helicopters' beams) by its z now, as 0x181108 takes it from the node's matrix)
                     let flying = chain.iter().any(|j| !j.translations.is_empty() || !j.rotations.is_empty());
-                    let node = chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
+                    // (a still node's sliding layer, no chain, by its own: TEKKEN FORCE stage 1's machine ghosted, PCSX2 t4force3 #19b)
+                    let node = chain.last().and_then(|j| j.fade).or(fade.map(|f| f.0)).map_or(1.0, |f| {
                         let rest = chain.iter().fold(*place, |r, j| r * over.get(&j.name).copied().unwrap_or_else(|| glam::Mat4::from_scale_rotation_translation(j.rest.2, j.rest.1, j.rest.0)));
                         let moved = m * rest.inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
@@ -1165,7 +1167,7 @@ impl Scene {
                     });
                     // (a node its fades gave 0 is not drawn, 0x181DC4; while under 1 its opaque layer gives way to its blended
                     // copy, as a still node's: TEKKEN FORCE stage 2's far trees turned to the eye, 0x180EF0)
-                    if node == 0.0 || matches!((*part, node < 1.0), (Some(1), true) | (Some(2), false)) {
+                    if node == 0.0 || matches!((part, node < 1.0), (Some(1), true) | (Some(2), false)) {
                         r.move_mesh(mesh, &vertices.iter().map(|v| StaticVertex { pos: [0.0; 3], ..*v }).collect::<Vec<_>>());
                         continue;
                     }
@@ -1175,7 +1177,7 @@ impl Scene {
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| {
                             let p = glam::Vec3::from(v.pos);
-                            let color = if *part == Some(2) { [v.color[0], v.color[1], v.color[2], v.color[3] * k] } else { v.color.map(|c| c * k) };
+                            let color = if part == Some(2) { [v.color[0], v.color[1], v.color[2], v.color[3] * k] } else { v.color.map(|c| c * k) };
                             StaticVertex { pos: m.transform_point3(p + shear * p.y).to_array(), color, uv: [v.uv[0] + slid[0], v.uv[1] + slid[1]], ..*v }
                         })
                         .collect();
@@ -2122,7 +2124,7 @@ impl App {
                             let o = place(glam::Vec3::ZERO);
                             let place = glam::Mat4::from_cols((place(glam::Vec3::X) - o).extend(0.0), (place(glam::Vec3::Y) - o).extend(0.0), (place(glam::Vec3::Z) - o).extend(0.0), o.extend(1.0));
                             let vertices = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-                            MovingKind::Track { vertices, chain, place, scroll: m.scroll, part: m.fade.map(|f| f.1) }
+                            MovingKind::Track { vertices, chain, place, scroll: m.scroll, fade: m.fade }
                         }
                     };
                     Some(Moving { mesh, kind })
