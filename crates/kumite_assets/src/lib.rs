@@ -993,7 +993,10 @@ impl Joint {
             let (s, _, t) = local.to_scale_rotation_translation();
             let (to, ahead) = (eye - (m * local).w_axis.truncate(), m.transform_vector3(Vec3::Z));
             let turn = to.x.atan2(to.z) - ahead.x.atan2(ahead.z);
-            m * Mat4::from_scale_rotation_translation(s, Quat::from_rotation_y(turn), t)
+            // (a Tekken 4 node of flag 0x2000, 0x180EF0: its x and z rows the eye's direction over its whole length,
+            // so narrower as the eye looks up or down at it)
+            let k = if j.fade.is_some_and(|f| f.flags & 0x2000 != 0) { Vec3::new(to.x, 0.0, to.z).length() / to.length().max(1e-6) } else { 1.0 };
+            m * Mat4::from_scale_rotation_translation(s * Vec3::new(k, 1.0, k), Quat::from_rotation_y(turn), t)
         })
     }
 }
