@@ -671,15 +671,16 @@ pub struct Match {
     pub stage: u8,
     pub seed: u32,
     pub blink: [i32; 2],
+    /// the sides the CPU plays (+0 0)
+    pub cpu: [bool; 2],
 }
 
 /// A VS match's first frame (the fight scene's first input, [64E4E1] 5) from its choices: per fighter its load
 /// (0x295618: the limbs' lengths 0x2956A0 from the character's bone offsets), the scene's set up (0x265BCC..) and the
 /// camera's (0x21C558).
 pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
-    let mut f = Fight::default();
     // the match's set up 0x274D20: the CPUs' foe rings empty at their first reset
-    f.e340 = [1, 1];
+    let mut f = Fight { e340: [1, 1], ..Default::default() };
     for p in 0..2 {
         let s = &mut f.sides[p];
         (s.chr, s.b2) = (m.chr[p], m.costume[p]);
@@ -718,6 +719,18 @@ pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
     // mode 1 asked again, no win view
     f.cam.request(1, None);
     f.cam.x2a84 = 0xFF;
+    // the CPUs at the options' NORMAL ([64E520] 1; VS: [64E4D5] = 0x4F05D8[6 x [64E520] + [64E4CC]] = 1); one human
+    // against the CPU: [64E4E0] 0 (0x2829A8, before the first frame). Both CPU (our WATCH): [64E4E0] stays 1 (the
+    // game's 0x282E68 would make it 4, a demo whose rounds never end)
+    if m.cpu != [false; 2] {
+        for (s, &cpu) in f.sides.iter_mut().zip(&m.cpu) {
+            s.b0 = u8::from(!cpu);
+        }
+        (f.e520, f.e4d5) = (1, 1);
+        if m.cpu != [true; 2] {
+            f.e4e0 = 0;
+        }
+    }
     f
 }
 

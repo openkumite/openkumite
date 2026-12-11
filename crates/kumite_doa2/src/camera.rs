@@ -1786,7 +1786,7 @@ fn throw_mode(f: &mut Fight, c: &Common, g: &Ground) {
         k.request(1, None);
         k.x7cf = 1;
     }
-    k.cur.dist = k.cur.dist.min(12.0).max(2.5);
+    k.cur.dist = k.cur.dist.clamp(2.5, 12.0);
 }
 
 /// 0x21DAA8: character `chr`'s record for action `action` in its list [0x440DD0 + 4 chr] (0x30 bytes, ended by

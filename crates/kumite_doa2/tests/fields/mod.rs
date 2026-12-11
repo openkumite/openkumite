@@ -429,7 +429,9 @@ impl Ram {
 /// The script tables of this trace's bins ((the player whose bin, or 2: common), address): the players' at their
 /// bin + 0x54 (player 0's bin in slot 0 at 0xB40000, player 1's in slot 1 at 0xEA8000), bin/anime_cm.bin's at 0xB30008.
 pub fn tables(r: &Ram) -> [(u8, u32); 3] {
-    [(0, r.u32(0xB4_0054)), (1, r.u32(0xEA_8054)), (2, 0xB3_0008)]
+    // (unit traces without the bins' heads: Kasumi's and Ayane's, as in ee/vs.bin)
+    let at = |a: u32, kasumi_ayane: u32| Some(r.u32(a)).filter(|&t| t != 0).unwrap_or(kasumi_ayane);
+    [(0, at(0xB4_0054, 0xB4_6AC8)), (1, at(0xEA_8054, 0xEA_EF88)), (2, 0xB3_0008)]
 }
 
 /// The fighters' gameplay files by the game's character id (0x48C311 + 0x68 p).
@@ -578,7 +580,7 @@ pub fn camera(r: &Ram) -> Camera {
     let v4 = |o: u32| [f(o), f(o + 4), f(o + 8), f(o + 12)];
     let mat = |o: u32| Mat([0, 0x10, 0x20, 0x30].map(|i| v4(o + i)));
     let view = |o: u32| View { eye: v3(o), target: v3(o + 0x10), pitch: w(o + 0x20) as i32, yaw: w(o + 0x24) as i32, x28: w(o + 0x28) as i32, dist: f(o + 0x2C), fov: f(o + 0x30), roll: f(o + 0x34) };
-    let off = |p: u32| if p >= K && p < K + 0x860 { p - K } else { p };
+    let off = |p: u32| if (K..K + 0x860).contains(&p) { p - K } else { p };
     let track = |o: u32| Track {
         start: v4(o),
         mid: [v4(o + 0x10), v4(o + 0x20)],

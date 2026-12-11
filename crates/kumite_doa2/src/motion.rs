@@ -26,8 +26,7 @@ pub fn prep(f: &mut Fight, c: &Common) {
 /// and the replay ring (0x29B430). shortcut: 0x23F550 (0x4898F0) and [48B0F0] (by [64E4B8] / [64E4BC]) are not held.
 fn reset(f: &mut Fight, c: &Common) {
     f.f314 = 0;
-    for p in 0..2 {
-        let s = &mut f.sides[p];
+    for s in &mut f.sides {
         let height = c.head.get(usize::from(s.chr)).map_or(0.0, |h| h.k);
         (s.f0f0, s.f0e8) = (0, 0);
         let k = &mut s.sk;

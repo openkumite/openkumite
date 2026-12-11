@@ -2,10 +2,11 @@
 //! kumite_doa2::frame every 60th of a second (rounds, K.O., replay, win as the game runs them), drawn from the
 //! fight's own bones and camera, 16:9 (the game's vertical field of view kept: Hor+). In a window: the fighter and
 //! stage select, the fight, a minimal HUD (health, timer, rounds won). Headless (`--frames N` with `--shot F.png`,
-//! `--hash-log N` and / or `--video F.mp4`): matches one after another with both sides the dummy.
+//! `--hash-log N` and / or `--video F.mp4`): matches one after another, both sides the CPU.
 //! Sound (audio/sound.json): the sounds the move scripts ask for (the queue 0x531870, equal to the game's per frame),
 //! the announcer by the messages [64E4F1] / [64E4F3] the round sets, the VS music by the game's rotation.
-//! shortcut: no CPU (the opponent is a seeded random-pad dummy), no menus of the game's own, the sounds' pans
+//! The CPU (kumite_doa2::cpu, the game's own AI) at the options' NORMAL plays P2 (PLAY) or both sides (WATCH).
+//! shortcut: no menus of the game's own, the sounds' pans
 //! (0x2B0B18) and stage sounds (stage banks, danger zones) not played; upgrade: the game's AI code, menu.json.
 
 use anyhow::{Context, Result};
@@ -76,40 +77,6 @@ pub struct Pick {
 fn ps2(p: kumite_sim::input::Pad) -> u16 {
     let bit = |on: bool, b: u16| if on { b } else { 0 };
     bit(p.left, 0x8000) | bit(p.down, 0x4000) | bit(p.right, 0x2000) | bit(p.up, 0x1000) | [(1, 0x80), (2, 0x10), (4, 0x40), (8, 0x20)].iter().fold(0, |v, &(b, x)| v | bit(p.buttons & b != 0, x))
-}
-
-/// The opponent: runs of 1..8 frames of a random direction and button set, idle `idle` of the time (doa2core
-/// re/randpad.py's). Seeded, so a run is the same every time.
-pub struct Dummy {
-    rng: u32,
-    left: u32,
-    pad: u16,
-    idle: u32,
-}
-
-impl Dummy {
-    pub fn new(seed: u32, idle_percent: u32) -> Dummy {
-        Dummy { rng: seed | 1, left: 0, pad: 0, idle: idle_percent }
-    }
-
-    fn next(&mut self, n: u32) -> u32 {
-        // xorshift32
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 17;
-        self.rng ^= self.rng << 5;
-        self.rng % n
-    }
-
-    pub fn pad(&mut self) -> u16 {
-        const DIRS: [u16; 9] = [0, 0x1000, 0x4000, 0x8000, 0x2000, 0x9000, 0x3000, 0xC000, 0x6000];
-        const KEYS: [u16; 8] = [0, 0x80, 0x10, 0x20, 0x90, 0x30, 0xA0, 0x08];
-        if self.left == 0 {
-            self.left = 1 + self.next(8);
-            self.pad = if self.next(100) < self.idle { 0 } else { DIRS[self.next(9) as usize] | KEYS[self.next(8) as usize] };
-        }
-        self.left -= 1;
-        self.pad
-    }
 }
 
 /// The PS2's levels over OpenKumite's volumes (music 0.55, effects 0.9), measured in PCSX2 (doa2core RE.md M3): a
@@ -221,7 +188,7 @@ pub struct Bout {
 }
 
 impl Bout {
-    pub fn load(r: &Renderer, root: &Path, ch: &Choices, pick: Pick, seed: u32) -> Result<Bout> {
+    pub fn load(r: &Renderer, root: &Path, ch: &Choices, pick: Pick, seed: u32, cpu: [bool; 2]) -> Result<Bout> {
         let json = |name: &str| -> Result<Value> { serde_json::from_slice(&kumite_fs::read(&root.join(name))?).with_context(|| format!("{name}: not JSON")) };
         let index = json("motion/index.json")?;
         let mot = |name: &str| -> Result<kumite_doa2::mot::Mot> {
@@ -246,14 +213,33 @@ impl Bout {
         let number: u8 = stage.trim_start_matches("stage").parse().with_context(|| format!("{stage}: not a stage number"))?;
         let ids = [0, 1].map(|k| format!("{}{:02}", who[k].1, pick.costume[k]));
         let setup = kumite_doa2::setup(root, [&ids[0], &ids[1]], stage)?;
-        let m = kumite_doa2::round::Match { chr: who.map(|w| w.2), costume: pick.costume, stage: number, seed, blink: [54, 120] };
+        let m = kumite_doa2::round::Match { chr: who.map(|w| w.2), costume: pick.costume, stage: number, seed, blink: [54, 120], cpu };
         let f = kumite_doa2::round::start(&m, &c, &grounds[0]);
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, lit: [1; 9], light: Default::default(), lights: None, names: who.map(|w| w.3), sounds: Sounds::load(root), said: (0xFF, 0xFF) })
+        Ok(Bout {
+            d,
+            c,
+            grounds,
+            f,
+            before: [0; 2],
+            chars,
+            chains,
+            chains_on: false,
+            bodies,
+            scenery,
+            clock,
+            drawn: 0,
+            lit: [1; 9],
+            light: Default::default(),
+            lights: None,
+            names: who.map(|w| w.3),
+            sounds: Sounds::load(root),
+            said: (0xFF, 0xFF),
+        })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -375,16 +361,11 @@ impl Bout {
     }
 }
 
-/// The dummy's seed of a side of match `n`.
-fn dummy_seed(n: u32, side: u32) -> u32 {
-    (n.wrapping_mul(0x9E37_79B1) ^ (side + 1).wrapping_mul(0x85EB_CA6B)) | 1
-}
-
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
-/// Headless: `--frames N` (default 600) of matches with both sides the dummy (`--p1 kas00 --p2 aya00 --stage
+/// Headless: `--frames N` (default 600) of matches with both sides the CPU (`--p1 kas00 --p2 aya00 --stage
 /// stage09` the first; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
 /// the last frame, `--hash-log N` the fight's hash every N frames, `--video F.mp4` every frame (60 a second, no
 /// sound), `--seed S` the first match's random seed.
@@ -409,16 +390,15 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let mut audio = video.is_some().then(crate::audio::Audio::capture);
     let (mut n, mut step) = (0u32, 0u64);
     while step < frames {
-        let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n))?;
+        let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n), [true; 2])?;
         log::info!("DOA2 match {}: {} vs {} on {}", n + 1, bout.names[0], bout.names[1], ch.stages[pick.stage]);
-        let mut dummies = [Dummy::new(dummy_seed(n, 0), 20), Dummy::new(dummy_seed(n, 1), 40)];
         if let Some(a) = audio.as_mut() {
             a.music(bout.music(n).as_ref());
         }
         // (a second after the match's end, the next)
         let mut after = 0;
         while step < frames && after < 60 {
-            bout.step([dummies[0].pad(), dummies[1].pad()]);
+            bout.step([0, 0]);
             let heard = bout.heard();
             if let Some(a) = audio.as_mut() {
                 if let Some(c) = a.capture.as_mut() {
@@ -466,8 +446,8 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
 pub use window::Play;
 
 /// In a window: the select (P1's keys / pad: up / down a row, left / right its choice, START or a button: fight;
-/// Escape: the Game data screen), the fight (Escape: back to the select). P2: the dummy, or with `--vs` the second
-/// keyboard layout / pad.
+/// Escape: the Game data screen), the fight (Escape: back to the select). The MODE row: PLAY (P2 the CPU), VERSUS
+/// (P2 the second keyboard layout / pad; `--vs` starts there) or WATCH (both the CPU).
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod window {
     use super::*;
@@ -490,11 +470,11 @@ mod window {
         held: std::collections::HashSet<KeyCode>,
         choices: Option<Choices>,
         pick: Pick,
-        /// The select's row (P1 fighter, P1 costume, P2 fighter, P2 costume, stage).
+        /// The select's row (P1 fighter, P1 costume, P2 fighter, P2 costume, stage, mode).
         row: usize,
-        versus: bool,
+        /// 0 PLAY, 1 VERSUS, 2 WATCH
+        mode: usize,
         bout: Option<Bout>,
-        dummy: Dummy,
         /// Frames since the start (the match's seed: how long the select took, as the game's is).
         frames: u32,
         clock: web_time::Instant,
@@ -525,9 +505,8 @@ mod window {
                 choices: choices.ok(),
                 pick: Pick { fighter: [0, 1], costume: [0, 0], stage: 9 },
                 row: 0,
-                versus: args.iter().any(|a| a == "--vs"),
+                mode: usize::from(args.iter().any(|a| a == "--vs")),
                 bout: None,
-                dummy: Dummy::new(1, 40),
                 frames: 0,
                 clock: web_time::Instant::now(),
                 steps: 0,
@@ -555,13 +534,13 @@ mod window {
         fn fight(&mut self) {
             let (Some(r), Some(ch)) = (self.renderer.as_ref(), self.choices.as_ref()) else { return };
             let seed = self.frames.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
-            match Bout::load(r, &self.root, ch, self.pick, seed) {
+            match Bout::load(r, &self.root, ch, self.pick, seed, [self.mode == 2, self.mode != 1]) {
                 Ok(b) => {
                     if let Some(a) = self.audio.as_mut() {
                         a.music(b.music(self.matches).as_ref());
                     }
                     self.matches += 1;
-                    (self.bout, self.message, self.dummy) = (Some(b), None, Dummy::new(seed, 40));
+                    (self.bout, self.message) = (Some(b), None);
                     (self.clock, self.steps) = (web_time::Instant::now(), 0);
                 }
                 Err(e) => self.message = Some(format!("The fight did not start: {e:#}")),
@@ -572,8 +551,8 @@ mod window {
             let Some(ch) = self.choices.as_ref() else { return };
             let turn = |v: usize, n: usize, by: isize| (v as isize + by).rem_euclid(n.max(1) as isize) as usize;
             match key {
-                Key::Up => self.row = turn(self.row, 5, -1),
-                Key::Down => self.row = turn(self.row, 5, 1),
+                Key::Up => self.row = turn(self.row, 6, -1),
+                Key::Down => self.row = turn(self.row, 6, 1),
                 Key::Left | Key::Right => {
                     let by = if key == Key::Left { -1 } else { 1 };
                     let side = usize::from(matches!(self.row, 2 | 3));
@@ -587,7 +566,8 @@ mod window {
                             let at = have.iter().position(|&c| c == self.pick.costume[side]).unwrap_or(0);
                             self.pick.costume[side] = have.get(turn(at, have.len(), by)).copied().unwrap_or(0);
                         }
-                        _ => self.pick.stage = turn(self.pick.stage, ch.stages.len(), by),
+                        4 => self.pick.stage = turn(self.pick.stage, ch.stages.len(), by),
+                        _ => self.mode = turn(self.mode, 3, by),
                     }
                 }
                 Key::Start | Key::Button(_) => self.fight(),
@@ -604,13 +584,15 @@ mod window {
             let font = |s: f32| egui::FontId::proportional(s * u);
             let c = rect.center().x;
             p.text(egui::pos2(c, 70.0 * u), egui::Align2::CENTER_CENTER, "DEAD OR ALIVE 2 HARDCORE (ALPHA)", font(40.0), egui::Color32::from_rgb(242, 193, 78));
-            let p2 = if self.versus { "P2" } else { "P2 (DUMMY)" };
+            let p2 = if self.mode == 1 { "P2" } else { "P2 (CPU)" };
+            let p1 = if self.mode == 2 { "P1 (CPU)" } else { "P1" };
             let rows = [
-                ("P1", ROSTER[self.pick.fighter[0]].3.to_string()),
+                (p1, ROSTER[self.pick.fighter[0]].3.to_string()),
                 ("P1 COSTUME", (self.pick.costume[0] + 1).to_string()),
                 (p2, ROSTER[self.pick.fighter[1]].3.to_string()),
                 ("P2 COSTUME", (self.pick.costume[1] + 1).to_string()),
                 ("STAGE", ch.stages.get(self.pick.stage).map_or(String::new(), |s| s.to_uppercase())),
+                ("MODE", ["PLAY", "VERSUS", "WATCH"][self.mode].to_string()),
             ];
             for (k, (label, value)) in rows.iter().enumerate() {
                 let y = (180.0 + 70.0 * k as f32) * u;
@@ -636,11 +618,12 @@ mod window {
             }
             if self.bout.is_some() {
                 while self.steps < due {
-                    let keys = self.controls.keyboard_pads(self.versus, |k| self.held.contains(&k));
+                    let keys = self.controls.keyboard_pads(self.mode == 1, |k| self.held.contains(&k));
                     let pads = self.gamepads.pads4(&self.controls);
                     let side = |p: usize| ps2(pads[p].map_or(keys[p], |g| crate::controls::merge(g, keys[p])));
-                    let p2 = if self.versus { side(1) } else { self.dummy.pad() };
-                    let p1 = side(0);
+                    // (the CPU's side: no pad, as in ee's traces)
+                    let p2 = if self.mode == 1 { side(1) } else { 0 };
+                    let p1 = if self.mode == 2 { 0 } else { side(0) };
                     if let Some(b) = self.bout.as_mut() {
                         b.step([p1, p2]);
                         let heard = b.heard();
@@ -774,8 +757,5 @@ mod tests {
         let p = kumite_sim::input::Pad { left: true, up: true, buttons: 1 | 8, ..Default::default() };
         // left + up, square (FREE) + circle (K)
         assert_eq!(ps2(p), 0x8000 | 0x1000 | 0x80 | 0x20);
-        let mut a = Dummy::new(7, 40);
-        let mut b = Dummy::new(7, 40);
-        assert!((0..500).all(|_| a.pad() == b.pad()));
     }
 }

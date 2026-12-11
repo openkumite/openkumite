@@ -846,7 +846,7 @@ impl Ac<'_> {
         if s.b54 == 1 {
             // a K.O.'s fall (or [64E5A9]): turned along the way from the chest (0x48F2F0) and down by [64E5A9] / +0x35
             if self.f.e5a9 != 0 || s.b22 >= s.health {
-                let yaw = self.from_chest(p);
+                let yaw = self.turn_from_chest(p);
                 if s.b5b & 0x80 != 0 && s.b22 < s.health {
                     self.wake(p);
                 } else {
@@ -868,7 +868,7 @@ impl Ac<'_> {
             let b5b = if kept(s.was2.b2c) || (s.was2.b2c != s.was.b2c && kept(s.was.b2c)) || s.b22 >= s.health { 0 } else { s.b5b };
             self.me(p).b5b = b5b;
             if b5b & 0x80 != 0 {
-                self.from_chest(p);
+                self.turn_from_chest(p);
                 self.wake(p);
             }
         }
@@ -915,7 +915,7 @@ impl Ac<'_> {
     }
 
     /// 0x2CA59C / 0x2CA7C0: +0x14 / +0x1C turned along the way from the chest (0x48F2F0) to `p` (back to it with +0x35).
-    fn from_chest(&mut self, p: usize) -> u32 {
+    fn turn_from_chest(&mut self, p: usize) -> u32 {
         let s = self.s(p);
         let c = s.sk.joints[1];
         let (dz, dx) = if s.b35 == 0 { (s.pos[2] - c[2], s.pos[0] - c[0]) } else { (c[2] - s.pos[2], c[0] - s.pos[0]) };
@@ -1096,7 +1096,6 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         _ => {}
     }
     if a.f.x2eb3 == 2 {
-        drop(a);
         Ac { f: &mut *f, d, c }.places();
         Ac { f: &mut *f, d, c }.face_foes();
         Ac { f: &mut *f, d, c }.take_damage();

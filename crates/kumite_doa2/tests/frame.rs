@@ -234,7 +234,7 @@ fn a_match_starts_from_its_choices() {
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
-    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 9, seed: 0xE3FB_C9E7, blink: [54, 120] };
+    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 9, seed: 0xE3FB_C9E7, blink: [54, 120], cpu: [false; 2] };
     let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
     let run = |f: &mut kumite_doa2::commands::Fight, name: &str, from: usize| {
         let mut vs = None;

@@ -982,11 +982,7 @@ impl Ai<'_> {
                     let k = if self.f.rand() & 1 != 0 { 0x1E } else { 0x1F };
                     self.pick(k);
                 }
-                12 | 15 => {
-                    if self.chance(self.param(6)) && me.chr != 0xD && me.chr != 7 {
-                        self.f.action = 0x12;
-                    }
-                }
+                12 | 15 if self.chance(self.param(6)) && me.chr != 0xD && me.chr != 7 => self.f.action = 0x12,
                 _ => {}
             }
         } else if self.chance(self.param(6)) {
@@ -1073,11 +1069,9 @@ impl Ai<'_> {
         }
         // the foe low on health: actions 0x86 / 0x89 are dropped unless the foe is in state 5 with +0x34 1, +0x39 not 2
         let foe = self.foe();
-        if foe.health < 0x15 && (self.f.action == 0x86 || self.f.action == 0x89) {
-            if !(foe.state == 5 && foe.b34 == 1 && foe.b39 != 2) {
-                self.f.action = NONE;
-                self.r().0[6] = 0;
-            }
+        if foe.health < 0x15 && (self.f.action == 0x86 || self.f.action == 0x89) && !(foe.state == 5 && foe.b34 == 1 && foe.b39 != 2) {
+            self.f.action = NONE;
+            self.r().0[6] = 0;
         }
         if self.f.action != NONE {
             let a = self.f.action;
@@ -1713,9 +1707,7 @@ impl Ai<'_> {
             if !ai.wall_at(me.b14, dist) && ai.farther(far) {
                 return;
             }
-            if ai.farther(near) {
-                ai.aside();
-            } else if keep_far && level5 && ai.farther(1.0) && ai.f.rand() & 1 != 0 {
+            if ai.farther(near) || keep_far && level5 && ai.farther(1.0) && ai.f.rand() & 1 != 0 {
                 ai.aside();
             } else {
                 ai.f.action = NONE;
@@ -1751,7 +1743,7 @@ impl Ai<'_> {
                     self.f.action = NONE;
                 }
             }
-            0x20 | 0x21 | 0x23 | 0x1F | 0x22 | 0x24 => {
+            0x1F..=0x24 => {
                 let turn = (me.b3a != 0) == matches!(a, 0x20 | 0x21 | 0x23);
                 if self.wall_at(side_way(turn), 1.0) {
                     self.f.action = NONE;
@@ -1775,11 +1767,9 @@ impl Ai<'_> {
                 self.r().0[0x16] = 0;
                 self.me().next = NONE;
                 let mut gone = false;
-                if (7..13).contains(&s.gd30) || s.gd30 == 15 {
-                    if self.rec().0[0x18] == 1 && self.chance(self.param(8)) {
-                        self.r().0[0x17] = 1;
-                        gone = true;
-                    }
+                if ((7..13).contains(&s.gd30) || s.gd30 == 15) && self.rec().0[0x18] == 1 && self.chance(self.param(8)) {
+                    self.r().0[0x17] = 1;
+                    gone = true;
                 }
                 if !gone && (2..4).contains(&s.gd30) && self.rec().0[0x1F] == 0 {
                     let d = match self.rec().0[0x1E] {

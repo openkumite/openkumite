@@ -2,6 +2,9 @@
 //! ok_doa2_converter writes (kind [`KIND`], its `src/pack.rs`). Pure: no drawing, no sound, no clock.
 //! So far the pack and a fight's setup; the rules come with the fight data (the work's PLAN.md phases 3-5).
 
+// the game's float compares are false on NaN; they are kept as written
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 pub mod action;
 pub mod camera;
 pub mod chains;
@@ -100,8 +103,8 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     if f.e4e1 != 3 {
         action::walls(f, d, c, g);
     }
-    for p in 0..2 {
-        skeleton::shapes(f, d[p], p);
+    for (p, d) in d.into_iter().enumerate() {
+        skeleton::shapes(f, d, p);
     }
     motion::task_end(f, c);
     skeleton::contacts(f);

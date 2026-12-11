@@ -159,7 +159,7 @@ impl Ac<'_> {
     fn hold_answer(&mut self, p: usize) -> u16 {
         let q = p ^ 1;
         let (me, foe) = (self.s(p), self.s(q));
-        if me.state != 5 || !(2..=3).contains(&foe.state) || foe.b49 != 1 || (self.from_behind(p) && !self.test(q, 2)) {
+        if me.state != 5 || !(2..=3).contains(&foe.state) || foe.b49 != 1 || (self.hit_from_behind(p) && !self.test(q, 2)) {
             return NONE;
         }
         let hold_of = |k: u8| self.bin(q).attacks.get(usize::from(k)).map_or(NONE, |r| r.hold as u16);
@@ -252,7 +252,7 @@ impl Ac<'_> {
         (self.me(p).b14, self.me(q).b14) = (yaw, yaw);
         let s = self.me(p);
         (s.b5e, s.b5f, s.b5d) = (0, 1, 1);
-        let k = u8::from(self.from_behind(q));
+        let k = u8::from(self.hit_from_behind(q));
         self.throw_place(p, k);
         self.me(q).b5b = 0;
         self.f.x2eb2 = 1;
@@ -1243,7 +1243,7 @@ impl Ac<'_> {
             return false;
         }
         let at = self.attack(q);
-        let back = self.from_behind(v);
+        let back = self.hit_from_behind(v);
         let a = self.s(q);
         let m = self.me(q);
         (m.fae0, m.faa8, m.fab0, m.fab8) = (at, a.action, a.sc.e440 as u8, a.b18 as u16);
@@ -1376,7 +1376,7 @@ impl Ac<'_> {
     }
 
     /// 0x2C0578: `v` hit from behind (0x2BED70 kind 0 in neutral without [64FC60], else kind 1).
-    fn from_behind(&mut self, v: usize) -> bool {
+    fn hit_from_behind(&mut self, v: usize) -> bool {
         let s = self.s(v);
         let yaw = s.b1c.wrapping_sub(self.s(v ^ 1).b18).wrapping_add(0x8000);
         self.bedc0(v, yaw, u8::from(!(s.state == 0 && s.fc60 == 0)))
@@ -1426,7 +1426,7 @@ impl Ac<'_> {
         if st == 0xD && (0xC3..=0xC5).contains(&s.action) || self.neutral_guard(v) {
             return 1;
         }
-        if self.from_behind(v) {
+        if self.hit_from_behind(v) {
             return 4;
         }
         u8::from(st == 1 && (0x39..=0x3F).contains(&s.action))
