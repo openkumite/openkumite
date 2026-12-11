@@ -522,6 +522,16 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
                 }
             }
         }
+        // 0x31DB68's end (0x31EADC). shortcut: its draws and the values at the stage's load are not ported
+        5 => {
+            if f.s5[0] == f.s5[1].wrapping_add(0x78).wrapping_mul(2) {
+                f.s5[0] = 0;
+                f.s5[1] = (f.rng_f() * 3.0 * 60.0) as u32;
+            }
+            if f.e452 == 0 {
+                f.s5[0] = f.s5[0].wrapping_add(1);
+            }
+        }
         24 => twenty_four(f),
         31 => thirty_one(f),
         // 0x321FC8's 0x323CF8 (with [64E4DF], even paused): two floats for its draws. shortcut: its skip in replays
