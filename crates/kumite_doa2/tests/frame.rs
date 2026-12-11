@@ -77,6 +77,8 @@ fn our_frames_are_the_games() {
     let mut f = fields::all(&ram, s.3);
     let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
     f.replay.ring = fields::replay_ring(&ram);
+    // the HUD task runs each frame (its small texts count down the records); its own state from the phase
+    let mut hud = kumite_doa2::hud::Hud { was: f.e4e1, ..Default::default() };
     let start = ram.0.clone();
     let mut fixture = (Vec::new(), Vec::new());
     let mut k = 0;
@@ -86,10 +88,11 @@ fn our_frames_are_the_games() {
         }
         let parts_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("487f80")));
         let gust_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("668fc0")));
+        let msgs_traced = t["ranges"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|r| r.starts_with("669c08")));
         for (j, u) in t["units"].as_array().unwrap().iter().enumerate().skip(usize::from(i == 0)) {
             k += 1;
             let p = pads(&ram);
-            step(&mut f, &s, p);
+            step_hud(&mut f, &s, p, Some(&mut hud));
             if j == 0 {
                 // a later file's first unit is whole (its zeros left out)
                 ram = fields::Ram(Default::default());
@@ -103,9 +106,11 @@ fn our_frames_are_the_games() {
                     w.parts = e.parts;
                 }
             }
-            // the HUD's text records (0x669C08..) and the physics records (0x447530 + 0x5D00 side ..) are not traced:
-            // ours stands in
-            want.msgs = f.msgs;
+            if !msgs_traced {
+                // traces before re/frame.py kept 0x669C08.. lack the HUD's text records: ours stands in
+                want.msgs = f.msgs;
+            }
+            // the physics records (0x447530 + 0x5D00 side ..) are not traced: ours stands in
             for (w, o) in want.sides.iter_mut().zip(&f.sides) {
                 w.wing = o.wing;
             }

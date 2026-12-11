@@ -536,6 +536,18 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     s.splash = std::array::from_fn(|i| (r.u16(0x5E2844 + 0x30 * i as u32), sh(0x5E2846 + 0x30 * i as u32)));
     (f.x081d, f.x081e, f.x2da8) = (r.u8(0x65081D), r.u8(0x65081E), r.u8(0x652DA8));
     f.x329c = r.u16(0x65329C);
+    // the HUD's text records (hud::Msgs; words)
+    let (m, w) = (&mut f.msgs, |a: u32| r.u32(a) as i32);
+    for p in 0..2u32 {
+        let i = p as usize;
+        m.was[i] = r.u8(0x64DDA8 + p);
+        m.rows[i] = std::array::from_fn(|k| r.u32(0x669C08 + 0x24 * p + 4 * k as u32) as u8);
+        let c = 0x669C50 + 0x10 * p;
+        m.combo[i] = (w(c), r.u32(c + 4) as u8, w(c + 8), w(c + 12));
+        (m.critical[i], m.close[i], m.hold[i]) = ((w(0x669C70 + 8 * p), w(0x669C74 + 8 * p)), (w(0x669C80 + 8 * p), w(0x669C84 + 8 * p)), (w(0x669CC0 + 8 * p), w(0x669CC4 + 8 * p)));
+        let (k, t) = (0x669C90 + 12 * p, 0x669CA8 + 12 * p);
+        (m.counter[i], m.chain[i]) = ((r.u32(k) as u8, w(k + 4), w(k + 8)), (r.u32(t) as u8, w(t + 4), w(t + 8)));
+    }
     if f.e2e0 == 0 {
         let fl = |a: u32| f32::from_bits(r.u32(a));
         let base = 0x1C6_0000;
