@@ -10,7 +10,7 @@ use serde_json::Value;
 mod fields;
 use fields::{fight, side};
 
-/// Callees not ported yet (the CPU, tag battles, Hitomi's and character 24's specials): calls that reach them are
+/// Callees not ported yet (the CPU, tag battles, Helena's and character 24's specials): calls that reach them are
 /// skipped.
 const UNPORTED: [&str; 5] = ["20e528", "20ed18", "212c88", "212d60", "203c48"];
 

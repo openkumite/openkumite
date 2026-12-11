@@ -30,12 +30,12 @@ const ROSTER: [(&str, &str, u8, &str); 14] = [
     ("karate", "kte", 3, "EIN"),
     ("ryu", "ryu", 4, "RYU HAYABUSA"),
     ("genfu", "gen", 6, "GEN FU"),
-    ("hika", "hik", 7, "HITOMI"),
-    ("bayman", "bay", 8, "BAYMAN"),
+    ("hika", "hik", 7, "HELENA"),
+    ("bayman", "bay", 24, "BAYMAN"),
     ("bass", "bas", 9, "BASS"),
     ("leifang", "lei", 12, "LEI FANG"),
     ("tengu", "tng", 17, "TENGU"),
-    ("sambo", "sam", 24, "LEON"),
+    ("sambo", "sam", 8, "LEON"),
 ];
 
 /// What the pack offers: each fighter's costumes (their numbers) and the stages (`stageNN`).
