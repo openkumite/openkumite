@@ -16,7 +16,7 @@ use kumite_doa2::chooser::{Common, Fighter};
 use kumite_doa2::commands::Fight;
 use kumite_doa2::ground::Ground;
 use kumite_game::sound::{Sound, Track};
-use kumite_render::{Camera, Renderer, SkinnedModel};
+use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel};
 use serde_json::Value;
 use std::path::Path;
 
@@ -170,7 +170,11 @@ pub struct Bout {
     /// The costumes' chains (cords, ponytails, ...), moved each frame as 0x22B538 does (None until the first).
     chains: [kumite_doa2::chains::Chains; 2],
     chains_on: bool,
-    bodies: [Vec<(bool, SkinnedModel)>; 2],
+    bodies: [Vec<(bool, SkinnedModel, Vec<u32>)>; 2],
+    /// The costumes' face targets (`<id>.face.json`; none in packs before them), the parts they move and the weights
+    /// they were last drawn with.
+    faces: [(kumite_doa2::face::Targets, Vec<usize>); 2],
+    faces_shown: [[[f32; 24]; 2]; 2],
     scenery: crate::doa2front::Scenery,
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
     clock: i32,
@@ -227,6 +231,13 @@ impl Bout {
         let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
+        let faces = [0, 1].map(|k| {
+            let v = kumite_fs::read(&setup.fighters[k].with_extension("face.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let t = kumite_doa2::face::Targets::from_json(&v.unwrap_or_default());
+            let moved: std::collections::BTreeSet<u32> = t.moved().filter_map(|v| u32::try_from(v).ok()).collect();
+            let parts = bodies[k].iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
+            (t, parts)
+        });
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
         let storm = kumite_doa2::stage::StormTables::from_json(&st["storm"]).unwrap_or_default();
@@ -244,6 +255,8 @@ impl Bout {
             chains,
             chains_on: false,
             bodies,
+            faces,
+            faces_shown: [[[0.0; 24]; 2]; 2],
             scenery,
             clock,
             intro: if number == 9 { kumite_doa2::stage::Intro::new(&data) } else { None },
@@ -319,8 +332,26 @@ impl Bout {
                 }
             }
             let skin = self.chars[k].skin_matrices(&nodes, Mat4::IDENTITY);
-            for (_, m) in &self.bodies[k] {
+            for (_, m, _) in &self.bodies[k] {
                 r.update_bones(m, &skin);
+            }
+            // the face's vertices moved by its weights when they change (0x238D70: the channel's +0x130)
+            let weights = self.f.faces[k].map(|m| m.weights);
+            let (targets, parts) = &self.faces[k];
+            if weights != self.faces_shown[k] && !parts.is_empty() {
+                self.faces_shown[k] = weights;
+                let mut pos: Vec<[f32; 3]> = self.chars[k].vertices.iter().map(|v| v.pos).collect();
+                targets.apply(&self.f.faces[k], &mut pos);
+                for (_, m, of) in parts.iter().filter_map(|&i| self.bodies[k].get(i)) {
+                    let v: Vec<SkinVertex> = of
+                        .iter()
+                        .filter_map(|&i| {
+                            let v = self.chars[k].vertices.get(i as usize)?;
+                            Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look })
+                        })
+                        .collect();
+                    r.update_vertices(m, 0, &v);
+                }
             }
         }
         let cam = &self.f.cam;
@@ -352,7 +383,7 @@ impl Bout {
         }
         let statics = self.scenery.shown(r, cam.e480);
         // both fighters' opaque parts before any blended one
-        let mut models: Vec<&(bool, SkinnedModel)> = self.bodies.iter().flatten().collect();
+        let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().flatten().collect();
         models.sort_by_key(|m| m.0);
         let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
         r.render_with(&camera, &[], &statics, &models, None, &[], overlay)?;

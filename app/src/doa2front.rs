@@ -15,15 +15,16 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
-/// A costume as drawn: one skinned model a picture (its primitives' vertices only), and whether it is blended.
-pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
+/// A costume as drawn: one skinned model a picture (its primitives' vertices only), whether it is blended, and its
+/// vertices' in the costume's.
+pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel, Vec<u32>)> {
     // (the costumes' texture coordinates run past 0..1: the face's, v from -0.8, wraps as the GS's REPEAT does)
     let tex: Vec<_> = ch.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     let mut models = Vec::new();
     for (k, &[picture, start, end]) in ch.parts.iter().enumerate() {
         let (Some(t), Some(used)) = (tex.get(picture), ch.indices.get(start..end)) else { continue };
         let mut at = std::collections::BTreeMap::new();
-        let mut vertices: Vec<SkinVertex> = Vec::new();
+        let (mut vertices, mut of): (Vec<SkinVertex>, Vec<u32>) = (Vec::new(), Vec::new());
         let indices: Vec<u32> = used
             .iter()
             .filter_map(|&i| {
@@ -31,6 +32,7 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
                 let v = SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look };
                 Some(*at.entry(i).or_insert_with(|| {
                     vertices.push(v);
+                    of.push(i);
                     vertices.len() as u32 - 1
                 }))
             })
@@ -41,7 +43,7 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
         if let Some(&l) = ch.part_lights.get(k) {
             r.set_model_doa2(&model, l);
         }
-        models.push((blended == 0, model));
+        models.push((blended == 0, model, of));
     }
     models
 }
@@ -331,7 +333,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     };
     for k in 0..2 {
         let skin = chars[k].skin_matrices(&poses[k], places[k]);
-        for (_, m) in &bodies[k] {
+        for (_, m, _) in &bodies[k] {
             r.update_bones(m, &skin);
         }
     }
@@ -360,7 +362,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or(0x3EF, |n| n.t), &mut cam);
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
-    let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();
+    let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = bodies.iter().flatten().collect();
     models.sort_by_key(|m| m.0);
     let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
     r.render_with(&cam, &[], &statics, &models, None, &[], None)?;
