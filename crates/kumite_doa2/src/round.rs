@@ -27,6 +27,10 @@ pub fn scene(f: &mut Fight, c: &Common, g: &Ground, pads: [Pad; 2]) {
 
 /// 0x267BC8's frame: the frames counted (0x267C04) and a round over.
 fn fight_scene(f: &mut Fight) {
+    if u32::from(f.e4e1) != f.ed14 {
+        // its start: [64E4E1] 1 (shortcut: [64ED74], the HUD's 0x30AB50 and 0x273A70 are not held)
+        (f.e35a, f.e4e1, f.ed7d) = (0, f.ed14 as u8, 0);
+    }
     count(f);
     if f.e4db != 1 || matches!(f.e2e2, 5 | 9 | 0xA | 0xF) || f.e4e0 == 4 {
         return;
@@ -176,8 +180,12 @@ pub fn frame(f: &mut Fight) {
         // shortcut: the round's set up 0x2D4CC0 is not ported
     }
     (f.fd70, f.fd62) = (f.e4ec.into(), f.e4dc);
-    if f.e4ed == 1 || f.fd53 == 0 || f.fd63 == 1 || f.e2e2 == 0 {
-        // shortcut: the round's start (0x2D5088..), time over (0x2D53C0..) and mode 0 (0x2D50D4) are not ported
+    if f.e4ed == 1 {
+        // 0x2D5088: the round's clock starts
+        (f.fd53, f.fd50, f.e4ed, f.fd63) = (1, f.e456.wrapping_sub(1), 0, 0);
+    }
+    if f.fd53 == 0 || f.fd63 == 1 || f.e2e2 == 0 {
+        // shortcut: time over (0x2D53C0..) and mode 0 (0x2D50D4) are not ported
         return;
     }
     health(f);
@@ -361,6 +369,7 @@ fn start_scene(f: &mut Fight, g: &Ground) {
         (f.e4e1, f.e308) = (f.ed14 as u8, 0);
         f.ed7d = 0;
         places(f, g);
+        f.e309 = 1;
         (f.e453, f.e454, f.ed84) = (f.e455, 0, 0);
         f.e4f1 = 4;
         f.start = (1, 59);

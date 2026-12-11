@@ -1102,6 +1102,18 @@ fn reset(f: &mut Fight) {
     (f.fd04, f.fd05, f.fd06) = (0, 0, 0);
 }
 
+/// 0x2A0210: per player the ground's height under it [64F490 + 4p] (0x305668), but not with [64FBD8] 1, nor without
+/// +0x4C with [64E312] 0 and [64FBB0] 1 or [64E312] 1 and [64FBB0] not 2.
+pub fn ground_heights(f: &mut Fight, g: &crate::ground::Ground) {
+    let e312 = f.e312;
+    for s in &mut f.sides {
+        let skip = s.b4c == 0 && (e312 == 0 && s.fbb0 == 1 || e312 == 1 && s.fbb0 != 2);
+        if !skip && s.fbd8 != 1 {
+            s.f490 = g.height(s.pos[0], s.pos[2]);
+        }
+    }
+}
+
 /// 0x29D6D8: the physics reset: [64E314] 1.0, per player (0x29D500) its walk records 0x532640, its speeds, places,
 /// flights and slides 0. shortcut: the fields commands::Side does not hold are left out.
 pub fn reset_physics(f: &mut Fight) {

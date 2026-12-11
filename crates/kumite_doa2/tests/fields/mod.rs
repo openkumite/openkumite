@@ -285,7 +285,9 @@ impl Ram {
             (s.vel, s.flown) = ([lf(0x64F440), lf(0x64F448), lf(0x64F450)], [0, 4, 8].map(|o| f32::from_bits(self.u32(0x531C50 + 16 * p + o))));
             (s.f4a0, s.x2e28, s.f4b0, s.f4b8, s.f4c0, s.f4c8, s.f4d0) = (self.u32(0x64F4A0 + 4 * p), self.u32(0x652E28 + 4 * p), lf(0x64F4B0), lf(0x64F4B8), lf(0x64F4C0), lf(0x64F4C8), lf(0x64F4D0));
             s.voice = (self.u8(0x667DEE + 12 * p) != 0).then(|| self.u16(0x667DEC + 12 * p));
+            s.voice_age = self.u32(0x667DF0 + 12 * p);
             (s.face, s.idle) = (self.u32(0x667CA0 + 0x78 * p), self.u32(0x652D88 + 4 * p) as i32);
+            (s.face_c, s.face_e, s.face_1a) = (self.u8(0x667C8C + 0x78 * p), self.u16(0x667C8E + 0x78 * p) as i16, self.u16(0x667C9A + 0x78 * p) != 0);
             (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));
             (s.b24, s.b28, s.b2a, s.fd68, s.e4e8, s.e5b0) = (self.u16(b + 0x24), self.u16(b + 0x28), self.u16(b + 0x2A), w(0x64FD68), h(0x64E4E8), w(0x64E5B0));
             (s.fd78, s.fd80, s.fd88, s.fd90) = (l(0x64FD78), l(0x64FD80), l(0x64FD88), l(0x64FD90));
@@ -428,7 +430,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     }
     (f.e4df, f.e312, f.e570, f.e574) = (r.u8(0x64E4DF), r.u8(0x64E312), f32::from_bits(r.u32(0x64E570)), f32::from_bits(r.u32(0x64E574)));
     (f.ef62, f.e35b, f.e308, f.f0d1, f.ee3b, f.e35a) = (r.u8(0x64EF62), r.u8(0x64E35B), r.u8(0x64E308), r.u8(0x64F0D1) as i8, r.u8(0x64EE3B), r.u8(0x64E35A));
-    (f.f0d0, f.f4a8) = (r.u8(0x64F0D0), r.u8(0x64F4A8));
+    (f.f0d0, f.f4a8, f.e309) = (r.u8(0x64F0D0), r.u8(0x64F4A8), r.u8(0x64E309));
     let f4 = |a: u32| f32::from_bits(r.u32(a));
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
     (f.cam, f.e4f1, f.x30e8, f.x3102) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32, r.u16(0x653102));

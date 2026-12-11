@@ -387,6 +387,8 @@ pub struct Side {
     /// the voice task's (crate::face): the request 0x23B090 pending (0x667DE8 + 12p: +6 1, its kind +4), the kind
     /// last taken (0x667C80 + 0x78p +0x20; 7 taken as 0), the idle voice's frames left [652D88 + 4p]
     pub voice: Option<u16>,
+    /// the request's +8: the voice task's frames it waited (0x23B700)
+    pub voice_age: u32,
     /// in the air (0x29DC38): the speed [64F440 / 448 / 450 + 4p], the way flown since the launch (0x531C50 + 16p),
     /// the frames held at the top [64F4A0 + 4p], the frames in the air [652E28 + 4p], the fall [64F4B0 + 4p] / past the
     /// top [64F4B8 + 4p], the slowing [64F4C0 + 4p] and the x / z taken off each frame [64F4C8 / 4D0 + 4p]
@@ -401,6 +403,11 @@ pub struct Side {
     pub f4d0: f32,
     pub face: u32,
     pub idle: i32,
+    /// the face record's (0x667C80 + 0x78p): +0xC the player's +0x53 at the voice task's end, +0xE the phase
+    /// [64E4E1] then, +0x1A 0x2C76E8 (the win pose held) the frame before
+    pub face_c: u8,
+    pub face_e: i16,
+    pub face_1a: bool,
     /// the round task's (crate::round): +0x24 health to gain, +0x28 / +0x2A the damage shown / gained, [64FD68 + p],
     /// the combo damage [64FD78 + 4p] / the damage taken before [64FD80 + 4p] (shown on `p`'s side), the combo's hits
     /// [64FD88 + 4p], +0x5D a frame before [64FD90 + 4p], the full health [64E4E8 + 2p], [64E5B0 + p] (0: no damage)
@@ -609,6 +616,8 @@ pub struct Fight {
     pub e308: u8,
     /// [64E35A] (the round start's first action: 0xA6 only without it, 0x2C8638)
     pub e35a: u8,
+    /// [64E309] (a round's start keeps the fight camera: 0x218C18)
+    pub e309: u8,
     /// [64F0D0] (1 after a fight frame's motion prep: the next round's start resets the motions, 0x29A7F0), [64F4A8]
     /// the phase [64E4E1] the physics task ran in last (0x29D428)
     pub f0d0: u8,
@@ -645,11 +654,10 @@ pub struct Effect {
 }
 
 impl Side {
-    /// 0x23B090: a voice request of kind `k` (a kind 0 does not replace a pending one).
-    /// shortcut: the request's +8 (never set in the traces) is taken as 0.
+    /// 0x23B090: a voice request of kind `k` (a kind 0 does not replace one pending since this frame).
     pub fn voice(&mut self, k: u16) {
-        if self.voice.is_none() || k != 0 {
-            self.voice = Some(k);
+        if self.voice.is_none() || self.voice_age != 0 || k != 0 {
+            (self.voice, self.voice_age) = (Some(k), 0);
         }
     }
 }

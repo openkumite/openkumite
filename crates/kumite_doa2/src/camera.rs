@@ -373,6 +373,25 @@ impl Camera {
         (self.x118, self.x11c, self.x120, self.x128, self.x130, self.x140, self.x148, self.x14c) = (0.1, 0.01, 0.1, 0.1, 0.1, 0, 0.0, 0.0);
     }
 
+    /// 0x21C558 (after the slot's 0x860 bytes zeroed): the easing (0x21D558), the matrices identity, the views at
+    /// 0.925 high, 3.5 away, the field of view [64ABA4], the phase 5, mode 1.
+    fn set_up(&mut self, e4e0: u8, e2e0: u8) {
+        self.init();
+        let one = Mat([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+        (self.stage, self.players) = (one, [one, one]);
+        (self.x7c0, self.x7d5, self.x3e8, self.x7ca, self.x7c9, self.x7cb, self.x7cc, self.x7ce) = (3.5, 5, 1, 1, 1, 1, 1, 1);
+        (self.x3ea, self.x3eb, self.x3ec, self.x3ed, self.x7d6, self.x7d2, self.x7d7, self.x7d0) = (0, 0, 0, 0, 0, 1, e4e0, 1);
+        (self.x7d1, self.x7db, self.x7d3, self.x851, self.x7d9) = (1, 0, 0, 0, e2e0);
+        (self.x100, self.x104, self.x108, self.x10c, self.x114, self.xe0, self.xe8, self.xe4) = (16, 16, 16, 4.0, 16.0, 24.0, 24.0, 24.0);
+        (self.xf0, self.xf4, self.xf8, self.x110, self.x3c0, self.x3c2) = (4.0, 16.0, 4.0, 16.0, 0x7FFE, 0);
+        let fov = f32::from_bits(0x3F1E_9D93);
+        let v = |dist| View { eye: [0.0, 0.925, 3.5], target: [0.0, 0.925, 0.0], dist, fov, ..View::default() };
+        (self.cur, self.want, self.fin) = (v(3.5), v(0.0), v(3.5));
+        self.want.dist = 3.5;
+        self.keep.fov = fov;
+        self.was = [self.cur, self.cur];
+    }
+
     /// 0x21DD90: mode `mode` asked for (with `req`, else none).
     fn request(&mut self, mode: u8, req: Option<[u32; 6]>) {
         (self.x408, self.x409, self.req) = (mode, 1, req.unwrap_or_default());
@@ -588,6 +607,9 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
     if f.cam.x7d0 == 0 || mode_of(&f.cam) == 0 {
         return;
     }
+    if f.cam.x7d5 != f.e4e1 && f.e4e1 == 0 {
+        round_start(f, g);
+    }
     if f.cam.x7d1 != 0 && f.e4df != 0 {
         triggers(f, c, g);
     }
@@ -603,6 +625,47 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
     if f.cam.x7d5 != f.e4e1 && matches!(f.cam.x7d5, 2 | 4) {
         f.cam.shake(0);
     }
+}
+
+/// 0x218C18 (a round's start, [64E4E1] newly 0): with [64E309] (or [64E4DF] 2, [64E54D] 0xB / 7) the camera set up
+/// again (0x21C558), mode 1 at once (+0x7C8 1, 0x21DD90), a cut (+0x7CF), and the sides +0x7DB / +0x7DC 1 when the
+/// eye's place on the first side across the fighters (0x22AAF8) has a wall within 1 and nearer than the other's.
+/// shortcut: without them (mode 4, the round's opening view, its request by the way to the fighters) is not ported.
+fn round_start(f: &mut Fight, g: &Ground) {
+    if f.e309 == 0 && f.e4df != 2 && !matches!(f.mode, 0xB | 7) {
+        return;
+    }
+    let k = &mut f.cam;
+    *k = Camera {
+        rec: k.rec,
+        last: k.last,
+        x2a74: k.x2a74,
+        x2a80: k.x2a80,
+        x2a84: k.x2a84,
+        x2a86: k.x2a86,
+        x2a88: k.x2a88,
+        e470: k.e470,
+        e480: k.e480,
+        e490: k.e490,
+        e468: k.e468,
+        e46c: k.e46c,
+        e4a0: k.e4a0,
+        e464: k.e464,
+        e465: k.e465,
+        ..Camera::default()
+    };
+    k.set_up(f.e4e0, f.e2e0);
+    k.request(1, None);
+    k.x7cf = 1;
+    // 0x22AAF8: the two places 0x2217E0's distance (3.5 at least) across the fighters' middle
+    let (a, b) = (f.sides[0].pos, f.sides[1].pos);
+    let mid = [(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5];
+    let way = (i32::from(atan2(-(b[2] - a[2]), b[0] - a[0])) - 0x4000) & 0xFFFF;
+    let r = distance(g, [a, b], 0, 3.5, f32::from_bits(0x3F1E_9D93));
+    let (dx, dz) = (r * cos16(way), 0.0 - r * sin16(way));
+    let (one, two) = (near(g, mid[0] + dx, mid[1] + dz), near(g, mid[0] - dx, mid[1] - dz));
+    let side = one.dist < 1.0 && wall(two.kind) && one.dist < two.dist;
+    (k.x7db, k.x7dc) = (u8::from(side), u8::from(side));
 }
 
 /// 0x223D80 (mode 8, the replay's): the target between the fighters ([64ACE4] the field of view), its height

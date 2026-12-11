@@ -47,6 +47,11 @@ pub fn effects(f: &mut Fight) {
 
 /// One frame of the voice task.
 pub fn frame(f: &mut Fight) {
+    set_up(f);
+    // 0x23B700: a pending request's frames
+    for s in f.sides.iter_mut().filter(|s| s.voice.is_some()) {
+        s.voice_age = s.voice_age.wrapping_add(1);
+    }
     if f.e452 != 0 {
         return;
     }
@@ -69,5 +74,31 @@ pub fn frame(f: &mut Fight) {
             t = 0x258;
         }
         f.sides[p].idle = t - 1;
+    }
+    // the task's end: the phase and +0x53 kept for the next frame
+    let e4e1 = f.e4e1;
+    for s in &mut f.sides {
+        if s.face_c != 0 {
+            s.face_e = e4e1.into();
+        }
+        s.face_c = s.b53;
+    }
+}
+
+/// 0x237ED0 (per player, before the rest): the face set up again (the morph taken 0) when the player comes on
+/// (+0x53 newly, not with [64E4E0] 2), on a round's start ([64E4E1] 0 newly), the replay's start or jump, or when the
+/// win pose is newly held (0x2C76E8). shortcut: the morphs themselves (the records +0x64.., their functions 0x4799F8)
+/// and the changes of character, costume, slot or stage (none in a fight) are not ported.
+fn set_up(f: &mut Fight) {
+    let (e4e1, e4e0, f400) = (f.e4e1, f.e4e0, f.replay.f400);
+    for p in 0..2 {
+        let held = crate::skeleton::story_hold(f, p);
+        let s = &mut f.sides[p];
+        let replay = e4e1 == 3 && (f400 != 0 || s.face_e != 3);
+        let again = s.face_c == 0 && e4e0 != 2 || e4e1 == 0 && s.face_e != 0 || replay || held && !s.face_1a;
+        (s.face_1a, s.face_c) = (held, s.b53);
+        if s.b53 != 0 && again {
+            s.face = 0;
+        }
     }
 }
