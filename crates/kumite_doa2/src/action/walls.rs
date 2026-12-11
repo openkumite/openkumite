@@ -53,11 +53,34 @@ impl Ac<'_> {
             if self.no_walls(p) {
                 continue;
             }
-            let (mut flags, mut acc) = (0u8, [0.0f32; 2]);
+            let (mut flags, mut acc, mut through) = (0u8, [0.0f32; 2], false);
+            // 0x2BAA00's first case: held ([64FBA0] 2 / 4, [64FC10] 1, 0x2A00B8) and moving not away from the place
+            // kept (0x5AE750), the wall it was thrown at ([64FC28], [64FC18]) at depth 0: [64FBC8] 1, the first point's
+            // flag; kind 0x12 lets it through the points
+            let s = self.s(p);
+            if (s.fba0 == 2 || s.fba0 == 4) && s.fc10 == 1 && self.held_back(p) && !(s.vel[0] == 0.0 && s.vel[2] == 0.0) {
+                let (dx, dz) = (s.x750[0] - s.pos[0], s.x750[2] - s.pos[2]);
+                let kind = u32::from(s.fc28);
+                if s.vel[0] * dx + s.vel[2] * dz <= 0.0 && kind >= 8 {
+                    if kind == 0x12 {
+                        through = true;
+                    } else {
+                        let m = self.me(p);
+                        (m.f0f0, m.fbc8, m.f0e8) = (s.fc18.wrapping_sub(0x4000), 1, kind);
+                        flags = POINT_FLAGS[0];
+                    }
+                    let met = self.wall_met(p, kind);
+                    self.me(p).sk.nudged = i8::from(met);
+                }
+            }
             for k in 0..8 {
                 let at = self.s(p).sk.bones[POINT_BONES[k]].point(POINT_AT[k]);
                 let w = self.wall_at(g, at);
                 if w.kind < 8 {
+                    continue;
+                }
+                if through {
+                    flags |= POINT_FLAGS[k];
                     continue;
                 }
                 if flags == 0 {
@@ -73,7 +96,7 @@ impl Ac<'_> {
                 acc = [acc[0] + w.dist * sin16(w.angle as i32), acc[1] + w.dist * cos16(w.angle as i32)];
             }
             self.me(p).b52 = flags;
-            if self.s(p).sk.nudged != 0 {
+            if !through && self.s(p).sk.nudged != 0 {
                 // 0x2BB840: held ([64FBA0] 2 / 4, [64FC10] 1, 0x2A00B8) and moving more than 0.2 ([64B58C]) deep, the
                 // wall it was thrown at ([64FC28], [64FC18])
                 let s = self.s(p);

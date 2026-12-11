@@ -671,11 +671,12 @@ impl Ac<'_> {
     fn applied(&mut self, v: usize, g: &Ground) {
         let q = v ^ 1;
         // shortcut: the modes [64E2E2] 7 / 0xB (0x2CB444: their reactions by [64FB18]) are not ported
-        if self.s(v).fb08 == 1 && self.s(v).hit.b3c == 1 {
+        // the attacker's [64FB08], the victim's [652EA8]
+        if self.s(q).fb08 == 1 && self.s(v).hit.b3c == 1 {
             if self.close(q, false) {
                 self.me(v).x2ea8 = 1;
             }
-            self.me(v).fb08 = 0;
+            self.me(q).fb08 = 0;
         }
         let dmg = (self.attack_damage(q) as f32 * self.scale(v, false)) as i32 as u16;
         // shortcut: a lifted victim (+0x36 1: 0x2CB564..0x2CB680, 0x2A1BA8, the reactions 0x168..0x16B by [64B5C8]) is
