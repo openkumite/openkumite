@@ -885,10 +885,18 @@ impl Ac<'_> {
                         _ => 1.25,
                     }
                 } else if s.fb18 == 3 {
-                    if s.fb20 == 1 { f32::from_bits(0x3F19_999A) } else { 0.5 }
+                    if s.fb20 == 1 {
+                        f32::from_bits(0x3F19_999A)
+                    } else {
+                        0.5
+                    }
                 } else if s.x2ea8 == 1 {
                     self.me(v).fcc0 = 1;
-                    if s.fb18 != 0 { 1.6 } else { 1.5 }
+                    if s.fb18 != 0 {
+                        1.6
+                    } else {
+                        1.5
+                    }
                 } else {
                     match (s.fb18, k) {
                         (1, _) => 1.5,
@@ -905,7 +913,6 @@ impl Ac<'_> {
         }
         f + f32::from_bits(0x38D1_B717)
     }
-
 
     /// 0x2CCB20: the foe's attack hit `v` this frame (its +0x3E): unless `v` cannot be hit now (0x2CC898), the hit's
     /// record on the attacker ([64FAE0] attack, [64FAA8] action, [64FAB0] its [64E440], [64FAB8] yaw, [64FC50]

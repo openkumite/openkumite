@@ -180,6 +180,11 @@ pub fn fight(names: &[String], v: &[Value], sides: [Side; 2]) -> Fight {
 /// against the one before) and its output (runs against its input).
 pub struct Ram(pub std::collections::BTreeMap<u32, u8>);
 
+thread_local! {
+    /// Some: the addresses read are put in (tests/frame.rs keeps only those in its fixtures).
+    pub static READS: std::cell::RefCell<Option<std::collections::BTreeSet<u32>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Ram {
     /// Puts `[addr, hex]` runs (or a `{addr: hex}` whole dump) on this RAM.
     pub fn put(&mut self, v: &Value) {
@@ -196,6 +201,7 @@ impl Ram {
         }
     }
     pub fn u8(&self, a: u32) -> u8 {
+        READS.with(|r| r.borrow_mut().as_mut().map(|s| s.insert(a)));
         self.0.get(&a).copied().unwrap_or(0)
     }
     pub fn u16(&self, a: u32) -> u16 {
@@ -275,8 +281,7 @@ impl Ram {
             let l = |a: u32| self.u32(a + 4 * p);
             let lf = |a: u32| f32::from_bits(self.u32(a + 4 * p));
             (s.vel, s.flown) = ([lf(0x64F440), lf(0x64F448), lf(0x64F450)], [0, 4, 8].map(|o| f32::from_bits(self.u32(0x531C50 + 16 * p + o))));
-            (s.f4a0, s.x2e28, s.f4b0, s.f4b8, s.f4c0, s.f4c8, s.f4d0) =
-                (self.u32(0x64F4A0 + 4 * p), self.u32(0x652E28 + 4 * p), lf(0x64F4B0), lf(0x64F4B8), lf(0x64F4C0), lf(0x64F4C8), lf(0x64F4D0));
+            (s.f4a0, s.x2e28, s.f4b0, s.f4b8, s.f4c0, s.f4c8, s.f4d0) = (self.u32(0x64F4A0 + 4 * p), self.u32(0x652E28 + 4 * p), lf(0x64F4B0), lf(0x64F4B8), lf(0x64F4C0), lf(0x64F4C8), lf(0x64F4D0));
             s.voice = (self.u8(0x667DEE + 12 * p) != 0).then(|| self.u16(0x667DEC + 12 * p));
             (s.face, s.idle) = (self.u32(0x667CA0 + 0x78 * p), self.u32(0x652D88 + 4 * p) as i32);
             (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));

@@ -134,8 +134,12 @@ fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
         let want = fields::all(&out, code);
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common, &ram, u["a0"].as_u64().unwrap() as usize);
-        // these units do not trace the camera's RAM (its shakes asked by ops 0x13 / 0x35): tests/frame.rs checks it
-        f.cam.x3eb = want.cam.x3eb;
+        // these units do not trace the camera's RAM (its shakes asked by ops 0x13 / 0x35), the voice requests (0x667DE8;
+        // ops 0x14 / 0x42 / 0x5E, the script start) nor the effects (0x487EC0; op 0x49): tests/frame.rs checks them
+        (f.cam.x3eb, f.effects) = (want.cam.x3eb, want.effects);
+        for (s, w) in f.sides.iter_mut().zip(want.sides) {
+            s.voice = w.voice;
+        }
         if let Some(file) = std::env::var_os("DOA2_STILL") {
             // our bones after each step, one JSON line ({"step", "p", "bones": 23 row-major 4x4}), for app --ee stills
             let p = u["a0"].as_u64().unwrap() as usize;

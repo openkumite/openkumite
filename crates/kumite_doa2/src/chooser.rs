@@ -292,16 +292,8 @@ impl HitTables {
                 .map(|r| Some((r[0].as_f64()? as f32, r[1].as_f64()? as f32, r[2].as_f64()? as f32, i32::try_from(r[3].as_i64()?).ok()?)))
                 .collect::<Option<_>>()?,
             slides_at: u32::try_from(v["slides"]["base"].as_u64()?).ok()?,
-            falls: v["launches"]["falls"]
-                .as_array()?
-                .iter()
-                .map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32, u8::try_from(r[2].as_u64()?).ok()?)))
-                .collect::<Option<_>>()?,
-            fall_kinds: v["launches"]["kinds"]
-                .as_array()?
-                .iter()
-                .map(|r| Some([0, 1, 2, 3].map(|i| r[i].as_f64().unwrap_or(0.0) as f32)))
-                .collect::<Option<_>>()?,
+            falls: v["launches"]["falls"].as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32, u8::try_from(r[2].as_u64()?).ok()?))).collect::<Option<_>>()?,
+            fall_kinds: v["launches"]["kinds"].as_array()?.iter().map(|r| Some([0, 1, 2, 3].map(|i| r[i].as_f64().unwrap_or(0.0) as f32))).collect::<Option<_>>()?,
             turns: v["launches"]["turns"]
                 .as_array()?
                 .iter()
@@ -310,18 +302,10 @@ impl HitTables {
             speeds: v["launches"]["speeds"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
             heights: v["launches"]["heights"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
             height_scale: v["launches"]["height_scale"].as_f64()? as f32,
-            jumps: v["jumps"]["records"]
-                .as_array()?
-                .iter()
-                .map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32)))
-                .collect::<Option<_>>()?,
+            jumps: v["jumps"]["records"].as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect::<Option<_>>()?,
             jump_fall: [0, 1, 2].map(|i| v["jumps"]["fall"][i].as_f64().unwrap_or(0.0) as f32),
             jump_lift: v["jumps"]["lift"].as_f64()? as f32,
-            walks: v["walks"]
-                .as_array()?
-                .iter()
-                .map(|c| c.as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect())
-                .collect::<Option<_>>()?,
+            walks: v["walks"].as_array()?.iter().map(|c| c.as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect()).collect::<Option<_>>()?,
         })
     }
 }

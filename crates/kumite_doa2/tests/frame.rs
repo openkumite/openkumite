@@ -10,11 +10,8 @@ use serde_json::Value;
 
 mod fields;
 
-#[test]
-fn our_frames_are_the_games() {
-    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
-    let Some(trace) = std::env::var_os("DOA2_TRACE") else { return };
-    let root = std::path::PathBuf::from(root);
+/// The fighters, tables and ground of the fight in `ram` (the pack at OK_DOA2_ASSETS) and the look code sizes.
+fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]) {
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
     let index: Value = serde_json::from_slice(&std::fs::read(root.join("motion/index.json")).unwrap()).unwrap();
     let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
@@ -23,26 +20,106 @@ fn our_frames_are_the_games() {
     let mut c = Common::from_json(&json("common")).unwrap();
     c.mot = mot("common");
     c.camera.bytes = std::fs::read(root.join("gameplay/camera.bin")).unwrap();
-    let t: Value = serde_json::from_slice(&std::fs::read(trace).unwrap()).unwrap();
-    let units = t["units"].as_array().unwrap();
-    let mut ram = fields::Ram(Default::default());
-    ram.put(&units[0]["in"]);
     let stages: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
     let st = &stages[format!("stage{:02}", ram.u8(0x64E2E0 + u32::from(ram.u8(0x64E34E))))];
     let data = std::fs::read(root.join("stage_data").join(st["file"].as_str().unwrap())).unwrap();
     let g = kumite_doa2::ground::Ground::new(&st["ground"][usize::from(ram.u8(0x64E313))], &data).unwrap();
     let code = d.each_ref().map(|d| d.look_code.len() as u32);
-    let mut f = fields::all(&ram, code);
+    (d, c, g, code)
+}
+
+/// The pads the input task reads from `ram` (0x5A5AE4: held, the frame before's; 0x2C a pad).
+fn pads(ram: &fields::Ram) -> [u16; 4] {
+    [ram.u16(0x5A5AE4), ram.u16(0x5A5AEA), ram.u16(0x5A5AE4 + 0x2C), ram.u16(0x5A5AEA + 0x2C)]
+}
+
+/// FNV-1a of a fight's pretty Debug text (the fixtures' per-frame check).
+fn hash(f: &kumite_doa2::commands::Fight) -> String {
+    let h = format!("{f:#?}").bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+    format!("{h:016x}")
+}
+
+/// One frame of ours from the pads read.
+fn step(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4]) {
+    let pads = [0, 1].map(|i| Pad::from_pad(p[2 * i], p[2 * i + 1]));
+    kumite_doa2::frame(f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads);
+}
+
+#[test]
+fn our_frames_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let Some(trace) = std::env::var_os("DOA2_TRACE") else { return };
+    let root = std::path::PathBuf::from(root);
+    let t: Value = serde_json::from_slice(&std::fs::read(&trace).unwrap()).unwrap();
+    let units = t["units"].as_array().unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&units[0]["in"]);
+    fields::READS.with(|r| *r.borrow_mut() = Some(Default::default()));
+    let s = setup(&root, &ram);
+    let mut f = fields::all(&ram, s.3);
+    let read = fields::READS.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    let start = ram.0.clone();
+    let mut fixture = (Vec::new(), Vec::new());
     for (k, u) in units.iter().enumerate().skip(1) {
-        let pads = [0u32, 1].map(|p| Pad::from_pad(ram.u16(0x5A5AE4 + 0x2C * p), ram.u16(0x5A5AEA + 0x2C * p)));
-        kumite_doa2::frame(&mut f, [&d[0], &d[1]], &c, &g, pads);
+        let p = pads(&ram);
+        step(&mut f, &s, p);
         ram.put(&u["in"]);
-        let want = fields::all(&ram, code);
+        let want = fields::all(&ram, s.3);
         if f != want {
             panic!("frame {k} (step {}): {}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")));
         }
+        fixture.0.push(p);
+        fixture.1.push(hash(&want));
+    }
+    // DOA2_FIXTURE_OUT: the trace into the fixture of our_frames_are_the_fixtures under its file's stem (the first RAM's
+    // nonzero runs that the set up reads, the same for all traces from ee/vs.bin; per frame the pads and the game's
+    // fields' hash)
+    if let Some(out) = std::env::var_os("DOA2_FIXTURE_OUT") {
+        let mut runs = serde_json::Map::new();
+        let mut run: Option<(u32, String)> = None;
+        for (&a, &b) in start.iter().filter(|e| *e.1 != 0 && read.contains(e.0)) {
+            match &mut run {
+                Some((at, h)) if *at + (h.len() / 2) as u32 == a => h.push_str(&format!("{b:02x}")),
+                _ => {
+                    if let Some((at, h)) = run.take() {
+                        runs.insert(format!("{at:x}"), h.into());
+                    }
+                    run = Some((a, format!("{b:02x}")));
+                }
+            }
+        }
+        if let Some((at, h)) = run {
+            runs.insert(format!("{at:x}"), h.into());
+        }
+        let mut v: Value = std::fs::read(&out).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({}));
+        let name = std::path::Path::new(&trace).file_stem().unwrap().to_string_lossy().into_owned();
+        v["ram"] = runs.into();
+        v[name] = serde_json::json!({"pads": fixture.0, "hashes": fixture.1});
+        std::fs::write(out, serde_json::to_string(&v).unwrap()).unwrap();
     }
     eprintln!("{} frames equal", units.len() - 1);
+}
+
+/// The traces f21 / f31 (doa2core scratch/s18: randpad seeds 21 / 22 idle 0.2 / 0.4, 31 / 32 idle 0.1 / 0.1; 600
+/// RAM states, 599 frames each) as fixtures: our frames from their first RAM and pads must hash as the game's fields.
+#[test]
+fn our_frames_are_the_fixtures() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    for name in ["f21", "f31"] {
+        let mut f = fields::all(&ram, s.3);
+        let hashes = fx[name]["hashes"].as_array().unwrap();
+        assert_eq!(hashes.len(), 599, "{name}: the fixture's frames");
+        for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(hashes).enumerate() {
+            let p: [u16; 4] = serde_json::from_value(p.clone()).unwrap();
+            step(&mut f, &s, p);
+            assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's (DOA2_TRACE=its trace shows the fields)", k + 1);
+        }
+    }
 }
 
 /// The lines of two pretty Debug texts that differ, each with its path (field names, element indices).

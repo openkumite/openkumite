@@ -396,7 +396,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x48 => {
                 (s.sc.f240, s.action, s.sc.e438, s.b56, s.b39) = (0, s.action.wrapping_add(1), 0, 0, 0);
             }
-            0x49 => crate::face::start(f, p, w1 as i16),
+            0x49 => crate::face::start(f, p, w1),
             0x4A | 0x4B => {
                 if w1 <= 0 {
                     (s.sc.f2c8, s.sc.f2d0) = (if op == 0x4A { 1.0 } else { 0.0 }, 0.0);
