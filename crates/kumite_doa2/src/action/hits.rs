@@ -1079,9 +1079,9 @@ impl Ac<'_> {
 
     /// 0x29E860: `p` launched by falling record `k`: lifted to its character's lowest height over the floor, the fall
     /// and slowing of its kind, the speed and pitch of the record turned by the attack's byte 0x21 and +0x45 (x the
-    /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up.
+    /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up, else 3.
     /// shortcut: +0x64 2 / 4 / 5, +0x45 0xA / 0xB / 1 / 4 / 6 / 9, the actions 0x1A4..0x1A7 / 0x15C..0x15F / 0x188 /
-    /// 0x189, [64FB00], [64FBB0] 1 and a launch going down are not ported (the traces never reach them).
+    /// 0x189, [64FB00] and [64FBB0] 1 are not ported (the traces never reach them).
     fn launch(&mut self, p: usize, k: u8, g: &Ground) {
         let s = self.s(p);
         let h = &self.c.hits;
@@ -1107,6 +1107,9 @@ impl Ac<'_> {
         m.flown = [0.0; 3];
         if 0.0 <= m.vel[1] {
             m.b46 = 2;
+        } else {
+            // 0x29EC4C: launched going down: past the top at once, its fall
+            (m.b46, m.f4b0) = (3, m.f4b8);
         }
     }
 
