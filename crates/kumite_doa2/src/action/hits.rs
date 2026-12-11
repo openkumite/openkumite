@@ -78,7 +78,29 @@ impl Ac<'_> {
         }
         let (s0, s1) = (self.s(0), self.s(1));
         if (2..=3).contains(&s0.state) && (2..=3).contains(&s1.state) && s0.b3e == 1 && s1.b3e == 1 {
-            // shortcut: both attacks hit at once (0x2CCB20 x2, 0x2C03A8, 0x2CB3B8, 0x2CD198, 0x2CD378) is not ported
+            // 0x2CB18C: both attacking; when both land (0x2CCB20 x2) the attack whose record's byte 0x1E is higher
+            // takes the hit (0x2C03A8), equal both ([64FCA2] 1, 0x2CB3B8 unless a guard, then 0x2CD198 each)
+            let (r0, r1) = (self.struck(0, g), self.struck(1, g));
+            let rank = |a: &Self, p: usize| a.bin(p).attacks.get(usize::from(a.attack(p))).map_or(0, |t| t.r1e[0]);
+            match (r0, r1) {
+                (true, true) => match rank(self, 0).cmp(&rank(self, 1)) {
+                    std::cmp::Ordering::Greater => self.reacts(0, g),
+                    std::cmp::Ordering::Less => self.reacts(1, g),
+                    std::cmp::Ordering::Equal => {
+                        self.f.fca2 = 1;
+                        for v in 0..2 {
+                            if self.s(v).hit.state != 7 {
+                                self.applied(v, g);
+                            }
+                        }
+                        self.taken(0);
+                        self.taken(1);
+                    }
+                },
+                (true, false) => self.reacts(0, g),
+                (false, true) => self.reacts(1, g),
+                _ => {}
+            }
             return;
         }
         for p in 0..2 {
