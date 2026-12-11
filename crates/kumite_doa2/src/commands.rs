@@ -352,12 +352,17 @@ pub struct Side {
     pub moved: [f32; 2],
     pub f468: u32,
     /// the walls' (crate::action::walls): [64F0E8 + 4p] the wall's kind, [64F0F0 + 4p] its way - 0x4000, [64FBC8 + p],
-    /// [64FC88 + 4p] the stage object near (-1 none), [64FC28 + p]
+    /// [64FC88 + 4p] the stage object near (-1 none), [64FC28 + p]; 0x2B5358's [64FB80 + p] / [64FB88 + p] (a wall
+    /// may hold / stop `p`), [64FC18 + 4p] a wall's way and 0x5AE750 + 16p the place it was met (not written yet)
     pub f0e8: u32,
     pub f0f0: u32,
     pub fbc8: u8,
     pub fc88: i32,
     pub fc28: u8,
+    pub fb80: u8,
+    pub fb88: u8,
+    pub fc18: u32,
+    pub x750: [f32; 3],
     /// the throw landing's (0x2CF568 / 0x2BF4B0 / 0x2BF3A8): [64FBE8 + p], [64FC78 + p], [64FCD0 + p]
     pub fbe8: u8,
     pub fc78: u8,

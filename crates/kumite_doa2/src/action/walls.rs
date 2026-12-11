@@ -14,7 +14,7 @@ const POINT_FLAGS: [u8; 8] = [8, 4, 2, 1, 8, 8, 4, 4];
 
 impl Ac<'_> {
     /// 0x2949E8: both players against the walls (not with [64E452]; with [64EF60] and not [64EF62] only +0x40 cleared).
-    /// shortcut: a wall reached (0x2B8478: the reaction, [64F0E0]) and what follows it (0x2BB840), the stages' own
+    /// shortcut: the stages' own
     /// walls of 0x2BAA00 (holds against a wall with [64FBA0] 2 / 4, [64FBE0] with [64F108], the falls and danger zones
     /// of stages 1, 10, 12, 13, 15, 19, 20, 21, 30, 31, 33, 34, 37, 40 and those 0x2BAA00's first switch takes with
     /// [64FBB0]), the stage objects (0x306940, 0x2BCF00, 0x307D58: stages 1, 13, 15, 19, 34, 41, 42), the special walls
@@ -62,6 +62,8 @@ impl Ac<'_> {
                 if flags == 0 {
                     let m = self.me(p);
                     (m.f0e8, m.f0f0) = (w.kind, w.angle.wrapping_sub(0x4000));
+                    let met = self.wall_met(p, w.kind);
+                    self.me(p).sk.nudged = i8::from(met);
                 }
                 flags |= POINT_FLAGS[k];
                 if dist[p] < w.dist {
@@ -69,9 +71,18 @@ impl Ac<'_> {
                 }
                 acc = [acc[0] + w.dist * sin16(w.angle as i32), acc[1] + w.dist * cos16(w.angle as i32)];
             }
-            let s = self.me(p);
-            s.b52 = flags;
-            if s.sk.nudged != 0 {
+            self.me(p).b52 = flags;
+            if self.s(p).sk.nudged != 0 {
+                // 0x2BB840: held ([64FBA0] 2 / 4, [64FC10] 1, 0x2A00B8) and moving more than 0.2 ([64B58C]) deep, the
+                // wall it was thrown at ([64FC28], [64FC18])
+                let s = self.s(p);
+                if (s.fba0 == 2 || s.fba0 == 4) && s.fc10 == 1 && self.held_back(p) && !(s.vel[0] == 0.0 && s.vel[2] == 0.0) && 0.2 < dist[p] && s.fc28 >= 8 {
+                    let (kind, way) = (u32::from(s.fc28), s.fc18);
+                    let m = self.me(p);
+                    (m.f0e8, m.f0f0) = (kind, way.wrapping_sub(0x4000));
+                    let met = self.wall_met(p, kind);
+                    self.me(p).sk.nudged = i8::from(met);
+                }
                 ang[p] = atan2(acc[0], acc[1]).into();
             }
             let s = self.s(p);
@@ -100,6 +111,95 @@ impl Ac<'_> {
             let (sn, cs) = (sin16(ang[p] as i32), cos16(ang[p] as i32));
             self.me(p).sk.nudge = if off { [0.0; 3] } else { [-sn * dist[p], 0.0, -cs * dist[p]] };
         }
+    }
+
+    /// 0x2B8478: `p` meets a wall of `kind`; +0x40: 1 held by it (the hit walls 0xA..0xD, 0x10, 0x11, 0x14, 0x15,
+    /// 0x18; 4 on 0xC / 0xD / 0x18), 2 stopped, 3 passing through (0x2B8340: [64FBB0] 1 unless [64E312] or kind 0x12;
+    /// 0xE with [64FB80]); whether the wall pushes it off ([64F0E0]).
+    fn wall_met(&mut self, p: usize, kind: u32) -> bool {
+        let s = self.s(p);
+        if kind != 0x12 && self.f.e312 == 0 && s.fbb0 == 1 {
+            self.me(p).b40 = 3;
+            return false;
+        }
+        // moves 0x202C / 0x2211..0x2213 down (+0x4B 2) facing the wall are held early on (0x5A7E30 / 0x5A7E50 / 0x5A7E68)
+        if matches!(s.b2c, 0x202C | 0x2211..=0x2213) && kind != 0xE && !(0x16..=0x17).contains(&kind) && s.b4b == 2 && !self.bedc0(p, s.b1c.wrapping_sub(s.f0f0.wrapping_sub(0x8000)), 3) {
+            let early = match s.b2c {
+                0x202C => 0x44,
+                0x2211 => 0x31,
+                0x2213 => 0x1E,
+                _ => 0,
+            };
+            if s.fac8 < early {
+                self.me(p).b40 = 1;
+                return true;
+            }
+        }
+        if !matches!(kind, 0xA..=0xD | 0x10 | 0x11 | 0x14 | 0x15 | 0x18) {
+            let through = kind == 0xE && self.wall_flags(p).0 == 1;
+            self.me(p).b40 = if through { 3 } else { 2 };
+            return !through;
+        }
+        if self.wall_flags(p).1 != 1 {
+            self.me(p).b40 = 2;
+            return true;
+        }
+        let s = self.s(p);
+        let mut off = false;
+        if s.fbc8 == 0 && self.held_back(p) && !(s.vel[0] == 0.0 && s.vel[2] == 0.0) {
+            off = self.bedc0(p, s.fc18.wrapping_sub(s.f0f0.wrapping_add(0x4000)), 2);
+            if !off {
+                let (dx, dz) = (s.x750[0] - s.pos[0], s.x750[2] - s.pos[2]);
+                off = 1.0 < (dx * dx + dz * dz).sqrt();
+            }
+        }
+        self.me(p).b40 = if off {
+            2
+        } else if matches!(kind, 0xC | 0xD | 0x18) {
+            4
+        } else {
+            1
+        };
+        true
+    }
+
+    /// 0x2B5358: [64FB80] (a wall of kind 0xE lets `p` through) and [64FB88] (a hit wall holds it): [64FBB0] 1; the
+    /// foe getting up with [64FC60] 1 (0x2B9600); falling (9) with [64FC60] 1 and [64FB61] 0 (holding with [64FBA0] 2 /
+    /// 4); thrown (0xA / 0xB) on its first frames, +0x4A 0, +0x4B 2 / 3 (holding by the record's byte 0xC, 0x2BFE00) or
+    /// with [64FBE0] and [64F108] 1; none with [64FB90], [64E312], [64FC00], the copy's +0x4B 1, [64FB80] none with
+    /// [64FBA0] 2 / 4, the foe's [64FBB0] or in [64E4E1] 4 the side [64E4E4] without [64FBB0].
+    fn wall_flags(&mut self, p: usize) -> (u8, u8) {
+        let s = self.s(p);
+        let (mut a, mut b) = (u8::from(s.fbb0 == 1), 0);
+        if s.fc60 == 1 && self.foe_rising(p) && self.f.e312 == 0 {
+            a = 1;
+        }
+        if s.state == 9 && s.fb61 == 0 && s.fc60 == 1 {
+            a = 1;
+            if s.fba0 == 2 || s.fba0 == 4 {
+                b = 1;
+            }
+        }
+        if (0xA..=0xB).contains(&s.state) {
+            if s.sc.f108 == 0 && s.sc.f100 == 1 && s.b4a == 0 && (2..=3).contains(&s.b4b) {
+                a = 1;
+                if self.thrown_byte(p, 0xC) == 1 {
+                    b = 1;
+                }
+            }
+            if s.fbe0 == 1 && s.sc.f108 == 1 {
+                b = 1;
+            }
+        }
+        if s.fb90 == 1 || s.was2.b4b == 1 || self.f.e312 == 1 || s.fc00 == 1 {
+            (a, b) = (0, 0);
+        }
+        if s.fba0 == 2 || s.fba0 == 4 || self.s(p ^ 1).fbb0 != 0 || (self.f.e4e1 == 4 && usize::from(self.f.e4e4) == p && s.fbb0 == 0) {
+            a = 0;
+        }
+        let m = self.me(p);
+        (m.fb80, m.fb88) = (a, b);
+        (a, b)
     }
 
     /// 0x2B8378: `p` skips the walls: with [64E312] 1 unless [64FBB0] 2, with [64FBD8], getting up from a wall (0xD on

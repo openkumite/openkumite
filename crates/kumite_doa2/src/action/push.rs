@@ -157,7 +157,7 @@ impl Ac<'_> {
 
     /// 0x2A00B8: with +0x4C 1 and [64F468] 3; in 1 on 0x30..0x38 or 2 on 0x96..0x99 with +0x42 1 / 2 and [64F468] 1;
     /// in 9 on a falling hit (0x2C3748) with +0x46 2 / 3; in 0xE with +0x42 1 / 2 and [64F468] 2.
-    fn held_back(&self, p: usize) -> bool {
+    pub(super) fn held_back(&self, p: usize) -> bool {
         let s = self.s(p);
         if s.b4c == 1 && s.f468 == 3 {
             return true;

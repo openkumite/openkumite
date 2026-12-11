@@ -419,6 +419,10 @@ pub fn stage_task(f: &mut Fight) {
             f.cam.shake(1);
         }
     }
+    // 0x329F20 (every frame): at 0x707 the stage's moving object takes a random one of 8 places (drawn, not fought with)
+    if f.x30e8 == 0x707 {
+        f.rand();
+    }
 }
 
 /// 0x30C260 (after the stage's task at 0x308E8C, not when [64E452]): the stages' sway 0x5E1890, kind +0 (`sway[0]`)
@@ -1038,10 +1042,15 @@ fn floors(f: &mut Fight, c: &Common, g: &Ground) {
     if k.x3e8 == 0 {
         a = 0.0;
     }
-    let (ox, mut oy, oz) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut ox, mut oy, mut oz) = (0.0f32, 0.0f32, 0.0f32);
     if a != 0.0 {
-        // shortcut: the sideways shake (+0x3E9, 0x21B0D4) is not ported
-        oy = a + 0.0;
+        if k.x3e9 == 0 {
+            oy = a + 0.0;
+        } else {
+            // 0x21B0D4: sideways, across the view's way
+            let (x, z) = (a * cos16(k.fin.yaw), a * sin16(k.fin.yaw));
+            (ox, oz) = (0.0 + (x + x), 0.0 - (z + z));
+        }
     }
     k.fin.eye[1] += oy;
     k.fin.eye[0] += ox;

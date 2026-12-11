@@ -247,11 +247,11 @@ impl Ac<'_> {
         let yaw = self.s(p).b1c.wrapping_sub(self.s(p ^ 1).b18).wrapping_add(0x8000);
         let s = self.s(p);
         if (7..=0xB).contains(&s.state) || s.state == 0xF {
-            self.bedc0(p, yaw, true)
+            self.bedc0(p, yaw, 1)
         } else if !self.faces_back(p) {
-            self.bedc0(p, yaw, false)
+            self.bedc0(p, yaw, 0)
         } else {
-            !self.bedc0(p, yaw, true)
+            !self.bedc0(p, yaw, 1)
         }
     }
 
@@ -1064,7 +1064,7 @@ impl Ac<'_> {
     fn from_behind(&mut self, v: usize) -> bool {
         let s = self.s(v);
         let yaw = s.b1c.wrapping_sub(self.s(v ^ 1).b18).wrapping_add(0x8000);
-        self.bedc0(v, yaw, !(s.state == 0 && s.fc60 == 0))
+        self.bedc0(v, yaw, u8::from(!(s.state == 0 && s.fc60 == 0)))
     }
 
     /// 0x2C4868: `v` in neutral on action 4 or 0x11.

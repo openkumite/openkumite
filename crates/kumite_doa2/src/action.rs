@@ -47,8 +47,9 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
             8 | 9 => a.hit(p),
             12 => a.down(p),
             4 | 6 | 10 | 11 => a.throws(p),
-            // shortcut: 7 (guard: 0x2CA140), 14 (0x2CA978) are not ported
-            7 | 14 => {}
+            7 => a.guard(p),
+            // shortcut: 14 (0x2CA978) is not ported
+            14 => {}
             _ => a.other(p),
         }
         if a.f.x2eb2 == 1 {
@@ -133,7 +134,7 @@ impl Ac<'_> {
         }
     }
     /// 0x2C1658: the foe is in state 0xD on action 0xB1..0xBA (or Kasumi's 0x18B / 0x18C).
-    fn foe_rising(&self, p: usize) -> bool {
+    pub(crate) fn foe_rising(&self, p: usize) -> bool {
         let foe = self.s(p ^ 1);
         foe.state == 0xD && (foe.action.wrapping_sub(0xB1) < 10 || (foe.chr == 5 && foe.action.wrapping_sub(0x18B) < 2))
     }
@@ -153,18 +154,20 @@ impl Ac<'_> {
         self.f.between();
         let s = self.s(p);
         let yaw = s.b1c.wrapping_sub(u32::from(self.f.e460)).wrapping_add(if p == 0 { 0 } else { 0x8000 });
-        let t1 = self.bedc0(p, yaw, self.faces_back(p) || (7..=0xB).contains(&s.state) || s.state == 0xF);
+        let t1 = self.bedc0(p, yaw, u8::from(self.faces_back(p) || (7..=0xB).contains(&s.state) || s.state == 0xF));
         let m = self.me(p);
         (m.x2e80, m.x2e88) = (m.x2e70, m.x2e78);
         self.me(p ^ 1).h29 = u8::from(t1);
         t1
     }
-    /// 0x2BEDC0: whether `p` at `yaw` from the foe is turned away ([652E70]): kind 1 (`back`) past a quarter turn,
+    /// 0x2BEDC0: whether `p` at `yaw` from the foe is turned away ([652E70]): kind 2 / 3 past an eighth of a turn,
     /// kind 0 by the character's limits 0x5A8540 and its turn by +0x34 (0x52F0C8), mirrored by +0x3A ([652E78] the
-    /// second test).
-    fn bedc0(&mut self, p: usize, yaw: u32, back: bool) -> bool {
+    /// second test), other kinds past a quarter turn.
+    pub(crate) fn bedc0(&mut self, p: usize, yaw: u32, kind: u8) -> bool {
         let s = self.s(p);
-        let (t1, t6) = if back {
+        let (t1, t6) = if kind == 2 || kind == 3 {
+            ((yaw.wrapping_add(0x2000) & 0xFFFF) > 0x4000, false)
+        } else if kind != 0 {
             ((yaw.wrapping_add(0x4000) & 0xFFFF) > 0x8000, false)
         } else {
             let chr = usize::from(s.chr);
@@ -680,7 +683,6 @@ impl Ac<'_> {
 
     /// 0x2CA318 (states 8 / 9: hit, falling): the next action after a hit, the fall's end, the reaction's speed.
     fn hit(&mut self, p: usize) {
-        let foe = p ^ 1;
         let s = self.s(p);
         let mut handled = false;
         if s.action.wrapping_sub(0x23B) < 2 && s.health != 0 && s.fac8 >= 10 {
@@ -722,36 +724,103 @@ impl Ac<'_> {
         }
         let s = self.s(p);
         if s.b54 == 1 {
-            // shortcut: a K.O.'s fall (+0x54 1 with the damage reaching the health) turns along 0x28D210 (atan2) and
-            // sets 0x1A4..0x1A7 (0x2BF908); port with K.O.
+            // a K.O.'s fall (or [64E5A9]): turned along the way from the chest (0x48F2F0) and down by [64E5A9] / +0x35
             if self.f.e5a9 != 0 || s.b22 >= s.health {
-                return;
+                let yaw = self.from_chest(p);
+                if s.b5b & 0x80 != 0 && s.b22 < s.health {
+                    self.wake(p);
+                } else {
+                    self.me(p).b45 = 0;
+                    if s.health == 0 || (self.f.e4e1 == 1 && s.b22 >= s.health) {
+                        if s.b35 != 0 {
+                            let (m, back) = (self.me(p), yaw.wrapping_sub(0x8000) & 0xFFFF);
+                            (m.b14, m.b1c) = (back, back);
+                        }
+                        self.fall(if s.b35 == 0 { 0x1A6 } else { 0x1A7 }, p);
+                    } else if self.f.e5a9 == 1 || self.f.e5a9 == 2 {
+                        self.fall(0x1A4 + 2 * u16::from(self.f.e5a9 == 2) + u16::from(s.b35 != 0), p);
+                    }
+                }
             }
         } else if s.b4b == 1 && s.state != 0xC && s.b52 != 0xF && s.fc98 == 1 {
             self.me(p).fc98 = 0;
             let kept = |a: u16| self.c.fight.keep_hit.contains(&a);
             let b5b = if kept(s.was2.b2c) || (s.was2.b2c != s.was.b2c && kept(s.was.b2c)) || s.b22 >= s.health { 0 } else { s.b5b };
             self.me(p).b5b = b5b;
-            // shortcut: +0x5B & 0x80 turns along 0x28D210 (atan2) and wakes up (0x2C0928); port with the positions
             if b5b & 0x80 != 0 {
-                return;
+                self.from_chest(p);
+                self.wake(p);
             }
         }
         let s = self.s(p);
         if s.state != 9 || s.action >= 0xE6 || s.b48 != 0 {
             return;
         }
+        let late = if s.fb18 != 0 { self.f.fd08 } else { 0.0 };
+        self.reaction_speed(p, 2, late);
+    }
+
+    /// 0x2CA140 (state 7: guarding): the move's end, the next action, the guard reaction's speed.
+    fn guard(&mut self, p: usize) {
+        if self.s(p).b3b == 1 {
+            self.move_end(p);
+        }
+        let s = self.s(p);
+        if s.b48 == 1 && s.next != NONE {
+            if (s.next == 2 && s.b34 == 0) || (s.next == 0xC && s.b34 == 1) {
+                self.me(p).next = NONE;
+            } else {
+                let m = self.me(p);
+                (m.b32, m.b60) = (0, 1);
+                self.neutral(p);
+            }
+        }
+        let s = self.s(p);
+        if s.state == 7 && s.action < 0xE6 && s.b48 == 0 {
+            self.reaction_speed(p, 1, 0.0);
+        }
+    }
+
+    /// 0x2CA22C / 0x2CA878: +0x10 so the reaction (its record's byte 4 frames, else 15) lasts as long as the foe's
+    /// attack has left (its frame data, less the attack record's byte 0x1E + `cut`, plus `late`).
+    fn reaction_speed(&mut self, p: usize, cut: usize, late: f32) {
+        let foe = p ^ 1;
         let b = self.record16_now(p)[4];
         let goal = if b != 0xFF { f32::from(b) } else { 15.0 };
         let fs = self.bin(foe).frames.get(usize::from(self.s(foe).faa8)).copied().unwrap_or_default();
         self.f.e51[..4].copy_from_slice(&fs[..4]);
-        let cut = self.bin(foe).attacks.get(usize::from(self.s(foe).fae0)).map_or(0, |r| r.r1e[2] as i8);
-        let mut n = (i32::from(self.f.e51[1]) + i32::from(self.f.e51[2]) - 1) as f32;
-        if s.fb18 != 0 {
-            n += self.f.fd08;
-        }
-        n -= f32::from(cut);
+        let cut = self.bin(foe).attacks.get(usize::from(self.s(foe).fae0)).map_or(0, |r| r.r1e[cut] as i8);
+        let n = (i32::from(self.f.e51[1]) + i32::from(self.f.e51[2]) - 1) as f32 + late - f32::from(cut);
         self.me(p).f10 = if 2.0 < n { (goal - 1.0) / (n - 1.0) } else { goal };
+    }
+
+    /// 0x2CA59C / 0x2CA7C0: +0x14 / +0x1C turned along the way from the chest (0x48F2F0) to `p` (back to it with +0x35).
+    fn from_chest(&mut self, p: usize) -> u32 {
+        let s = self.s(p);
+        let c = s.sk.joints[1];
+        let (dz, dx) = if s.b35 == 0 { (s.pos[2] - c[2], s.pos[0] - c[0]) } else { (c[2] - s.pos[2], c[0] - s.pos[0]) };
+        let yaw = u32::from(atan2(-dz, dx));
+        let m = self.me(p);
+        (m.b14, m.b1c) = (yaw, yaw);
+        yaw
+    }
+
+    /// 0x2C0928: `p` wakes up by +0x5B: +0x37 its quarter (0x2C12F0), the wake-up of direction +0x5B & 0x7F (0x2032E8).
+    fn wake(&mut self, p: usize) {
+        self.me(p).b37 = self.facing_quarter(p);
+        let a = crate::chooser::wake_up(self.f, self.c, p, u16::from(self.s(p).b5b & 0x7F));
+        self.set_action(a, p, 0);
+    }
+
+    /// 0x2BF908: `p` falls into `a` (0x1A4..0x1A7): no next action, its state, +0x46 1 when its record's byte 0xC is
+    /// not 0xFF (0x2C0548), +0x3B 0, +0x3C 1.
+    fn fall(&mut self, a: u16, p: usize) {
+        let m = self.me(p);
+        (m.next, m.action, m.b32) = (NONE, a, u8::from(a >= 0x25D));
+        let state = self.state_now(p);
+        let b46 = u8::from(self.record16(p, a)[0xC] != 0xFF);
+        let m = self.me(p);
+        (m.state, m.b46, m.b3b, m.b3c) = (state, b46, 0, 1);
     }
 
     /// 0x2CECC8: [64FB28] / [64FB58] by the hit state, and a combo's start (health, 40 frames) on the first hit.
@@ -1394,7 +1463,7 @@ impl Ac<'_> {
         lists.get(i).map_or(&[][..], |l| &l[..])
     }
     /// 0x2BFCA8's record's byte `k` (0x2BFDC0.. read bytes 4, 5, 0xC, 0xD).
-    fn thrown_byte(&self, p: usize, k: usize) -> u8 {
+    pub(crate) fn thrown_byte(&self, p: usize, k: usize) -> u8 {
         let (b, i) = self.thrown_at(p);
         let recs = if self.s(p).state == 0xA { &b.throws } else { &b.holds };
         recs.get(i).map_or(0, |r| r[k])

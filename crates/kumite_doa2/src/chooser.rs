@@ -1277,24 +1277,8 @@ impl Ch<'_> {
         }
     }
 
-    /// 0x2032E8: the wake-up action for direction `dir` (0 none, 1 forward, 2 back, 3 down, 4 up; 3 / 4 swap when
-    /// turned) by +0x35 and +0x37 (0x3B5280).
     fn wake_up(&self, dir: u16) -> u16 {
-        let s = self.s();
-        let t = if self.f.ef60 != 0 || self.f.db90 != 0 { 0 } else { self.f.e45a ^ self.side as u8 };
-        let mut dir = usize::from(dir & 0xFF);
-        if i32::from(s.b3a) ^ i32::from(t) == 1 {
-            dir = match dir {
-                4 => 3,
-                3 => 4,
-                d => d,
-            };
-        }
-        let mut b37 = usize::from(s.b37);
-        if (2..=3).contains(&b37) && s.b3a == 1 {
-            b37 ^= 1;
-        }
-        self.c.wake_ups.get(dir * 8 + usize::from(s.b35) * 4 + b37).copied().unwrap_or(0)
+        wake_up(self.f, self.c, self.side, dir)
     }
 
     /// 0x203408: the foe's move +0x50 is in its character's list 0x3B52D8.
@@ -1638,4 +1622,24 @@ impl Ch<'_> {
         self.me().next = NONE;
         self.pop();
     }
+}
+
+/// 0x2032E8: the wake-up action for direction `dir` (0 none, 1 forward, 2 back, 3 down, 4 up; 3 / 4 swap when
+/// turned) by +0x35 and +0x37 (0x3B5280).
+pub(crate) fn wake_up(f: &Fight, c: &Common, side: usize, dir: u16) -> u16 {
+    let s = &f.sides[side];
+    let t = if f.ef60 != 0 || f.db90 != 0 { 0 } else { f.e45a ^ side as u8 };
+    let mut dir = usize::from(dir & 0xFF);
+    if i32::from(s.b3a) ^ i32::from(t) == 1 {
+        dir = match dir {
+            4 => 3,
+            3 => 4,
+            d => d,
+        };
+    }
+    let mut b37 = usize::from(s.b37);
+    if (2..=3).contains(&b37) && s.b3a == 1 {
+        b37 ^= 1;
+    }
+    c.wake_ups.get(dir * 8 + usize::from(s.b35) * 4 + b37).copied().unwrap_or(0)
 }
