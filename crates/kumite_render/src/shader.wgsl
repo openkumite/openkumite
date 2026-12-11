@@ -185,8 +185,12 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
 // R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
 // d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_doa2).
 fn doa2_light(n: vec3<f32>) -> vec3<f32> {
+    return doa2_lit(n, model_light.lights[1].xy, model_light.ambient.rgb, model_light.lights[0].rgb);
+}
+
+// `doa2_light` by the values given: the highlight's and the lights' scales, the colour scale, the highlight's colour.
+fn doa2_lit(n: vec3<f32>, scale: vec2<f32>, colour: vec3<f32>, highlight: vec3<f32>) -> vec3<f32> {
     let e = -g.forward.xyz;
-    let scale = model_light.lights[1].xy;
     var d = vec3(0.0);
     var s = vec3(0.0);
     for (var i = 0; i < 3; i++) {
@@ -197,7 +201,13 @@ fn doa2_light(n: vec3<f32>) -> vec3<f32> {
         d += c * max(0.0, k * scale.y);
         s += c * max(0.0, dot(2.0 * k * n - l, e)) * scale.x;
     }
-    return min(model_light.ambient.rgb * (g.ambient.rgb + d) + model_light.lights[0].rgb * s, vec3(255.0 / 128.0));
+    return min(colour * (g.ambient.rgb + d) + highlight * s, vec3(255.0 / 128.0));
+}
+
+// A Dead or Alive 2 stage's lit batch's vertex colour (normal.w 128 more): its colour scale in the colour, the
+// highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12).
+fn doa2_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
+    return vec4(doa2_lit(normal.xyz, vec2(1.0, cell.w), color.rgb, cell.rgb), color.a);
 }
 
 // A Tekken Tag fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
@@ -522,6 +532,10 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
     o.world = p;
     o.normal = normal.xyz;
     o.env = cell;
+    if (normal.w > 127.5) {
+        o.color = doa2_stage(color, cell, normal);
+        o.env = vec4(0.0);
+    }
     // Tekken 3's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
     let k = clamp(vec2<i32>(round(vec2(p.x - g.floor_grid.x, g.floor_grid.y - p.z) / max(g.floor_grid.z, 0.001))) + 5, vec2(0), vec2(10));
     let n = u32(k.y * 11 + k.x);
@@ -565,10 +579,10 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
     let reflection = abs(normal.w % 16.0 - 6.0) < 0.5;
     if (g.env_turn.z > 0.5 && reflection && (o.clip.w <= 0.0 || max(abs(s.x), abs(s.y)) > 2048.0)) { o.dropped = 1.0; }
     // (a Tekken 4 batch at Z 0 (normal.w 64 more): the GS's GEQUAL passes it only where nothing with depth lies yet)
-    if (normal.w > 63.5) { o.clip.z = o.clip.w; }
+    if (normal.w > 63.5 && normal.w < 127.5) { o.clip.z = o.clip.w; }
     o.uv = env_uv(uv, normal, pos, g.sky_eye.xyz);
     o.fog = fog_of(normal, o.clip.w);
-    o.color = color;
+    o.color = select(color, doa2_stage(color, cell, normal), normal.w > 127.5);
     // (where it lies, in the sky's place: a Tekken 4 arena's and the Force wall's are the world's; a drum's, none)
     o.world = select(pos, vec3(0.0), g.sky_eye.w > 0.5);
     o.normal = vec3(0.0);

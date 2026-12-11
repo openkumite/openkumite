@@ -808,6 +808,9 @@ pub struct Mesh {
     pub order: Option<u32>,
     /// A Dead or Alive 2 stage chunk's number (primitive extras `chunk`): the stage's draw code shows it by the eye.
     pub chunk: Option<u32>,
+    /// A Dead or Alive 2 stage's lit batch's VU1 lighting (primitive extras `doa2_light`, as [`Character::part_lights`]'):
+    /// its vertices' colours are the engine's.
+    pub doa2_light: Option<[f32; 9]>,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1346,7 +1349,8 @@ impl Stage {
                 // (Tekken 4's node scale, `ps2_envscale`: its VU1 program reflects about the normal as its node turns and
                 // scales it, unnormalised)
                 let env_scale = extras["ps2_envscale"].as_f64().unwrap_or(1.0) as f32;
-                let normals: Vec<[f32; 4]> = match r.read_normals().filter(|_| env > 0.0) {
+                // (and Dead or Alive 2's: its stages' lit batches are lit by them)
+                let normals: Vec<[f32; 4]> = match r.read_normals().filter(|_| env > 0.0 || doa2) {
                     // (Tekken 4's turned with their node)
                     Some(n) if t4 => n.map(|n| (xf.transform_vector3(Vec3::from(n)).normalize_or_zero() * env_scale).extend(w).to_array()).collect(),
                     Some(n) => n.map(|n| [n[0], n[1], n[2], w]).collect(),
@@ -1449,7 +1453,8 @@ impl Stage {
                     Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
-                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk });
+                let doa2_light = serde_json::from_value::<[f32; 9]>(prim_extras["doa2_light"].clone()).ok();
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk, doa2_light });
             }
             Ok(out)
         };
