@@ -1730,7 +1730,7 @@ fn intro_program(d: &Data, story: bool, chr: u8, action: u16) -> u32 {
 /// distance, 4..12). At the start, or with a wall nearer than 1 behind the eye or a fighter's bone 0 nearer than 1.5,
 /// the yaw goes where the walls are farthest (12 ways, 0x1555 apart; 0x307CD8) and the turn slows to 3/4; at the
 /// start the turn is 0x6D either way (a random number) and the eye's easing slow (0x21D558, 24 / 4 / 16).
-/// shortcut: +0x850 10 (the yaw kept from +0x24) and the retries while no way has room (0x224118) are not ported.
+/// shortcut: +0x850 10 (the yaw kept from +0x24) is not ported.
 fn replay_mode(f: &mut Fight, g: &Ground) {
     let p = [f.sides[0].pos, f.sides[1].pos];
     let tops = [f.sides[0].sk.joints[2][1], f.sides[1].sk.joints[2][1]];
@@ -1775,10 +1775,28 @@ fn replay_mode(f: &mut Fight, g: &Ground) {
         let side = f.rand() & 1;
         let k = &mut f.cam;
         (k.keep.pitch, k.keep.yaw, k.keep.dist) = (if side != 0 { 0x6D } else { -0x6D }, 0, h * 0.9);
-        let (yaw, best, _) = farthest(&k.want, f.e460);
-        k.keep.yaw = yaw;
-        // shortcut: no way with more room than 2 (0x224118: 3 more tries, +0x9C one farther each) is not ported
-        let _ = best;
+        // 0x224000: a way with no wall (0x307CD8 kind below 9) takes a random yaw; no way with more room than 2: 3 more
+        // tries, the distance one farther each (0x224118)
+        for _ in 0..4 {
+            let mut best = 0.0;
+            for s1 in (0..=0xFFFF).step_by(0x1555) {
+                let w = &f.cam.want;
+                let r = distance(g, p, s1 - i32::from(f.e460), 3.0, w.fov) * 1.15;
+                let n = near(g, w.target[0] + r * sin16(s1), w.target[2] + r * cos16(s1));
+                if best < n.dist {
+                    (f.cam.keep.yaw, best) = (s1, n.dist);
+                }
+                if n.kind < 9 {
+                    f.cam.keep.yaw = i32::from(f.rand());
+                    best = 10000.0;
+                    break;
+                }
+            }
+            if 2.0 < best {
+                break;
+            }
+            f.cam.keep.dist += 1.0;
+        }
     } else {
         k.x7cf = 0;
     }
