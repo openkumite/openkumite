@@ -116,6 +116,7 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
         // The stored mesh UVs are not used for Dural's chrome surface.
         o.uv = 0.5 * (vec2(1.0) + normalize(o.normal).xz);
     }
+    // (VF4's cloth, Dead or Alive 2's culled batches)
     if (look.y > 4.5 && look.x < 0.0) { o.single_sided = select(1u, 2u, determinant(g.view_proj) > 0.0); }
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
