@@ -675,6 +675,109 @@ impl Ac<'_> {
             self.set_action(s.next, p, 0);
         }
     }
+    /// 0x2C6840 (the win's fight logic, after the hits): [64FD04] = [64FD05] once; with a winner [64E4E4] the loser
+    /// standing (state 0, actions 0 / 0xC6) at 0 health goes down (0x2C1388), standing on a time over ([64E4F1] 2)
+    /// takes 0xAC once ([64FCF0]); the winner standing turns to its pose's view (0x2C7648) and takes its pose
+    /// [64FD00] once, the loser's +0x53 0. Then per player (the winner, or one with health; not with [64E312] 1): state
+    /// 0xC takes its end by +0x35 / +0x37 (0x5AE498), state 9's 0x23B / 0x23C end their move, 0xC7 standing goes
+    /// to 0xD, Tina's (7) 0xE4 to 0xEB, Ein's (0x11) 0x110 in state 0xD to 0x11B; a walk stops (0x2C6B50).
+    /// shortcut: mode 9's 0x2C6BF8 (the pose) is not ported
+    fn win_frame(&mut self, g: &crate::ground::Ground) {
+        if self.f.fd04 == 0xFF {
+            self.f.fd04 = self.f.fd05;
+        }
+        let w = usize::from(self.f.e4e4);
+        if w < 2 {
+            let (me, foe) = (self.s(w), self.s(w ^ 1));
+            if foe.state == 0 {
+                if foe.health == 0 {
+                    // 0x2C1388
+                    let m = self.me(w ^ 1);
+                    m.next = if matches!(foe.action, 0 | 0xC6) { 0xD1 } else { NONE };
+                    m.b59 = 0;
+                } else if self.f.e4f1 == 2 {
+                    if foe.fcf0 == 0 {
+                        self.me(w ^ 1).fcf0 = 1;
+                        self.set_action(0xAC, w ^ 1, 0);
+                    } else if foe.action != 0xAC {
+                        self.me(w ^ 1).fcf0 = 0;
+                    }
+                }
+            }
+            if self.f.e312 == 0 && me.state == 0 && matches!(me.action, 0 | 0xC6) && me.fcf0 == 0 {
+                self.win_turn(w, g);
+                self.me(w).fcf0 = 1;
+                if self.f.e2e2 != 9 {
+                    self.set_action(me.fd00, w, 0);
+                }
+                self.me(w ^ 1).b53 = 0;
+            }
+        }
+        for p in 0..2 {
+            let s = self.s(p);
+            if self.f.e312 == 1 || p != w && s.health == 0 {
+                continue;
+            }
+            match s.state {
+                0xC => {
+                    let a = self.c.fight.win_state_c.get(usize::from(s.b37) + if s.b35 == 0 { 0 } else { 4 }).copied().unwrap_or(0);
+                    self.set_action(a, p, 0);
+                }
+                9 if s.action.wrapping_sub(0x23B) < 2 => self.move_end(p),
+                0 if s.action == 0xC7 => self.set_action(0xD, p, 0),
+                0 if s.chr == 7 && s.action == 0xE4 => self.set_action(0xEB, p, 0),
+                0xD if s.chr == 0x11 && s.action == 0x110 => self.set_action(0x11B, p, 0),
+                _ => {}
+            }
+            // 0x2C6B50: a walk (0x15..0x24) stops
+            let s = self.s(p);
+            if s.state == 0 && (0x15..0x25).contains(&s.action) {
+                self.set_action(if s.action < 0x1D { s.action + 0x10 } else { s.action + 8 }, p, 0);
+                self.me(p).gbd0 = 0;
+            }
+        }
+    }
+
+    /// 0x2C7648: winner `w` off the walls (0x2C73C8) and turned (+0x14, +0x1C) to the point its pose faces
+    /// (crate::camera::win_eye), [64FB68] 3. shortcut: no view records (0x21EBE0's stack left as it was): no turn
+    fn win_turn(&mut self, w: usize, g: &crate::ground::Ground) {
+        self.off_walls(w, g);
+        let pose = self.s(w).fd00;
+        if let Some(e) = crate::camera::win_eye(self.f, self.c, g, w, pose) {
+            let s = self.s(w);
+            let a = u32::from(atan2(-(e[2] - s.pos[2]), e[0] - s.pos[0]));
+            let m = self.me(w);
+            (m.b14, m.b1c) = (a, a);
+        }
+        self.me(w).fb68 = 3;
+    }
+
+    /// 0x2C73C8: on a stage without walls (kinds 0x13 / 0x18 / 0x1F, or [64E32D]) `w` (and its kept position) halfway
+    /// to the middle; else pushed off a wall (0x307D18) to 2.5 away, then to 1.5; +0x3A 0.
+    fn off_walls(&mut self, w: usize, g: &crate::ground::Ground) {
+        let open = self.f.e32d == 0 && !matches!(self.f.e2e0, 0x13 | 0x1F | 0x18);
+        let m = self.me(w);
+        let push = |m: &mut Side, x: f32, z: f32| {
+            m.kept = [m.kept[0] + x, m.kept[1] + 0.0, m.kept[2] + z];
+            (m.pos[0], m.pos[2]) = (m.pos[0] + x, m.pos[2] + z);
+        };
+        if open {
+            let (x, z) = (-m.pos[0] * 0.5, -m.pos[2] * 0.5);
+            push(m, x, z);
+        } else {
+            for to in [2.5f32, 1.5] {
+                let wall = g.nearest(m.pos[0], m.pos[2], 3);
+                if wall.kind < 8 || wall.dist >= to {
+                    break;
+                }
+                let by = to - wall.dist;
+                let (x, z) = (by * sin16(wall.angle as i32), by * cos16(wall.angle as i32));
+                push(m, x, z);
+            }
+        }
+        m.b3a = 0;
+    }
+
     /// 0x2C76E8: state 0xD with [64FCF0] set on the action [64FD00].
     fn rising_again(&self, p: usize) -> bool {
         let s = self.s(p);
@@ -883,24 +986,40 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
         copies_end(f);
         return;
     }
+    let win = f.e4e1 == 4;
+    if win {
+        // 0x2C7C0C (the win): no next actions
+        for s in &mut f.sides {
+            s.next = 0xFFFF;
+        }
+    }
     Ac { f: &mut *f, d, c }.places();
     Ac { f: &mut *f, d, c }.face_foes();
     Ac { f: &mut *f, d, c }.take_damage();
     clear_flags(f);
     copies(f, d, c);
-    if f.e452 != 1 && f.fbba < 2 {
+    if win || f.e452 != 1 && f.fbba < 2 {
         Ac { f: &mut *f, d, c }.hits(g);
+    }
+    if win {
+        Ac { f: &mut *f, d, c }.win_frame(g);
     }
     frame(f, d, c);
     move_start(f, d, c);
-    (f.x2eb3, f.fd05) = (0, f.e4e0);
+    if !win {
+        // 0x2C7BD8
+        f.x2eb3 = 0;
+        for s in &mut f.sides {
+            s.fcf0 = 0;
+        }
+    }
+    f.fd05 = f.e4e0;
     copies_end(f);
 }
 
 /// 0x2C7C68: per player the frame's copies at the fight logic's end.
 fn copies_end(f: &mut Fight) {
     for s in &mut f.sides {
-        s.fcf0 = 0;
         (s.b50, s.b3d, s.b64, s.fa98, s.faa0) = (s.x2ec0.into(), s.fae8, s.fba0, s.action, s.b3c.into());
         if s.b5f == 1 {
             (s.fcd8, s.fce0) = (0, 0);

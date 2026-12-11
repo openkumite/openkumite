@@ -474,7 +474,15 @@ impl Common {
             facing_backs: u16s(&i["facing"]["backs"])?,
             sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
-            camera: crate::camera::Data { base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?, bytes: Vec::new() },
+            camera: crate::camera::Data {
+                base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?,
+                bytes: Vec::new(),
+                win_views: v["camera"]["win_views"]
+                    .as_array()?
+                    .iter()
+                    .map(|c| c.as_array()?.iter().map(|l| l.as_array()?.iter().map(|a| u32::try_from(a.as_u64()?).ok()).collect()).collect())
+                    .collect::<Option<_>>()?,
+            },
         })
     }
 }

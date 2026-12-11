@@ -20,6 +20,8 @@ const PI: f32 = std::f32::consts::PI;
 pub struct Data {
     pub base: u32,
     pub bytes: Vec<u8>,
+    /// 0x21EBE0's view records' addresses per character and win pose (common.json "camera"."win_views")
+    pub win_views: Vec<Vec<Vec<u32>>>,
 }
 
 impl std::fmt::Debug for Data {
@@ -211,6 +213,14 @@ pub struct Camera {
     /// mode 5's frames left and all (+0x740 / +0x744)
     pub x740: i32,
     pub x744: i32,
+    /// mode 11's (win_mode): the winner's +0x14, the frame, the view record, the character, costume, pose, +0x3A
+    pub x764: u32,
+    pub x768: i32,
+    pub x76c: i32,
+    pub x770: u16,
+    pub x772: u16,
+    pub x774: i16,
+    pub x776: i16,
     /// flags +0x7B0..+0x7B4, the nearest distance +0x7C0, counters +0x7C4 / +0x7C6
     pub x7b0: u8,
     pub x7b1: u8,
@@ -253,6 +263,8 @@ pub struct Camera {
     pub last: [Last; 2],
     pub x2a74: u8,
     pub x2a80: u32,
+    /// the win pose's view record (0x21EBE0; 0xFF none)
+    pub x2a84: u8,
     pub x2a86: u8,
     pub x2a88: u8,
     /// 0x21E068's: [64E470] the roll (65536 a turn), [64E480] / [64E490] the eye / target, [64E468] / [64E46C] the
@@ -281,6 +293,24 @@ fn near(g: &Ground, x: f32, z: f32) -> Wall {
 fn dist2(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     let (dx, dz) = (bx - ax, bz - az);
     (dx * dx + dz * dz).sqrt()
+}
+
+/// 0x21D768: angle `v` turned toward `to` the short way by what is past the dead zone `dz` over `div`, at most `max`
+/// a frame (none below 0), kept in 0..0xFFFF.
+fn turn_to(v: &mut i32, to: i32, dz: i32, div: f32, max: i32) {
+    if div == 0.0 {
+        return;
+    }
+    let d = to.wrapping_sub(*v) & 0xFFFF;
+    if d != 0 && dz < d && d < 0x10000 - dz {
+        let by = |e: i32| {
+            let t = ((e - dz) as f32 / div) as i32;
+            let t = if max < t { max } else { t };
+            if (t as f32) < 0.0 { 0 } else { t }
+        };
+        *v = if d <= 0x8000 { v.wrapping_add(by(d)) } else { v.wrapping_sub(by(0x10000 - d)) };
+    }
+    *v &= 0xFFFF;
 }
 
 /// 0x21D6A8: `v` moved toward `to` by what is past the dead zone `dz` over `div`, at most `max` a frame.
@@ -380,6 +410,7 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
             3 => program_mode(f, c, g),
             5 => throw_mode(f, c, g),
             8 => replay_mode(f, g),
+            0xB => win_mode(f, c),
             // shortcut: modes 0, 2, 4, 6, 7, 9.. (the round's start and end) are not ported
             _ => {}
         }
@@ -736,7 +767,14 @@ fn triggers(f: &mut Fight, c: &Common, g: &Ground) {
                 let n = if f.e3c8 != 0 { (n.wrapping_mul(5).wrapping_add(3) as i32 / 6) as u32 } else { n };
                 f.cam.request(5, Some([1 << 16, 0x21, who as u32, n, 0, 0]));
             }
-            // shortcut: kinds 7, 0xB, 0xC (0x219E5C..) are not ported
+            // 0x219E7C: the win pose's view (its record [x2a84]); in the story modes on [64E4E1] 4, or none found:
+            // kind 0xC. shortcut: kind 0xC (mode 12) and kind 7 (0x219E5C) are not ported
+            0xB => {
+                let story = matches!(f.e2e2, 9 | 0xB | 0xD | 0xF | 0x12) && f.e4e1 == 4;
+                if !story && (f.cam.x2a84 as i8) >= 0 {
+                    f.cam.request(0xB, Some([1 << 16, 3, who as u32, f.cam.x2a84 as i8 as u32, 0, 0]));
+                }
+            }
             _ => {}
         }
     }
@@ -786,6 +824,15 @@ fn pending(f: &mut Fight, c: &Common) {
             }
             if k.req[1] & 0x20 != 0 {
                 k.x740 = k.req[3] as i32;
+            }
+        }
+        // 0x21A418
+        if h2 != 0 && k.x7cb == 0xB {
+            if k.req[1] & 1 != 0 {
+                k.x7dd = k.req[2] as u8;
+            }
+            if k.req[1] & 2 != 0 {
+                k.x76c = k.req[3] as i32;
             }
         }
         // shortcut: the other modes' setups (0x21A338..) are not ported
@@ -1082,7 +1129,8 @@ fn wrap(r: f32) -> f32 {
 }
 
 /// 0x21A4D0: the view eased to the wanted one (+0x7CA 1: the eye and target around the wanted ones by their
-/// distance, the heights, field of view and roll each by its divisor). shortcut: +0x7CF's cut and the other kinds.
+/// distance, the heights, field of view and roll each by its divisor; 0: the target so, the angles and distance),
+/// +0x7CF a cut. shortcut: the other kinds.
 fn ease(k: &mut Camera) {
     if k.x7ce == 0 {
         return;
@@ -1103,6 +1151,22 @@ fn ease(k: &mut Camera) {
         k.cur.eye = around(k.cur.eye, k.want.eye, k.x118, k.xe0);
         k.cur.target = around(k.cur.target, k.want.target, k.x128, k.xf0);
         approach(&mut k.cur.eye[1], k.want.eye[1], k.x11c, k.xe4, max);
+        approach(&mut k.cur.target[1], k.want.target[1], k.x12c, k.xf4, max);
+        approach(&mut k.cur.fov, k.want.fov, k.x148, k.x110, f32::from_bits(0x3C0E_FA35));
+        approach(&mut k.cur.roll, k.want.roll, k.x14c, k.x114, f32::from_bits(0x3CE4_C389));
+    } else if k.x7cf == 0 && k.x7ca == 0 {
+        // 0x21A77C: the target around the wanted one, the angles, +0x28 and the distance each by its divisor
+        let max = 0.4;
+        let (c, w) = (k.cur.target, k.want.target);
+        let a = atan2(w[2] - c[2], c[0] - w[0]).into();
+        let mut d = dist2(w[0], w[2], c[0], c[2]);
+        approach(&mut d, 0.0, k.x144, k.xf0, max);
+        k.cur.target[0] = w[0] + d * cos16(a);
+        k.cur.target[2] = w[2] - d * sin16(a);
+        turn_to(&mut k.cur.pitch, k.want.pitch, k.x138, k.x100 as f32, 0xB6);
+        turn_to(&mut k.cur.yaw, k.want.yaw, k.x13c, k.x104 as f32, 0x2D8);
+        turn_to(&mut k.cur.x28, k.want.x28, k.x140, k.x108 as f32, 0);
+        approach(&mut k.cur.dist, k.want.dist, k.x144, k.x10c, 0.5);
         approach(&mut k.cur.target[1], k.want.target[1], k.x12c, k.xf4, max);
         approach(&mut k.cur.fov, k.want.fov, k.x148, k.x110, f32::from_bits(0x3C0E_FA35));
         approach(&mut k.cur.roll, k.want.roll, k.x14c, k.x114, f32::from_bits(0x3CE4_C389));
@@ -1775,4 +1839,112 @@ fn inverse(m: &Mat) -> Mat {
     let v: [f32; 3] = std::array::from_fn(|j| madd(madd(n.0[0][j] * t[0], n.0[1][j], t[1]), n.0[2][j], t[2]));
     n.0[3] = [0.0 - v[0], 0.0 - v[1], 0.0 - v[2], t[3]];
     n
+}
+
+/// 0x21EBE0: the point 10 away from winner `w` (at the foe's height) that its win pose `pose` faces: per character
+/// (0x442B88) its pose's (0xA7.. / 0xD2.. as 0..) view records, the first whose three points (its +0x10 away at
+/// its +4 way, +0x24 at +0x18, half their sum between) are clear of walls within 0.5 (0x307CD8; no wall kind 8.. by
+/// the first: clear) at the fighters' way [64E460] (+0x8000 for player 1) turned by 0..0xFFFF in 0xE38 steps
+/// ([x2a84] its index), else the way 5 off with the farthest wall from +0x14 on (0xFF). None (0xFF): no records.
+pub fn win_eye(f: &mut Fight, c: &Common, g: &Ground, w: usize, pose: u16) -> Option<[f32; 3]> {
+    let d = &c.camera;
+    f.cam.x2a84 = 0xFF;
+    let (me, foe) = (&f.sides[w], &f.sides[w ^ 1]);
+    let base = u32::from(f.e460).wrapping_add(if w != 0 { 0x8000 } else { 0 });
+    let i = i32::from(pose) - if pose < 0xD2 { 0xA7 } else { 0xCD };
+    let poses = d.win_views.get(usize::from(me.chr))?;
+    let list = poses.get(usize::try_from(i).ok()?).filter(|l| !l.is_empty())?;
+    let at = |a: u32, r: f32| [me.pos[0] + r * cos16(a as i32), me.pos[2] - r * sin16(a as i32)];
+    let clear = |q: [f32; 2]| near(g, q[0], q[1]).dist >= 0.5;
+    for (k, &r) in list.iter().enumerate() {
+        let (a0, a1) = (d.u32(r + 4).wrapping_add(base), d.u32(r + 0x18).wrapping_add(base));
+        let mid = ((a1.wrapping_sub(a0).wrapping_add(0x8000) & 0xFFFF) as i32 - 0x8000) / 2;
+        let mid = (mid as u32).wrapping_add(a0);
+        let (r0, r1) = (d.f32(r + 0x10), d.f32(r + 0x24));
+        let mut by = 0u32;
+        while by <= 0xFFFF {
+            let first = at(a0.wrapping_add(by), r0);
+            let found = near(g, first[0], first[1]).kind < 8
+                || clear(first) && clear(at(a1.wrapping_add(by), r1)) && clear(at(mid.wrapping_add(by), (r0 + r1) * 0.5));
+            if found {
+                f.cam.x2a84 = k as u8;
+                let a = base.wrapping_add(by);
+                return Some([me.pos[0] + 10.0 * cos16(a as i32), foe.pos[1], me.pos[2] - 10.0 * sin16(a as i32)]);
+            }
+            by += 0xE38;
+        }
+    }
+    // none clear: the way with the farthest wall, 5 off from +0x14 + the first record's +0x18
+    let r = list[0];
+    let mut best = (0.0, me.b14);
+    let mut by = 0u32;
+    while by <= 0xFFFF {
+        let q = at(me.b14.wrapping_add(by).wrapping_add(d.u32(r + 0x18)), 5.0);
+        let dist = near(g, q[0], q[1]).dist;
+        if best.0 < dist {
+            best = (dist, me.b14.wrapping_add(by));
+        }
+        by += 0xE38;
+    }
+    Some([me.pos[0] + 10.0 * cos16(best.1 as i32), foe.pos[1], me.pos[2] - 10.0 * sin16(best.1 as i32)])
+}
+
+
+/// 0x224F40 (mode 11, a win pose's view; [x7dd] the winner): the target over the winner (bone 1's y - 0.05); at the
+/// start the easing set (24 / 16 frames 0, [x12C] 0.01), the winner's +0x14, character, costume, pose (0xA7.. /
+/// 0xD2.. as 0..; 0 past its views) and +0x3A kept, the record [x76C] (0 past them); each frame the view's pitch, yaw
+/// (from the kept +0x14 + 0x4000; mirrored by +0x3A), roll, field of view (degrees) and distance from the record's
+/// start (+0, +4, +8, +0xC, +0x10) to its end (+0x14..) over its frames +0x28 (5/6 with [64E3C8]), eased out
+/// (1 - (10 (1 - t))^2 / 100); the wanted view the same at the start.
+fn win_mode(f: &mut Fight, c: &Common) {
+    let d = &c.camera;
+    let s = f.sides[usize::from(f.cam.x7dd).min(1)];
+    let k = &mut f.cam;
+    k.x7cf = 0;
+    k.want.target = [s.pos[0], s.sk.joints_was[1][0][1] - 0.05, s.pos[2]];
+    if k.x7cc != 0 {
+        k.init();
+        (k.x7b2, k.x7ce, k.x7cf, k.x7b0, k.x7b1, k.x7b3) = (1, 1, 1, 0, 1, 0);
+        (k.x12c, k.x128, k.x130) = (0.01, 0.0, 0.0);
+        (k.x100, k.x104, k.x108) = (0, 0, 0);
+        (k.xf0, k.xf4, k.xf8, k.x10c, k.x110, k.x114) = (16.0, 16.0, 16.0, 0.0, 0.0, 0.0);
+        (k.x770, k.x768, k.x772, k.x764, k.x776) = (s.chr.into(), 0, s.b2.into(), s.b14, s.b3a.into());
+        let pose = s.action.wrapping_sub(if s.action < 0xD2 { 0xA7 } else { 0xCD }) as i16;
+        let poses = d.win_views.get(usize::from(s.chr)).map_or(0, Vec::len);
+        k.x774 = if (pose as i32) < poses as i32 && pose >= 0 { pose } else { 0 };
+        let views = d.win_views.get(usize::from(s.chr)).and_then(|l| l.get(k.x774 as usize)).map_or(0, Vec::len);
+        if k.x76c >= views as i32 {
+            k.x76c = 0;
+        }
+    }
+    k.x768 += 1;
+    let n = k.x768;
+    let Some(&r) = d.win_views.get(usize::from(k.x770)).and_then(|l| l.get(k.x774.max(0) as usize)).and_then(|l| l.get(k.x76c.max(0) as usize))
+    else {
+        return;
+    };
+    let i = |o: u32| d.u32(r + o) as i32;
+    let mut frames = i(0x28);
+    if f.e3c8 != 0 {
+        frames = (frames * 5 + 3) / 6;
+    }
+    let t = (if frames < n { frames } else { n }) as f32 / frames as f32;
+    let e = (1.0 - t) * 10.0;
+    let e = (100.0 - e * e) / 100.0;
+    let turn = |a: i32, b: i32| ((b.wrapping_sub(a).wrapping_add(0x8000) & 0xFFFF) - 0x8000) as f32 * e;
+    let lerp = |a: u32, b: u32| (d.f32(r + b) - d.f32(r + a)) * e + d.f32(r + a);
+    k.cur.pitch = (turn(i(0), i(0x14)) as i32).wrapping_add(i(0));
+    let mut roll = lerp(8, 0x1C);
+    let mut yaw = (turn(i(4), i(0x18)) as i32).wrapping_add(i(4));
+    if k.x776 != 0 {
+        yaw = yaw.wrapping_neg();
+        roll = 0.0 - roll;
+    }
+    k.cur.yaw = yaw.wrapping_add(k.x764 as i32).wrapping_add(0x4000);
+    k.cur.roll = roll * std::f32::consts::PI / 180.0;
+    k.cur.fov = lerp(0xC, 0x20) * std::f32::consts::PI / 180.0;
+    k.cur.dist = lerp(0x10, 0x24);
+    if k.x7cc != 0 {
+        (k.want.dist, k.want.pitch, k.want.roll, k.want.yaw, k.want.fov) = (k.cur.dist, k.cur.pitch, k.cur.roll, k.cur.yaw, k.cur.fov);
+    }
 }

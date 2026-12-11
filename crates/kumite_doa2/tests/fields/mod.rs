@@ -328,7 +328,7 @@ impl Ram {
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
         (f.e336, f.x2b40, f.e543) = (self.u8(0x64E336), self.u8(0x652B40), self.u8(0x64E543));
-        (f.e4cc, f.fd04, f.fd06, f.e512) = (self.u8(0x64E4CC), self.u8(0x64FD04), self.u8(0x64FD06), self.u8(0x64E512));
+        (f.e4cc, f.fd04, f.fd06) = (self.u8(0x64E4CC), self.u8(0x64FD04), self.u8(0x64FD06));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
         if f.ed14 == 4 && f.e4e1 == 4 {
             // the scene thread's return address and s6 its yield saved (0x20044C)
@@ -595,6 +595,13 @@ pub fn camera(r: &Ram) -> Camera {
         x737: b(0x737),
         x740: w(0x740) as i32,
         x744: w(0x744) as i32,
+        x764: w(0x764),
+        x768: w(0x768) as i32,
+        x76c: w(0x76C) as i32,
+        x770: w(0x770) as u16,
+        x772: (w(0x770) >> 16) as u16,
+        x774: w(0x774) as u16 as i16,
+        x776: (w(0x774) >> 16) as u16 as i16,
         x7b0: b(0x7B0),
         x7b1: b(0x7B1),
         x7b2: b(0x7B2),
@@ -631,6 +638,7 @@ pub fn camera(r: &Ram) -> Camera {
         last: [last(0), last(1)],
         x2a74: b(0x2A74),
         x2a80: w(0x2A80),
+        x2a84: b(0x2A84),
         x2a86: b(0x2A86),
         x2a88: b(0x2A88),
         e470: r.u32(0x64E470) as i32,

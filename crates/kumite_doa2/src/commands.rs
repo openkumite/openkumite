@@ -543,8 +543,7 @@ pub struct Fight {
     pub dd4c: u8,
     pub e4e4: u8,
     pub e2e2: u8,
-    /// [64E4CC], [64FD04] (0xFF: [64FD05] taken at the win's first frame), [64FD06] (a win pose by the buttons),
-    /// [64E512]
+    /// [64E4CC], [64FD04] (0xFF: [64FD05] taken at the win's first frame), [64FD06] (a win pose by the buttons)
     pub e4cc: u8,
     /// the win scene's (crate::round): [64E336] (the winner holds its pose), [652B40], [64E543], its thread's (where
     /// it waits: 0 not started, 1 after its first frame, 2 its loop, 3 its end; its countdown)
@@ -554,7 +553,6 @@ pub struct Fight {
     pub win: (u8, u32),
     pub fd04: u8,
     pub fd06: u8,
-    pub e512: u8,
     pub e34d: u8,
     pub e358: u8,
     pub ed7d: u8,
