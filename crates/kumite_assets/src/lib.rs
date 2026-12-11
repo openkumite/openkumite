@@ -2154,6 +2154,21 @@ mod tests {
         assert!(flames.len() >= 4 && flames.iter().all(|&f| f == (32, 2)), "{flames:?}");
     }
 
+    /// Arena's front-row crowd and the cage's flicker play the pictures the PS2 streams into them, one each two frames:
+    /// 100 crowd and 129 flicker pictures (converter `arena::STREAMS`), each picture a texture of its own.
+    #[test]
+    fn arenas_crowd_and_flicker_are_flipbooks() {
+        let Some(file) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4/assets/t4/stage_09.glb")).filter(|f| f.is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let st = super::Stage::load(&file).unwrap();
+        let books: Vec<_> = st.sky.iter().filter_map(|m| Some((m.texture, m.frames?))).collect();
+        assert!(books.iter().any(|b| b.1 == (100, 2)) && books.iter().any(|b| b.1 == (129, 2)), "{books:?}");
+        let crowd: Vec<usize> = books.iter().filter(|b| b.1 == (100, 2)).map(|b| b.0).collect();
+        let first = &st.textures[crowd[0]];
+        assert!(crowd.iter().any(|&t| t != crowd[0]) && st.textures[crowd[0] + 15].rgba != first.rgba, "the pictures differ");
+    }
+
     /// Hon-Maru's outer boards (node 185, 570 mm over the fight floor) seen from the fight camera standing over them
     /// (PCSX2 RAM 0x1CCC040 with the fighters at the fence, t4eng21/ps/face.py) fade out by the view's angle, so the
     /// fighter beyond their edge stands on the floor in full view; another game's camera keeps them (`Fade::floors`).
