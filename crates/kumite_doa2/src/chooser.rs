@@ -246,6 +246,15 @@ pub struct Common {
     /// 0x52FAF8: per character the head's look limits and eye polygon; 0x52F980 the look limits when [64EF60]
     pub head: Vec<Head>,
     pub look_limits_ef60: [i16; 8],
+    /// 0x294340: the turns a motion's end takes by its kind, per character (by 0x52F0C8; none: 0) and thrown ([0x52F148])
+    pub end_turns: Vec<[u16; 12]>,
+    pub end_turns_thrown: [u16; 12],
+    /// the facing's (0x2BEDC0, 0x2030E8): per character {s32, s32} limits (0x5A8540); Ryu's actions that face back
+    /// (0x3B5340)
+    pub facing_limits: Vec<[i32; 2]>,
+    pub facing_backs: Vec<u16>,
+    /// 0x5324C0: the sidesteps' (frames, f32) by +0x43 x 3 + +0x44 (0x2A1C60)
+    pub sidesteps: Vec<(u32, f32)>,
     /// motion/comon.mot: the motions >= 0x2000 and those of the moves >= 0x2000 (loaded apart from the JSON)
     pub mot: crate::mot::Mot,
 }
@@ -344,6 +353,11 @@ impl Common {
             bones: v["skeleton"]["offsets"].as_array()?.iter().map(|o| if o.is_null() { Some([[0.0; 3]; 23]) } else { float_lists(o)?.try_into().ok() }).collect::<Option<_>>()?,
             head: v["skeleton"]["head"].as_array()?.iter().map(Head::from_json).collect::<Option<_>>()?,
             look_limits_ef60: i16s(&v["skeleton"]["look_limits_ef60"])?.try_into().ok()?,
+            end_turns: v["skeleton"]["end_turns"].as_array()?.iter().map(|o| if o.is_null() { Some([0; 12]) } else { u16s(o)?.try_into().ok() }).collect::<Option<_>>()?,
+            end_turns_thrown: u16s(&v["skeleton"]["end_turns_thrown"])?.try_into().ok()?,
+            facing_limits: i["facing"]["limits"].as_array()?.iter().map(|p| Some([i32::try_from(p[0].as_i64()?).ok()?, i32::try_from(p[1].as_i64()?).ok()?])).collect::<Option<_>>()?,
+            facing_backs: u16s(&i["facing"]["backs"])?,
+            sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
         })
     }

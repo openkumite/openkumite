@@ -5,7 +5,8 @@
 //! are commands::Side's.
 
 use crate::chooser::{Common, Fighter};
-use crate::commands::{Fight, Side, NONE};
+use crate::commands::{Fight, Side, Was, NONE};
+use crate::vmath::{atan2, cos16, sin16};
 
 pub(crate) struct Ac<'a> {
     pub(crate) f: &'a mut Fight,
@@ -107,7 +108,7 @@ impl Ac<'_> {
     }
 
     /// 0x2BDED8: test `kind` of player `p` against the executable's lists (0x2BE1C8: character, state, action).
-    fn test(&self, p: usize, kind: usize) -> bool {
+    pub(crate) fn test(&self, p: usize, kind: usize) -> bool {
         let (me, foe) = (self.s(p), self.s(p ^ 1));
         let listed = |k: usize, chr: &Side, of: &Side| self.c.fight.state_tests.get(k).is_some_and(|l| l.iter().any(|&(c, st, a)| (c == 0xFF || c == chr.chr) && st == of.state && a == of.action));
         match kind {
@@ -138,6 +139,40 @@ impl Ac<'_> {
         let m = self.me(p);
         (m.x2e78, m.x2e70) = (0, u8::from(t));
         t
+    }
+    /// 0x2BEC68: which side of the foe `p` faces from (1: turned away from the way to the foe, [64E460]), by 0x2BEDC0
+    /// kind 1 when Ryu faces back (0x2030E8) or in guard / hit states 7..0xB / 0xF (0x2C25F0), else kind 0 (the
+    /// character's limits 0x5A8540 and its turn by +0x34 (0x52F0C8), mirrored by +0x3A); kept in [652E80] / [652E88]
+    /// and the foe's hit record +0x29.
+    pub(crate) fn side_of(&mut self, p: usize) -> bool {
+        self.f.between();
+        let s = self.s(p);
+        let yaw = s.b1c.wrapping_sub(u32::from(self.f.e460)).wrapping_add(if p == 0 { 0 } else { 0x8000 });
+        let (t1, t6) = if self.faces_back(p) || (7..=0xB).contains(&s.state) || s.state == 0xF {
+            ((yaw.wrapping_add(0x4000) & 0xFFFF) > 0x8000, false)
+        } else {
+            let chr = usize::from(s.chr);
+            let turn = self.c.end_turns.get(chr).map_or(0, |t| t[usize::from(s.b34 == 1)]) as i16 as i32;
+            let t0 = (if s.b3a == 1 { yaw.wrapping_neg() } else { yaw } & 0xFFFF) as i32;
+            let a1 = (0x4000 - turn) & 0xFFFF;
+            let [lo, hi] = self.c.facing_limits.get(chr).copied().unwrap_or_default();
+            if lo >= t0 {
+                (false, a1 < t0)
+            } else if t0 < 0x10000 - hi {
+                (true, a1 + 0x8000 < t0)
+            } else {
+                (false, false)
+            }
+        };
+        let m = self.me(p);
+        (m.x2e70, m.x2e78, m.x2e80, m.x2e88) = (u8::from(t1), u8::from(t6), u8::from(t1), u8::from(t6));
+        self.me(p ^ 1).h29 = u8::from(t1);
+        t1
+    }
+    /// 0x2030E8: Ryu (4) on one of his actions that face back (0x3B5340) unless +0x36 is 1.
+    pub(crate) fn faces_back(&self, p: usize) -> bool {
+        let s = self.s(p);
+        s.chr == 4 && self.c.facing_backs.contains(&s.action) && s.b36 != 1
     }
     /// 0x2C0B50: `p` in state 2 / 3 / 0xE on an action of its character's list 0x5A81D0 with the fighters closer than
     /// its distance (the first when `near`, else the second).
@@ -723,6 +758,267 @@ impl Ac<'_> {
 
 /// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts
 /// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
+/// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
+/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2B52A0 / 0x2C8930,
+/// 0x2C56D8 (story modes), the hits 0x2CAEC0, 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
+pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    Ac { f: &mut *f, d, c }.face_foes();
+    clear_flags(f);
+    copies(f, d, c);
+    frame(f, d, c);
+    move_start(f, d, c);
+    (f.x2eb3, f.fd05) = (0, f.e4e0);
+    for s in &mut f.sides {
+        s.fcf0 = 0;
+        (s.b50, s.b3d, s.b64, s.fa98, s.faa0) = (s.x2ec0.into(), s.fae8, s.fba0, s.action, s.b3c.into());
+        if s.b5f == 1 {
+            (s.fcd8, s.fce0) = (0, 0);
+        }
+    }
+}
+
+/// 0x2C8930's loop (after 0x2BDC60 and 0x2CD8C0: shortcut, 0x2CD8C0 not ported yet): per player the frame's flags cleared by
+/// its state (+0x54, +0x5A, +0x5F, +0x60, [652EA8], [64FCB0]; [64FB08] but in steps / 0xE; the foe's +0x5D unless
+/// hit / down ([64FB58], [64FB60]) or [64FB90] with the copy 0x5AE5A0's +0x64 1; [64FC98] 1 with [64FAF0], +0x5B 0
+/// out of 9..0xB / 0xF), [64FB60] = [64FB61], [64FB61] 1 on +0x4B 1 or 9's actions 0x1DC..0x1FA (else both 0),
+/// [64FBB8] the hit's +0x40 1 / 2 / 4 in 8 / 9, [64FBE0] 0 out of 0xA / 0xB.
+fn clear_flags(f: &mut Fight) {
+    for p in 0..2 {
+        let st = f.sides[p].state;
+        let s = &mut f.sides[p];
+        (s.x2ea8, s.sc.fcb0, s.b54, s.b5a, s.b5f, s.b60) = (0, 0, 0, 0, 0, 0);
+        if !(2..=3).contains(&st) && st != 0xE {
+            s.fb08 = 0;
+        }
+        let foe_free = !(st == 9 && s.fb60 != 1) && !(st == 8 || s.fb58 != 0 || st == 0xA || st == 0xB);
+        let foe_free_too = s.fb90 == 1 && s.fbb0 == 0 && s.was2.b64 == 1;
+        if !matches!(st, 9 | 0xF | 0xA | 0xB) {
+            (s.fc98, s.faf0, s.b5b) = (1, 0, 0);
+        }
+        s.fb60 = s.fb61;
+        if (st == 9 && s.action.wrapping_sub(0x1DC) < 0x1F) || s.b4b == 1 {
+            s.fb61 = 1;
+        } else {
+            (s.fb61, s.fb60) = (0, 0);
+        }
+        if (8..=9).contains(&st) {
+            if matches!(s.b40, 1 | 2 | 4) {
+                s.fbb8 = 1;
+            }
+        } else {
+            s.fbb8 = 0;
+        }
+        if !(0xA..=0xB).contains(&st) {
+            s.fbe0 = 0;
+        }
+        if foe_free || foe_free_too {
+            f.sides[p ^ 1].b5d = 0;
+        }
+    }
+}
+
+/// 0x2BFA08: per player, when the action changed since the frame's end, its throw / hold kind and hit record; the
+/// struct's copies a frame (0x5AE4D0) and two (0x5AE5A0) before; 0x2C0E98; Gen Fu's 0xDA on the ground with [64E248].
+fn copies(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    let mut a = Ac { f, d, c };
+    for p in 0..2 {
+        if a.s(p).fa98 != a.s(p).action {
+            a.throw_kind(p);
+            a.hit_record(p);
+        }
+        let s = a.me(p);
+        s.was2 = s.was;
+        s.was = Was { b3b: s.b3b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
+        a.settled(p);
+        let s = a.me(p);
+        if s.chr == 6 && s.state == 0xD && s.action == 0xDA && s.e248 == 1 {
+            s.fcc8 = 1;
+        }
+    }
+}
+
+/// 0x5AC4C8: the turns of the down actions 0x40..0x67 by (action - 0x40) & 7 (0x2BE2B8).
+const DOWN_TURNS: [i32; 8] = [0x8000, 0, -0x4000, 0x4000, 0, 0x8000, -0x4000, 0x4000];
+
+impl Ac<'_> {
+    /// 0x2BDC60 (0x2C8930's first): per player, on a new action [64FB70] (a turn pending: +0x14 != +0x18, or a step
+    /// 3 on [64FB78] but 0xA4 / 0xA5); then, unless tests 0 / 1 with the fighters within 1.0, 3, 8 or a step's turn
+    /// (0x2BE6D8), the turn towards the foe (0x2BE2B8): test 2 kind 1; steps 2 / 3 / 0xE kind 1 when [64E438] and the
+    /// foe in guard / hit (7..9, 0xF) but not [64FC60] (and Bass's 0x111); neutral kind 0; others with +0x55 kind 2.
+    fn face_foes(&mut self) {
+        for p in 0..2 {
+            let s = self.s(p);
+            if s.fac0 == 1 {
+                let st3 = s.fb78 == 1 && s.state == 3 && s.action != 0xA4 && s.action != 0xA5;
+                self.me(p).fb70 = u8::from(st3 || s.b14 != s.b18);
+            }
+            let near = self.f.e45c <= 1.0;
+            if (self.test(p, 0) && near) || (self.test(p, 1) && near) {
+                continue;
+            }
+            if self.test(p, 2) {
+                self.face_turn(p, 1);
+                continue;
+            }
+            if self.test(p, 3) || self.test(p, 8) || self.step_turn(p) {
+                continue;
+            }
+            let (s, foe) = (self.s(p), self.s(p ^ 1));
+            match s.state {
+                2 | 3 | 0xE => {
+                    if s.sc.e438 == 1 && ((7..=9).contains(&foe.state) || foe.state == 0xF) && s.fc60 == 0 && !(s.chr == 9 && s.action == 0x111) {
+                        self.face_turn(p, 1);
+                    }
+                }
+                0x10 | 5 => {}
+                0 => self.face_turn(p, 0),
+                _ if s.b55 == 1 => self.face_turn(p, 2),
+                _ => {}
+            }
+        }
+    }
+    /// 0x2BE2B8: `p` turns towards the foe (0x2BE630) by `kind`; kind 2: down actions 0x40..0x67 (not +0x3B 1) turn
+    /// to their side of the way to the foe (0x5AC4C8, mirrored by [64E440]) by at most kind 3's; 0xCA..0xCD and step
+    /// 0x3E (not +0x3B 1) turn kind 2 / 0 from +0x1C with [64FB70].
+    fn face_turn(&mut self, p: usize, kind: i32) {
+        if kind != 2 {
+            return self.towards(p, kind);
+        }
+        let s = self.s(p);
+        let a = s.action;
+        if s.state == 0xD && (0x40..0x68).contains(&a) && s.b3b != 1 {
+            let at = s.b14.wrapping_sub(if p == 0 { 0 } else { 0x8000 }).wrapping_sub(u32::from(self.f.e460)) as i32;
+            let t = DOWN_TURNS[usize::from(a - 0x40) & 7];
+            let t = if s.sc.e440 == -1 { -t } else { t }.wrapping_add(at);
+            let by = self.limit(p, 3, (0x8000i32.wrapping_sub(t) & 0xFFFF) - 0x8000);
+            self.add_yaw(p, by);
+        } else if (s.state == 0xD && (0xCA..0xCE).contains(&a) && s.b3b != 1) || (s.state == 1 && a == 0x3E && s.b3b != 1) {
+            let m = self.me(p);
+            (m.b18, m.fb70) = (m.b1c, 1);
+            self.towards(p, if s.state == 0xD { 2 } else { 0 });
+        }
+    }
+    /// +0x14 / +0x18 / +0x1C turned by `by`.
+    fn add_yaw(&mut self, p: usize, by: i32) {
+        let m = self.me(p);
+        for y in [&mut m.b14, &mut m.b18, &mut m.b1c] {
+            *y = y.wrapping_add_signed(by) & 0xFFFF;
+        }
+    }
+    /// 0x2BE630: with the fighters 0.25 or more apart, `p` turns towards the foe (0x2BE948 kind 0) by at most kind's.
+    fn towards(&mut self, p: usize, kind: i32) {
+        if 0.25 <= self.f.e45c {
+            let by = self.limit(p, kind, self.to_foe(p, 0));
+            self.add_yaw(p, by);
+        }
+    }
+    /// 0x2BE4D0: turn `d` of `p` limited by kind (0 0x444, 1 0x888, 2 (frames in the action - 8) / 2 degrees, 3 the same
+    /// unhalved up to 0xAAA, else 0x444); 0 when it is more than 0x6AAA either way.
+    fn limit(&self, p: usize, kind: i32, d: i32) -> i32 {
+        if (d.wrapping_add(0x6AAA) as u32) > 0xD554 {
+            return 0;
+        }
+        let fix = |v: f32| (f64::from(v) * 65536.0 / 360.0) as i32;
+        let n = i32::from(self.s(p).fac0) - 8;
+        let lim = match kind {
+            1 => 0x888,
+            2 => fix(n as f32 * 0.5).max(0),
+            3 => fix(n as f32).clamp(0, 0xAAA),
+            _ => 0x444,
+        };
+        d.clamp(-lim, lim)
+    }
+    /// 0x2BE948: the turn from `p`'s yaw (0x2BE8D8) to the foe: kind 1 from the motion's root (0x52FEE0's x along the
+    /// yaw +0x14), else the way between them [64E460]; as s16.
+    fn to_foe(&self, p: usize, kind: i32) -> i32 {
+        let (s, foe) = (self.s(p), self.s(p ^ 1));
+        let at = if kind == 1 {
+            let r = s.mp.last[0];
+            let x = s.pos[0] + r * sin16(s.b14 as i32);
+            let z = s.pos[2] + r * cos16(s.b14 as i32);
+            u32::from(atan2(-(foe.pos[2] - z), foe.pos[0] - x))
+        } else {
+            u32::from(self.f.e460).wrapping_add(if p == 1 { 0x8000 } else { 0 })
+        };
+        // 0x2BE8D8: +0x18 while a turn is pending, else +0x14 (half a turn more on [652E90] when [64FB68] < 2)
+        let yaw = if s.fb70 == 1 {
+            s.b18
+        } else if s.fb68 < 2 && s.x2e90 == 1 {
+            s.b14.wrapping_add(0x8000)
+        } else {
+            s.b14
+        };
+        ((at.wrapping_sub(yaw & 0xFFFF).wrapping_sub(0x8000) & 0xFFFF) as i32) - 0x8000
+    }
+    /// 0x2BE6D8: in a step (2 / 3 / 0x10), the fighters 0.25 or more apart, the foe not getting up (0x2C1658) and the
+    /// foe within 0x6AAA of the motion root's way: `p` turns the rest of it over the action's frames left (bin [20]: to
+    /// its first, or its sixth when set and later) twice as fast, at most a quarter of what is left of a half turn.
+    fn step_turn(&mut self, p: usize) -> bool {
+        let s = self.s(p);
+        if !(0.25 <= self.f.e45c) || !((2..=3).contains(&s.state) || s.state == 0x10) || self.foe_rising(p) {
+            return false;
+        }
+        let d = self.to_foe(p, 1);
+        if (d.wrapping_add(0x6AAA) as u32) > 0xD554 {
+            return false;
+        }
+        self.frames_of(s.action, p);
+        let (first, sixth, now) = (self.f.e51[0], self.f.e51[5], s.fac0);
+        if first < now || (sixth != 0 && now >= sixth) {
+            return false;
+        }
+        let left = if sixth == 0 || first < sixth { i32::from(first) - i32::from(now) + 1 } else { i32::from(sixth) - i32::from(now) };
+        let mut by = (d.checked_div(left).unwrap_or(0) as f32 * 2.0) as i32;
+        if d >= 0 {
+            let lim = (0x8000 - d) as f32 * 0.25;
+            if lim < by as f32 {
+                by = lim as i32;
+            }
+        } else {
+            let lim = -((d + 0x8000) as f32 * 0.25);
+            if (by as f32) < lim {
+                by = lim as i32;
+            }
+        }
+        self.add_yaw(p, by);
+        true
+    }
+    /// 0x2C0E98: [64FC60] 1 when `p` has stood low (+0x4B 2 or 3, +0x36 1, sidesteps / state 0xE on +0x42 1..2, a hit
+    /// that falls (0x2C3748)) — the counted ones ([64FC68]) from their 10th frame on, a sidestep not in its last 9.
+    fn settled(&mut self, p: usize) {
+        let s = self.s(p);
+        let (mut on, mut count) = (false, false);
+        if s.b4b == 2 || s.b36 == 1 {
+            on = true;
+        } else if s.state == 9 {
+            if s.fb60 != 1 {
+                on = s.b4b == 3 || self.record16_now(p)[0xC] != 0xFF;
+            }
+        } else if s.b4b == 3 {
+            (on, count) = (true, true);
+        } else if (1..=2).contains(&s.state) || s.state == 0xE {
+            on = s.b42.wrapping_sub(1) <= 1;
+            count = on;
+        }
+        if !count {
+            self.me(p).fc68 = 0;
+        } else {
+            let n = self.c.sidesteps.get(usize::from(s.b43) * 3 + usize::from(s.b44)).map_or(0, |x| x.0 as i32 + 2);
+            let m = self.me(p);
+            m.fc68 = m.fc68.wrapping_add(1);
+            if m.fc68 < 10 {
+                on = false;
+            } else if s.state == 1 && ((0x30..0x33).contains(&s.action) || s.action == 0x38) {
+                // 0x2A1C60: n = the sidestep's frames (0x5324C0 by +0x43, +0x44) + 2
+                if n - 9 < i32::from(m.fc68) {
+                    on = false;
+                }
+            }
+        }
+        self.me(p).fc60 = u8::from(on);
+    }
+}
+
 pub fn move_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     let mut a = Ac { f, d, c };
     for p in 0..2 {

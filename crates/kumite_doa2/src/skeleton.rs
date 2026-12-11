@@ -43,14 +43,12 @@ pub struct Body {
     pub radius: [f32; 16],
     pub capsules: [[[f32; 4]; 2]; 16],
     pub cap_radius: [f32; 16],
-    /// f32 [48F304 + 0x110p] (the tilt's side compares the pelvis's z axis's y with it)
-    pub x8f304: f32,
     /// 0x52FC90 + 0x60p: the head's look
     pub look: Look,
     /// s8 [64F0E0 + p] (non-zero: 0x291F58 moves the player, its bones and axes by 0x52FDF0 + 16p `nudge` once)
     pub nudged: i8,
     pub nudge: [f32; 3],
-    /// 0x48F2E0 + 0x110p the bones 0..14's places, 0x48BE90 + 0x1E0p each (this frame's, the one before), f32
+    /// 0x48F2E0 + 0x110p the bones 0..14's places (the tilt's side compares the pelvis's z axis's y with 2's y), 0x48BE90 + 0x1E0p each (this frame's, the one before), f32
     /// [48F720 + 4p] the scale [64F2C8] as drawn
     pub joints: [[f32; 4]; 15],
     pub joints_was: [[[f32; 4]; 2]; 15],
@@ -109,6 +107,18 @@ const LIMB_BONES: [[usize; 4]; 4] = [[14, 11, 6, 10], [8, 5, 4, 4], [12, 9, 5, 1
 const LIMB_ROOTS: [(usize, usize); 4] = [(14, 0), (8, 0), (12, 2), (6, 2)];
 /// 0x52ED30, 0x52ECD0, 0x52ED10, 0x52ECB0: the reference skeleton's shoulders and hips
 const REFERENCE_ROOTS: [[u32; 3]; 4] = [[0xBE1D_B22D, 0x3E87_AE14, 0], [0x3E1D_B22D, 0x3E87_AE14, 0], [0xBD9B_DA51, 0xBC89_A027, 0xBCD2_88CE], [0x3D9B_DA51, 0xBC89_A027, 0xBCD2_88CE]];
+
+/// 0x295BB8 (the end of the motion task's prep 0x29A7F0): unless [64E452], each player looks at 0.1 ([64B440]) above
+/// the foe's head bone.
+pub fn targets(f: &mut Fight) {
+    if f.e452 != 0 {
+        return;
+    }
+    for p in 0..2 {
+        let [x, y, z, _] = f.sides[p ^ 1].sk.bones[1].apply([0.0, f32::from_bits(0x3DCC_CCCD), 0.0], 1.0);
+        f.sides[p].sk.look.target = [x, y, z];
+    }
+}
 
 /// 0x299410: player `p`'s drawn yaw (+0x14 a quarter on, or the kept one while [64F2F8] with [64F0D8]), then its
 /// position: the motion's root step x / z (0x52FEA0) turned by the motion's yaw [64F1A8]; while [64F140], 1.3
@@ -189,7 +199,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground, p: usize) 
         let sk = &f.sides[p].sk;
         let mut m = sk.root;
         if sk.f118 != 0 {
-            m.rot_x(if 0.0 < sk.fwd[1] - sk.x8f304 { sk.tilt.into() } else { -i32::from(sk.tilt) });
+            m.rot_x(if 0.0 < sk.fwd[1] - sk.joints[2][1] { sk.tilt.into() } else { -i32::from(sk.tilt) });
         }
         hit_shape(f, d[p], p, 15, 15, &m);
     }
@@ -280,7 +290,7 @@ fn ends(f: &mut Fight, g: &Ground, p: usize, m: &Mat) {
 }
 
 /// 0x2C76E8: state 0xD with [64FCF0 + p] 1 and the action [64FD00 + 2p].
-fn story_hold(f: &Fight, p: usize) -> bool {
+pub(crate) fn story_hold(f: &Fight, p: usize) -> bool {
     let s = &f.sides[p];
     s.state == 0xD && s.fcf0 == 1 && s.action == s.fd00
 }
@@ -916,6 +926,80 @@ fn ik(f: &mut Fight, g: &Ground, p: usize) {
 
 /// 0x291F58: player `p`'s nudge (s8 [64F0E0]: 0x52FDF0 added to the position, the pelvis's axes and bones 0..16
 /// once), the scale as drawn, then per bone 0..14 its place (kept with the one before) and its hit shapes (0x292228).
+/// 0x52F1D0: the slots of the other side's bones (with [64E440] -1; else 0x4F1AF8, the same slot)
+const PAIRS: [u8; 16] = [0, 1, 2, 9, 10, 11, 12, 13, 14, 3, 4, 5, 6, 7, 8, 15];
+
+/// 0x278790 (the hit task 0x279118, after the motion task, but in phases 3 / 5 or with [64E452]): both +0x3E cleared;
+/// per player with +0x39 1 and no hit yet ([64E438]), 0x278870: the first of its attack spheres on (0x48C250's kind
+/// 1, slot by [64EDF8]) that touches one of the foe's hit shapes (0x48C290's kind 1 sphere 0x278C28, 3 capsule
+/// 0x278D38) lands: [64E448] / [64E450] the slots, the foe's +0x47 by its slot (0x278BA8), +0x3E 1, [64E438] 1 out
+/// of state 5. shortcut: the contact point copied to 0x4F1B18 + 0xC p (from 0x4F1B08, never written in a fight)
+/// is not kept; port it with the hit sparks if they read it.
+pub fn contacts(f: &mut Fight) {
+    if f.e452 != 0 || f.e4e1 == 3 || f.e4e1 == 5 {
+        return;
+    }
+    for s in &mut f.sides {
+        s.b3e = 0;
+    }
+    let slot = |s: &crate::commands::Side, i: usize| if s.sc.e440 == -1 { usize::from(PAIRS[i]) } else { i };
+    for p in 0..2 {
+        let (s, foe) = (&f.sides[p], &f.sides[p ^ 1]);
+        if s.b39 != 1 || s.sc.e438 != 0 {
+            continue;
+        }
+        let hit = (0..15).find_map(|i| {
+            let on = s.sc.hp19[slot(s, i)][0];
+            if on == 0 {
+                return None;
+            }
+            let (at, r) = (s.sk.hits[i], s.sk.hit_radius[i]);
+            (0..16).find(|&j| match (on, foe.sc.hp20[slot(foe, j)][0]) {
+                (1, 1) => touch_sphere(at, foe.sk.spheres[j], r + foe.sk.radius[j]),
+                (1, 3) => touch_capsule(foe.sk.capsules[j], at, foe.sk.cap_radius[j] + r),
+                _ => false,
+            }).map(|j| (i, j))
+        });
+        if let Some((i, j)) = hit {
+            let st = f.sides[p].state;
+            let foe = &mut f.sides[p ^ 1];
+            foe.e450 = j as u8;
+            foe.b47 = match j {
+                1 => 0,
+                3 | 7 | 9 | 0xD => 2,
+                _ => 1,
+            };
+            let s = &mut f.sides[p];
+            (s.e448, s.b3e) = (i as u8, 1);
+            if st != 5 {
+                s.sc.e438 = 1;
+            }
+            return;
+        }
+    }
+}
+
+/// 0x278C28: sphere `b` within `r` of `a` (each axis first).
+fn touch_sphere(a: [f32; 4], b: [f32; 4], r: f32) -> bool {
+    let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    dy.abs() <= r && dx.abs() <= r && dz.abs() <= r && dx * dx + dy * dy + dz * dz <= r * r
+}
+
+/// 0x278D38: point `b` within `r` of the capsule `c`'s segment, beside it only (not past its ends).
+fn touch_capsule(c: [[f32; 4]; 2], b: [f32; 4], r: f32) -> bool {
+    let [a, e] = c;
+    let (ex, ey, ez) = (e[0] - a[0], e[1] - a[1], e[2] - a[2]);
+    let (bx, by, bz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let dot = ex * bx + ey * by + ez * bz;
+    let len = ex * ex + ey * ey + ez * ez;
+    if !(0.0 < dot && dot < len) {
+        return false;
+    }
+    let t = dot / len;
+    let (x, y, z) = (bx - t * ex, by - t * ey, bz - t * ez);
+    x * x + y * y + z * z <= r * r
+}
+
 pub fn shapes(f: &mut Fight, d: &Fighter, p: usize) {
     let (e452, e4e1) = (f.e452, f.e4e1);
     let s = &mut f.sides[p];
@@ -948,8 +1032,7 @@ pub fn shapes(f: &mut Fight, d: &Fighter, p: usize) {
         s.sk.mirror = u8::from(i >= 9 && i != 15);
         let mut pair = i;
         if s.sc.e440 == -1 {
-            // 0x52F1D0: the pairs of the other side's bones
-            pair = usize::from([0u8, 1, 2, 9, 10, 11, 12, 13, 14, 3, 4, 5, 6, 7, 8][i]);
+            pair = usize::from(PAIRS[i]);
             if i < 3 {
                 s.sk.mirror = 1;
             }

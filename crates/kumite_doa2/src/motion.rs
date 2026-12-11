@@ -684,6 +684,157 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
     end(&mut f.sides[p]);
 }
 
+/// 0x292DD0 (after both motion frames): unless a script chose them (op 0x34, [64F3A8]), each player's hurt parts
+/// (0x292630: op 0x34's lists) by its state: 0 the stance's (neutral 0 / crouch 0xA) 0 else 5; 1 / 5 / 7 5 (stepping
+/// 0x39..0x3F / 0xA0..0xA3) or 2; 2 / 3 / 0x10 2 when +0x4B is 3, else 1 (5 when free (+0x39 2, nothing next) and the
+/// foe's +0x4B is not 3); 8 / 9 8 on a move that ends in neutral / crouch (0x2C0860), else 4; 0xC 3; 0xE 1 with +0x4B
+/// 0; else 4; then +0x4B 3 with test 0xC (0x2BDED8) 4.
+pub fn hurt_parts(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    for p in 0..2 {
+        let (s, foe) = (f.sides[p], f.sides[p ^ 1]);
+        if s.sc.f3a8 != 0 {
+            continue;
+        }
+        let a = s.action;
+        let k = match s.state {
+            0 if a == 0 || a == 0xA => 0,
+            0 | 5 | 7 => 5,
+            1 if (0x39..0x40).contains(&a) || (0xA0..0xA4).contains(&a) => 5,
+            1 => 2,
+            2 | 3 | 0x10 if s.b4b == 3 => 2,
+            2 | 3 | 0x10 if s.b39 != 2 || s.next != crate::commands::NONE || foe.b4b == 3 => 1,
+            2 | 3 | 0x10 => 5,
+            8 | 9 => {
+                let ac = Ac { f: &mut *f, d, c };
+                let (ret, to) = c.fight.move_ends.get(usize::from(ac.end_index(p))).copied().unwrap_or_default();
+                if ret == 0 && (to == 0 || to == 0xA) { 8 } else { 4 }
+            }
+            0xC => 3,
+            0xE if s.b4b == 0 => 1,
+            _ => 4,
+        };
+        script::hit_parts(&mut f.sides[p].sc.hp34, c.script.hit_parts_34.get(k));
+        if s.b4b == 3 && (Ac { f: &mut *f, d, c }).test(p, 0xC) {
+            script::hit_parts(&mut f.sides[p].sc.hp34, c.script.hit_parts_34.get(4));
+        }
+    }
+}
+
+/// 0x29A948: the motion task's frame end (unless [64E452]): per player [64E590] and [64F0F8] count down, the motion's
+/// end 0x294258, [64F1C0] keeps +0x14; [64F0D1] counts to 0x40; then [64F0D2] = 0. shortcut: the replay's record
+/// 0x29BDA0 ([64F414]) and [652E1C] are not kept; port with replays
+pub fn task_end(f: &mut Fight, c: &Common) {
+    if f.e452 == 0 {
+        for p in 0..2 {
+            let sc = &mut f.sides[p].sc;
+            (sc.e590, sc.f0f8) = (sc.e590.saturating_sub(1), sc.f0f8.saturating_sub(1));
+            frame_end(f, c, p);
+            f.sides[p].sc.f1c0 = f.sides[p].b14 as u16;
+        }
+        if f.f0d1 < 0x40 {
+            f.f0d1 += 1;
+        }
+    }
+    f.f0d2 = 0;
+}
+
+/// 0x294258: player `p`'s motion at the frame's end: the turn its end takes (0x294340, not in the K.O.'s phases 3 / 4
+/// unless..), which way up it lies (0x294968), [64F0D8] = 1, the action and state kept.
+fn frame_end(f: &mut Fight, c: &Common, p: usize) {
+    let sc = &mut f.sides[p].sc;
+    (sc.f1c8, sc.f308, sc.f280) = (0, 0, 0);
+    if (f.e4e1 < 3 && f.e4e0 != 2 && f.e4e0 != 3) || (f.e4e1 == 4 && !crate::skeleton::story_hold(f, p)) {
+        end_turn(f, c, p);
+    }
+    let s = &mut f.sides[p];
+    // 0x294968: face up (+0x35 0) when the pelvis's z axis is above the pelvis
+    s.b35 = u8::from(!(0.0 < s.sk.fwd[1] - s.sk.joints[2][1]));
+    (s.sc.f0d8, s.sc.f2e0, s.sc.f2e8) = (1, s.action, s.state);
+}
+
+/// 0x294340: when a motion has ended ([64F1F0] 0, [64F248] 0) in a fight phase that draws ([64E4DF] 1 / 2), not in
+/// guard: its kind of end (a stance, lying face up / down, ...) and the yaw: by the script's turn [64F360] in degrees
+/// (then once more by it, the pose turned back), or from the drawn body (bones 3 -> 9) less the kind's turn
+/// (common.json end_turns); [64F248] = 1; a half turn or more sets [64F1C8].
+fn end_turn(f: &mut Fight, c: &Common, p: usize) {
+    let (ef60, ef62, e4df) = (f.ef60, f.ef62, f.e4df);
+    let s = &mut f.sides[p];
+    let sc = &s.sc;
+    if sc.f258 >= 3 || sc.f2b8 != 0 || s.state == 7 || (ef60 != 0 && ef62 == 0) || e4df == 0 || e4df == 3 || sc.f1f0 != 0 || sc.f248 != 0 {
+        return;
+    }
+    let up = |a: u16, b: u16| if s.b35 == 0 { a } else { b };
+    let mut kind: u16 = if s.chr == 7 && s.state == 0 && (0xE4..0xF0).contains(&s.action) && s.action != 0xED {
+        6
+    } else if sc.f258 == 2 || sc.f178 as i8 != 0 {
+        up(8, 9)
+    } else if s.state == 0 && s.action == 0xC8 {
+        0xA
+    } else if s.state == 0 && (s.action == 0xC9 || (s.chr == 7 && s.action == 0xF1)) {
+        0xB
+    } else if sc.f258 == 0 {
+        u16::from(s.b34 != 0)
+    } else if sc.f110 as i8 != 0 {
+        up(4, 5)
+    } else {
+        up(2, 3)
+    };
+    let fix = |v: i16| (f64::from(v) * 65536.0 / 360.0) as i32;
+    let turn = s.sc.f360 as i16;
+    let yaw = if turn != -1 {
+        let by = fix(turn);
+        s.b14.wrapping_add_signed(if s.sc.e440 == 1 { by } else { -by })
+    } else {
+        let thrown = stance_kind(s, kind) != 0;
+        let t = if thrown { &c.end_turns_thrown } else { c.end_turns.get(usize::from(s.chr)).unwrap_or(&[0; 12]) };
+        kind = t.get(usize::from(kind)).copied().unwrap_or(0);
+        let [a, b] = [s.sk.joints[3], s.sk.joints[9]];
+        if s.b3a == 0 {
+            u32::from(atan2(-(a[2] - b[2]), a[0] - b[0])).wrapping_sub(kind.into())
+        } else {
+            u32::from(atan2(-(b[2] - a[2]), b[0] - a[0])).wrapping_add(kind.into())
+        }
+    };
+    (s.b14, s.b18, s.b1c, s.sc.f248) = (yaw, yaw, yaw, 1);
+    let half = ((yaw.wrapping_sub(u32::from(s.sc.f1c0)) & 0xFFFF).wrapping_sub(0x31C8)) <= 0x9C6F;
+    if turn == -1 {
+        if half {
+            s.sc.f1c8 = 1;
+        }
+        return;
+    }
+    if half && turn == 0xB4 {
+        s.sc.f1c8 = 1;
+    }
+    if s.sc.f380 == 0 {
+        stance_kind(s, kind);
+        return;
+    }
+    if turn == 0 || turn == 0xB4 {
+        return;
+    }
+    let by = if s.sc.e440 == 1 { fix(turn) } else { fix(turn).wrapping_neg() & 0xFFFF };
+    s.sk.kept_yaw = s.sk.kept_yaw.wrapping_add(by);
+    turn_pose(&mut s.mp, by);
+}
+
+/// 0x294888: [64F308] by the state (3: actions 0xA4 / 0xA5; holds 4 / 6 / 10 / 11 thrown (+0x32) with `kind` < 2;
+/// 7 / 9 / 15 the same on action 0x25D; 8 `kind` < 2; 0xD 1 on 0xB1, 2 on 0x40..0x67).
+fn stance_kind(s: &mut crate::commands::Side, kind: u16) -> u8 {
+    let a = s.action;
+    let k = match s.state {
+        3 => u8::from((0xA4..=0xA5).contains(&a)),
+        4 | 6 | 10 | 11 => u8::from(s.b32 == 1 && kind < 2),
+        7 | 9 | 15 => u8::from(a == 0x25D && kind < 2 && s.b32 == 1),
+        8 => u8::from(kind < 2),
+        13 if a == 0xB1 => 1,
+        13 if (0x40..0x68).contains(&a) => 2,
+        _ => 0,
+    };
+    s.sc.f308 = k as i8;
+    k
+}
+
 /// The motion task's end: unless [64F2F0] with [64F0D8], [64F1A8] keeps the yaw.
 fn end(s: &mut crate::commands::Side) {
     if s.sc.f2f0 == 0 || s.sc.f0d8 as i8 == 0 {

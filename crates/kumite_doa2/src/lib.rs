@@ -37,15 +37,20 @@ pub fn manifest(root: &Path) -> Result<Value> {
 /// the fight logic 0x2C7B18 (the state machines, the move start), the motion task 0x29A5C8 (the motions, the skeletons
 /// on the stage's ground `g`).
 pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2]) {
+    input::facing(f, d, c);
     input::frame(f, d, c, pads);
-    action::frame(f, d, c);
-    action::move_start(f, d, c);
-    // shortcut: 0x29A7F0, 0x292DD0, 0x29BDC0 ([64E4E1] 3), 0x2A1188 / 0x2A1060 / 0x2A1930, 0x2949E8 and the
-    // end 0x29A948 are not ported yet
+    action::fight(f, d, c);
+    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1188 / 0x2A1060 / 0x2A1930 and 0x2949E8 are
+    // not ported yet
+    // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets
+    // (0x295BB8); the replay's record (0x29B4C0) is not ported; port with replays
+    script::reset_sounds(f);
+    skeleton::targets(f);
     if f.e4e1 != 3 && f.e452 == 0 {
         for p in 0..2 {
             motion::frame(f, d, c, p);
         }
+        motion::hurt_parts(f, d, c);
     }
     for p in 0..2 {
         skeleton::place(f, p);
@@ -56,6 +61,11 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     for p in 0..2 {
         skeleton::shapes(f, d[p], p);
     }
+    motion::task_end(f, c);
+    skeleton::contacts(f);
+    // the camera task's 0x217EA4, then the next frame's main loop 0x2B4524 (one random number a frame)
+    f.between();
+    f.rand();
 }
 
 /// A fight's setup: the two costumes' and the stage's models.

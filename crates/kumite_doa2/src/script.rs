@@ -164,8 +164,10 @@ pub struct Script {
     pub f1e8: u16,
     pub f248: u16,
     pub f3c8: f32,
-    /// [64F1A8 + 4p] the player's +0x14 (yaw) when the motion task last ended free
+    /// [64F1A8 + 4p] the player's +0x14 (yaw) when the motion task last ended free, [64F1C0 + 2p] its +0x14 at the
+    /// frame's end (0x29A948)
     pub f1a8: u32,
+    pub f1c0: u16,
 }
 
 /// The 0x52FE60 records op 0x39 clears (two of 0x20 bytes: u32 +0 / +4 / +8, u16 +0x10, byte +0x12).
@@ -759,6 +761,18 @@ pub(crate) fn word(d: [&Fighter; 2], c: &Common, at: At, k: u16) -> i16 {
     let id = usize::from(at.id);
     let script = if at.bin == 2 { c.scripts.get(id) } else { d.get(usize::from(at.bin)).and_then(|f| f.scripts.get(id)) };
     script.and_then(|s| s.get(usize::from(at.word.wrapping_add(k)))).copied().unwrap_or(-1)
+}
+
+/// 0x29B880 (the motion task's prep, 0x29B7E8, unless [64E452]): both players' sound queues emptied (the sound task
+/// played them the frame before).
+pub fn reset_sounds(f: &mut Fight) {
+    if f.e452 != 0 {
+        return;
+    }
+    for s in &mut f.sides {
+        let c = &mut s.sc;
+        (c.sn, c.s4, c.sounds, c.s20, c.s22, c.s24) = (0, 0, [0xFFFF; 4], 0xFFFF, 0, 0xFF);
+    }
 }
 
 /// 0x291DC0 / 0x291E80 / 0x292630: clears the hit parts `slots` and sets those of `list` ([slot, b0, b1]).

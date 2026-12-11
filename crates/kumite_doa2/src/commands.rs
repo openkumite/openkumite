@@ -132,6 +132,12 @@ pub struct Side {
     pub b37: u8,
     pub b39: u8,
     pub b3a: i8,
+    /// +0x3E a hit landed this frame, +0x47 where it was taken (0 slot 1, 2 slots 3/7/9/0xD, else 1), [64E448 +
+    /// side] the attacker's hit slot, [64E450 + side] the taker's slot (0x278870)
+    pub b3e: u8,
+    pub b47: u8,
+    pub e448: u8,
+    pub e450: u8,
     /// +0x41 the guard this frame (1 standing, 2 crouching; 0x20FBA8)
     pub b41: u8,
     pub b42: u8,
@@ -287,7 +293,29 @@ pub struct Side {
     pub h16: u16,
     pub h24: u32,
     pub h28: u8,
+    /// +0x29: the foe's side (0x2BEC68)
+    pub h29: u8,
     pub h2c: u8,
+    /// the fight frame's (crate::action::fight): +0x3D, +0x5F, +0x64, [652EC0 + side], [64FA98 + 2 side] / [64FAA0 + 2
+    /// side] the action / +0x3C at the frame's end, [64FCC8 + side], [64FC60 + side] (0x2C0E98) and its count [64FC68
+    /// + 2 side], [64FB60 / 61 + 2 side], +0x40, +0x5D, [652EA8 + side], [64FAF0 + side], [64FCD8 + 2 side] / [64FCE0 + 2 side]
+    pub b3d: u8,
+    pub b5f: u8,
+    pub b64: u8,
+    pub x2ec0: u8,
+    pub fa98: u16,
+    pub faa0: u16,
+    pub fcc8: u8,
+    pub fc60: u8,
+    pub fc68: u16,
+    pub fb60: u8,
+    pub fb61: u8,
+    pub b40: u8,
+    pub b5d: u8,
+    pub x2ea8: u8,
+    pub faf0: u8,
+    pub fcd8: u16,
+    pub fce0: u16,
     /// the player struct a frame before (0x5AE4D0 + 0x68 side, copied by 0x2BFBDC) and the copy after it (0x5AE5A0)
     pub was: Was,
     pub was2: Was,
@@ -318,6 +346,12 @@ pub struct Fight {
     pub e45a: u8,
     pub e452: u8,
     pub e4e1: u8,
+    /// [64E4E0], [64FD05] its copy at the fight frame's end, [652EB3], [64FBBA] (2 or more: no hits), [64EFB6]
+    pub e4e0: u8,
+    pub fd05: u8,
+    pub x2eb3: u8,
+    pub fbba: u8,
+    pub efb6: u8,
     /// [64DBE8] the set last matched, [64DBEC] whose list (0 own, 2 the foe's), [64DBF0] 1: the common list
     pub dbe8: i32,
     pub dbec: i32,
@@ -394,6 +428,22 @@ pub struct Fight {
     pub f0d1: i8,
     pub ee3b: u8,
     pub x4f1b90: [[f32; 3]; 2],
+}
+
+impl Fight {
+    /// 0x2B45F0: the game's random number ([64F9E8] * 0x41C64E6D + 0x3039; bits 16..30).
+    pub fn rand(&mut self) -> u16 {
+        self.rng = self.rng.wrapping_mul(0x41C6_4E6D).wrapping_add(0x3039);
+        (self.rng >> 16) as u16 & 0x7FFF
+    }
+
+    /// 0x218708: the fighters' distance [64E45C] on the ground and the way from player 0 to 1 [64E460].
+    pub fn between(&mut self) {
+        let [a, b] = [self.sides[0].pos, self.sides[1].pos];
+        let (dz, dx) = (b[2] - a[2], b[0] - a[0]);
+        self.e460 = crate::vmath::atan2(-dz, dx);
+        self.e45c = (dx * dx + dz * dz).sqrt();
+    }
 }
 
 /// No action ([64DC28] when nothing matched).

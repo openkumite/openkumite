@@ -248,20 +248,24 @@ impl Ram {
             let fl = |a: u32| [0, 4, 8].map(|o| f32::from_bits(self.u32(a + o)));
             (s.b18, s.b38, s.b58, s.pos, s.x770) = (self.u32(b + 0x18), self.u8(b + 0x38), self.u8(b + 0x58), fl(b + 4), fl(0x5AE770 + 16 * p));
             s.f9a2 = self.u8(0x48F9A2 + p);
+            (s.b3d, s.b5f, s.b64, s.x2ec0, s.fa98, s.faa0, s.fcc8) = (self.u8(b + 0x3D), self.u8(b + 0x5F), self.u8(b + 0x64), w(0x652EC0), h(0x64FA98), h(0x64FAA0), w(0x64FCC8));
+            (s.fc60, s.fc68, s.fb60, s.fb61, s.fcd8, s.fce0) = (w(0x64FC60), h(0x64FC68), self.u8(0x64FB60 + 2 * p), self.u8(0x64FB61 + 2 * p), h(0x64FCD8), h(0x64FCE0));
+            (s.b3e, s.b47, s.e448, s.e450) = (self.u8(b + 0x3E), self.u8(b + 0x47), w(0x64E448), w(0x64E450));
+            (s.b40, s.b5d, s.x2ea8, s.faf0) = (self.u8(b + 0x40), self.u8(b + 0x5D), w(0x652EA8), w(0x64FAF0));
             (s.fa90, s.fbd0) = (self.u32(0x64FA90 + 4 * p), self.u8(0x64FBD0 + 2 * p));
             (s.fad0, s.fb70, s.fbe0, s.fc40, s.fc50, s.fc58, s.fc90) = (w(0x64FAD0), w(0x64FB70), w(0x64FBE0), w(0x64FC40), w(0x64FC50), w(0x64FC58), w(0x64FC90));
             (s.x2e88, s.x2e90, s.x2e98) = (w(0x652E88), w(0x652E90), w(0x652E98));
             let half = u32::from(s.b61 & 0xFE) ^ 2;
             (s.e350, s.x12d0) = (self.u16(0x64E350 + 4 * p + half), self.u16(0x4912D0 + 10 * p + half) as i16);
             let r = 0x4FADC8 + 0x30 * p;
-            (s.h00, s.h16, s.h24, s.h28, s.h2c) = (self.u8(r), self.u16(r + 0x16), self.u32(r + 0x24), self.u8(r + 0x28), self.u8(r + 0x2C));
+            (s.h00, s.h16, s.h24, s.h28, s.h29, s.h2c) = (self.u8(r), self.u16(r + 0x16), self.u32(r + 0x24), self.u8(r + 0x28), self.u8(r + 0x29), self.u8(r + 0x2C));
         }
         (f.fa70, f.x2eb2, f.e4d5, f.e5a9, f.ef5c, f.rng) = (self.u16(0x64FA70), self.u8(0x652EB2), self.u8(0x64E4D5), self.u8(0x64E5A9), self.u32(0x64EF5C), self.u32(0x64F9E8));
         (f.e45c, f.fd08, f.e460) = (f32::from_bits(self.u32(0x64E45C)), f32::from_bits(self.u32(0x64FD08)), self.u16(0x64E460));
         for (i, e) in f.e51.iter_mut().enumerate() {
             *e = self.u16(0x64E510 + 2 * i as u32);
         }
-        f.e45a = self.u8(0x64E45A);
+        (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));
         self.input(&mut f);
@@ -344,7 +348,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
         (c.f308, c.f378, c.f3b0, c.f3b8, c.f3c0) = (b(0x64F308) as i8, b(0x64F378), h(0x64F3B0) as i16, h(0x64F3B8), h(0x64F3C0));
         c.f3d0 = wf(0x64F3D0);
         (c.m8, c.m10, c.m20, c.s4) = (mf(8), r.u32(m + 0x10) as i32, r.u16(m + 0x20) as i16, r.u32(sq + 4));
-        (c.f120, c.f1f8, c.f1e0, c.f1e8, c.f248, c.f3c8, c.f1a8) = (h(0x64F120), h(0x64F1F8), wf(0x64F1E0), h(0x64F1E8), h(0x64F248), wf(0x64F3C8), w(0x64F1A8));
+        (c.f120, c.f1f8, c.f1e0, c.f1e8, c.f248, c.f3c8, c.f1a8, c.f1c0) = (h(0x64F120), h(0x64F1F8), wf(0x64F1E0), h(0x64F1E8), h(0x64F248), wf(0x64F3C8), w(0x64F1A8), h(0x64F1C0));
         s.mp = play(r, p);
         s.sk = body(r, p, code);
     }
@@ -399,7 +403,6 @@ pub fn body(r: &Ram, p: u32, code: [u32; 2]) -> skeleton::Body {
             [v4(a), v4(a + 0x10)]
         }),
         cap_radius: std::array::from_fn(|i| f(0x48BBB0 + 0x40 * p + 4 * i as u32)),
-        x8f304: f(0x48F304 + 0x110 * p),
         nudged: r.u8(0x64F0E0 + p) as i8,
         nudge: [0, 4, 8].map(|o| f(0x52FDF0 + 16 * p + o)),
         joints: std::array::from_fn(|i| v4(0x48F2E0 + 0x110 * p + 16 * i as u32)),

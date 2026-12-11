@@ -30,6 +30,37 @@ impl Pad {
     }
 }
 
+/// 0x202A28 (the input task's, after 0x202830; here before the rest of its frame, which reads what it sets): per side
+/// the facing [64DCA8] (forward is left: side ^ [64E45A], ^ 1 when 0x2BEC68 says turned away, except on actions
+/// 0x8A..0x8F; not in holds 4 / 6), [64DCA0] (0x2BEC68) and [64DCB0] (+0x1C against the way to the foe: 0 towards,
+/// 1 away, 0xFF across; a half turn more when Ryu faces back). shortcut: the camera's 0x21EA40 below 15 flips the
+/// facing; the camera is not ported (its 0x7FFF never flips); port with the camera
+pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    for side in 0..2 {
+        let mut a = crate::action::Ac { f: &mut *f, d, c };
+        a.f.between();
+        let s = a.f.sides[side];
+        let mut at = s.b1c.wrapping_add(if side == 0 { 0 } else { 0x8000 }).wrapping_sub(u32::from(a.f.e460));
+        if a.faces_back(side) {
+            at = at.wrapping_add(0x8000);
+        }
+        if s.state != 4 && s.state != 6 {
+            let away = !(0x8A..0x90).contains(&s.action) && a.side_of(side);
+            a.f.sides[side].facing = side as u8 ^ a.f.e45a ^ u8::from(away);
+        }
+        let ga0 = u8::from(a.side_of(side));
+        let m = &mut f.sides[side];
+        m.ga0 = ga0;
+        m.gcb0 = if (at.wrapping_add(0x2000) & 0xFFFF) < 0x4000 {
+            0
+        } else if (at.wrapping_sub(0x6000) & 0xFFFF) < 0x4000 {
+            1
+        } else {
+            0xFF
+        };
+    }
+}
+
 /// A frame of the input task for both sides of `f` (fighter tables `d` by side). The facing [64DCA8], [64DCA0] and
 /// [64DCB0] (0x202A28, from the positions) must already be this frame's.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
