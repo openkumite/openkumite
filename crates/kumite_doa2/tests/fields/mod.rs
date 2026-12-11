@@ -273,7 +273,9 @@ impl Ram {
             (s.fbe8, s.fc78, s.fcd0) = (w(0x64FBE8), w(0x64FC78), w(0x64FCD0));
             (s.fb20, s.fb50, s.fca8, s.fcc0) = (w(0x64FB20), self.u32(0x64FB50 + 4 * p), w(0x64FCA8), w(0x64FCC0));
             let l = |a: u32| self.u32(a + 4 * p);
-            (s.f4d8, s.f4e0, s.f4e8, s.f4f0) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0));
+            s.voice = (self.u8(0x667DEE + 12 * p) != 0).then(|| self.u16(0x667DEC + 12 * p));
+            (s.face, s.idle) = (self.u32(0x667CA0 + 0x78 * p), self.u32(0x652D88 + 4 * p) as i32);
+            (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));
             (s.b24, s.b28, s.b2a, s.fd68, s.e4e8, s.e5b0) = (self.u16(b + 0x24), self.u16(b + 0x28), self.u16(b + 0x2A), w(0x64FD68), h(0x64E4E8), w(0x64E5B0));
             (s.fd78, s.fd80, s.fd88, s.fd90) = (l(0x64FD78), l(0x64FD80), l(0x64FD88), l(0x64FD90));
             let c = 0x5AE670 + 0x68 * p;

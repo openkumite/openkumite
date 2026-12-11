@@ -572,6 +572,50 @@ impl Ac<'_> {
         self.me(v ^ 1).fb70 = 1;
     }
 
+    /// 0x2A0A90: in state 0 the walks 0x15..0x1C move `p` by its character's table (0x532D70; the far speeds while
+    /// [64F4F8]: set beyond 2.5 apart, cleared within 2.0) along the way to the foe [64E460] turned by the record's
+    /// (mirrored unless [64E440] 1; player 1's a half turn on).
+    /// shortcut: [64E360] 1 (0x2A0B08, 0x2A0E14) and the steps 3..5 / 0x10 / 0x11 (0x2A0E60..) are not ported; the
+    /// traces never reach them.
+    pub(crate) fn walk(&mut self, p: usize) {
+        let s = self.s(p);
+        if s.state != 0 || !(0x15..0x2D).contains(&s.action) {
+            return;
+        }
+        let e45c = self.f.e45c;
+        let m = self.me(p);
+        if m.f4f8 != 0 {
+            if e45c < 2.0 {
+                m.f4f8 = 0;
+            }
+        } else if e45c > 2.5 {
+            m.f4f8 = 1;
+        }
+        let far = usize::from(m.f4f8);
+        // actions 0x15..0x1C: the record's pair and its sign
+        let (k, neg) = match s.action {
+            0x15 => (0, false),
+            0x16 => (4, false),
+            0x17 => (2, false),
+            0x18 => (2, true),
+            0x19 => (1, true),
+            0x1A => (1, false),
+            0x1B => (3, true),
+            0x1C => (3, false),
+            _ => return,
+        };
+        let walks = self.c.hits.walks.get(usize::from(s.chr)).map_or(&[][..], |w| &w[..]);
+        let Some(&(way, speed)) = walks.get(5 * far + k) else { return };
+        let way = if neg { way.wrapping_neg() } else { way };
+        let way = if s.sc.e440 != 1 { way.wrapping_neg() } else { way };
+        let way = (way as u32).wrapping_add(u32::from(self.f.e460)).wrapping_add(if p == 1 { 0x8000 } else { 0 }) & 0xFFFF;
+        if speed != 0.0 {
+            let m = self.me(p);
+            m.pos[0] += speed * cos16(way as i32);
+            m.pos[2] -= speed * sin16(way as i32);
+        }
+    }
+
     /// 0x29D740: a victim who took a hit (+0x3C, states 7..9 without +0x46 / +0x4B / [64FB90]) starts a slide back:
     /// the attacker's attack level (byte 0x1A: & 3 the height, >> 2 the side, swapped unless [64FAB0]) and hold
     /// (0x2C20F0) and its action's byte 7 pick the record (0x532640 + 0x70 a + 0x10 b, from byte 8 0x532B10 + 0x10 b);

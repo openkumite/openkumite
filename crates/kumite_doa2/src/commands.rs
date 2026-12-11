@@ -374,6 +374,13 @@ pub struct Side {
     pub f4e0: f32,
     pub f4e8: u32,
     pub f4f0: u32,
+    /// [64F4F8 + p] 1: the foe far (the walks' far speeds; 0x2A0A90)
+    pub f4f8: u8,
+    /// the voice task's (crate::face): the request 0x23B090 pending (0x667DE8 + 12p: +6 1, its kind +4), the kind
+    /// last taken (0x667C80 + 0x78p +0x20; 7 taken as 0), the idle voice's frames left [652D88 + 4p]
+    pub voice: Option<u16>,
+    pub face: u32,
+    pub idle: i32,
     /// the round task's (crate::round): +0x24 health to gain, +0x28 / +0x2A the damage shown / gained, [64FD68 + p],
     /// the combo damage [64FD78 + 4p] / the damage taken before [64FD80 + 4p] (shown on `p`'s side), the combo's hits
     /// [64FD88 + 4p], +0x5D a frame before [64FD90 + 4p], the full health [64E4E8 + 2p], [64E5B0 + p] (0: no damage)
@@ -553,6 +560,16 @@ pub struct Fight {
     /// 0x2BF4B0's for Gen Fu's 0x12D: [64FBCA], [64FBEA] (the third slots of [64FBC8] / [64FBE8])
     pub fbca: i8,
     pub fbea: i8,
+}
+
+impl Side {
+    /// 0x23B090: a voice request of kind `k` (a kind 0 does not replace a pending one).
+    /// shortcut: the request's +8 (never set in the traces) is taken as 0.
+    pub fn voice(&mut self, k: u16) {
+        if self.voice.is_none() || k != 0 {
+            self.voice = Some(k);
+        }
+    }
 }
 
 impl Fight {

@@ -227,8 +227,9 @@ fn clear(f: &mut Fight, p: usize) {
     (sc.f2c8, sc.f2f0, sc.f2f8, sc.f2a0, sc.f178, sc.f100, sc.f108, sc.f2b8, sc.f2a8) = (1.0, 0, 0, 0.0, 0, 0, 0, 0, 0);
     (sc.f258, sc.f240, sc.f350, sc.f288, sc.f390, sc.f2c0, sc.f2d0) = (0, 0, 0, 0, 0, 0, 0.0);
     if sc.f0f8 == 0 {
-        // shortcut: the voice request 0x23B090 (p, 0) is the sound phase's
+        // the voice request 0x23B090 (p, 0)
         sc.f310 = 0;
+        s.voice(0);
     }
     if s.chr == 0x11 && (s.state != 0 || !(0x15..0x30).contains(&s.action)) {
         script::op_53(f, p, 0, 0x14);

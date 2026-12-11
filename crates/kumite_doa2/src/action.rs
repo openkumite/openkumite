@@ -775,6 +775,14 @@ pub fn walls(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     Ac { f, d, c }.walls(g);
 }
 
+/// 0x29E078 (the physics task 0x29D428's second): per player the walks 0x2A0A90 (crate::action::hits).
+pub fn walks(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    let mut a = Ac { f, d, c };
+    for p in 0..2 {
+        a.walk(p);
+    }
+}
+
 /// 0x29D740 (the physics task 0x29D428's, between the fight logic and the motion task): the slides hits push their
 /// victims back with (crate::action::hits).
 pub fn slides(f: &mut Fight, d: [&Fighter; 2], c: &Common) {

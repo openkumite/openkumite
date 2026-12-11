@@ -257,6 +257,8 @@ pub struct HitTables {
     /// 0x532640: the slides a hit pushes its victim back with (speed, slowing, reach, turn) and their first address
     pub slides: Vec<(f32, f32, f32, i32)>,
     pub slides_at: u32,
+    /// 0x532D70: per character the walks' (actions 0x15..0x1C) {way, speed}, 5 near then 5 far (none: empty)
+    pub walks: Vec<Vec<(i32, f32)>>,
 }
 
 impl HitTables {
@@ -276,6 +278,11 @@ impl HitTables {
                 .map(|r| Some((r[0].as_f64()? as f32, r[1].as_f64()? as f32, r[2].as_f64()? as f32, i32::try_from(r[3].as_i64()?).ok()?)))
                 .collect::<Option<_>>()?,
             slides_at: u32::try_from(v["slides"]["base"].as_u64()?).ok()?,
+            walks: v["walks"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect())
+                .collect::<Option<_>>()?,
         })
     }
 }

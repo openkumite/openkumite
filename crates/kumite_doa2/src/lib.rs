@@ -6,6 +6,7 @@ pub mod action;
 pub mod camera;
 pub mod chooser;
 pub mod commands;
+pub mod face;
 pub mod ground;
 pub mod input;
 pub mod mot;
@@ -43,8 +44,9 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     input::frame(f, d, c, pads);
     action::fight(f, d, c, g);
     // the physics task 0x29D428 ([64E4E1] 1 / 2 / 4): shortcut: of its 0x2A0210, 0x29E078, 0x29D740, 0x29DC38 and
-    // 0x2A2000 only 0x29D740 (the others changed nothing the traces hold so far)
+    // 0x2A2000 only 0x29E078 and 0x29D740 (the others changed nothing the traces hold so far)
     if matches!(f.e4e1, 1 | 2 | 4) {
+        action::walks(f, d, c);
         action::slides(f, d, c);
     }
     // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 are not ported yet
@@ -83,6 +85,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     camera::frame(f, c, g);
     camera::stage_task(f);
     camera::sway(f);
+    face::frame(f);
     f.rand();
     round::frame(f);
 }

@@ -281,8 +281,8 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             }
             0x14 => {
                 if s.sc.f0f8 == 0 && !gated(s) {
-                    // shortcut: the voice request 0x23B090 (0x667DE8 + 12p) is the sound phase's
                     s.sc.f310 = w1 as u16;
+                    s.voice(w1 as u16);
                 }
             }
             0x15 => {
@@ -384,8 +384,8 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x41 => {}
             0x42 | 0x5E => {
                 if s.sc.f0f8 == 0 && w1 >= 0 && !gated(s) && (op == 0x42 || me_first) {
-                    // shortcut: the voice request 0x23B090 as op 0x14
                     s.sc.f310 = c.script.voices.get(w1 as usize).map_or(0, |&v| v as u16);
+                    s.voice(s.sc.f310);
                 }
             }
             0x43 => s.sc.f2f0 ^= 1,
