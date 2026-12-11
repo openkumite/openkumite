@@ -67,7 +67,7 @@ pub fn facing(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// [64DCB0] (0x202A28, from the positions) must already be this frame's.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground, pads: [Pad; 2]) {
     // the sides' resets by [64E34D] / [64E358] (the queue, then the CPU's record 0x203F10 unless [64EF60] /
-    // [64DB90]) and [64ED7D] (both records). shortcut: [64EE28] / 0x203758 is the tag battles'; port with tag
+    // [64DB90]) and [64ED7D] (both records)
     if f.e34d != 0 || f.e358 != 0 {
         for side in 0..2 {
             if (f.e358 | f.e34d) & (side as u8 + 1) != 0 {
@@ -85,6 +85,17 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
         }
     }
     f.ed7d = 0;
+    if f.ee28 == -1 {
+        f.ee28 = 0;
+    } else if f.ee28 != 0 && (f.ef60 != 0 || f.db90 != 0) {
+        // shortcut: 0x203758 (the tag battles' change) is not ported; port with tag
+        (f.db8c, f.ee28) = (0, 0);
+    }
+    if f.cpu[0].0[6] | f.cpu[1].0[6] != 0 {
+        f.db8c = f.db8c.wrapping_add(1);
+    } else if f.db8c != 0 {
+        f.ee28 = -1;
+    }
     start(f, d, c);
     crate::cpu::params(f, c);
     for side in 0..2 {

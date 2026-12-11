@@ -276,9 +276,17 @@ impl Ac<'_> {
         if s.health == 0 || s.next != NONE {
             return false;
         }
-        // shortcut: the CPU's / demo's side (+0 == 0, [64EF60], [64DB90]: 0x372FC0, 0x3B8288) is not ported
         if s.b0 == 0 || self.f.ef60 != 0 || self.f.db90 != 0 {
-            return false;
+            // the CPU's: its record's +0xF3 (once), at level 6 up against a foe in state 0x10 its +0x4E not 3, else a
+            // coin; never with [64EF60] / [64DB90]. shortcut: the demo's 0x372FC0 ([64E2E2] 7 / 0xB) is not ported
+            let r = &mut self.f.cpu[p];
+            if r.0[0xF3] as i8 != 0 {
+                r.0[0xF3] = 0;
+                return true;
+            }
+            let foe = self.s(p ^ 1);
+            let yes = if self.f.e4d5 >= 6 && foe.state == 0x10 { foe.b4e != 3 } else { self.f.rand() & 1 != 0 };
+            return yes && self.f.ef60 == 0 && self.f.db90 == 0;
         }
         let r = &s.ring;
         let (mut i, mut n) = (i32::from(r.newest), 0u32);

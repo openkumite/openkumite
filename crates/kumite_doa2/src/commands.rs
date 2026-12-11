@@ -603,6 +603,8 @@ pub struct Fight {
     pub dd7a: i8,
     pub dd7b: i8,
     pub ee28: i32,
+    /// [64DB8C] the frames a CPU script runs (0x2016F0: when none runs any more [64EE28] = -1)
+    pub db8c: u32,
     /// the action state machines': [64FA70] (u16), [652EB2] 1 stops the side loop, [64E4D5], [64E5A9], [64EF5C], the
     /// random number 0x2B45F0 keeps [64F9E8], the fighters' distance [64E45C], [64FD08]
     pub fa70: u16,

@@ -421,6 +421,7 @@ impl Ram {
             (self.u32(0x64DBE8) as i32, self.u32(0x64DBEC) as i32, self.u32(0x64DBF0) as i32, self.u32(0x64DBF4) as i32, self.u16(0x64DC28), self.u8(0x5B1A10));
         (f.dd7c, f.e4dc, f.dd54, f.dd4c, f.e4e4, f.ed7d) = (self.u16(0x64DD7C), self.u8(0x64E4DC), self.u8(0x64DD54), self.u8(0x64DD4C), self.u8(0x64E4E4), self.u8(0x64ED7D));
         (f.dda2, f.dda4, f.dd7a, f.dd7b, f.ee28) = (self.u16(0x64DDA2) as i16, self.u16(0x64DDA4), self.u8(0x64DD7A) as i8, self.u8(0x64DD7B) as i8, self.u32(0x64EE28) as i32);
+        f.db8c = self.u32(0x64DB8C);
     }
 }
 
