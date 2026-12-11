@@ -68,7 +68,7 @@ fn light_of(root: &Path, number: u8) -> Option<kumite_render::StageLight> {
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
 pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new() };
+    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new(), order: Vec::new() };
     for m in st.sky.iter().chain(&st.meshes) {
         let Some(t) = tex.get(m.texture) else { continue };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
@@ -95,6 +95,8 @@ pub(crate) struct Scenery {
     meshes: Vec<StaticMesh>,
     walls: Vec<(usize, Wall, Vec<StaticVertex>, f32)>,
     parts: Vec<Part>,
+    /// the parts' copies shown this frame (part, copy), in the draw code's order (blended ones write no depth: it decides)
+    order: Vec<(usize, usize)>,
 }
 
 /// A chunk's mesh the draw code moves: its vertices in the chunk's frame, and a copy for each time it is drawn
@@ -112,9 +114,11 @@ pub(crate) struct Part {
 impl Scenery {
     /// The draw code's chunks this frame: (chunk table number, its matrix: the game's rows), each drawn so.
     pub(crate) fn place(&mut self, r: &Renderer, draws: &[(u32, Mat)]) {
-        for p in &mut self.parts {
+        let mut order = Vec::new();
+        for (k, p) in self.parts.iter_mut().enumerate() {
             p.shown = 0;
-            for (_, m) in draws.iter().filter(|d| d.0 == p.chunk) {
+            for (d, (_, m)) in draws.iter().enumerate().filter(|d| d.1.0 == p.chunk) {
+                order.push((d, k, p.shown));
                 let moved = |p: &Part| -> Vec<StaticVertex> {
                     p.v.iter()
                         .map(|v| {
@@ -139,6 +143,8 @@ impl Scenery {
                 p.shown += 1;
             }
         }
+        order.sort_by_key(|o| o.0);
+        self.order = order.into_iter().map(|o| (o.1, o.2)).collect();
     }
 
     /// The meshes the stage's draw code shows from the game's eye `eye` (0x64E480), fading walls faded.
@@ -155,7 +161,7 @@ impl Scenery {
                 *drawn = a;
             }
         }
-        let parts = self.parts.iter().flat_map(|p| p.copies[..p.shown].iter().map(|c| &c.0));
+        let parts = self.order.iter().filter_map(|&(k, c)| self.parts.get(k)?.copies.get(c).map(|c| &c.0));
         self.meshes.iter().zip(hidden).filter(|m| !m.1).map(|m| m.0).chain(parts).collect()
     }
 }
