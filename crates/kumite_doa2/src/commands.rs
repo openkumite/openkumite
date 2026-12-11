@@ -439,6 +439,8 @@ pub struct Side {
     pub tg39: u8,
     pub tg_move: u16,
     pub tg_e4e1: u8,
+    /// the wings' record (crate::skeleton::wings; 0x448FF0 + 0x10.. for Tengu's side 0)
+    pub wing: crate::skeleton::Wing,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):

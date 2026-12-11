@@ -63,6 +63,8 @@ pub struct Fighter {
     pub look_code: Vec<u8>,
     pub look_programs: Vec<Option<u16>>,
     pub look_points: Vec<[f32; 3]>,
+    /// per costume its wings (crate::skeleton::wings; none for most)
+    pub wings: Vec<Option<Wings>>,
     /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
     pub mot: crate::mot::Mot,
     /// the CPU's data (crate::cpu): the bin's bytes from [29] to [9]'s end, read by file offset from `ai_base`
@@ -160,10 +162,34 @@ impl Fighter {
                 v["look"]["programs"].as_array()?.iter().map(|x| if x.is_null() { Some(None) } else { Some(Some(u16::try_from(x.as_u64()?).ok()?)) }).collect::<Option<_>>()?
             },
             look_points: if v["look"].is_null() { Vec::new() } else { float_lists(&v["look"]["points"])? },
+            wings: v["wings"].as_array().map_or(Some(Vec::new()), |w| w.iter().map(|w| if w.is_null() { Some(None) } else { Wings::from_json(w).map(Some) }).collect())?,
             mot: Default::default(),
             ai_base: v["ai"]["base"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
             ai_nine: v["ai"]["nine"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
             ai: if v["ai"].is_null() { Vec::new() } else { bytes(&v["ai"]["bytes"])? },
+        })
+    }
+}
+
+/// A costume's `.dat` kind 5 record (0x231BA8's): its key frames, the rest angles, per bone its keys (x, y, z) and
+/// its place in the bone before.
+#[derive(Debug, Default)]
+pub struct Wings {
+    pub frames: u16,
+    pub rest: [[u16; 3]; 3],
+    pub keys: [Vec<[u16; 3]>; 3],
+    pub places: [[f32; 3]; 3],
+}
+
+impl Wings {
+    fn from_json(v: &Value) -> Option<Wings> {
+        let angles = |v: &Value| v.as_array()?.iter().map(|a| a.as_array()?.iter().map(|x| Some(x.as_i64()? as u16)).collect::<Option<Vec<_>>>()?.try_into().ok()).collect::<Option<Vec<[u16; 3]>>>();
+        let places = float_lists(&v["places"])?;
+        Some(Wings {
+            frames: u16::try_from(v["frames"].as_u64()?).ok()?,
+            rest: angles(&v["rest"])?.try_into().ok()?,
+            keys: [angles(&v["keys"][0])?, angles(&v["keys"][1])?, angles(&v["keys"][2])?],
+            places: places.try_into().ok()?,
         })
     }
 }

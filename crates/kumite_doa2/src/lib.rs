@@ -106,6 +106,9 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     }
     for (p, d) in d.into_iter().enumerate() {
         skeleton::shapes(f, d, p);
+        // the physics task 0x22B5xx's records, after the nudge (shortcut: only kind 5, the wings; the chains are
+        // drawing's, the others drive no bone the fight reads)
+        skeleton::wings(f, d, p);
     }
     motion::task_end(f, c);
     skeleton::contacts(f);

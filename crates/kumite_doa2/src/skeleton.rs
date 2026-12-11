@@ -1079,3 +1079,107 @@ fn hit_shape(f: &mut Fight, d: &Fighter, p: usize, slot: usize, pair: usize, m: 
         _ => {}
     }
 }
+
+/// The wings' state (0x231BA8's record +0x10..): +0 the mode taken, +1 the loop's speed, +2 the phase, +3 1: looping,
+/// +4 the blend's frames left, +6 the key frame, +0xA the bones' x / y / z angles, +0x1C the keys followed (None: the
+/// rest angles).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wing {
+    pub mode: u8,
+    pub speed: u8,
+    pub phase: u8,
+    pub looping: u8,
+    pub count: i16,
+    pub frame: u16,
+    pub ang: [[u16; 3]; 3],
+    pub key: Option<u16>,
+}
+
+/// 0x231348 / 0x231448: angle `a` a part `t` of the shorter way to `b` (the step at most `max`; none: `b`).
+fn toward(a: &mut u16, b: u16, t: f32, max: i32) {
+    if *a == b {
+        return;
+    }
+    let d = i32::from(b.wrapping_sub(*a));
+    let d = if d > 0x8000 { d - 0x10000 } else { d };
+    let s = ((d as f32 * t) as i32).clamp(-max, max);
+    *a = if s == 0 { b } else { (i32::from(*a) + s) as u16 };
+}
+
+/// 0x231BA8 (the physics task's kind 5 record, Tengu's wings): [64E258 + slot] a new mode (below 5: 0 back to the
+/// rest angles (phase 2: 0.15 of the way, at most 0x38E a frame), 1..3 to the key frames 0 / 35 / 60 in [64E260]
+/// frames (phase 1, then held: phase 0), 4 the keys looped at 10 - [64E260] frames a frame (at least 1), reached in 15);
+/// not while [64E452]. Bones 17..19 from the chest (bone 0) each at its place, turned z, y, x; 20..22 their mirror (x
+/// place, z and y angles negated).
+/// shortcut: phase 3 (0x232024; nothing here sets it) and the draw nodes (+0x38, 0x2A8900) are not ported.
+pub fn wings(f: &mut Fight, d: &Fighter, p: usize) {
+    let s = &f.sides[p];
+    let Some(Some(w)) = d.wings.get(usize::from(s.b2)) else { return };
+    let slot = usize::from(s.b61);
+    let (mode, speed) = (f.e258.get(slot).copied().unwrap_or(0), f.e260.get(slot).copied().unwrap_or(0));
+    let pause = f.e452 != 0;
+    let k = &mut f.sides[p].wing;
+    if !pause {
+        if mode != k.mode && mode < 5 {
+            k.mode = mode;
+            match mode {
+                0 => (k.frame, k.looping, k.key, k.phase) = (0x3C, 0, None, 2),
+                4 => (k.looping, k.phase, k.speed, k.count) = (1, 1, speed, 0xF),
+                _ => {
+                    k.frame = [0, 0x23, 0x3C][usize::from(mode - 1)];
+                    (k.looping, k.key, k.phase, k.count) = (0, Some(k.frame), 1, i16::from(speed));
+                }
+            }
+        }
+        if k.looping == 1 {
+            k.speed = speed;
+            let v = 10 - i32::from(k.speed);
+            k.frame = k.frame.wrapping_add(if v > 0 { v } else { 1 } as u16);
+            if k.frame >= w.frames {
+                k.frame = k.frame.wrapping_sub(w.frames);
+            }
+            k.key = Some(k.frame);
+        }
+        let to = |i: usize| match k.key {
+            None => w.rest[i],
+            Some(n) => w.keys[i].get(usize::from(n)).copied().unwrap_or(w.rest[i]),
+        };
+        let to: [[u16; 3]; 3] = std::array::from_fn(to);
+        match k.phase {
+            0 => k.ang = to,
+            1 => {
+                let t = 1.0 / f32::from(k.count);
+                for (a, b) in k.ang.iter_mut().zip(to) {
+                    for (a, b) in a.iter_mut().zip(b) {
+                        toward(a, b, t, i32::MAX);
+                    }
+                }
+                k.count -= 1;
+                if k.count <= 0 {
+                    k.phase = 0;
+                }
+            }
+            2 => {
+                for (a, b) in k.ang.iter_mut().zip(to) {
+                    for (a, b) in a.iter_mut().zip(b) {
+                        toward(a, b, f32::from_bits(0x3E19_999A), 0x38E);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let (ang, sk) = (f.sides[p].wing.ang, &mut f.sides[p].sk);
+    for (mirror, first) in [(false, 17), (true, 20)] {
+        let mut m = sk.bones[0];
+        for i in 0..3 {
+            let (pl, a) = (w.places[i], ang[i].map(i32::from));
+            m.translate([if mirror { -pl[0] } else { pl[0] }, pl[1], pl[2]]);
+            let flip = |v: i32| if mirror { -v } else { v };
+            m.rot_z(flip(a[2]));
+            m.rot_y(flip(a[1]));
+            m.rot_x(a[0]);
+            sk.bones[first + i] = m;
+        }
+    }
+}

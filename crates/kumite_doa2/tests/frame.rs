@@ -101,6 +101,10 @@ fn our_frames_are_the_games() {
                     w.parts = e.parts;
                 }
             }
+            // the physics records (0x447530 + 0x5D00 side ..) are not traced: ours stands in
+            for (w, o) in want.sides.iter_mut().zip(&f.sides) {
+                w.wing = o.wing;
+            }
             if !gust_traced {
                 // traces before re/frame.py kept 0x668FC0.. / 0x652DA8.. lack Tengu's gust: ours stands in
                 want.x2da8 = f.x2da8;
