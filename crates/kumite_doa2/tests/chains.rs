@@ -13,7 +13,7 @@ use serde_json::Value;
 mod fields;
 
 /// The fighters, tables and ground of the fight in `ram` (as tests/frame.rs) and the look code sizes.
-fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]) {
+fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, Vec<kumite_doa2::ground::Ground>, [u32; 2]) {
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
     let index: Value = serde_json::from_slice(&std::fs::read(root.join("motion/index.json")).unwrap()).unwrap();
     let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
@@ -25,7 +25,8 @@ fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, ku
     let stages: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
     let st = &stages[format!("stage{:02}", ram.u8(0x64E2E0 + u32::from(ram.u8(0x64E34E))))];
     let data = std::fs::read(root.join("stage_data").join(st["file"].as_str().unwrap())).unwrap();
-    let g = kumite_doa2::ground::Ground::new(&st["ground"][usize::from(ram.u8(0x64E313))], &data).unwrap();
+    // all its tiers: kumite_doa2::frame takes the one [64E313] picks
+    let g: Vec<_> = st["ground"].as_array().unwrap().iter().map(|g| kumite_doa2::ground::Ground::new(g, &data).unwrap()).collect();
     let code = d.each_ref().map(|d| d.look_code.len() as u32);
     (d, c, g, code)
 }
@@ -79,9 +80,9 @@ fn our_chains_are_the_games() {
                 let bones = f.sides[side].sk.bones;
                 let inv: Vec<Mat> = bones.iter().take(15).map(Mat::rigid_inverse).collect();
                 if resets.contains(&(k as u64, side as u64)) {
-                    c.reset(&bones, &inv, &s.2);
+                    c.reset(&bones, &inv, &s.2[usize::from(f.e313)]);
                 } else {
-                    c.step(&bones, &inv, &s.2);
+                    c.step(&bones, &inv, &s.2[usize::from(f.e313)]);
                 }
                 assert_eq!(hash(c), h, "{name} frame {} player {side}", k + 1);
             }

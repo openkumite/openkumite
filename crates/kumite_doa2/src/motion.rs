@@ -87,7 +87,7 @@ pub fn set(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
     let sc = &mut f.sides[p].sc;
     (sc.f260, sc.f3c0) = (0, 0);
     let n = waits(f, c, p);
-    let (f0d2, foe) = (f.f0d2, f.sides[p ^ 1].chr);
+    let (f0d2, foe, slow_fall) = (f.f0d2, f.sides[p ^ 1].chr, crate::action::slow_fall(f));
     let s = &mut f.sides[p];
     let sc = &mut s.sc;
     sc.f1a0 = n as u16;
@@ -121,8 +121,24 @@ pub fn set(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
         let at = sc.f210;
         slow(sc, 7, at, 2);
     }
-    // shortcut: state 9 actions 0x200..0x203 ask 0x2BC0B0 (the camera's?) and then restart the motion object 0x28E688;
-    // never seen in VERSUS, port with the throws' reactions
+    // a tumble off a danger zone's edge (state 9, 0x200..0x203) that the stage drags out (0x2BC0B0): 10 slow frames
+    // counted from [64F210] (mode 1), [64F1C8] 1 turned from the way [64F1C0], the root's step's y dropped from the
+    // drawn pose (0x28E688)
+    if state == 9 && (0x200..=0x203).contains(&action) && slow_fall {
+        (sc.f328, sc.f338, sc.f318, sc.f160) = (sc.f210 as u16, sc.f210 as u16, 1, 1);
+        if (s.b14.wrapping_sub(u32::from(sc.f1c0)) & 0xFFFF).wrapping_sub(0x4001) < 0x7FFF {
+            sc.f1c8 = 1;
+        }
+        let mp = &mut s.mp;
+        let y = mp.delta[1];
+        let pose = &mut mp.poses[usize::from(mp.cur) % 3];
+        pose.root[1] = 0.0;
+        mp.delta[1] = 0.0;
+        for l in &mut pose.limbs {
+            l.pos[1] -= y;
+        }
+        (sc.f330, sc.f1a0) = (10, 10);
+    }
     if state == 0xD && (0x12..=0x13).contains(&action) {
         slow(sc, 3, 4, 2);
     }

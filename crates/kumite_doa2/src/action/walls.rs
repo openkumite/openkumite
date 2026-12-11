@@ -8,6 +8,82 @@ use crate::commands::NONE;
 use crate::ground::{Ground, Wall};
 use crate::vmath::{atan2, cos16, sin16};
 
+/// 0x5A7570: per stage that has a fall to a lower floor its kind (0 / 1; 2: a ground variant of its own) and the first
+/// of its rows in 0x5A7360.. (one per ground variant [64E313]), with the drop (+8) 0x2B6B20 reads.
+const FALL_STAGES: [(u8, i8, usize, f32); 23] = [
+    (0, 0, 2, -3.0),
+    (3, 1, 2, 0.0),
+    (5, 2, 0, 0.0),
+    (10, 0, 4, 0.0),
+    (11, 1, 4, 0.0),
+    (12, 0, 9, 0.0),
+    (13, 1, 9, 0.0),
+    (15, 0, 13, -1.0),
+    (16, 1, 13, -1.0),
+    (1, 0, 13, -1.0),
+    (26, 1, 13, -1.0),
+    (34, 0, 13, -1.0),
+    (35, 1, 13, -1.0),
+    (20, 0, 17, -1.0),
+    (21, 0, 19, 0.0),
+    (30, 1, 27, 0.0),
+    (7, 0, 0, 0.0),
+    (19, 2, 0, 0.0),
+    (8, 0, 31, 0.0),
+    (33, 1, 31, 0.0),
+    (40, 2, 0, 0.0),
+    (41, 0, 32, 0.0),
+    (42, 1, 32, 0.0),
+];
+
+/// 0x5A7360..: the fall rows' way (+0xC), flag (+0xE: 0 takes the kind +0xF instead of the stage's).
+const FALL_ROWS: [(u16, u8, i8); 33] = [
+    (0x4000, 0, 0),
+    (0x4000, 0, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0, 0, 0),
+    (0, 0, 1),
+    (0, 1, 0),
+    (0x8000, 1, 0),
+    (0x4000, 1, 0),
+    (0xC000, 1, 0),
+    (0, 1, 0),
+    (0x4AE3, 1, 0),
+    (0xF156, 0, 0),
+    (0xF156, 0, 1),
+    (0xE000, 0, 0),
+    (0x2000, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0x4000, 1, 0),
+    (0x4000, 1, 0),
+    (0xC000, 1, 0),
+    (0xC000, 1, 0),
+    (0, 1, 0),
+    (0, 1, 0),
+    (0x8000, 1, 0),
+    (0, 1, 0),
+];
+
+/// 0x2BC0B0 (0x28D820's for the tumbles 0x200..0x203): whether the stage's fall drags the tumble's start out: no fall
+/// row (0x2B6A80 -1) or kind 2, a row of way 0, or a drop (0x2B6B20) that is not 0.
+pub(crate) fn slow_fall(f: &crate::commands::Fight) -> bool {
+    let Some(&(_, kind, first, drop)) = FALL_STAGES.iter().find(|r| r.0 == f.e2e0) else { return true };
+    if kind == 2 {
+        return true;
+    }
+    let way = FALL_ROWS.get(first + usize::from(f.e313)).map_or(0, |r| r.0);
+    way == 0 || drop != 0.0
+}
+
 /// 0x52F730: the bones the body points hang on, 0x52F740 their offsets, 0x52F7C0 their flags (+0x52)
 const POINT_BONES: [usize; 8] = [2, 1, 9, 3, 13, 7, 14, 8];
 const POINT_AT: [[f32; 3]; 8] = [[0.0, -0.1, -0.1], [0.0, 0.3, 0.1], [-0.05, -0.1, -0.05], [0.05, -0.1, -0.05], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]];
@@ -280,6 +356,320 @@ impl Ac<'_> {
         g.wall(at[0], at[2])
     }
 
+    /// 0x2B5A50 (the fight frame's after the hits): the edges (0x2B5D00) and walls (0x2B5F48); a side they let fall
+    /// ([64FBCA]; not the winner's foe in the win phase: [64FBD8] 1 instead) falls to the lower floor (0x2B6EE0,
+    /// [64FBCA] 2, [64E312] 1) on stages 0xC / 0x29 at once, else once its place is at most 0x2B6B20's drop over its
+    /// floor; [64FBCA] 2 becomes 3. With [64E312] 1 (and [64FBCA] not past 2) 0x29DFE0 (on the fall's frame) and
+    /// 0x2B5660 for both sides. shortcut: [64FBBA] 2 (0x2B5B08) is not ported.
+    pub(crate) fn zones(&mut self, tiers: &[Ground]) {
+        let Some(g) = crate::ground(self.f, tiers) else {
+            return;
+        };
+        let g: &Ground = &g;
+        let mut slot = -1;
+        self.edges(g, &mut slot);
+        self.walled(g, &mut slot);
+        if slot >= 0 {
+            self.f.fbca = slot;
+        }
+        if self.f.e4e1 == 4 && self.f.e312 == 0 && self.f.fbca != self.f.e4e4 as i8 {
+            if let Some(p) = [0, 1].into_iter().find(|&p| p == self.f.fbca as u8 as usize) {
+                self.me(p).fbd8 = 1;
+            }
+            self.f.fbca = -1;
+        }
+        match self.f.fbca {
+            k @ 0..=1 => {
+                let p = k as usize;
+                if matches!(self.f.e2e0, 0xC | 0x29) || self.f.fbba == 2 || self.s(p).place[0][1] <= self.floor(p, g) + self.drop() {
+                    self.fall_off();
+                    (self.f.fbca, self.f.e312) = (2, 1);
+                }
+            }
+            2 => self.f.fbca = 3,
+            3.. => return,
+            _ => {}
+        }
+        // (the fall to the lower floor switched the ground)
+        let Some(g) = crate::ground(self.f, tiers) else {
+            return;
+        };
+        let g: &Ground = &g;
+        if self.f.e312 == 1 {
+            if self.f.fbca == 2 {
+                self.fell(0, g);
+                self.fell(1, g);
+            }
+            self.below(0);
+            self.below(1);
+        }
+    }
+
+    /// 0x2B6B20: how far under its floor a falling side's place gets before it drops to the lower floor (0x5A7570's
+    /// row of the stage, +8).
+    fn drop(&self) -> f32 {
+        FALL_STAGES.iter().find(|r| r.0 == self.f.e2e0).map_or(0.0, |r| r.3)
+    }
+
+    /// 0x2B6EE0: the fall to the lower floor, by the stage's kind (0x2B6A80: 0x5A7570's row); kind 2 (stages 5, 19, 40):
+    /// the ground's variant [64E313] flipped (0x2B6BE0's stage 19 case), [64FBBA] 0, the ground loaded again (0x3053B8:
+    /// kumite_doa2::frame takes [64E313]'s), on stage 19 [64E32D] = [64E313] (0x2B6B80). shortcut: kinds 0 / 1 (the
+    /// other danger zones' falls), stages 5 / 40's 0x2B6BE0 / 0x2B6B80 cases, [64FBBC] and 0x3053B8's [650784] /
+    /// [650788] are not ported.
+    fn fall_off(&mut self) {
+        if self.f.e2e0 == 0x13 {
+            self.f.e313 ^= 1;
+            (self.f.fbba, self.f.e32d) = (0, self.f.e313);
+        }
+    }
+
+    /// 0x29DFE0 (on the fall's frame): a side tumbling (+0x4C 1) its tumble's start (0x29F818, once: [64F468] 3) and
+    /// where it comes down (0x29FA00).
+    fn fell(&mut self, p: usize, g: &Ground) {
+        if self.s(p).b4c == 1 {
+            if self.s(p).f468 != 3 {
+                self.tumble_off(p);
+                self.me(p).f468 = 3;
+            }
+            self.tumble_aim(p, g);
+        }
+    }
+
+    /// 0x2B5660 (each frame after a fall to the lower floor): the other side jumps down after it (0x33, [64FB68] 3,
+    /// facing where the foe lands 0x531C00) once that one is held back (+0x4C 1, 0x2A00B8) or down there ([64FBB0] 2),
+    /// on stage 19 from the last fence hit (0x339A00, 0.2 lower; [64FBEA] = `p`) when the foe fell with [64FB90] on
+    /// the lower floor: placed there, its floor [64F490] that, [64FCB0] 1; not while a fall is pending ([64FBCA] 0 /
+    /// 1), in its 0x33, off its feet (+0x4C) or down there itself; in the win phase the loser instead [64FBB0] 2,
+    /// [64FBD8] 1. Else no next action, +0x5B 0. shortcut: stage 0x15 (0x3404F0, the fence 0x2D..) and stages 0x10 /
+    /// 0x1A / 0x23 (0x2BD210) are not ported.
+    fn below(&mut self, p: usize) {
+        let q = p ^ 1;
+        let s = self.s(p);
+        let idle = s.state == 1 && s.action == 0x33 || (self.f.fbca as u8) < 2 || self.f.e4e1 == 2 && s.health == 0 || s.b4c != 0 || s.fbb0 == 2;
+        if idle || !(self.s(q).b4c == 1 && self.held_back(q) || self.s(q).fbb0 == 2) {
+            let m = self.me(p);
+            (m.b5b, m.next) = (0, NONE);
+            return;
+        }
+        if self.f.e4e1 == 4 && p != usize::from(self.f.e4e4) && s.health == 0 {
+            let m = self.me(p);
+            (m.fbb0, m.fbd8) = (2, 1);
+            return;
+        }
+        if self.f.e2e0 == 0x13 && self.f.e32d == 1 && self.s(q).fb90 == 1 {
+            let at = self.f.s19.at;
+            self.f.x740 = [at[0], at[1] - f32::from_bits(0x3E4C_CCCD), at[2]];
+            self.f.fbea = p as i8;
+        }
+        if self.f.fbea != -1 {
+            let at = self.f.x740;
+            let m = self.me(p);
+            let (dx, dz) = (at[0] - m.pos[0], at[2] - m.pos[2]);
+            if 0.0 <= (dx * dx + dz * dz).sqrt() {
+                (m.f490, m.sc.fcb0, m.pos) = (at[1], 1, at);
+            } else {
+                m.pos[1] = m.f490;
+            }
+        }
+        let m = self.me(p);
+        (m.b42, m.fb68) = (0, 3);
+        self.set_action(0x33, p, 0);
+        let (to, at) = (self.s(q).x1c00, self.s(p).pos);
+        let m = self.me(p);
+        (m.b14, m.fbb0) = (u32::from(atan2(-(to[2] - at[2]), to[0] - at[0])), 1);
+    }
+
+    /// 0x2B5D00: per side over a danger zone's edge ([64FBB0], or +0x40 3) not yet off it (+0x4C 0) and off its feet
+    /// (0x2B6860): a wall throw (0x2B8EA0 kind 1; +0x4C 1, slot in states 4 / 6), else on stage 0x13's lower part
+    /// (+0x52 0xF, not 0x2BD550's corners) +0x4C 1 and the tumble (0x2B8978; slot), else back on the ground (0x2B6988)
+    /// with nothing pending its [64FBB0] / +0x4C / [64FCA8] 0 ([64FBEA] -1); then [64FBB0] 1 and 0x2BBFC0. After the
+    /// fall ([64E312]) one off its feet on [64FBB0] tumbles. shortcut: 0x2B9288 (the raised floors' cells), 0x2B8A88
+    /// and the tail 0x2B9488 (for [64FBBA]) are not ported.
+    fn edges(&mut self, g: &Ground, slot: &mut i8) {
+        for p in 0..2 {
+            let s = self.s(p);
+            if self.f.e312 != 0 {
+                if s.b4c == 0 && s.fbb0 == 1 && self.off_feet(p) {
+                    self.me(p).b4c = 1;
+                    self.tumble(p, g);
+                }
+                continue;
+            }
+            if s.b40 != 3 && s.fbb0 == 0 {
+                continue;
+            }
+            if s.b4c == 0 && self.off_feet(p) {
+                if self.wall_throw(p, 1) {
+                    self.me(p).b4c = 1;
+                    if matches!(self.s(p).state, 4 | 6) {
+                        *slot = p as i8;
+                    }
+                } else if s.b52 == 0xF && !self.corner(p) {
+                    self.me(p).b4c = 1;
+                    self.tumble(p, g);
+                    *slot = p as i8;
+                } else if self.on_ground(p) {
+                    let f = &self.f;
+                    if f.e312 == 0 && f.fbca == -1 && f.fbba == 0 && s.fb90 == 0 && !matches!(s.f0e8, 8 | 9 | 0xE | 0x16 | 0x17) {
+                        let fbca = f.fbca;
+                        self.f.fbea = fbca;
+                        let m = self.me(p);
+                        (m.b4c, m.fbb0, m.fca8) = (0, 0, 0);
+                        continue;
+                    }
+                }
+            }
+            if self.s(p).fbb0 == 0 {
+                self.me(p).fbb0 = 1;
+                self.falls_from(p, g);
+            }
+        }
+    }
+
+    /// 0x2B8EA0 kinds 1 / 5 (table 0x6344C0): whether `p` is in a wall throw: in states 4 / 6 by its own row
+    /// (0x2B8D08 kind 1 / 2), in 0xA / 0xB by the thrower's (kind 5 / 6). shortcut: the other kinds (0, 2..4, 6: the
+    /// throws turned into wall throws, their places and actions) are not ported.
+    pub(super) fn wall_throw(&self, p: usize, kind: u8) -> bool {
+        let st = self.s(p).state;
+        let k = match kind {
+            1 => 1,
+            5 => 2,
+            _ => return false,
+        };
+        matches!(st, 4 | 6) && self.wall_throw_row(p, k).is_some() || (0xA..=0xB).contains(&st) && self.wall_throw_row(p, k + 4).is_some()
+    }
+
+    /// 0x2B8D08: the wall throw row (0x5A7D88: 7 rows, by character and the action in column `k` & 3) of `p`'s own
+    /// character and action (`k` < 4), or of the foe's character and `p`'s action - 1.
+    fn wall_throw_row(&self, p: usize, k: u8) -> Option<usize> {
+        // (character, the actions of columns 0..3); the rows' other fields (+0xC the reach, +0x10 a side flag, +0x14 a
+        // lift) are read by the kinds not ported
+        const ROWS: [(u8, [u16; 4]); 7] = [
+            (4, [0x14D, 0x16B, 0x16D, 0x16F]),
+            (4, [0x18D, 0x171, 0x173, 0x175]),
+            (4, [0x195, 0x177, 0x179, 0x17B]),
+            (4, [0x19D, 0x17D, 0x17F, 0x181]),
+            (4, [0xFFFF, 0x15F, 0x161, 0x163]),
+            (4, [0xFFFF, 0x165, 0x167, 0x169]),
+            (17, [0x12A, 0x134, 0x136, 0x138]),
+        ];
+        let s = self.s(p);
+        let (chr, a) = if k < 4 { (s.chr, s.action) } else { (self.s(p ^ 1).chr, s.action.wrapping_sub(1)) };
+        ROWS.iter().position(|r| r.0 == chr && r.1[usize::from(k & 3)] == a)
+    }
+
+    /// 0x2B6860 (by state, table 0x634340): `p` off its feet: states 1 / 0xE +0x42 3; 2 +0x42 3, or +0x42 0 not
+    /// lifted (+0x4B 3); 4 / 6 / 0xA / 0xB [64F108] 1, or [64F100] 1 not lifted; 9 down (+0x46 4), or not lifted with
+    /// +0x46 0, or +0x3B 1 on 0x208 / 0x209; others not lifted.
+    fn off_feet(&self, p: usize) -> bool {
+        let s = self.s(p);
+        match s.state {
+            1 | 0xE => s.b42 == 3,
+            2 => s.b42 == 3 || s.b42 == 0 && s.b4b != 3,
+            4 | 6 | 0xA | 0xB => s.sc.f108 == 1 || s.sc.f100 == 1 && s.b4b != 3,
+            9 => s.b46 == 4 || s.b46 == 0 && s.b4b != 3 || s.b3b == 1 && (0x208..=0x209).contains(&s.action),
+            _ => s.b4b != 3,
+        }
+    }
+
+    /// 0x2B6988: `p` on the ground: not lifted (+0x4B 3), or in state 9 down (+0x46 4), in 1 / 2 / 0xE landed (+0x42 3).
+    fn on_ground(&self, p: usize) -> bool {
+        let s = self.s(p);
+        s.b4b != 3
+            || match s.state {
+                9 => s.b46 == 4,
+                1 | 2 | 0xE => s.b42 == 3,
+                _ => false,
+            }
+    }
+
+    /// 0x2BD550: stage 0x13's upper floor (+0x52 0xF, [64E32D] 0): in its three corners (z < -3.6 and x > 2.8 or
+    /// x < -10.4; z > -3.6 with -10.4 < x < 2.8) the wall 0xE ([64F0E8]) at way 0x8000 / 0 / 0x4000 ([64F0F0]).
+    fn corner(&mut self, p: usize) -> bool {
+        let s = self.s(p);
+        if s.b52 != 0xF || self.f.e2e0 != 0x13 || self.f.e32d != 0 {
+            return false;
+        }
+        let (x, z) = (s.pos[0], s.pos[2]);
+        let way = if z < -3.6 && 2.8 < x {
+            0x8000
+        } else if z < -3.6 && x < -10.4 {
+            0
+        } else if x < 2.8 && -10.4 < x && -3.6 < z {
+            0x4000
+        } else {
+            return false;
+        };
+        let m = self.me(p);
+        (m.f0e8, m.f0f0) = (0xE, way);
+        true
+    }
+
+    /// 0x2B8978: `p` tumbles off the edge (not in state 1's 0x33, nor by a wall throw 0x2B8EA0 kind 1): [64FBD0] 0,
+    /// [64FBA8] 3; the first time ([64FCA8] 0) its way by its body (0x2C59A0) and the fall 0x2B87E0 kind 0,
+    /// [64FCA8] 1; again [64FBA0] 3. shortcut: [64FBD0] in states 0xA / 0xB (0x2CDED8) is not ported.
+    fn tumble(&mut self, p: usize, g: &Ground) {
+        let s = self.s(p);
+        if s.state == 1 && s.action == 0x33 || self.wall_throw(p, 1) {
+            return;
+        }
+        let m = self.me(p);
+        (m.fbd0, m.fba8) = (0, 3);
+        if m.fca8 == 1 {
+            m.fba0 = 3;
+            return;
+        }
+        let way = self.body_way(p);
+        self.me(p).b1c = u32::from(way);
+        self.tumble_start(p, 0, g);
+        self.me(p).fca8 = 1;
+    }
+
+    /// 0x2C59A0: the way `p`'s body lies: from its place (0x531B80) to the pelvis's y axis (0x531170) when that leans
+    /// more than it stands (by the pelvis's z axis 0x531150 in the guard / hit states, turned round upside down; else
+    /// +0x1C as it is), turned round unless +0x35.
+    fn body_way(&self, p: usize) -> u16 {
+        let s = self.s(p);
+        let pl = s.place[0];
+        let v = [s.sk.up[0] - pl[0], s.sk.up[1] - pl[1], s.sk.up[2] - pl[2]];
+        let flat = (v[0] * v[0] + v[2] * v[2]).sqrt();
+        let (x, z) = if flat < v[1].abs() {
+            if !((7..=0xB).contains(&s.state) || s.state == 0xF) {
+                return s.b1c as u16;
+            }
+            let w = [s.sk.fwd[0] - pl[0], s.sk.fwd[2] - pl[2]];
+            if v[1] < 0.0 { (-w[0], -w[1]) } else { (w[0], w[1]) }
+        } else if s.b35 != 0 {
+            (v[0], v[2])
+        } else {
+            (-v[0], -v[2])
+        };
+        atan2(-z, x)
+    }
+
+    /// 0x2B87E0: `p` starts falling off (row `k` of 0x5A7D78): out of a wall ([64F0E8] < 8) [64F0F0] by the nearest
+    /// wall (0x307D18; turned round when in front of it) - 0x4000; +0x14 its +0x1C, its height its place's; the
+    /// reaction by +0x35 (lifted) and whether it is turned from the wall (0x2BEDC0 kind 1: +0x45 0xA, else 0xB).
+    fn tumble_start(&mut self, p: usize, k: usize, g: &Ground) {
+        const FALLS: [[u16; 4]; 2] = [[0x200, 0x202, 0x201, 0x203], [0x21F, 0x222, 0x221, 0x220]];
+        let s = self.s(p);
+        if s.f0e8 < 8 {
+            let w = g.nearest(s.pos[0], s.pos[2], 3);
+            if w.kind >= 8 {
+                let way = if 0.0 < w.dist { w.angle.wrapping_add(0x8000) } else { w.angle };
+                self.me(p).f0f0 = way.wrapping_sub(0x4000);
+            }
+        }
+        let m = self.me(p);
+        (m.b14, m.pos[1]) = (m.b1c, m.place[0][1]);
+        let turned = self.bedc0(p, self.s(p).b1c.wrapping_sub(self.s(p).f0f0), 1);
+        let row = FALLS.get(k).copied().unwrap_or_default();
+        let lifted = usize::from(self.s(p).b35 == 1) * 2;
+        let (b45, a) = if turned { (0xA, row[lifted]) } else { (0xB, row[lifted + 1]) };
+        self.me(p).b45 = b45;
+        self.fall(a, p);
+    }
+
     /// 0x2B5A50 (the fight frame's after the hits): 0x2B5F48: per player held by a wall (+0x40 1 / 4) its wall reaction:
     /// +0x36 1 when the pelvis's y axis is below bone 2's height (0x531170 + 16p, 0x531B80 + 0x20p), +0x1C its way
     /// (from the place 0x531B80 to 0x531150), 0x2BEDC0 kind 1; with [64FBA0] 2 / 4 the reaction 0x2BA4F8 of kind 5
@@ -289,7 +679,7 @@ impl Ac<'_> {
     /// 0x18) a blow on a danger zone's stage falls (`zone_hit`; stage 0x13 with [64E32D] 0 and [64FC40]: kind 5), no
     /// damage. shortcut: 0x2B5D00 (the raised floors, 0x2B9288 / 0x2B6860 / 0x2B6988), [64FBCA] / [64FBBA]
     /// (0x2B5AA8..), 0x2B4D68 and the stage objects (0x30A9A0, stages 13, 41, 42) are not ported.
-    pub(crate) fn walled(&mut self, g: &Ground) {
+    fn walled(&mut self, g: &Ground, slot: &mut i8) {
         for p in 0..2 {
             let s = self.s(p);
             let st = self.f.e2e0;
@@ -316,7 +706,7 @@ impl Ac<'_> {
                 && !(thirteen && blow)
                 && (matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28) || thirteen || st == 0x29 && s.f0e8 != 0x18);
             let a = if zone {
-                self.zone_hit(p, g)
+                self.zone_hit(p, g, slot)
             } else if danger {
                 self.wall_reaction(
                     p,
@@ -378,8 +768,8 @@ impl Ac<'_> {
     /// the wall's (turned round unless hit from behind: +0x45 1 / 4 / 6 / 9 / 0xB), at most 0x1555 (0xAAA on stage
     /// 0xC) off [64F0F0], turned back; reaction kind 2 (1 on stages 0xB / 0xC, 8 on 0x29, those with [64FCA8] 1).
     /// shortcut: with [64FBE0] 1 +0x45 by the hold record [64FC48] (0x2BF360; 0x2BEF30 is not ported, so never 1
-    /// here), and 0x2B5A50's slot set to `p` on stages 0xC / 0x29, are not ported.
-    fn zone_hit(&mut self, p: usize, g: &Ground) -> u16 {
+    /// here) is not ported.
+    fn zone_hit(&mut self, p: usize, g: &Ground, slot: &mut i8) -> u16 {
         let st = self.f.e2e0;
         self.me(p).fbb0 = 1;
         self.falls_from(p, g);
@@ -402,6 +792,9 @@ impl Ac<'_> {
         }
         if matches!(st, 0xB | 0xC | 0x29) {
             m.fca8 = 1;
+        }
+        if matches!(st, 0xC | 0x29) {
+            *slot = p as i8;
         }
         self.wall_reaction(p, match st {
             0xB | 0xC => 1,

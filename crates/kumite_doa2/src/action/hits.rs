@@ -1156,14 +1156,31 @@ impl Ac<'_> {
     /// the start ([64F4A0]; not at +0x64 4 nor relaunched in the air, 0x29DE88), then flying (0x29EDC0); [652E28] counts the frames in the air. The jumps (states 1 / 2 on
     /// 0x30..0x38 / 0x96..0x99) start at +0x42 1 ([64F468] 1; 0x29EF50) and fly at +0x42 1 / 2 (0x29F058). [64F468]
     /// cleared else.
-    /// shortcut: a raised floor (+0x4C, [64E312] 1), state 1's 0x35 (0x29DD58..) and state 0xE (0x29DEF8..) are not
-    /// ported.
+    /// One tumbling off a danger zone's edge (+0x4C 1) starts it once (0x29F818, [64F468] 3; then 0x29FA00 with
+    /// [64FBCA] 3) and tumbles (0x29FEB0) until it is down (+0x4C 2: [64F468] 0).
+    /// shortcut: state 1's 0x35 / 0x33 (0x29DD58..; 0x2A0480) and state 0xE (0x29DEF8..) are not ported.
     pub(crate) fn airborne(&mut self, g: &Ground) {
         for p in 0..2 {
             let s = self.s(p);
             let k = if s.state == 9 { self.record16_now(p)[0xC] } else { 0xFF };
             if k == 0xFF {
                 self.me(p).x2e28 = 0;
+            }
+            if s.b4c != 0 {
+                if s.b4c == 1 {
+                    if s.f468 != 3 {
+                        self.tumble_off(p);
+                        self.me(p).f468 = 3;
+                        if self.f.fbca == 3 {
+                            self.tumble_aim(p, g);
+                        }
+                    }
+                    self.tumbling(p, g);
+                    if self.s(p).b4c == 2 {
+                        self.me(p).f468 = 0;
+                    }
+                }
+                continue;
             }
             if s.state == 1 || s.state == 2 {
                 if (0x30..0x39).contains(&s.action) || (0x96..0x9A).contains(&s.action) {
@@ -1212,6 +1229,99 @@ impl Ac<'_> {
                 self.me(p).f468 = 0;
             }
         }
+    }
+
+    /// 0x29F818: a tumble's start: its speed what its place moved the frame before (0x531B80: now - before; y less
+    /// 0.006 [64B4C4], at most 0), its fall 0.006; in a wall throw (0x2B8EA0 kind 5) straight down at 0.3 ([64B4CC]),
+    /// no fall. shortcut: stage 3's lower floor (with [64E313] 1: 3.0 from the foe) is not ported.
+    pub(super) fn tumble_off(&mut self, p: usize) {
+        let k = f32::from_bits(0x3BC4_9BA6);
+        let m = self.me(p);
+        let [now, was] = m.place;
+        let vy = now[1] - was[1] - k;
+        (m.vel, m.f4b0) = ([now[0] - was[0], if 0.0 < vy { 0.0 } else { vy }, now[2] - was[2]], k);
+        if self.wall_throw(p, 5) {
+            let m = self.me(p);
+            (m.vel[1], m.vel[0], m.f4b0) = (f32::from_bits(0xBE99_999A), 0.0, 0.0);
+        }
+    }
+
+    /// 0x2A0988: the frames until a tumbling `p` (+0x4C 1, [64F468] 3) is down at its floor (0x2A02F0): falling
+    /// [64F4B0] the root of y + v t - f t^2 / 2 rounded up (0x3719D0), else at its speed; 0 when not ahead.
+    fn tumble_frames(&self, p: usize, g: &Ground) -> i32 {
+        let s = self.s(p);
+        if s.b4c != 1 || s.f468 != 3 {
+            return 0;
+        }
+        let (y, vy, fall) = (s.pos[1] - self.floor(p, g), s.vel[1], s.f4b0);
+        let t = if fall == 0.0 { -(y / vy) } else { ((vy + (vy * vy + (fall + fall) * y).sqrt()) / fall).ceil() } as i32;
+        if -1 < t { t } else { 0 }
+    }
+
+    /// 0x29FA00: where a tumbling `p` comes down (0x531C00, at the ground's height): its place after the frames left
+    /// (0x2A0988) at its x / z speed, unless that is over a wall (0x2BD2B8): flying at it, a third of the speed;
+    /// still within 1.0 of it, kept 1.0 off; with the fall's spot ([64FBEA]: 0x5AE740) the speed and step turned
+    /// towards it, both sides tumbling moved by the step's change ([64FCB0] 1). State 1's 0x33 lands at the place.
+    /// shortcut: 0x2BD2B8 on stages 3 (lower floor), 0x10, 0x1A, 0x1E, 0x21 and 0x23 (their own circles / box) is
+    /// not ported: it is 0x307D18 there too.
+    pub(super) fn tumble_aim(&mut self, p: usize, g: &Ground) {
+        let t = self.tumble_frames(p, g) as f32;
+        let s = self.s(p);
+        let mut d = if 0.0 < t { [s.vel[0] * t, s.vel[2] * t] } else { [0.0, 0.0] };
+        let mut at = [s.pos[0] + d[0], s.pos[2] + d[1]];
+        if !(s.state == 1 && s.action == 0x33) {
+            let mut w = g.nearest(at[0], at[1], 3);
+            if 8 <= w.kind && w.dist <= 0.0 && 0.0 < t && 0x7FFF < (i32::from(atan2(d[0], d[1])) - w.angle as i32 + 0x4000) & 0xFFFF {
+                let m = self.me(p);
+                d = [d[0] / 3.0, d[1] / 3.0];
+                (m.vel[0], m.vel[2]) = (m.vel[0] / 3.0, m.vel[2] / 3.0);
+                at = [m.pos[0] + d[0], m.pos[2] + d[1]];
+                w = g.nearest(at[0], at[1], 3);
+            }
+            if 8 <= w.kind && w.dist - 1.0 <= 0.0 {
+                let a = w.angle as i32;
+                at[0] -= sin16(a) * (w.dist - 1.0);
+                at[1] -= cos16(a) * (w.dist - 1.0);
+                if self.f.fbea != -1 {
+                    let x = self.f.x740;
+                    let a = i32::from(atan2(at[0] - x[0], at[1] - x[2])) - i32::from(atan2(d[0], d[1]));
+                    let (sn, cs) = (sin16(a), cos16(a));
+                    let m = self.me(p);
+                    let (vx, vz) = (m.vel[0], m.vel[2]);
+                    (m.vel[2], m.vel[0]) = (-vx * sn + vz * cs, vx * cs + vz * sn);
+                    d = [d[0] * cs + d[1] * sn, -d[0] * sn + d[1] * cs];
+                }
+                let s = self.s(p);
+                let off = [at[0] - d[0] - s.pos[0], at[1] - d[1] - s.pos[2]];
+                for q in [p ^ 1, p] {
+                    let m = self.me(q);
+                    if q == p || m.b4c == 1 {
+                        (m.pos[0], m.pos[2], m.sc.fcb0) = (m.pos[0] + off[0], m.pos[2] + off[1], 1);
+                        if q != p {
+                            (m.x1c00[0], m.x1c00[2]) = (m.x1c00[0] + off[0], m.x1c00[2] + off[1]);
+                        }
+                    }
+                }
+            }
+        }
+        self.me(p).x1c00 = [at[0], g.height(at[0], at[1]), at[1]];
+    }
+
+    /// 0x29FEB0: a tumble's frame: the speed added (state 1 at +0x42 1 going down: +0x42 2); once the fall is done
+    /// ([64FBCA] 2 or more) and not kept ([64FBD8]) landing (0x2A03D0) at its floor going down; the fall taken off.
+    fn tumbling(&mut self, p: usize, g: &Ground) {
+        let m = self.me(p);
+        for i in 0..3 {
+            m.pos[i] += m.vel[i];
+        }
+        if m.state == 1 && m.b42 == 1 && m.vel[1] < 0.0 {
+            m.b42 = 2;
+        }
+        if (self.f.fbca as u8) >= 2 && self.s(p).fbd8 == 0 && self.s(p).pos[1] <= self.floor(p, g) && self.s(p).vel[1] < 0.0 {
+            self.land(p, g);
+        }
+        let m = self.me(p);
+        m.vel[1] -= m.f4b0;
     }
 
     /// 0x29EF50: a jump's start by its record (0x5324C0 by +0x43 / +0x44: frames, way): up half the fall of its frames
@@ -1263,8 +1373,9 @@ impl Ac<'_> {
 
     /// 0x29E860: `p` launched by falling record `k`: lifted to its character's lowest height over the floor, the fall
     /// and slowing of its kind, the speed and pitch of the record turned by the attack's byte 0x21 and +0x45 (x the
-    /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up, else 3.
-    /// shortcut: [64FBB0] 1 is not ported (the traces never reach it).
+    /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up, else 3. Over a danger
+    /// zone's edge ([64FBB0] 1) where it will land (0x531C00): the frames until it falls to the height at (0, 0)
+    /// (0x305668), rounded up (0x3719D0), along its x / z speed, at the ground's height there.
     fn launch(&mut self, p: usize, k: u8, g: &Ground) {
         let s = self.s(p);
         let h = &self.c.hits;
@@ -1313,6 +1424,12 @@ impl Ac<'_> {
         } else {
             // 0x29EC4C: launched going down: past the top at once, its fall
             (m.b46, m.f4b0) = (3, m.f4b8);
+        }
+        if m.fbb0 == 1 {
+            let (y, vy, fall) = (m.pos[1] - g.height(0.0, 0.0), m.vel[1], m.f4b0);
+            let t = if fall == 0.0 { -(y / vy) } else { ((vy + (vy * vy + (fall + fall) * y).sqrt()) / fall).ceil() };
+            let (x, z) = if 0.0 < t { (m.pos[0] + m.vel[0] * t, m.pos[2] + m.vel[2] * t) } else { (m.pos[0], m.pos[2]) };
+            m.x1c00 = [x, g.height(x, z), z];
         }
     }
 

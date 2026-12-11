@@ -603,7 +603,8 @@ fn blast(f: &mut Fight) {
 /// the record's bytes 0x686E20 (1 standing, 0 broken this frame), the order they broke in 0x686E48, [653258] the
 /// camera's zone and [653259] the one before, [65325A] the breaking's state (1 broken, 2 falling, 3 done),
 /// [65325C] its frames left, [65325E] the last broken, [65325F] how many broke, [653260] 1 when two broke at once,
-/// [65324E] / [65324F] the round [64E4CE] and [64E32D] it saw, [650810] / [650811] the sides' falls.
+/// [65324E] / [65324F] the round [64E4CE] and [64E32D] it saw, [650810] / [650811] the sides' falls, 0x686E38 the
+/// place of the last fence hit (0x339A00: where one falling with it lands).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fences {
     pub obj: [u8; 24],
@@ -617,16 +618,19 @@ pub struct Fences {
     pub both: u8,
     pub was: [u8; 2],
     pub fall: [u8; 2],
+    pub at: [f32; 3],
 }
 
 impl Default for Fences {
     /// The stage's load (0x3351A0: 0x338688, the zone before 0xFF).
     fn default() -> Fences {
-        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2] }
+        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3] }
     }
 }
 
-/// Stage 19's fences' places (x, z; 0x5EBFF0, 16 bytes apart).
+/// Stage 19's fences' places (x, z; 0x5EBFF0, 16 bytes apart; their y all 1.2).
+const FENCE_Y: f32 = f32::from_bits(0x3F99_999A);
+
 const FENCES: [[u32; 2]; 24] = [
     [0xC1366666, 0xC1880000],
     [0xC1366666, 0xC17CCCCD],
@@ -778,6 +782,7 @@ fn fence_break(f: &mut Fight) {
     fences_reset(s);
     s.both = 0;
     let hit = |s: &mut Fences, i: usize, both: u8| {
+        s.at = [f32::from_bits(FENCES[i][0]), FENCE_Y, f32::from_bits(FENCES[i][1])];
         if s.obj[i] < 2 {
             s.count = s.count.wrapping_add(1);
             (s.order[i], s.obj[i], s.state, s.rec[i], s.last, s.both) = (s.count, 2, 1, 0, i as i8, both);

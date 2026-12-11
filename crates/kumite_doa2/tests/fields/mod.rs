@@ -302,7 +302,7 @@ impl Ram {
                 (self.u8(b + 0x4C), self.u8(b + 0x5E), w(0x64FBD8), f32::from_bits(self.u32(0x64F490 + 4 * p)), w(0x64FAB0), h(0x64FAB8), f32::from_bits(self.u32(0x64FAF8 + 4 * p)), w(0x652EB0));
             (s.b53, s.kept, s.moved, s.f468) = (self.u8(b + 0x53), fl(0x531C30 + 16 * p), [0, 4].map(|o| f32::from_bits(self.u32(0x531C20 + 8 * p + o))), self.u32(0x64F468 + 4 * p));
             (s.f0e8, s.f0f0, s.fbc8, s.fc88, s.fc28) = (self.u32(0x64F0E8 + 4 * p), self.u32(0x64F0F0 + 4 * p), w(0x64FBC8), self.u32(0x64FC88 + 4 * p) as i32, w(0x64FC28));
-            (s.fb80, s.fb88, s.fc18, s.x750) = (w(0x64FB80), w(0x64FB88), self.u32(0x64FC18 + 4 * p), fl(0x5AE750 + 16 * p));
+            (s.fb80, s.fb88, s.fc18, s.x750, s.x1c00) = (w(0x64FB80), w(0x64FB88), self.u32(0x64FC18 + 4 * p), fl(0x5AE750 + 16 * p), fl(0x531C00 + 16 * p));
             (s.fc20, s.fc38) = (f32::from_bits(self.u32(0x64FC20 + 4 * p)), self.u32(0x64FC38 + 4 * p) as i32);
             (s.fbe8, s.fc78, s.fcd0) = (w(0x64FBE8), w(0x64FC78), w(0x64FCD0));
             (s.fb20, s.fb50, s.fca8, s.fcc0) = (w(0x64FB20), self.u32(0x64FB50 + 4 * p), w(0x64FCA8), w(0x64FCC0));
@@ -635,6 +635,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             both: b(0x653260),
             was: [b(0x65324E), b(0x65324F)],
             fall: [b(0x650810), b(0x650811)],
+            at: std::array::from_fn(|i| f32::from_bits(r.u32(0x686E38 + 4 * i as u32))),
         };
     }
     if f.e2e0 == 31 {

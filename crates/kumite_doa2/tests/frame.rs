@@ -11,7 +11,7 @@ use serde_json::Value;
 mod fields;
 
 /// The fighters, tables and ground of the fight in `ram` (the pack at OK_DOA2_ASSETS) and the look code sizes.
-fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]) {
+fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, Vec<kumite_doa2::ground::Ground>, [u32; 2]) {
     let json = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(root.join(format!("gameplay/{name}.json"))).unwrap()).unwrap();
     let index: Value = serde_json::from_slice(&std::fs::read(root.join("motion/index.json")).unwrap()).unwrap();
     let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
@@ -35,7 +35,8 @@ fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, ku
     let stages: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
     let st = &stages[format!("stage{:02}", ram.u8(0x64E2E0 + u32::from(ram.u8(0x64E34E))))];
     let data = std::fs::read(root.join("stage_data").join(st["file"].as_str().unwrap())).unwrap();
-    let g = kumite_doa2::ground::Ground::new(&st["ground"][usize::from(ram.u8(0x64E313))], &data).unwrap();
+    // all its tiers: kumite_doa2::frame takes the one [64E313] picks
+    let g: Vec<_> = st["ground"].as_array().unwrap().iter().map(|g| kumite_doa2::ground::Ground::new(g, &data).unwrap()).collect();
     let code = d.each_ref().map(|d| d.look_code.len() as u32);
     (d, c, g, code)
 }
@@ -66,11 +67,11 @@ fn seen(f: &kumite_doa2::commands::Fight, r: &fields::Ram) -> kumite_doa2::comma
 }
 
 /// One frame of ours from the pads read.
-fn step(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4]) {
+fn step(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, Vec<kumite_doa2::ground::Ground>, [u32; 2]), p: [u16; 4]) {
     step_hud(f, s, p, None);
 }
 
-fn step_hud(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, kumite_doa2::ground::Ground, [u32; 2]), p: [u16; 4], hud: Option<&mut kumite_doa2::hud::Hud>) {
+fn step_hud(f: &mut kumite_doa2::commands::Fight, s: &([Fighter; 2], Common, Vec<kumite_doa2::ground::Ground>, [u32; 2]), p: [u16; 4], hud: Option<&mut kumite_doa2::hud::Hud>) {
     let pads = [0, 1].map(|i| Pad::from_pad(p[2 * i], p[2 * i + 1]));
     kumite_doa2::frame(f, [&s.0[0], &s.0[1]], &s.1, &s.2, pads, hud);
 }
@@ -409,7 +410,7 @@ fn a_match_starts_from_its_choices() {
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
     let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 9, seed: 0xE3FB_C9E7, blink: [54, 120], cpu: [false; 2] };
-    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
+    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2[0]);
     let run = |f: &mut kumite_doa2::commands::Fight, name: &str, from: usize| {
         let mut vs = None;
         for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
@@ -452,7 +453,7 @@ fn stage_38_runs_as_the_game() {
     };
     run(&mut fields::all(&ram, s.3), "t38", 1);
     let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 38, seed: 0xE3FB_C9E7, blink: [54, 120], cpu: [false; 2] };
-    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
+    let mut f = kumite_doa2::round::start(&m, &s.1, &s.2[0]);
     // stage 9's clocks as the title's attract fight on stage 9 left them (from step 706; stage 38 never reads them)
     (f.x30e8, f.x3102) = (128, 384);
     run(&mut f, "boot38", 3);
@@ -508,7 +509,7 @@ fn stage_38_draws_as_the_game() {
         step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
         let Some(w) = want[(k + 1).to_string()].as_array() else { continue };
         let mut left: Vec<Vec<f32>> = w.iter().map(|d| d.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect()).collect();
-        for (c, m) in kumite_doa2::stage::thirty_eight(&t, &f, &before, &s.2) {
+        for (c, m) in kumite_doa2::stage::thirty_eight(&t, &f, &before, &s.2[usize::from(f.e313)]) {
             let tol = if matches!(c, 56 | 128 | 129 | 83 | 85..=89) { 0.008 } else { 0.002 };
             let at = left.iter().position(|d| d[0] as u32 == c && d[1..].iter().zip(m.0.iter().flatten()).all(|(a, b)| (a - b).abs() < tol));
             assert!(at.is_some(), "frame {}: chunk {c} at {m:?} is not drawn so by the game", k + 1);

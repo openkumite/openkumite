@@ -373,6 +373,8 @@ pub struct Side {
     pub fc20: f32,
     pub fc38: i32,
     pub x750: [f32; 3],
+    /// 0x531C00 + 16p: where a side tumbling off a danger zone's edge lands (0x29F818; the replay keeps it)
+    pub x1c00: [f32; 3],
     /// the throw landing's (0x2CF568 / 0x2BF4B0 / 0x2BF3A8): [64FBE8 + p], [64FC78 + p], [64FCD0 + p]
     pub fbe8: u8,
     pub fc78: u8,

@@ -46,23 +46,35 @@ pub fn manifest(root: &Path) -> Result<Value> {
     Ok(m)
 }
 
+/// The ground [64E313] picks of the stage's `tiers` (0x3053B8 loads it, again on a fall to the lower floor); stage 19's
+/// upper floor with its walls as its task's end left them the frame before (0x304C98; shortcut: taken as run with
+/// [64E2F0]). None without tiers.
+pub(crate) fn ground<'a>(f: &commands::Fight, tiers: &'a [ground::Ground]) -> Option<std::borrow::Cow<'a, ground::Ground>> {
+    let g = tiers.get(usize::from(f.e313)).or(tiers.first())?;
+    Some(if f.e2e0 == 19 && f.e2e2 != 1 && f.e32d == 0 {
+        std::borrow::Cow::Owned(g.fenced(f.s19.obj.map(|o| !matches!(o, 2 | 3))))
+    } else {
+        std::borrow::Cow::Borrowed(g)
+    })
+}
+
 /// One fight frame as the game runs it for both players, from the pads' game buttons: the input task's frame 0x2016F0,
 /// the fight logic 0x2C7B18 (the state machines, the move start), the motion task 0x29A5C8 (the motions, the skeletons
-/// on the stage's ground `g`), the HUD `hud` when it is drawn.
-pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2], hud: Option<&mut hud::Hud>) {
+/// on the stage's ground: of its `tiers` the one [64E313] picks), the HUD `hud` when it is drawn.
+pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, tiers: &[ground::Ground], pads: [input::Pad; 2], hud: Option<&mut hud::Hud>) {
     // the HUD task (0x66BC50, 0x2500F8) keeps the phase of its last frame (+0x2A) as the physics task does [64F4A8]
     let hud_reset = f.e4e1 == 0 && f.f4a8 != 0;
-    // stage 19's walls as its task's end left them the frame before (0x304C98; shortcut: taken as run with [64E2F0])
-    let fenced;
-    let g = if f.e2e0 == 19 && f.e2e2 != 1 && f.e32d == 0 {
-        fenced = g.fenced(f.s19.obj.map(|o| !matches!(o, 2 | 3)));
-        &fenced
-    } else {
-        g
+    let Some(before) = ground(f, tiers) else {
+        return;
     };
     input::facing(f, d, c);
-    input::frame(f, d, c, g, pads);
-    action::fight(f, d, c, g);
+    input::frame(f, d, c, &before, pads);
+    action::fight(f, d, c, tiers);
+    // (a fall to the lower floor in the fight logic switches the ground for the rest of the frame)
+    let Some(after) = ground(f, tiers) else {
+        return;
+    };
+    let g: &ground::Ground = &after;
     // the physics task 0x29D428 ([64E4E1] 0 / 1 / 2 / 4): shortcut: its 0x2A2000 is not ported (it changed nothing the
     // traces hold so far)
     if matches!(f.e4e1, 0 | 1 | 2 | 4) {

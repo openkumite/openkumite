@@ -12,6 +12,7 @@ use crate::vmath::{atan2, cos16, sin16};
 mod hits;
 mod push;
 mod walls;
+pub(crate) use walls::slow_fall;
 
 pub(crate) struct Ac<'a> {
     pub(crate) f: &'a mut Fight,
@@ -1061,10 +1062,14 @@ pub fn apart(f: &mut Fight) {
 /// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
 /// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50's (`walled`) parts, 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
-pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, tiers: &[Ground]) {
+    let Some(g) = crate::ground(f, tiers) else {
+        return;
+    };
+    let g: &Ground = &g;
     if f.e4e1 == 0 {
         // 0x2C7A64 (a round's start): 0x2C8638, the move start, no +0x54, [64FD04] 0xFF, the copies
-        round_start(f, d, c, g);
+        round_start(f, d, c, tiers);
         move_start(f, d, c);
         for s in &mut f.sides {
             s.b54 = 0;
@@ -1122,8 +1127,12 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     if win {
         Ac { f: &mut *f, d, c }.win_frame(g);
     }
-    Ac { f: &mut *f, d, c }.walled(g);
-    frame(f, d, c, g);
+    Ac { f: &mut *f, d, c }.zones(tiers);
+    // (a fall to the lower floor switches the ground)
+    let Some(g) = crate::ground(f, tiers) else {
+        return;
+    };
+    frame(f, d, c, &g);
     move_start(f, d, c);
     if !win {
         // 0x2C7BD8
@@ -1141,7 +1150,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
 /// 4), the reset, [64E32D] by the stage (0x2B6B80), 1; then (1) the moves ended (0x2C85D0) until both stand: 2; (2) the
 /// fight frame without the hits. shortcut: [64E308] (the intro: 0x2C7060 / 0x2C7200), the pads' vibration 0x2CF718
 /// (0x5B1E00) and in the modes 9 / 0xB / 0xD / 0xF [4898F0] are not ported; 0x2B5A50 / 0x2B4D68 as in `fight`.
-fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
+fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common, tiers: &[Ground]) {
     let mut a = Ac { f, d, c };
     match a.f.x2eb3 {
         3 => {
@@ -1168,8 +1177,11 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
         Ac { f: &mut *f, d, c }.take_damage();
         clear_flags(f);
         copies(f, d, c);
-        Ac { f: &mut *f, d, c }.walled(g);
-        frame(f, d, c, g);
+        Ac { f: &mut *f, d, c }.zones(tiers);
+        let Some(g) = crate::ground(f, tiers) else {
+            return;
+        };
+        frame(f, d, c, &g);
         return;
     }
     for p in 0..2 {
