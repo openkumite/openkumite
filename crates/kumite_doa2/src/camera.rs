@@ -472,6 +472,9 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
 /// the sounds and the other stages' tasks are not ported.
 pub fn stage_task(f: &mut Fight, g: &Ground) {
     match f.e2e0 {
+        // 0x30FE80's 0x3103C8 (with [64E4DF]). shortcut: its skips with [64E4DF] 2 / [64E4F4] 1 and in replays
+        // ([64EF60], [64E35B] 0x2B / 0x1B / 0x29) are not ported
+        0 if f.e4df != 0 => zero(f, g),
         9 => nine(f),
         // 0x3151D0 (the draws while [65301A] < 0x1E): 0x317CA0's eight floats (unless paused), then while it is < 0x14
         // 0x317758's two floats (with [64E4DF]) 8 times, 4 more when the target is above 3.0. shortcut: [65301A] (0x46
@@ -508,6 +511,178 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
     }
     // 0x309420 (after the stage's task): [65081D] the phase it saw
     f.x081d = f.e4e1;
+}
+
+/// A stage 0 puff (0x40 bytes, 64 from [652FD4] (0x1C60000 in VS)): +0 / +4 / +8 its place, +0x10 / +0x14 / +0x18
+/// its way (+0x10 falling 0.006 a frame), +0x24 a rand, +0x28 / +0x2C its sizes, +0x30 its age, +0x34 its place in the
+/// list, +0x36 its kind (1, or 0: an older kind none ports make), +0x37 in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Puff {
+    pub at: [f32; 3],
+    pub way: [f32; 3],
+    pub r: u32,
+    pub size: [f32; 2],
+    pub age: i32,
+    pub list: i16,
+    pub kind: i8,
+    pub used: i8,
+}
+
+/// Stage 0's puffs: the 64, the list of those in use 0x66F1B0 (slots; [66F2B0] the last's place, -1 none), the
+/// fighters' feet's waits 0x66F2B8 (5 a side, 0x14 apart), the 4 puffers 0x66F2E0 (0x20 apart: +0 / +4 / +8 the place,
+/// +0x10 the frames to the next turn on / off, +0x14 to the next puff, +0x18 on) and [652FD8] the frames to the next
+/// puff ahead of the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Puffs {
+    pub puff: [Puff; 64],
+    pub list: [u32; 64],
+    pub last: i32,
+    pub feet: [[i32; 5]; 2],
+    pub puffer: [([f32; 3], i32, i32, i32); 4],
+    pub wait: i16,
+}
+
+impl Default for Puffs {
+    /// 0x310268 (the stage's load): none in use, the puffers off for 120 frames.
+    fn default() -> Puffs {
+        Puffs { puff: [Puff::default(); 64], list: [0; 64], last: -1, feet: [[0; 5]; 2], puffer: [([0.0; 3], 0x78, 0, 0); 4], wait: 0 }
+    }
+}
+
+impl Puffs {
+    /// 0x310C98 (not forced): the first free puff, on the list's end.
+    fn take(&mut self) -> Option<usize> {
+        let i = self.puff.iter().position(|p| p.used == 0)?;
+        self.last += 1;
+        if let Some(l) = self.list.get_mut(self.last as usize) {
+            *l = i as u32;
+        }
+        self.puff[i] = Puff { used: 1, list: self.last as i16, size: [0.75, 1.0], age: 0, r: 0, ..self.puff[i] };
+        Some(i)
+    }
+
+    /// 0x310D90: puff `i` freed, the list's last moved to its place.
+    fn free(&mut self, i: usize) {
+        let at = self.puff[i].list;
+        if !(0..0x40).contains(&at) || !(0..0x40).contains(&self.last) {
+            return;
+        }
+        self.puff[i].used = 0;
+        let q = self.list[self.last as usize];
+        if let Some(p) = self.puff.get_mut(q as usize) {
+            p.list = at;
+        }
+        self.last -= 1;
+        self.list[at as usize] = q;
+    }
+}
+
+/// 0x3103C8 (stage 0's puffs), unless paused: each fighter's feet and hands (bones 1, 3, 5, 9, 11) moving 0.01 or
+/// more under 0.15 over a cell below 8 puff (then 3 frames' rest; a side stops at a full pool); the 4 puffers turn on
+/// for 60 frames near the camera's target (2 random floats) or off for 2 x rand % 120, puffing every 4 frames
+/// (freed again over a cell of 8 or more); every 8 frames a puff 4 ahead of the camera (3 random floats). Then the
+/// puffs move and age (kind 1 to 45 frames, 0 to 36). shortcut: the flood's lift [652FC8] (0x311708) and its state
+/// [66F160] (0x310E60) are taken as 0, as in a fight before its K.O.; port them with a trace through a K.O.
+fn zero(f: &mut Fight, g: &Ground) {
+    if f.e452 != 0 {
+        return;
+    }
+    let mut s = f.s0;
+    'side: for p in 0..2 {
+        if f.sides[p].b53 == 0 {
+            continue;
+        }
+        for (k, b) in [1, 3, 5, 9, 11].into_iter().enumerate() {
+            let [now, was] = f.sides[p].sk.joints_was[b];
+            s.feet[p][k] = (s.feet[p][k] - 1).max(0);
+            if g.wall(now[0], now[2]).kind >= 8 {
+                continue;
+            }
+            let ground = g.height(now[0], now[2]);
+            let d = [now[0] - was[0], now[1] - was[1], now[2] - was[2]];
+            let speed = madd(madd(d[0] * d[0], d[1], d[1]), d[2], d[2]).sqrt();
+            // [64B9FC] 0.15, [64BA00] 0.01
+            if !(now[1] - ground < 0.15 && 0.01 <= speed) || s.feet[p][k] > 0 {
+                continue;
+            }
+            let Some(i) = s.take() else { continue 'side };
+            let q = &mut s.puff[i];
+            (q.kind, q.at, q.way, q.size[1]) = (1, [now[0], ground + 0.15, now[2]], [0.0, 0.001, 0.0], 0.75);
+            q.r = f.rand().into();
+            s.feet[p][k] = 3;
+        }
+    }
+    for e in 0..4 {
+        let u = &mut s.puffer[e];
+        u.1 -= 1;
+        if u.1 <= 0 {
+            u.3 ^= 1;
+            if u.3 != 0 {
+                (u.2, u.1) = (4, 0x3C);
+                let x = f.cam.e490[0] + f.rng_f() * 4.0 - 2.0;
+                let z = f.cam.e490[2] + f.rng_f() * 4.0 - 2.0;
+                // [64BA08] 0.15
+                s.puffer[e].0 = [x, g.height(x, z) + 0.15, z];
+            } else {
+                u.1 = i32::from(f.rand() % 0x78) * 2;
+            }
+        }
+        let u = s.puffer[e];
+        if u.3 == 0 {
+            continue;
+        }
+        s.puffer[e].2 -= 1;
+        if s.puffer[e].2 > 0 {
+            continue;
+        }
+        if let Some(i) = s.take() {
+            let q = &mut s.puff[i];
+            (q.kind, q.at, q.way, q.size[1]) = (1, u.0, [0.0, 0.001, 0.0], 0.75);
+            q.r = f.rand().into();
+            if f.ef60 != 0 || g.wall(u.0[0], u.0[2]).kind >= 8 {
+                s.free(i);
+            }
+        }
+        s.puffer[e].2 = 4;
+    }
+    s.wait = s.wait.wrapping_sub(1);
+    if s.wait <= 0 {
+        if let Some(i) = s.take() {
+            let (eye, to) = (f.cam.e480, f.cam.e490);
+            let a = crate::chains::resize([to[0] - eye[0], 0.0, to[2] - eye[2], 0.0], 4.0);
+            let mut x = a[0] + eye[0];
+            let mut z = a[2] + eye[2];
+            x += f.rng_f() * 2.0 + 1.5;
+            z += f.rng_f() * 4.0 - 2.0;
+            let y = g.height(x, z) + f.rng_f() * 2.0;
+            let q = &mut s.puff[i];
+            // [64BA10] 0.001, [64BA14] 0.3
+            (q.kind, q.at, q.way) = (1, [x, y, z], [0.0, 0.001, 0.0]);
+            q.r = f.rand().into();
+            q.size = [0.3, 4.0];
+            if g.wall(x + 1.0, z).kind >= 8 {
+                s.free(i);
+            }
+        }
+        s.wait = 8;
+    }
+    // 0x310A88: the list as it stands at each place (a freed puff's place takes the last's)
+    for at in 0..=s.last.max(-1) {
+        let Some(&i) = s.list.get(at as usize) else { break };
+        let Some(q) = s.puff.get_mut(i as usize) else { continue };
+        q.at = [q.at[0] + q.way[0], q.at[1] + q.way[1], q.at[2] + q.way[2]];
+        // [64BA20] 0.006, [64BA24] 0.15
+        q.way[0] -= 0.006;
+        q.age += 1;
+        let low = g.height(q.at[0], q.at[2]) + 0.15;
+        if q.at[1] < low {
+            q.at[1] = low;
+        }
+        if if q.kind == 0 { q.age / 2 >= 0x12 } else { q.age / 3 >= 0xF } {
+            s.free(i as usize);
+        }
+    }
+    f.s0 = s;
 }
 
 /// Stage 24's drifting bits (0x68D050 + 0x10 i): +0 / +1 the kinds (r % 5, r % 5 + 1), +2 its frames left (s8, -1

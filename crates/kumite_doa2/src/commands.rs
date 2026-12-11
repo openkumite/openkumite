@@ -506,6 +506,8 @@ pub struct Fight {
     /// stage 31's gusts (crate::camera::stage_task): [6533C0] the frames since the last, [6533D4] the wind's square the
     /// frame before, the 20 leaves 0x68F690's frames left (+0x28, 0x30 apart)
     pub s31: (i32, f32, [i32; 20]),
+    /// stage 0's puffs (crate::camera::Puffs)
+    pub s0: crate::camera::Puffs,
     /// the stages' sway 0x5E1890 and its wind (crate::camera::Sway)
     pub sway: crate::camera::Sway,
     pub c84: u8,
