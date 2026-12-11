@@ -362,6 +362,31 @@ pub struct Side {
     pub fbe8: u8,
     pub fc78: u8,
     pub fcd0: u8,
+    /// the hit applied's (0x2CB3B8 / 0x2CD198): [64FB20 + p] [64FB18] when a combo began, [64FB50 + 4p] (0x2C08C0),
+    /// [64FCA8 + p], [64FCC0 + p] (0x2CDBD0)
+    pub fb20: u8,
+    pub fb50: u32,
+    pub fca8: u8,
+    pub fcc0: u8,
+    /// the slide a hit pushes `p` back with (0x29D740): its way [64F4D8 + 4p], speed f32 [64F4E0 + 4p], frames at the
+    /// start [64F4E8 + 4p], record (its address in 0x532640) [64F4F0 + 4p]
+    pub f4d8: u32,
+    pub f4e0: f32,
+    pub f4e8: u32,
+    pub f4f0: u32,
+    /// the round task's (crate::round): +0x24 health to gain, +0x28 / +0x2A the damage shown / gained, [64FD68 + p],
+    /// the combo damage [64FD78 + 4p] / the damage taken before [64FD80 + 4p] (shown on `p`'s side), the combo's hits
+    /// [64FD88 + 4p], +0x5D a frame before [64FD90 + 4p], the full health [64E4E8 + 2p], [64E5B0 + p] (0: no damage)
+    pub b24: u16,
+    pub b28: u16,
+    pub b2a: u16,
+    pub fd68: u8,
+    pub fd78: u32,
+    pub fd80: u32,
+    pub fd88: u32,
+    pub fd90: u32,
+    pub e4e8: u16,
+    pub e5b0: u8,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
@@ -385,7 +410,10 @@ pub struct Hit {
 /// The fields of a player struct's older copies the state machines read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Was {
+    pub b34: u8,
     pub b3b: u8,
+    pub b46: u8,
+    pub b4b: u8,
     pub state: u8,
     pub action: u16,
     pub b14: u32,
@@ -417,6 +445,21 @@ pub struct Fight {
     /// [64E4F1]
     pub e4e0: u8,
     pub e4f1: u8,
+    /// the round task's (crate::round): the timer's frames [64FD50] of [64E456] a second, the seconds left [64E453],
+    /// the hundredths shown [64E454], [64FD63] 1 time over, [64FDAB], [64FD70] / [64E4EC], [64FD62] / [64E4DC], [64E4ED],
+    /// [64FD53], [64E5A6]
+    pub fd50: u8,
+    pub e456: u8,
+    pub e453: u8,
+    pub e454: u8,
+    pub fd63: u8,
+    pub fdab: u8,
+    pub fd70: u32,
+    pub e4ec: u8,
+    pub fd62: u8,
+    pub e4ed: u8,
+    pub fd53: u8,
+    pub e5a6: u8,
     pub fd05: u8,
     pub x2eb3: u8,
     pub fbba: u8,

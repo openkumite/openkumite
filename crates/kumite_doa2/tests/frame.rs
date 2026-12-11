@@ -62,7 +62,7 @@ fn diff(a: &str, b: &str) -> String {
             p.2 - 1
         });
         let name = t.split_once(": ").map_or(top.to_string(), |(n, _)| n.to_owned());
-        if x != y && out.len() < 40 {
+        if x != y && out.len() < 400 {
             let p: Vec<&str> = path.iter().skip(1).map(|p| p.1.as_str()).collect();
             out.push(format!("{}.{name} = {} (game: {})", p.join("."), t, y.trim()));
         }

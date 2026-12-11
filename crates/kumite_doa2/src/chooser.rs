@@ -36,6 +36,9 @@ pub struct Fighter {
     pub holds: Vec<[u8; 24]>,
     /// per bin [4] record its damage list (0x2BFEB0: by the hit count)
     pub throw_damage: Vec<Vec<u8>>,
+    /// per bins [6] / [7] record the damage list its u32 8 points at (0x2BFEB0 in states 0xA / 0xB)
+    pub throw_lists: Vec<Vec<u8>>,
+    pub hold_lists: Vec<Vec<u8>>,
     /// bin [3] / [32] as u16s: per attack 6 / 17 actions (0x2C1060 / 0x2C11E8)
     pub b3: Vec<u16>,
     pub b32: Vec<u16>,
@@ -127,6 +130,8 @@ impl Fighter {
             throws: v["throws"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             holds: v["holds"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             throw_damage: v["throw_damage"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
+            throw_lists: v["throw_lists"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
+            hold_lists: v["hold_lists"].as_array()?.iter().map(bytes).collect::<Option<_>>()?,
             b3: u16s(&v["b3"])?,
             b32: u16s(&v["b32"])?,
             scripts: scripts(&v["scripts"])?,
@@ -174,6 +179,10 @@ fn scripts(v: &Value) -> Option<Vec<Vec<i16>>> {
 /// Lists of [byte; 3].
 fn triples(v: &Value) -> Option<Vec<Vec<[u8; 3]>>> {
     v.as_array()?.iter().map(|l| l.as_array()?.iter().map(|t| bytes(t)?.try_into().ok()).collect()).collect()
+}
+
+fn rows16(v: &Value) -> Option<Vec<[u8; 16]>> {
+    v.as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect()
 }
 
 fn bytes(v: &Value) -> Option<Vec<u8>> {
@@ -241,6 +250,13 @@ pub struct HitTables {
     pub down_kinds: Vec<u16>,
     /// f64 [634990] / [634998]: a throw's range scale on a foe in state 5 / down in front (0x2CEFF0)
     pub range_scale: [f64; 2],
+    /// 0x5AADA8: per character the 16-byte records of the attacks that blow the foe away (u16 action first; 0x2C4938);
+    /// 0x5AC4E8: the reactions a wall near behind changes (u16 move, f32 distance, s32 turn, u32; 0x2C4A30)
+    pub blows: Vec<Vec<[u8; 16]>>,
+    pub wall_reactions: Vec<[u8; 16]>,
+    /// 0x532640: the slides a hit pushes its victim back with (speed, slowing, reach, turn) and their first address
+    pub slides: Vec<(f32, f32, f32, i32)>,
+    pub slides_at: u32,
 }
 
 impl HitTables {
@@ -252,6 +268,14 @@ impl HitTables {
             thrown: v["thrown"].as_array()?.iter().map(u16s).collect::<Option<_>>()?,
             down_kinds: u16s(&v["down_kinds"])?,
             range_scale: [v["range_scale"][0].as_f64()?, v["range_scale"][1].as_f64()?],
+            blows: v["blows"].as_array()?.iter().map(rows16).collect::<Option<_>>()?,
+            wall_reactions: rows16(&v["wall_reactions"])?,
+            slides: v["slides"]["records"]
+                .as_array()?
+                .iter()
+                .map(|r| Some((r[0].as_f64()? as f32, r[1].as_f64()? as f32, r[2].as_f64()? as f32, i32::try_from(r[3].as_i64()?).ok()?)))
+                .collect::<Option<_>>()?,
+            slides_at: u32::try_from(v["slides"]["base"].as_u64()?).ok()?,
         })
     }
 }

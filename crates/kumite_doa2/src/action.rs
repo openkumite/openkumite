@@ -775,6 +775,12 @@ pub fn walls(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     Ac { f, d, c }.walls(g);
 }
 
+/// 0x29D740 (the physics task 0x29D428's, between the fight logic and the motion task): the slides hits push their
+/// victims back with (crate::action::hits).
+pub fn slides(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+    Ac { f, d, c }.slides();
+}
+
 /// 0x2A1188: the push between the fighters (crate::action::push).
 pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     Ac { f, d, c }.push();
@@ -783,11 +789,11 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// 0x2CE0F8 (the fight frame's after 0x2C8BB0): per player [64FAC0] counts the move's frames; when a move starts
 /// (+0x3C == 1) it sets the move +0x2C of the action and what the move starts with (turning, the hit record).
 /// 0x2C7B18: the fight logic task's frame in the fight phase ([64E4E1] 1): the frame-before copies (0x2BFA08), the
-/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C8930's 0x2CD8C0,
-/// 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
+/// hits, the state machines and the move start, then per player the frame's copies. shortcut: 0x2C56D8 (story modes), 0x2B5A50 / 0x2B4D68, 0x2CF7F8 and 0x2C2510 ([64EFB6]) are not ported yet
 pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
     Ac { f: &mut *f, d, c }.places();
     Ac { f: &mut *f, d, c }.face_foes();
+    Ac { f: &mut *f, d, c }.take_damage();
     clear_flags(f);
     copies(f, d, c);
     if f.e452 != 1 && f.fbba < 2 {
@@ -805,7 +811,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
     }
 }
 
-/// 0x2C8930's loop (after 0x2BDC60 and 0x2CD8C0: shortcut, 0x2CD8C0 not ported yet): per player the frame's flags cleared by
+/// 0x2C8930's loop (after 0x2BDC60 and 0x2CD8C0): per player the frame's flags cleared by
 /// its state (+0x54, +0x5A, +0x5F, +0x60, [652EA8], [64FCB0]; [64FB08] but in steps / 0xE; the foe's +0x5D unless
 /// hit / down ([64FB58], [64FB60]) or [64FB90] with the copy 0x5AE5A0's +0x64 1; [64FC98] 1 with [64FAF0], +0x5B 0
 /// out of 9..0xB / 0xF), [64FB60] = [64FB61], [64FB61] 1 on +0x4B 1 or 9's actions 0x1DC..0x1FA (else both 0),
@@ -856,7 +862,7 @@ fn copies(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         }
         let s = a.me(p);
         s.was2 = s.was;
-        s.was = Was { b3b: s.b3b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
+        s.was = Was { b34: s.b34, b3b: s.b3b, b46: s.b46, b4b: s.b4b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
         a.settled(p);
         let s = a.me(p);
         if s.chr == 6 && s.state == 0xD && s.action == 0xDA && s.e248 == 1 {
@@ -1355,11 +1361,25 @@ impl Ac<'_> {
         (self.f.sides[p].fae0, self.f.sides[p].fc50) = (fae0, fc50);
         u16::from(v)
     }
-    /// 0x2BFEB0: the damage `q` takes from a throw / hold (states 7..9 by [64FBA0], 0xF by the thrower's list).
+    /// 0x2BFCA8: the throw (state 0xA) / hold record list of `p`'s action: on a new action (+0x3C 1) by the thrower's
+    /// bin when thrown (+0x32), else by +0x61 ([64FBF8] when thrown); here its damage list (u32 +8).
+    fn thrown_list(&self, p: usize) -> &[u8] {
+        let s = self.s(p);
+        let slot = match (s.b3c == 1, s.b32) {
+            (true, 0) => p,
+            (true, _) => p ^ 1,
+            (false, 1) => usize::from(s.fbf8),
+            (false, _) => usize::from(s.b61),
+        };
+        let b = self.bin(slot);
+        let lists = if s.state == 0xA { &b.throw_lists } else { &b.hold_lists };
+        lists.get(usize::from(self.record(slot, s.action)[3] as u8)).map_or(&[][..], |l| &l[..])
+    }
+    /// 0x2BFEB0: the damage `q` takes from a throw / hold (states 7..9 by [64FBA0], 0xF by the thrower's list, 0xA /
+    /// 0xB by 0x2BFCA8's).
     fn damage(&self, q: usize) -> u8 {
         let (me, r) = (self.s(q), self.s(q ^ 1));
-        let list = || {
-            let l = self.bin(q ^ 1).throw_damage.get(usize::from(r.fae0)).map_or(&[][..], |l| &l[..]);
+        let list = |l: &[u8]| {
             // shortcut: a count of 0 reads the byte before the list; the move start always counts 1
             match usize::from(me.fad0).checked_sub(1) {
                 Some(i) if l.len() < 0x1F => l.get(i).copied().unwrap_or(0),
@@ -1389,7 +1409,7 @@ impl Ac<'_> {
                     }
                 }
                 5 => me.fbd0,
-                _ if r.state == 0xE => list(),
+                _ if r.state == 0xE => list(self.bin(q ^ 1).throw_damage.get(usize::from(r.fae0)).map_or(&[][..], |l| &l[..])),
                 _ => {
                     let at = |i: u8| self.bin(q ^ 1).attacks.get(usize::from(i)).map_or(0, |a| a.damage);
                     let d = at(r.fae0);
@@ -1400,9 +1420,45 @@ impl Ac<'_> {
                     }
                 }
             },
-            0xF => list(),
-            // shortcut: 0xA / 0xB (0x2BFCA8's lists) are not ported; the move start never asks
+            0xF => list(self.bin(q ^ 1).throw_damage.get(usize::from(r.fae0)).map_or(&[][..], |l| &l[..])),
+            0xA | 0xB => list(self.thrown_list(q)),
             _ => 0,
+        }
+    }
+    /// 0x2CD8C0 (0x2C8930's second): a player hit (+0x56, then cleared; [64FAD0] its hit count) but in state 0xD
+    /// takes the damage 0x2BFEB0 x the scale 0x2CDBD0 into +0x22 (the round task takes it off the health) and +0x26 (the
+    /// combo's, from the first hit), the foe's hit record +0x16; the foe's [64FCD8] / [64FCE0] count the unscaled damage
+    /// ([64FBA0] 0 / 2) or 0x2BFE40's (1).
+    /// shortcut: [64FAD8], the hit record's +0x1C (the scale), the sound's [64E525] / [64E526], the hold bonus
+    /// (0x2B8EA0 kind 6: 0x2B46D8) and [64FCE8] are not kept; no trace reaches them yet.
+    fn take_damage(&mut self) {
+        for p in 0..2 {
+            let (s, q) = (self.s(p), p ^ 1);
+            if s.b56 == 0 {
+                continue;
+            }
+            (self.me(p).fad0, self.me(p).b56) = (s.b56, 0);
+            if s.state == 0xD {
+                continue;
+            }
+            let raw = f32::from(self.damage(p));
+            let dmg = (raw * self.scale(p)) as i32 as u16;
+            let m = self.me(p);
+            m.b22 = m.b22.wrapping_add(dmg);
+            m.b26 = if m.fad0 < 2 { m.b22 } else { m.b26.wrapping_add(dmg) };
+            let extra = match s.fba0 {
+                0 | 2 => Some(raw as i32 as u16),
+                1 if s.was.b64 == 4 && s.fbe0 != 0 => Some(0),
+                1 if s.fc10 == 1 => Some(if s.fc40 != 0 { 5 } else { 10 }),
+                1 => Some(0),
+                _ => None,
+            };
+            let o = self.me(q);
+            o.h16 = dmg;
+            if let Some(v) = extra {
+                o.fcd8 = v;
+                o.fce0 = if s.fba0 == 1 { o.fce0.wrapping_add(v) } else { (f32::from(o.fce0) + raw) as i32 as u16 };
+            }
         }
     }
     /// 0x2B46D8: the extra damage by the round rule [64E2E0 + [64E34E]] (jump table 0x6342A0).

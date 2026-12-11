@@ -93,7 +93,7 @@ impl Ac<'_> {
             let s = self.s(p);
             if (2..=3).contains(&s.state) && s.b3e == 1 {
                 if self.struck(p ^ 1, g) {
-                    self.reacts(p ^ 1);
+                    self.reacts(p ^ 1, g);
                 }
                 return;
             }
@@ -365,8 +365,345 @@ impl Ac<'_> {
         (m.pos[0], m.pos[2]) = (foe.pos[0] - c, foe.pos[2] - s);
     }
 
-    /// 0x2CD378: `v` takes the reaction a hit set up. shortcut: not ported yet (next: 0x2CB3B8, 0x2CD198)
-    fn reacts(&mut self, _v: usize) {}
+    /// 0x2CD378: `v` takes the reaction a hit set up: applied (0x2CB3B8) unless it is a guard (state 7), then taken
+    /// over (0x2CD198).
+    fn reacts(&mut self, v: usize, g: &Ground) {
+        if self.s(v).hit.state != 7 {
+            self.applied(v, g);
+        }
+        self.taken(v);
+    }
+
+    /// 0x2CB3B8: a hit's reaction applied to `v`: its damage (0x2C02D8 scaled by 0x2CDBD0), the reactions a combo, a
+    /// wall or a K.O. turn it into, the combo's counters [64FB28..] and the attacker's +0x5A..+0x5F.
+    fn applied(&mut self, v: usize, g: &Ground) {
+        let q = v ^ 1;
+        // shortcut: the modes [64E2E2] 7 / 0xB (0x2CB444: their reactions by [64FB18]) are not ported
+        if self.s(v).fb08 == 1 && self.s(v).hit.b3c == 1 {
+            if self.close(q, false) {
+                self.me(v).x2ea8 = 1;
+            }
+            self.me(v).fb08 = 0;
+        }
+        let dmg = (self.attack_damage(q) as f32 * self.scale(v)) as i32 as u16;
+        // shortcut: a lifted victim (+0x36 1: 0x2CB564..0x2CB680, 0x2A1BA8, the reactions 0x168..0x16B by [64B5C8]) is
+        // not ported
+        let a = self.s(v).hit.action;
+        if self.s(v).was.b46 == 0 && (a == 0x1B6 || a == 0x1B7) {
+            let a = self.sided(a + 2, v);
+            self.set_up(a, v);
+        }
+        let s = self.s(v);
+        if (s.fb28 != 0 || s.fb18 == 1) && s.hit.state != 8 && !self.knocks(v, s.hit.action) {
+            let a = self.blown(v, 1);
+            let a = self.sided(a, v);
+            self.set_up(a, v);
+        }
+        // shortcut: with [64FB28] 0 on a danger floor (0x2B97A0: the cell's attribute 5 / 6) 0x2CB7B8..0x2CB834 change
+        // the reaction; not ported
+        let mut wall = (false, false);
+        if self.s(v).fb90 == 0 {
+            if let Some(r) = self.blow(q) {
+                let k = self.s(v).hit.b45;
+                if r[0xD] == 0 || r[0xD] == 1 && (matches!(k, 3 | 4 | 8..=11) || dmg >= self.s(v).health) {
+                    // shortcut: the blow's way checked for stage objects (0x3066E8) and walls (0x307290 x2; a wall
+                    // in it makes the reaction a wall hit, 0x2CB998..0x2CBF10) is not ported past this
+                    self.me(v).fc10 = 0;
+                }
+            }
+        }
+        let s = self.s(v);
+        if s.b4b == 0 && s.fba8 != 2 && self.is_hit(v) {
+            let w = g.ray((1.0, 0xAAA, 0x1555), s.pos[0], s.pos[2], self.s(q).b18.wrapping_add(0x4000), 1);
+            match w.kind {
+                0xA..=0xD | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 => self.f.cam.shake(8),
+                0xE => {
+                    wall = (true, true);
+                    let a = self.danger_reaction(v);
+                    self.set_up(a, v);
+                }
+                _ => {}
+            }
+        }
+        let s = self.s(v);
+        if s.fba8 == 0 && s.health <= dmg {
+            self.knocked_out(v);
+        }
+        if self.s(v).hit.state == 8 {
+            let s = self.me(v);
+            if s.fb28 != 0 {
+                s.fb30 = s.fb30.wrapping_add(dmg);
+            } else {
+                (s.fb28, s.fb38, s.fb30, s.fb48, s.fb20) = (1, s.health, dmg, 0xFF, s.fb18);
+                s.fb40 = match s.fb18 {
+                    1 => 0x3C,
+                    2 => 0x28,
+                    _ if wall.1 => dmg.wrapping_add(0x14),
+                    _ => 0x28,
+                };
+            }
+        }
+        if self.s(v).hit.state == 8 {
+            let (s, fae0) = (self.s(v), self.s(q).fae0);
+            if s.health != 0 && (s.fb40 < s.fb30 || fae0 == s.fb48) {
+                self.combo_reaction(v, wall.0);
+            } else {
+                self.me(v).fb50 = u32::from(self.knocks(v, s.hit.action));
+                self.me(v).fb48 = fae0;
+            }
+        }
+        self.me(v).hit.b36 = self.s(v).b36;
+        // shortcut: the reactions that carry `v` off a raised floor or into a wall behind (+0x46: 0x29E590 / 0x2A1BA8 /
+        // 0x2BA4F8 / 0x1A9..0x1AB; else 0x2C4A30 / 0x2C49C8; both with [64FBB0] 1, [64FCA8]) are not ported
+        let s = self.me(v);
+        (s.b5b, s.b5a) = (0, 1);
+        self.me(q).fae8 = 1;
+        let (a, s) = (self.s(q), self.s(v));
+        if a.b5d == 1 {
+            if s.b48 == 1 {
+                if a.fa90 == 1 {
+                    self.me(q).b5e = a.b5e.wrapping_add(1);
+                } else {
+                    (self.me(q).b5e, self.me(q).b5f) = (1, 1);
+                }
+            } else {
+                self.me(q).b5e = a.b5e.wrapping_add(1);
+            }
+        } else {
+            let a = self.me(q);
+            (a.b5e, a.b5f, a.b5d) = (1, 1, 1);
+        }
+        if self.s(q).fc50 != 0xFF {
+            self.me(q).b5e = self.s(q).b5e.wrapping_add(1);
+        }
+        if self.s(q).b5f == 1 {
+            self.me(v).fb20 = self.s(v).fb18;
+        }
+        // shortcut: the pad's rumble (0x24BAA8 / 0x24BE68 / 0x24B7B8, outside the fight) is not ported
+    }
+
+    /// 0x2CC0B8 (in 0x2CB3B8): a hit that takes `v`'s last health: a guard or a hit turned into the attack's knock-out
+    /// reaction (0x2C2450), states 9 on an action below 0xE6 into 0x2C1918's, a hit into its K.O. remap (0x2C4478 on
+    /// the action, 0x5A less for 0x8C..0xE5); the kind remapped by 0x2C2688.
+    fn knocked_out(&mut self, v: usize) {
+        if self.s(v).hit.state != 8 {
+            let a = self.reaction_of(v);
+            let a = self.sided(a, v);
+            self.set_up(a, v);
+        }
+        let h = self.s(v).hit;
+        if h.state == 9 && h.action < 0xE6 {
+            let a = self.blown(v, 0);
+            let a = self.sided(a, v);
+            self.set_up(a, v);
+        } else if h.state == 8 {
+            let a = if (0x8C..0xE6).contains(&h.action) { h.action - 0x5A } else { h.action };
+            let a = match KO_REMAP.iter().find(|r| r.0 == a || r.0 + 1 == a) {
+                Some(r) => self.sided(r.1, v),
+                None => a,
+            };
+            self.set_up(a, v);
+        }
+        let k = self.s(v).hit.b45;
+        self.me(v).hit.b45 = match k {
+            0 | 2 | 3 => 3,
+            1 | 4 => 4,
+            5 | 7 | 8 => 8,
+            6 | 9 => 9,
+            k => k,
+        };
+    }
+
+    /// 0x2CC33C (in 0x2CB3B8): a combo past its limit ([64FB40] under [64FB30]) or the same attack again: `v`'s
+    /// reaction by 0x2C1918 (`wall`, unless 0x2C08C0), else the attack's reaction of the kind 0x2C26D8 maps to
+    /// (0x2C2A28; sided when its record has a byte 0xC), else the action 0xB4 / 0x5A on (0x2CECA8 / 0x2CECB8).
+    fn combo_reaction(&mut self, v: usize, wall: bool) {
+        let h = self.s(v).hit;
+        let a = if wall && !self.knocks(v, h.action) {
+            let a = self.blown(v, 4);
+            self.sided(a, v)
+        } else {
+            let k = match h.b45 {
+                0 | 2 | 3 => 0,
+                1 | 4 => 1,
+                5 | 7 | 8 => 5,
+                6 | 9 => 6,
+                k => k,
+            };
+            let a = self.react(v ^ 1, k);
+            if self.record16(if a < 0x25D { v } else { v ^ 1 }, a)[0xC] != 0xFF {
+                self.sided(a, v)
+            } else if (0x32..0x8C).contains(&h.action) {
+                h.action + 0xB4
+            } else if (0x8C..0xE6).contains(&h.action) {
+                h.action + 0x5A
+            } else {
+                a
+            }
+        };
+        self.set_up(a, v);
+    }
+
+    /// 0x2CD198: `v` takes the reaction set up (0x5AE670): its action, next, state, +0x4B, +0x32, +0x3C, +0x3A, the
+    /// yaws +0x14 / +0x18 / +0x1C, +0x46, +0x45, +0x3B 0; a hit not of the kinds 0xA / 0xB with +0x46 or test 0xB
+    /// starts a combo watch ([64FAF0] 1, [64FB20], [64FAF8] by it); in the modes 9 / 0xB / 0xD / 0xF [64FB00] 1 on the
+    /// kinds 0xA / 0xB; the attacker's [64FB70] 1.
+    fn taken(&mut self, v: usize) {
+        let h = self.s(v).hit;
+        let s = self.me(v);
+        (s.action, s.next, s.state, s.b4b, s.b32, s.b3c, s.b3a) = (h.action, h.next, h.state, h.b4b, h.b32, h.b3c, h.b3a);
+        (s.b14, s.b18, s.b1c, s.b46, s.b45, s.b3b) = (h.b14, h.b14, h.b14, h.b46, h.b45, 0);
+        let ab = (10..=11).contains(&h.b45);
+        if !ab && (h.b46 != 0 || self.test(v, 0xB)) {
+            let s = self.me(v);
+            if s.fb28 == 0 {
+                s.fb20 = s.fb18;
+            }
+            s.faf0 = 1;
+            s.faf8 = match s.fb20 {
+                1 => 0.75,
+                2 => 0.625,
+                _ => 0.5,
+            };
+        }
+        if matches!(self.f.mode, 9 | 0xB | 0xD | 0xF) && self.s(v).fb00 == 0 && ab {
+            self.me(v).fb00 = 1;
+        }
+        self.me(v ^ 1).fb70 = 1;
+    }
+
+    /// 0x29D740: a victim who took a hit (+0x3C, states 7..9 without +0x46 / +0x4B / [64FB90]) starts a slide back:
+    /// the attacker's attack level (byte 0x1A: & 3 the height, >> 2 the side, swapped unless [64FAB0]) and hold
+    /// (0x2C20F0) and its action's byte 7 pick the record (0x532640 + 0x70 a + 0x10 b, from byte 8 0x532B10 + 0x10 b);
+    /// way: the attacker's yaw [64FAB8] a quarter on, turned by the record for a side; speed: twice the record's as
+    /// close as the fighters are within its reach (half in state 8 / a down in 9), 0.3 of it the first frame. Then
+    /// each slides on, slowing by the record's.
+    pub(crate) fn slides(&mut self) {
+        let k = |a: u32| self.c.hits.slides.get((a.wrapping_sub(self.c.hits.slides_at) / 16) as usize).copied().unwrap_or_default();
+        let sliding = |s: &crate::commands::Side| matches!(s.state, 7..=9) && s.b46 == 0 && s.b4b == 0 && s.fb90 == 0;
+        for p in 0..2 {
+            let s = self.s(p);
+            if s.b3c != 1 || !sliding(&s) {
+                continue;
+            }
+            let q = p ^ 1;
+            let a = self.s(q);
+            let at = self.bin(q).attacks.get(usize::from(a.fae0)).cloned().unwrap_or_default();
+            let hold = u16::from(matches!(at.hold as u16, 1 | 3 | 5 | 0xFFEB..=0xFFF4));
+            let h = u32::from(at.level & 3).saturating_sub(1);
+            let side = match at.level >> 2 {
+                v if a.fab0 == 1 => v,
+                1 => 2,
+                2 => 1,
+                _ => 0,
+            };
+            let row = 2 * h + u32::from(hold) + if side != 0 { 6 } else { 0 };
+            let b = self.bin(q).actions.get(usize::from(a.faa8)).map_or(0, |r| r[6] as u8);
+            let m = self.me(p);
+            if b == 0 {
+                (m.f4e0, m.f4e8) = (0.0, 0);
+                continue;
+            }
+            let b = u32::from(b) - 1;
+            let b = if side == 0 && (4..=6).contains(&b) { b - 4 } else { b };
+            m.f4f0 = if b < 7 { 0x532640 + 0x70 * row + 16 * b } else { 0x532B10 + 16 * b };
+            let r = k(m.f4f0);
+            let way = u32::from(a.fab8) + 0x4000;
+            let way = match side {
+                1 => way.wrapping_sub(r.3 as u32),
+                2 => way.wrapping_add(r.3 as u32),
+                _ => way,
+            };
+            let [p0, p1] = [self.s(0).pos, self.s(1).pos];
+            let (dx, dz) = (p1[0] - p0[0], p1[2] - p0[2]);
+            let d = (dx * dx + dz * dz).sqrt();
+            let mut v = if d < r.2 { r.0 * 2.0 * (r.2 - d) / r.2 } else { 0.0 };
+            let m = self.me(p);
+            (m.f4d8, m.f4e8) = (way, 1);
+            if m.state == 8 || m.state == 9 && m.action >= 0xE6 {
+                v *= 0.5;
+            }
+            m.f4e0 = v;
+        }
+        for p in 0..2 {
+            let s = self.s(p);
+            if !sliding(&s) {
+                continue;
+            }
+            let r = k(s.f4f0);
+            let m = self.me(p);
+            let (sn, cs) = (sin16(m.f4d8 as i32), cos16(m.f4d8 as i32));
+            if m.f4e8 != 0 {
+                // [64F4FC] 0.3
+                m.f4e8 -= 1;
+                m.pos[0] += m.f4e0 * sn * f32::from_bits(0x3E99_999A);
+                m.pos[2] += m.f4e0 * cs * f32::from_bits(0x3E99_999A);
+            } else if 0.0 < m.f4e0 {
+                m.pos[0] += m.f4e0 * sn;
+                m.pos[2] += m.f4e0 * cs;
+                let v = m.f4e0 - r.1;
+                m.f4e0 = if v < 0.0 { 0.0 } else { v };
+            }
+        }
+    }
+
+    /// 0x2C02D8: the damage of attacker `q`'s attack [64FAE0] (its record's byte 0x23) and of the combo's [64FC50].
+    fn attack_damage(&self, q: usize) -> u32 {
+        let s = self.s(q);
+        let at = |i: u8| u32::from(self.bin(q).attacks.get(usize::from(i)).map_or(0, |a| a.damage));
+        at(s.fae0) + if s.fc50 != 0xFF { at(s.fc50) } else { 0 }
+    }
+
+    /// 0x2CDBD0: the damage scale of `v`'s reaction (+ 0.0001): states 0xA / 0xB by [64FB10] (1: 1.5, 2: 1.25); states
+    /// 8 / 9 by the kind, how `v` was caught ([64FB18], [64FB20]), [652EA8] ([64FCC0] 1) and [652EB0] ([64FAF8]);
+    /// x 0.7^([64FB00] - 1) in a juggle; [64FCC0] cleared first. Only with [64FBA0] 0 or 2.
+    pub(crate) fn scale(&mut self, v: usize) -> f32 {
+        let s = self.s(v);
+        self.me(v).fcc0 = 0;
+        let mut f = 1.0f32;
+        if s.fba0 == 0 || s.fba0 == 2 {
+            let h = s.hit;
+            if h.state == 0xA || h.state == 0xB {
+                f = match s.sc.fb10 {
+                    1 => 1.5,
+                    2 => 1.25,
+                    _ => 1.0,
+                };
+            } else if h.state == 8 || h.state == 9 {
+                let mut k = h.b45;
+                let mut kinds = (10..=11).contains(&k);
+                if kinds && (s.was.b4b == 0 || s.was.b4b == 2) {
+                    k = if s.was.b34 == 1 { 5 } else { 0 };
+                    kinds = false;
+                }
+                f = if kinds {
+                    match s.x2eb0 {
+                        2 => s.faf8,
+                        1 if s.fb18 == 1 || s.fb18 == 2 => 1.5,
+                        _ => 1.25,
+                    }
+                } else if s.fb18 == 3 {
+                    if s.fb20 == 1 { f32::from_bits(0x3F19_999A) } else { 0.5 }
+                } else if s.x2ea8 == 1 {
+                    self.me(v).fcc0 = 1;
+                    if s.fb18 != 0 { 1.6 } else { 1.5 }
+                } else {
+                    match (s.fb18, k) {
+                        (1, _) => 1.5,
+                        (2 | 4, _) | (_, 1 | 5..=7) => 1.25,
+                        (_, 2) => 0.8,
+                        _ => 1.0,
+                    }
+                }
+            }
+        }
+        if s.fb00 != 0 {
+            // shortcut: 0x3719F0 (libm's pow in soft doubles) as a product of doubles; equal for a few hits
+            f *= (1..s.fb00).fold(1.0, |p, _| p * f64::from(0.7f32)) as f32;
+        }
+        f + f32::from_bits(0x38D1_B717)
+    }
+
 
     /// 0x2CCB20: the foe's attack hit `v` this frame (its +0x3E): unless `v` cannot be hit now (0x2CC898), the hit's
     /// record on the attacker ([64FAE0] attack, [64FAA8] action, [64FAB0] its [64E440], [64FAB8] yaw, [64FC50]
@@ -573,13 +910,92 @@ impl Ac<'_> {
 
     /// 0x2C47E8: the reaction action of `v`'s kind (+0x45) in the attacker's attack record.
     fn reaction(&self, v: usize) -> u16 {
-        let q = v ^ 1;
+        self.react(v ^ 1, self.s(v).hit.b45)
+    }
+
+    /// 0x2C2A28: the reaction of kind `k` in attacker `q`'s attack record (its u16 `k`).
+    fn react(&self, q: usize, k: u8) -> u16 {
         let Some(r) = self.bin(q).attacks.get(usize::from(self.attack(q))) else { return 0 };
-        match self.s(v).hit.b45 {
-            k @ 0..=9 => r.react[usize::from(k)] as u16,
+        match k {
+            0..=9 => r.react[usize::from(k)] as u16,
             10 => r.r14,
             11 => r.r16,
             _ => 0,
+        }
+    }
+
+    /// 0x2C2450: the reaction of `v`'s kind group in the attacker's attack record (kinds 0 / 2 / 3: its u16 3, 1 / 4:
+    /// 4, 5 / 7 / 8: 8, 6 / 9: 9); from the kind 10 on the one set up.
+    fn reaction_of(&self, v: usize) -> u16 {
+        let h = self.s(v).hit;
+        match h.b45 {
+            0 | 2 | 3 => self.react(v ^ 1, 3),
+            1 | 4 => self.react(v ^ 1, 4),
+            5 | 7 | 8 => self.react(v ^ 1, 8),
+            6 | 9 => self.react(v ^ 1, 9),
+            _ => h.action,
+        }
+    }
+
+    /// 0x2BDAA0: the state of action `a` for `p` (from 0x25D in the foe's bin).
+    fn state16(&self, a: u16, p: usize) -> u8 {
+        self.record16(if a < 0x25D { p } else { p ^ 1 }, a)[3]
+    }
+
+    /// 0x2C08C0: action `a` of `p` knocks down (its record's byte 2: 6 / 7, or the move end 0x5B1A18 1).
+    fn knocks(&self, p: usize, a: u16) -> bool {
+        let r = self.record16(if a < 0x25D { p } else { p ^ 1 }, a)[2];
+        (6..=7).contains(&r) || self.c.fight.move_ends.get(usize::from(r)).is_some_and(|e| e.0 == 1)
+    }
+
+    /// 0x2C1918: the reaction `v` is blown into by table `mode` (0 0x5A8608, 1 0x5A8668, 4 0x5A86C8; other modes
+    /// 0x158, 0x159 from behind) by the attacker's +0x58 (0..5) and +0x38; the one set up for the kinds 0xA / 0xB or
+    /// +0x58 from 6.
+    fn blown(&self, v: usize, mode: u8) -> u16 {
+        let (h, a) = (self.s(v).hit, self.s(v ^ 1));
+        let behind = matches!(h.b45, 1 | 4 | 6 | 9 | 0xB);
+        if (10..=11).contains(&h.b45) || a.b58 >= 6 {
+            return h.action;
+        }
+        let t = match mode {
+            0 => &BLOWN[0],
+            1 => &BLOWN[1],
+            4 => &BLOWN[2],
+            _ => return if behind { 0x159 } else { 0x158 },
+        };
+        t[12 * usize::from(behind) + 2 * usize::from(a.b58) + usize::from(a.b38 != 0)]
+    }
+
+    /// 0x2C4938: the blow record (0x5AADA8 by character) of attacker `q`'s action in states 2 / 3.
+    fn blow(&self, q: usize) -> Option<[u8; 16]> {
+        let s = self.s(q);
+        if !(2..=3).contains(&s.state) {
+            return None;
+        }
+        self.c.hits.blows.get(usize::from(s.chr))?.iter().find(|r| u16::from_le_bytes([r[0], r[1]]) == s.action).copied()
+    }
+
+    /// 0x2B97F8: `v`'s reaction is a hit (state 8; state 9 when its group's reaction 0x2C2450 is one).
+    fn is_hit(&self, v: usize) -> bool {
+        match self.s(v).hit.state {
+            8 => true,
+            9 => self.state16(self.reaction_of(v), v) == 8,
+            _ => false,
+        }
+    }
+
+    /// 0x2B9858: `v`'s reaction against a wall of kind 0xE: a hit's own, else its group's (0x2C2450) sided when that
+    /// is a hit; 0xFFFF none.
+    fn danger_reaction(&mut self, v: usize) -> u16 {
+        let h = self.s(v).hit;
+        if h.state == 8 {
+            return h.action;
+        }
+        let a = self.reaction_of(v);
+        if self.state16(a, v) == 8 {
+            self.sided(a, v)
+        } else {
+            NONE
         }
     }
 
@@ -664,3 +1080,13 @@ impl Ac<'_> {
 fn rising(state: u8, action: u16, chr: u8) -> bool {
     state == 0xD && ((0xB1..0xBB).contains(&action) || (chr == 5 && (0x18B..0x18D).contains(&action)))
 }
+
+/// 0x2C1918's tables 0x5A8608 / 0x5A8668 / 0x5A86C8: [from behind][the attacker's +0x58 (0..5)][its +0x38 set].
+const BLOWN: [[u16; 24]; 3] = [
+    [0x88, 0x88, 0x88, 0x88, 0x46, 0x52, 0x46, 0x52, 0x88, 0x58, 0x146, 0x144, 0x8A, 0x8A, 0x8A, 0x8A, 0x48, 0x44, 0x48, 0x44, 0x8A, 0x58, 0x148, 0x144],
+    [0x5C, 0x4A, 0x5C, 0x4A, 0x46, 0x52, 0x46, 0x52, 0x7C, 0x58, 0x146, 0x144, 0x5E, 0x4C, 0x5E, 0x4C, 0x48, 0x44, 0x48, 0x44, 0x185, 0x58, 0x148, 0x144],
+    [0x161, 0x161, 0x161, 0x161, 0x160, 0x160, 0x160, 0x160, 0x160, 0x160, 0x160, 0x160, 0x163, 0x163, 0x163, 0x163, 0x162, 0x162, 0x162, 0x162, 0x162, 0x162, 0x162, 0x162],
+];
+
+/// 0x2C4478's table 0x5ABF40: (action, its K.O. reaction); the action after each takes the same.
+const KO_REMAP: [(u16, u16); 5] = [(0x60, 0x114), (0x5C, 0x88), (0x5E, 0x8A), (0x66, 0x3E), (0x72, 0x144)];

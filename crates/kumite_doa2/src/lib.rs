@@ -10,6 +10,7 @@ pub mod ground;
 pub mod input;
 pub mod mot;
 pub mod motion;
+pub mod round;
 pub mod script;
 pub mod skeleton;
 pub mod vmath;
@@ -41,6 +42,11 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     input::facing(f, d, c);
     input::frame(f, d, c, pads);
     action::fight(f, d, c, g);
+    // the physics task 0x29D428 ([64E4E1] 1 / 2 / 4): shortcut: of its 0x2A0210, 0x29E078, 0x29D740, 0x29DC38 and
+    // 0x2A2000 only 0x29D740 (the others changed nothing the traces hold so far)
+    if matches!(f.e4e1, 1 | 2 | 4) {
+        action::slides(f, d, c);
+    }
     // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 are not ported yet
     // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets
     // (0x295BB8); the replay's record (0x29B4C0) is not ported; port with replays
@@ -78,6 +84,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     camera::stage_task(f);
     camera::sway(f);
     f.rand();
+    round::frame(f);
 }
 
 /// A fight's setup: the two costumes' and the stage's models.
