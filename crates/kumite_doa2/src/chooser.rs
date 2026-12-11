@@ -65,6 +65,8 @@ pub struct Fighter {
     pub look_points: Vec<[f32; 3]>,
     /// per costume its wings (crate::skeleton::wings; none for most)
     pub wings: Vec<Option<Wings>>,
+    /// bin [24]: the faces of the fighter's own voices, 8.. (crate::face; none in a pack before them)
+    pub faces: Vec<crate::face::Voice>,
     /// the motion file (the pack's motion/index.json names it; loaded apart from the JSON)
     pub mot: crate::mot::Mot,
     /// the CPU's data (crate::cpu): the bin's bytes from [29] to [9]'s end, read by file offset from `ai_base`
@@ -163,6 +165,7 @@ impl Fighter {
             },
             look_points: if v["look"].is_null() { Vec::new() } else { float_lists(&v["look"]["points"])? },
             wings: v["wings"].as_array().map_or(Some(Vec::new()), |w| w.iter().map(|w| if w.is_null() { Some(None) } else { Wings::from_json(w).map(Some) }).collect())?,
+            faces: crate::face::voices(&v["faces"]).unwrap_or_default(),
             mot: Default::default(),
             ai_base: v["ai"]["base"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
             ai_nine: v["ai"]["nine"].as_u64().and_then(|b| u32::try_from(b).ok()).unwrap_or(0),
@@ -420,6 +423,8 @@ pub struct Common {
     pub round: crate::round::Tables,
     /// common.json "light" (none in a pack before it: the fighters drawn as before)
     pub light: Option<crate::light::Tables>,
+    /// common.json "faces" (crate::face; none in a pack before it: no faces)
+    pub faces: crate::face::Tables,
 }
 
 /// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
@@ -529,6 +534,7 @@ impl Common {
             },
             round: crate::round::Tables::from_json(&v["round"])?,
             light: crate::light::Tables::from_json(&v["light"]),
+            faces: crate::face::Tables::from_json(&v["faces"]).unwrap_or_default(),
             camera: crate::camera::Data {
                 base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?,
                 bytes: Vec::new(),

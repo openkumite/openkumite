@@ -119,7 +119,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
         camera::stage_task(f, g);
         camera::sway(f);
     }
-    face::frame(f);
+    face::frame(f, d, c);
     face::effects(f);
     // the HUD task 0x2500F8: [64E4E1] newly 0 resets the HUD (0x248E1C → 0x249168), whose 0x24D728 drops the round
     // message [64E4F3] when [64E4F1] is the one shown (shortcut: the HUD's drawing is not ported, the message shown
