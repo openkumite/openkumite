@@ -7473,6 +7473,10 @@ impl App {
         for p in &self.posers.shown {
             self.poser_models.entry(p.record).or_insert_with(|| skinned_character(r, &p.character, p.record, false));
         }
+        // (TAG BRAWL's camera frames the four across the picture shown: SCREEN 4:3's barred to 4:3)
+        if let Some(run) = self.t4.as_mut() {
+            run.fight.aspect = if self.graphics.enhance.wide_hud { r.aspect() } else { r.aspect().min(4.0 / 3.0) };
+        }
         // (the depth nearer than which the arena's people are hidden, in a fight)
         let mut people_cut = None;
         let (cam, lines) = match (self.fight.as_ref(), self.scene.as_ref()) {
@@ -7755,7 +7759,7 @@ impl App {
                 stage_view(&mut cam, scene, run.fight.hips(), false);
                 // ... nor of its people stand before the fighters (its eye may stand among the crowd)
                 let forward = (cam.target - cam.eye).normalize_or_zero();
-                people_cut = Some((cam.eye, forward, kumite_game::people_cut(cam.eye, forward, run.fight.grounds())));
+                people_cut = Some((cam.eye, forward, kumite_game::people_cut(cam.eye, forward, run.fight.brawl_grounds().unwrap_or_else(|| run.fight.grounds().to_vec()))));
                 // (the arena's fighter light: the ambient and three lights per vertex, VU1)
                 scene_lighting(&mut cam, scene);
                 (cam, Vec::new())

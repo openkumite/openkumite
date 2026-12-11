@@ -1866,7 +1866,7 @@ impl Front {
     }
 
     /// TAG BRAWL's match from its setup: the main fight's choice (slots 1 and 3, each team's first, on one of VS's
-    /// arenas at random), each slot's pack fighter and costume button (costume c: button 1 + 2 c by
+    /// arenas at random, its locked STATUE and HON-MARU among them), each slot's pack fighter and costume button (costume c: button 1 + 2 c by
     /// [`kumite_game::t4::costume`]'s table).
     pub fn brawl_match(&self, setup: &crate::tagrun::TagSetup) -> Option<(Choice, [usize; 4], [u8; 4])> {
         let roster = self.brawl_roster();
@@ -1874,7 +1874,7 @@ impl Front {
         let ids = [ids[0]?, ids[1]?, ids[2]?, ids[3]?];
         let rosters = setup.slots.map(|s| roster.characters.get(s.character).map_or(0, |c| c.id));
         let buttons = std::array::from_fn(|k| if button_of(rosters[k]) != 1 { button_of(rosters[k]) } else { 1 + 2 * setup.slots[k].costume.min(1) as u8 });
-        let st = STAGES[self.seed as usize % STAGES.len()].0;
+        let st = STAGES.iter().map(|s| s.0).chain([10, FINAL_STAGE]).nth(self.seed as usize % (STAGES.len() + 2)).unwrap_or(0);
         let choice = Choice { mode: Mode::Vs, rosters: [rosters[0], rosters[2]], fighters: [ids[0], ids[2]], buttons: [buttons[0], buttons[2]], stage: 200 + st, area: None };
         Some((choice, ids, buttons))
     }
