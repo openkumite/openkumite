@@ -224,7 +224,7 @@ impl Ram {
                 let e0 = r + 8 * i as u32;
                 *e = Input { frames: self.u16(e0), held: self.u16(e0 + 2), new: self.u16(e0 + 4), mash: self.u16(e0 + 6) };
             }
-            (s.b0, s.chr, s.b2, s.f10) = (self.u8(b), self.u8(b + 1), self.u8(b + 2), f32::from_bits(self.u32(b + 0x10)));
+            (s.b0, s.chr, s.b2, s.b3, s.f10) = (self.u8(b), self.u8(b + 1), self.u8(b + 2), self.u8(b + 3), f32::from_bits(self.u32(b + 0x10)));
             (s.b14, s.b1c, s.health, s.b22, s.b26, s.b2c) = (self.u32(b + 0x14), self.u32(b + 0x1C), self.u16(b + 0x20), self.u16(b + 0x22), self.u16(b + 0x26), self.u16(b + 0x2C));
             (s.action, s.next, s.b32, s.state, s.b34, s.b35, s.b37) =
                 (self.u16(b + 0x2E), self.u16(b + 0x30), self.u8(b + 0x32), self.u8(b + 0x33), self.u8(b + 0x34), self.u8(b + 0x35), self.u8(b + 0x37));
@@ -288,6 +288,7 @@ impl Ram {
             (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));
             (s.b24, s.b28, s.b2a, s.fd68, s.e4e8, s.e5b0) = (self.u16(b + 0x24), self.u16(b + 0x28), self.u16(b + 0x2A), w(0x64FD68), h(0x64E4E8), w(0x64E5B0));
             (s.fd78, s.fd80, s.fd88, s.fd90) = (l(0x64FD78), l(0x64FD80), l(0x64FD88), l(0x64FD90));
+            (s.fd58, s.fd60) = (self.u16(0x64FD58 + 2 * p), w(0x64FD60));
             let c = 0x5AE670 + 0x68 * p;
             s.hit = kumite_doa2::commands::Hit {
                 b14: self.u32(c + 0x14),
@@ -319,6 +320,10 @@ impl Ram {
         }
         (f.fd50, f.e456, f.e453, f.e454, f.fd63, f.fdab, f.fd70) = (b(0x64FD50), b(0x64E456), b(0x64E453), b(0x64E454), b(0x64FD63), b(0x64FDAB), self.u32(0x64FD70));
         (f.e4ec, f.fd62, f.e4ed, f.fd53, f.e5a6) = (b(0x64E4EC), b(0x64FD62), b(0x64E4ED), b(0x64FD53), b(0x64E5A6));
+        (f.e4db, f.e4f3, f.e4e5, f.e4ef) = (b(0x64E4DB), b(0x64E4F3), b(0x64E4E5), b(0x64E4EF));
+        (f.ed14, f.e4cd, f.e4d6) = (self.u32(0x64ED14), b(0x64E4CD), b(0x64E4D6));
+        (f.ed78, f.ed84, f.ed5c, f.ed5d, f.ed54, f.ed58) = (self.u32(0x64ED78) as i32, self.u16(0x64ED84), b(0x64ED5C), b(0x64ED5D), self.u32(0x64ED54), self.u32(0x64ED58));
+        f.ed64 = f32::from_bits(self.u32(0x64ED64));
         (f.e45a, f.e4e0, f.fd05, f.x2eb3, f.fbba, f.efb6) = (self.u8(0x64E45A), self.u8(0x64E4E0), self.u8(0x64FD05), self.u8(0x652EB3), self.u8(0x64FBBA), self.u8(0x64EFB6));
         (f.e2e0, f.e32d) = (self.u8(0x64E2E0 + u32::from(self.u8(0x64E34E))), self.u8(0x64E32D));
         (f.e4e1, f.e2e2, f.e34d, f.e358, f.ef60, f.db90) = (self.u8(0x64E4E1), self.u8(0x64E2E2), self.u8(0x64E34D), self.u8(0x64E358), self.u8(0x64EF60), self.u32(0x64DB90));

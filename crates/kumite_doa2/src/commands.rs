@@ -179,8 +179,9 @@ pub struct Side {
     pub fc00: u8,
     pub f9a2: u8,
     pub ring: Ring,
-    /// +0 (1: a human plays this side), +0x59
+    /// +0 (1: a human plays this side), +3 the rounds won, +0x59
     pub b0: u8,
+    pub b3: u8,
     pub b59: u8,
     /// the input step's per-side globals (0x2016F0..): [64DDC8] the action before [64DD40], [64DDB0] the camera yaw
     /// when a sidestep began, [64DD00/08/10] the action's frames (bin [20]) and [64DD18] the one counting down,
@@ -411,6 +412,9 @@ pub struct Side {
     pub fd90: u32,
     pub e4e8: u16,
     pub e5b0: u8,
+    /// the K.O.'s: [64FD58 + 2p], [64FD60 + p] (a perfect's)
+    pub fd58: u16,
+    pub fd60: u8,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
@@ -474,7 +478,7 @@ pub struct Fight {
     pub effects: [Effect; 2],
     /// the round task's (crate::round): the timer's frames [64FD50] of [64E456] a second, the seconds left [64E453],
     /// the hundredths shown [64E454], [64FD63] 1 time over, [64FDAB], [64FD70] / [64E4EC], [64FD62] / [64E4DC], [64E4ED],
-    /// [64FD53], [64E5A6]
+    /// [64FD53] (0: the round over), [64E5A6]
     pub fd50: u8,
     pub e456: u8,
     pub e453: u8,
@@ -487,6 +491,25 @@ pub struct Fight {
     pub e4ed: u8,
     pub fd53: u8,
     pub e5a6: u8,
+    /// the K.O.'s: [64E4DB] 1 the round over, [64E4F3] its kind (5 K.O., 0xC double, 0xE / 0xF perfect), [64E4E5] the
+    /// rounds to win, [64E4EF]
+    pub e4db: u8,
+    pub e4f3: u8,
+    pub e4e5: u8,
+    pub e4ef: u8,
+    /// the scene (crate::round::scene): [64ED14] (1 the fight, 2 after a K.O., 3 ..), [64E4CD], [64E4D6], [64ED78] a
+    /// scene's frames left, [64ED84] the frames counted, the K.O.'s winner [64ED5C] and [64ED5D] ([64E4CD] + 1), its
+    /// winner and loser [64ED54] / [64ED58] (0x48C310 + 0x68p), [64ED64] the fighters' distance at its end
+    pub ed14: u32,
+    pub ed78: i32,
+    pub ed84: u16,
+    pub ed5c: u8,
+    pub ed5d: u8,
+    pub ed54: u32,
+    pub ed58: u32,
+    pub ed64: f32,
+    pub e4cd: u8,
+    pub e4d6: u8,
     pub fd05: u8,
     pub x2eb3: u8,
     pub fbba: u8,

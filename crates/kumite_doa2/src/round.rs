@@ -1,10 +1,84 @@
 //! The round task 0x2D4E18 (SLUS_200.71; it runs after the main loop, before the input task): the combo damage shown
 //! per side, the damage +0x22 / health +0x24 taken into the health (0x2D56F0), the round timer (0x2D5598).
-//! shortcut: the K.O. (a health at 0: 0x2D51E0.. / 0x2D52B4..), time over ([64FD63] 1: 0x2D5430..), the round's start
+//! The K.O. (a health at 0: 0x2D51E0.. / 0x2D52B4..). shortcut: time over ([64FD63] 1: 0x2D5430..), the round's start
 //! ([64E4ED] 1, [64E4DC] 1: 0x2D4CC0, [64E4EC] copies 0x2D4FEC..), the modes [64E2E2] 0 / 9 / 0xA / 0xF and
 //! [64E4DB] 1 (0x2D554C..) are not ported.
 
 use crate::commands::Fight;
+
+/// 0x267BC8 (the scene [64ED14] 1, the fight; 0x2672A8 runs it after the main loop's random number, before the
+/// round task): a round over ([64E4DB]) counts a won round (+3) to the winner [64E4E4] (both down: both, or one when
+/// the match would end: the side [64E4D6] with [64E4E0], else the CPU's foe) and goes to scene 2. shortcut: its
+/// start (0x273D80, the scene's change 0x30AB50 / 0x273A70), the frames [64C414], the modes 5 / 9 / 0xA / 0xF
+/// (0x26D718 / 0x26D498 / 0x26DA38), the effects' 0x276F68 / 0x200770 and scenes 0, 2.. are not ported.
+pub fn scene(f: &mut Fight) {
+    match f.ed14 {
+        1 => fight_scene(f),
+        2 => ko_scene(f),
+        // shortcut: scenes 0 and 3.. (the round's start, the replay, the win) are not ported
+        _ => {}
+    }
+}
+
+/// 0x267BC8's frame: the frames counted (0x267C04) and a round over.
+fn fight_scene(f: &mut Fight) {
+    count(f);
+    if f.e4db != 1 || matches!(f.e2e2, 5 | 9 | 0xA | 0xF) || f.e4e0 == 4 {
+        return;
+    }
+    f.e4db = 0;
+    let last = f.e4e5.wrapping_mul(2);
+    match f.e4e4 {
+        2 if last.wrapping_sub(2) == f.e4cd => {}
+        2 if last.wrapping_sub(1) == f.e4cd => {
+            let p = if f.e4e0 != 0 { usize::from(f.e4d6 != 0) } else { usize::from(f.sides[0].b0 == 1) };
+            f.sides[p].b3 = f.sides[p].b3.wrapping_add(1);
+        }
+        2 => {
+            for s in &mut f.sides {
+                s.b3 = s.b3.wrapping_add(1);
+            }
+        }
+        w => {
+            let s = &mut f.sides[usize::from(w & 1)];
+            s.b3 = s.b3.wrapping_add(1);
+        }
+    }
+    f.ed14 = 2;
+}
+
+/// [64ED84] one more, up to 0xFFFF.
+fn count(f: &mut Fight) {
+    if f.ed84 <= 0xFFFE {
+        f.ed84 += 1;
+    }
+}
+
+/// 0x267E88 (scene 2, a thread looping on its own yields 0x20044C): the K.O.'s 120 frames ([64ED78]): at its start
+/// the kind kept ([64E4F1] = [64E4F3], that 0xFF), the winner and loser, [64E4E1] 2; at their end scene 3. shortcut:
+/// modes 2 / 5 / 0xA / 0xE / 0xF, [64E4E0] 1's records ([64E370]), a double K.O., the match's end (0x26822C..), its
+/// [64E342], time out at the end (0x26859C) and the scene's flags [64E3C5] / [65081E] / [65081F], the HUD's
+/// 0x30AB58 / 0x30AB50 and 0x273780 are not ported.
+fn ko_scene(f: &mut Fight) {
+    if f.e4e1 != 2 {
+        f.ed78 = 0x78;
+        (f.e4f1, f.e4f3, f.ed5d, f.ed5c) = (f.e4f3, 0xFF, f.e4cd, f.e4e4);
+        if f.e4e4 < 2 {
+            let w = u32::from(f.e4e4);
+            (f.ed54, f.ed58, f.ed5d) = (0x48C310 + 0x68 * w, 0x48C310 + 0x68 * (w ^ 1), f.ed5d.wrapping_add(1));
+        }
+        f.e4e1 = 2;
+        count(f);
+        return;
+    }
+    f.ed78 -= 1;
+    if f.ed78 > 0 {
+        count(f);
+        return;
+    }
+    f.ed14 = 3;
+    f.ed64 = f.e45c;
+}
 
 /// One frame of the round task.
 pub fn frame(f: &mut Fight) {
@@ -64,12 +138,50 @@ pub fn frame(f: &mut Fight) {
     }
     let [a, b] = [f.sides[0].health, f.sides[1].health];
     if a == 0 || b == 0 {
-        // shortcut: the K.O. (0x2D51E0.., 0x2D52B4..) is not ported
-        return;
-    }
-    if f.fdab != 1 && !matches!(f.e2e2, 7 | 0xC | 0xD | 0x11 | 0x12) {
+        ko(f);
+    } else if f.fdab != 1 && !matches!(f.e2e2, 7 | 0xC | 0xD | 0x11 | 0x12) {
         timer(f);
     }
+    if f.e4db == 1 {
+        // 0x2D554C: the round is over
+        for s in &mut f.sides {
+            (s.fd80, s.fd78, s.fd58) = (s.fd80.wrapping_add(s.fd78), 0, 0);
+        }
+        (f.e4ef, f.fd53) = (1, 0);
+    }
+}
+
+/// 0x2D51E0 / 0x2D52B4 / 0x2D53A4: a health at 0: the round over ([64E4DB]), the winner [64E4E4] (2: both down), the
+/// kind [64E4F3]: a perfect (the winner's health full, a human) 0xE, 0xF when it wins the match with [64FD60 + p]
+/// set, 5 in mode 2 without [64E4E0]. Mode 5 with [64E4E0] 0 and the winner a human: nothing. shortcut: the
+/// announcer's calls (0x2B2410: 0x500 / 0x505 / 0x506 / 0x507) are the sound's.
+fn ko(f: &mut Fight) {
+    let [a, b] = [f.sides[0].health, f.sides[1].health];
+    f.e4db = 1;
+    if a == 0 && b == 0 {
+        (f.e4e4, f.e4f3) = (2, 0xC);
+        return;
+    }
+    let w = usize::from(a == 0);
+    f.e4e4 = w as u8;
+    f.sides[w ^ 1].fd60 = 0;
+    let s = f.sides[w];
+    if f.e2e2 == 5 && f.e4e0 == 0 && s.b0 == 1 {
+        return;
+    }
+    if s.health != s.e4e8 || s.b0 != 1 {
+        f.e4f3 = 5;
+        f.sides[w].fd60 = 0;
+        return;
+    }
+    let plain = f.e2e2 == 2 && f.e4e0 == 0;
+    f.e4f3 = if plain {
+        5
+    } else if s.b3 == f.e4e5.wrapping_sub(1) && s.fd60 == 1 {
+        0xF
+    } else {
+        0xE
+    };
 }
 
 /// 0x2D56F0: per player the damage +0x22 taken off the health (all of it when it is less; kept in the modes 7 / 0xC /
