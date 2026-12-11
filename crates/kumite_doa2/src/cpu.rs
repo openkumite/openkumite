@@ -363,13 +363,13 @@ impl Ai<'_> {
                 self.r().add_weights(0x2A, [10, 10, -10, -10]);
                 // shortcut: 0x205AF8 is not ported yet
             } else {
-                // shortcut: 0x205D58 is not ported yet
+                self.punish();
             }
         } else if g == 7 {
             if press(self) && self.press_chance() {
                 // shortcut: 0x205AF8 is not ported yet
             } else {
-                // shortcut: 0x205D58 is not ported yet
+                self.punish();
             }
         } else if g == 0xD && self.s().gd40 == 0xB1 {
             if press(self) && self.press_chance() {
@@ -384,6 +384,241 @@ impl Ai<'_> {
             } else {
                 self.weigh();
             }
+        }
+    }
+
+    /// 0x205D58: the punish: the foe's habit 0x20BC48(2) countered (0x20BDF8), else rec +0x1A = 1 and the kind +0x1B
+    /// by chance params [0xB] + params [0xC] / 32 x the foe's frames past 10 (to 32) from its move (0x20B510), else
+    /// from the hits taken and the +0x30 weights (0x20B230): 0 / 1 within 1.8 the lists 0xD..0x12 by the foe's throw
+    /// +0x58 and the marks +0x20..+0x28; 2 / 3 within 1.8 lists 0x16 / 0x17, 0x18 / 0x19 by the foe's +0x34.
+    fn punish(&mut self) {
+        let k = if self.rec().0[0xEA] == 0 { self.habit(2) } else { 0xFF };
+        if k != 0xFF {
+            // shortcut: 0x20BDF8 (the counter to the foe's habit `k`) is not ported yet
+            return;
+        }
+        self.r().0[0x1A] = 1;
+        let n = (self.foe().g48 as i16).wrapping_sub(10).clamp(0, 0x20) as u16;
+        let p = u16::from(self.param(0xB)).wrapping_add(u16::from(self.param(0xC) >> 5).wrapping_mul(n)).min(0xFF);
+        let mut kind = 0xFF;
+        if self.chance(p) {
+            kind = self.foe_kind();
+            self.r().0[0x1B] = kind;
+        }
+        if kind == 0xFF {
+            kind = self.hit_kind();
+            self.r().0[0x1B] = kind;
+        }
+        let (foe, rec) = (self.foe(), self.rec().0);
+        match kind {
+            0 if self.f.e45c < 1.8 => {
+                let mark = (rec[0x20] == 0 && self.chance(rec[0x21])) || (rec[0x22] == 0 && self.chance(rec[0x23]));
+                if mark && (2..4).contains(&foe.b58) {
+                    let k = if self.chance(rec[0x27]) { 0xE } else { 0xF };
+                    return self.pick(k);
+                }
+                self.pick(if foe.b58 == 3 { 0xF } else { 0xD });
+                if self.foe().b4e == 0 && self.f.action == 2 && mark {
+                    self.f.action = 0xC;
+                }
+            }
+            1 if self.f.e45c < 1.8 => {
+                let mark = (rec[0x20] == 1 && self.chance(rec[0x21])) || (rec[0x22] == 1 && self.chance(rec[0x23]));
+                if mark && (4..6).contains(&foe.b58) {
+                    let k = if self.chance(rec[0x28]) { 0x10 } else { 0x11 };
+                    return self.pick(k);
+                }
+                self.pick(0x12);
+            }
+            2 => {
+                let me = self.s();
+                if me.b4b == 0 && me.b36 == 0 && self.f.e45c < 1.8 && me.gcb0 == 0 {
+                    self.pick(if foe.b34 != 0 { 0x17 } else { 0x16 });
+                }
+            }
+            3 if self.f.e45c < 1.8 => self.pick(if foe.b34 != 0 { 0x19 } else { 0x18 }),
+            _ => {}
+        }
+    }
+
+    /// 0x20B510: the foe's move: 0 / 1 a side step or attack (+0x4E 3: 1; not guarding with nothing queued), 2 state
+    /// 0x10, 3 state 5 but not on 0x6A..0x75, else 0xFF.
+    fn foe_kind(&self) -> u8 {
+        let foe = self.foe();
+        match foe.state {
+            2 | 3 if !(foe.b39 == 2 && foe.next == NONE) => u8::from(foe.b4e == 3),
+            0x10 => 2,
+            5 if !(0x6A..0x76).contains(&foe.action) => 3,
+            _ => 0xFF,
+        }
+    }
+
+    /// 0x20B230: the kind of the hits taken (+0x20 by chance +0x21, then +0x22 by chance +0x23) while the foe is
+    /// open to it (0x20B3F0), else by the weights +0x30 (0x20B728).
+    fn hit_kind(&mut self) -> u8 {
+        for o in [0x20, 0x22] {
+            let (k, n) = (self.rec().0[o], self.rec().0[o + 1]);
+            if ((self.f.rand() & 0xFF) as u8) < n && self.open_to(k) {
+                return k;
+            }
+        }
+        self.three_ways_at(0x30)
+    }
+
+    /// 0x20B3F0: whether the foe is open to kind `k`: 0 / 1 in a side step or attack (state 2 / 3, not guarding with
+    /// nothing queued) high / low (+0x4E 3), 2 in state 0x10, 3 in state 5 not guarding.
+    fn open_to(&self, k: u8) -> bool {
+        let foe = self.foe();
+        let moving = (2..4).contains(&foe.state) && !(foe.b39 == 2 && foe.next == NONE);
+        match k {
+            0 => moving && foe.b4e != 3,
+            1 => moving && foe.b4e == 3,
+            2 => foe.state == 0x10,
+            3 => foe.state == 5 && foe.b39 != 2,
+            _ => false,
+        }
+    }
+
+    /// 0x20AF38 (back in state 0): the think timer rec +0: 0 with +0xF1 (and +0x1C = 1); after +0x17 params [2] + a
+    /// random number below params [3] (0 after a hit or throw); after a hit / throw ([64DD30] 7..0xC, 0xF) 0 by the
+    /// foe's habit (after 0xA) or the marks +0x20..+0x23 (0x20B3F0), else 7 - level (0 from level 3 with [64E520]);
+    /// after an attack the habit or 0xB1 0; else params [0] + below params [1]. Doubled in story's first fights
+    /// at EASY / NORMAL with the foe below a quarter of its health.
+    fn settle(&mut self) {
+        let g = self.s().gd30;
+        let hit = (7..13).contains(&g) || g == 0xF;
+        let t = if self.rec().0[0xF1] as i8 != 0 {
+            self.r().0[0x1C] = 1;
+            0
+        } else if self.rec().0[0x17] == 1 {
+            let v = self.below(self.param(3).into());
+            let t = u16::from(self.param(2)).wrapping_add(v);
+            if hit { 0 } else { t }
+        } else if hit {
+            if g == 0xA && self.habit(3) != 0xFF {
+                0
+            } else if self.chance(self.rec().0[0x21]) && self.open_to(self.rec().0[0x20]) {
+                0
+            } else if self.chance(self.rec().0[0x23]) && self.open_to(self.rec().0[0x22]) {
+                0
+            } else if self.f.e4d5 >= 3 && self.f.e520 != 0 {
+                0
+            } else {
+                7u16.wrapping_sub(self.f.e4d5.into())
+            }
+        } else if g == 0xD && ((attack(self.s().gd40) && self.habit(3) != 0xFF) || self.s().gd40 == 0xB1) {
+            0
+        } else {
+            let v = self.below(self.param(1).into());
+            u16::from(self.param(0)).wrapping_add(v)
+        };
+        self.r().set_h(0, t);
+        let foe = self.foe();
+        if self.f.e2e2 == 2 && self.f.e4cc < 2 && self.f.e520 < 2 && foe.health < foe.e4e8 >> 2 {
+            let t = self.rec().h(0) << 1;
+            self.r().set_h(0, t);
+        }
+    }
+
+    /// 0x205318 (state 0 with rec +0x1C): the follow-up: the foe in the air (9) 0x2060F8, down (0xC) 0x2062A8 and the
+    /// weights +0x2A afresh; attacking or side stepping the weights afresh; with +0x1E 1 0x205818; else against a
+    /// move (not 3 / 0x10) 0x205818 at chance params [7], or 0x205D58. Then +0x1C = 0 (not after 0x205818), +0xF1 = 0.
+    fn follow_up(&mut self) {
+        let foe = self.foe();
+        let p84 = self.rec().w(0x84);
+        let mut weighed = false;
+        if foe.state == 9 {
+            self.juggle();
+        } else if foe.state == 0xC {
+            self.on_the_floor();
+            let w = self.ai4(p84 + 0x14);
+            self.r().copy_weights(0x2A, w);
+        } else if attack(foe.action) || side_step(foe.action) {
+            let w = self.ai4(p84 + 0x14);
+            self.r().copy_weights(0x2A, w);
+        } else if self.rec().0[0x1E] == 1 {
+            self.weigh();
+            weighed = true;
+        } else if ((2..4).contains(&foe.state) || foe.state == 5 || foe.state == 0x10) && !(foe.b39 == 2 && foe.next == NONE) {
+            self.punish();
+        } else if foe.action != 3 && foe.action != 0x10 && self.chance(self.param(7)) {
+            self.weigh();
+            weighed = true;
+        } else {
+            self.punish();
+        }
+        if !weighed {
+            self.r().0[0x1C] = 0;
+        }
+        self.r().0[0xF1] = 0;
+    }
+
+    /// 0x2060F8 (the foe in the air, state 9) within 2.0: on its way down (+0x4B 0) 0x205818; below 2.5 over the
+    /// ground (0x305668) after a launch (+0x46 3) at chance params [0x14] or with +0xF1 the juggles 0x1B / 0x1C by
+    /// the heights at +0x84 + 0xC / + 0x10, else 0x1D on a foe with 31 health up (not at the chance: the think
+    /// timer afresh); other hits only with +0xF1.
+    fn juggle(&mut self) {
+        let foe = self.foe();
+        let h = self.g.height(foe.pos[0], foe.pos[2]);
+        if !(self.f.e45c < 2.0) {
+            return;
+        }
+        if foe.b4b == 0 {
+            return self.weigh();
+        }
+        let y = foe.pos[1];
+        if !(y < h + 2.5) {
+            return;
+        }
+        let p84 = self.rec().w(0x84);
+        let (h0, h1) = (h + f32::from_le_bytes(self.ai4(p84 + 0xC)), h + f32::from_le_bytes(self.ai4(p84 + 0x10)));
+        if foe.b46 == 3 {
+            if self.chance(self.param(0x14)) || self.rec().0[0xF1] as i8 != 0 {
+                if h0 <= y {
+                    self.pick(0x1B);
+                } else if h1 <= y {
+                    self.pick(0x1C);
+                } else if foe.health >= 0x1F {
+                    self.pick(0x1D);
+                }
+            } else {
+                self.retime();
+            }
+        } else if self.rec().0[0xF1] as i8 != 0 {
+            if h0 <= y {
+                self.pick(0x1B);
+            } else if h1 <= y {
+                self.pick(0x1C);
+            }
+        }
+    }
+
+    /// 0x2062A8 (the foe down, state 0xC): within 2.8 once (+0x15) against a foe on the floor (+0x4A 1) with 31
+    /// health up, at chance params [0x15] (Tengu always) the down attack of list 0x20 (within 1.8) / 0x21 whose
+    /// frames are below the foe's down timer / 4 + 20 + a random number below 2 x (7 - level); then, with the
+    /// foe down 60 frames past its 180 ([64DC00]), within 1.8 a human-like side ahead on health the character's
+    /// 0x3B7EA0 action.
+    fn on_the_floor(&mut self) {
+        let foe = self.foe();
+        if self.f.e45c <= 2.8 && foe.b4a == 1 && foe.health >= 0x1F && self.rec().0[0x15] == 0 {
+            let go = self.s().chr == 0x11 || self.chance(self.param(0x15));
+            if go {
+                let k = if self.f.e45c <= 1.8 { 0x20 } else { 0x21 };
+                let list = self.ai32(self.rec().w(0x78).wrapping_add(4 * k));
+                let r = self.below((7u16.wrapping_sub(self.f.e4d5.into()) << 1) & 0xFFFE) as i16;
+                let t = i32::from((foe.gcb8 >> 2).wrapping_add(r).wrapping_add(0x14));
+                // shortcut: at most 64 entries (the game reads on to one below the frames; the lists end with 0)
+                if list != 0 {
+                    if let Some(i) = (0..64).find(|&i| i32::from(self.ai16_of(self.side, list + 4 * i)) < t) {
+                        self.f.action = self.ai16_of(self.side, list + 4 * i + 2);
+                    }
+                }
+                self.r().0[0x15] = 1;
+            }
+        }
+        let (me, foe) = (self.s(), self.foe());
+        if 0xB4 - foe.gc00 >= 0x79 && self.f.e45c <= 1.8 && me.b62 == 0xFF && me.ga0 == 0 && me.health < foe.health {
+            self.f.action = exe16(self.c, 0x3B_7EA0 + 2 * u32::from(me.chr));
         }
     }
 
@@ -498,7 +733,12 @@ impl Ai<'_> {
     /// 0x20B728: of the weights +0x2A (u16 sum at +0x2E) 0 for a random number up to the first, else 1 up to the
     /// second, else 2
     fn three_ways(&mut self) -> u8 {
-        let (w0, w1, sum) = (u16::from(self.rec().0[0x2A]), u16::from(self.rec().0[0x2B]), self.rec().h(0x2E));
+        self.three_ways_at(0x2A)
+    }
+
+    /// 0x20B728 on the weights at `o` (their u16 sum at `o` + 4)
+    fn three_ways_at(&mut self, o: usize) -> u8 {
+        let (w0, w1, sum) = (u16::from(self.rec().0[o]), u16::from(self.rec().0[o + 1]), self.rec().h(o + 4));
         let r = self.below(sum);
         if r <= w0 && w0 != 0 {
             0
@@ -681,7 +921,7 @@ impl Ai<'_> {
                 } else if (foe.b39 == 2 && foe.next == NONE) || (0x6A..0x76).contains(&foe.action) {
                     self.answer();
                 } else {
-                    // shortcut: 0x205D58 is not ported yet
+                    self.punish();
                 }
             }
             1 => {
@@ -697,7 +937,8 @@ impl Ai<'_> {
             13 if attack(foe.action) => self.counter(),
             8 => self.weigh(),
             0 | 7 | 11 | 13 | 14 => self.answer(),
-            // shortcut: 0x2060F8 (9), 0x2062A8 (12) are not ported yet
+            9 => self.juggle(),
+            12 => self.on_the_floor(),
             _ => {}
         }
     }
@@ -1272,14 +1513,14 @@ impl Ai<'_> {
                 self.retime();
             }
         } else if s.state != s.gd30 {
-            // shortcut: 0x20AF38 (into state 0) is not ported yet
+            self.settle();
         }
         if self.s().ga0 != 0 {
             if self.rec().h(0) as i16 > 0 {
                 let t = self.rec().h(0).wrapping_sub(1);
                 self.r().set_h(0, t);
             } else if self.s().chr == 0xD && self.rec().0[0x1C] == 1 && self.foe().state == 9 {
-                // shortcut: 0x205318 is not ported yet
+                self.follow_up();
             } else {
                 self.facing_away();
             }
@@ -1291,7 +1532,7 @@ impl Ai<'_> {
                 // shortcut: 0x20AD58 is not ported yet
             } else if self.rec().h(0) as i16 <= 0 {
                 if self.rec().0[0x1C] == 1 {
-                    // shortcut: 0x205318 is not ported yet
+                    self.follow_up();
                 } else {
                     self.by_foe();
                 }
