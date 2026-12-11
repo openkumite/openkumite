@@ -4737,6 +4737,32 @@ const SHOTS: [u8; 15] = [0, 1, 0x10, 0x20, 0x21, 2, 3, 0x12, 0x22, 0x23, 4, 5, 0
 /// The fight camera's field of view (degrees across; the replay's [`REPLAY_FOV`]).
 pub const FIGHT_FOV: f32 = 50.0;
 
+/// 0x21DA58: the floor a camera's eye stays 200 over (0x21E6E8) at `p` (x, z) on arena `stage` (0x197B98), `eye` the
+/// floor under it (0x218F10): fixed on some arenas, a line along x (6) or z (10) on others, Jungle's at least 400 and
+/// 500 up.
+/// shortcut: the floor-mode word gp-0x5F30 (0x215ED8, 1: no floor) is taken as 0, as the event cameras'.
+pub fn camera_floor(stage: usize, p: [f32; 3], eye: impl Fn() -> f32) -> f32 {
+    // (0x21D788: held past the ends)
+    let line = |t: f32, ts: &[f32], ys: &[f32]| {
+        let i = ts.iter().rposition(|&a| a <= t).unwrap_or(0).min(ts.len() - 2);
+        ys[i] + (ys[i + 1] - ys[i]) * ((t - ts[i]) / (ts[i + 1] - ts[i])).clamp(0.0, 1.0)
+    };
+    match stage {
+        0 => 4481.0,
+        2 => eye().max(400.0),
+        3 => eye().max(400.0) + 500.0,
+        4 => 471.0,
+        5 => 487.0,
+        6 => line(p[0], &[-4810.0, -3500.0, -2000.0, 2000.0, 4810.0], &[1375.0, 1075.0, 500.0, 500.0, 1375.0]),
+        7 => eye().max(4100.0),
+        8 => 232.0,
+        9 => 178.0,
+        10 => line(p[2], &[6000.0, 16720.0], &[700.0, 0.0]),
+        11 => 177.0,
+        _ => eye(),
+    }
+}
+
 /// 0x21D5B0: `a` to `b` by `t` (0..1) on half a cosine.
 fn ease(t: f32, a: f32, b: f32) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI};
