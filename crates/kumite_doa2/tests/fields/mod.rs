@@ -462,14 +462,15 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                         voice: r.u16(a + b + 0x8A),
                         f300: [r.u8(a + b + 0x90), r.u8(a + b + 0x91)],
                         flags: r.u8(a + b + 0x92),
+                        s24: r.u8(a + b + 0x93),
                         fcb0: r.u8(a + b + 0x96),
                     }
                 };
                 let mut head = [0; 16];
-                for i in [0, 1, 2, 3, 4, 5, 0xF] {
-                    head[i] = r.u8(a + i as u32);
+                for (i, h) in head.iter_mut().enumerate() {
+                    *h = r.u8(a + i as u32);
                 }
-                Rec { head, sides: [part(0), part(1)] }
+                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30) }
             })
             .collect(),
     )

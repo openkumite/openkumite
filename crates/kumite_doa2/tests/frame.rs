@@ -68,7 +68,7 @@ fn our_frames_are_the_games() {
         let mut want = fields::all(&ram, s.3);
         want.replay.ring = fields::replay_ring(&ram);
         if f != want {
-            let ring = f.replay.ring.0.iter().zip(&want.replay.ring.0).position(|(a, b)| format!("{a:?}") != format!("{b:?}")).map(|i| format!("\nring {i}: {:?}\n game: {:?}", f.replay.ring.0[i], want.replay.ring.0[i]));
+            let ring = f.replay.ring.0.iter().zip(&want.replay.ring.0).position(|(a, b)| format!("{a:?}") != format!("{b:?}")).map(|i| format!("\nring {i}:\n{}", diff(&format!("{:#?}", f.replay.ring.0[i]), &format!("{:#?}", want.replay.ring.0[i]))));
             panic!("frame {k} (step {}): {}{}", u["step"], diff(&format!("{f:#?}"), &format!("{want:#?}")), ring.unwrap_or_default());
         }
         fixture.0.push(p);

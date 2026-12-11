@@ -2,8 +2,8 @@
 //! 0x190 i in the modes 2..4 / 0xE), the motion task's end 0x29A948 records both players into the frame's (0x29BDE0),
 //! and while [64E4E1] is 3 (scene 3, 0x2687B8) the prep times the playback (0x29B638) and the motion task plays the
 //! records back in place of the motions (0x29C128), blending two records by the replay time's fraction.
-//! shortcut: the sounds a record holds (+0x80.., +0x8C / +0x8E, +0x93, +0x94) and the camera's (+6..+0xD, 0x21BBC8)
-//! and stage's (+0x20..+0x3A, 0x328504) bytes are not recorded: the sound phase and the replay camera add them.
+//! The camera (crate::camera) and stage 9's clock add their parts of the records. shortcut: the sounds a record holds
+//! (+0x80.., +0x8C / +0x8E, +0x94) are not recorded: the sound phase adds them.
 
 use crate::commands::Fight;
 
@@ -25,18 +25,21 @@ impl std::fmt::Debug for Ring {
 }
 
 /// One frame's record (0x29BB98 / 0x29BDE0): +0 the stage slot [64E34E], +1 / +2 [64E312] / [64E313], +3 / +4 the
-/// players' +0x61, +0xF [64E343]; per player its part.
+/// players' +0x61, +0xF [64E343], +6..+0xE the camera's (crate::camera); per player its part; +0x30 stage 9's
+/// clock [6530E8] (0x328504).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rec {
     pub head: [u8; 16],
     pub sides: [Part; 2],
+    pub stage: u16,
 }
 
 /// A player's part of a record: at +0x1C + 16p +0x4C, +0x40, +0x63 and +0x20 != 0; at +0x50 + 0xA0p the position
 /// (+0), the root's rise [52FEA4] (+0xC), the limbs' IK ends (0x530D50 +0x50, +0x10), the limbs' rotations and hinges
 /// of the pose (+0x40, 5 x i16 each), its rotations A and C (+0x68), the look's angles (+0x74: look +0x34, +0x36,
 /// +0x32, +0x30), the scale (+0x7C, 1.0 without [64F2C0]), the kept yaw [64F1B8] (+0x88), [64F310] (+0x8A),
-/// [64F300] (+0x90), the flags +0x92 (1: [64E440] -1, 2: +0x3A, 4: [64F118]), [64FCB0] (+0x96).
+/// [64F300] (+0x90), the flags +0x92 (1: [64E440] -1, 2: +0x3A, 4: [64F118]), the sound queue's +0x24 (+0x93, a
+/// shake), [64FCB0] (+0x96).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Part {
     pub b4c: u8,
@@ -54,6 +57,7 @@ pub struct Part {
     pub voice: u16,
     pub f300: [u8; 2],
     pub flags: u8,
+    pub s24: u8,
     pub fcb0: u8,
 }
 
@@ -91,6 +95,17 @@ pub struct Replay {
 }
 
 impl Replay {
+    /// The record being written in phase `phase` of mode `mode` (none: the scratch record).
+    pub fn newest_mut(&mut self, phase: u8, mode: u8) -> Option<&mut Rec> {
+        let i = self.slot(phase, mode, self.newest)?;
+        self.ring.0.get_mut(i)
+    }
+
+    /// The record played ([64F418]).
+    pub fn played(&self) -> Option<&Rec> {
+        self.ring.0.get(usize::try_from(self.cur).ok()?)
+    }
+
     /// The record ring index `i` (0x29B590), none (the scratch record 0x531910) outside the ring's modes.
     fn slot(&self, phase: u8, mode: u8, i: i16) -> Option<usize> {
         let ring = !matches!(phase, 4 | 5) && matches!(mode, 2..=4 | 0xE);
@@ -249,6 +264,7 @@ pub fn record(f: &mut Fight, p: usize) {
         voice: sc.f310,
         f300: sc.f300,
         flags: u8::from(sc.e440 == -1) | if s.b3a != 0 { 2 } else { 0 } | if sk.f118 != 0 { 4 } else { 0 },
+        s24: sc.s24,
         fcb0: sc.fcb0,
     };
     if let Some(rec) = f.replay.ring.0.get_mut(i) {
@@ -306,6 +322,9 @@ pub fn play(f: &mut Fight, p: usize) {
     if s.sc.f310 != a.voice || again != 0 {
         s.sc.f310 = a.voice;
         s.voice(a.voice);
+    }
+    if a.s24 != 0xFF && whole != 0 {
+        f.cam.shake(a.s24.into());
     }
 }
 

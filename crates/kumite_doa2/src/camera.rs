@@ -379,7 +379,8 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
             1 => fight_mode(f, c, g),
             3 => program_mode(f, c, g),
             5 => throw_mode(f, c, g),
-            // shortcut: modes 0, 2, 4, 6.. (the round's start and end, replays) are not ported
+            8 => replay_mode(f, g),
+            // shortcut: modes 0, 2, 4, 6, 7, 9.. (the round's start and end) are not ported
             _ => {}
         }
         f.cam.x7cc = 0;
@@ -432,9 +433,22 @@ pub fn stage_task(f: &mut Fight) {
             f.cam.shake(1);
         }
     }
+    // 0x328504 (with [653848] 1, always so far): the clock into the replay's record (+0x30)
+    if f.e4e1 < 3 {
+        let clock = f.x30e8 as u16;
+        if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+            r.stage = clock;
+        }
+    }
     // 0x329F20 (every frame): at 0x707 the stage's moving object takes a random one of 8 places (drawn, not fought with)
     if f.x30e8 == 0x707 {
         f.rand();
+    }
+    // 0x3282C4 (after): the replay's clock from the record played. shortcut: its objects (+0x34..) are not ported
+    if f.e4e1 == 3 {
+        if let Some(r) = f.replay.played() {
+            f.x30e8 = r.stage.into();
+        }
     }
 }
 
@@ -512,7 +526,17 @@ fn records(f: &mut Fight, c: &Common) {
             }
         }
     }
-    // shortcut: [64E4E1] 3 (a replay's record [64F418]) is not ported
+    if f.e4e1 == 3 {
+        // 0x2189CC: the replay's record played: unless its camera kind +6 is 0x80, both +0x13 from +9, +0x2A80 from
+        // +0xA, the +0x15s from +0xC / +0xD, the +0x11s cleared. shortcut: the kind 0x80 (the view kept) is not ported
+        let Some(h) = f.replay.played().map(|r| r.head) else { return };
+        if h[6] & 0xF0 != 0x80 {
+            (f.cam.rec[0].b13, f.cam.rec[1].b13) = (h[9], h[9]);
+            f.cam.x2a80 = i16::from_le_bytes([h[0xA], h[0xB]]) as u32;
+            (f.cam.rec[0].b15, f.cam.rec[1].b15, f.cam.rec[0].b11, f.cam.rec[1].b11) = (h[0xC], h[0xD], 0, 0);
+        }
+        return;
+    }
     if f.cam.rec[0].b13 == 0 && f.cam.rec[1].b13 == 0 {
         f.cam.x2a80 = f.e460.into();
     }
@@ -538,6 +562,114 @@ fn phase(f: &mut Fight, c: &Common, g: &Ground) {
     }
     if f.e4e1 == 1 && f.cam.x7cb == 1 {
         f.cam.x7df = 0;
+    }
+    // the replay: mode 8 unless in 6, 9 or 8. shortcut: 0x21DE38's mode for 6 taken as the mode, the records' camera
+    // byte +6 (0x80 / 0x90 / 0xA0 kinds) not ported
+    if f.e4e1 == 3 && !matches!(mode_of(&f.cam), 6 | 8 | 9) {
+        f.cam.request(8, None);
+    }
+    // 0x219518: leaving the phases 2 / 4 stops the shake
+    if f.cam.x7d5 != f.e4e1 && matches!(f.cam.x7d5, 2 | 4) {
+        f.cam.shake(0);
+    }
+}
+
+/// 0x223D80 (mode 8, the replay's): the target between the fighters ([64ACE4] the field of view), its height
+/// 0.925 over the ground (raised 0.8 of the way the fighters' bone 2 tops pass the ground + 1.8); the eye goes
+/// round it: +0x70's yaw +0x94 turns by its pitch +0x90 each frame at the distance 0x2217E0 x 1.15, 0.4 over the
+/// ground (eye's or target's, the higher), +0x9C eased to 0.9 of the height over the ground (x 0.75 + the fighters'
+/// distance, 4..12). At the start, or with a wall nearer than 1 behind the eye or a fighter's bone 0 nearer than 1.5,
+/// the yaw goes where the walls are farthest (12 ways, 0x1555 apart; 0x307CD8) and the turn slows to 3/4; at the
+/// start the turn is 0x6D either way (a random number) and the eye's easing slow (0x21D558, 24 / 4 / 16).
+/// shortcut: +0x850 10 (the yaw kept from +0x24) and the retries while no way has room (0x224118) are not ported.
+fn replay_mode(f: &mut Fight, g: &Ground) {
+    let p = [f.sides[0].pos, f.sides[1].pos];
+    let tops = [f.sides[0].sk.joints[2][1], f.sides[1].sk.joints[2][1]];
+    let k = &mut f.cam;
+    let w = &mut k.want;
+    w.target[0] = (p[0][0] + p[1][0]) * 0.5;
+    (w.roll, w.fov) = (0.0, f32::from_bits(0x3F1E_9D93));
+    w.target[2] = (p[0][2] + p[1][2]) * 0.5;
+    let ground = g.height(w.target[0], w.target[2]);
+    let top = if tops[1] < tops[0] { tops[0] } else { tops[1] };
+    let over = ground + 1.8;
+    let up = if over < top { top - over } else { 0.0 };
+    w.target[1] = ground + 0.925 + up * 0.8;
+    let height = |w: &View, e45c: f32| {
+        let h = (w.target[1] - g.height(w.target[0], w.target[2])) * 0.75 + e45c;
+        let h = if 12.0 < h { 12.0 } else { h };
+        if h < 4.0 {
+            4.0
+        } else {
+            h
+        }
+    };
+    // the yaw with the farthest wall behind the eye among the 12 ways (none: the last), at the distance x 1.15
+    let farthest = |w: &View, e460: u16| {
+        let (mut best, mut yaw, mut r) = (0.0, 0, 0.0);
+        for s1 in (0..=0xFFFF).step_by(0x1555) {
+            r = distance(g, p, s1 - i32::from(e460), 3.0, w.fov) * 1.15;
+            let (x, z) = (w.target[0] + r * sin16(s1), w.target[2] + r * cos16(s1));
+            let d = near(g, x, z).dist;
+            if best < d {
+                (best, yaw) = (d, s1);
+            }
+        }
+        (yaw, best, r)
+    };
+    if k.x7cc != 0 {
+        k.init();
+        (k.x7b2, k.x7cf, k.x7d1, k.x7d2, k.x7ca, k.x7c9, k.x7ce, k.x7b0, k.x7b1, k.x7b3) = (1, 1, 1, 1, 1, 1, 1, 1, 0, 0);
+        (k.x114, k.xe0, k.xe8, k.xe4, k.xf0, k.xf4, k.xf8, k.x10c, k.x110) = (16.0, 24.0, 24.0, 24.0, 4.0, 4.0, 4.0, 4.0, 16.0);
+        (k.x108, k.x100, k.x104) = (0x10, 0x10, 0x10);
+        let h = height(&k.want, f.e45c);
+        let side = f.rand() & 1;
+        let k = &mut f.cam;
+        (k.keep.pitch, k.keep.yaw, k.keep.dist) = (if side != 0 { 0x6D } else { -0x6D }, 0, h * 0.9);
+        let (yaw, best, _) = farthest(&k.want, f.e460);
+        k.keep.yaw = yaw;
+        // shortcut: no way with more room than 2 (0x224118: 3 more tries, +0x9C one farther each) is not ported
+        let _ = best;
+    } else {
+        k.x7cf = 0;
+    }
+    let k = &mut f.cam;
+    if k.x7d9 != f.e2e0 {
+        k.x7cf = 1;
+    }
+    let h = height(&k.want, f.e45c);
+    k.keep.dist = (k.keep.dist - h * 0.9) * 0.95 + h * 0.9;
+    k.keep.yaw = k.keep.yaw.wrapping_add(k.keep.pitch);
+    let w = &mut k.want;
+    let r = distance(g, p, k.keep.yaw - i32::from(f.e460), 3.0, w.fov) * 1.15;
+    w.eye[0] = w.target[0] + r * sin16(k.keep.yaw);
+    w.eye[2] = w.target[2] + r * cos16(k.keep.yaw);
+    let (under, at) = (g.height(w.target[0], w.target[2]), g.height(w.eye[0], w.eye[2]));
+    w.eye[1] = if at < under { under } else { at } + 0.4;
+    let wall = near(g, w.eye[0], w.eye[2]);
+    let kind = if f.e4df != 3 { wall.kind } else { 0 };
+    let fin = k.fin.eye;
+    let mut nearest = 9999.0;
+    for s in &f.sides {
+        let j = s.sk.joints[0];
+        let (dx, dy, dz) = (j[0] - fin[0], j[1] - fin[1], j[2] - fin[2]);
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        if d < nearest {
+            nearest = d;
+        }
+    }
+    let walled = wall.dist < 1.0 && kind >= 9 && !matches!(kind, 0xA | 0xC | 0xE | 0x10 | 0x14 | 0x16);
+    if walled || nearest < 1.5 {
+        let (yaw, _, r) = farthest(&k.want, f.e460);
+        k.keep.yaw = yaw;
+        k.x7cf = 1;
+        let w = &mut k.want;
+        w.eye[0] = w.target[0] + r * sin16(yaw);
+        w.eye[2] = w.target[2] + r * cos16(yaw);
+        k.keep.pitch = (k.keep.pitch as f32 * 0.75) as i32;
+    }
+    if f.e4df == 5 || k.x7d5 == 5 || f.replay.f400 != 0 {
+        k.x7cf = 1;
     }
 }
 
@@ -974,6 +1106,16 @@ fn ease(k: &mut Camera) {
         approach(&mut k.cur.target[1], k.want.target[1], k.x12c, k.xf4, max);
         approach(&mut k.cur.fov, k.want.fov, k.x148, k.x110, f32::from_bits(0x3C0E_FA35));
         approach(&mut k.cur.roll, k.want.roll, k.x14c, k.x114, f32::from_bits(0x3CE4_C389));
+    } else if k.x7cf != 0 {
+        // 0x21A648: a cut to the wanted view (+0x7CA 0: the target and angles, 1: the eye and target, else the eye
+        // and angles)
+        let (c, w) = (&mut k.cur, k.want);
+        match k.x7ca {
+            0 => (c.target, c.pitch, c.yaw, c.x28, c.dist) = (w.target, w.pitch, w.yaw, w.x28, w.dist),
+            1 => (c.eye, c.target) = (w.eye, w.target),
+            _ => (c.eye, c.pitch, c.yaw, c.x28, c.dist) = (w.eye, w.pitch, w.yaw, w.x28, w.dist),
+        }
+        (c.fov, c.roll) = (w.fov, w.roll);
     }
     k.cur.angles(k.x7ca);
 }
@@ -1164,7 +1306,23 @@ fn end(f: &mut Fight, g: &Ground) {
     k.was = [k.cur, k.was[0]];
     let w = near(g, v.eye[0], v.eye[2]);
     k.x7c6 = if wall(w.kind) && w.dist < 0.3 { (k.x7c6 + 1).min(0x4000) } else { 0 };
-    // shortcut: the replay's record [64F414] (0x21BE5C..) is not written
+    // 0x21BE5C: the replay's record (not with [64E4DF] 0 / 2): the camera kind +6 (0xF0 mode 0xF, 0xA0 mode 7 with
+    // +0xE its followed side, 0xFF else), [64FBD8] / [64FBD9], either +0x13, +0x2A80, the +0x15s. shortcut: the
+    // kind 0x80 (a fighter's +0x12, the tag modes: the final view's points x 1000), mode 6's (+0x786 & 3) are not
+    // ported
+    if !matches!(f.e4df, 0 | 2) && f.e4e1 < 3 {
+        let (b13, x2a80, b15) = (u8::from(k.rec[0].b13 != 0 || k.rec[1].b13 != 0), k.x2a80 as u16, [k.rec[0].b15, k.rec[1].b15]);
+        let (kind, side, fbd8) = (match k.x7cb { 0xF => 0x90, 7 => 0xA0, _ => 0xFF }, k.x7dd & 1, [f.sides[0].fbd8, f.sides[1].fbd8]);
+        if let Some(h) = f.replay.newest_mut(f.e4e1, f.e2e2).map(|r| &mut r.head) {
+            h[6] = kind;
+            (h[7], h[8], h[9], h[0xC], h[0xD]) = (fbd8[0], fbd8[1], b13, b15[0], b15[1]);
+            [h[0xA], h[0xB]] = x2a80.to_le_bytes();
+            if kind == 0xA0 {
+                h[0xE] = side;
+            }
+        }
+    }
+    let k = &mut f.cam;
     for p in 0..2 {
         let (s, r) = (f.sides[p], k.rec[p]);
         k.last[p] = Last { pos: s.pos, h10: s.health, h12: s.action, b14: s.b0, b15: s.b3e, b16: s.b5a, b17: s.state, b18: r.b10, b19: s.b5d, b1a: s.b5e, b1b: r.b12 };
