@@ -197,6 +197,9 @@ pub struct Camera {
     /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
     /// floor (Tekken Tag 0, Virtua Fighter 4 its fog's 255 x (1 - density)).
     pub fog: Option<([f32; 3], [f32; 3])>,
+    /// Dead or Alive 2's fog (0x2A5268, 0x2A5328): with `fog`, its line is A + B / depth in metres, clamped between the
+    /// line's floor and this.
+    pub fog_inverse: Option<f32>,
     /// Eddy's grass: the floor cells' vertices moved by a lattice ([`Grass`]).
     pub grass: Option<Grass>,
     /// Tekken Tag's: the 3D pass drawn on the frame's sRGB bytes (textures, colours, blending and fog as the PS2's GS
@@ -279,6 +282,7 @@ impl Camera {
             floor_clip: None,
             floor_levels: None,
             fog: None,
+            fog_inverse: None,
             gamma: false,
             grass: None,
             floor_shades: None,
@@ -343,7 +347,8 @@ struct Globals {
     sky_eye: [f32; 4],
     view_x: [f32; 4],
     view_y: [f32; 4],
-    // Tekken Tag's arena fog: its colour (linear), the coefficient's line (w = 1 when on)
+    // Tekken Tag's arena fog: its colour (linear), the coefficient's line (w = 1 when on; 2 Dead or Alive 2's, fog_colour.w
+    // its ceiling)
     fog_colour: [f32; 4],
     fog_line: [f32; 4],
     // x 1: the 3D pass on the frame's sRGB bytes (Camera::gamma); y 1: an arcade scene (Camera::sky_scene)
@@ -1998,13 +2003,13 @@ impl Renderer {
                         ((v + 0.055) / 1.055).powf(2.4)
                     }
                 };
-                [lin(c[0]), lin(c[1]), lin(c[2]), 1.0]
+                [lin(c[0]), lin(c[1]), lin(c[2]), cam.fog_inverse.unwrap_or(1.0)]
             }),
             gamma: [f32::from(u8::from(gamma)), f32::from(u8::from(cam.sky_scene)), 0.0, 0.0],
             grass_grid: cam.grass.map_or([0.0; 4], |l| [l.first[0], l.first[1], l.cell[0], l.cell[1]]),
             grass_info: cam.grass.map_or([0.0; 4], |l| [l.row as f32, l.rows as f32, l.size, 1.0]),
             grass: cam.grass.map_or([[0.0; 4]; GRASS], |l| l.moves),
-            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], 1.0]),
+            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], if cam.fog_inverse.is_some() { 2.0 } else { 1.0 }]),
             enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),

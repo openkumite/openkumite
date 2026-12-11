@@ -72,3 +72,15 @@ fn our_lights_are_the_games() {
     }
     assert!(frames > 1000, "{frames} frames");
 }
+
+/// Stage 12's fog against the game's: 0x2A5268's A and B ([64F5A4], [64F5A8], ee at step 1700 of the s22 boot on stage
+/// 12), bit for bit.
+#[test]
+fn our_fog_is_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
+    let (colour, line, ceiling) = Tables::from_json(&common["light"]).unwrap().fog(12).unwrap();
+    assert_eq!([line[0].to_bits(), line[1].to_bits()], [0x4181_A7BA, 0x43E3_9612]);
+    assert_eq!((line[2], ceiling), (125.0, 225.0));
+    assert_eq!(colour.map(|c| (c * 255.0).round()), [140.0, 95.0, 45.0]);
+}

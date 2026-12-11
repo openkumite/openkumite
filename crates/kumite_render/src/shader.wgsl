@@ -205,7 +205,8 @@ fn doa2_lit(n: vec3<f32>, scale: vec2<f32>, colour: vec3<f32>, highlight: vec3<f
 }
 
 // A Dead or Alive 2 stage's lit batch's vertex colour (normal.w 128 more): its colour scale in the colour, the
-// highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12).
+// highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12:
+// 0x2A5C70 turns the lights for an unmoved chunk as 0x2A6180 for a fighter).
 fn doa2_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
     return vec4(doa2_lit(normal.xyz, vec2(1.0, cell.w), color.rgb, cell.rgb), color.a);
 }
@@ -439,6 +440,8 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
 // density)
 fn fog_of(normal: vec4<f32>, w: f32) -> f32 {
     if (g.fog_line.w < 0.5 || normal.w % 64.0 < 15.5) { return 0.0; }
+    // (Dead or Alive 2's (fog_line.w 2): A + B / depth, clamped between the line's floor and fog_colour.w)
+    if (g.fog_line.w > 1.5) { return 1.0 - clamp(g.fog_line.x + g.fog_line.y / max(w, 0.001), g.fog_line.z, g.fog_colour.w) / 255.0; }
     return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, g.fog_line.z, 255.0) / 255.0;
 }
 
