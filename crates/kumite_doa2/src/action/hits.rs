@@ -545,7 +545,13 @@ impl Ac<'_> {
             turn = turn.wrapping_neg();
         }
         let cam = self.bin(q).attacks.get(usize::from(self.attack(q))).is_some_and(|r| r.r1e[4] != 0);
-        let (base, half) = if !cam { (a.b18, !behind) } else if v != 0 { (u32::from(self.f.e460), !behind) } else { (u32::from(self.f.e460), behind) };
+        let (base, half) = if !cam {
+            (a.b18, !behind)
+        } else if v != 0 {
+            (u32::from(self.f.e460), !behind)
+        } else {
+            (u32::from(self.f.e460), behind)
+        };
         base.wrapping_add(turn).wrapping_sub(if half { 0x8000 } else { 0 }) & 0xFFFF
     }
 

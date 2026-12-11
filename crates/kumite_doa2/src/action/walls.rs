@@ -1,0 +1,151 @@
+//! The walls (SLUS_200.71 0x2949E8, the motion task's after the skeletons): eight body points against the stage's
+//! walls (crate::ground's 0x305E90), the way and depth of the deepest, the push off them (0x2A1B08: the skeleton's
+//! nudge) and a fighter backing onto the foe near a wall (0x2A0EC8). Read op by op from the executable (doa2core RE.md
+//! "Session 14").
+
+use super::Ac;
+use crate::ground::{Ground, Wall};
+use crate::vmath::{atan2, cos16, sin16};
+
+/// 0x52F730: the bones the body points hang on, 0x52F740 their offsets, 0x52F7C0 their flags (+0x52)
+const POINT_BONES: [usize; 8] = [2, 1, 9, 3, 13, 7, 14, 8];
+const POINT_AT: [[f32; 3]; 8] = [[0.0, -0.1, -0.1], [0.0, 0.3, 0.1], [-0.05, -0.1, -0.05], [0.05, -0.1, -0.05], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]];
+const POINT_FLAGS: [u8; 8] = [8, 4, 2, 1, 8, 8, 4, 4];
+
+impl Ac<'_> {
+    /// 0x2949E8: both players against the walls (not with [64E452]; with [64EF60] and not [64EF62] only +0x40 cleared).
+    /// shortcut: a wall reached (0x2B8478: the reaction, [64F0E0]) and what follows it (0x2BB840), the stages' own
+    /// walls of 0x2BAA00 (holds against a wall with [64FBA0] 2 / 4, [64FBE0] with [64F108], the falls and danger zones
+    /// of stages 1, 10, 12, 13, 15, 19, 20, 21, 30, 31, 33, 34, 37, 40 and those 0x2BAA00's first switch takes with
+    /// [64FBB0]), the stage objects (0x306940, 0x2BCF00, 0x307D58: stages 1, 13, 15, 19, 34, 41, 42), the special walls
+    /// of stages 8 / 12 (0x2BC970 / 0x2BC6D8), [4898F0] (0x23FC78) and 0x2B7CF8's danger zones (+0x63 2, +0x40 4) are
+    /// not ported; port them with a trace that reaches a wall.
+    pub(crate) fn walls(&mut self, g: &Ground) {
+        if self.f.e452 != 0 {
+            return;
+        }
+        if self.f.ef60 != 0 && self.f.ef62 == 0 {
+            for s in &mut self.f.sides {
+                s.b40 = 0;
+            }
+            return;
+        }
+        self.f.f0e2 = 0;
+        for s in &mut self.f.sides {
+            (s.sk.nudged, s.f0e8, s.f0f0, s.fbc8) = (0, 0, 0, 0);
+        }
+        let mut join = 0;
+        for p in 0..2 {
+            self.me(p).b40 = 0;
+            let (me, foe) = (self.s(p), self.s(p ^ 1));
+            if ((me.state == 0xA && foe.state == 4) || (me.state == 0xB && foe.state == 6)) && me.sc.f100 == 0 {
+                join = 1;
+            }
+        }
+        if join == 0 && (self.s(0).b3f == 1 || self.s(1).b3f == 1) {
+            // 0x2B95D8
+            join = if self.s(0).fbb0 == 1 || self.s(1).fbb0 == 1 { 0 } else { 2 };
+        }
+        let (mut ang, mut dist) = ([0u32; 2], [0.0f32; 2]);
+        for p in 0..2 {
+            self.me(p).fc88 = -1;
+            if self.no_walls(p) {
+                continue;
+            }
+            let (mut flags, mut acc) = (0u8, [0.0f32; 2]);
+            for k in 0..8 {
+                let at = self.s(p).sk.bones[POINT_BONES[k]].point(POINT_AT[k]);
+                let w = self.wall_at(g, at);
+                if w.kind < 8 {
+                    continue;
+                }
+                if flags == 0 {
+                    let m = self.me(p);
+                    (m.f0e8, m.f0f0) = (w.kind, w.angle.wrapping_sub(0x4000));
+                }
+                flags |= POINT_FLAGS[k];
+                if dist[p] < w.dist {
+                    (dist[p], ang[p]) = (w.dist, w.angle);
+                }
+                acc = [acc[0] + w.dist * sin16(w.angle as i32), acc[1] + w.dist * cos16(w.angle as i32)];
+            }
+            let s = self.me(p);
+            s.b52 = flags;
+            if s.sk.nudged != 0 {
+                ang[p] = atan2(acc[0], acc[1]).into();
+            }
+            let s = self.s(p);
+            if (s.b40 == 1 || s.b40 == 4) && (0xA..=0xB).contains(&s.state) && !self.stage_holds(p) && s.b56 == 0 {
+                let m = self.me(p);
+                m.sc.f240 = m.sc.f240.wrapping_add(1);
+                m.b56 = m.sc.f240;
+            }
+        }
+        let [e0, e1] = [0, 1].map(|p| self.s(p).sk.nudged);
+        if join == 1 || (join == 2 && (e0 == 1) != (e1 == 1)) {
+            let v = ((e0 as u8) | (e1 as u8)) as i8;
+            self.f.f0e2 = v;
+            for s in &mut self.f.sides {
+                s.sk.nudged = v;
+            }
+            let k = usize::from(dist[0] < dist[1]);
+            (dist, ang) = ([dist[k]; 2], [ang[k]; 2]);
+        }
+        for p in 0..2 {
+            self.backed(p, &mut dist[p], &mut ang[p], g);
+        }
+        for p in 0..2 {
+            // 0x2A1B08: the push off the wall into the skeleton's nudge
+            let off = !(0.0 < dist[p]) || self.no_walls(p);
+            let (sn, cs) = (sin16(ang[p] as i32), cos16(ang[p] as i32));
+            self.me(p).sk.nudge = if off { [0.0; 3] } else { [-sn * dist[p], 0.0, -cs * dist[p]] };
+        }
+    }
+
+    /// 0x2B8378: `p` skips the walls: with [64E312] 1 unless [64FBB0] 2, with [64FBD8], getting up from a wall (0xD on
+    /// 0xC4 / 0xC5), on 0x35 in 1, with [64FC00] 1 on a foe out of 0xA / 0xB or whose [64F100] is 1, or under test 0x14.
+    fn no_walls(&self, p: usize) -> bool {
+        let (s, foe) = (self.s(p), self.s(p ^ 1));
+        (self.f.e312 == 1 && s.fbb0 != 2)
+            || s.fbd8 == 1
+            || (s.state == 0xD && s.action.wrapping_sub(0xC4) < 2)
+            || (s.state == 1 && s.action == 0x35)
+            || (s.fc00 == 1 && (!(0xA..=0xB).contains(&foe.state) || foe.sc.f100 as i8 == 1))
+            || self.test(p, 0x14)
+    }
+
+    /// 0x2BCA68: the wall at body point `at` (x, z; 0x305E90). shortcut: stages 8 / 12's own (0x2BC970 / 0x2BC6D8) are
+    /// not ported.
+    fn wall_at(&self, g: &Ground, at: [f32; 3]) -> Wall {
+        g.wall(at[0], at[2])
+    }
+
+    /// 0x2BD690: the stages whose walls hold a thrown fighter: 13 and 42, 41 with [64FC28] 0x18.
+    fn stage_holds(&self, p: usize) -> bool {
+        match self.f.e2e0 {
+            0xD | 0x2A => true,
+            0x29 => self.s(p).fc28 == 0x18,
+            _ => false,
+        }
+    }
+
+    /// 0x2A0EC8: `p` stepping (2 / 3) within 0.6 ([64B4E0]) of the foe (0.25 once against a wall), the foe not getting
+    /// up (0x2C1658), [64FBB0] of the foe not 1, `p` not turned away (0x2C05E0): a wall a unit along its way (half
+    /// width 0x2000, mode 1) behind the foe pushes it back by what is left of 0.6.
+    fn backed(&mut self, p: usize, dist: &mut f32, ang: &mut u32, g: &Ground) {
+        let (me, foe) = (self.s(p), self.s(p ^ 1));
+        let (dx, dz) = (foe.pos[0] - me.pos[0], foe.pos[2] - me.pos[2]);
+        let d = (dx * dx + dz * dz).sqrt();
+        if !(d < 0.6) || !matches!(me.state, 2 | 3) || (me.sk.nudged != 0 && !(d < 0.25)) {
+            return;
+        }
+        if foe.fbb0 == 1 || self.foe_rising(p) || self.turned(p) {
+            return;
+        }
+        let w = g.ray((1.0, 0x2000, 0), foe.pos[0], foe.pos[2], self.yaw(p).wrapping_add(0x4000), 1);
+        if w.kind >= 8 {
+            (*ang, *dist) = (w.angle, 0.6 - d);
+            self.me(p).sk.nudged = 1;
+        }
+    }
+}

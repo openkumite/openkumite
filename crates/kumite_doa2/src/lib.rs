@@ -40,7 +40,7 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     input::facing(f, d, c);
     input::frame(f, d, c, pads);
     action::fight(f, d, c, g);
-    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 and 0x2949E8 are not ported yet
+    // shortcut: 0x29BDC0 ([64E4E1] 3), 0x2A1060 / 0x2A1930 are not ported yet
     // shortcut: of the motion task's prep 0x29A7F0 only the sound queues' reset (0x29B880) and the look targets
     // (0x295BB8); the replay's record (0x29B4C0) is not ported; port with replays
     script::reset_sounds(f);
@@ -61,6 +61,10 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     }
     for p in 0..2 {
         skeleton::frame(f, d, c, g, p);
+    }
+    // 0x29A744: not with [64E4E1] 3 nor [64E452]
+    if f.e4e1 != 3 {
+        action::walls(f, d, c, g);
     }
     for p in 0..2 {
         skeleton::shapes(f, d[p], p);

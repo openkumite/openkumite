@@ -954,11 +954,13 @@ pub fn contacts(f: &mut Fight) {
                 return None;
             }
             let (at, r) = (s.sk.hits[i], s.sk.hit_radius[i]);
-            (0..16).find(|&j| match (on, foe.sc.hp20[slot(foe, j)][0]) {
-                (1, 1) => touch_sphere(at, foe.sk.spheres[j], r + foe.sk.radius[j]),
-                (1, 3) => touch_capsule(foe.sk.capsules[j], at, foe.sk.cap_radius[j] + r),
-                _ => false,
-            }).map(|j| (i, j))
+            (0..16)
+                .find(|&j| match (on, foe.sc.hp20[slot(foe, j)][0]) {
+                    (1, 1) => touch_sphere(at, foe.sk.spheres[j], r + foe.sk.radius[j]),
+                    (1, 3) => touch_capsule(foe.sk.capsules[j], at, foe.sk.cap_radius[j] + r),
+                    _ => false,
+                })
+                .map(|j| (i, j))
         });
         if let Some((i, j)) = hit {
             let st = f.sides[p].state;

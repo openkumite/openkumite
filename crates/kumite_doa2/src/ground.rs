@@ -1,5 +1,7 @@
-//! A stage's ground: the height grid of its `sNN_dat.bin` (the pack's `stage_data/`, ok_doa2_converter's `grounds`).
+//! A stage's ground: the height grid of its `sNN_dat.bin` (the pack's `stage_data/`, ok_doa2_converter's `grounds`)
+//! and its walls (the edges 0x306090 / 0x307290 read).
 
+use crate::vmath::{atan2, cos16, div, sin16, tan16};
 use serde_json::Value;
 
 /// The ground 0x305668 / 0x3059A8 read ([650784..]: cell, base, min x / z, max x / z, rows [65079C], row length
@@ -15,6 +17,29 @@ pub struct Ground {
     rows: u32,
     row: u32,
     grid: Vec<u8>,
+    /// [6507AC] the walls' points (x, z), [6507B0] their edges
+    points: Vec<[f32; 2]>,
+    edges: Vec<Edge>,
+}
+
+/// A wall edge ([6507B0]: 8 bytes): its points, its angle (the way in, 0x3063A0), its kind (+6: below 8 and 0xFE not a
+/// wall).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edge {
+    pub a: u16,
+    pub b: u16,
+    pub angle: u16,
+    pub kind: u8,
+}
+
+/// What a wall query found: its kind (0 none), the way to it (u16 in a u32) and the distance (0x3063A0's angle /
+/// distance; 0x307290's out +0 / +4 / +8: the distance, the way, the way off the ray).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wall {
+    pub kind: u32,
+    pub angle: u32,
+    pub dist: f32,
+    pub off: u32,
 }
 
 impl Ground {
@@ -26,7 +51,27 @@ impl Ground {
             return Some(Ground { flat: f(flat)?, ..Default::default() });
         }
         let at = usize::try_from(g["grid"].as_u64()?).ok()?;
+        let f32at = |o: usize| Some(f32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?));
+        let u16at = |o: usize| Some(u16::from_le_bytes(data.get(o..o + 2)?.try_into().ok()?));
+        let n = g["edges"].as_u64().unwrap_or(0) as usize;
+        let (points, edges) = match (g["points"].as_u64(), g["edge_list"].as_u64()) {
+            (Some(p), Some(e)) => {
+                let (p, e) = (usize::try_from(p).ok()?, usize::try_from(e).ok()?);
+                let edges = (0..n)
+                    .map(|i| {
+                        let o = e + 8 * i;
+                        Some(Edge { a: u16at(o)?, b: u16at(o + 2)?, angle: u16at(o + 4)?, kind: *data.get(o + 6)? })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let last = edges.iter().map(|e| usize::from(e.a.max(e.b))).max();
+                let points = last.map_or(Some(Vec::new()), |m| (0..=m).map(|i| Some([f32at(p + 8 * i)?, f32at(p + 8 * i + 4)?])).collect())?;
+                (points, edges)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
         Some(Ground {
+            points,
+            edges,
             flat: 0.0,
             cell: f(&g["cell"])?,
             base: f(&g["base"])?,
@@ -59,6 +104,275 @@ impl Ground {
         let r = 2 * self.row as usize;
         let (iu, iv) = (1.0 - u, 1.0 - v);
         (iu * iv * h(0) + iu * v * h(2) + u * iv * h(r) + u * v * h(r + 2)) * f32::from_bits(0x3A80_0000) + self.base + 1.0
+    }
+
+    /// A wall edge's two points.
+    fn ends(&self, e: &Edge) -> ([f32; 2], [f32; 2]) {
+        let p = |i: u16| self.points.get(usize::from(i)).copied().unwrap_or_default();
+        (p(e.a), p(e.b))
+    }
+
+    /// 0x305E90: the wall at (`x`, `z`): off the grid or on a cell of attribute 8 or more the nearest wall edge's
+    /// (0x306090, mode 0), else (or none) the cell's attribute & 7; none without a grid.
+    pub fn wall(&self, x: f32, z: f32) -> Wall {
+        if self.grid.is_empty() {
+            return Wall::default();
+        }
+        let ([x0, z0], [x1, z1], cell) = (self.min, self.max, self.cell);
+        let attr = if x < x0 || x1 < x || z < z0 || z1 < z { 8 } else { u32::from(self.raw(((x - x0) / cell) as i32, ((z - z0) / cell) as i32) >> 12) };
+        if attr < 8 {
+            return Wall { kind: attr, ..Wall::default() };
+        }
+        let w = self.nearest(x, z, 0);
+        if w.kind != 0 {
+            w
+        } else {
+            Wall { kind: attr & 7, ..w }
+        }
+    }
+
+    /// Whether mode `mode` (0x306090 / 0x307290) takes edge kind `k`: 0 / 1 / 3 the walls (8.., not 0xFE), 2 those but
+    /// 8, 0xA, 0xC, 0xE, 0x10, 0x14, 0x16 and 0xFE.
+    fn takes(mode: u32, k: u8) -> bool {
+        match mode {
+            2 => k >= 9 && ![0xA, 0xC, 0xE, 0x10, 0x14, 0x16, 0xFE].contains(&k),
+            _ => k >= 8 && k != 0xFE,
+        }
+    }
+
+    /// 0x306090: the edge nearest (`x`, `z`) by 0x306258 (the higher kind on a tie) and its side (0x3063A0).
+    fn nearest(&self, x: f32, z: f32, mode: u32) -> Wall {
+        let mut best: Option<(f32, &Edge)> = None;
+        for e in self.edges.iter().filter(|e| Self::takes(mode, e.kind)) {
+            let d = self.metric(x, z, e);
+            best = match best {
+                Some((b, be)) if !(d < b) && !(b == d && be.kind < e.kind) => Some((b, be)),
+                _ => Some((d, e)),
+            };
+        }
+        best.map_or(Wall::default(), |(_, e)| self.side(x, z, mode, e))
+    }
+
+    /// 0x306258: how near (`x`, `z`) is edge `e`: before a or past b the squared distance to that end (a hair,
+    /// [64B8F8] / [64B8FC] 0.0001, by how far past), else the squared distance to the line.
+    fn metric(&self, x: f32, z: f32, e: &Edge) -> f32 {
+        let (a, b) = self.ends(e);
+        let (dx, dz) = (x - a[0], z - a[1]);
+        let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+        let t = dz * ez + dx * ex;
+        if t <= 0.0 {
+            return (dz * dz + dx * dx) - t * 0.0001;
+        }
+        let (bx, bz) = (x - b[0], z - b[1]);
+        let u = bz * ez + bx * ex;
+        if 0.0 <= u {
+            return (bz * bz + bx * bx) + u * 0.0001;
+        }
+        let w = atan2(ex, ez).into();
+        let d = -sin16(w) * bz + cos16(w) * bx;
+        d * d
+    }
+
+    /// 0x3063A0: (`x`, `z`) against edge `e`: on its inner side (its angle's way; mode < 2 only), the way and distance
+    /// to the nearest point of it (an end, or the line along its normal); modes 2 / 3 an end behind the line turns
+    /// round with the distance negative.
+    fn side(&self, x: f32, z: f32, mode: u32, e: &Edge) -> Wall {
+        let (a, b) = self.ends(e);
+        let (dx, dz, ex, ez) = (x - a[0], z - a[1], b[0] - a[0], b[1] - a[1]);
+        let (mut s, mut c) = (sin16(e.angle.into()), cos16(e.angle.into()));
+        if mode != 0 {
+            (c, s) = (-c, -s);
+        }
+        let (nx, nz) = if ex * c + -ez * s < 0.0 { (ez, -ex) } else { (-ez, ex) };
+        if mode < 2 && dz * nz + dx * nx <= 0.0 {
+            return Wall::default();
+        }
+        let end = |px: f32, pz: f32| {
+            let mut w = Wall { kind: e.kind.into(), angle: atan2(px, pz).into(), dist: (pz * pz + px * px).sqrt(), off: 0 };
+            if mode >= 2 && pz * nz + px * nx <= 0.0 {
+                (w.angle, w.dist) = (w.angle.wrapping_sub(0x8000) & 0xFFFF, -w.dist);
+            }
+            w
+        };
+        if dz * ez + dx * ex <= 0.0 {
+            return end(dx, dz);
+        }
+        let (bx, bz) = (x - b[0], z - b[1]);
+        if 0.0 <= bz * ez + bx * ex {
+            return end(bx, bz);
+        }
+        // (from b: the game keeps b's offsets by then)
+        let way: u32 = atan2(nx, nz).into();
+        Wall { kind: e.kind.into(), angle: way, dist: cos16(way as i32) * bz + sin16(way as i32) * bx, off: 0 }
+    }
+
+    /// 0x307290: the wall a reach from (`x`, `z`) at way `angle` meets (`q`: the reach, the half width of its way
+    /// (0x7FFF and over: any), the half width of a cone; 0x3077C0 per edge), mode 0 the nearest, 1 / 3 the one most
+    /// along the way, 2 the one least off it (3: the kinds 0x2BBDC0 takes); modes below 3 only when no other edge
+    /// crosses the way to it first (0x3070F8, 0.001 [64B904] short of it). shortcut: mode 3 (0x2BBDC0) not ported.
+    pub fn ray(&self, q: (f32, i32, i32), x: f32, z: f32, angle: u32, mode: u32) -> Wall {
+        if self.points.is_empty() || self.edges.is_empty() || q.0 <= 0.0 || q.1 < 0 || q.2 < 0 || mode >= 3 {
+            return Wall::default();
+        }
+        let off = |w: u32| (((w.wrapping_sub(angle).wrapping_add(0x8000) & 0xFFFF) as i32 - 0x8000) as f32).abs();
+        let off2 = |w: u32| ((((w.wrapping_add(0x8000)) & 0xFFFF) as i32 - 0x8000) as f32).abs();
+        let mut best: Option<(Wall, &Edge)> = None;
+        for e in self.edges.iter().filter(|e| Self::takes(0, e.kind)) {
+            let Some(w) = self.reach(q, x, z, angle, mode, e) else { continue };
+            let take = match &best {
+                None => true,
+                Some((b, _)) => match mode {
+                    0 => w.dist < b.dist,
+                    1 => off(w.angle) < off(b.angle),
+                    _ => off2(w.off) < off2(b.off),
+                },
+            };
+            if take {
+                best = Some((w, e));
+            }
+        }
+        let Some((w, be)) = best else { return Wall::default() };
+        let mut near = (w.dist - 0.001, be);
+        for e in self.edges.iter().filter(|e| Self::takes(0, e.kind)) {
+            if let Some(d) = self.cross(x, z, w.angle, e) {
+                if 0.0 < d && d < near.0 {
+                    near = (d, e);
+                }
+            }
+        }
+        if !std::ptr::eq(near.1, be) {
+            return Wall::default();
+        }
+        Wall { kind: be.kind.into(), angle: w.angle & 0xFFFF, ..w }
+    }
+
+    /// 0x3077C0: the nearest point of edge `e` (from its inner side, within the reach `q.0`) inside the way's half width
+    /// `q.1` and the cone `q.2` from (`x`, `z`) at `angle`; mode 1 the point most along the way. None when out of reach.
+    fn reach(&self, q: (f32, i32, i32), x: f32, z: f32, angle: u32, mode: u32, e: &Edge) -> Option<Wall> {
+        let (a, b) = self.ends(e);
+        let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+        let mut way = u32::from(atan2(ex, ez));
+        let len = (ex * ex + ez * ez).sqrt();
+        let (mut hi, mut lo) = (len, 0.0f32);
+        if (way.wrapping_sub(e.angle.into()) & 0xFFFF) > 0x7FFF {
+            (lo, way, hi) = (-len, way.wrapping_sub(0x8000) & 0xFFFF, 0.0);
+        }
+        let (c, s) = (cos16(way as i32), sin16(way as i32));
+        let (px, pz) = (x - a[0], z - a[1]);
+        let d = -s * pz + c * px;
+        if d <= 0.0 || q.0 < d {
+            return None;
+        }
+        let t = c * pz + s * px;
+        let d2 = d * d;
+        let h = (q.0 * q.0 - d2).sqrt();
+        (hi, lo) = (hi - t, lo - t);
+        if h < hi {
+            hi = h;
+        }
+        if lo < -h {
+            lo = -h;
+        }
+        if hi < lo {
+            return None;
+        }
+        if q.2 < 0x4000 {
+            let k = tan16(q.2) * d;
+            if k < hi {
+                hi = k;
+            }
+            if lo < -k {
+                lo = -k;
+            }
+            if hi < lo {
+                return None;
+            }
+        }
+        // a second interval [gap.0, gap.1] when the way's width leaves a hole in the middle
+        let mut gap = None;
+        if q.1 <= 0x7FFF {
+            let rel = angle.wrapping_sub(way) & 0xFFFF;
+            let (plus, minus) = ((rel.wrapping_add(q.1 as u32)) & 0xFFFF, rel.wrapping_sub(q.1 as u32) & 0xFFFF);
+            if rel > 0x8000 {
+                if plus > 0x8000 {
+                    let k = tan16(plus as i32 + 0x4000) * d;
+                    if k < hi {
+                        hi = k;
+                    }
+                }
+                if minus > 0x8000 {
+                    let k = tan16(minus as i32 + 0x4000) * d;
+                    if lo < k {
+                        lo = k;
+                    }
+                }
+                if hi < lo {
+                    return None;
+                }
+            } else {
+                let (mut ka, mut kb) = (0.0, 0.0);
+                let a_in = plus <= 0x8000 || {
+                    ka = tan16(plus as i32 - 0x4000) * d;
+                    ka < lo
+                };
+                let b_in = minus <= 0x8000 || {
+                    kb = tan16(minus as i32 - 0x4000) * d;
+                    hi < kb
+                };
+                match (a_in, b_in) {
+                    (true, true) => return None,
+                    (false, false) => gap = Some((ka, kb)),
+                    (false, true) => hi = ka,
+                    (true, false) => lo = kb,
+                }
+            }
+        }
+        let at = if mode == 1 {
+            let rel = angle.wrapping_sub(way) & 0xFFFF;
+            if rel > 0x8000 {
+                let k = tan16(rel as i32 - 0x4000) * d;
+                match gap {
+                    Some((g0, _)) if lo <= k && k <= g0 => k,
+                    Some((_, g1)) if g1 <= k && k <= hi => k,
+                    Some((g0, g1)) if g0 < k && k < g1 => {
+                        if k - g0 < g1 - k {
+                            g0
+                        } else {
+                            g1
+                        }
+                    }
+                    None if lo <= k && k <= hi => k,
+                    _ if k < lo => lo,
+                    _ => hi,
+                }
+            } else if rel < 0x4000 {
+                hi
+            } else {
+                lo
+            }
+        } else if lo <= 0.0 && 0.0 <= hi {
+            0.0
+        } else if lo.abs() < hi.abs() {
+            lo
+        } else {
+            hi
+        };
+        let off: u32 = atan2(at, d).into();
+        Some(Wall { kind: e.kind.into(), dist: (d2 + at * at).sqrt(), angle: off.wrapping_add(way.wrapping_sub(0x4000)), off })
+    }
+
+    /// 0x3070F8: where the way at `angle` from (`x`, `z`) crosses edge `e` (its ends on both sides of it): the distance
+    /// along it; None when it does not.
+    fn cross(&self, x: f32, z: f32, angle: u32, e: &Edge) -> Option<f32> {
+        let (a, b) = self.ends(e);
+        let (ax, az, bx, bz) = (a[0] - x, a[1] - z, b[0] - x, b[1] - z);
+        let (c, s) = (cos16(angle as i32), sin16(angle as i32));
+        let (sa, sb) = (-s * az + c * ax, -s * bz + c * bx);
+        if (0.0 <= sa) == (0.0 <= sb) {
+            return None;
+        }
+        let (ta, tb) = (c * az + s * ax, c * bz + s * bx);
+        Some(div(ta * sb - tb * sa, sb - sa))
     }
 
     /// The grid's raw u16 at row `i`, column `j` (past the grid's bytes 0).
@@ -125,5 +439,22 @@ mod tests {
         // at the grid's edge the cell's own slopes (the corners 1.5, 2.5, 3.5, 1.5); flat and off the grid straight up
         assert_eq!(g.normal(0.0, 0.0), [-2.0, 1.0, -1.0]);
         assert_eq!((flat.normal(3.0, 4.0), g.normal(-1.0, 0.0)), ([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn a_wall_is_found_from_its_inner_side_and_along_a_way() {
+        // a 1 x 1 grid at the origin, one wall (kind 8, way in 0) from (-1, 1) to (1, 1)
+        let mut data = vec![0u8; 2];
+        data.extend([-1.0f32, 1.0, 1.0, 1.0].iter().flat_map(|v| v.to_le_bytes()));
+        data.extend([0u16, 1, 0].iter().flat_map(|v| v.to_le_bytes()).chain([8, 0]));
+        let j = serde_json::json!({"cell": 0.1, "base": 0.0, "min": [0.0, 0.0], "max": [0.1, 0.1], "rows": 1, "row": 1, "grid": 0,
+            "edges": 1, "points": 2, "edge_list": 18});
+        let g = Ground::new(&j, &data).unwrap();
+        assert_eq!(g.wall(0.0, 1.5), Wall { kind: 8, angle: 0, dist: 0.5, off: 0 });
+        // on the grid its attribute; off it but behind the wall none
+        assert_eq!((g.wall(0.05, 0.05).kind, g.wall(0.0, 0.5).kind), (0, 0));
+        assert_eq!(g.ray((1.0, 0x2000, 0), 0.0, 0.5, 0, 1), Wall { kind: 8, angle: 0, dist: 0.5, off: 0 });
+        // out of reach, or the way turned off it
+        assert_eq!((g.ray((0.4, 0x2000, 0), 0.0, 0.5, 0, 1).kind, g.ray((1.0, 0x2000, 0), 0.0, 0.5, 0x8000, 1).kind), (0, 0));
     }
 }

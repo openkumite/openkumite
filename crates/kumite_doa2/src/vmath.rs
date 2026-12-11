@@ -56,6 +56,24 @@ pub fn sin16(a: i32) -> f32 {
     }
 }
 
+/// 0x28D160: tan of an angle (folded to [-pi/2, pi/2]): the sine's series over the VRSQRT of 1 - its square.
+pub fn tan16(a: i32) -> f32 {
+    let mut a = a & 0xFFFF;
+    if a & 0xC000 != 0 && a & 0xC000 != 0xC000 {
+        a ^= 0x8000;
+    }
+    let neg = a & 0x8000 != 0;
+    let a = if neg { a.wrapping_neg() } else { a } as i16;
+    let s = series(f32::from(a) * f32::from_bits(0x38C9_0FDB));
+    let r = f64::from(1.0 - s * s).abs().sqrt();
+    let t = if r != 0.0 { (f64::from(s) / r) as f32 } else { f32::MAX };
+    if neg {
+        -t
+    } else {
+        t
+    }
+}
+
 /// 0x28D068: cos of an angle.
 pub fn cos16(a: i32) -> f32 {
     let a = a & 0xFFFF;
@@ -230,5 +248,9 @@ mod tests {
         }
         assert_eq!((atan2(1.0, 1.0), atan2(0.0, -1.0), atan2(-1.0, 0.0), atan2(0.0, 0.0)), (0x2000, 0x8000, 0xC000, 0));
         assert!((sin16(0x4000) - 1.0).abs() < 1e-6 && cos16(0x8000) < -0.99999);
+        for a in [0x1000, 0x2000, 0x3000, 0x9000, 0xF000, -0x2000] {
+            let r = f64::from(a as i16) * std::f64::consts::TAU / 65536.0;
+            assert!((f64::from(tan16(a)) - r.tan()).abs() < 1e-4, "{a:x}");
+        }
     }
 }

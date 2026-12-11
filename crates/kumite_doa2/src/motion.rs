@@ -707,7 +707,11 @@ pub fn hurt_parts(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
             8 | 9 => {
                 let ac = Ac { f: &mut *f, d, c };
                 let (ret, to) = c.fight.move_ends.get(usize::from(ac.end_index(p))).copied().unwrap_or_default();
-                if ret == 0 && (to == 0 || to == 0xA) { 8 } else { 4 }
+                if ret == 0 && (to == 0 || to == 0xA) {
+                    8
+                } else {
+                    4
+                }
             }
             0xC => 3,
             0xE if s.b4b == 0 => 1,

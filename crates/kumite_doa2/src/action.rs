@@ -10,6 +10,7 @@ use crate::vmath::{atan2, cos16, sin16};
 
 mod hits;
 mod push;
+mod walls;
 
 pub(crate) struct Ac<'a> {
     pub(crate) f: &'a mut Fight,
@@ -767,6 +768,11 @@ impl Ac<'_> {
             (m.fb28, m.fb38, m.fb40, m.fb48, m.fb30) = (1, m.health, 0x28, 0xFF, 0);
         }
     }
+}
+
+/// 0x2949E8: the walls (crate::action::walls).
+pub fn walls(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    Ac { f, d, c }.walls(g);
 }
 
 /// 0x2A1188: the push between the fighters (crate::action::push).

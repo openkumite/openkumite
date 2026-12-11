@@ -351,6 +351,13 @@ pub struct Side {
     pub kept: [f32; 3],
     pub moved: [f32; 2],
     pub f468: u32,
+    /// the walls' (crate::action::walls): [64F0E8 + 4p] the wall's kind, [64F0F0 + 4p] its way - 0x4000, [64FBC8 + p],
+    /// [64FC88 + 4p] the stage object near (-1 none), [64FC28 + p]
+    pub f0e8: u32,
+    pub f0f0: u32,
+    pub fbc8: u8,
+    pub fc88: i32,
+    pub fc28: u8,
 }
 
 /// The reaction a hit or a throw sets up for a player (0x5AE670 + 0x68 side, laid out as the player struct; 0x2CE480):
@@ -486,6 +493,8 @@ pub struct Fight {
     pub e314: f32,
     pub f508: f32,
     pub f500: [f32; 2],
+    /// the walls': s8 [64F0E2] (both players' [64F0E0] when they are pushed together)
+    pub f0e2: i8,
 }
 
 impl Fight {
