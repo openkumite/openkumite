@@ -394,22 +394,28 @@ impl T4Fight {
                         b.melee.actors[a] = f.fight.p[k].clone();
                     }
                 }
-                if n == t("result_text") {
-                    let res = self.ui["banners"]["result"].clone();
-                    match w {
-                        None => {
-                            self.banner("result", "DRAW".into(), res["palette_draw"].as_u64(), None);
-                            self.se(0xD2);
-                        }
-                        Some(w) => {
-                            // (the winners' short names, the roster's: one a line; the match's end as Tekken 3's brawl: YOU
-                            // WIN / YOU LOSE when one team has players, else two on two the team's number)
-                            let humans: Vec<usize> = (0..teams).filter(|&t| b.members(t).any(|a| b.cpus[a].is_none())).collect();
-                            let short = |a: usize| b.own(self, a).roster.map(|r| self.ui["roster"][r]["short"].as_str().unwrap_or("").to_string());
-                            let (names, word) = match (won, &humans[..]) {
-                                (Some(_), &[h]) => (vec!["YOU".to_string()], if h == w { "WIN" } else { "LOSE" }),
-                                (Some(_), _) if teams == 2 => (vec![format!("TEAM {}", w + 1)], "WINS"),
-                                _ => (b.members(w).filter_map(short).collect(), "WINS"),
+                let res = self.ui["banners"]["result"].clone();
+                match w {
+                    None if n == t("result_text") => {
+                        self.banner("result", "DRAW".into(), res["palette_draw"].as_u64(), None);
+                        self.se(0xD2);
+                    }
+                    None => {}
+                    Some(w) => {
+                        // (the winners' roster rows; the match's end as Tekken 3's brawl: YOU WIN / YOU LOSE when one team
+                        // has players, else two on two the team's number)
+                        let humans: Vec<usize> = (0..teams).filter(|&t| b.members(t).any(|a| b.cpus[a].is_none())).collect();
+                        let you = match (won, &humans[..]) {
+                            (Some(_), &[h]) => Some(h == w),
+                            _ => None,
+                        };
+                        let rows: Vec<Value> = b.members(w).filter_map(|a| b.own(self, a).roster).map(|r| self.ui["roster"][r].clone()).collect();
+                        if n == t("result_text") {
+                            // (the winners' short names: one a line)
+                            let (names, word) = match you {
+                                Some(win) => (vec!["YOU".to_string()], if win { "WIN" } else { "LOSE" }),
+                                None if won.is_some() && teams == 2 => (vec![format!("TEAM {}", w + 1)], "WINS"),
+                                None => (rows.iter().map(|r| r["short"].as_str().unwrap_or("").to_string()).collect(), "WINS"),
                             };
                             let (y, pal) = (self.ui["banners"]["wins"]["y"].clone(), res["palette_win"].as_u64());
                             let first = y[0].as_f64().unwrap_or(194.0);
@@ -418,7 +424,25 @@ impl T4Fight {
                                 self.banner("wins", name.clone(), pal, Some(first + step * i as f64 - step * (names.len() as f64 - 1.0)));
                             }
                             self.banner("wins", word.into(), pal, y[1].as_f64());
-                            self.se(0xC8);
+                        }
+                        // (the announcer as VS's 0x1BBAB8: YOU WIN / YOU LOSE SE 0xC6 / 0xC7; else each winner's name voice
+                        // after the one before, its row's frames to the next, then "wins" SE 0xC8. The disc's announcer
+                        // bank has no team call, so two on two names the team's two, as its banner)
+                        match you {
+                            Some(win) if n == t("result_text") => self.se(if win { 0xC6 } else { 0xC7 }),
+                            Some(_) => {}
+                            None => {
+                                let mut at = t("result_text");
+                                for r in &rows {
+                                    if n == at {
+                                        r["voice"].as_u64().into_iter().for_each(|v| self.say(v));
+                                    }
+                                    at += r["wins_delay"].as_u64().unwrap_or(0) as u32;
+                                }
+                                if n == at {
+                                    self.se(0xC8);
+                                }
+                            }
                         }
                     }
                 }
@@ -574,6 +598,65 @@ mod tests {
             let mut wins = vec![0; 4];
             wins[w] = 1;
             assert_eq!(f.brawl.as_ref().unwrap().wins, wins);
+        }
+    }
+
+    /// `OK_T4_PACK`: the match's result calls as VS's: each for themselves the winner's name voice on the result's line,
+    /// "wins" (SE 0xC8) its row's frames later; two on two the team's two names one after the other, then "wins"; one
+    /// team of players YOU WIN / YOU LOSE (SE 0xC6 / 0xC7), no name.
+    #[test]
+    fn result_calls_the_winners_names() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let cpu = Some(Level { mode: 2, difficulty: 2, stage: 0 });
+        for (teams, cpus, w) in [(vec![0, 1, 2, 3], [cpu; 4], 2), (vec![0, 0, 1, 1], [cpu; 4], 1), (vec![0, 1, 2, 3], [None, cpu, cpu, cpu], 0), (vec![0, 1, 2, 3], [None, cpu, cpu, cpu], 3)] {
+            let mut f = T4Fight::load(&root, [0, 2], [1, 1], None, Arc::default()).unwrap();
+            let mates = T4Fight::load(&root, [1, 3], [1, 1], None, Arc::default()).unwrap();
+            f.rounds_to_win = 1;
+            f.brawl(mates, teams.clone(), cpus);
+            for _ in 0..600 {
+                if f.phase == Phase::Fight {
+                    break;
+                }
+                f.step_brawl([Pad::default(); 4]);
+            }
+            let b = f.brawl.as_mut().unwrap();
+            for (a, x) in b.melee.actors.iter_mut().enumerate() {
+                if teams[a] != w {
+                    x.health = 0;
+                }
+            }
+            let b = f.brawl.as_ref().unwrap();
+            let rows: Vec<Value> = b.members(w).map(|a| f.ui["roster"][b.own(&f, a).roster.unwrap()].clone()).collect();
+            let ui = f.ui.clone();
+            let iop = |v: &Value| ui["voices"]["iop"][v.as_u64().unwrap() as usize].as_str().unwrap().to_string();
+            let se = |id: &str| ui["voices"]["se"][id]["file"].as_str().unwrap().to_string();
+            let t = |k: &str| ui["timeline"][k].as_u64().unwrap() as usize;
+            let mut expected = Vec::new();
+            // (the step drawing the result's line: the one after match_won's)
+            let mut at = t("replay") + t("result_text") + 1;
+            match cpus[0] {
+                None => expected.push((at, se(if w == 0 { "0xc6" } else { "0xc7" }))),
+                Some(_) => {
+                    for r in &rows {
+                        expected.push((at, iop(&r["voice"])));
+                        at += r["wins_delay"].as_u64().unwrap() as usize;
+                    }
+                    expected.push((at, se("0xc8")));
+                }
+            }
+            let mut calls = Vec::new();
+            for i in 0..60 * 10 {
+                f.sounds.clear();
+                f.step_brawl([Pad::default(); 4]);
+                // (the announcer from the result on: the K.O.'s calls before it)
+                let said = f.sounds.iter().filter_map(|s| s.file.strip_prefix(&f.root).ok()).map(|s| s.to_string_lossy().into_owned());
+                calls.extend(said.filter(|s| i >= t("replay") && s.contains("announcer")).map(|s| (i, s)));
+            }
+            assert_eq!(calls, expected, "teams {teams:?}, players {:?}, winner {w}", cpus.map(|c| c.is_none()));
         }
     }
 

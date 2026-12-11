@@ -2613,7 +2613,8 @@ impl App {
         }
         // a fight's pause or practice menu: the music quieter (one call a step: the fade goes on after it)
         let ducked = self.game_paused() && self.bowl.is_none();
-        let fighting = self.fight.is_some() || self.tag.is_some();
+        // (Tekken 4's fight too: its announcer's and fighters' voices were keyed off a step after they started)
+        let fighting = self.fight.is_some() || self.tag.is_some() || self.t4.is_some();
         // Tekken Bowl's game over with nobody among TOP 5 BOWLERS: the music out over 240 frames (0x3F1764)
         let faded = self.bowl.as_ref().is_some_and(|b| b.top.as_ref().is_some_and(|(_, placed)| placed.iter().all(Option::is_none)));
         // Tekken 3's match call fades the music out over 180 frames (0x8003E060 -> 0x8006B6C8), YOU LOSE's only where
