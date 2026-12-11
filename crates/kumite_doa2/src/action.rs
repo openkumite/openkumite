@@ -1184,7 +1184,7 @@ fn reset(f: &mut Fight) {
         (s.faa8, s.b50, s.b3d, s.b64, s.x750, s.x2eb8, s.fab0, s.fab8, s.x2ec8, s.x2ed0, s.x2ed8, s.x2ee0) = (0, 0, 0, 0, [0.0; 3], 0, 0, 0, 0, 0, 0, 0);
         (s.fb80, s.fb88, s.fb90, s.fb98, s.fba0, s.fba8, s.fbb0, s.fbb8, s.fbc8, s.fbd0, s.fbd8, s.fbe0, s.fbe8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         (s.fc88, s.fbf0, s.fbf8, s.fc00, s.fc08, s.fc10, s.fc18, s.fc28, s.fc40, s.fc50, s.fc58, s.fc60, s.fc68) = (-1, 0, foe, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0);
-        (s.fc78, s.fc90, s.fca0, s.fca8, s.sc.fcb0, s.fcc0, s.fcc8, s.fcd0, s.fcd8, s.fce0, s.fce8) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        (s.fc78, s.fc90, s.fca0, s.fca8, s.sc.fcb0, s.fcc0, s.fcc8, s.fcd0, s.fcd8, s.fce0, s.fce8, s.fc20) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0);
         s.hit = Hit { b14: s.b14, action: s.action, next: s.next, b32: s.b32, state: s.state, b36: s.b36, b3a: s.b3a, b3c: s.b3c, b45: s.b45, b46: s.b46, b4b: s.b4b };
         s.was = Was { b34: s.b34, b3b: s.b3b, b46: s.b46, b4b: s.b4b, state: s.state, action: s.action, b14: s.b14, b1c: s.b1c, b2c: s.b2c, b64: s.b64 };
         s.was2 = s.was;
