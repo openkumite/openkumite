@@ -237,6 +237,26 @@ fn stage_38_runs_as_the_game() {
     run(&mut f, "t38", 1);
 }
 
+/// Stages 2, 8 and 20 (their tasks' rands, camera::stage_task): t2 / t8 / t20 (doa2draw scratch p3: from the fight's
+/// start vs2.bin / vs8.bin / vs20.bin, boot.json's menus with the stage poked, then light/p1.txt and p2.txt; 600 frames)
+/// hash as the game's fields.
+#[test]
+fn stages_run_as_the_game() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    for (name, text) in [("t2", include_str!("frame_vs2.json")), ("t8", include_str!("frame_vs8.json")), ("t20", include_str!("frame_vs20.json"))] {
+        let fx: Value = serde_json::from_str(text).unwrap();
+        let mut ram = fields::Ram(Default::default());
+        ram.put(&fx["ram"]);
+        let s = setup(&root, &ram);
+        let mut f = fields::all(&ram, s.3);
+        for (k, (p, h)) in fx[name]["pads"].as_array().unwrap().iter().zip(fx[name]["hashes"].as_array().unwrap()).enumerate() {
+            step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
+            assert_eq!(hash(&f), h.as_str().unwrap(), "{name} frame {}: not the game's", k + 1);
+        }
+    }
+}
+
 /// Stage 38's drawing (kumite_doa2::stage::thirty_eight) on t38's frames 1, 90 and 175 (the intro smoke, bolts, the
 /// flash and their mirror images) is the game's 0x360790 draws (ee `--dump` draws3d from vs38.bin, the water's
 /// ripples 90..99 and splashes 137..152 left out): the same chunks, each within 0.002 of a matrix of the game's (0.008

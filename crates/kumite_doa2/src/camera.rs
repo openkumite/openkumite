@@ -469,6 +469,34 @@ pub fn frame(f: &mut Fight, c: &Common, g: &Ground) {
 pub fn stage_task(f: &mut Fight, g: &Ground) {
     match f.e2e0 {
         9 => nine(f),
+        // 0x3151D0 (the draws while [65301A] < 0x1E): 0x317CA0's eight floats (unless paused), then while it is < 0x14
+        // 0x317758's two floats (with [64E4DF]) 8 times, 4 more when the target is above 3.0. shortcut: [65301A] (0x46
+        // on 0x3160D8's event for a 0x675BE0 record, 0x31612C) taken as 0; port it when a trace reaches that event
+        2 => {
+            if f.e452 == 0 {
+                (0..8).for_each(|_| _ = f.rng_f());
+            }
+            if f.e4df != 0 {
+                let n = if 3.0 < f.cam.e490[1] { 12 } else { 8 };
+                (0..2 * n).for_each(|_| _ = f.rng_f());
+            }
+        }
+        // 0x33B648: 0x33DB70's float, then (unless paused) a rand when [65329C] turns over (0x33BA08)
+        20 => {
+            f.rng_f();
+            if f.e452 == 0 {
+                f.x329c = f.x329c.wrapping_add(0x400);
+                if f.x329c == 0 {
+                    f.rand();
+                }
+            }
+        }
+        // 0x321FC8's 0x323CF8 (with [64E4DF], even paused): two floats for its draws. shortcut: its skip in replays
+        // ([64EF60], [64E35B] 0x4A, [64EE2C] 0xFB..0x171) is not ported
+        8 if f.e4df != 0 => {
+            f.rng_f();
+            f.rng_f();
+        }
         38 => thirty_eight(f, g),
         _ => {}
     }
