@@ -114,10 +114,10 @@ fn our_frames_are_the_games() {
 fn our_frames_are_the_fixtures() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
-    // the fixture in files under 200 KB each: the RAM, f21, f31; g41; m2; t
+    // the fixture in files under 200 KB each: the RAM, f21, f31; g41; m2 (two); t
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
     fx["g41"] = serde_json::from_str::<Value>(include_str!("frame_vs_g41.json")).unwrap()["g41"].take();
-    fx["m2"] = serde_json::from_str::<Value>(include_str!("frame_vs_m2.json")).unwrap()["m2"].take();
+    fx["m2"] = fields::m2();
     fx["t"] = serde_json::from_str::<Value>(include_str!("frame_vs_t.json")).unwrap()["t"].take();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
@@ -180,9 +180,10 @@ fn a_match_starts_from_its_choices() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
-    for (name, text) in [("boot", include_str!("frame_vs_boot.json")), ("g41", include_str!("frame_vs_g41.json")), ("m2", include_str!("frame_vs_m2.json")), ("t", include_str!("frame_vs_t.json"))] {
+    for (name, text) in [("boot", include_str!("frame_vs_boot.json")), ("g41", include_str!("frame_vs_g41.json")), ("t", include_str!("frame_vs_t.json"))] {
         fx[name] = serde_json::from_str::<Value>(text).unwrap()[name].take();
     }
+    fx["m2"] = fields::m2();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);

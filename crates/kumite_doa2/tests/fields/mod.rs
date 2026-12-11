@@ -895,3 +895,12 @@ pub fn at(r: &Ram, ptr: u32) -> At {
     best.1
 }
 
+/// m2's fixture, in two files under 200 KB (its frames to 2500, then the rest).
+pub fn m2() -> Value {
+    let [mut a, mut b] = [include_str!("../frame_vs_m2.json"), include_str!("../frame_vs_m2b.json")].map(|t| serde_json::from_str::<Value>(t).unwrap()["m2"].take());
+    for k in ["pads", "hashes"] {
+        let rest = std::mem::take(b[k].as_array_mut().unwrap());
+        a[k].as_array_mut().unwrap().extend(rest);
+    }
+    a
+}

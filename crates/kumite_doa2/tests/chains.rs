@@ -46,7 +46,7 @@ fn our_chains_are_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
     let mut fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
-    fx["m2"] = serde_json::from_str::<Value>(include_str!("frame_vs_m2.json")).unwrap()["m2"].take();
+    fx["m2"] = fields::m2();
     let mut ram = fields::Ram(Default::default());
     ram.put(&fx["ram"]);
     let s = setup(&root, &ram);
