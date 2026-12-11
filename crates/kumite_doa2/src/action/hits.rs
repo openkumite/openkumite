@@ -149,7 +149,7 @@ impl Ac<'_> {
         let m = self.me(p);
         (m.faa8, m.fc50, m.fae0) = (a, 0xFF, at);
         let d = self.bin(p);
-        let row = d.attack_downs.get(usize::from(at)).copied().unwrap_or(0);
+        let row = d.b4.get(usize::from(at)).map_or(0, |r| r[0x1C]);
         let r = d.b5.get(usize::from(row) * 8 + k).copied().unwrap_or(0);
         let thrown = r >= 0x25D;
         let m = self.me(v);
@@ -1668,7 +1668,7 @@ impl Ac<'_> {
 
     /// 0x2A0328: the floor under `p`: [64F490] on a raised part (+0x4C, [64FBB0] by [64E312], [64FBD8]), else the
     /// ground's height at its place (0x305668).
-    fn floor(&self, p: usize, g: &Ground) -> f32 {
+    pub(super) fn floor(&self, p: usize, g: &Ground) -> f32 {
         let s = self.s(p);
         let raised = s.b4c == 0 && ((self.f.e312 == 0 && s.fbb0 == 1) || (self.f.e312 == 1 && s.fbb0 != 2));
         if raised || s.fbd8 == 1 {

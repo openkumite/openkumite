@@ -28,8 +28,9 @@ pub struct Fighter {
     pub attacks: Vec<Attack>,
     /// per attack index byte 1 of its bin [4] record (1: an action of state 0xE turns to the camera's way)
     pub attack_turns: Vec<u8>,
-    /// per attack index byte 0x1C of its bin [4] record: its row of `b5` (0x2CD3C8)
-    pub attack_downs: Vec<u8>,
+    /// per attack index its bin [4] record (0x2CA978: byte 8, u16 +0x18 / +0x1A the follow-ups; byte 0x1C the row of
+    /// `b5`, 0x2CD3C8)
+    pub b4: Vec<[u8; 32]>,
     /// bin [5] as u16s: per row the 8 reactions of a fighter hit on the ground (0x2CD3C8)
     pub b5: Vec<u16>,
     /// the 16-byte records of the actions below 0x1E and from 0x25D (bin [8], index action - 0x23F; 0x2C0490)
@@ -135,7 +136,7 @@ impl Fighter {
             actions: v["actions"].as_array()?.iter().map(|r| u16s(r)?.try_into().ok()).collect::<Option<_>>()?,
             attacks: v["attacks"].as_array()?.iter().map(Attack::from_json).collect::<Option<_>>()?,
             attack_turns: bytes(&v["attack_turns"])?,
-            attack_downs: bytes(&v["attack_downs"])?,
+            b4: v["b4"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             actions_b: v["actions_b"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             throws: v["throws"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,
             holds: v["holds"].as_array()?.iter().map(|r| bytes(r)?.try_into().ok()).collect::<Option<_>>()?,

@@ -6,6 +6,7 @@
 
 use crate::chooser::{Common, Fighter};
 use crate::commands::{Fight, Hit, Side, Was, NONE};
+use crate::ground::Ground;
 use crate::vmath::{atan2, cos16, sin16};
 
 mod hits;
@@ -19,7 +20,7 @@ pub(crate) struct Ac<'a> {
 }
 
 /// 0x2C8BB0: a frame of both players' state machines (fighter tables `d` by bin slot, = side in a 1v1).
-pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
     let mut a = Ac { f, d, c };
     a.f.x2eb2 = 0;
     // shortcut: 0x2C4078 (tag-ins, [64FC00] 1 / 2) and 0x2BFCA8 (0x2BA150 turning both around a hold's middle) are
@@ -48,8 +49,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
             12 => a.down(p),
             4 | 6 | 10 | 11 => a.throws(p),
             7 => a.guard(p),
-            // shortcut: 14 (0x2CA978) is not ported
-            14 => {}
+            14 => a.ground_attack(p, g),
             _ => a.other(p),
         }
         if a.f.x2eb2 == 1 {
@@ -518,6 +518,44 @@ impl Ac<'_> {
             self.me(p).b14 = if p == 0 { cam } else { cam.wrapping_sub(0x8000) & 0xFFFF };
         }
     }
+    /// 0x2CA978 (state 0xE: attacks on the ground and onto it): a queued action of state 0xE taken at +0x3B 2 (not on
+    /// a foe in state 0xF); at the move's end (+0x3B 1, or +0x42 3) its attack's bin [4] follow-up: +0x18 onto a foe
+    /// in state 0xF unless byte 8 is 1 ([64FCA0] 1), else +0x1A; none: the move ends (0x2CE1C8). Running with byte 8
+    /// 1 onto a foe in state 0xF at +0x42 2: on reaching the floor (0.2 over it, [64B5C4]) +0x18 once ([652EB8]).
+    /// shortcut: Tengu's (0x11) 0x14A with +0x48 1 by a wall within 2 (0x306E88) or turned away is not ported
+    fn ground_attack(&mut self, p: usize, g: &Ground) {
+        let s = self.s(p);
+        let foe_down = self.s(p ^ 1).state == 0xF;
+        if s.b3b == 2 && s.next != NONE && !foe_down {
+            if self.state_of(s.next, p) == 0xE {
+                self.me(p).action = s.next;
+            }
+            self.me(p).next = NONE;
+        }
+        let s = self.s(p);
+        let r = self.bin(p).b4.get(usize::from(self.attack(p))).copied().unwrap_or([0; 32]);
+        let (b8, onto, after) = (r[8], u16::from_le_bytes([r[0x18], r[0x19]]), u16::from_le_bytes([r[0x1A], r[0x1B]]));
+        if s.b3b == 1 || s.b42 == 3 {
+            self.me(p).b42 = 0;
+            let a = if foe_down && b8 != 1 {
+                self.me(p).fca0 = u8::from(onto != NONE);
+                onto
+            } else {
+                self.me(p).fca0 = 0;
+                after
+            };
+            if a == NONE {
+                self.move_end(p);
+            } else {
+                self.set_action(a, p, 0);
+            }
+        } else if s.x2eb8 == 0 && b8 == 1 && onto != NONE && foe_down && s.b42 == 2 && s.pos[1] <= self.floor(p, g) + f32::from_bits(0x3E4C_CCCD) {
+            self.me(p).x2eb8 = 1;
+            self.me(p).pos[1] = self.floor(p, g);
+            self.set_action(onto, p, 0);
+        }
+    }
+
     /// 0x2C948C: a move whose +0x3B is 1 ends; the next action is used up.
     fn neutral_end(&mut self, p: usize) {
         if self.s(p).b3b == 1 {
@@ -997,7 +1035,7 @@ pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
     if f.e4e1 == 0 {
         // 0x2C7A64 (a round's start): 0x2C8638, the move start, no +0x54, [64FD04] 0xFF, the copies
-        round_start(f, d, c);
+        round_start(f, d, c, g);
         move_start(f, d, c);
         for s in &mut f.sides {
             s.b54 = 0;
@@ -1056,7 +1094,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
         Ac { f: &mut *f, d, c }.win_frame(g);
     }
     Ac { f: &mut *f, d, c }.walled();
-    frame(f, d, c);
+    frame(f, d, c, g);
     move_start(f, d, c);
     if !win {
         // 0x2C7BD8
@@ -1074,7 +1112,7 @@ pub fn fight(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Gro
 /// 4), the reset, [64E32D] by the stage (0x2B6B80), 1; then (1) the moves ended (0x2C85D0) until both stand: 2; (2) the
 /// fight frame without the hits. shortcut: [64E308] (the intro: 0x2C7060 / 0x2C7200), the pads' vibration 0x2CF718
 /// (0x5B1E00) and in the modes 9 / 0xB / 0xD / 0xF [4898F0] are not ported; 0x2B5A50 / 0x2B4D68 as in `fight`.
-fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
+fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
     let mut a = Ac { f, d, c };
     match a.f.x2eb3 {
         3 => {
@@ -1102,7 +1140,7 @@ fn round_start(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
         clear_flags(f);
         copies(f, d, c);
         Ac { f: &mut *f, d, c }.walled();
-        frame(f, d, c);
+        frame(f, d, c, g);
         return;
     }
     for p in 0..2 {
