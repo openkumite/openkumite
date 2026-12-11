@@ -379,6 +379,18 @@ pub struct Side {
     /// the voice task's (crate::face): the request 0x23B090 pending (0x667DE8 + 12p: +6 1, its kind +4), the kind
     /// last taken (0x667C80 + 0x78p +0x20; 7 taken as 0), the idle voice's frames left [652D88 + 4p]
     pub voice: Option<u16>,
+    /// in the air (0x29DC38): the speed [64F440 / 448 / 450 + 4p], the way flown since the launch (0x531C50 + 16p),
+    /// the frames held at the top [64F4A0 + 4p], the frames in the air [652E28 + 4p], the fall [64F4B0 + 4p] / past the
+    /// top [64F4B8 + 4p], the slowing [64F4C0 + 4p] and the x / z taken off each frame [64F4C8 / 4D0 + 4p]
+    pub vel: [f32; 3],
+    pub flown: [f32; 3],
+    pub f4a0: u32,
+    pub x2e28: u32,
+    pub f4b0: f32,
+    pub f4b8: f32,
+    pub f4c0: f32,
+    pub f4c8: f32,
+    pub f4d0: f32,
     pub face: u32,
     pub idle: i32,
     /// the round task's (crate::round): +0x24 health to gain, +0x28 / +0x2A the damage shown / gained, [64FD68 + p],

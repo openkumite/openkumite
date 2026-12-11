@@ -691,6 +691,99 @@ impl Ac<'_> {
         }
     }
 
+    /// 0x29DC38: per player in state 9 on a falling hit (0x2C3748): launched (0x29E860) at +0x46 1, held 3 frames at
+    /// the start ([64F4A0]), then flying (0x29EDC0); [652E28] counts the frames in the air. [64F468] cleared.
+    /// shortcut: a raised floor (+0x4C, [64E312] 1), the jumps (states 1 / 2: 0x29DD48.., 0x29F058, 0x29EF50), state
+    /// 0xE (0x29DEF8..) and the launch with +0x64 4 or [652E28] set (0x29DE98, 0x29DEB0) are not ported.
+    pub(crate) fn airborne(&mut self, g: &Ground) {
+        for p in 0..2 {
+            let s = self.s(p);
+            if s.state == 1 || s.state == 2 || s.state == 0xE {
+                continue;
+            }
+            let k = self.record16_now(p)[0xC];
+            if s.state != 9 || k == 0xFF {
+                (self.me(p).x2e28, self.me(p).f468) = (0, 0);
+                continue;
+            }
+            if s.b46 == 1 {
+                self.launch(p, k, g);
+                (self.me(p).f4a0, self.me(p).x2e28) = (3, 0);
+            }
+            if self.s(p).f4a0 != 0 {
+                self.me(p).f4a0 -= 1;
+            } else {
+                self.fly(p, g);
+            }
+            let m = self.me(p);
+            (m.x2e28, m.f468) = (m.x2e28.wrapping_add(1), 0);
+        }
+    }
+
+    /// 0x29E860: `p` launched by falling record `k`: lifted to its character's lowest height over the floor, the fall
+    /// and slowing of its kind, the speed and pitch of the record turned by the attack's byte 0x21 and +0x45 (x the
+    /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up.
+    /// shortcut: +0x64 2 / 4 / 5, +0x45 0xA / 0xB / 1 / 4 / 6 / 9, the actions 0x1A4..0x1A7 / 0x15C..0x15F / 0x188 /
+    /// 0x189, [64FB00], [64FBB0] 1 and a launch going down are not ported (the traces never reach them).
+    fn launch(&mut self, p: usize, k: u8, g: &Ground) {
+        let s = self.s(p);
+        let h = &self.c.hits;
+        let chr = usize::from(s.chr);
+        let floor = self.floor(p, g);
+        let lowest = h.heights.get(chr).copied().unwrap_or(0.0) * h.height_scale + floor;
+        if s.place[0][1] < lowest {
+            self.me(p).pos[1] = lowest;
+        }
+        let (mut pitch, mut speed, kind) = h.falls.get(usize::from(k)).copied().unwrap_or_default();
+        let kind = h.fall_kinds.get(usize::from(kind)).copied().unwrap_or_default();
+        let q = p ^ 1;
+        let at = self.bin(q).attacks.get(usize::from(self.s(q).fae0)).map_or(0, |a| a.r1e[3]);
+        let (dp, sp) = h.turns.get(usize::from(at)).and_then(|t| t.get(usize::from(s.b45))).copied().unwrap_or_default();
+        speed = speed * sp * h.speeds.get(chr).copied().unwrap_or(0.0);
+        pitch = pitch.wrapping_add(dp);
+        let yaw = (s.b14.wrapping_sub(0x8000) & 0xFFFF) as i32;
+        let up = cos16(pitch) * speed;
+        let m = self.me(p);
+        (m.f4b0, m.f4b8, m.f4c0) = (kind[0], kind[1], kind[2]);
+        (m.f4c8, m.f4d0) = (cos16(yaw) * kind[3], sin16(yaw) * kind[3]);
+        m.vel = [cos16(yaw) * up, sin16(pitch) * speed, -(sin16(yaw) * up)];
+        m.flown = [0.0; 3];
+        if 0.0 <= m.vel[1] {
+            m.b46 = 2;
+        }
+    }
+
+    /// 0x29EDC0: one frame in the air: the speed added to the place and the way flown, landing (0x2A03D0) at the floor;
+    /// the x / z speed slowed, the fall added (past the top +0x46 3 and its fall).
+    fn fly(&mut self, p: usize, g: &Ground) {
+        let m = self.me(p);
+        for i in 0..3 {
+            m.flown[i] += m.vel[i];
+            m.pos[i] += m.vel[i];
+        }
+        if self.s(p).pos[1] <= self.floor(p, g) {
+            self.land(p, g);
+        }
+        let m = self.me(p);
+        m.vel[0] = m.vel[0] * m.f4c0 - m.f4c8;
+        m.vel[2] = m.vel[2] * m.f4c0 - m.f4d0;
+        m.vel[1] -= m.f4b0;
+        if m.b46 == 2 && m.vel[1] < 0.0 {
+            (m.b46, m.f4b0) = (3, m.f4b8);
+        }
+    }
+
+    /// 0x2A03D0: landed: +0x46 4 in state 9 (+0x42 3 in a jump), on the floor.
+    /// shortcut: other states and [64FBB0] 1 / +0x4C 1 (0x2A0424, 0x2A044C) are not ported.
+    fn land(&mut self, p: usize, g: &Ground) {
+        match self.s(p).state {
+            9 => self.me(p).b46 = 4,
+            1 | 2 => self.me(p).b42 = 3,
+            _ => {}
+        }
+        self.me(p).pos[1] = self.floor(p, g);
+    }
+
     /// 0x2C02D8: the damage of attacker `q`'s attack [64FAE0] (its record's byte 0x23) and of the combo's [64FC50].
     fn attack_damage(&self, q: usize) -> u32 {
         let s = self.s(q);

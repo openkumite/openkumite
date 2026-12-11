@@ -273,6 +273,10 @@ impl Ram {
             (s.fbe8, s.fc78, s.fcd0) = (w(0x64FBE8), w(0x64FC78), w(0x64FCD0));
             (s.fb20, s.fb50, s.fca8, s.fcc0) = (w(0x64FB20), self.u32(0x64FB50 + 4 * p), w(0x64FCA8), w(0x64FCC0));
             let l = |a: u32| self.u32(a + 4 * p);
+            let lf = |a: u32| f32::from_bits(self.u32(a + 4 * p));
+            (s.vel, s.flown) = ([lf(0x64F440), lf(0x64F448), lf(0x64F450)], [0, 4, 8].map(|o| f32::from_bits(self.u32(0x531C50 + 16 * p + o))));
+            (s.f4a0, s.x2e28, s.f4b0, s.f4b8, s.f4c0, s.f4c8, s.f4d0) =
+                (self.u32(0x64F4A0 + 4 * p), self.u32(0x652E28 + 4 * p), lf(0x64F4B0), lf(0x64F4B8), lf(0x64F4C0), lf(0x64F4C8), lf(0x64F4D0));
             s.voice = (self.u8(0x667DEE + 12 * p) != 0).then(|| self.u16(0x667DEC + 12 * p));
             (s.face, s.idle) = (self.u32(0x667CA0 + 0x78 * p), self.u32(0x652D88 + 4 * p) as i32);
             (s.f4d8, s.f4e0, s.f4e8, s.f4f0, s.f4f8) = (l(0x64F4D8), f32::from_bits(l(0x64F4E0)), l(0x64F4E8), l(0x64F4F0), w(0x64F4F8));

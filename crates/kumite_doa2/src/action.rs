@@ -789,6 +789,11 @@ pub fn slides(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     Ac { f, d, c }.slides();
 }
 
+/// 0x29DC38 (the physics task 0x29D428's fourth): the players in the air (crate::action::hits).
+pub fn airborne(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &crate::ground::Ground) {
+    Ac { f, d, c }.airborne(g);
+}
+
 /// 0x2A1188: the push between the fighters (crate::action::push).
 pub fn push(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
     Ac { f, d, c }.push();

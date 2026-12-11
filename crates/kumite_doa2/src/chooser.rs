@@ -259,6 +259,15 @@ pub struct HitTables {
     pub slides_at: u32,
     /// 0x532D70: per character the walks' (actions 0x15..0x1C) {way, speed}, 5 near then 5 far (none: empty)
     pub walks: Vec<Vec<(i32, f32)>>,
+    /// the launches (0x29E860): `falls` {pitch, speed, kind} by a falling hit's byte 0xC (0x531C70), `kinds` {fall,
+    /// fall past the top, slowing, slowing on} (0x532340), `turns` {pitch, speed} by an attack's byte 0x21 and the
+    /// victim's +0x45 (0x5324B0), per character `speeds` (0x532528) and `heights` x `height_scale` (0x532590, 0x64B4B4)
+    pub falls: Vec<(i32, f32, u8)>,
+    pub fall_kinds: Vec<[f32; 4]>,
+    pub turns: Vec<Vec<(i32, f32)>>,
+    pub speeds: Vec<f32>,
+    pub heights: Vec<f32>,
+    pub height_scale: f32,
 }
 
 impl HitTables {
@@ -278,6 +287,24 @@ impl HitTables {
                 .map(|r| Some((r[0].as_f64()? as f32, r[1].as_f64()? as f32, r[2].as_f64()? as f32, i32::try_from(r[3].as_i64()?).ok()?)))
                 .collect::<Option<_>>()?,
             slides_at: u32::try_from(v["slides"]["base"].as_u64()?).ok()?,
+            falls: v["launches"]["falls"]
+                .as_array()?
+                .iter()
+                .map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32, u8::try_from(r[2].as_u64()?).ok()?)))
+                .collect::<Option<_>>()?,
+            fall_kinds: v["launches"]["kinds"]
+                .as_array()?
+                .iter()
+                .map(|r| Some([0, 1, 2, 3].map(|i| r[i].as_f64().unwrap_or(0.0) as f32)))
+                .collect::<Option<_>>()?,
+            turns: v["launches"]["turns"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect())
+                .collect::<Option<_>>()?,
+            speeds: v["launches"]["speeds"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
+            heights: v["launches"]["heights"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?,
+            height_scale: v["launches"]["height_scale"].as_f64()? as f32,
             walks: v["walks"]
                 .as_array()?
                 .iter()
