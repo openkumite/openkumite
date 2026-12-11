@@ -174,8 +174,6 @@ fn our_frames_are_the_games() {
             if !faces_traced {
                 x.faces = Default::default();
             }
-            // (the hands and chests not read from a trace: hand_vs_m2.json / chest_vs_m2.json check them)
-            (x.hands, x.hand_asks, x.hands_fight, x.hands_force, x.chests) = Default::default();
             if !wings_traced {
                 x.sides.iter_mut().for_each(|s| s.wing = Default::default());
             }
