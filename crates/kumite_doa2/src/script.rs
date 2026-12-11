@@ -209,6 +209,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             }
         }
         s.sc.at.word = s.sc.at.word.wrapping_add(n);
+        let mut ask = None;
         match op as u16 {
             0x6666 => {}
             0 => {
@@ -328,7 +329,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x2B => (s.sc.f2b0, s.b55) = (0, 0),
             0x2C => s.sc.f2b8 = 1,
             0x2D => s.sc.f298 = w1.into(),
-            0x2E => voice_pick(s, w1, w2),
+            0x2E => ask = voice_pick(s, w1, w2).map(|k| (k, w2, -1)),
             0x2F => s.sc.f390 = 2,
             0x30 if s.sc.f3f0[0] == 0 => stop(s),
             0x31 => {
@@ -409,7 +410,7 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
                 }
                 s.sc.f2c0 = 1;
             }
-            0x4C => voice_pick(s, w1, w2),
+            0x4C => ask = voice_pick(s, w1, w2).map(|k| (k, w2, i32::from(word(d, c, at, 3)))),
             0x4D => {
                 if c.script.flags_4d.get(usize::from(s.chr)).is_some_and(|b| b & 1 != 0) {
                     s.sc.f168 = w1 as u16;
@@ -493,6 +494,9 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x6903 => s.sc.f3f0 = [s.sc.f3f0[1], 0],
             0x7782 => {}
             _ => {}
+        }
+        if let Some((k, v, frames)) = ask {
+            crate::face::hand_ask(f, p, k, v, frames);
         }
     }
 }
@@ -821,17 +825,21 @@ pub(crate) fn op_53(f: &mut Fight, p: usize, a: u16, b: u16) {
 }
 
 /// 0x28FB08 (ops 0x2E / 0x4C): which of the two voice bytes [64F300 + 2p] / [64F301 + 2p] (2: both) takes `v`; `k`
-/// counts from the other side when [64E440 + 2p] is -1; character 0x11 only has the second.
-fn voice_pick(s: &mut Side, k: i16, v: i16) {
+/// counts from the other side when [64E440 + 2p] is -1; character 0x11 only has the second. The bytes are the hands'
+/// poses: the hands it asks (0x23B738's `k`) are returned.
+fn voice_pick(s: &mut Side, k: i16, v: i16) -> Option<i16> {
     let k = if s.sc.e440 != -1 { k } else { k ^ 1 };
-    // shortcut: the voice 0x23B738 it then starts is the sound phase's
     if s.chr == 0x11 {
-        if k != 0 {
-            s.sc.f300[1] = v as u8;
+        if k == 0 {
+            return None;
         }
+        s.sc.f300[1] = v as u8;
+        Some(1)
     } else if k >= 2 {
         s.sc.f300 = [v as u8; 2];
-    } else if let Some(b) = s.sc.f300.get_mut(k as usize) {
-        *b = v as u8;
+        Some(2)
+    } else {
+        *s.sc.f300.get_mut(usize::try_from(k).ok()?)? = v as u8;
+        Some(k)
     }
 }

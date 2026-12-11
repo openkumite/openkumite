@@ -135,8 +135,9 @@ fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common, &ram, u["a0"].as_u64().unwrap() as usize);
         // these units do not trace the camera's RAM (its shakes asked by ops 0x13 / 0x35), the voice requests (0x667DE8;
-        // ops 0x14 / 0x42 / 0x5E, the script start) nor the effects (0x487EC0; op 0x49): tests/frame.rs checks them
-        (f.cam.x3eb, f.effects) = (want.cam.x3eb, want.effects);
+        // ops 0x14 / 0x42 / 0x5E, the script start), the hands' requests (0x667E10; ops 0x2E / 0x4C, the motion clear)
+        // nor the effects (0x487EC0; op 0x49): tests/frame.rs checks them
+        (f.cam.x3eb, f.effects, f.hand_asks) = (want.cam.x3eb, want.effects, want.hand_asks);
         for (s, w) in f.sides.iter_mut().zip(want.sides) {
             s.voice = w.voice;
         }

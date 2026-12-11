@@ -1,5 +1,5 @@
 {
-"note": "M4 (doa2face, 2026-12-11): PCSX2 save states 16..18 (VERSUS Kasumi kas07 vs Hayabusa ryu00): per player and face channel the weights (f32 bits) and FNV-1a of the face buffer (0x533170 part) at each apv vertex's first place, x y z f32 LE, y with bit 0 cleared (the game keeps its part's own)",
+"note": "M4 (doa2face, 2026-12-11): PCSX2 save states 16..18 (VERSUS Kasumi kas07 vs Hayabusa ryu00): per player and face channel the weights (f32 bits) and FNV-1a of the face buffer (0x533170 part) at each apv vertex's first place, x y z f32 LE, y with bit 0 cleared (the game keeps its part's own); hands: per player and channel 5..8 (7, 8: normals) the hand's pose and way (+0x18, +8 of 0x668670 + 0x50p, + 0x28 the second) and the same hash of its part buffer; chests: channel 3 by the weight drawn ([668660 + 4p], f32 bits), the same hash",
 "faces": [
 {
 "state": 16,
@@ -408,6 +408,277 @@
 ],
 "vertices": 297,
 "hash": "77802d8601a3fa3e"
+}
+],
+"hands": [
+{
+"state": 16,
+"player": 0,
+"costume": "kas07",
+"channel": 5,
+"pose": 1,
+"t": 0,
+"vertices": 357,
+"hash": "0d143bcdcbf9b661"
+},
+{
+"state": 16,
+"player": 0,
+"costume": "kas07",
+"channel": 6,
+"pose": 1,
+"t": 0,
+"vertices": 357,
+"hash": "da680fd24023fee1"
+},
+{
+"state": 16,
+"player": 0,
+"costume": "kas07",
+"channel": 7,
+"pose": 1,
+"t": 0,
+"vertices": 813,
+"hash": "70b09983df263afb"
+},
+{
+"state": 16,
+"player": 0,
+"costume": "kas07",
+"channel": 8,
+"pose": 1,
+"t": 0,
+"vertices": 811,
+"hash": "a839b7fd1ca0609d"
+},
+{
+"state": 16,
+"player": 1,
+"costume": "ryu00",
+"channel": 5,
+"pose": 1,
+"t": 1044704318,
+"vertices": 357,
+"hash": "70c7092f33a9b58b"
+},
+{
+"state": 16,
+"player": 1,
+"costume": "ryu00",
+"channel": 6,
+"pose": 4,
+"t": 1065353216,
+"vertices": 357,
+"hash": "2408772f8a18aab0"
+},
+{
+"state": 16,
+"player": 1,
+"costume": "ryu00",
+"channel": 7,
+"pose": 1,
+"t": 1044704318,
+"vertices": 426,
+"hash": "50c44fcb78240c9a"
+},
+{
+"state": 16,
+"player": 1,
+"costume": "ryu00",
+"channel": 8,
+"pose": 4,
+"t": 1065353216,
+"vertices": 426,
+"hash": "bb72955f2eded780"
+},
+{
+"state": 17,
+"player": 0,
+"costume": "kas07",
+"channel": 5,
+"pose": 1,
+"t": 0,
+"vertices": 357,
+"hash": "0d143bcdcbf9b661"
+},
+{
+"state": 17,
+"player": 0,
+"costume": "kas07",
+"channel": 6,
+"pose": 1,
+"t": 0,
+"vertices": 357,
+"hash": "da680fd24023fee1"
+},
+{
+"state": 17,
+"player": 0,
+"costume": "kas07",
+"channel": 7,
+"pose": 1,
+"t": 0,
+"vertices": 813,
+"hash": "70b09983df263afb"
+},
+{
+"state": 17,
+"player": 0,
+"costume": "kas07",
+"channel": 8,
+"pose": 1,
+"t": 0,
+"vertices": 811,
+"hash": "a839b7fd1ca0609d"
+},
+{
+"state": 17,
+"player": 1,
+"costume": "ryu00",
+"channel": 5,
+"pose": 10,
+"t": 1065353216,
+"vertices": 357,
+"hash": "0365049da00f8494"
+},
+{
+"state": 17,
+"player": 1,
+"costume": "ryu00",
+"channel": 6,
+"pose": 10,
+"t": 1065353216,
+"vertices": 357,
+"hash": "1676097dbef5c714"
+},
+{
+"state": 17,
+"player": 1,
+"costume": "ryu00",
+"channel": 7,
+"pose": 10,
+"t": 1065353216,
+"vertices": 426,
+"hash": "0108dd8a6197089c"
+},
+{
+"state": 17,
+"player": 1,
+"costume": "ryu00",
+"channel": 8,
+"pose": 10,
+"t": 1065353216,
+"vertices": 426,
+"hash": "340f628fc7ff3d33"
+},
+{
+"state": 18,
+"player": 0,
+"costume": "kas07",
+"channel": 5,
+"pose": 10,
+"t": 1065353216,
+"vertices": 357,
+"hash": "9ac721c6bbd3f013"
+},
+{
+"state": 18,
+"player": 0,
+"costume": "kas07",
+"channel": 6,
+"pose": 10,
+"t": 1065353216,
+"vertices": 357,
+"hash": "87ab87a366866693"
+},
+{
+"state": 18,
+"player": 0,
+"costume": "kas07",
+"channel": 7,
+"pose": 10,
+"t": 1065353216,
+"vertices": 813,
+"hash": "d69c769fb833cc7b"
+},
+{
+"state": 18,
+"player": 0,
+"costume": "kas07",
+"channel": 8,
+"pose": 10,
+"t": 1065353216,
+"vertices": 811,
+"hash": "b9226697f90fbf91"
+},
+{
+"state": 18,
+"player": 1,
+"costume": "ryu00",
+"channel": 5,
+"pose": 4,
+"t": 1065353216,
+"vertices": 357,
+"hash": "4ca9ca55d1bee530"
+},
+{
+"state": 18,
+"player": 1,
+"costume": "ryu00",
+"channel": 6,
+"pose": 1,
+"t": 0,
+"vertices": 357,
+"hash": "f2d4bbdae33d24c5"
+},
+{
+"state": 18,
+"player": 1,
+"costume": "ryu00",
+"channel": 7,
+"pose": 4,
+"t": 1065353216,
+"vertices": 426,
+"hash": "954fe3b570dd8729"
+},
+{
+"state": 18,
+"player": 1,
+"costume": "ryu00",
+"channel": 8,
+"pose": 1,
+"t": 0,
+"vertices": 426,
+"hash": "fe1f3c03de202339"
+}
+],
+"chests": [
+{
+"state": 16,
+"player": 0,
+"costume": "kas07",
+"channel": 3,
+"w": 1065353216,
+"vertices": 181,
+"hash": "1ae97c14ec3cc006"
+},
+{
+"state": 17,
+"player": 0,
+"costume": "kas07",
+"channel": 3,
+"w": 1058139438,
+"vertices": 181,
+"hash": "d17453d1d098be84"
+},
+{
+"state": 18,
+"player": 0,
+"costume": "kas07",
+"channel": 3,
+"w": 1057101474,
+"vertices": 181,
+"hash": "620b281f8788dd4d"
 }
 ]
 }

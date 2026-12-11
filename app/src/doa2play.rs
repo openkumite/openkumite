@@ -171,10 +171,10 @@ pub struct Bout {
     chains: [kumite_doa2::chains::Chains; 2],
     chains_on: bool,
     bodies: [Vec<(bool, SkinnedModel, Vec<u32>)>; 2],
-    /// The costumes' face targets (`<id>.face.json`; none in packs before them), the parts they move and the weights
-    /// they were last drawn with.
+    /// The costumes' face and hand targets (`<id>.face.json`; none in packs before them), the parts they move and the
+    /// weights and hands they were last drawn with.
     faces: [(kumite_doa2::face::Targets, Vec<usize>); 2],
-    faces_shown: [[[f32; 24]; 2]; 2],
+    faces_shown: [Option<([[f32; 24]; 2], [kumite_doa2::face::Hand; 2], f32)>; 2],
     scenery: crate::doa2front::Scenery,
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
     clock: i32,
@@ -212,7 +212,7 @@ impl Bout {
             d.mot = mot(who[k].0)?;
             Ok(d)
         };
-        let d = [fighter(0)?, fighter(1)?];
+        let mut d = [fighter(0)?, fighter(1)?];
         let mut c = Common::from_json(&json("gameplay/common.json")?).context("gameplay/common.json: not the common tables")?;
         c.mot = mot("common")?;
         c.camera.bytes = kumite_fs::read(&root.join("gameplay/camera.bin"))?;
@@ -230,6 +230,7 @@ impl Bout {
         let chains = setup.fighters.each_ref().map(|f| crate::doa2front::chains_of(f));
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let faces = [0, 1].map(|k| crate::doa2front::face_of(&setup.fighters[k], &bodies[k]));
+        (d[0].chest, d[1].chest) = (faces[0].0.chest, faces[1].0.chest);
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
         let storm = kumite_doa2::stage::StormTables::from_json(&st["storm"]).unwrap_or_default();
@@ -248,7 +249,7 @@ impl Bout {
             chains_on: false,
             bodies,
             faces,
-            faces_shown: [[[0.0; 24]; 2]; 2],
+            faces_shown: [None; 2],
             scenery,
             clock,
             drawn: 0,
@@ -326,11 +327,12 @@ impl Bout {
             for (_, m, _) in &self.bodies[k] {
                 r.update_bones(m, &skin);
             }
-            // the face's vertices moved by its weights when they change (0x238D70: the channel's +0x130)
-            let weights = self.f.faces[k].map(|m| m.weights);
-            if weights != self.faces_shown[k] {
-                self.faces_shown[k] = weights;
-                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k]);
+            // the face's, hands' and chest's vertices moved by their weights and poses when they change (0x238D70: the
+            // channel's +0x130; the hands' +0x44)
+            let shown = Some((self.f.faces[k].map(|m| m.weights), self.f.hands[k], self.f.chests[k].out));
+            if shown != self.faces_shown[k] {
+                self.faces_shown[k] = shown;
+                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &self.f.hands[k], self.f.chests[k].out);
             }
         }
         let cam = &self.f.cam;

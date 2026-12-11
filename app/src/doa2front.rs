@@ -58,19 +58,29 @@ pub(crate) fn face_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (k
     (t, parts)
 }
 
-/// The costume's face drawn with the weights of `faces`: its parts' vertices placed by the targets.
-pub(crate) fn face(r: &Renderer, ch: &Character, body: &[(bool, SkinnedModel, Vec<u32>)], (targets, parts): &(kumite_doa2::face::Targets, Vec<usize>), faces: &[kumite_doa2::face::Morph; 2]) {
+/// The costume's face, hands and chest drawn with the weights of `faces`, the poses of `hands` and the weight `chest`:
+/// its parts' vertices and normals placed by the targets.
+pub(crate) fn face(
+    r: &Renderer,
+    ch: &Character,
+    body: &[(bool, SkinnedModel, Vec<u32>)],
+    (targets, parts): &(kumite_doa2::face::Targets, Vec<usize>),
+    faces: &[kumite_doa2::face::Morph; 2],
+    hands: &[kumite_doa2::face::Hand; 2],
+    chest: f32,
+) {
     if parts.is_empty() {
         return;
     }
     let mut pos: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.pos).collect();
-    targets.apply(faces, &mut pos);
+    let mut nrm: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.normal).collect();
+    targets.apply(faces, hands, chest, &mut pos, &mut nrm);
     for (_, m, of) in parts.iter().filter_map(|&i| body.get(i)) {
         let v: Vec<SkinVertex> = of
             .iter()
             .filter_map(|&i| {
                 let v = ch.vertices.get(i as usize)?;
-                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look })
+                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints: v.joints, weights: v.weights, normal: *nrm.get(i as usize)?, look: v.look })
             })
             .collect();
         r.update_vertices(m, 0, &v);
@@ -329,7 +339,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             r.update_bones(m, &skin);
         }
     }
-    // the faces' weights of the dump's line (its "faces": per player channel 0's and 2's 24 weights; none: at rest)
+    // the faces' weights and hands of the dump's line (its "faces": per player channel 0's and 2's 24 weights; "hands":
+    // per player both hands' pose and way; "chests": per player the chest's weight; none: at rest)
     if let Some((file, k)) = arg(args, "--ee").as_deref().and_then(|s| s.rsplit_once(':')) {
         let text = kumite_fs::read(Path::new(file))?;
         let line = k.parse().ok().and_then(|k: usize| text.split(|&b| b == b'\n').nth(k));
@@ -343,7 +354,11 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
                     }
                 }
             }
-            face(&r, &chars[k], &bodies[k], &face_of(&setup.fighters[k], &bodies[k]), &m);
+            let hands = [0, 1].map(|h| {
+                let x = &f["hands"][k][h];
+                kumite_doa2::face::Hand { pose: x[0].as_i64().unwrap_or(0) as i16, t: x[1].as_f64().unwrap_or(0.0) as f32, ..Default::default() }
+            });
+            face(&r, &chars[k], &bodies[k], &face_of(&setup.fighters[k], &bodies[k]), &m, &hands, f["chests"][k].as_f64().unwrap_or(0.0) as f32);
         }
     }
     // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the

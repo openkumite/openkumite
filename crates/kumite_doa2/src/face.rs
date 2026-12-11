@@ -2,7 +2,11 @@
 //! (0x23B090) taken (0x23B1F0), and in state 0 without one the idle voice (kind 7) every 60..239 frames.
 //! The voice taken starts its faces: channel 0's keys (the brows and eyes) and channel 2's (the mouth), played each
 //! frame into weights per expression slot (`Morph`; the renderer adds the costume's targets by them, 0x236880).
-//! shortcut: the sound itself, the other face channels (0x23B850's, 0x23BB48's), the faces set apart (0x23BA38: no
+//! The hands (channels 5 and 6: the costume's poses, each a run of targets eased through by +8; 7 and 8 the same for
+//! their normals): asked by the scripts (0x23B738), taken by 0x23B850, played by 0x239A60 / 0x239C58.
+//! The chest (channel 3): a spring (0x234320) on the chest bone's motion, its weight moving the costume's two targets
+//! (up or down).
+//! shortcut: the sound itself, channel 12 (0x23BB48's), the faces set apart (0x23BA38: no
 //! caller found), the channels' resets by [64E349] / [64E34A] (0 in the traces), the third record (the announcer),
 //! [64EF60] and the record's +0x24 (1 in the traces) are not ported; 0x23B130 (faces by the action) is not: its tables
 //! 0x479A68 are empty in SLUS_200.71; the record's +0xC is taken as +0x53 now (the task copies it at its end for the next
@@ -10,6 +14,7 @@
 
 use crate::chooser::{Common, Fighter};
 use crate::commands::{Effect, Fight};
+use crate::vmath::Mat;
 use serde_json::Value;
 
 /// A face key (8 bytes): the expression slot, its frames and weight.
@@ -134,6 +139,191 @@ impl Morph {
                 _ => (self.played, self.keys) = (self.length, None),
             }
         }
+    }
+}
+
+/// A hand's player (0x668670 + 0x50p channel 5, + 0x28 channel 6): its pose (+0x18; 0: easing back), the pose next
+/// after easing back (+0x1A), the pose last frame (+0x1C), the way along its targets (+8, 0..1) and its step (+0xC).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hand {
+    pub pose: i16,
+    pub next: i16,
+    pub last: i16,
+    pub t: f32,
+    pub rate: f32,
+}
+
+impl Hand {
+    /// 0x239858 / 0x239948 (then 0x239838): pose 1 at its start; characters 0 and 3 with it whole, 0x11's second hand
+    /// with pose 0x14 whole.
+    pub fn new(chr: u8, second: bool) -> Hand {
+        let mut h = Hand { pose: 1, next: 0, last: 0, t: 0.0, rate: 0.0 };
+        if chr == 0 || chr == 3 || second && chr == 0x11 {
+            (h.t, h.rate) = (1.0, 1.0);
+        }
+        if second && chr == 0x11 {
+            h.pose = 0x14;
+        }
+        h
+    }
+
+    /// 0x239A60 / 0x239C58: a frame: the way on by the step (past 0 when easing back to a next pose: that pose, turned
+    /// forward), kept in 0..1; then (0x23A080's) a pose past 22 or below 0 taken as 0.
+    /// shortcut: the reset each frame with [64E34B] (0 in the traces) is not ported.
+    fn frame(&mut self) {
+        let t = self.t + self.rate;
+        self.t = t;
+        if t < 0.0 && self.rate < 0.0 && self.next != 0 {
+            (self.pose, self.next, self.t, self.rate) = (self.next, 0, 0.0 - t, 0.0 - self.rate);
+        }
+        self.t = self.t.min(1.0).max(0.0);
+        self.last = self.pose;
+        if !(0..0x17).contains(&self.pose) {
+            self.pose = 0;
+        }
+    }
+}
+
+/// 0x23B738: player `p`'s hands asked for pose `pose` over `frames` (below 0: the game's own; times [64E3D0] / 60):
+/// `k` 0 the second hand (channel 6), 1 the first, 2 both; characters 0 and 3 take pose 0 as 1, 0x11's second hand
+/// as 0x14.
+pub fn hand_ask(f: &mut Fight, p: usize, k: i16, pose: i16, frames: i32) {
+    let frames = if frames > 0 { frames * i32::from(f.e3d0) / 60 } else { frames };
+    let chr = f.sides[p].chr;
+    for h in 0..2 {
+        if (k + 1) & (2 - h as i16) == 0 {
+            continue;
+        }
+        let pose = match (chr, h, pose) {
+            (0 | 3, _, 0) => 1,
+            (0x11, 1, 0) => 0x14,
+            _ => pose,
+        };
+        f.hand_asks[p][h] = Some((pose, frames));
+    }
+}
+
+/// 0x23B850: player `p`'s hands' asks taken: pose 2 eases back (as 0), else to the pose over the frames (below 0: 25
+/// easing back, else 10; one more); a hand showing another pose eases back first (a step to cover both ways).
+/// shortcut: the ask's character and costume are not checked against the player's (the same in a fight).
+fn hands_taken(f: &mut Fight, p: usize) {
+    for (h, ask) in f.hands[p].iter_mut().zip(&mut f.hand_asks[p]) {
+        let Some((pose, frames)) = ask.take() else { continue };
+        let was = h.pose;
+        h.pose = if pose == 2 { 0 } else { pose };
+        // (times [64EE00] + 1: as KEY_FRAMES)
+        let frames = (if frames >= 0 {
+            frames
+        } else if h.pose == 0 {
+            25
+        } else {
+            10
+        }) + 1;
+        let t = h.t;
+        if 0.0 < t && h.pose != 0 && h.pose != was {
+            (h.next, h.pose) = (h.pose, 0);
+            h.rate = 0.0 - (t + 1.0) / frames as f32;
+        } else {
+            h.next = 0;
+            h.rate = if h.pose == 0 { 0.0 - t } else { 1.0 - t } / frames as f32;
+        }
+        if h.pose == 0 {
+            h.pose = if was != 0 { was } else { 1 };
+        }
+    }
+}
+
+/// The chest's rest point in its bone's space ([652970 - 0x79F0], - 0x79E0, - 0x79D8: the same 0.2, 0.3).
+const CHEST_AT: [f32; 3] = [0.0, 0.2, 0.3];
+
+/// The chest's spring (0x667900 + 0x80p; its costume's coefficients `Fighter::chest`, +0..+0xC): the rest point
+/// placed by the chest bone now (+0x10) and before (+0x20), the before's in the bone's space now from the rest point
+/// (+0x30), that a frame before (+0x40) and its change (+0x50), the bone's y axis's drop (+0x64), the weight's speed
+/// (+0x68) and the weight (+0x6C, -1..1), the frames still settling (+0x70) and the weight drawn ([668660 + 4p]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Chest {
+    pub at: [f32; 3],
+    pub at_was: [f32; 3],
+    pub off: [f32; 3],
+    pub off_was: [f32; 3],
+    pub d: [f32; 3],
+    pub drop: f32,
+    pub vel: f32,
+    pub w: f32,
+    pub settle: u8,
+    pub out: f32,
+}
+
+impl Chest {
+    /// The rest point placed by the chest bone `m`, the drop of its y axis (its origin's y less its y axis' end's) and
+    /// the weight at rest by it (`k` the costume's coefficients: the drop times half +0xC, plus that half).
+    fn place(&mut self, m: &Mat, k: &[f32; 4]) -> f32 {
+        self.at = m.point(CHEST_AT);
+        self.drop = m.point([0.0; 3])[1] - m.point([0.0, 1.0, 0.0])[1];
+        let half = k[3] * 0.5;
+        self.drop * half + half
+    }
+
+    /// 0x234178: set up (all 0 but the rest point now and before, the drop and the weight at rest; 2 frames settling).
+    fn new(m: &Mat, k: &[f32; 4]) -> Chest {
+        let mut c = Chest::default();
+        c.w = c.place(m, k);
+        (c.at_was, c.settle) = (c.at, 2);
+        c
+    }
+
+    /// 0x234320 (with [64E368 + p] 1 and [64EE00] 0: as in a fight): 0x234600's motion, 0x2343C0's spring, the weight
+    /// drawn. `held` the win pose held (0x2C76E8), `action` +0x2E, `f2a8` [64F2A8 + 2p].
+    fn frame(&mut self, m: &Mat, k: &[f32; 4], held: bool, action: u16, f2a8: u16) {
+        // 0x234600: settling, the points kept at rest; else the rest point before seen from the bone now
+        (self.off_was, self.at_was) = (self.off, self.at);
+        if self.settle == 0 {
+            self.place(m, k);
+            let q = m.rigid_inverse().point(self.at_was);
+            self.off = [0, 1, 2].map(|i| CHEST_AT[i] - q[i]);
+            self.d = [0, 1, 2].map(|i| self.off[i] - self.off_was[i]);
+        } else {
+            (self.off, self.off_was) = ([0.0; 3], [0.0; 3]);
+            self.w = self.place(m, k);
+            self.at_was = self.at;
+            self.settle -= 1;
+        }
+        // 0x2343C0: the change's y (in the win pose, by its x when that is the larger: y times |x| / |y|), halved in
+        // actions 0..2 and 0xA..0xC, quartered in 0x15..0x1C; the damping by [64F2A8] 1..5
+        let half = k[3] * 0.5;
+        let rest = self.drop * half + half;
+        let mut push = self.d[1];
+        let (ax, ay) = (self.d[0].abs(), self.d[1].abs());
+        if held && ay != 0.0 && ay < ax {
+            push = push * ax / ay;
+        }
+        if action < 3 || (0xA..=0xC).contains(&action) {
+            push *= 0.5;
+        }
+        if (0x15..0x1D).contains(&action) {
+            push *= 0.25;
+        }
+        let damp = match f2a8.wrapping_sub(1) {
+            0 | 1 => 0.5,
+            2 => 0.571_428_6,
+            3 => 0.333_333_34,
+            4 => 0.25,
+            _ => 1.0,
+        };
+        let vel = self.vel * (damp * k[1]) - (self.w - rest) * k[0] - push * k[2];
+        (self.vel, self.w) = (vel, self.w + vel);
+        if 1.0 < self.w {
+            self.w = 1.0;
+            if 0.0 < vel {
+                self.vel = 0.0;
+            }
+        } else if self.w < -1.0 {
+            self.w = -1.0;
+            if vel < 0.0 {
+                self.vel = 0.0;
+            }
+        }
+        self.out = self.w;
     }
 }
 
@@ -273,22 +463,28 @@ fn parts(e: &mut Effect) {
     }
 }
 
-/// A face channel's data (`<id>.face.json`): the target per expression slot (-1: none), the base's and each target's
-/// i16 x, y, z a vertex (1/32768, the head's space), and per vertex the model's vertices it is.
+/// A morph channel's data (`<id>.face.json`): its number (0, 2: the face's; 3 the chest; 5, 6 the hands; 7, 8 the
+/// hands' normals), its part's bind frame (x, y, z axes, origin), the target per expression slot (0, 2; -1: none) or
+/// the poses' targets in turn and their count (5..8), the base's and each target's i16 x, y, z a vertex (1/32768,
+/// the part's space), and per vertex the model's vertices it is.
 #[derive(Debug, Default)]
 struct Channel {
+    channel: u8,
+    frame: [[f32; 3]; 4],
     slots: Vec<i16>,
+    poses: Vec<Vec<i16>>,
+    count: i16,
     base: Vec<[i16; 3]>,
     targets: Vec<Vec<[i16; 3]>>,
     places: Vec<Vec<usize>>,
 }
 
-/// A costume's face targets (the pack's `<id>.face.json`): channels 0 and 2 and the head's bind frame (x, y, z axes,
-/// origin) placing their vertices in the model.
+/// A costume's morph targets (the pack's `<id>.face.json`).
 #[derive(Debug, Default)]
 pub struct Targets {
-    channels: [Channel; 2],
-    frame: [[f32; 3]; 4],
+    channels: Vec<Channel>,
+    /// the chest spring's coefficients (chooser::Fighter::chest)
+    pub chest: [f32; 4],
 }
 
 /// The VU's float ops round toward zero: `x` (exact in f64) chopped to f32.
@@ -304,35 +500,28 @@ fn chop(x: f64) -> f32 {
 impl Targets {
     /// From `<id>.face.json` (none, or not that shape: no targets).
     pub fn from_json(v: &Value) -> Targets {
-        let mut t = Targets::default();
-        let f: Vec<f32> = v["frame"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_f64()? as f32)).collect();
-        if let Some(f) = f.get(..12) {
-            t.frame = [0, 1, 2, 3].map(|k| [f[3 * k], f[3 * k + 1], f[3 * k + 2]]);
-        }
         let xyz = |v: &Value| -> Option<Vec<[i16; 3]>> {
             let n: Vec<i16> = v.as_array()?.iter().map(|x| i16::try_from(x.as_i64()?).ok()).collect::<Option<_>>()?;
             Some(n.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
         };
-        for c in v["channels"].as_array().into_iter().flatten() {
-            let at = match c["channel"].as_u64() {
-                Some(0) => 0,
-                Some(2) => 1,
-                _ => continue,
+        let i16s = |v: &Value| -> Option<Vec<i16>> { v.as_array()?.iter().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok())).collect() };
+        let ch = |c: &Value| -> Option<Channel> {
+            let f: Vec<f32> = c["frame"].as_array()?.iter().map(|x| Some(x.as_f64()? as f32)).collect::<Option<_>>()?;
+            let f = f.get(..12)?;
+            let ch = Channel {
+                channel: u8::try_from(c["channel"].as_u64()?).ok()?,
+                frame: [0, 1, 2, 3].map(|k| [f[3 * k], f[3 * k + 1], f[3 * k + 2]]),
+                slots: i16s(&c["slots"]).unwrap_or_default(),
+                poses: c["poses"].as_array().map(|p| p.iter().map(i16s).collect::<Option<_>>()).unwrap_or(Some(Vec::new()))?,
+                count: c["count"].as_i64().and_then(|n| i16::try_from(n).ok()).unwrap_or(0),
+                base: xyz(&c["base"])?,
+                targets: c["targets"].as_array()?.iter().map(xyz).collect::<Option<_>>()?,
+                places: c["places"].as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| usize::try_from(i.as_u64()?).ok()).collect()).collect::<Option<_>>()?,
             };
-            let ch = || -> Option<Channel> {
-                let ch = Channel {
-                    slots: c["slots"].as_array()?.iter().map(|s| s.as_i64().and_then(|s| i16::try_from(s).ok())).collect::<Option<_>>()?,
-                    base: xyz(&c["base"])?,
-                    targets: c["targets"].as_array()?.iter().map(xyz).collect::<Option<_>>()?,
-                    places: c["places"].as_array()?.iter().map(|p| p.as_array()?.iter().map(|i| usize::try_from(i.as_u64()?).ok()).collect()).collect::<Option<_>>()?,
-                };
-                (ch.targets.iter().all(|t| t.len() == ch.base.len()) && ch.places.len() == ch.base.len()).then_some(ch)
-            };
-            if let Some(ch) = ch() {
-                t.channels[at] = ch;
-            }
-        }
-        t
+            (ch.targets.iter().all(|t| t.len() == ch.base.len()) && ch.places.len() == ch.base.len()).then_some(ch)
+        };
+        let chest = std::array::from_fn(|i| v["chest"].get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32);
+        Targets { channels: v["channels"].as_array().into_iter().flatten().filter_map(ch).collect(), chest }
     }
 
     /// The model's vertices these targets move.
@@ -340,18 +529,55 @@ impl Targets {
         self.channels.iter().flat_map(|c| c.places.iter().flatten().copied())
     }
 
-    /// 0x236880 and the VU0 program 0x3B18FC: channel `ch`'s (0 or 1: channel 2) vertices in the head's space by the
-    /// weights of `m`: the base (ITOF15), then per slot 1.. with a target and a weight (clamped to 0..1) not 0 the target
-    /// (ITOF15) times it added (MUL, ADD: VU floats, chopped). (The game keeps its part's own bit 0 of y, 0x2365E4.)
-    pub fn local(&self, ch: usize, m: &Morph) -> Vec<[f32; 3]> {
-        let Some(c) = self.channels.get(ch) else { return Vec::new() };
-        let mut out: Vec<[f32; 3]> = c.base.iter().map(|v| v.map(|x| f32::from(x) / 32768.0)).collect();
-        for (slot, &w) in m.weights.iter().enumerate().skip(1) {
-            let w = w.clamp(0.0, 1.0);
-            let Some(t) = c.slots.get(slot).and_then(|&t| usize::try_from(t).ok()).and_then(|t| c.targets.get(t)) else { continue };
-            if w == 0.0 {
-                continue;
+    /// The VU0 program 0x3B18FC: channel `ch`'s vertices in its part's space by the faces' weights (0, 2: 0x236880, per
+    /// slot 1.. with a target and a weight clamped to 0..1 not 0) or the hands' poses (5..8: 0x239E78 / 0x23A210 by
+    /// 0x23A080's key and fraction: the key's first target by the fraction, 0x236688; or the one before it by 1 - the
+    /// fraction and it by the fraction, each unless 0, 0x236AA8) or the chest's weight (3); the base (ITOF15) and each
+    /// target (ITOF15) times its weight added (MUL, ADD: VU floats, chopped). None without the channel. (The game keeps its part's own bit 0 of
+    /// y, 0x2365E4.)
+    pub fn local(&self, ch: u8, faces: &[Morph; 2], hands: &[Hand; 2], chest: f32) -> Option<Vec<[f32; 3]>> {
+        let c = self.channels.iter().find(|c| c.channel == ch)?;
+        let target = |t: i16| usize::try_from(t).ok().filter(|_| t < c.count).and_then(|t| c.targets.get(t));
+        let mut add: Vec<(&Vec<[i16; 3]>, f32)> = Vec::new();
+        match ch {
+            0 | 2 => {
+                for (slot, &w) in faces[usize::from(ch / 2)].weights.iter().enumerate().skip(1) {
+                    let w = w.clamp(0.0, 1.0);
+                    if let Some(t) = c.slots.get(slot).and_then(|&t| usize::try_from(t).ok()).and_then(|t| c.targets.get(t)) {
+                        if w != 0.0 {
+                            add.push((t, w));
+                        }
+                    }
+                }
             }
+            5..=8 => {
+                let h = hands[usize::from(ch % 2 == 0)];
+                let keys = c.poses.get(usize::try_from(h.pose).unwrap_or(0)).map_or(&[][..], |k| &k[..]);
+                let n = keys.len() as i32;
+                let x = h.t * n as f32;
+                let (key, frac) = if x as i32 >= n { (n - 1, 1.0) } else { (x as i32, x - x as i32 as f32) };
+                match (key, keys.get(key.max(0) as usize).copied().and_then(target)) {
+                    (0, Some(t)) => add.push((t, frac)),
+                    (1.., Some(b)) => {
+                        if let Some(a) = keys.get(key as usize - 1).copied().and_then(target) {
+                            add.extend([(a, 1.0 - frac), (b, frac)].into_iter().filter(|w| w.1 != 0.0));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // 0x239698: the chest's first target by its weight, the second by minus it below 0 (shortcut: the draw's skips by
+            // [64E343], [64E32C], [64EF60] and [64E348], 0 in a fight, are not ported)
+            3 => {
+                let (t, w) = if chest < 0.0 { (1, 0.0 - chest) } else { (0, chest) };
+                if let (Some(t), true) = (c.targets.get(t), w != 0.0) {
+                    add.push((t, w));
+                }
+            }
+            _ => {}
+        }
+        let mut out: Vec<[f32; 3]> = c.base.iter().map(|v| v.map(|x| f32::from(x) / 32768.0)).collect();
+        for (t, w) in add {
             for (o, t) in out.iter_mut().zip(t) {
                 for i in 0..3 {
                     let d = chop(f64::from(f32::from(t[i]) / 32768.0) * f64::from(w));
@@ -359,18 +585,22 @@ impl Targets {
                 }
             }
         }
-        out
+        Some(out)
     }
 
-    /// The model's vertices `pos` moved to their places by the weights of `faces` (each channel's, placed by the head's
-    /// bind frame).
-    pub fn apply(&self, faces: &[Morph; 2], pos: &mut [[f32; 3]]) {
-        let [x, y, z, o] = self.frame;
-        for (ch, m) in faces.iter().enumerate() {
-            for (v, at) in self.local(ch, m).iter().zip(&self.channels[ch].places) {
-                let p: [f32; 3] = [0, 1, 2].map(|i| x[i] * v[0] + y[i] * v[1] + z[i] * v[2] + o[i]);
+    /// The model's vertices `pos` and normals `nrm` moved to their places by `faces`, `hands` and the chest's weight
+    /// `chest` (each channel's, placed
+    /// by its part's bind frame; 7 and 8 are normals).
+    pub fn apply(&self, faces: &[Morph; 2], hands: &[Hand; 2], chest: f32, pos: &mut [[f32; 3]], nrm: &mut [[f32; 3]]) {
+        for c in &self.channels {
+            let Some(local) = self.local(c.channel, faces, hands, chest) else { continue };
+            let [x, y, z, o] = c.frame;
+            let normal = c.channel >= 7;
+            let out = if normal { &mut *nrm } else { &mut *pos };
+            for (v, at) in local.iter().zip(&c.places) {
+                let p: [f32; 3] = [0, 1, 2].map(|i| x[i] * v[0] + y[i] * v[1] + z[i] * v[2] + if normal { 0.0 } else { o[i] });
                 for &i in at {
-                    if let Some(q) = pos.get_mut(i) {
+                    if let Some(q) = out.get_mut(i) {
                         *q = p;
                     }
                 }
@@ -381,7 +611,7 @@ impl Targets {
 
 /// One frame of the voice task.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
-    set_up(f);
+    set_up(f, d);
     // 0x23B700: a pending request's frames
     for s in f.sides.iter_mut().filter(|s| s.voice.is_some()) {
         s.voice_age = s.voice_age.wrapping_add(1);
@@ -403,10 +633,17 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
                 }
             }
         }
+        hands_taken(f, p);
+        let faces = &mut f.faces[p];
         for (ch, m) in faces.iter_mut().enumerate() {
             let keys = m.keys.and_then(|(k, _)| self::faces(c, d[p], f.lang, k)).and_then(|v| v.get(ch));
             m.frame(keys.map_or(&[][..], |k| &k[..]), f.e3cc);
         }
+        // shortcut: the chest and hands play whether or not the costume has them (the game: when its .apv does; unseen
+        // else)
+        let (held, s) = (crate::skeleton::story_hold(f, p), &f.sides[p]);
+        f.chests[p].frame(&s.sk.bones[0], &d[p].chest, held, s.action, s.sc.f2a8);
+        f.hands[p].iter_mut().for_each(Hand::frame);
     }
     for p in 0..2 {
         let s = f.sides[p];
@@ -436,7 +673,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common) {
 /// (+0x53 newly, not with [64E4E0] 2), on a round's start ([64E4E1] 0 newly), the replay's start or jump, or when the
 /// win pose is newly held (0x2C76E8). shortcut: the morphs themselves (the records +0x64.., their functions 0x4799F8)
 /// and the changes of character, costume, slot or stage (none in a fight) are not ported.
-fn set_up(f: &mut Fight) {
+fn set_up(f: &mut Fight, d: [&Fighter; 2]) {
     let (e4e1, e4e0, f400) = (f.e4e1, f.e4e0, f.replay.f400);
     for p in 0..2 {
         let held = crate::skeleton::story_hold(f, p);
@@ -447,6 +684,8 @@ fn set_up(f: &mut Fight) {
         if s.b53 != 0 && again {
             s.face = 0;
             f.faces[p] = Default::default();
+            f.hands[p] = [false, true].map(|second| Hand::new(s.chr, second));
+            f.chests[p] = Chest::new(&s.sk.bones[0], &d[p].chest);
         }
     }
 }
@@ -457,13 +696,13 @@ mod tests {
 
     #[test]
     fn targets_add_by_clamped_weights_and_rest_adds_none() {
-        let v = serde_json::json!({"frame": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0], "channels": [{"channel": 2, "slots": [0, 1, -1],
+        let v = serde_json::json!({"channels": [{"channel": 2, "frame": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0], "slots": [0, 1, -1],
             "base": [16384, 0, 0, 0, 0, 0], "targets": [[100, 0, 0, 0, 0, 0], [0, 0, 0, 0, 16384, 0]], "places": [[0], [1, 2]]}]});
         let t = Targets::from_json(&v);
         let mut m = [Morph::default(); 2];
         m[1].weights[1] = 1.5;
         let mut pos = [[9.0; 3]; 3];
-        t.apply(&m, &mut pos);
+        t.apply(&m, &[Hand::default(); 2], 0.0, &mut pos, &mut [[0.0; 3]; 3]);
         assert_eq!(pos, [[0.5, 1.0, 0.0], [0.0, 1.5, 0.0], [0.0, 1.5, 0.0]]);
     }
 

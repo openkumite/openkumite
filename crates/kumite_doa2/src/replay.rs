@@ -127,13 +127,18 @@ pub fn prep(f: &mut Fight) {
             start(f);
         } else if f.replay.phase_was == 3 {
             // 0x29BA08: per player (0x29BA40) the pose's limbs' hinges back by the kept yaw [64F1B8] and the voice
-            // [64F310] again (0x23B090). shortcut: the voices of [64F300] (0x23B738) are the sound phase's
-            for s in &mut f.sides {
+            // [64F310] again (0x23B090) and the hands' poses [64F300] at once (0x23B738)
+            for p in 0..2 {
+                let s = &mut f.sides[p];
                 let y = s.sk.kept_yaw;
                 for l in &mut s.mp.poses[usize::from(s.mp.cur) % 3].limbs {
                     l.hinge[1] = l.hinge[1].wrapping_sub(y);
                 }
                 s.voice(s.sc.f310);
+                let hands = s.sc.f300;
+                for k in 0..2 {
+                    crate::face::hand_ask(f, p, k as i16, hands[k].into(), 0);
+                }
             }
         }
     }
@@ -313,8 +318,8 @@ pub fn record(f: &mut Fight, p: usize) {
 /// fraction (none when [64F3F8 + p]): +0x4C, +0x40, +0x63 (0 unless a whole frame on), the kept yaw, the position,
 /// the scale, the rise, the limbs' IK ends, the pose's limbs (turned by the yaw's change 0x298B00 / 0x298D00) and
 /// rotations A and C, the look's angles (0x29C7E0), [64E440], +0x3A, [64F118], [64FCB0], the voice [64F310] (asked
-/// again 0x23B090 when it changes or all again).
-/// shortcut: [64F300]'s voices (0x23B738), the sounds (0x2B0F28 / 0x2B0A88 / 0x231A70 / 0x23E2C8 / 0x21DF90) and
+/// again 0x23B090 when it changes or all again), the hands' poses [64F300] (asked 0x23B738 likewise).
+/// shortcut: the sounds (0x2B0F28 / 0x2B0A88 / 0x231A70 / 0x23E2C8 / 0x21DF90) and
 /// the effects (+0x8E 0x1000: 0x23BEB0) of the records are not ported.
 pub fn play(f: &mut Fight, p: usize) {
     let r = &f.replay;
@@ -355,10 +360,19 @@ pub fn play(f: &mut Fight, p: usize) {
     }
     s.sc.e440 = if a.flags & 1 != 0 { -1 } else { 1 };
     (s.b3a, s.sk.f118, s.sc.fcb0) = (((a.flags >> 1) & 1) as i8, ((a.flags >> 2) & 1) as i8, a.fcb0);
-    s.sc.f300 = a.f300;
     if s.sc.f310 != a.voice || again != 0 {
         s.sc.f310 = a.voice;
         s.voice(a.voice);
+    }
+    // the hands' poses asked when they change or all again (0x23B738: at once unless neither [64F3FE] nor
+    // [64F3FF])
+    let frames = if f.replay.f3fe == 0 && again == 0 && f.replay.f3ff == 0 { -1 } else { 0 };
+    for k in 0..2 {
+        let s = &mut f.sides[p];
+        if s.sc.f300[k] != a.f300[k] || again != 0 {
+            s.sc.f300[k] = a.f300[k];
+            crate::face::hand_ask(f, p, k as i16, a.f300[k].into(), frames);
+        }
     }
     if a.s24 != 0xFF && whole != 0 {
         f.cam.shake(a.s24.into());

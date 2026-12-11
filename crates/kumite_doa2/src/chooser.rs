@@ -10,6 +10,9 @@ use serde_json::Value;
 /// A fighter's tables the chooser reads (the pack's `gameplay/<fighter>.json`).
 #[derive(Debug, Default)]
 pub struct Fighter {
+    /// the costume's chest spring's coefficients (0x466340's per character and costume: the pull to rest, the damping,
+    /// the push, the drop's scale; its `<id>.face.json` "chest", set by the caller; 0: none)
+    pub chest: [f32; 4],
     /// per command set its entries (the matcher's bytecode)
     pub commands: Vec<Vec<Vec<u8>>>,
     /// per action its input mode (the action record's byte 3)
@@ -129,6 +132,7 @@ impl Fighter {
         let modes = v["actions"].as_array()?.iter().map(|a| u8::try_from(a.get(2)?.as_u64()?).ok()).collect::<Option<_>>()?;
         let pairs = |v: &Value| v.as_array()?.iter().map(|p| Some((*u16s(p)?.first()?, *u16s(p)?.get(1)?))).collect::<Option<Vec<_>>>();
         Some(Fighter {
+            chest: [0.0; 4],
             commands: commands::lists(&v["commands"])?,
             modes,
             down_time: pairs(&v["down_time"])?,

@@ -17,6 +17,17 @@ fn setup(root: &std::path::Path, ram: &fields::Ram) -> ([Fighter; 2], Common, ku
     let mot = |name: &str| kumite_doa2::mot::Mot(std::fs::read(root.join("motion").join(index[name].as_str().unwrap())).unwrap());
     let who = [0, 1].map(|p| fields::fighter(ram.u8(0x48C311 + 0x68 * p)));
     let mut d = who.map(|w| Fighter::from_json(&json(w)).unwrap());
+    // the costumes' chest springs (their face.json's; the packs' costume prefixes by character)
+    const PREFIX: [&str; 25] = ["zac", "tin", "jan", "kte", "ryu", "kas", "gen", "hik", "bay", "bas", "mam", "", "lei", "aya", "wba", "", "lor", "tng", "yti", "", "", "", "", "pdg", "sam"];
+    for p in 0..2u32 {
+        let pre = PREFIX.get(usize::from(ram.u8(0x48C311 + 0x68 * p))).copied().unwrap_or("");
+        let id = format!("{pre}{:02}", ram.u8(0x48C312 + 0x68 * p));
+        let p = p as usize;
+        let face: Option<Value> = std::fs::read(root.join(format!("models/char/{id}.face.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(k) = face.as_ref().and_then(|f| f["chest"].as_array()) {
+            d[p].chest = std::array::from_fn(|i| k.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32);
+        }
+    }
     (d[0].mot, d[1].mot) = (mot(who[0]), mot(who[1]));
     let mut c = Common::from_json(&json("common")).unwrap();
     c.mot = mot("common");
@@ -443,27 +454,136 @@ fn the_faces_are_the_games() {
     assert!(wrong.is_empty(), "{} frames not the game's faces, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
 
-/// The face morph (kumite_doa2::face::Targets::local) as the game's VU0 program leaves it in memory
+/// The hands (kumite_doa2::face::Hand) over m2: each frame both players' hands' poses and ways as the game has them
+/// (hand_vs_m2.json: the ee's peeks of 0x668670).
+#[test]
+fn the_hands_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let m2 = fields::m2();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let game: Value = serde_json::from_str(include_str!("hand_vs_m2.json")).unwrap();
+    let first = game["first_step"].as_u64().unwrap() as usize;
+    let mut f = fields::all(&ram, s.3);
+    for (h, v) in f.hands.iter_mut().flatten().zip(game["start"].as_array().unwrap()) {
+        let n = |i: usize| v[i].as_i64().unwrap();
+        *h = kumite_doa2::face::Hand { pose: n(0) as i16, next: n(1) as i16, last: n(2) as i16, t: f32::from_bits(n(3) as u32), rate: f32::from_bits(n(4) as u32) };
+    }
+    let game = game["hashes"].as_array().unwrap();
+    let mut wrong = Vec::new();
+    for (k, p) in m2["pads"].as_array().unwrap().iter().enumerate() {
+        step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), None);
+        let bytes: Vec<u8> = f
+            .hands
+            .iter()
+            .flatten()
+            .flat_map(|h| [h.pose.to_le_bytes(), h.next.to_le_bytes(), h.last.to_le_bytes()].concat().into_iter().chain(h.t.to_le_bytes()).chain(h.rate.to_le_bytes()))
+            .collect();
+        let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        let Some(want) = (2150 + k).checked_sub(first).and_then(|i| game.get(i)) else { continue };
+        if want.as_str() != Some(format!("{h:016x}").as_str()) {
+            if std::env::var_os("DOA2_FACE").is_some() && wrong.len() < 5 {
+                eprintln!("{k} {:?}", f.hands);
+            }
+            wrong.push(k);
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames not the game's hands, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+}
+
+/// The chests (kumite_doa2::face::Chest) over m2: each frame both players' springs and weights as the game has them
+/// (chest_vs_m2.json: the ee's peeks of 0x667900 and 0x668660).
+#[test]
+fn the_chests_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs.json")).unwrap();
+    let m2 = fields::m2();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let game: Value = serde_json::from_str(include_str!("chest_vs_m2.json")).unwrap();
+    let first = game["first_step"].as_u64().unwrap() as usize;
+    let mut f = fields::all(&ram, s.3);
+    // (the springs before the first step are not in the fixture: the game's after it put in place of ours)
+    let start: Vec<kumite_doa2::face::Chest> = game["start"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let n: Vec<u32> = v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+            let v3 = |i: usize| [0, 1, 2].map(|k| f32::from_bits(n[i + k]));
+            kumite_doa2::face::Chest {
+                at: v3(0),
+                at_was: v3(3),
+                off: v3(6),
+                off_was: v3(9),
+                d: v3(12),
+                drop: f32::from_bits(n[15]),
+                vel: f32::from_bits(n[16]),
+                w: f32::from_bits(n[17]),
+                settle: n[18] as u8,
+                out: f32::from_bits(n[19]),
+            }
+        })
+        .collect();
+    let game = game["hashes"].as_array().unwrap();
+    let mut wrong = Vec::new();
+    for (k, p) in m2["pads"].as_array().unwrap().iter().enumerate() {
+        step_hud(&mut f, &s, serde_json::from_value(p.clone()).unwrap(), None);
+        if k == 0 {
+            f.chests.copy_from_slice(&start);
+        }
+        let mut bytes = Vec::new();
+        for c in &f.chests {
+            for x in [c.at, c.at_was, c.off, c.off_was, c.d].concat().into_iter().chain([c.drop, c.vel, c.w]) {
+                bytes.extend(x.to_le_bytes());
+            }
+            bytes.push(c.settle);
+            bytes.extend(c.out.to_le_bytes());
+        }
+        let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        let Some(want) = (2150 + k).checked_sub(first).and_then(|i| game.get(i)) else { continue };
+        if want.as_str() != Some(format!("{h:016x}").as_str()) {
+            if std::env::var_os("DOA2_FACE").is_some() && wrong.len() < 3 {
+                eprintln!("{k} {:?}", f.chests);
+            }
+            wrong.push(k);
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames not the game's chests, first {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+}
+
+/// The face, hand and chest morphs (kumite_doa2::face::Targets::local) as the game's VU0 program leaves them in memory
 /// (face_vs_m4.json: PCSX2 save states of a VERSUS fight, Kasumi kas07 vs Hayabusa ryu00, at a hit, a shout and a win
-/// pose): per player and face channel ours from the same weights equal the game's face buffer bit for bit (y's bit 0
-/// aside: the game keeps its part's own there, 0x2365E4).
+/// pose): per player and channel ours from the same weights, hand poses or chest weight equal the game's part buffer
+/// bit for bit
+/// (y's bit 0 aside: the game keeps its part's own there, 0x2365E4).
 #[test]
 fn the_face_morphs_are_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let root = std::path::PathBuf::from(root);
     let fx: Value = serde_json::from_str(include_str!("face_vs_m4.json")).unwrap();
-    for e in fx["faces"].as_array().unwrap() {
+    for e in fx["faces"].as_array().unwrap().iter().chain(fx["hands"].as_array().unwrap()).chain(fx["chests"].as_array().unwrap()) {
         let id = e["costume"].as_str().unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(root.join(format!("models/char/{id}.face.json"))).unwrap()).unwrap();
         let t = kumite_doa2::face::Targets::from_json(&v);
-        let mut m = kumite_doa2::face::Morph::default();
-        for (w, b) in m.weights.iter_mut().zip(e["weights"].as_array().unwrap()) {
+        let ch = e["channel"].as_u64().unwrap() as u8;
+        let (mut faces, mut hands) = ([kumite_doa2::face::Morph::default(); 2], [kumite_doa2::face::Hand::default(); 2]);
+        for (w, b) in faces[usize::from(ch == 2)].weights.iter_mut().zip(e["weights"].as_array().into_iter().flatten()) {
             *w = f32::from_bits(b.as_u64().unwrap() as u32);
         }
-        let ours = t.local(usize::from(e["channel"].as_u64() == Some(2)), &m);
-        assert_eq!(ours.len() as u64, e["vertices"].as_u64().unwrap(), "{id}: the vertices");
+        if let (Some(pose), Some(at)) = (e["pose"].as_i64(), e["t"].as_u64()) {
+            hands[usize::from(ch % 2 == 0)] = kumite_doa2::face::Hand { pose: pose as i16, t: f32::from_bits(at as u32), ..Default::default() };
+        }
+        let chest = e["w"].as_u64().map_or(0.0, |w| f32::from_bits(w as u32));
+        let ours = t.local(ch, &faces, &hands, chest).unwrap_or_default();
+        assert_eq!(ours.len() as u64, e["vertices"].as_u64().unwrap(), "{id} channel {ch}: the vertices");
         let bytes: Vec<u8> = ours.iter().flat_map(|v| [v[0].to_bits(), v[1].to_bits() & !1, v[2].to_bits()]).flat_map(u32::to_le_bytes).collect();
         let h = bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
-        assert_eq!(format!("{h:016x}"), e["hash"].as_str().unwrap(), "state {} player {} channel {}: not the game's face", e["state"], e["player"], e["channel"]);
+        assert_eq!(format!("{h:016x}"), e["hash"].as_str().unwrap(), "state {} player {} channel {ch}: not the game's", e["state"], e["player"]);
     }
 }
