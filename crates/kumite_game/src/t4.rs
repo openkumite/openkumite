@@ -210,6 +210,8 @@ pub struct T4Fight {
     parents: [Vec<Option<usize>>; 2],
     /// The fight's floor (game units), if the arena has one, and the arena's ground (m) the feet stand on.
     pub floor: Option<Arc<kumite_sim::Floor>>,
+    /// The arena's place (kumite_assets::Stage::t4_place): the PS2's arena metres to the fight's.
+    pub place: Mat4,
     crossover_floor: f32,
     crossover_scale: f32,
     pub ground: Arc<Vec<Vec3>>,
@@ -475,6 +477,7 @@ impl T4Fight {
             bones,
             parents,
             floor,
+            place: Mat4::IDENTITY,
             crossover_floor: 0.0,
             crossover_scale: 1.0,
             ground,
@@ -855,6 +858,15 @@ impl T4Fight {
         self.floor.as_ref().map_or(self.crossover_floor, |fl| fl.under(Vec3::new(h[0], 0.0, h[2]) * self.crossover_scale, 0.0) / self.crossover_scale)
     }
 
+    /// The floor (m) a camera's eye at `p` (m) stays 200 mm over on this arena ([`kumite_sim::t4::camera_floor`], in
+    /// the PS2's place: [`Self::place`]).
+    fn camera_floor(&self, p: Vec3) -> f32 {
+        let up = self.place.w_axis.y;
+        let eye = || self.floor.as_ref().map_or(0.0, |fl| fl.eye(p * crate::UNITS, f32::INFINITY) / crate::UNITS - up) * crate::UNITS;
+        let ps2 = self.place.inverse().transform_point3(p) * crate::UNITS;
+        kumite_sim::t4::camera_floor(self.stage, ps2.into(), eye) / crate::UNITS + up
+    }
+
     /// Both hips (m).
     pub fn hips(&self) -> [Vec3; 2] {
         [0, 1].map(|k| {
@@ -890,9 +902,7 @@ impl T4Fight {
         local.position.y -= self.crossover_floor / crate::UNITS;
         self.fight.crossover_step(&self.lists[0], pad, &local, axis);
         self.move_sounds();
-        if let Some(shot) = &mut self.shot {
-            shot.4 += 1;
-        }
+        self.step_shot();
     }
 
     pub fn crossover_preparation_frames(&self) -> u32 {
@@ -1013,9 +1023,7 @@ impl T4Fight {
         let frames = self.lists[0].motions.get(&self.lists[0].motion_of(f.mv)).map_or(1, |m| m.frames);
         if f.frame < frames {
             self.crossover_pair_step([Pad::default(); 2]);
-            if let Some(shot) = &mut self.shot {
-                shot.4 += 1;
-            }
+            self.step_shot();
             if let Phase::Result(_, n) = &mut self.phase {
                 *n += 1;
             }
@@ -1161,9 +1169,7 @@ impl T4Fight {
             self.step_round();
         }
         self.step_camera();
-        if let Some(s) = self.shot.as_mut() {
-            s.4 += 1;
-        }
+        self.step_shot();
         self.step_chains();
         self.step_effects();
     }
@@ -1741,7 +1747,8 @@ impl T4Fight {
         let dist = place.distance(at);
         let aim = at - Vec3::Y * 0.009 * r;
         let eye = place + Vec3::Y * 1.2 * r;
-        if let Some((e, t, fov)) = self.shot_view().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(..) | Phase::Result(Some(_), _) | Phase::Won(_))) {
+        if let Some((mut e, t, fov)) = self.shot_view().filter(|_| !self.show_loser && matches!(self.phase, Phase::Intro(..) | Phase::Result(Some(_), _) | Phase::Won(_))) {
+            e.y = e.y.max(self.camera_floor(e) + 0.2);
             return (e, t, Some(fov));
         }
         let with = |(e, t): (Vec3, Vec3)| (e, t, None);
@@ -1780,6 +1787,18 @@ impl T4Fight {
         let (p, y) = (&self.fight.p[k], self.floor_y(k));
         if let Some(s) = self.shot.as_mut() {
             (s.2, s.3) = (Vec3::new(p.root[0], y, p.root[1]) / crate::UNITS, p.facing);
+        }
+    }
+
+    /// The round move's camera a frame on, its height eased 0.08 a frame toward its fighter's floor (0x21BDF8: +0x44 =
+    /// 0.92 of itself + 0.08 of the root's y + the floor under it, 0x21E190).
+    /// shortcut: game mode 10 (0x2A9878, not identified) takes that height at once; upgrade when it is known.
+    fn step_shot(&mut self) {
+        let Some(k) = self.shot.map(|s| s.0) else { return };
+        let y = self.floor_y(k) / crate::UNITS;
+        if let Some(s) = self.shot.as_mut() {
+            s.2.y = s.2.y * 0.92 + y * 0.08;
+            s.4 += 1;
         }
     }
 
@@ -1871,24 +1890,50 @@ mod tests {
         assert!(hips.distance(glb) < 1.0, "rules {hips} vs glb {glb}");
     }
 
-    /// `OK_T4_PACK=… OK_T4_CAM15=<PCSX2 log, job t4force3 #15>`: Christie's ARCADE intro as P2 (slot mode 8, her camera
-    /// 0) at her logged root and facing: the eye and look-at across the floor within 20 mm of the PS2's on 9 frames in 10
-    /// (the log's reads across a cut are off).
+    /// `OK_T4_PACK=… OK_T4_CAM15=<PCSX2 log, job t4force3 #15>`: Christie's ARCADE intro as P2 on the Jungle (slot mode
+    /// 8, her move 983's camera 0) played by ours at her logged root and facing, the camera as drawn: the eye and look-at
+    /// within 5 mm of the PS2's on 9 frames in 10 (median 0.2; the log's reads across a cut are off). The PS2's first 36
+    /// frames hold the eye on Jungle's camera floor (0x21DA58) and the keys' height eases to her floor.
     #[test]
     fn intro_as_ps2() {
         let (Some(root), Some(log)) = (pack(), std::env::var_os("OK_T4_CAM15")) else { return };
-        let mut f = T4Fight::load(&root, [8, 8], [1, 1], None, Arc::default()).unwrap();
+        let st = kumite_assets::Stage::load(&root.join("t4/stage_03.glb")).unwrap();
+        let mm = |t: &[[Vec3; 3]]| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = kumite_sim::Floor { triangles: mm(&st.floor), rise: mm(&st.t4_rise), wet: mm(&st.t4_wet), water: mm(&st.t4_water), cam: mm(&st.t4_cam) };
+        let mut f = T4Fight::load(&root, [8, 8], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_stage(3);
+        f.place = st.t4_place;
+        // ([4] slot mode, [6] its frame (one on from the keys drawn), [8..14] eye / look-at, [21..25] P2's root x, y, z,
+        // facing; PCSX2's place, mm)
         let rows: Vec<Vec<f64>> = std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rows: Vec<&Vec<f64>> = rows.iter().filter(|r| r[4] == 8.0).collect();
+        let place = st.t4_place;
+        let ours = |r: &[f64], i: usize| place.transform_point3(Vec3::new(r[i] as f32, r[i + 1] as f32, r[i + 2] as f32) / crate::UNITS);
+        let (at, a) = (ours(rows[0], 21), rows[0][24] as f32 * std::f32::consts::TAU / 65536.0);
+        let fwd = place.transform_vector3(Vec3::new(a.sin(), 0.0, a.cos()));
+        f.fight = f.start_fight();
+        f.fight.p[1].play(&f.lists[1], 983);
+        // (her facing turned to the logged one, her hips with it about her root: the camera's height starts on their floor)
+        let p = &mut f.fight.p[1];
+        let facing = (fwd.x.atan2(fwd.z) * 65536.0 / std::f32::consts::TAU) as i32 as u16;
+        let (s, c) = (f32::from(facing.wrapping_sub(p.facing)) * std::f32::consts::TAU / 65536.0).sin_cos();
+        let (x, z) = (p.hips[0] - p.root[0], p.hips[2] - p.root[1]);
+        (p.facing, p.hips[0], p.hips[2]) = (facing, p.root[0] + x * c + z * s, p.root[1] + z * c - x * s);
+        for (k, p) in f.fight.p.iter_mut().enumerate() {
+            p.shift([at.x * crate::UNITS - p.root[0] + if k == 0 { 50_000.0 } else { 0.0 }, at.z * crate::UNITS - p.root[1]]);
+        }
+        (f.shot, f.phase) = (Some((1, 0, Vec3::ZERO, 0, 0)), Phase::Intro(1, 1));
+        f.place_shot();
         let mut off = vec![];
-        // ([4] slot mode, [6] its frame, [8..14] eye / look-at, [21..25] P2's root x, y, z, facing)
-        for r in rows.iter().filter(|r| r[4] == 8.0) {
-            f.shot = Some((1, 0, Vec3::new(r[21] as f32, r[22] as f32, r[23] as f32) / crate::UNITS, r[24] as u16, r[6] as u32));
-            let (eye, at, _) = f.shot_view().unwrap();
-            let across = |p: Vec3, x: usize| glam::Vec2::new(p.x, p.z).distance(glam::Vec2::new(r[x] as f32, r[x + 2] as f32) / crate::UNITS) * crate::UNITS;
-            off.push(across(eye, 8).max(across(at, 11)));
+        for n in 1..150 {
+            let (eye, look, _) = f.camera();
+            for r in rows.iter().filter(|r| r[6] == f64::from(n)) {
+                off.push(eye.distance(ours(r, 8)).max(look.distance(ours(r, 11))) * crate::UNITS);
+            }
+            f.step([Pad::default(); 2]);
         }
         off.sort_by(f32::total_cmp);
-        assert!(off.len() > 100 && off[off.len() * 9 / 10] < 20.0, "{} frames, 90th {:?}", off.len(), off.get(off.len() * 9 / 10));
+        assert!(off.len() > 100 && off[off.len() * 9 / 10] < 5.0, "{} frames, median {:?}, 90th {:?}", off.len(), off.get(off.len() / 2), off.get(off.len() * 9 / 10));
     }
 
     /// `OK_T4_PACK=<a Tekken 4 pack>`: every fighter's COMMAND LIST rows, their demonstrations played against a copy of

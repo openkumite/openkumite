@@ -206,6 +206,8 @@ struct Scene {
     z_guard: bool,
     /// A Tekken 4 arena's turn in its place (Camera::env_turn).
     env_turn: Option<f32>,
+    /// A Tekken 4 arena's place (kumite_assets::Stage::t4_place).
+    t4_place: glam::Mat4,
     sky_picture: Option<(kumite_assets::SkyPicture, Arc<kumite_render::Texture>, [f32; 2], Arc<kumite_render::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     background: [u8; 3],
@@ -1942,6 +1944,7 @@ impl App {
             sky_floor_depth: false,
             z_guard: false,
             env_turn: None,
+            t4_place: glam::Mat4::IDENTITY,
             sky_picture: None,
             background: [0; 3],
             strip: None,
@@ -2174,7 +2177,7 @@ impl App {
                 (scene.sky_base_y, scene.sky_y_scale, scene.sky_first, scene.floor_period) = (st.sky_base_y, st.sky_y_scale, st.sky_first, st.floor_period);
                 // (a mesh carries the glb's whole vertex list: its own are the ones its indices name)
                 scene.wall_z = st.sky.first().and_then(|m| m.vertices.get(*m.indices.first()? as usize)).filter(|_| st.backdrop_wall).map(|v| place(glam::Vec3::from(v.pos)).z);
-                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth, scene.env_turn) = (st.sky_model, st.sky_cull, st.sky_floor_depth, st.env_turn);
+                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth, scene.env_turn, scene.t4_place) = (st.sky_model, st.sky_cull, st.sky_floor_depth, st.env_turn, st.t4_place);
                 // (a Tekken 4 arena's floor is of its model: no z guard, which would cut the floor before the fighters)
                 scene.z_guard = st.sky_floor_depth && stage != 12 && st.walls.is_none();
                 scene.sky_picture = st
@@ -5359,6 +5362,7 @@ impl App {
             }
             fight.debris = kumite_game::t4debris::Debris::from_pack(&scene.t4_breaks);
             fight.set_stage(stage - ttt::T4_ARENA);
+            fight.place = scene.t4_place;
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
             let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));

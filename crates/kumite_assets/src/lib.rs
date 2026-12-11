@@ -1090,6 +1090,8 @@ pub struct Stage {
     /// A Tekken 4 arena's turn about y in its place (radians; the pack's placing root): its reflections are of its own
     /// axes (None: not a Tekken 4 arena).
     pub env_turn: Option<f32>,
+    /// A Tekken 4 arena's place: the pack's placing root, the PS2's arena metres to the fight's.
+    pub t4_place: Mat4,
     /// How many of [`Self::ground`]'s faces, first, are solid (the others blended: Lab's see-through floor, Jungle's
     /// water).
     pub ground_solid: usize,
@@ -1426,6 +1428,7 @@ impl Stage {
             mist: None,
             ground: vec![],
             env_turn: None,
+            t4_place: Mat4::IDENTITY,
             ground_solid: 0,
             floor: vec![],
             t4_rise: vec![],
@@ -1695,6 +1698,7 @@ impl Stage {
         // (the effects it starts: the way out the record's z turned by its YXZ angles, in the arena's place)
         let root = scene.nodes().next().map_or(Mat4::IDENTITY, |n| Mat4::from_cols_array_2d(&n.transform().matrix()));
         st.env_turn = Some((-root.x_axis.z).atan2(root.x_axis.x));
+        st.t4_place = root;
         let num = |a: &serde_json::Value, k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
         let emitters = v["ps2_emitters"].as_array().into_iter().flatten();
         st.emitters = emitters
