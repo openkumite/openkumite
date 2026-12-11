@@ -110,7 +110,7 @@ fn ee_frame(spec: &str, chains: &mut [kumite_doa2::chains::Chains; 2], ground: &
 
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
-fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
+pub(crate) fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
     let v = kumite_fs::read(&glb.with_extension("chains.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
     kumite_doa2::chains::Chains::from_json(&v.unwrap_or_default())
 }
