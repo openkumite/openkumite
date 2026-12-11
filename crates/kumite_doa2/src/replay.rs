@@ -26,12 +26,13 @@ impl std::fmt::Debug for Ring {
 
 /// One frame's record (0x29BB98 / 0x29BDE0): +0 the stage slot [64E34E], +1 / +2 [64E312] / [64E313], +3 / +4 the
 /// players' +0x61, +0xF [64E343], +6..+0xE the camera's (crate::camera); per player its part; +0x30 stage 9's
-/// clock [6530E8] (0x328504).
+/// clock [6530E8] (0x328504); +0x38 / +0x39 stage 37's blast and the place it faces (0x35F250).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rec {
     pub head: [u8; 16],
     pub sides: [Part; 2],
     pub stage: u16,
+    pub fire: [u8; 2],
 }
 
 /// A player's part of a record: at +0x1C + 16p +0x4C, +0x40, +0x63 and +0x20 != 0; at +0x50 + 0xA0p the position

@@ -700,6 +700,11 @@ pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
             }
             f.s38.flash = (1, 0, 0, 3);
         }
+        // stage 37's 0x35BDB8: the burns' count [64E3D0] (0x35D9B0), 0x400 floats into a texture
+        37 => {
+            f.s37.burn = [(-1, i16::from(f.e3d0)); 2];
+            (0..0x400).for_each(|_| _ = f.rng_f());
+        }
         _ => {}
     }
     crate::camera::sway_set_up(&mut f);

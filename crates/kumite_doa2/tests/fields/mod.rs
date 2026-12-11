@@ -486,6 +486,19 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
         });
         s.wait = r.u16(0x652FD8) as i16;
     }
+    if f.e2e0 == 37 {
+        let (h, w, fl) = (|a: u32| r.u16(a) as i16, |a: u32| r.u32(a) as i32, |a: u32| f32::from_bits(r.u32(a)));
+        f.s37 = kumite_doa2::camera::Fire {
+            frames: w(0x69256C),
+            flicker: fl(0x692564),
+            glow: fl(0x692570),
+            was: std::array::from_fn(|i| r.u8(0x692574 + i as u32)),
+            burn: std::array::from_fn(|i| (h(0x693034 + 0x10 * i as u32), h(0x693036 + 0x10 * i as u32))),
+            sparks: std::array::from_fn(|i| (h(0x693180 + 0x3C * i as u32), r.u8(0x69318A + 0x3C * i as u32))),
+            flames: std::array::from_fn(|i| h(0x693D30 + 0x60 * i as u32)),
+            blast: [w(0x694160), w(0x694164), w(0x694168)],
+        };
+    }
     if f.e2e0 == 31 {
         f.s31 = (r.u32(0x6533C0) as i32, f32::from_bits(r.u32(0x6533D4)), std::array::from_fn(|i| r.u32(0x68F6B8 + 0x30 * i as u32) as i32));
     }
@@ -556,7 +569,7 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                 for (i, h) in head.iter_mut().enumerate() {
                     *h = r.u8(a + i as u32);
                 }
-                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30) }
+                Rec { head, sides: [part(0), part(1)], stage: r.u16(a + 0x30), fire: [r.u8(a + 0x38), r.u8(a + 0x39)] }
             })
             .collect(),
     )
@@ -881,3 +894,4 @@ pub fn at(r: &Ram, ptr: u32) -> At {
     }
     best.1
 }
+
