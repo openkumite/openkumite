@@ -12,8 +12,9 @@ use crate::vmath::{acos, atan2, cos16, div, normalize, sin16, Mat};
 /// A player's skeleton: what 0x2995E8 builds and keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Body {
-    /// [64F1B0 + 4p] the yaw the body is drawn at
+    /// [64F1B0 + 4p] the yaw the body is drawn at, [64F1B8 + 4p] the one kept while a motion turns it
     pub yaw: i32,
+    pub kept_yaw: i32,
     /// [64F118 + p] (the feet tilt the body: +0x4B == 1 and not state 0xA unless [64F100] == 1), [64F158 + 4p] the
     /// tilt and [64F15A + 4p] its heading
     pub f118: i8,
@@ -46,6 +47,17 @@ pub struct Body {
     pub x8f304: f32,
     /// 0x52FC90 + 0x60p: the head's look
     pub look: Look,
+    /// s8 [64F0E0 + p] (non-zero: 0x291F58 moves the player, its bones and axes by 0x52FDF0 + 16p `nudge` once)
+    pub nudged: i8,
+    pub nudge: [f32; 3],
+    /// 0x48F2E0 + 0x110p the bones 0..14's places, 0x48BE90 + 0x1E0p each (this frame's, the one before), f32
+    /// [48F720 + 4p] the scale [64F2C8] as drawn
+    pub joints: [[f32; 4]; 15],
+    pub joints_was: [[[f32; 4]; 2]; 15],
+    pub scale: f32,
+    /// the attack spheres 0x292360 puts (while +0x39 == 1): 0x48BC30 + 0xF0p with radii 0x48BE10 + 0x3Cp
+    pub hits: [[f32; 4]; 15],
+    pub hit_radius: [f32; 15],
 }
 
 /// The head's look record (0x60 bytes): the point looked at (+0), its distance (+0x10, at least 1), the eyes' height
@@ -97,6 +109,30 @@ const LIMB_BONES: [[usize; 4]; 4] = [[14, 11, 6, 10], [8, 5, 4, 4], [12, 9, 5, 1
 const LIMB_ROOTS: [(usize, usize); 4] = [(14, 0), (8, 0), (12, 2), (6, 2)];
 /// 0x52ED30, 0x52ECD0, 0x52ED10, 0x52ECB0: the reference skeleton's shoulders and hips
 const REFERENCE_ROOTS: [[u32; 3]; 4] = [[0xBE1D_B22D, 0x3E87_AE14, 0], [0x3E1D_B22D, 0x3E87_AE14, 0], [0xBD9B_DA51, 0xBC89_A027, 0xBCD2_88CE], [0x3D9B_DA51, 0xBC89_A027, 0xBCD2_88CE]];
+
+/// 0x299410: player `p`'s drawn yaw (+0x14 a quarter on, or the kept one while [64F2F8] with [64F0D8]), then its
+/// position: the motion's root step x / z (0x52FEA0) turned by the motion's yaw [64F1A8]; while [64F140], 1.3
+/// ([64B484]) from the foe at angle [64F148].
+pub fn place(f: &mut Fight, p: usize) {
+    let (e452, e4e1, foe) = (f.e452, f.e4e1, f.sides[p ^ 1].pos);
+    let s = &mut f.sides[p];
+    if (s.sc.f2f8 == 0 || s.sc.f0d8 as i8 == 0) && e452 == 0 && e4e1 != 3 {
+        s.sk.kept_yaw = (s.b14.wrapping_add(0x4000) & 0xFFFF) as i32;
+    }
+    s.sk.yaw = s.sk.kept_yaw;
+    if e4e1 == 3 || e452 != 0 {
+        return;
+    }
+    let a = (s.sc.f1a8.wrapping_add(0x4000) & 0xFFFF) as i32;
+    let (sn, cs, d) = (-sin16(a), cos16(a), s.mp.delta);
+    s.pos[2] += d[2] * cs + d[0] * sn;
+    s.pos[0] += d[0] * cs - d[2] * sn;
+    if s.sc.f140 != 0 {
+        let (r, at) = (f32::from_bits(0x3FA6_6666), i32::from(s.sc.f148));
+        s.pos[0] = foe[0] - cos16(at) * r;
+        s.pos[2] = foe[2] + sin16(at) * r;
+    }
+}
 
 /// 0x2995E8: player `p`'s skeleton for the frame on ground `g`.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground, p: usize) {
@@ -155,7 +191,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground, p: usize) 
         if sk.f118 != 0 {
             m.rot_x(if 0.0 < sk.fwd[1] - sk.x8f304 { sk.tilt.into() } else { -i32::from(sk.tilt) });
         }
-        hit_shape(f, d[p], p, 15, &m);
+        hit_shape(f, d[p], p, 15, 15, &m);
     }
 }
 
@@ -878,11 +914,70 @@ fn ik(f: &mut Fight, g: &Ground, p: usize) {
     }
 }
 
-/// 0x292440 (the player's hit-shape pair `slot` (0x48C290 + 0x20p): kind 1 a sphere 0x292488, 3 a capsule 0x292538,
-/// by its index into bin [16] / [14]): the shape through `m` (x mirrored by [64F348], z negated).
-fn hit_shape(f: &mut Fight, d: &Fighter, p: usize, slot: usize, m: &Mat) {
+/// 0x291F58: player `p`'s nudge (s8 [64F0E0]: 0x52FDF0 added to the position, the pelvis's axes and bones 0..16
+/// once), the scale as drawn, then per bone 0..14 its place (kept with the one before) and its hit shapes (0x292228).
+pub fn shapes(f: &mut Fight, d: &Fighter, p: usize) {
+    let (e452, e4e1) = (f.e452, f.e4e1);
     let s = &mut f.sides[p];
-    let [kind, at] = s.sc.hp20[slot];
+    if s.sk.nudged != 0 && e452 == 0 && e4e1 != 3 {
+        let v = s.sk.nudge;
+        for i in 0..3 {
+            s.pos[i] += v[i];
+            s.sk.fwd[i] += v[i];
+            s.sk.up[i] += v[i];
+        }
+        for b in &mut s.sk.bones[..17] {
+            for i in 0..3 {
+                b.0[3][i] += v[i];
+            }
+        }
+        s.sk.nudged = 0;
+    }
+    s.sk.scale = s.sc.f2c8;
+    for i in 0..15 {
+        let s = &mut f.sides[p];
+        s.sk.joints[i] = s.sk.bones[i].0[3];
+        if e452 != 0 {
+            continue;
+        }
+        s.sk.joints_was[i] = [s.sk.joints[i], s.sk.joints_was[i][0]];
+        // 0x292228
+        if e4e1 == 3 || e4e1 == 5 {
+            continue;
+        }
+        s.sk.mirror = u8::from(i >= 9 && i != 15);
+        let mut pair = i;
+        if s.sc.e440 == -1 {
+            // 0x52F1D0: the pairs of the other side's bones
+            pair = usize::from([0u8, 1, 2, 9, 10, 11, 12, 13, 14, 3, 4, 5, 6, 7, 8][i]);
+            if i < 3 {
+                s.sk.mirror = 1;
+            }
+        }
+        if [10, 14, 0x17, 0x12, 0x10].contains(&s.chr) {
+            continue;
+        }
+        let m = s.sk.bones[i];
+        if s.b39 == 1 {
+            // 0x292360
+            let [on, at] = s.sc.hp19[pair];
+            if on == 1 {
+                if let Some(&[x, y, z, r]) = d.hit_spheres.get(usize::from(at)) {
+                    let sk = &mut s.sk;
+                    sk.hits[i] = m.apply([if sk.mirror != 0 { -x } else { x }, y, -z], 1.0);
+                    sk.hit_radius[i] = r;
+                }
+            }
+        }
+        hit_shape(f, d, p, i, pair, &m);
+    }
+}
+
+/// 0x292440 (the player's hit-shape pair `pair` (0x48C290 + 0x20p): kind 1 a sphere 0x292488, 3 a capsule 0x292538,
+/// by its index into bin [16] / [14]) into shape `slot`: the shape through `m` (x mirrored by [64F348], z negated).
+fn hit_shape(f: &mut Fight, d: &Fighter, p: usize, slot: usize, pair: usize, m: &Mat) {
+    let s = &mut f.sides[p];
+    let [kind, at] = s.sc.hp20[pair];
     let mirror = s.sk.mirror != 0;
     let sk = &mut s.sk;
     match kind {

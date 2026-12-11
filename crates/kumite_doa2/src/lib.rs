@@ -33,6 +33,31 @@ pub fn manifest(root: &Path) -> Result<Value> {
     Ok(m)
 }
 
+/// One fight frame as the game runs it for both players, from the pads' game buttons: the input task's frame 0x2016F0,
+/// the fight logic 0x2C7B18 (the state machines, the move start), the motion task 0x29A5C8 (the motions, the skeletons
+/// on the stage's ground `g`).
+pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2]) {
+    input::frame(f, d, c, pads);
+    action::frame(f, d, c);
+    action::move_start(f, d, c);
+    // shortcut: 0x29A7F0, 0x292DD0, 0x29BDC0 ([64E4E1] 3), 0x2A1188 / 0x2A1060 / 0x2A1930, 0x2949E8 and the
+    // end 0x29A948 are not ported yet
+    if f.e4e1 != 3 && f.e452 == 0 {
+        for p in 0..2 {
+            motion::frame(f, d, c, p);
+        }
+    }
+    for p in 0..2 {
+        skeleton::place(f, p);
+    }
+    for p in 0..2 {
+        skeleton::frame(f, d, c, g, p);
+    }
+    for p in 0..2 {
+        skeleton::shapes(f, d[p], p);
+    }
+}
+
 /// A fight's setup: the two costumes' and the stage's models.
 #[derive(Debug)]
 pub struct Setup {

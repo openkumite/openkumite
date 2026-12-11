@@ -17,6 +17,19 @@ pub struct Pad {
     pub mash: u16,
 }
 
+impl Pad {
+    /// 0x201C04: the game buttons of the pad driver's bits (0x5A5AE0 + 0x2C port: +4 `held`, +0xA `before`; +6 = what
+    /// is new) by 0x201410: directions 0x8000..0x1000 by [64DB80], buttons 0x80..1 by the side's config 0x3B5358 +
+    /// 0x14 side (the defaults). shortcut: the mash 0x201490 is 0 (ee's pad byte +2 is 0); the other config, the
+    /// 0x3B7AB0 sources (0 in VERSUS) are not ported; port with the options / a pressure pad
+    pub fn from_pad(held: u16, before: u16) -> Pad {
+        const DIRS: [u16; 4] = [0x80, 0x10, 0x40, 0x20];
+        const KEYS: [u16; 8] = [1, 3, 4, 2, 7, 0x200, 7, 0x200];
+        let b = |pad: u16| (0..4).filter(|i| pad & 0x8000 >> i != 0).fold(0, |v, i| v | DIRS[i]) | (0..8).filter(|i| pad & 0x80 >> i != 0).fold(0, |v, i| v | KEYS[i]);
+        Pad { held: b(held), pressed: b(held & !before), before: b(before), mash: 0 }
+    }
+}
+
 /// A frame of the input task for both sides of `f` (fighter tables `d` by side). The facing [64DCA8], [64DCA0] and
 /// [64DCB0] (0x202A28, from the positions) must already be this frame's.
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, pads: [Pad; 2]) {
