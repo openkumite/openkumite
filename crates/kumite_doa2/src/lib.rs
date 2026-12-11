@@ -3,6 +3,7 @@
 //! So far the pack and a fight's setup; the rules come with the fight data (the work's PLAN.md phases 3-5).
 
 pub mod action;
+pub mod camera;
 pub mod chooser;
 pub mod commands;
 pub mod ground;
@@ -71,8 +72,10 @@ pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Co
     }
     motion::task_end(f, c);
     skeleton::contacts(f);
-    // the camera task's 0x217EA4, then the next frame's main loop 0x2B4524 (one random number a frame)
-    f.between();
+    // the camera task's 0x217EA4, the stage's task (0x308E84), then the next frame's main loop 0x2B4524 (one random
+    // number a frame)
+    camera::frame(f, c, g);
+    camera::stage_task(f);
     f.rand();
 }
 

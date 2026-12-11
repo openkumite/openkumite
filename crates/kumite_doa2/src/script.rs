@@ -273,7 +273,10 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
             0x11 | 0x24 => s.b42 = w1 as u8,
             0x12 => s.sc.f258 = w1 as u8,
             0x13 => {
-                // shortcut: with +0x53 set the game also calls its sound engine 0x21DF90 / 0x21E610; the sound phase adds it
+                // with +0x53 set: the main camera's shake 1 (0x21DF90 / 0x21E610)
+                if s.b53 != 0 {
+                    f.cam.shake(1);
+                }
                 s.sc.s24 = 1;
             }
             0x14 => {
@@ -343,8 +346,13 @@ pub fn run(f: &mut Fight, d: [&Fighter; 2], c: &Common, p: usize) {
                 hit_parts(&mut s.sc.hp34, c.script.hit_parts_34.get(w1 as u16 as usize));
                 s.sc.f3a8 = 1;
             }
-            // shortcut: 0x35's sound engine call with +0x53 set: as 0x13
-            0x35 => s.sc.s24 = w1 as u8,
+            0x35 => {
+                // with +0x53 set: the main camera's shake `w1` (0x290EFC)
+                if s.b53 != 0 {
+                    f.cam.shake(w1.into());
+                }
+                s.sc.s24 = w1 as u8;
+            }
             0x36 => (s.sc.f1a0, s.sc.f160) = (w1 as u16, 1),
             0x37 => {
                 if s.sc.f3f0[0] == 0 {

@@ -297,6 +297,8 @@ pub struct Common {
     pub sidesteps: Vec<(u32, f32)>,
     /// motion/comon.mot: the motions >= 0x2000 and those of the moves >= 0x2000 (loaded apart from the JSON)
     pub mot: crate::mot::Mot,
+    /// gameplay/camera.bin at "camera" "base" (its bytes loaded apart from the JSON)
+    pub camera: crate::camera::Data,
 }
 
 /// The executable's tables the script interpreter reads (common.json "script"; crate::script): the hit-part lists of
@@ -400,6 +402,7 @@ impl Common {
             facing_backs: u16s(&i["facing"]["backs"])?,
             sidesteps: i["sidesteps"].as_array()?.iter().map(|p| Some((u32::try_from(p[0].as_u64()?).ok()?, p[1].as_f64()? as f32))).collect::<Option<_>>()?,
             mot: Default::default(),
+            camera: crate::camera::Data { base: u32::try_from(v["camera"]["base"].as_u64()?).ok()?, bytes: Vec::new() },
         })
     }
 }

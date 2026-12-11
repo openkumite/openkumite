@@ -22,6 +22,7 @@ fn our_frames_are_the_games() {
     (d[0].mot, d[1].mot) = (mot("kasumi"), mot("ayane"));
     let mut c = Common::from_json(&json("common")).unwrap();
     c.mot = mot("common");
+    c.camera.bytes = std::fs::read(root.join("gameplay/camera.bin")).unwrap();
     let t: Value = serde_json::from_slice(&std::fs::read(trace).unwrap()).unwrap();
     let units = t["units"].as_array().unwrap();
     let mut ram = fields::Ram(Default::default());

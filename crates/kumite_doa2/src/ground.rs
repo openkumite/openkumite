@@ -141,7 +141,7 @@ impl Ground {
     }
 
     /// 0x306090: the edge nearest (`x`, `z`) by 0x306258 (the higher kind on a tie) and its side (0x3063A0).
-    fn nearest(&self, x: f32, z: f32, mode: u32) -> Wall {
+    pub(crate) fn nearest(&self, x: f32, z: f32, mode: u32) -> Wall {
         let mut best: Option<(f32, &Edge)> = None;
         for e in self.edges.iter().filter(|e| Self::takes(mode, e.kind)) {
             let d = self.metric(x, z, e);
@@ -359,6 +359,25 @@ impl Ground {
         };
         let off: u32 = atan2(at, d).into();
         Some(Wall { kind: e.kind.into(), dist: (d2 + at * at).sqrt(), angle: off.wrapping_add(way.wrapping_sub(0x4000)), off })
+    }
+
+    /// 0x306F48 (mode 1: 0x306EC0): the nearest edge the way at `angle` from (`x`, `z`) crosses ahead (0x3070F8), its
+    /// kind and distance ((0, 0) none); mode 0 the walls (8.., not 0xFE), 1 those but 8, 0xA, 0xC, 0xE, 0x10, 0x14,
+    /// 0x16 (0xFE kept), else every edge.
+    pub(crate) fn first_hit(&self, x: f32, z: f32, angle: u32, mode: u32) -> (u32, f32) {
+        let mut best: Option<(f32, &Edge)> = None;
+        for e in &self.edges {
+            let take = match mode {
+                0 => e.kind >= 8 && e.kind != 0xFE,
+                1 => e.kind >= 9 && ![0xA, 0xC, 0xE, 0x10, 0x14, 0x16].contains(&e.kind),
+                _ => true,
+            };
+            let Some(d) = self.cross(x, z, angle, e).filter(|&d| take && 0.0 < d) else { continue };
+            if best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, e));
+            }
+        }
+        best.map_or((0, 0.0), |(d, e)| (e.kind.into(), d))
     }
 
     /// 0x3070F8: where the way at `angle` from (`x`, `z`) crosses edge `e` (its ends on both sides of it): the distance

@@ -398,6 +398,9 @@ pub struct Was {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fight {
     pub sides: [Side; 2],
+    /// the camera task's main camera (crate::camera) and stage 9's clock [6530E8] (crate::camera::stage_task)
+    pub cam: crate::camera::Camera,
+    pub x30e8: i32,
     pub c84: u8,
     pub mode: u8,
     pub c8a: u8,
@@ -407,8 +410,10 @@ pub struct Fight {
     pub e45a: u8,
     pub e452: u8,
     pub e4e1: u8,
-    /// [64E4E0], [64FD05] its copy at the fight frame's end, [652EB3], [64FBBA] (2 or more: no hits), [64EFB6]
+    /// [64E4E0], [64FD05] its copy at the fight frame's end, [652EB3], [64FBBA] (2 or more: no hits), [64EFB6],
+    /// [64E4F1]
     pub e4e0: u8,
+    pub e4f1: u8,
     pub fd05: u8,
     pub x2eb3: u8,
     pub fbba: u8,

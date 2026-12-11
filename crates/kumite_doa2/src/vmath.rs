@@ -3,7 +3,7 @@
 //! Angles are the game's units (65536 a turn). No platform maths: only +, -, *, / and sqrt, all IEEE-exact.
 
 /// A VU0 multiply-add: acc + x * y.
-fn madd(acc: f32, x: f32, y: f32) -> f32 {
+pub(crate) fn madd(acc: f32, x: f32, y: f32) -> f32 {
     (f64::from(acc) + f64::from(x) * f64::from(y)) as f32
 }
 
@@ -64,14 +64,31 @@ pub fn tan16(a: i32) -> f32 {
     }
     let neg = a & 0x8000 != 0;
     let a = if neg { a.wrapping_neg() } else { a } as i16;
-    let s = series(f32::from(a) * f32::from_bits(0x38C9_0FDB));
-    let r = f64::from(1.0 - s * s).abs().sqrt();
-    let t = if r != 0.0 { (f64::from(s) / r) as f32 } else { f32::MAX };
+    let t = tan_series(f32::from(a) * f32::from_bits(0x38C9_0FDB));
     if neg {
         -t
     } else {
         t
     }
+}
+
+/// The tangent's VU code (0x28D1BC / 0x28D588): the sine's series over the VRSQRT of 1 - its square.
+fn tan_series(x: f32) -> f32 {
+    let s = series(x);
+    let r = f64::from(1.0 - s * s).abs().sqrt();
+    if r != 0.0 { (f64::from(s) / r) as f32 } else { f32::MAX }
+}
+
+/// 0x28D520: tan(x), x in [-3pi/2, 3pi/2] radians (folded by pi to [-pi/2, pi/2]).
+pub fn tan(x: f32) -> f32 {
+    let x = if HALF_PI < x {
+        x - PI
+    } else if x < -HALF_PI {
+        x + PI
+    } else {
+        x
+    };
+    if x < 0.0 { -tan_series(-x) } else { tan_series(x) }
 }
 
 /// 0x28D068: cos of an angle.

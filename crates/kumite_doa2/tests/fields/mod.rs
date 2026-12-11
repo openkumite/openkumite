@@ -1,6 +1,7 @@
 //! The traces' named fields (doa2core re/ctrace.py, re/ftrace.py) into commands::Side / Fight.
 #![allow(clippy::unwrap_used, clippy::panic, dead_code)]
 
+use kumite_doa2::camera::{Camera, Last, Rec, Scalar, Track, View};
 use kumite_doa2::commands::{Fight, Input, Ring, Side, Was};
 use kumite_doa2::mot::{Curve, Limb, Play, Pose};
 use kumite_doa2::script::{At, Trail};
@@ -386,7 +387,166 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
     (f.ef62, f.e35b, f.e308, f.f0d1, f.ee3b) = (r.u8(0x64EF62), r.u8(0x64E35B), r.u8(0x64E308), r.u8(0x64F0D1) as i8, r.u8(0x64EE3B));
     let f4 = |a: u32| f32::from_bits(r.u32(a));
     f.x4f1b90 = std::array::from_fn(|p| std::array::from_fn(|i| f4(0x4F1B90 + 12 * p as u32 + 4 * i as u32)));
+    (f.cam, f.e4f1, f.x30e8) = (camera(r), r.u8(0x64E4F1), r.u32(0x6530E8) as i32);
     f
+}
+
+/// The main camera (slot 0 of 0x4438E0) and its globals as the RAM holds them (crate::camera::Camera).
+pub fn camera(r: &Ram) -> Camera {
+    const K: u32 = 0x4438E0;
+    let f = |o: u32| f32::from_bits(r.u32(K + o));
+    let (b, h, w) = (|o: u32| r.u8(K + o), |o: u32| r.u16(K + o), |o: u32| r.u32(K + o));
+    let v3 = |o: u32| [f(o), f(o + 4), f(o + 8)];
+    let v4 = |o: u32| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+    let mat = |o: u32| Mat([0, 0x10, 0x20, 0x30].map(|i| v4(o + i)));
+    let view = |o: u32| View { eye: v3(o), target: v3(o + 0x10), pitch: w(o + 0x20) as i32, yaw: w(o + 0x24) as i32, x28: w(o + 0x28) as i32, dist: f(o + 0x2C), fov: f(o + 0x30), roll: f(o + 0x34) };
+    let off = |p: u32| if p >= K && p < K + 0x860 { p - K } else { p };
+    let track = |o: u32| Track {
+        start: v4(o),
+        end: v4(o + 0x30),
+        out: v4(o + 0x40),
+        mat: off(w(o + 0x50)),
+        kind: w(o + 0x6C) as i32,
+        last: w(o + 0x70) as i32,
+        ease: w(o + 0x74) as i32,
+        total: w(o + 0x78) as i32,
+        step: w(o + 0x7C) as i32,
+        sub: w(o + 0x80) as i32,
+        wait: w(o + 0x84) as i32,
+        count: w(o + 0x88) as i32,
+        x8c: w(o + 0x8C) as i32,
+        pc: w(o + 0x94),
+    };
+    let scalar = |o: u32| Scalar {
+        cur: f(o + 0x10),
+        prev: f(o + 0x14),
+        val: f(o + 0x18),
+        src: w(o + 0x1C),
+        kind: w(o + 0x34) as i32,
+        x3c: w(o + 0x3C) as i32,
+        x40: w(o + 0x40) as i32,
+        x44: w(o + 0x44) as i32,
+        wait: w(o + 0x48) as i32,
+        count: w(o + 0x4C) as i32,
+        x50: w(o + 0x50) as i32,
+        pc: w(o + 0x54),
+    };
+    let rec = |p: u32| {
+        let o = 0x29E0 + 0x20 * p;
+        Rec { pos: v3(o), b10: b(o + 0x10), b11: b(o + 0x11), b12: b(o + 0x12), b13: b(o + 0x13), b14: b(o + 0x14), b15: b(o + 0x15) }
+    };
+    let last = |p: u32| {
+        let o = 0x2A20 + 0x20 * p;
+        let g = |i: u32| b(o + i);
+        Last { pos: v3(o), h10: h(o + 0x10), h12: h(o + 0x12), b14: g(0x14), b15: g(0x15), b16: g(0x16), b17: g(0x17), b18: g(0x18), b19: g(0x19), b1a: g(0x1A), b1b: g(0x1B) }
+    };
+    let e = |a: u32| f32::from_bits(r.u32(a));
+    Camera {
+        cur: view(0),
+        want: view(0x38),
+        fin: view(0xA8),
+        was: [view(0x818), view(0x7E0)],
+        xe0: f(0xE0),
+        xe4: f(0xE4),
+        xe8: f(0xE8),
+        xf0: f(0xF0),
+        xf4: f(0xF4),
+        xf8: f(0xF8),
+        x100: w(0x100) as i32,
+        x104: w(0x104) as i32,
+        x108: w(0x108) as i32,
+        x10c: f(0x10C),
+        x110: f(0x110),
+        x114: f(0x114),
+        x118: f(0x118),
+        x11c: f(0x11C),
+        x120: f(0x120),
+        x128: f(0x128),
+        x12c: f(0x12C),
+        x130: f(0x130),
+        x138: w(0x138) as i32,
+        x13c: w(0x13C) as i32,
+        x140: w(0x140) as i32,
+        x144: f(0x144),
+        x148: f(0x148),
+        x14c: f(0x14C),
+        x3c0: h(0x3C0) as i16,
+        x3c2: h(0x3C2) as i16,
+        x3c4: std::array::from_fn(|i| b(0x3C4 + i as u32)),
+        shake: w(0x3E4),
+        x3e8: b(0x3E8),
+        x3e9: b(0x3E9),
+        x3ea: b(0x3EA),
+        x3eb: b(0x3EB) as i8,
+        x3ec: b(0x3EC),
+        x3ed: b(0x3ED),
+        req: std::array::from_fn(|i| w(0x3F0 + 4 * i as u32)),
+        x408: b(0x408),
+        x409: b(0x409),
+        x410: f(0x410),
+        x414: f(0x414),
+        x418: w(0x418) as i32,
+        x41c: b(0x41C),
+        tracks: [track(0x420), track(0x4C0)],
+        scalars: [scalar(0x560), scalar(0x5BC)],
+        stage: mat(0x620),
+        players: [mat(0x660), mat(0x6A0)],
+        stage_was: mat(0x6E0),
+        x720: w(0x720),
+        x724: w(0x724) as i32,
+        x728: w(0x728) as i32,
+        x72c: w(0x72C),
+        x730: w(0x730),
+        x734: b(0x734),
+        x735: b(0x735),
+        x737: b(0x737),
+        x7b0: b(0x7B0),
+        x7b1: b(0x7B1),
+        x7b2: b(0x7B2),
+        x7b3: b(0x7B3),
+        x7b4: b(0x7B4),
+        x7c0: f(0x7C0),
+        x7c4: h(0x7C4),
+        x7c6: h(0x7C6),
+        x7c9: b(0x7C9),
+        x7ca: b(0x7CA),
+        x7cb: b(0x7CB),
+        x7cc: b(0x7CC),
+        x7cd: b(0x7CD),
+        x7ce: b(0x7CE),
+        x7cf: b(0x7CF),
+        x7d0: b(0x7D0),
+        x7d1: b(0x7D1),
+        x7d2: b(0x7D2),
+        x7d3: b(0x7D3),
+        x7d5: b(0x7D5),
+        x7d6: b(0x7D6),
+        x7d7: b(0x7D7),
+        x7d8: b(0x7D8),
+        x7d9: b(0x7D9),
+        x7da: b(0x7DA),
+        x7db: b(0x7DB),
+        x7dc: b(0x7DC),
+        x7dd: b(0x7DD),
+        x7de: b(0x7DE),
+        x7df: b(0x7DF),
+        x850: b(0x850),
+        x851: b(0x851),
+        rec: [rec(0), rec(1)],
+        last: [last(0), last(1)],
+        x2a74: b(0x2A74),
+        x2a80: w(0x2A80),
+        x2a86: b(0x2A86),
+        x2a88: b(0x2A88),
+        e470: r.u32(0x64E470) as i32,
+        e480: [e(0x64E480), e(0x64E484), e(0x64E488)],
+        e490: [e(0x64E490), e(0x64E494), e(0x64E498)],
+        e468: r.u32(0x64E468) as i32,
+        e46c: r.u32(0x64E46C) as i32,
+        e4a0: e(0x64E4A0),
+        e464: r.u8(0x64E464),
+        e465: r.u8(0x64E465),
+    }
 }
 
 /// Player `p`'s skeleton (crate::skeleton::Body) as the RAM holds it.

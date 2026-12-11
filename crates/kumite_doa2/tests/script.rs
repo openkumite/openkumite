@@ -134,6 +134,8 @@ fn lockstep_with(t: &str, step: &Step, skip: &[&str]) -> (usize, usize) {
         let want = fields::all(&out, code);
         changed += usize::from(f != want);
         step(&mut f, [&d[0], &d[1]], &common, &ram, u["a0"].as_u64().unwrap() as usize);
+        // these units do not trace the camera's RAM (its shakes asked by ops 0x13 / 0x35): tests/frame.rs checks it
+        f.cam.x3eb = want.cam.x3eb;
         if let Some(file) = std::env::var_os("DOA2_STILL") {
             // our bones after each step, one JSON line ({"step", "p", "bones": 23 row-major 4x4}), for app --ee stills
             let p = u["a0"].as_u64().unwrap() as usize;
@@ -165,6 +167,9 @@ fn every_script_ends() {
     let (mut scripts, mut open) = (0, Vec::new());
     for e in std::fs::read_dir(std::path::PathBuf::from(root).join("gameplay")).unwrap() {
         let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
         let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         for (id, s) in v["scripts"].as_array().unwrap().iter().enumerate().filter(|(_, s)| !s.is_null()) {
             let w: Vec<i16> = s.as_array().unwrap().iter().map(|x| x.as_i64().unwrap() as i16).collect();
