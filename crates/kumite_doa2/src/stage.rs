@@ -524,13 +524,13 @@ const BOLT_AT: [[f32; 2]; 6] = [[32.0, 241.0], [-115.0, 173.0], [-152.0, 46.0], 
 /// 0x5F79F0: the flash's turn by its bolt (3..5).
 const FLASH_YAW: [i32; 3] = [0x5555, 0x8000, 0xAAAA];
 
-/// What stage 38's task 0x360790 draws (lifted 1 m, [5F7B40] 1 as camera::stage_task keeps it), in its order:
-/// 0x361DA8 the six sectors' sides by the yaw (0 / 1 / 2) and the two hidden toward an eye on a wall cell (0x305E90
-/// 8..); 0x360E40 chunks 153, 154; 0x361488 chunk 124, the bolts' mirror images (y and z turned), list 0x5F7958, chunk
-/// 171; 0x360F48 the flip-book's frame; list 0x5F7638; 0x360FB8 the bolts striking (turned to the camera); 0x361090
-/// the six arms (chunks 51, 52, 49, 50 by the swing curves, 56, and 128 with 129 where shown); lists 0x5F7600 and
-/// 0x5F7668; then 0x360A58 (0x361658 with the intro smoke: chunks 55 and 54 by its tables, list 0x5F76C0) the flash
-/// (chunk 111) and each shown sector's 125..127, its list and wheels 83..89 by [5F7B64] and [5F7B68].
+/// What stage 38's task 0x360790 draws (lifted 1 m, [5F7B40] 1 as camera::stage_task keeps it), in its order: 0x361DA8
+/// the six sectors' sides by the yaw (0 / 1 / 2) and the two hidden toward an eye on a wall cell (0x305E90 8..);
+/// 0x360E40 chunks 154, 153 (+0x268, +0x264); 0x361488 chunk 124, the bolts' mirror images (y and z turned), list
+/// 0x5F7958, chunk 171; 0x360F48 the flip-book's frame; list 0x5F7638; 0x360FB8 the bolts striking (turned to the
+/// camera); 0x361090 the six arms (chunks 51, 52, 49, 50 by the swing curves, 56, and 128 with 129 where shown); lists
+/// 0x5F7600 and 0x5F7668; then 0x360A58 (0x361658 with the intro smoke: chunks 55 and 54 by its tables, list 0x5F76C0)
+/// the flash (chunk 111) and each shown sector's 125..127, its list and wheels 83..89 by [5F7B64] and [5F7B68].
 /// `before`: the bolts before the frame (0x361488 draws before the update). shortcut: the jitters 0x361090 / 0x360A58
 /// add (a random number each, kept in no RAM: up to 5 / 7.5 mm) are left at 0, and 0x30B3F0's vertex animation (153,
 /// 154) is not ported.
@@ -566,7 +566,7 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
         }
         (172 + (b.1.clamp(0, 89) / 3) as u32, m)
     };
-    let mut out = list(&[153, 154, 124], base);
+    let mut out = list(&[154, 153, 124], base);
     out.extend(before.iter().enumerate().filter(|b| b.1.0 != 0).map(|(i, &b)| bolt(i, b, true)));
     out.extend(list(&[158, 159, 160, 161, 162, 163, 171], base));
     out.push((FLIP[usize::from(s.flip / 5).min(9)], base));
