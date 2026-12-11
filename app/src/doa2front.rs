@@ -20,7 +20,7 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
     // (the costumes' texture coordinates run past 0..1: the face's, v from -0.8, wraps as the GS's REPEAT does)
     let tex: Vec<_> = ch.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     let mut models = Vec::new();
-    for &[picture, start, end] in &ch.parts {
+    for (k, &[picture, start, end]) in ch.parts.iter().enumerate() {
         let (Some(t), Some(used)) = (tex.get(picture), ch.indices.get(start..end)) else { continue };
         let mut at = std::collections::BTreeMap::new();
         let mut vertices: Vec<SkinVertex> = Vec::new();
@@ -37,9 +37,28 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
             .collect();
         // (the pack's materials are all blended: the costume's pictures' alpha cuts its hair and edges)
         let blended = if start >= ch.blend_from { 0 } else { indices.len() };
-        models.push((blended == 0, r.skinned(&vertices, &indices, blended, [blended; 2], t.clone())));
+        let model = r.skinned(&vertices, &indices, blended, [blended; 2], t.clone());
+        if let Some(&l) = ch.part_lights.get(k) {
+            r.set_model_doa2(&model, l);
+        }
+        models.push((blended == 0, model));
     }
     models
+}
+
+/// The lights the fighters are drawn with (kumite_doa2::light) as the renderer's: light 0 the key, 1 and 2 the others,
+/// each towards the light.
+pub(crate) fn fighter_light(l: &kumite_doa2::light::Lights) -> kumite_render::StageLight {
+    let [a, b, c] = l.lights.map(|(way, colour)| (Vec3::from(colour), -Vec3::from(way)));
+    kumite_render::StageLight { ambient: Vec3::from(l.ambient), key: a.0, toward: a.1, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([b, c]) }
+}
+
+/// The stage's lights in a fight (common.json "light"; none in packs before it).
+fn light_of(root: &Path, number: u8) -> Option<kumite_render::StageLight> {
+    let common: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/common.json")).ok()?).ok()?;
+    let t = kumite_doa2::light::Tables::from_json(&common["light"])?;
+    let f = kumite_doa2::commands::Fight { e2e0: number, ..Default::default() };
+    Some(fighter_light(&kumite_doa2::light::Director::default().frame(&t, &f)))
 }
 
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
@@ -282,6 +301,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
     cam.background = Some([0, 0, 0]);
     cam.clip = Some(kumite_doa2::stage::CLIP);
+    // shortcut: the stage's lights as in a round (not the intros' or the win's); upgrade: the dump's 0x532EA0
+    cam.light = light_of(root, number);
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();

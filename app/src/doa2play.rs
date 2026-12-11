@@ -211,6 +211,9 @@ pub struct Bout {
     drawn: u32,
     /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
     lit: [u8; 9],
+    /// the fighters' lights' task (kumite_doa2::light) and its lights after the last frame
+    light: kumite_doa2::light::Director,
+    lights: Option<kumite_doa2::light::Lights>,
     pub names: [&'static str; 2],
     sounds: Option<Sounds>,
     /// [64E4F1] / [64E4F3] the frame before (the announcer speaks on a change)
@@ -250,7 +253,7 @@ impl Bout {
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
-        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, lit: [1; 9], names: who.map(|w| w.3), sounds: Sounds::load(root), said: (0xFF, 0xFF) })
+        Ok(Bout { d, c, grounds, f, before: [0; 2], chars, chains, chains_on: false, bodies, scenery, clock, drawn: 0, lit: [1; 9], light: Default::default(), lights: None, names: who.map(|w| w.3), sounds: Sounds::load(root), said: (0xFF, 0xFF) })
     }
 
     /// One frame from both sides' PS2 pad bits.
@@ -260,6 +263,7 @@ impl Bout {
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         self.clock = self.f.x30e8;
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, g, pads);
+        self.lights = self.c.light.as_ref().map(|t| self.light.frame(t, &self.f));
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
         for (p, c) in self.chains.iter_mut().enumerate() {
             let bones = &self.f.sides[p].sk.bones;
@@ -319,6 +323,7 @@ impl Bout {
         // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
         camera.background = Some([0, 0, 0]);
         camera.clip = Some(kumite_doa2::stage::CLIP);
+        camera.light = self.lights.as_ref().map(crate::doa2front::fighter_light);
         self.drawn = self.drawn.wrapping_add(1);
         match self.f.e2e0 {
             9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),

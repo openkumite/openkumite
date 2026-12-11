@@ -224,6 +224,10 @@ pub struct Character {
     /// picture and its indices' range (`[picture, start, end)`, in `indices`' order); both empty with one picture.
     pub textures: Vec<Image>,
     pub parts: Vec<[usize; 3]>,
+    /// Dead or Alive 2's: each part's VU1 lighting (its primitive's extras `doa2_light`: the highlight's and the lights'
+    /// scales, the colour scale rgba and the highlight's colour, 128 = 1; character.md 11), its vertices' `look`
+    /// lighting 7; empty elsewhere.
+    pub part_lights: Vec<[f32; 9]>,
     /// The texture's sampler asks for linear filtering (Tekken Tag's fighters: TEX1 0x61, 0x521CE0); else its texels
     /// are sharp.
     pub filtered: bool,
@@ -400,6 +404,7 @@ impl Character {
         let (mut indices, mut blended) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
         // each primitive's picture, list (0 opaque, 1.. blended[k - 1]), start in it and count
         let mut prims: Vec<[usize; 4]> = Vec::new();
+        let mut part_lights = Vec::new();
         let mesh = if motions_only { None } else { Some(doc.meshes().next().context("no mesh")?) };
         for prim in mesh.iter().flat_map(|m| m.primitives()) {
             let r = prim.reader(get);
@@ -419,6 +424,10 @@ impl Character {
                 vertices.push(SkinVertex { pos, uv, joints, weights, normal: nm.get(i).copied().unwrap_or_default(), look: [a, b, c, d] });
             }
             let of = prim.extras().as_ref().and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok());
+            if let Some(l) = of.as_ref().and_then(|e| serde_json::from_value::<[f32; 9]>(e["doa2_light"].clone()).ok()) {
+                part_lights.push(l);
+                vertices[base as usize..].iter_mut().for_each(|v| v.look = [0.0, 7.0, 0.0, 0.0]);
+            }
             let of: Vec<u32> = of.and_then(|e| serde_json::from_value(e["ps2_cloth"].clone()).ok()).unwrap_or_default();
             // (u32::MAX: a vertex the converter found no particle for)
             particles.extend(of.iter().enumerate().take(pos.len()).filter(|p| *p.1 != u32::MAX).map(|(i, &p)| (base as usize + i, p as usize)));
@@ -436,6 +445,9 @@ impl Character {
             let picture = prim.material().pbr_metallic_roughness().base_color_texture().map_or(0, |t| t.texture().source().index());
             prims.push([picture, list, to.len(), prim_indices.len()]);
             to.extend(prim_indices.into_iter().map(|i| i + base));
+        }
+        if part_lights.len() != prims.len() {
+            part_lights.clear();
         }
         let blend_from = indices.len();
         let layers = [blend_from + blended[0].len(), blend_from + blended[0].len() + blended[1].len()];
@@ -539,6 +551,7 @@ impl Character {
             texture,
             textures,
             parts,
+            part_lights,
             filtered,
             mark,
             wings,
@@ -695,6 +708,7 @@ impl Character {
             texture: self.texture.clone(),
             textures: self.textures.clone(),
             parts: self.parts.clone(),
+            part_lights: self.part_lights.clone(),
             filtered: self.filtered,
             mark: self.mark,
             wings: self.wings.clone(),

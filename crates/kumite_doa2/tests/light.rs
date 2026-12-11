@@ -1,0 +1,79 @@
+//! The fighters' lights against the game's (`ee` running SLUS_200.71 on scratch/vs10.bin with random pads): per frame
+//! the light task 0x2D0218's inputs, 0x2D3308's camera yaw and the light table 0x532EA0 / ambient 0x533020 at the
+//! fighters' draw (0x235158): steps 1420..3366 (both intros, the fade, the first round on stage 10) and 3700..4399 (the
+//! fall to stage 11, the win pose's light, the next round's intro); stage 11's draw code's light 2 (0x32E2F0, steps
+//! 3367, 3667, 3668) is left out.
+#![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
+
+use kumite_doa2::commands::Fight;
+use kumite_doa2::light::{Director, Record, Tables};
+use serde_json::Value;
+
+/// light_vs.json: windows of steps, each with 0x2D0218's state at its first ([64E2FC], [64FD48], [64FD34],
+/// [64FD38], 0x66CA30, [652EED], [652EEE]) and per step what changed: [step, stage, inputs ([64E4DF], [64E308],
+/// [64E4E1], [64E4E4], [64E336], [64E2E2], [64E452], [64EF60], [64E4D6], [64E4E0], [64E4E2], the characters, states and
+/// actions), [64E46C], the lights (ambient; per light on, +0x30, +0x70)], bytes as little-endian hex.
+#[test]
+fn our_lights_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
+    let t = Tables::from_json(&common["light"]).unwrap();
+    let path = std::env::var("OK_DOA2_LIGHT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/light_vs.json").into());
+    let fx: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let hex = |v: &Value| -> Vec<u8> { let s = v.as_str().unwrap(); (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() };
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let f32_at = |b: &[u8], o: usize| f32::from_bits(u32_at(b, o));
+    let f3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
+    let mut frames = 0;
+    for w in fx.as_array().unwrap() {
+        let s = hex(&w["state"]);
+        let saved = Record {
+            point: f3(&s, 11),
+            ambient: f3(&s, 11 + 0x14),
+            colour: f3(&s, 11 + 0x24),
+            pitch: u32_at(&s, 11 + 0x30),
+            yaw: u32_at(&s, 11 + 0x34),
+            kind: u16::from_le_bytes([s[11 + 0x38], s[11 + 0x39]]),
+        };
+        let mut d = Director {
+            e2fc: s[0],
+            timer: u16::from_le_bytes([s[1], s[2]]),
+            state: u32_at(&s, 3),
+            fd38: u32_at(&s, 7),
+            saved,
+            was_e308: s[75],
+            was_e4e1: s[76],
+        };
+        let mut f = Fight::default();
+        let mut want = Vec::new();
+        for step in w["steps"].as_array().unwrap() {
+            if let Some(stage) = step[1].as_u64() {
+                f.e2e0 = stage as u8;
+            }
+            if !step[2].is_null() {
+                let i = hex(&step[2]);
+                [f.e4df, f.e308, f.e4e1, f.e4e4, f.e336, f.e2e2, f.e452, f.ef60, f.e4d6, f.e4e0, f.e4e2] = i[..11].try_into().unwrap();
+                for p in 0..2 {
+                    f.sides[p].chr = i[11 + p];
+                    f.sides[p].state = i[13 + p];
+                    f.sides[p].action = u16::from_le_bytes([i[15 + 2 * p], i[16 + 2 * p]]);
+                }
+            }
+            if !step[3].is_null() {
+                f.cam.e46c = u32_at(&hex(&step[3]), 0) as i32;
+            }
+            if !step[4].is_null() {
+                want = hex(&step[4]);
+            }
+            let got = d.frame(&t, &f);
+            assert_eq!(got.ambient, f3(&want, 0), "step {} ambient", step[0]);
+            for (i, (way, colour)) in got.lights.iter().enumerate() {
+                let o = 12 + 25 * i;
+                let on = want[o] != 0;
+                assert_eq!((*way, *colour), (f3(&want, o + 1), if on { f3(&want, o + 13) } else { [0.0; 3] }), "step {} light {i}", step[0]);
+            }
+            frames += 1;
+        }
+    }
+    assert!(frames > 1000, "{frames} frames");
+}
