@@ -393,11 +393,12 @@ impl Ai<'_> {
     /// level 2.. (0x612720) run at once (+0xF5 1), else by level & 3 (0x612750, to 11): list 0x2A; 0x24 / 0x25 / 0x2B by
     /// r18 0 / 1; 0x26 / 0x27 by r18 2 / 3, else action 0x6E above 0xFFF4, 0x6F; 0x28 / 0x29 by r18 4 / 5, else 0x12;
     /// 4 / 16 action 0x85 with b, 0x86; 5 / 6 list 0x2C, 0x2D with b; 13 lists 0x16 / 0x17 for 0xBD / 0xBE, else
-    /// 0x205818. Then +0xEA 1. shortcut: [64DDCC] (k) / [64DDCD] are not kept (nothing ported reads them)
+    /// 0x205818. Then +0xEA 1. [64DDCC] k, [64DDCD] 1 meanwhile (op 6 times its action to `a`).
     fn habit_counter(&mut self, k: u8) {
         if 1.8 < self.f.e45c {
             return;
         }
+        (self.f.ddcc, self.f.ddcd) = (k, 1);
         let o = 4 * usize::from(k);
         let (a, b) = (self.rec().h(0xA8 + o), self.rec().0[0xAA + o]);
         let (fs, foe) = (self.side ^ 1, self.foe());
@@ -448,6 +449,7 @@ impl Ai<'_> {
             _ => {}
         }
         self.r().0[0xEA] = 1;
+        self.f.ddcd = 0;
     }
 
     /// 0x205D58: the punish: the foe's habit 0x20BC48(2) countered (0x20BDF8), else rec +0x1A = 1 and the kind +0x1B
@@ -847,9 +849,9 @@ impl Ai<'_> {
 
     /// 0x206A30: the decision: the script at rec +0xC (u16 opcodes and their u16, 4 bytes) run while rec +6 is 1 until
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
-    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C wait (frames, a random
-    /// number, scaled by 7 - level / 16; the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
-    /// 0x4E a random jump, 0x19 another script, 0x1E a list's action. Actions and waits only when free (0x203020).
+    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA wait (frames, a random
+    /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
+    /// 0x4E a random jump, 0x19 another script, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
         // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
         for _ in 0..64 {
@@ -888,12 +890,12 @@ impl Ai<'_> {
                     }
                     self.set_pc(pc + 4);
                 }
-                8 | 0x2A | 0x2B | 0x2C => {
+                8 | 9 | 0xA | 0x2A | 0x2B | 0x2C => {
                     if free {
                         if self.rec().h(8) == 0 {
                             let t = match op {
-                                0x2B => self.below(arg),
-                                0x2C => ((i32::from(arg) * (7 - i32::from(self.f.e4d5))) >> 4) as u16,
+                                9 | 0x2B => self.below(arg),
+                                0xA | 0x2C => ((i32::from(arg) * (7 - i32::from(self.f.e4d5))) >> 4) as u16,
                                 _ => arg,
                             };
                             self.r().set_h(8, t);
@@ -906,7 +908,7 @@ impl Ai<'_> {
                             self.set_pc(pc + 4);
                         }
                     }
-                    if op != 8 && self.s().ga0 == 0 {
+                    if !matches!(op, 8 | 9 | 0xA) && self.s().ga0 == 0 {
                         self.close_in();
                     }
                 }
@@ -940,6 +942,50 @@ impl Ai<'_> {
                             }
                         }
                         self.f.dcf4 = 1;
+                    }
+                }
+                // 0x207268: action `arg` when the wait +8 runs down to 1; in 0x20BDF8 ([64DDCD]) an action 0x6A..0x75
+                // waits for the countered move's frames (0x2C0438 [64E510]) - 12, less the foe's [64DC48] when it is in
+                // state 2 / 3 on that move, plus its [64DD18] when on the ring's one before it and +0x39 2. On 1 out of
+                // state 6, 0xD with 0xB1 (or Kasumi's 0x18B): the script on; 5: waits; else it ends.
+                6 => {
+                    let ready = free || (s.state == 8 && s.g48 >= 8);
+                    if ready && self.rec().h(8) == 0 {
+                        if self.f.ddcd == 1 && (0x6A..0x76).contains(&arg) {
+                            let at = self.rec().h(0xA8 + 4 * usize::from(self.f.ddcc));
+                            let fs = self.side ^ 1;
+                            let fr = self.d[fs].frames.get(usize::from(at)).copied().unwrap_or_default();
+                            self.f.e51[..4].copy_from_slice(&fr[..4]);
+                            let mut t = fr[0].wrapping_sub(0xC);
+                            let foe = self.foe();
+                            if matches!(foe.state, 2 | 3) {
+                                if foe.action == at && foe.b39 != 2 {
+                                    t = t.wrapping_sub(foe.g48);
+                                } else if foe.action == self.rec().h(0xA8 + 4 * usize::from(self.f.ddcc.wrapping_sub(1) & 0xF)) && foe.b39 == 2 {
+                                    t = t.wrapping_add(foe.gd18);
+                                }
+                            }
+                            self.r().set_h(8, t);
+                            if t as i16 >= 2 {
+                                return;
+                            }
+                        }
+                        self.f.action = arg;
+                        self.r().set_h(8, 1);
+                    } else if self.rec().h(8) as i16 >= 2 {
+                        let t = self.rec().h(8).wrapping_sub(1);
+                        self.r().set_h(8, t);
+                        if t as i16 == 1 {
+                            self.f.action = arg;
+                            self.r().set_h(8, 1);
+                        }
+                    } else if self.rec().h(8) as i16 == 1 {
+                        if s.state == 6 || (s.state == 0xD && (s.action == 0xB1 || (s.chr == 5 && s.action == 0x18B))) {
+                            self.r().set_h(8, 0);
+                            self.set_pc(pc + 4);
+                        } else if s.state != 5 {
+                            self.r().0[6] = 0;
+                        }
                     }
                 }
                 // 0x2083C8: script `arg` started; it runs on

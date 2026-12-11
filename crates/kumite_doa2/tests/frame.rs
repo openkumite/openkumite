@@ -277,7 +277,7 @@ fn stage_38_runs_as_the_game() {
         }
     };
     run(&mut fields::all(&ram, s.3), "t38", 1);
-    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 38, seed: 0xE3FB_C9E7, blink: [54, 120] };
+    let m = kumite_doa2::round::Match { chr: [5, 13], costume: [7, 0], stage: 38, seed: 0xE3FB_C9E7, blink: [54, 120], cpu: [false; 2] };
     let mut f = kumite_doa2::round::start(&m, &s.1, &s.2);
     // stage 9's clocks as the title's attract fight on stage 9 left them (from step 706; stage 38 never reads them)
     (f.x30e8, f.x3102) = (128, 384);

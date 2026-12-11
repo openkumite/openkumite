@@ -234,7 +234,7 @@ impl Ram {
                 }
             }
         }
-        (f.dce8, f.dbb0, f.dcf4, f.ddcd, f.e520) = (self.u32(0x64DCE8), self.u8(0x64DBB0), self.u8(0x64DCF4), self.u8(0x64DDCD), self.u8(0x64E520));
+        (f.dce8, f.dbb0, f.dcf4, f.ddcc, f.ddcd, f.e520) = (self.u32(0x64DCE8), self.u8(0x64DBB0), self.u8(0x64DCF4), self.u8(0x64DDCC), self.u8(0x64DDCD), self.u8(0x64E520));
         f.db88 = self.u8(0x64DB88);
         (f.e340, f.dbb8) = ([self.u8(0x64E340), self.u8(0x64E341)], [self.u8(0x64DBB8), self.u8(0x64DBB9)]);
         for p in 0..2u32 {

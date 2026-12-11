@@ -477,6 +477,8 @@ pub struct Fight {
     pub dbb0: u8,
     pub db88: u8,
     pub dcf4: u8,
+    /// [64DDCC] the ring index 0x20BDF8 counters
+    pub ddcc: u8,
     pub ddcd: u8,
     pub e520: u8,
     /// [64E340 + side] (1: the CPU's foe ring is emptied at its next reset), [64DBB8 + side]
