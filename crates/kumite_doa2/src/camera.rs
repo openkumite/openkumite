@@ -540,6 +540,7 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
             f.rng_f();
             f.rng_f();
         }
+        19 => nineteen(f),
         37 => thirty_seven(f),
         38 => thirty_eight(f, g),
         _ => {}
@@ -595,6 +596,176 @@ fn blast(f: &mut Fight) {
     }
     if f.e4e1 != 3 && !paused && f.s20[2] != 0 {
         f.s20[2] -= 1;
+    }
+}
+
+/// Stage 19's fences (task 0x335208): the 24 fences' states 0x686600 (0 / 1 by the camera's zone, 2 broken, 3 down),
+/// the record's bytes 0x686E20 (1 standing, 0 broken this frame), the order they broke in 0x686E48, [653258] the
+/// camera's zone and [653259] the one before, [65325A] the breaking's state (1 broken, 2 falling, 3 done),
+/// [65325C] its frames left, [65325E] the last broken, [65325F] how many broke, [653260] 1 when two broke at once,
+/// [65324E] / [65324F] the round [64E4CE] and [64E32D] it saw, [650810] / [650811] the sides' falls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fences {
+    pub obj: [u8; 24],
+    pub rec: [u8; 24],
+    pub order: [u8; 24],
+    pub zone: [u8; 2],
+    pub state: u8,
+    pub timer: u16,
+    pub last: i8,
+    pub count: u8,
+    pub both: u8,
+    pub was: [u8; 2],
+    pub fall: [u8; 2],
+}
+
+impl Default for Fences {
+    /// The stage's load (0x3351A0: 0x338688, the zone before 0xFF).
+    fn default() -> Fences {
+        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2] }
+    }
+}
+
+/// Stage 19's fences' places (x, z; 0x5EBFF0, 16 bytes apart).
+const FENCES: [[u32; 2]; 24] = [
+    [0xC1366666, 0xC1880000], [0xC1366666, 0xC17CCCCD], [0xC1366666, 0xC169999A], [0xC1366666, 0xC1566666],
+    [0xC1366666, 0xC1166666], [0xC1366666, 0xC1033333], [0xC1366666, 0xC0E00000], [0xC1366666, 0xC0B9999A],
+    [0xC1033333, 0xC0266666], [0xC0E00000, 0xC0266666], [0xC0B9999A, 0xC0266666], [0xC0933333, 0xC0266666],
+    [0xC0400000, 0xC0266666], [0xBFE66666, 0xC0266666], [0xBF19999A, 0xC0266666], [0x3F19999A, 0xC0266666],
+    [0x40733333, 0xC0B9999A], [0x40733333, 0xC0E00000], [0x40733333, 0xC1033333], [0x40733333, 0xC1166666],
+    [0x40733333, 0xC1566666], [0x40733333, 0xC169999A], [0x40733333, 0xC17CCCCD], [0x40733333, 0xC1880000],
+];
+
+/// Stage 19's fences drawn (0 / 1) per camera zone, 4 fences a byte (0x5EBFC0, 6 a zone).
+const FENCE_ZONES: [u8; 48] = [
+    0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+];
+
+/// Stage 19's task 0x335208, its parts that keep state or take random numbers, in its order: 0x335378 (out of the
+/// replay unless paused 0x338AA8, then the record's +0x32.. (the fences' bytes), +0x4A ([64E32D] | the falls << 4 / << 6)),
+/// 0x338F08, 0x3354D8 (a new round [64E4CE] puts the broken fences down), 0x335548, 0x3355B0 (the camera's zone).
+/// shortcut: the replay's part (0x335440: [64E32D] from the record, the fences again in the modes 0xE / 0x11,
+/// 0x3386D0), 0x338160's 60 pieces on the lower floor (with [64E32D]), the fences' fall (0x339D68, 0x339158), the
+/// lights (0x339840 / 0x3397F0), the sounds and the draws are not ported.
+fn nineteen(f: &mut Fight) {
+    if f.e4e1 != 3 {
+        if f.e452 == 0 {
+            fence_break(f);
+        }
+        if f.e4df != 0 && f.e4df != 2 && f.e4e1 < 3 {
+            let (s, e32d) = (f.s19, f.e32d);
+            if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+                r.fence[..24].copy_from_slice(&s.rec);
+                let v = (r.fence[24] & 0xF0) | e32d;
+                let v = (v & 0xCF) | s.fall[0] << 4;
+                r.fence[24] = (v & 0x3F) | s.fall[1] << 6;
+            }
+        }
+    }
+    // 0x338F08
+    let s = &mut f.s19;
+    match s.state {
+        0 if !matches!(f.e4e1, 3 | 4) => fences_reset(s),
+        0 => {}
+        1 => {
+            // 0x338FC8: 32 pieces from the place broken (drawn: 3 floats and 4 randoms each); the sound 0x2B0928(6)
+            for _ in 0..32 {
+                (0..3).for_each(|_| _ = f.rng_f());
+                (0..4).for_each(|_| _ = f.rand());
+            }
+            (f.s19.timer, f.s19.state) = (0x55, 2);
+        }
+        _ => {}
+    }
+    let s = &mut f.s19;
+    if f.e4e1 != 3 && f.e452 == 0 && s.timer != 0 {
+        s.timer -= 1;
+        if s.timer == 0 {
+            s.state = 3;
+        }
+    }
+    // 0x3354D8
+    if s.was[0] != f.e4ce {
+        s.obj.iter_mut().filter(|o| **o == 2).for_each(|o| *o = 3);
+    }
+    // 0x335548 (the lights)
+    (s.was[0], s.was[1]) = (f.e4ce, f.e32d);
+    // 0x3355B0: 0x3384B0's zone of the camera's eye; a new one (0x338618) shows the standing fences by FENCE_ZONES
+    let [x, _, z] = f.cam.e480;
+    let k = |w: u32| f32::from_bits(w);
+    s.zone[0] = if f.e313 != 0 {
+        5
+    } else if x <= k(0xC1366666) {
+        u8::from(k(0xC0266666) < z)
+    } else if k(0x40733333) < x {
+        if z <= k(0xC0266666) { 4 } else { 3 }
+    } else if k(0xC0266666) < z {
+        2
+    } else {
+        6
+    };
+    if s.zone[0] != s.zone[1] {
+        for (i, o) in s.obj.iter_mut().enumerate() {
+            if *o < 2 {
+                *o = FENCE_ZONES[usize::from(s.zone[0]) * 6 + i / 4];
+            }
+        }
+    }
+    s.zone[1] = s.zone[0];
+}
+
+/// 0x338688: no fence broken this frame, no breaking.
+fn fences_reset(s: &mut Fences) {
+    (s.state, s.timer, s.rec, s.last) = (0, 0, [1; 24], -1);
+}
+
+/// 0x338AA8: a side held by a danger wall (+0x40 4, side 0 first) breaks the fence nearest it, and the one before it
+/// too when that was within 0.4 as near (not across the corner at 12); its side + 1 into the record's +0x4B, the
+/// breaking's frames left into +0x30. Not on the lower floor while a side falls.
+fn fence_break(f: &mut Fight) {
+    let s = f.s19;
+    if f.e32d != 0 && (s.fall[0] == 1 || s.fall[1] == 1) {
+        return;
+    }
+    if f.e4e1 == 4 && f.x081d != 4 && s.timer == 0 {
+        f.s19.state = 3;
+    }
+    if f.e4e1 == 0 && f.x081d != 0 {
+        (f.s19.state, f.s19.timer) = (0, 0);
+    }
+    let rec = f.e4df != 0 && f.e4df != 2 && f.e4e1 < 3;
+    let side = f.sides.iter().position(|s| s.b40 == 4);
+    let timer = f.s19.timer;
+    if let (true, Some(r)) = (rec, f.replay.newest_mut(f.e4e1, f.e2e2)) {
+        r.stage = timer;
+        r.fence[25] = side.map_or(0, |p| p as u8 + 1);
+    }
+    let Some(p) = side else { return };
+    let at = f.sides[p].pos;
+    let (mut best, mut near, mut second, mut close) = (100000.0f32, 0usize, -1i32, false);
+    for (i, w) in FENCES.iter().enumerate() {
+        // 0x3796B8
+        let (dx, dz) = (f32::from_bits(w[0]) - at[0], f32::from_bits(w[1]) - at[2]);
+        let d = (dx * dx + dz * dz).sqrt();
+        if d < best {
+            if !(0.4 < best - d) {
+                (second, close) = (near as i32, true);
+            }
+            (best, near) = (d, i);
+        }
+    }
+    let s = &mut f.s19;
+    fences_reset(s);
+    s.both = 0;
+    let hit = |s: &mut Fences, i: usize, both: u8| {
+        if s.obj[i] < 2 {
+            s.count = s.count.wrapping_add(1);
+            (s.order[i], s.obj[i], s.state, s.rec[i], s.last, s.both) = (s.count, 2, 1, 0, i as i8, both);
+        }
+    };
+    hit(s, near, 0);
+    if close && second >= 0 && near as i32 - second == 1 && near != 12 {
+        hit(s, second as usize, 1);
     }
 }
 

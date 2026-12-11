@@ -160,6 +160,7 @@ fn our_frames_are_the_games() {
         let (msgs_traced, faces_traced, wings_traced, blast_traced) = (traced("669c08"), traced("667eb8"), traced("448ff0"), traced("688060"));
         let hands_traced = traced("667900") && traced("668660");
         let s5_traced = traced("650874") && traced("65307c");
+        let s19_traced = traced("686600");
         // a field a trace lacks is not checked (blank in both); fixtures are made only from traces with them all
         let unchecked = |x: &mut kumite_doa2::commands::Fight| {
             if !parts_traced {
@@ -183,6 +184,9 @@ fn our_frames_are_the_games() {
             }
             if !s5_traced {
                 x.s5 = Default::default();
+            }
+            if !s19_traced {
+                x.s19 = Default::default();
             }
             if !hands_traced {
                 (x.hands, x.hands_fight, x.hands_force, x.chests) = Default::default();

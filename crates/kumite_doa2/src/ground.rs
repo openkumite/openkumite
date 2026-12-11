@@ -150,6 +150,78 @@ impl Ground {
         }
     }
 
+    /// 0x304C98 (stage 19's task's end, on the upper floor: [64E32D] 0, not mode 1): its three sides of fences
+    /// rebuilt from which of its 24 fences stand (0x339A30: state not 2 / 3; flags 0x66E400 by 0x5C9DB8, the corners
+    /// 0, 7, 0x15, 0x23, 0x2A standing from the set up 0x3049E4). Per place 1..0x29 (sides x -11.6, z -2.4, x 4.0;
+    /// edges 45 + place, points 44 + place of the set up's 82 / 82): standing an edge of kind 0xC; else kind 0xE, its
+    /// point moved back (x -10.4, z -3.6, x 2.8) unless the left one stands, and edges of kind 8 (0xA by a corner) bent
+    /// 0.4 in to the standing neighbours, new points from 82 on. shortcut: the standing fences' boxes (gp+0x5E4, for
+    /// 0x2BAA00's stage 19 case) are not kept.
+    pub fn fenced(&self, standing: [bool; 24]) -> Ground {
+        const MAP: [usize; 24] = [1, 2, 3, 4, 8, 9, 10, 11, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 0x1F, 0x20, 0x21, 0x22, 0x26, 0x27, 0x28, 0x29];
+        let k = f32::from_bits;
+        let (i4, o4) = (k(0x3ECC_CCCD), k(0xBECC_CCCD));
+        let mut g = self.clone();
+        if g.edges.len() < 82 || g.points.len() < 82 {
+            return g;
+        }
+        g.edges.truncate(82);
+        g.points.truncate(82);
+        let mut up = [false; 0x2B];
+        for i in [0, 7, 0x15, 0x23, 0x2A] {
+            up[i] = true;
+        }
+        for (i, &m) in MAP.iter().enumerate() {
+            up[m] = standing[i];
+        }
+        let corner = |s: usize| if matches!(s, 7 | 0x15 | 0x23) { 0xA } else { 8 };
+        for s in 1..0x2A {
+            let (dir, t) = match s {
+                1..=0xC if s != 7 => (0, s - 1),
+                0x10..=0x1A if s != 0x15 => (1, s - 3),
+                0x1E..=0x29 if s != 0x23 => (2, s - 5),
+                _ => continue,
+            };
+            let (angle, line, back) = [(0x4000u16, k(0xC139_999A), k(0xC126_6666)), (0x8000, k(0xC019_999A), k(0xC066_6666)), (0xC000, 4.0, k(0x4033_3333))][dir];
+            // the offsets in from the left / right neighbour
+            let (left, right) = [([i4, i4], [i4, o4]), ([i4, o4], [o4, o4]), ([o4, o4], [o4, i4])][dir];
+            let (p, c) = (44 + t, usize::from(dir == 1));
+            let (a, b) = (p as u16, p as u16 + 1);
+            if up[s] {
+                g.edges[45 + t] = Edge { a, b, angle, kind: 0xC };
+                g.points[p][c] = line;
+                continue;
+            }
+            let (l, r) = (up[s - 1], up[s + 1]);
+            g.points[p][c] = if l { line } else { back };
+            let at = |g: &Ground, i: usize, o: [f32; 2]| [g.points[i][0] + o[0], g.points[i][1] + o[1]];
+            let n = g.points.len() as u16;
+            g.edges[45 + t] = match (l, r) {
+                (false, false) => Edge { a, b, angle, kind: 0xE },
+                (true, false) => {
+                    let e = Edge { a: n, b, angle: angle.wrapping_add(0x2000), kind: 0xE };
+                    g.points.push(at(&g, p, left));
+                    g.edges.push(Edge { a, b: n, angle: e.angle, kind: corner(s - 1) });
+                    e
+                }
+                (false, true) => {
+                    let e = Edge { a, b: n, angle: angle.wrapping_sub(0x2000), kind: 0xE };
+                    g.points.push(at(&g, p + 1, right));
+                    g.edges.push(Edge { a: n, b, angle: e.angle, kind: corner(s + 1) });
+                    e
+                }
+                (true, true) => {
+                    g.points.push(at(&g, p, left));
+                    g.points.push(at(&g, p + 1, right));
+                    g.edges.push(Edge { a, b: n, angle: angle.wrapping_add(0x4000), kind: corner(s - 1) });
+                    g.edges.push(Edge { a: n + 1, b, angle: angle.wrapping_sub(0x4000), kind: corner(s + 1) });
+                    Edge { a: n, b: n + 1, angle, kind: 0xE }
+                }
+            };
+        }
+        g
+    }
+
     /// A wall edge's two points.
     fn ends(&self, e: &Edge) -> ([f32; 2], [f32; 2]) {
         let p = |i: u16| self.points.get(usize::from(i)).copied().unwrap_or_default();

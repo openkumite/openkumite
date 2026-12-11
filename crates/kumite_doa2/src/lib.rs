@@ -52,6 +52,14 @@ pub fn manifest(root: &Path) -> Result<Value> {
 pub fn frame(f: &mut commands::Fight, d: [&chooser::Fighter; 2], c: &chooser::Common, g: &ground::Ground, pads: [input::Pad; 2], hud: Option<&mut hud::Hud>) {
     // the HUD task (0x66BC50, 0x2500F8) keeps the phase of its last frame (+0x2A) as the physics task does [64F4A8]
     let hud_reset = f.e4e1 == 0 && f.f4a8 != 0;
+    // stage 19's walls as its task's end left them the frame before (0x304C98; shortcut: taken as run with [64E2F0])
+    let fenced;
+    let g = if f.e2e0 == 19 && f.e2e2 != 1 && f.e32d == 0 {
+        fenced = g.fenced(f.s19.obj.map(|o| !matches!(o, 2 | 3)));
+        &fenced
+    } else {
+        g
+    };
     input::facing(f, d, c);
     input::frame(f, d, c, g, pads);
     action::fight(f, d, c, g);

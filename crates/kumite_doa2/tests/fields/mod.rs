@@ -621,6 +621,22 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
             blast: [w(0x694160), w(0x694164), w(0x694168)],
         };
     }
+    if f.e2e0 == 19 {
+        let b = |a: u32| r.u8(a);
+        f.s19 = kumite_doa2::camera::Fences {
+            obj: std::array::from_fn(|i| b(0x686600 + i as u32)),
+            rec: std::array::from_fn(|i| b(0x686E20 + i as u32)),
+            order: std::array::from_fn(|i| b(0x686E48 + i as u32)),
+            zone: [b(0x653258), b(0x653259)],
+            state: b(0x65325A),
+            timer: r.u16(0x65325C),
+            last: b(0x65325E) as i8,
+            count: b(0x65325F),
+            both: b(0x653260),
+            was: [b(0x65324E), b(0x65324F)],
+            fall: [b(0x650810), b(0x650811)],
+        };
+    }
     if f.e2e0 == 31 {
         f.s31 = (r.u32(0x6533C0) as i32, f32::from_bits(r.u32(0x6533D4)), std::array::from_fn(|i| r.u32(0x68F6B8 + 0x30 * i as u32) as i32));
     }
@@ -660,7 +676,7 @@ pub fn all(r: &Ram, code: [u32; 2]) -> Fight {
 pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
     use kumite_doa2::replay::{Part, Rec, Ring};
     let n = r.u16(0x64F428).min(0x12C) as u32;
-    // (+0x32.. is the stage's own: stage 9's lamps' flash, stage 37's fire; stage 8's 0x6530A8.. (0x32207C) and the
+    // (+0x32.. is the stage's own: stage 9's lamps' flash, stage 37's fire, stage 19's fences; stage 8's 0x6530A8.. (0x32207C) and the
     // others' not ported)
     let stage = r.u8(0x64E2E0 + u32::from(r.u8(0x64E34E)));
     let nine = stage == 9;
@@ -704,8 +720,9 @@ pub fn replay_ring(r: &Ram) -> kumite_doa2::replay::Ring {
                     sides: [part(0), part(1)],
                     stage: r.u16(a + 0x30),
                     flash: if nine { r.u16(a + 0x32) } else { 0 },
-                    lamp: [r.u8(a + 0x49), r.u8(a + 0x4A)],
+                    lamp: if stage == 19 { [0; 2] } else { [r.u8(a + 0x49), r.u8(a + 0x4A)] },
                     fire: if stage == 37 { [r.u8(a + 0x38), r.u8(a + 0x39)] } else { [0; 2] },
+                    fence: if stage == 19 { std::array::from_fn(|i| r.u8(a + 0x32 + i as u32)) } else { [0; 26] },
                 }
             })
             .collect(),

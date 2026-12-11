@@ -527,6 +527,8 @@ pub struct Fight {
     pub s0: crate::camera::Puffs,
     /// stage 37's fire 0x692520.. (crate::camera::Fire)
     pub s37: crate::camera::Fire,
+    /// stage 19's fences (crate::camera::Fences)
+    pub s19: crate::camera::Fences,
     /// the stages' sway 0x5E1890 and its wind (crate::camera::Sway)
     pub sway: crate::camera::Sway,
     pub c84: u8,

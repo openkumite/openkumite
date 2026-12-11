@@ -823,7 +823,10 @@ fn set_up(f: &mut Fight, d: [&Fighter; 2]) {
             f.hands[p] = [false, true].map(|second| Hand::new(s.chr, second));
             // (0x2380F0: +0x28, all its hands drawn this frame)
             f.hands_force[p] = true;
-            f.chests[p] = Chest::new(&s.sk.bones[0], &d[p].chest);
+            // (0x234178 is the .apv channel 3's set up: none without it)
+            if d[p].chest != [0.0; 4] {
+                f.chests[p] = Chest::new(&s.sk.bones[0], &d[p].chest);
+            }
         }
     }
 }
