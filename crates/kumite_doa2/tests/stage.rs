@@ -1,9 +1,11 @@
 //! The stages' draw code against the game's (`ee` running SLUS_200.71): which walls stage 12's draw 0x32E568 shows,
 //! and how faded, by the eye, on every fight frame of doa2core's ee/rand.jsonl (2191 frames of stage 12); what stage
-//! 9's draw 0x325578 draws where, on 47 frames of scratch/s21's m2 fight (every phase of its clock).
+//! 9's draw 0x325578 draws where, on 47 frames of scratch/s21's m2 fight (every phase of its clock); what stage 14's
+//! 0x330E98 draws on 37 frames of a VERSUS fight there (doa2conv game --poke 1250:5c7714=a000e: the VS stage list's
+//! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{nine, walls, Nine};
+use kumite_doa2::stage::{fourteen, nine, walls, Nine};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -45,18 +47,39 @@ fn our_stage_nine_is_the_games() {
     for f in frames {
         let n = Nine { t: i(&f["t"]), shaft: i(&f["shaft"]), turn: i(&f["turn"]), pick: i(&f["pick"]), yaw: i(&f["yaw"]) };
         assert_eq!(f["door"], -1, "all doors shown");
-        let mut ours: Vec<(u32, [f32; 16])> = nine(&n).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
-        let mut want: Vec<(u32, [f32; 16])> = Vec::new();
-        for d in f["draws"].as_array().unwrap() {
-            let m: [f32; 16] = std::array::from_fn(|j| d[0][j].as_f64().unwrap() as f32);
-            want.extend(d[1].as_array().unwrap().iter().map(|k| (u32::try_from(k.as_u64().unwrap()).unwrap(), m)));
-        }
-        let key = |d: &(u32, [f32; 16])| (d.0, d.1.map(|x| (x * 100.0).round() as i64));
-        ours.sort_by_key(key);
-        want.sort_by_key(key);
-        assert_eq!(ours.len(), want.len(), "frame {} t {:#x}: {:?}", f["frame"], n.t, ours.iter().map(|d| d.0).collect::<Vec<_>>());
-        for (a, b) in ours.iter().zip(&want) {
-            assert!(a.0 == b.0 && a.1.iter().zip(&b.1).all(|(x, y)| (x - y).abs() < 2e-3), "frame {} t {:#x}: ours {a:?} the game's {b:?}", f["frame"], n.t);
-        }
+        let ours = nine(&n).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {} t {:#x}", f["frame"], n.t));
+    }
+}
+
+/// stage_fourteen_vs.json: per frame the counts [6508D4] 0x330E98 was called with (twice on some frames) and its draws
+/// as in stage_nine_vs.json.
+#[test]
+fn our_stage_fourteen_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_fourteen_vs.json")).unwrap();
+    for f in fx.as_array().unwrap() {
+        let ours = f["n"].as_array().unwrap().iter().flat_map(|n| fourteen(u32::try_from(n.as_u64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {}", f["frame"]));
+    }
+}
+
+/// A fixture frame's draws: (chunk table number, matrix) each.
+fn drawn(f: &Value) -> Vec<(u32, [f32; 16])> {
+    let mut want = Vec::new();
+    for d in f["draws"].as_array().unwrap() {
+        let m: [f32; 16] = std::array::from_fn(|j| d[0][j].as_f64().unwrap() as f32);
+        want.extend(d[1].as_array().unwrap().iter().map(|k| (u32::try_from(k.as_u64().unwrap()).unwrap(), m)));
+    }
+    want
+}
+
+/// Our draws are the game's, in any order (matrices to 2e-3).
+fn same_draws(mut ours: Vec<(u32, [f32; 16])>, mut want: Vec<(u32, [f32; 16])>, at: &str) {
+    let key = |d: &(u32, [f32; 16])| (d.0, d.1.map(|x| (x * 100.0).round() as i64));
+    ours.sort_by_key(key);
+    want.sort_by_key(key);
+    assert_eq!(ours.len(), want.len(), "{at}: {:?}", ours.iter().map(|d| d.0).collect::<Vec<_>>());
+    for (a, b) in ours.iter().zip(&want) {
+        assert!(a.0 == b.0 && a.1.iter().zip(&b.1).all(|(x, y)| (x - y).abs() < 2e-3), "{at}: ours {a:?} the game's {b:?}");
     }
 }

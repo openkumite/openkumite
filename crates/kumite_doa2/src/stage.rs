@@ -275,6 +275,41 @@ pub fn nine(n: &Nine) -> Vec<(u32, Mat)> {
     d.out
 }
 
+/// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
+const BOOKS: [[u32; 32]; 2] = [
+    [5, 16, 27, 31, 32, 33, 34, 35, 36, 6, 7, 8, 9, 10, 11, 8, 16, 14, 15, 17, 14, 19, 20, 21, 9, 23, 24, 25, 26, 28, 29, 30],
+    [37, 48, 59, 63, 64, 65, 66, 67, 68, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 62],
+];
+
+/// What stage 14's draw code 0x330E98 draws on its `n`th call ([6508D4]): the stage at 3/4 size (0x378B28), lifted 1 m:
+/// list 0x5E9330 and a frame of each flip-book (n / 10, of 32), then chunk 75 at (0.2, 1.26, 0.8) turned about x by
+/// [6508C8] (0x7C00; [64EE39] 1). shortcut: [64EE39]'s other case (chunk 75 at (0.2, 1, 0)) and 0x331440 / 0x331720 /
+/// 0x331980 (chunk 74's and 75's vertices and colours) are not ported.
+pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
+    let mut m = Mat::IDENTITY;
+    m.translate([0.0, 1.0, 0.0]);
+    let lifted = m;
+    m.scale([0.75; 3]);
+    let frame = (n / 10 % 32) as usize;
+    let mut out: Vec<(u32, Mat)> = [0, 1, 2, 3, 4, 71, 72, 73, BOOKS[0][frame], BOOKS[1][frame]].map(|k| (k, m)).to_vec();
+    m = lifted;
+    m.translate([0.2, 1.26, 0.8]);
+    m.rot_x(0x7C00);
+    out.push((75, m));
+    out
+}
+
+/// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
+/// 12's glass 38..45, stage 14's flip-books), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
+/// plus 3/4 of what is behind; shortcut: drawn as added).
+pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
+    match (stage, chunk) {
+        (12, 38..=45) | (14, 5..=68) => Some(3),
+        (14, 75) => Some(1),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests: a failure stops them
 mod tests {

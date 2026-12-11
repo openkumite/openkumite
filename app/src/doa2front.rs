@@ -45,22 +45,23 @@ pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel)> {
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
 /// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
-/// code moves its chunks (`moving`: stage 9's) keeps them all so, placed each frame (`Scenery::place`).
+/// code places its chunks itself (stage `number` 9's, 14's) keeps them all so, placed each frame (`Scenery::place`).
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
-pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], moving: bool) -> Scenery {
+pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
     let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new() };
     for m in st.sky.iter().chain(&st.meshes) {
         let Some(t) = tex.get(m.texture) else { continue };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| StaticVertex { pos: [v.pos[0], v.pos[1] + 1.0, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-        if let Some(chunk) = m.chunk.filter(|_| moving) {
+        let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
+        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 14)) {
             let v = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend: m.blend, copies: Vec::new(), shown: 0 });
+            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, copies: Vec::new(), shown: 0 });
             continue;
         }
         let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
         // (a fading wall drawn through 0x2A9308: blended by its vertices' alpha)
-        let blend = if wall.is_some_and(|w| w.fade) { 3 } else { m.blend };
+        let blend = if wall.is_some_and(|w| w.fade) { 3 } else { blend };
         out.meshes.push(r.sorted_mesh(&v, &m.indices, t.clone()).blended(blend));
         if let Some(w) = wall {
             out.walls.push((out.meshes.len() - 1, w.clone(), v, 1.0));
@@ -241,7 +242,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let mut r = Renderer::headless(size.0, size.1)?;
     let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
     let bodies = [body(&r, &chars[0]), body(&r, &chars[1])];
-    let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st), st == "stage09");
+    let number: u8 = st.trim_start_matches("stage").parse().unwrap_or(0);
+    let mut scenery = stage(&r, &Stage::load(&setup.stage)?, &walls_of(root, &st), number);
     let frame: usize = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(1);
     let (poses, places, eye, target, fov) = match arg(args, "--ee") {
         Some(spec) => {
@@ -264,13 +266,17 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             r.update_bones(m, &skin);
         }
     }
-    // stage 9's chunks as the dump's line drew them (else at the fight's start)
-    let draws = match arg(args, "--ee") {
-        Some(spec) => ee_draws(&spec, &st)?,
-        None => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
+    // stage 9's and 14's chunks as the dump's line drew them (else at the fight's start, the `frame`th draw)
+    let draws = match (arg(args, "--ee"), number) {
+        (Some(spec), _) => ee_draws(&spec, &st)?,
+        (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
+        (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
+        _ => Vec::new(),
     };
     scenery.place(&r, &draws);
-    let cam = Camera::new(eye, target, fov.to_radians());
+    let mut cam = Camera::new(eye, target, fov.to_radians());
+    // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
+    cam.background = Some([0, 0, 0]);
     let statics = scenery.shown(&r, eye.to_array());
     // both fighters' opaque parts before any blended one (the hair before the face would hide it)
     let mut models: Vec<&(bool, SkinnedModel)> = bodies.iter().flatten().collect();
