@@ -1,6 +1,6 @@
 //! What a stage's own draw code shows of it by the camera (drawing only: nothing here is fought with).
 
-use crate::vmath::{Mat, normalize, sin16};
+use crate::vmath::{normalize, sin16, Mat};
 use serde_json::Value;
 
 /// A wall chunk 0x32E568 (stage 12's draw) shows by the eye: its point and outward normal (the stage's frame, the
@@ -36,7 +36,7 @@ impl Wall {
 
 /// Stage 9's draw code 0x325578's state: its clock [6530E8], the clock 0x329F20 placed the shaft by (a replay's record
 /// sets the clock after it), its turn [6530F8] (0x8000 in the intro's second side's turn), the moving object's place
-/// [67FA08] (0..8) and the camera's yaw [64E46C].
+/// [67FA08] (0..8) and the camera's yaw [64E46C] and pitch [64E468].
 #[derive(Clone, Copy, Debug)]
 pub struct Nine {
     pub t: i32,
@@ -44,6 +44,7 @@ pub struct Nine {
     pub turn: i32,
     pub pick: i32,
     pub yaw: i32,
+    pub pitch: i32,
 }
 
 impl Nine {
@@ -53,8 +54,36 @@ impl Nine {
     /// the Fight's every field); upgrade with their next making.
     pub fn of(f: &crate::commands::Fight, before: i32) -> Nine {
         let turn = if f.x3100[0] == 2 && f.x3100[1] != 2 { 0x8000 } else { 0 };
-        Nine { t: f.x30e8, shaft: if f.e4e1 == 3 { before } else { f.x30e8 }, turn, pick: 1, yaw: f.cam.e46c }
+        Nine { t: f.x30e8, shaft: if f.e4e1 == 3 { before } else { f.x30e8 }, turn, pick: 1, yaw: f.cam.e46c, pitch: f.cam.e468 }
     }
+}
+
+/// Stage 9's intro tables (s09_dat.bin, 0x325020: the 30 offsets at the file's [+0xC], less 0x0C0D0F38, into
+/// [gp+0x7A8..0x81C]): 0x21C f32 each, read at the clock (to 0x21B, [6530E4]).
+#[derive(Clone, Debug, Default)]
+pub struct Intro(Vec<Vec<f32>>);
+
+impl Intro {
+    /// From the stage's data file; None when not that shape.
+    pub fn new(data: &[u8]) -> Option<Intro> {
+        let u32at = |o: usize| Some(u32::from_le_bytes(data.get(o..o.checked_add(4)?)?.try_into().ok()?));
+        let head = usize::try_from(u32at(0xC)?).ok()?;
+        let table = |k: usize| {
+            let at = head.checked_add(usize::try_from(u32at(head.checked_add(4 * k)?)?.wrapping_sub(0x0C0D_0F38)).ok()?)?;
+            Some(data.get(at..)?.get(..0x21C * 4)?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
+        };
+        (0..30).map(table).collect::<Option<_>>().map(Intro)
+    }
+
+    /// Table `k` ([gp+0x7A8 + 4k]) at clock `t`.
+    fn at(&self, k: usize, t: i32) -> f32 {
+        self.0.get(k).and_then(|v| v.get(t.clamp(0, 0x21B) as usize)).copied().unwrap_or(0.0)
+    }
+}
+
+/// The intro's angles: degrees to the circle's 0x10000 as the game's soft doubles do (x 65536.0 / [63C220] 360.0, cut).
+fn turned(deg: f32) -> i32 {
+    (f64::from(deg) * 65536.0 / 360.0) as i32
 }
 
 /// 0x5E7828 / 0x5E7838 / 0x5E7848 / 0x5E7858: where the shaft is at the clock's 0x5DB, 0x707 and 0x77F, and the
@@ -137,10 +166,10 @@ impl Pen {
 }
 
 /// What stage 9's draw code 0x325578 draws: the shaft moving past by the clock (0x329F20), from its tiles 25 up and 50
-/// along apart, then the lift standing (its doors and lamps). shortcut: the clock's first 0x21B (the intro's opening
-/// doors, 0x325FC4's and 0x3267A0's tables), the flare 0x32A748 (chunk 233, by the camera), the lamps' states
+/// along apart, then the lift standing (its doors and lamps); before it the intro (`intro`'s tables: the lift's doors
+/// opening, the pit's machinery). shortcut: the flare 0x32A748 (chunk 233, by the camera), the lamps' states
 /// (0x328908; all lit, 0x23 0), the door shown [6530F0] (all, -1: the only one seen) and the draws' colours and blending (0x2A9EA8, 0x30AC98) are not ported.
-pub fn nine(n: &Nine) -> Vec<(u32, Mat)> {
+pub fn nine(n: &Nine, intro: Option<&Intro>) -> Vec<(u32, Mat)> {
     let t = n.t;
     let (p, q) = travel(n.shaft);
     let mut s0 = Mat::IDENTITY;
@@ -189,8 +218,56 @@ pub fn nine(n: &Nine) -> Vec<(u32, Mat)> {
         d.rungs(2, false);
     };
     let up = [0.0, 25.0, 50.0];
+    let v = |k: usize| intro.map_or(0.0, |i| i.at(k, t));
+    // 0x3267A0: the pit's machinery (from 0x2BD only with the camera's pitch 0x1000..0x2000)
+    if t < 0x437 && (t < 0x2BD || (n.pitch as u32).wrapping_sub(0x1000) <= 0x1000) && intro.is_some() {
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            d.m = s0;
+            d.m.rot_y(a);
+            d.m.translate([0.0, 0.5, v(8 + k) - 4.0]);
+            d.draw(&[12]);
+        }
+        // the arms (64) and their three fingers (33) each: tables (y, z, arm's turn, fingers') 0x7D8.. / 0x7E8..
+        for (x, [y, z, r, f]) in [(0.0, [12, 13, 14, 15]), (2.0, [16, 17, 19, 18]), (-2.0, [16, 17, 19, 18]), (4.0, [12, 13, 14, 15]), (-4.0, [12, 13, 14, 15])] {
+            d.m = s0;
+            d.m.translate([x, v(y), v(z) - 4.0]);
+            d.m.rot_x(0xF000);
+            d.m.rot_z(turned(v(r)));
+            d.m.translate([0.0, 0.0, 0.5]);
+            let arm = d.m;
+            d.draw(&[64]);
+            for a in [0, 0x5555, 0xAAAA] {
+                d.m = arm;
+                d.m.rot_z(a);
+                d.m.translate([0.0, 0.0, 0.4]);
+                d.m.rot_x(turned(v(f)));
+                d.draw(&[33]);
+            }
+        }
+        if t < 0x186 {
+            // tables (y, z, turns about z, y, x) 0x7F8.. / 0x80C..
+            for (x, [y, z, c, b, a]) in [(0.0, [20, 21, 24, 23, 22]), (2.0, [28, 29, 27, 26, 25]), (-2.0, [28, 29, 27, 26, 25]), (4.0, [20, 21, 24, 23, 22]), (-4.0, [20, 21, 24, 23, 22])] {
+                d.m = s0;
+                d.m.translate([x, v(y), v(z) - 4.0]);
+                d.m.rot_z(turned(v(c)));
+                d.m.rot_y(turned(v(b)));
+                d.m.rot_x(turned(v(a)));
+                d.m.translate([0.0, 0.0, 0.5]);
+                d.draw(&[138]);
+            }
+        }
+        // the hatches, two a side, turned by the doors' tables 0x7B8..
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            for x in [4.0, -4.0] {
+                d.m = s0;
+                d.m.rot_y(a);
+                d.m.translate([x, -0.5, -16.0]);
+                d.m.rot_x(turned(v(4 + k)));
+                d.draw(&[5]);
+            }
+        }
+    }
     match t {
-        // shortcut: 0x3267A0 (the pit's machinery before 0x437) is not ported
         ..0x437 => {
             walls(&mut d);
             gates(&mut d);
@@ -241,6 +318,27 @@ pub fn nine(n: &Nine) -> Vec<(u32, Mat)> {
     let mut s0 = Mat::IDENTITY;
     s0.translate([0.0, 1.0, 0.0]);
     s0.rot_y(n.turn);
+    if t < 0x21B && intro.is_some() {
+        // 0x325FC4: the intro's floor, the four doors opening (tables 0x7A8.. their places, 0x7B8.. their turns; the
+        // first's lamps 65.. until 0x186) and the corners
+        d.m = s0;
+        d.draw(&[142, 143, 144, 145]);
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            d.m = s0;
+            d.m.rot_y(a);
+            d.m.translate([0.0, 0.0, if k == 2 { -v(2) } else { v(k) } - 4.0]);
+            d.m.rot_x(turned(v(4 + k)));
+            // 0x326520: 137 with ALPHA (0, 2, 0, 1)
+            d.draw(if k == 0 && t < 0x186 { &[65, 67, 69, 71] } else { &[66, 68, 70, 72, 137] });
+        }
+        // 0x326700
+        for (x, z, a) in [(-8.25, 8.25, 0x2000), (-8.25, -8.25, 0xE000), (8.25, 8.25, 0x6000), (8.25, -8.25, 0xA000)] {
+            d.m = s0;
+            d.m.translate([x, 0.5, z]);
+            d.m.rot_y(a);
+            d.draw(&[85, 84]);
+        }
+    }
     if t >= 0x21B {
         // 0x326334: the floor, the four doors (0x325D88 their five lamps each, 0x3265A0 / 0x325E58 drawn) and corners
         d.m = s0;
@@ -592,11 +690,11 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
         (172 + (b.1.clamp(0, 89) / 3) as u32, m)
     };
     let mut out = list(&[154, 153, 124], base);
-    out.extend(before.iter().enumerate().filter(|b| b.1.0 != 0).map(|(i, &b)| bolt(i, b, true)));
+    out.extend(before.iter().enumerate().filter(|b| b.1 .0 != 0).map(|(i, &b)| bolt(i, b, true)));
     out.extend(list(&[158, 159, 160, 161, 162, 163, 171], base));
     out.push((FLIP[usize::from(s.flip / 5).min(9)], base));
     out.extend(list(&[70, 72, 74, 76, 78, 80], base));
-    out.extend(s.bolts.iter().enumerate().filter(|b| b.1.0 != 0).map(|(i, &b)| bolt(i, b, false)));
+    out.extend(s.bolts.iter().enumerate().filter(|b| b.1 .0 != 0).map(|(i, &b)| bolt(i, b, false)));
     // 0x361090: the arms' pointers stop 0x77 frames into the 0xB5 cycle (the cycle here is the one after)
     let k = (((i32::from(s.cycle) + 0xB4) % 0xB5).min(0x77)) as usize;
     let curve = |c: usize| t.swing[c].get(k).copied().unwrap_or(0.0);
@@ -673,12 +771,12 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
 
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
 /// 12's glass 38..45, stage 14's flip-books, stage 10's seats; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
-/// plus 3/4 of what is behind; shortcut: drawn as added) and stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)).
+/// plus 3/4 of what is behind; shortcut: drawn as added), stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)) and stage 9's 137 (0x326520: the same).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
-        (14, 75) | (38, 171) => Some(1),
+        (14, 75) | (38, 171) | (9, 137) => Some(1),
         _ => None,
     }
 }

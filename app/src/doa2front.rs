@@ -303,7 +303,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
     let draws = match (ee, number) {
         (Some(d), _) => d,
-        (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0 }),
+        (None, 9) => kumite_doa2::stage::nine(&kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0, pitch: 0 }, None),
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
         (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),

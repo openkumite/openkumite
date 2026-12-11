@@ -5,7 +5,7 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{eighteen, fourteen, nine, ten, walls, Nine, Ten};
+use kumite_doa2::stage::{eighteen, fourteen, nine, ten, walls, Intro, Nine, Ten};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -41,13 +41,32 @@ fn our_walls_are_the_games() {
 #[test]
 fn our_stage_nine_is_the_games() {
     let fx: Value = serde_json::from_str(include_str!("stage_nine_vs.json")).unwrap();
-    let frames = fx.as_array().unwrap();
-    assert_eq!(frames.len(), 47);
-    let i = |v: &Value| i32::try_from(v.as_i64().unwrap()).unwrap();
-    for f in frames {
-        let n = Nine { t: i(&f["t"]), shaft: i(&f["shaft"]), turn: i(&f["turn"]), pick: i(&f["pick"]), yaw: i(&f["yaw"]) };
+    assert_eq!(fx.as_array().unwrap().len(), 47);
+    same_nines(&fx, nine_intro().as_ref());
+}
+
+/// stage_nine_intro_vs.json: as stage_nine_vs.json (plus the camera's pitch) from boot with stage 9 poked (--poke
+/// 1250:5c7714=a0009, doa2core s22/boot.p1 / p2): the attract's and the fight's intro, the clock 1..0x459.
+#[test]
+fn our_stage_nine_intro_is_the_games() {
+    let Some(intro) = nine_intro() else { return };
+    let fx: Value = serde_json::from_str(include_str!("stage_nine_intro_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 27);
+    same_nines(&fx, Some(&intro));
+}
+
+/// The pack's stage 9 intro tables (OK_DOA2_ASSETS).
+fn nine_intro() -> Option<Intro> {
+    let root = std::env::var_os("OK_DOA2_ASSETS")?;
+    Some(Intro::new(&std::fs::read(std::path::Path::new(&root).join("stage_data/s09_dat.bin")).unwrap()).unwrap())
+}
+
+fn same_nines(fx: &Value, intro: Option<&Intro>) {
+    let i = |v: &Value| i32::try_from(v.as_i64().unwrap_or(0)).unwrap();
+    for f in fx.as_array().unwrap() {
+        let n = Nine { t: i(&f["t"]), shaft: i(&f["shaft"]), turn: i(&f["turn"]), pick: i(&f["pick"]), yaw: i(&f["yaw"]), pitch: i(&f["pitch"]) };
         assert_eq!(f["door"], -1, "all doors shown");
-        let ours = nine(&n).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        let ours = nine(&n, intro).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
         same_draws(ours, drawn(f), &format!("frame {} t {:#x}", f["frame"], n.t));
     }
 }

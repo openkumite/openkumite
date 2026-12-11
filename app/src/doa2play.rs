@@ -174,6 +174,8 @@ pub struct Bout {
     scenery: crate::doa2front::Scenery,
     /// stage 9's clock [6530E8] before the frame (kumite_doa2::stage::Nine::of)
     clock: i32,
+    /// stage 9's intro tables (its data file's; None: drawn without the intro)
+    intro: Option<kumite_doa2::stage::Intro>,
     /// the frames drawn (stage 14's flip-books: [6508D4])
     drawn: u32,
     /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
@@ -237,6 +239,7 @@ impl Bout {
             bodies,
             scenery,
             clock,
+            intro: if number == 9 { kumite_doa2::stage::Intro::new(&data) } else { None },
             drawn: 0,
             lit: [1; 9],
             storm,
@@ -319,7 +322,7 @@ impl Bout {
         camera.light = self.lights.as_ref().map(crate::doa2front::fighter_light);
         self.drawn = self.drawn.wrapping_add(1);
         match self.f.e2e0 {
-            9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock))),
+            9 => self.scenery.place(r, &kumite_doa2::stage::nine(&kumite_doa2::stage::Nine::of(&self.f, self.clock), self.intro.as_ref())),
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
             10 => {
                 kumite_doa2::stage::ten_lights(&mut self.lit, &self.f);
