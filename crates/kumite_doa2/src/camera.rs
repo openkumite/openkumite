@@ -3131,14 +3131,15 @@ fn track_step(f: &mut Fight, c: &Common, i: usize) -> bool {
     }
     let k = &mut f.cam;
     let t = &mut k.tracks[i];
-    // shortcut: kinds 4 and 5 (0x229588, 0x2295C8) are not ported
-    let moved = matches!(t.kind, 1..=3);
+    // shortcut: kind 5 (0x2295C8) is not ported
+    let moved = matches!(t.kind, 1..=4);
     if moved {
         let s = eased(t.step, t.total, t.ease, t.sub);
         for j in 0..3 {
             t.out[j] = match t.kind {
                 1 => t.start[j],
                 2 => t.start[j] + (t.end[j] - t.start[j]) * s,
+                4 => bezier([t.start[j], t.mid[0][j], t.mid[1][j], t.end[j]], s),
                 _ => lagrange([t.start[j], t.mid[0][j], t.mid[1][j], t.end[j]], f32::from_bits(0x3EAA_AAAB), f32::from_bits(0x3F2A_AAAB), s),
             };
         }
@@ -3150,6 +3151,17 @@ fn track_step(f: &mut Fight, c: &Common, i: usize) -> bool {
     }
     (t.step, t.sub) = (step, sub);
     moved
+}
+
+/// 0x21F8A8: the value at `t` of the cubic Bezier curve over `p`.
+fn bezier(p: [f32; 4], t: f32) -> f32 {
+    let (t2, t3x) = (t * t, t * 3.0);
+    let t3 = t * t2;
+    let (b, c) = (t3 * 3.0, t2 * 3.0);
+    let k0 = ((0.0 - t3 + c) - t3x) + 1.0;
+    let k1 = (b - t2 * 6.0) + t3x;
+    let k2 = 0.0 - b + c;
+    ((p[0] * k0 + p[1] * k1) + p[2] * k2) + p[3] * t3
 }
 
 /// 0x21F4F8: the value at `t` of the polynomial through `y` at 0, `x1`, `x2` and 1 (Lagrange's form).
@@ -3170,7 +3182,7 @@ fn lagrange(y: [f32; 4], x1: f32, x2: f32, t: f32) -> f32 {
     sum
 }
 
-/// A point track's op (0x446458): 1 a point, 2 an eased move, 3 a curve through four points, 5 an eased move to a point from where it is now, 8 a wait. shortcut: the others are
+/// A point track's op (0x446458): 1 a point, 2 an eased move, 3 a curve through four points, 5 an eased move to a point from where it is now, 6 a Bezier curve on from it, 8 a wait. shortcut: the others are
 /// stepped over; [64E3C8], [64E54D] 9.., [64FCB0] are not ported.
 fn track_op(f: &mut Fight, c: &Common, i: usize) {
     let d = &c.camera;
@@ -3201,6 +3213,33 @@ fn track_op(f: &mut Fight, c: &Common, i: usize) {
                 t.start[0] = 0.0 - t.start[0];
             }
             t.end = [d.f32(pc + 0xC), d.f32(pc + 0x10), d.f32(pc + 0x14), 1.0];
+        }
+        6 => {
+            // 0x229D68: a curve on from the point now (+0x64) along its last move (from +0x68: the view before)
+            let (at, was) = if i == 0 { (k.cur.target, k.was[1].target) } else { (k.cur.eye, k.was[1].eye) };
+            let (m, mirrored) = (k.mat(k.tracks[i].mat), k.x734 == 1);
+            let n = (d.u32(pc + 4) as i32).wrapping_add(1);
+            let (mid1, end) = (p(0xC), p(0x18));
+            let scale = f32::from_bits(0x461C_4000); // [64AE28]
+            let mut start = [at[0], at[1], at[2], 1.0];
+            let mut mid0 = [(at[0] - was[0]) * scale, (at[1] - was[1]) * scale, (at[2] - was[2]) * scale, 1.0];
+            // 0x28D760 (the VU's ACC sums) and 0x3796B8 (rounded at each add)
+            let v: [f32; 3] = std::array::from_fn(|j| mid1[j] - end[j]);
+            let dist = madd(madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt();
+            if ((mid0[0] * mid0[0] + mid0[1] * mid0[1]) + mid0[2] * mid0[2]).sqrt() != 0.0 {
+                mid0 = crate::chains::resize(mid0, dist);
+            }
+            mid0 = [mid0[0] + at[0], mid0[1] + at[1], mid0[2] + at[2], mid0[3]];
+            if let Some(m) = m {
+                let inv = inverse(&m);
+                (start, mid0) = (inv.apply([start[0], start[1], start[2]], start[3]), inv.apply([mid0[0], mid0[1], mid0[2]], mid0[3]));
+            }
+            if mirrored {
+                (start[0], mid0[0]) = (0.0 - start[0], 0.0 - mid0[0]);
+            }
+            let t = &mut k.tracks[i];
+            (t.kind, t.total, t.step, t.sub, t.ease) = (4, if f.e3c8 != 0 { n.wrapping_mul(5).wrapping_add(3) / 6 } else { n }, 1, 0, d.u32(pc + 8) as i32);
+            (t.start, t.mid, t.end) = (start, [mid0, mid1], end);
         }
         8 => (k.tracks[i].wait, k.tracks[i].count) = (d.u32(pc + 4) as i32, 1),
         _ => {}
