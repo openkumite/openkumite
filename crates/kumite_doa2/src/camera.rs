@@ -681,7 +681,32 @@ fn lamps(f: &mut Fight) {
             _ => [10.0, 1.7, -a],
         }
     };
-    if let Some(p) = f.sides.iter().find(|s| s.b40 == 4 || s.b63 == 2).map(|s| s.pos) {
+    // 0x3282C4: a replay's first frame puts the lamps out, then its records hit them again (not stepping back)
+    if f.e4e1 == 3 {
+        if f.x081d != 3 {
+            f.lamps.iter_mut().for_each(|l| l.0 = 0);
+        }
+        if let Some(r) = f.replay.played() {
+            f.lamp_flash = r.flash;
+        }
+        if let Some([k, by]) = f.replay.played().map(|r| r.lamp) {
+            if let (true, true, Some(l)) = (f.replay.f3fe == 0, by != 0, f.lamps.get_mut(usize::from(k))) {
+                l.0 = 1;
+            }
+        }
+        // (stepped back [64F3FE] or jumped to the oldest [64F3FF]: all out)
+        if f.replay.f3fe != 0 || f.replay.f3ff != 0 {
+            f.lamps.iter_mut().for_each(|l| l.0 = 0);
+        }
+    }
+    let side = if f.e4e1 == 3 { None } else { f.sides.iter().position(|s| s.b40 == 4 || s.b63 == 2) };
+    if f.e4e1 < 3 {
+        let flash = f.lamp_flash;
+        if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+            (r.flash, r.lamp[1]) = (flash, side.map_or(0, |p| p as u8 + 1));
+        }
+    }
+    if let Some(p) = side.map(|p| f.sides[p].pos) {
         let d = |i: usize| {
             let q = at(i);
             let (dx, dy, dz) = (p[0] - q[0], p[1] - q[1], p[2] - q[2]);
@@ -700,6 +725,11 @@ fn lamps(f: &mut Fight) {
             }
         }
         f.lamps[5 * row + k].0 = 1;
+        if f.e4e1 < 3 {
+            if let Some(r) = f.replay.newest_mut(f.e4e1, f.e2e2) {
+                r.lamp[0] = (5 * row + k) as u8;
+            }
+        }
     }
     for i in 0..20 {
         let (s, t) = f.lamps[i];
