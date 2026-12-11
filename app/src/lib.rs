@@ -1156,12 +1156,19 @@ impl Scene {
                     // (Jungle's and Beach's sliding tiles, from their rest: hidden ones start 1 km down); a flying
                     // one's (Building's helicopters' beams) by its z now, as 0x181108 takes it from the node's matrix)
                     let flying = chain.iter().any(|j| !j.translations.is_empty() || !j.rotations.is_empty());
-                    let k = k * chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
+                    let node = chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
                         let rest = chain.iter().fold(*place, |r, j| r * over.get(&j.name).copied().unwrap_or_else(|| glam::Mat4::from_scale_rotation_translation(j.rest.2, j.rest.1, j.rest.0)));
                         let moved = m * rest.inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
                         kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
                     });
+                    // (a node its fades gave 0 is not drawn, 0x181DC4; its opaque layers would only turn black: TEKKEN FORCE
+                    // stage 2's far trees turned to the eye, 0x180EF0)
+                    if node == 0.0 {
+                        r.move_mesh(mesh, &vertices.iter().map(|v| StaticVertex { pos: [0.0; 3], ..*v }).collect::<Vec<_>>());
+                        continue;
+                    }
+                    let k = k * node;
                     // (a swaying lantern: sheared in its own axes by its height)
                     let shear = chain.last().and_then(|j| shears.get(&j.name)).copied().unwrap_or(glam::Vec3::ZERO);
                     let moved: Vec<StaticVertex> = (vertices.iter())
