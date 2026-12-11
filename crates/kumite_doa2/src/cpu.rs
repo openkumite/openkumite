@@ -380,11 +380,74 @@ impl Ai<'_> {
         } else {
             let k = if self.rec().0[0xEA] == 0 { self.habit(2) } else { 0xFF };
             if k != 0xFF {
-                // shortcut: 0x20BDF8 (the counter to the foe's habit `k`) is not ported yet
+                self.habit_counter(k);
             } else {
                 self.weigh();
             }
         }
+    }
+
+    /// 0x20BDF8: the counter to the foe's habit, its action `a` at ring index `k` (+0xA8 + 4k, its byte +0xAA b),
+    /// within 1.8 ([64AA14]), by `a`'s state (0x2BDA40, table 0x6126D0): 0 0x205818; 1 list 0x1A; 2 / 3 by its attack
+    /// record (+0x18 r18, +0x1A level): the foe's health below 1 - level / 8 of full: script 0x10C / 0x10D / 0x10B by
+    /// level 2.. (0x612720) run at once (+0xF5 1), else by level & 3 (0x612750, to 11): list 0x2A; 0x24 / 0x25 / 0x2B by
+    /// r18 0 / 1; 0x26 / 0x27 by r18 2 / 3, else action 0x6E above 0xFFF4, 0x6F; 0x28 / 0x29 by r18 4 / 5, else 0x12;
+    /// 4 / 16 action 0x85 with b, 0x86; 5 / 6 list 0x2C, 0x2D with b; 13 lists 0x16 / 0x17 for 0xBD / 0xBE, else
+    /// 0x205818. Then +0xEA 1. shortcut: [64DDCC] (k) / [64DDCD] are not kept (nothing ported reads them)
+    fn habit_counter(&mut self, k: u8) {
+        if 1.8 < self.f.e45c {
+            return;
+        }
+        let o = 4 * usize::from(k);
+        let (a, b) = (self.rec().h(0xA8 + o), self.rec().0[0xAA + o]);
+        let (fs, foe) = (self.side ^ 1, self.foe());
+        let modes = &self.d[if foe.b32 == 1 { fs ^ 1 } else { fs }].modes;
+        match modes.get(usize::from(a)).copied().unwrap_or(0) {
+            0 => self.weigh(),
+            1 => self.pick(0x1A),
+            2 | 3 => {
+                let d = self.d[fs];
+                let at = d.actions.get(usize::from(a)).map_or(0, |r| r[3] as u8);
+                let (r18, level) = d.attacks.get(usize::from(at)).map_or((0, 0), |t| (t.hold as u16, t.level));
+                let health = f64::from(f32::from(foe.health) / f32::from(foe.e4e8));
+                if health < 1.0 - f64::from(f32::from(self.f.e4d5) * 0.125) {
+                    self.script(match level.wrapping_sub(2) {
+                        v @ 0..=9 if v & 3 == 0 => 0x10C,
+                        v @ 0..=9 if v & 3 == 1 => 0x10D,
+                        _ => 0x10B,
+                    });
+                    self.r().0[0x10..0x14].fill(0);
+                    self.decide();
+                    self.r().0[0xF5] = 1;
+                } else if level < 12 {
+                    match level & 3 {
+                        0 => self.pick(0x2A),
+                        1 => self.pick(match r18 {
+                            0 => 0x24,
+                            1 => 0x25,
+                            _ => 0x2B,
+                        }),
+                        2 => match r18 {
+                            2 => self.pick(0x26),
+                            3 => self.pick(0x27),
+                            _ => self.f.action = if r18 > 0xFFF4 { 0x6E } else { 0x6F },
+                        },
+                        _ => self.pick(match r18 {
+                            4 => 0x28,
+                            5 => 0x29,
+                            _ => 0x12,
+                        }),
+                    }
+                }
+            }
+            4 | 16 => self.f.action = if b != 0 { 0x85 } else { 0x86 },
+            5 | 6 => self.pick(if b == 0 { 0x2C } else { 0x2D }),
+            13 if a == 0xBD => self.pick(0x16),
+            13 if a == 0xBE => self.pick(0x17),
+            13 => self.weigh(),
+            _ => {}
+        }
+        self.r().0[0xEA] = 1;
     }
 
     /// 0x205D58: the punish: the foe's habit 0x20BC48(2) countered (0x20BDF8), else rec +0x1A = 1 and the kind +0x1B
@@ -394,7 +457,7 @@ impl Ai<'_> {
     fn punish(&mut self) {
         let k = if self.rec().0[0xEA] == 0 { self.habit(2) } else { 0xFF };
         if k != 0xFF {
-            // shortcut: 0x20BDF8 (the counter to the foe's habit `k`) is not ported yet
+            self.habit_counter(k);
             return;
         }
         self.r().0[0x1A] = 1;
@@ -786,7 +849,7 @@ impl Ai<'_> {
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
     /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C wait (frames, a random
     /// number, scaled by 7 - level / 16; the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
-    /// 0x4E a random jump. Actions and waits only when free (0x203020).
+    /// 0x4E a random jump, 0x19 another script, 0x1E a list's action. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
         // shortcut: at most 64 opcodes a frame (the game runs on until one yields)
         for _ in 0..64 {
@@ -861,6 +924,27 @@ impl Ai<'_> {
                     let p = pc + 4 + 4 * u32::from(self.below(arg));
                     let to = p.wrapping_add(4 * u32::from(self.sc16(p + 2)));
                     self.set_pc(to);
+                    continue;
+                }
+                // 0x207D20: once a frame ([64DCF4]), when free, an action of the record's list +0x7C (0x209960)
+                0x1E => {
+                    if self.f.dcf4 != 0 {
+                        self.f.action = NONE;
+                        self.set_pc(pc + 4);
+                    } else {
+                        if free {
+                            let list = self.ai32(self.rec().w(0x7C).wrapping_add(4 * u32::from(arg)));
+                            self.f.action = self.pick_from(list);
+                            if self.rec().w(0xC) == pc {
+                                self.set_pc(pc + 4);
+                            }
+                        }
+                        self.f.dcf4 = 1;
+                    }
+                }
+                // 0x2083C8: script `arg` started; it runs on
+                0x19 => {
+                    self.script(arg);
                     continue;
                 }
                 // shortcut: the other opcodes are not ported yet; the script waits on them
