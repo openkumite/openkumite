@@ -1100,11 +1100,11 @@ impl Ac<'_> {
     }
 
     /// 0x29DC38: per player in state 9 on a falling hit (0x2C3748): launched (0x29E860) at +0x46 1, held 3 frames at
-    /// the start ([64F4A0]), then flying (0x29EDC0); [652E28] counts the frames in the air. The jumps (states 1 / 2 on
+    /// the start ([64F4A0]; not at +0x64 4 nor relaunched in the air, 0x29DE88), then flying (0x29EDC0); [652E28] counts the frames in the air. The jumps (states 1 / 2 on
     /// 0x30..0x38 / 0x96..0x99) start at +0x42 1 ([64F468] 1; 0x29EF50) and fly at +0x42 1 / 2 (0x29F058). [64F468]
     /// cleared else.
-    /// shortcut: a raised floor (+0x4C, [64E312] 1), state 1's 0x35 (0x29DD58..), state 0xE (0x29DEF8..) and the
-    /// launch with +0x64 4 or [652E28] set (0x29DE98, 0x29DEB0) are not ported.
+    /// shortcut: a raised floor (+0x4C, [64E312] 1), state 1's 0x35 (0x29DD58..) and state 0xE (0x29DEF8..) are not
+    /// ported.
     pub(crate) fn airborne(&mut self, g: &Ground) {
         for p in 0..2 {
             let s = self.s(p);
@@ -1127,7 +1127,9 @@ impl Ac<'_> {
             }
             if s.b46 == 1 {
                 self.launch(p, k, g);
-                (self.me(p).f4a0, self.me(p).x2e28) = (3, 0);
+                // (held only when launched from the ground: not at +0x64 4 nor already in the air)
+                let m = self.me(p);
+                (m.f4a0, m.x2e28) = (if m.b64 != 4 && m.x2e28 == 0 { 3 } else { 0 }, 0);
             }
             if self.s(p).f4a0 != 0 {
                 self.me(p).f4a0 -= 1;
@@ -1209,17 +1211,28 @@ impl Ac<'_> {
     /// 0x29E860: `p` launched by falling record `k`: lifted to its character's lowest height over the floor, the fall
     /// and slowing of its kind, the speed and pitch of the record turned by the attack's byte 0x21 and +0x45 (x the
     /// character's speed), along its yaw +0x14 a half turn on (0x29E510); +0x46 2 going up, else 3.
-    /// shortcut: +0x64 2 / 4 / 5, +0x45 0xA / 0xB / 1 / 4 / 6 / 9, the actions 0x1A4..0x1A7 / 0x15C..0x15F / 0x188 /
-    /// 0x189, [64FB00] and [64FBB0] 1 are not ported (the traces never reach them).
+    /// shortcut: [64FBB0] 1 is not ported (the traces never reach it).
     fn launch(&mut self, p: usize, k: u8, g: &Ground) {
         let s = self.s(p);
         let h = &self.c.hits;
         let chr = usize::from(s.chr);
-        let floor = self.floor(p, g);
-        let lowest = h.heights.get(chr).copied().unwrap_or(0.0) * h.height_scale + floor;
-        if s.place[0][1] < lowest {
-            self.me(p).pos[1] = lowest;
-        }
+        // the height from the place before (0x531B80): +0x64 4 as it is, 5 at most 0.2 ([64B4B0]) over the floor; the
+        // reactions 0xA / 0xB and the actions 0x1A4..0x1A7 as they are; else at least the fighter's height over the
+        // floor (but the actions 0x15C..0x15F, 0x188, 0x189)
+        let was = s.place[0][1];
+        self.me(p).pos[1] = match s.b64 {
+            4 => was,
+            5 => was.min(self.floor(p, g) + f32::from_bits(0x3E4C_CCCD)),
+            _ if (0xA..=0xB).contains(&s.b45) || (0x1A4..0x1A8).contains(&s.action) => was,
+            _ => {
+                let lowest = h.heights.get(chr).copied().unwrap_or(0.0) * h.height_scale + self.floor(p, g);
+                if was < lowest && !matches!(s.action, 0x15C..=0x15F | 0x188 | 0x189) {
+                    lowest
+                } else {
+                    was
+                }
+            }
+        };
         let (mut pitch, mut speed, kind) = h.falls.get(usize::from(k)).copied().unwrap_or_default();
         let kind = h.fall_kinds.get(usize::from(kind)).copied().unwrap_or_default();
         let q = p ^ 1;
