@@ -369,9 +369,13 @@ pub struct Side {
     pub fb80: u8,
     pub fb88: u8,
     pub fc18: u32,
-    /// [64FC20 + 4p] the wall's distance, [64FC38 + 4p] the stage object's (-1: a wall) (crate::action::hits)
+    /// [64FC20 + 4p] the wall's distance, [64FC38 + 4p] the stage object's (-1: a wall) (crate::action::hits); a wall
+    /// throw's (0x2B98E0 / 0x2BEF30): [64FC30 + 4p] the way the pair turns to, [64FC48 + 4p] its record's address (0
+    /// none)
     pub fc20: f32,
     pub fc38: i32,
+    pub fc30: u32,
+    pub fc48: u32,
     pub x750: [f32; 3],
     /// 0x531C00 + 16p: where a side tumbling off a danger zone's edge lands (0x29F818; the replay keeps it)
     pub x1c00: [f32; 3],

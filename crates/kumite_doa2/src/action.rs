@@ -24,8 +24,7 @@ pub(crate) struct Ac<'a> {
 pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
     let mut a = Ac { f, d, c };
     a.f.x2eb2 = 0;
-    // shortcut: 0x2C4078 (tag-ins, [64FC00] 1 / 2) and 0x2BFCA8 (0x2BA150 turning both around a hold's middle) are
-    // not ported; they do nothing in a 1v1 outside holds; port with tag / holds
+    // shortcut: 0x2C4078 (tag-ins, [64FC00] 1 / 2) is not ported; it does nothing in a 1v1; port with tag
     for s in a.f.sides.iter_mut().filter(|s| s.fc00 != 0) {
         s.next = NONE;
     }
@@ -33,6 +32,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
         let s = a.f.sides[p];
         if (10..=11).contains(&s.state) && s.fc10 != 0 {
             a.frames_of(s.action, p ^ 1);
+            a.wall_turn(p);
         }
     }
     for p in 0..2 {
@@ -43,7 +43,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
             continue;
         }
         if s.fbb0 != 0 {
-            a.zone_frame(p);
+            a.zone_frame(p, g);
             continue;
         }
         match s.state {
@@ -52,7 +52,7 @@ pub fn frame(f: &mut Fight, d: [&Fighter; 2], c: &Common, g: &Ground) {
             3 => a.moving(p),
             8 | 9 => a.hit(p),
             12 => a.down(p),
-            4 | 6 | 10 | 11 => a.throws(p),
+            4 | 6 | 10 | 11 => a.throws(p, g),
             7 => a.guard(p),
             14 => a.ground_attack(p, g),
             _ => a.other(p),
@@ -1858,9 +1858,13 @@ impl Ac<'_> {
     }
     /// 0x2BFCA8's record's byte `k` (0x2BFDC0.. read bytes 4, 5, 0xC, 0xD).
     pub(crate) fn thrown_byte(&self, p: usize, k: usize) -> u8 {
+        self.thrown_rec(p)[k]
+    }
+    /// 0x2BFCA8's record (zeros: none).
+    fn thrown_rec(&self, p: usize) -> [u8; 24] {
         let (b, i) = self.thrown_at(p);
         let recs = if self.s(p).state == 0xA { &b.throws } else { &b.holds };
-        recs.get(i).map_or(0, |r| r[k])
+        recs.get(i).copied().unwrap_or_default()
     }
 
     /// 0x2C9B48 (states 4 / 6 / 0xA / 0xB: throwing, thrown): a move's end (+0x3B 1, 0x2CE1C8); thrown with +0x4B 1
@@ -1871,7 +1875,7 @@ impl Ac<'_> {
     /// with the foe's +0x3B 2 a thrown alive one's next step against it.
     /// shortcut: +0x54 1 (0x2C9D54..) and +0x5B's 0x80 (0x2CA07C..) are not ported, [64FC70] (not kept) is taken as 0;
     /// the traces never reach them.
-    fn throws(&mut self, p: usize) {
+    fn throws(&mut self, p: usize, g: &Ground) {
         let q = p ^ 1;
         let (me, foe) = (self.s(p), self.s(q));
         if me.b3b == 1 {
@@ -1882,7 +1886,7 @@ impl Ac<'_> {
                 if k == 4 || k == 6 {
                     if (0xA..=0xB).contains(&foe.state) {
                         let theirs = me.state == k && foe.next != NONE && self.state_of(foe.next, q) == k && foe.health != 0;
-                        self.throw_next(if theirs { q } else { p });
+                        self.throw_next(if theirs { q } else { p }, g);
                     }
                 } else {
                     self.set_action(me.next, p, 3);
@@ -1891,7 +1895,7 @@ impl Ac<'_> {
         } else if foe.b3b == 2 && me.next != NONE && me.health != 0 {
             let k = self.state_of(me.next, p);
             if (k == 4 && me.state == 0xA && foe.state == 4) || (k == 6 && me.state == 0xB && foe.state == 6) {
-                self.throw_next(p);
+                self.throw_next(p, g);
             }
         }
         let s = self.s(p);

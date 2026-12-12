@@ -8,6 +8,18 @@ use crate::commands::NONE;
 use crate::ground::{Ground, Wall};
 use crate::vmath::{atan2, cos16, sin16};
 
+/// 0x5A7D88: the wall throw rows (0x2B8D08): character, the actions of columns 0..3 and +0x10 (the wall behind, 0x2B8EA0
+/// kind 0); +0xC (the reach) is 2.0 in every row, +0x14 (a lift) is read by the kinds not ported.
+const WALL_THROW_ROWS: [(u8, [u16; 4], u8); 7] = [
+    (4, [0x14D, 0x16B, 0x16D, 0x16F], 0),
+    (4, [0x18D, 0x171, 0x173, 0x175], 1),
+    (4, [0x195, 0x177, 0x179, 0x17B], 1),
+    (4, [0x19D, 0x17D, 0x17F, 0x181], 0),
+    (4, [0xFFFF, 0x15F, 0x161, 0x163], 0),
+    (4, [0xFFFF, 0x165, 0x167, 0x169], 1),
+    (17, [0x12A, 0x134, 0x136, 0x138], 0),
+];
+
 /// 0x5A7570: per stage that has a fall to a lower floor its kind (0 / 1; 2: a ground variant of its own) and the first
 /// of its rows in 0x5A7360.. (one per ground variant [64E313]), with the drop (+8) 0x2B6B20 reads.
 const FALL_STAGES: [(u8, i8, usize, f32); 23] = [
@@ -583,7 +595,7 @@ impl Ac<'_> {
     /// too in kind 4), state 1's 0x33 / 0x37 turned away (0x2C05E0) to 0x3D, else the move's end; +0x46 0. Else with
     /// [64F108] the throw's wall step (kind 2), or with +0x3B 2 a next wall throw (kind 1: +0x3B 3; a throw's or hold's
     /// next against a thrown foe, 0x2CEB08). Then 0x2BC118.
-    pub(super) fn zone_frame(&mut self, p: usize) {
+    pub(super) fn zone_frame(&mut self, p: usize, g: &Ground) {
         let s = self.s(p);
         if s.b3b == 1 {
             self.move_end(p);
@@ -606,7 +618,7 @@ impl Ac<'_> {
         } else if s.b3b == 2 && s.next != NONE && self.wall_throw(p, 1) {
             self.me(p).b3b = 3;
             if matches!(self.state_of(self.s(p).next, p), 4 | 6) && (0xA..=0xB).contains(&self.s(p ^ 1).state) {
-                self.throw_next(p);
+                self.throw_next(p, g);
             }
         }
         self.zone_end();
@@ -633,20 +645,126 @@ impl Ac<'_> {
     /// 0x2B8D08: the wall throw row (0x5A7D88: 7 rows, by character and the action in column `k` & 3) of `p`'s own
     /// character and action (`k` < 4), or of the foe's character and `p`'s action - 1.
     fn wall_throw_row(&self, p: usize, k: u8) -> Option<usize> {
-        // (character, the actions of columns 0..3); the rows' other fields (+0xC the reach, +0x10 a side flag, +0x14 a
-        // lift) are read by the kinds not ported
-        const ROWS: [(u8, [u16; 4]); 7] = [
-            (4, [0x14D, 0x16B, 0x16D, 0x16F]),
-            (4, [0x18D, 0x171, 0x173, 0x175]),
-            (4, [0x195, 0x177, 0x179, 0x17B]),
-            (4, [0x19D, 0x17D, 0x17F, 0x181]),
-            (4, [0xFFFF, 0x15F, 0x161, 0x163]),
-            (4, [0xFFFF, 0x165, 0x167, 0x169]),
-            (17, [0x12A, 0x134, 0x136, 0x138]),
-        ];
         let s = self.s(p);
         let (chr, a) = if k < 4 { (s.chr, s.action) } else { (self.s(p ^ 1).chr, s.action.wrapping_sub(1)) };
-        ROWS.iter().position(|r| r.0 == chr && r.1[usize::from(k & 3)] == a)
+        WALL_THROW_ROWS.iter().position(|r| r.0 == chr && r.1[usize::from(k & 3)] == a)
+    }
+
+    /// 0x2B8EA0 kind 0 (not on stage 0x28, nor 0x13 with [64E32D] 0): `p`'s throw of a wall throw row's column 0
+    /// turns into the row's column 1 (the foe + 1, both their states, [64FBB0] 1) when the first wall (0x306E88) from
+    /// the foe along `p`'s +0x14 + 0x4000 (+ 0x8000 by the row's +0x10) is within the row's 2.0: kind 0xE, or 0xC /
+    /// 0xD / 0x18 on the stages 1, 8, 0xF, 0x10, 0x1A, 0x22 and 0x23.
+    pub(super) fn wall_throw_start(&mut self, p: usize, g: &Ground) -> bool {
+        let st = self.f.e2e0;
+        if st == 0x28 || st == 0x13 && self.f.e32d == 0 {
+            return false;
+        }
+        let Some(i) = self.wall_throw_row(p, 0) else { return false };
+        let (_, cols, back) = WALL_THROW_ROWS[i];
+        let mut way = self.s(p).b14.wrapping_add(0x4000);
+        if back == 1 {
+            way = way.wrapping_add(0x8000);
+        }
+        let foe = self.s(p ^ 1);
+        let (kind, d) = g.first_hit(foe.pos[0], foe.pos[2], way, 0);
+        let near = kind == 0xE || matches!(kind, 0xC | 0xD | 0x18) && matches!(st, 1 | 8 | 0xF | 0x10 | 0x1A | 0x22 | 0x23);
+        if !near || !(d < 2.0) {
+            return false;
+        }
+        let q = p ^ 1;
+        (self.me(p).action, self.me(q).action) = (cols[1], cols[1].wrapping_add(1));
+        for i in [p, q] {
+            let st = self.state_of(self.s(i).action, i);
+            let s = self.me(i);
+            (s.state, s.fbb0) = (st, 1);
+        }
+        true
+    }
+
+    /// 0x2BBF60: whether a wall of kind `k` holds a thrown fighter: not 0x14 / 0x15, nor 0xC / 0xD / 0x18 on stage 0x25.
+    pub(super) fn wall_holds(k: u8, stage: u8) -> bool {
+        match k {
+            0x14 | 0x15 => false,
+            0xC | 0xD | 0x18 => stage != 0x25,
+            _ => true,
+        }
+    }
+
+    /// 0x2BB950: a wall throw's foe `q` falls into its wall's danger zone: a wall of kind 0xC / 0xD / 0x18 ([64FC28]) on
+    /// the stages 1, 8, 0xA..0xD, 0xF, 0x10, 0x15, 0x1A, 0x22, 0x23, 0x28..0x2A (0x13 with [64E32D] 0) and test 0x12.
+    pub(super) fn wall_holds_foe(&self, q: usize) -> bool {
+        let st = self.f.e2e0;
+        let zone = matches!(st, 1 | 8 | 0xA..=0xD | 0xF | 0x10 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28..=0x2A) || st == 0x13 && self.f.e32d == 0;
+        matches!(self.s(q).fc28, 0xC | 0xD | 0x18) && zone && self.test(q, 0x12)
+    }
+
+    /// 0x2B7938 (table 0x634430 by stage - 1): the place a wall throw's foe `q` meets its wall (0x5AE750) snapped by
+    /// the stage: 10 / 11 x to the middle of its 3.75 step (walls 0xC / 0xD / 0x18 / 0x10 / 0x11); 21 with [64E32D] 2
+    /// x to 1.47681 + 3 x round((x - 1.47681) / 3) within -9..2 (wall 0xC), with 3 to the nearest of 0x5A78B0 (0x10 /
+    /// 0x11); else to the nearest point of the stage's list (0x2B7898; 18 / 27 by their walls, the others by 0x10 /
+    /// 0x11).
+    pub(super) fn wall_snap(&mut self, q: usize) {
+        const S13: [[f32; 2]; 6] = [[2.33577, -37.645], [-2.33577, -37.645], [-10.93458, 14.2497], [-6.37337, 14.2497], [6.37337, 14.2497], [10.93458, 14.2497]];
+        const S1: [[f32; 2]; 8] = [
+            [26.96288, -21.42215],
+            [23.36651, -21.26052],
+            [23.10295, -21.50039],
+            [22.94128, -25.09677],
+            [24.44405, 2.71528],
+            [24.18046, 2.47541],
+            [24.01885, -1.12096],
+            [24.25872, -1.38453],
+        ];
+        const S16: [[f32; 2]; 4] = [[3.78041, -4.86899], [3.85887, -3.24088], [4.17119, 3.2396], [4.24975, 4.86971]];
+        const S18: [[f32; 2]; 8] = [[-6.44, 6.87], [-5.0, 8.76], [-2.35, 9.62], [-0.39, 9.18], [3.15, 8.38], [5.21, 8.07], [7.0, 6.1], [8.75, 1.02]];
+        const S21: [[f32; 2]; 11] = [
+            [-32.05287, 23.45698],
+            [-28.4538, 23.53865],
+            [-24.85473, 23.62033],
+            [-21.25566, 23.702],
+            [-17.65658, 23.78367],
+            [-14.05751, 23.86535],
+            [-10.45843, 23.94702],
+            [-6.85936, 24.0287],
+            [-3.26029, 24.11037],
+            [0.33879, 24.19205],
+            [3.93786, 24.27372],
+        ];
+        const S24: [[f32; 2]; 2] = [[3.0, 0.0], [3.0, 4.25]];
+        let k = self.s(q).fc28;
+        let side = matches!(k, 0x10 | 0x11);
+        let straight = matches!(k, 0xC | 0xD | 0x18);
+        let at = &mut self.f.sides[q].x750;
+        let points: &[[f32; 2]] = match self.f.e2e0 {
+            0xA | 0xB if straight || side => {
+                let step = 3.75;
+                at[0] = ((at[0] / step).floor() + 0.5) * step;
+                return;
+            }
+            0xD if side => &S13,
+            1 | 0xF | 0x22 if side => &S1,
+            0x10 | 0x1A | 0x23 if side => &S16,
+            0x12 if straight => &S18,
+            0x1B if straight || side || matches!(k, 0xA | 0xB | 0x14 | 0x15) => &S18,
+            0x15 if self.f.e32d == 2 && k == 0xC => {
+                let c = f32::from_bits(0x3FBD_081C);
+                at[0] = ((at[0] - c) / 3.0 + 0.5).floor().clamp(-9.0, 2.0) * 3.0 + c;
+                return;
+            }
+            0x15 if self.f.e32d == 3 && side => &S21,
+            0x18 if side => &S24,
+            _ => return,
+        };
+        let mut best: Option<(f32, [f32; 2])> = None;
+        for &pt in points {
+            let d = ((pt[0] - at[0]) * (pt[0] - at[0]) + (pt[1] - at[2]) * (pt[1] - at[2])).sqrt();
+            if best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, pt));
+            }
+        }
+        if let Some((_, pt)) = best {
+            (at[0], at[2]) = (pt[0], pt[1]);
+        }
     }
 
     /// 0x2B6860 (by state, table 0x634340): `p` off its feet: states 1 / 0xE +0x42 3; 2 +0x42 3, or +0x42 0 not
@@ -859,17 +977,22 @@ impl Ac<'_> {
     /// 0x2B62DC: a blow into a danger zone's wall: [64FBB0] 1, the place it falls from (0x2BBFC0); its way +0x14 off
     /// the wall's (turned round unless hit from behind: +0x45 1 / 4 / 6 / 9 / 0xB), at most 0x1555 (0xAAA on stage
     /// 0xC) off [64F0F0], turned back; reaction kind 2 (1 on stages 0xB / 0xC, 8 on 0x29, those with [64FCA8] 1).
-    /// shortcut: with [64FBE0] 1 +0x45 by the hold record [64FC48] (0x2BF360; 0x2BEF30 is not ported, so never 1
-    /// here) is not ported.
+    /// With [64FBE0] 1 (a wall throw's) +0x45 is the wall throw record's side ([64FC48], 0x2BF360: 1, else 0) and
+    /// +0x14 the wall's way - 0x4000.
     fn zone_hit(&mut self, p: usize, g: &Ground, slot: &mut i8) -> u16 {
         let st = self.f.e2e0;
         self.me(p).fbb0 = 1;
         self.falls_from(p, g);
+        if self.s(p).fbe0 == 1 {
+            let h = &self.c.hits;
+            let i = self.s(p).fc48.wrapping_sub(h.wall_throws_at) / 0x14;
+            let side = if self.s(p).fc48 == 0 { 0 } else { h.wall_throws.get(i as usize).map_or(0, |r| r.5) };
+            let m = self.me(p);
+            (m.b45, m.b14) = (u8::from(side == 1), m.fc18.wrapping_sub(0x4000));
+        }
         let behind = matches!(self.s(p).b45, 1 | 4 | 6 | 9 | 0xB);
         let m = self.me(p);
-        if m.fbe0 == 1 {
-            m.b14 = m.fc18.wrapping_sub(0x4000);
-        } else if !behind {
+        if m.fbe0 != 1 && !behind {
             m.b14 = m.b14.wrapping_add(0x8000);
         }
         let lim: i32 = if st == 0xC { 0xAAA } else { 0x1555 };
@@ -952,7 +1075,7 @@ impl Ac<'_> {
     }
 
     /// 0x2BD690: the stages whose walls hold a thrown fighter: 13 and 42, 41 with [64FC28] 0x18.
-    fn stage_holds(&self, p: usize) -> bool {
+    pub(super) fn stage_holds(&self, p: usize) -> bool {
         match self.f.e2e0 {
             0xD | 0x2A => true,
             0x29 => self.s(p).fc28 == 0x18,
