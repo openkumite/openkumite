@@ -769,14 +769,67 @@ pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16,
     out
 }
 
+/// 0x5E1F08: a ring's chunk by its frames / 4.
+const RING: [u32; 10] = [90, 91, 92, 93, 94, 95, 96, 97, 98, 99];
+/// 0x5E2278 ([gp+0x640] on stage 38): a splash's chunk and alpha by its frames.
+#[rustfmt::skip]
+const SPLASH: [(u32, f32); 36] = [
+    (137, 1.0), (137, 1.0), (138, 1.0), (139, 1.0), (139, 1.0), (140, 1.0), (141, 1.0), (141, 1.0), (142, 1.0), (143, 1.0),
+    (143, 1.0), (144, 1.0), (145, 1.0), (145, 1.0), (146, 1.0), (147, 1.0), (147, 1.0), (148, 1.0), (148, 1.0), (149, 1.0),
+    (149, 1.0), (149, 1.0), (150, 1.0), (150, 1.0), (150, 0.95), (150, 0.9), (151, 0.85), (151, 0.8), (151, 0.75), (151, 0.7),
+    (151, 0.65), (152, 0.6), (152, 0.5), (152, 0.4), (152, 0.2), (152, 0.1),
+];
+
+/// Stage 38's water after thirty_eight's draws, each with its alpha (0x2A9308's; 1 for 0x2A8900's), with [64E4DF] and
+/// the water shown (crate::camera::Water): 0x30DD70 each ring (ALPHA (0, 2, 0, 1)) at its place, twice its size wide,
+/// its frames / 4's chunk; then 0x30EDB0 each splash (ALPHA (0, 1, 0, 1)) moved 0.5 toward the eye [64E480], turned by
+/// the yaw [64E46C] and the pitch [64E468] back, sized (s, 0.75 s, s) by +0x20 x +0x24, lifted [64B9B8] -0.2, its axes
+/// x [64B9BC] 0.66, its frames' chunk with their alpha x +0x1C.
+pub fn water(f: &crate::commands::Fight) -> Vec<(u32, Mat, f32)> {
+    let w = &f.water;
+    if f.e4df == 0 || !w.shown {
+        return Vec::new();
+    }
+    // (0x48B060 the identity here: not lifted as thirty_eight's)
+    let base = Mat::IDENTITY;
+    let mut out: Vec<_> = w
+        .rings
+        .iter()
+        .map(|r| {
+            let mut m = base;
+            m.translate(r.at);
+            let s = r.size + r.size;
+            m.scale([s, 1.0, s]);
+            (RING[usize::try_from(r.frames >> 2).unwrap_or(0).min(9)], m, 1.0)
+        })
+        .collect();
+    for &i in &w.order {
+        let (Some(s), Some(&(_, frames))) = (w.splash.get(usize::from(i)), f.s38.splash.get(usize::from(i))) else { continue };
+        let mut m = base;
+        m.translate(s.at);
+        let e = f.cam.e480;
+        let d = normalize([e[0] - s.at[0], e[1] - s.at[1], e[2] - s.at[2], 0.0]);
+        m.translate([d[0] * 0.5, d[1] * 0.5, d[2] * 0.5]);
+        m.rot_y(f.cam.e46c);
+        m.rot_x(-f.cam.e468);
+        let k = s.scale * s.ring;
+        m.scale([k, k * 0.75, k]);
+        m.translate([0.0, -0.2, 0.0]);
+        m.scale([0.66; 3]);
+        let (chunk, a) = SPLASH[usize::try_from(frames).unwrap_or(0).min(35)];
+        out.push((chunk, m, a * s.alpha));
+    }
+    out
+}
+
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
 /// 12's glass 38..45, stage 14's flip-books, stage 10's seats; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
 /// plus 3/4 of what is behind; shortcut: drawn as added), stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)) and stage 9's 137 (0x326520: the same).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
-        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
-        (14, 75) | (38, 171) | (9, 137) => Some(1),
+        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 137..=155 | 158..=163 | 172..=201) => Some(3),
+        (14, 75) | (38, 171 | 90..=99) | (9, 137) => Some(1),
         _ => None,
     }
 }

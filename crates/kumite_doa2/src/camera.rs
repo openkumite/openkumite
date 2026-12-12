@@ -1898,15 +1898,25 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
         f.rng_f();
     }
     splashes(f, g, f32::from_bits(0x4039_999A));
+    // 0x3609CC: the water drawn while [5F7B44] is 0; it counts down, 90 again when [64E4CE] changes
+    let w = &mut f.water;
+    w.shown = w.hide == 0;
+    w.hide = w.hide.saturating_sub(1);
+    if f.e4ce != w.was_e4ce {
+        w.hide = 0x5A;
+    }
+    w.was_e4ce = f.e4ce;
 }
 
 /// The water's splashes on stages 24 / 38 (their [gp+0x630]: the water's height `level`). 0x30F580 (with [65081D]
 /// the phase): a limb (0x5E1EB0's bones) of a side with +0x53 out of the water from a cell of attribute 5 / 6
 /// (0x30AA08) spawns a splash (0x30E818: two floats; none with the pool full). shortcut: the way in (0x30F770..)
 /// only splashes past 1.2 over the water by 0x30FCD0's ring (0x66E5B0), which only other stages fill (0x30FC38), so
-/// it is left out; when a stage that fills it is ported, port it. Then 0x30E950: a splash lasts 36 frames.
+/// it is left out; when a stage that fills it is ported, port it. Then 0x30E950: a splash lasts 36 frames. Before
+/// them the wading limbs' rings (0x30E1C8), between them the rings' frames (0x30DCF0); f.water keeps what is drawn.
 fn splashes(f: &mut Fight, g: &Ground, level: f32) {
     if f.x081d == f.e4e1 {
+        wading(f, g, level);
         for p in 0..2 {
             if f.sides[p].b53 == 0 {
                 continue;
@@ -1914,19 +1924,114 @@ fn splashes(f: &mut Fight, g: &Ground, level: f32) {
             for b in [2, 1, 3, 9, 5, 11] {
                 let [now, was] = f.sides[p].sk.joints_was[b];
                 if matches!(g.floor(f.e2e0, was[0], was[2]), 5 | 6) && level < now[1] && was[1] <= level {
-                    if let Some(s) = f.s38.splash.iter_mut().find(|s| s.0 == 0) {
-                        *s = (1, 0);
-                        f.rng_f();
-                        f.rng_f();
+                    if let Some(i) = f.s38.splash.iter().position(|s| s.0 == 0) {
+                        f.s38.splash[i] = (1, 0);
+                        // 0x30E818: its place on the water ([64B99C] / [64B9A0]), its size's and alpha's scales, its ring's
+                        // size [64B9D8]
+                        let y = if f.e2e0 == 24 { f32::from_bits(0x3F88_F5C3) } else { f32::from_bits(0x4037_0A3D) };
+                        let scale = (f.rng_f() + 1.5) * 2.25;
+                        let alpha = f.rng_f() * 0.25 + 0.75;
+                        f.water.splash[i] = Splash { at: [now[0], y, now[2]], alpha, scale, ring: f32::from_bits(0x3E99_999A) };
+                        f.water.order.push(i as u8);
                     }
                 }
             }
         }
     }
-    for s in f.s38.splash.iter_mut().filter(|s| s.0 != 0) {
+    rings(f);
+    // (in the list's order: a free one takes the last one's place)
+    for i in f.water.order.clone() {
+        let s = &mut f.s38.splash[usize::from(i)];
         s.1 += 1;
-        if s.1 >= 0x24 {
-            s.0 = 0;
+        let frames = s.1;
+        if frames == 0x10 {
+            // ([gp+0x634] 1: a ring, [64B9A4] over it)
+            let w = f.water.splash[usize::from(i)];
+            ring(f, [w.at[0], w.at[1] + f32::from_bits(0x38D1_B717), w.at[2]], w.ring);
+        }
+        if frames >= 0x24 {
+            f.s38.splash[usize::from(i)].0 = 0;
+            if let Some(k) = f.water.order.iter().position(|&o| o == i) {
+                f.water.order.swap_remove(k);
+            }
+        }
+    }
+}
+
+/// The water's rings and splashes as stages 24 / 38 draw them (kept last in Fight: no fixture has them): the rings
+/// 0x5E24C0 (24 of 0x20: +0 the place, +0x10 its frames, +0x18 its size) in their list's order (+0x300; a free one
+/// takes the last one's place), the wading limbs' waits 0x66E560 (per side, bones 3 and 9), the splashes' places and
+/// sizes (0x5E2830 by its record: +0, +0x1C the alpha's scale, +0x20 the size's, +0x24 its ring's size) in their
+/// list's order (+0x180); and stage 38's [5F7B44] (90 frames hidden after [64E4CE] changes, [5F7B48] the one seen),
+/// `shown` as the draws saw it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Water {
+    pub rings: Vec<Ring>,
+    pub wait: [[i32; 2]; 2],
+    pub splash: [Splash; 8],
+    pub order: Vec<u8>,
+    pub hide: u16,
+    pub was_e4ce: u8,
+    pub shown: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ring {
+    pub rec: u8,
+    pub at: [f32; 3],
+    pub frames: i16,
+    pub size: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Splash {
+    pub at: [f32; 3],
+    pub alpha: f32,
+    pub scale: f32,
+    pub ring: f32,
+}
+
+/// 0x30DC00 (0x30DAF0 the first free record): a ring at `at` (its height the stage's: 24 [64B988], 38 [64B98C]) of
+/// size `size`; none with all 24 in use ([gp+0x638] lets all through on these stages).
+fn ring(f: &mut Fight, at: [f32; 3], size: f32) {
+    let Some(rec) = (0..24u8).find(|r| !f.water.rings.iter().any(|g| g.rec == *r)) else { return };
+    let y = if f.e2e0 == 24 { f32::from_bits(0x3F88_F5C3) } else { f32::from_bits(0x4036_6666) };
+    f.water.rings.push(Ring { rec, at: [at[0], y, at[2]], frames: 0, size });
+}
+
+/// 0x30DCF0: each ring a frame older, free (0x30DB58) once its frames / 2 reach 19.
+fn rings(f: &mut Fight) {
+    for rec in f.water.rings.iter().map(|r| r.rec).collect::<Vec<_>>() {
+        let w = &mut f.water.rings;
+        let Some(i) = w.iter().position(|r| r.rec == rec) else { continue };
+        w[i].frames = w[i].frames.wrapping_add(1);
+        if (w[i].frames >> 1) as u16 >= 0x13 {
+            w.swap_remove(i);
+        }
+    }
+}
+
+/// 0x30E1C8: a side with +0x53's bones 3 and 9 under the water over a cell of attribute 5 / 6 (0x30AA28 where it is
+/// now), moved more than [64B994] 0.005 since the frame before (0x28D760), make a ring of 0.75 ([64B998] over the
+/// water) and wait 15 frames.
+fn wading(f: &mut Fight, g: &Ground, level: f32) {
+    for p in 0..2 {
+        if f.sides[p].b53 == 0 {
+            continue;
+        }
+        for (j, b) in [3, 9].into_iter().enumerate() {
+            let [now, was] = f.sides[p].sk.joints_was[b];
+            let wait = f.water.wait[p][j];
+            if now[1] < level && wait <= 0 && matches!(g.floor(f.e2e0, now[0], now[2]), 5 | 6) {
+                let v: [f32; 3] = std::array::from_fn(|k| now[k] - was[k]);
+                let d = madd(madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt();
+                if f32::from_bits(0x3BA3_D70A) < d {
+                    ring(f, [now[0], level + f32::from_bits(0x38D1_B717), now[2]], 0.75);
+                    f.water.wait[p][j] = 15;
+                }
+            } else if wait > 0 {
+                f.water.wait[p][j] = wait - 1;
+            }
         }
     }
 }

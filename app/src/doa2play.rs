@@ -400,12 +400,20 @@ impl Bout {
             10 => {
                 kumite_doa2::stage::ten_lights(&mut self.lit, &self.f);
                 let t = kumite_doa2::stage::Ten { eye: cam.e480, yaw: cam.e46c as u16, fighters: [self.f.sides[0].pos, self.f.sides[1].pos], lit: self.lit };
-                self.scenery.place_faded(r, &kumite_doa2::stage::ten(&t), &kumite_doa2::stage::ten_fades(&t));
+                let (draws, fades) = (kumite_doa2::stage::ten(&t), kumite_doa2::stage::ten_fades(&t));
+                let alphas: Vec<f32> = draws.iter().map(|d| fades.iter().find(|f| f.0 == d.0).map_or(1.0, |f| f.1)).collect();
+                self.scenery.place_faded(r, &draws, &alphas);
             }
             18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
             38 => {
                 let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
-                self.scenery.place(r, &kumite_doa2::stage::thirty_eight(&self.storm, &self.f, &self.bolts, g));
+                let mut draws = kumite_doa2::stage::thirty_eight(&self.storm, &self.f, &self.bolts, g);
+                let mut alphas = vec![1.0; draws.len()];
+                for (c, m, a) in kumite_doa2::stage::water(&self.f) {
+                    draws.push((c, m));
+                    alphas.push(a);
+                }
+                self.scenery.place_faded(r, &draws, &alphas);
             }
             _ => {}
         }

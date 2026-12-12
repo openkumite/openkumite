@@ -195,6 +195,8 @@ fn our_frames_are_the_games() {
             // (the hands' asks 0x667E10 and the pose and way drawn: their layout is not read yet)
             x.hand_asks = Default::default();
             x.hands.iter_mut().flatten().for_each(|h| h.drawn = Default::default());
+            // (the water's rings and splashes as drawn: stage_38_water_draws_as_the_game checks them)
+            x.water = Default::default();
         };
         assert!(
             std::env::var_os("DOA2_FIXTURE_OUT").is_none() || (parts_traced && gust_traced && msgs_traced && faces_traced && wings_traced && blast_traced && hands_traced && s5_traced),
@@ -517,6 +519,37 @@ fn stage_38_draws_as_the_game() {
         }
         assert!(left.is_empty(), "frame {}: the game draws more: {:?}", k + 1, left.iter().map(|d| d[0]).collect::<Vec<_>>());
     }
+}
+
+/// Stage 38's water (kumite_doa2::stage::water: the rings and splashes, after thirty_eight's draws) on a CPU match
+/// (frame_cpu_c38.json: doa2core re/frame.py from vs38.bin with both sides the CPU at NORMAL (cpumatch.py's pokes at
+/// step 1420), 449 frames, 22 splashes and 51 rings) is the game's 0x30DD70 / 0x30EDB0 draws (stage_water_vs.json,
+/// p6/wfix.py over ee's `--dump` of the same run: every second frame with any; the chunk table's numbers, the matrix,
+/// the splashes' alpha 0x2A9308 takes): the same chunks in the same order, each within 0.0002 of the game's.
+#[test]
+fn stage_38_water_draws_as_the_game() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_cpu_c38.json")).unwrap();
+    let want: Value = serde_json::from_str(include_str!("stage_water_vs.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let mut f = fields::all(&ram, s.3);
+    f.replay.ring = fields::replay_ring(&ram);
+    let mut seen = 0;
+    for (k, p) in fx["c38"]["pads"].as_array().unwrap().iter().enumerate() {
+        step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
+        let Some(w) = want[(k + 1).to_string()].as_array() else { continue };
+        let ours: Vec<Vec<f32>> = kumite_doa2::stage::water(&f).iter().map(|(c, m, a)| [vec![*c as f32], m.0.concat(), vec![*a]].concat()).collect();
+        let game: Vec<Vec<f32>> = w.iter().map(|d| d.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect()).collect();
+        assert_eq!(ours.len(), game.len(), "frame {}: {:?} drawn, the game {:?}", k + 1, ours.iter().map(|d| d[0]).collect::<Vec<_>>(), game.iter().map(|d| d[0]).collect::<Vec<_>>());
+        for (o, g) in ours.iter().zip(&game) {
+            assert!(o[0] == g[0] && o.iter().zip(g).all(|(a, b)| (a - b).abs() < 2e-4), "frame {}: ours {o:?}, the game's {g:?}", k + 1);
+        }
+        seen += 1;
+    }
+    assert!(seen > 100, "{seen} frames");
 }
 
 /// The HUD (kumite_doa2::hud) over m2 (our_frames_are_the_fixtures): each frame's sprites as the game queued them

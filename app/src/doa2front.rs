@@ -317,13 +317,13 @@ impl Scenery {
         self.place_faded(r, draws, &[]);
     }
 
-    /// `place`, the chunks in `fades` drawn with their vertices' alpha times its (0x2A9308).
-    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], fades: &[(u32, f32)]) {
+    /// `place`, each draw with its vertices' alpha times its in `alphas` (0x2A9308; none: 1).
+    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], alphas: &[f32]) {
         let mut order = Vec::new();
         for (k, p) in self.parts.iter_mut().enumerate() {
             p.shown = 0;
-            let a = fades.iter().find(|f| f.0 == p.chunk).map_or(1.0, |f| f.1);
             for (d, (_, m)) in draws.iter().enumerate().filter(|d| d.1 .0 == p.chunk) {
+                let a = alphas.get(d).copied().unwrap_or(1.0);
                 order.push((d, k, p.shown));
                 let moved = |p: &Part| -> Vec<StaticVertex> {
                     p.v.iter()
@@ -443,16 +443,18 @@ fn ee_frame(
 
 /// The stage's chunks line K of an ee dump drew (`draws3d` of its file: the dump's chunk + 1, the table's number;
 /// none 0) and their matrices.
-fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat)>> {
+fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat, f32)>> {
     let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
     let k: usize = k.parse().context("--ee: the line number")?;
     let text = kumite_fs::read(Path::new(file))?;
     let line = text.split(|&b| b == b'\n').nth(k).context("--ee: no such line")?;
     let f: serde_json::Value = serde_json::from_slice(line)?;
-    let draw = |d: &serde_json::Value| -> Option<(u32, Mat)> {
+    // (with its alpha: 0x2A9308's f12, else 1)
+    let draw = |d: &serde_json::Value| -> Option<(u32, Mat, f32)> {
         let k = d["chunk"].as_u64().map_or(Some(0), |c| u32::try_from(c + 1).ok())?;
         let m = d["m"].as_array().filter(|m| m.len() == 16)?;
-        Some((k, Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i].as_f64().unwrap_or(0.0) as f32)))))
+        let a = if d["fn"].as_str() == Some("0x2a9308") { d["f12"].as_f64().unwrap_or(1.0) as f32 } else { 1.0 };
+        Some((k, Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i].as_f64().unwrap_or(0.0) as f32))), a))
     };
     let mine = |d: &&serde_json::Value| d["file"].as_str().is_some_and(|f| f.contains(&format!("/{stage}/")));
     Ok(f["draws3d"].as_array().into_iter().flatten().filter(mine).filter_map(draw).collect())
@@ -605,7 +607,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
     // fight's start, the `frame`th draw)
     let ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
-    let draws = match (ee, number) {
+    let alphas: Vec<f32> = ee.iter().flatten().map(|d| d.2).collect();
+    let draws = match (ee.map(|d| d.into_iter().map(|(c, m, _)| (c, m)).collect()), number) {
         (Some(d), _) => d,
         (None, 9) => {
             let n = arg(args, "--ee").and_then(|s| pine_nine(&s)).unwrap_or(kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0, pitch: 0 });
@@ -617,7 +620,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),
         _ => Vec::new(),
     };
-    scenery.place(&r, &draws);
+    scenery.place_faded(&r, &draws, &alphas);
     let mut cam = Camera::new(eye, target, fov.to_radians());
     // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
     cam.background = Some([0, 0, 0]);
