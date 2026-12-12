@@ -524,12 +524,12 @@ fn centre(l: &Layout, id: i32) -> [f32; 2] {
     [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
 }
 
-/// A node's picture's corners on the screen (x0, y0, x1, y1).
+/// A node's picture's rectangle on the screen (x0, y0, x1, y1), top left first.
 fn corners(l: &Layout, id: i32) -> [f32; 4] {
     let Some(n) = l.nodes.get(&id) else { return [320.0, 224.0, 320.0, 224.0] };
     let m = n.m;
     let p = n.verts.map(|c| [320.0 + c.x * m[0][0] + c.y * m[1][0] + m[3][0], 224.0 - (c.x * m[0][1] + c.y * m[1][1] + m[3][1])]);
-    [p[0][0], p[0][1], p[1][0], p[1][1]]
+    [p[0][0].min(p[1][0]), p[0][1].min(p[1][1]), p[0][0].max(p[1][0]), p[0][1].max(p[1][1])]
 }
 
 /// A whole picture (pictures/: EXTRA FIGHTERS' faces) on the rectangle [x0, y0, x1, y1], its colour `rgb` (128 = 1).
@@ -1356,7 +1356,7 @@ const OPTION_ROWS: [usize; 3] = [7, 8, 5];
 /// GAME OPTIONS' EXTRA FIGHTERS, a row after EXIT (there with the Tekken Tag Tournament pack only).
 const EXTRA_ROW: usize = 8;
 
-/// A Tekken Tag Tournament fighter of EXTRA FIGHTERS: its model record, name, select face and portrait (pictures/).
+/// A Tekken Tag Tournament fighter of EXTRA FIGHTERS: its model record, name, select face and portrait (under the root).
 pub struct ExtraFighter {
     pub record: usize,
     pub name: String,
@@ -1398,7 +1398,7 @@ pub fn extras_of(roster: &crate::menu::Roster) -> Vec<ExtraFighter> {
         .filter_map(|&(name, costume)| {
             let c = roster.characters.iter().find(|c| c.name == name)?;
             let record = *c.costumes.iter().find(|&&r| costume.is_none_or(|n| d.name(r).as_deref() == Some(n)))?;
-            let [face, portrait] = d.face_and_portrait(record, c.id);
+            let [face, portrait] = d.face_and_portrait(record, c.id).map(|f| format!("pictures/{f}"));
             Some(ExtraFighter { record, name: roster.model_name(record).to_uppercase(), face, portrait })
         })
         .collect()
@@ -4387,11 +4387,10 @@ impl Front {
         // EXTRA FIGHTERS (OpenKumite's own): a row under EXIT in the help line's font, its value at the values' column
         let own = page == 1 && !self.extras.is_empty();
         if own && open == 0 {
-            let row = |id: i32| l.nodes.get(&id).map_or([0.0; 2], |n| [n.m[3][0], n.m[3][1]]);
-            let ([x, y], [vx, _]) = (row(207), row(550));
-            let y = 224.0 - y + 24.0;
-            self.text(painter, v, art, "EXTRA FIGHTERS", 320.0 + x, y);
-            self.text(painter, v, art, if o.extra_fighters { "ON" } else { "OFF" }, 320.0 + vx, y);
+            let ([x, y, _, _], [_, _, vx, _]) = (corners(l, 207), corners(l, 550));
+            self.text(painter, v, art, "EXTRA FIGHTERS", x, y + 24.0);
+            let value = if o.extra_fighters { "ON" } else { "OFF" };
+            self.text(painter, v, art, value, vx - self.text_width(value), y + 24.0);
         }
         let help = if own && cursor == EXTRA_ROW && ask.is_none() { None } else { help };
         let help = match ask {
@@ -4404,7 +4403,7 @@ impl Front {
             None => help,
         };
         if open == 0 && own && cursor == EXTRA_ROW && ask.is_none() {
-            self.text(painter, v, art, "Tekken Tag Tournament's fighters on the select's second page.", 36.0, 361.0);
+            self.text(painter, v, art, "Tekken Tag Tournament's fighters on a second page.", 36.0, 361.0);
         } else if open == 0 {
             self.text(painter, v, art, help.and_then(|k| a.options_messages.get(k)).map_or("", String::as_str), 36.0, 361.0);
         }
