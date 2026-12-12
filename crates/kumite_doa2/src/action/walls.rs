@@ -265,14 +265,20 @@ impl Ac<'_> {
         Some((9, atan2(fx, fz).into(), (fx * fx + fz * fz).sqrt()))
     }
 
-    /// 0x2B7CF8's +0x40 4 (held by a wall 0xC / 0xD / 0x18): kept only for a blow into it ([64FBA0] 2 / 4, [64FC10] 1,
+    /// 0x2B7CF8: +0x63 2 (a script's 0x17) is cleared but on the stages 2, 9, 0xD, 0x14, 0x18, 0x21, 0x24, 0x25,
+    /// 0x29, 0x2A, 5 and 0x13 with [64E32D] 1.
+    /// +0x40 4 (held by a wall 0xC / 0xD / 0x18): kept only for a blow into it ([64FBA0] 2 / 4, [64FC10] 1,
     /// [64FC40] 0, [64FC20] at most 3) on a stage whose walls hold (0x2BBDC0's list) and not in phase 4 for the side
     /// [64E4E4] or on stages 0xC / 0x29 then, the foe not held so nor [64FBB0]; stages 9, 2, 0xD, 0x14, 0x18, 0x25,
     /// 0x2A (5 with [64E32D] 1) keep it, 0xD / 0x2A (0x29 by its wall 0x18) but thrown (0xA / 0xB); else 1.
-    /// shortcut: its +0x63 2 part (0x306940, 0x2BA4B0), 0x30BDC0 (stages 0x13 / 0x21 / 0x24) and 0x274CC0 (the stage
+    /// shortcut: +0x63 2 on those stages (0x306940, 0x2BA4B0), 0x30BDC0 (stages 0x13 / 0x21 / 0x24) and 0x274CC0 (the stage
     /// below loaded in the other slot: always so in VERSUS) are not ported.
     fn zone_held(&mut self, p: usize) {
         let (st, e32d, s, foe) = (self.f.e2e0, self.f.e32d, self.s(p), self.s(p ^ 1));
+        if s.b63 == 2 && !(matches!(st, 2 | 9 | 0xD | 0x14 | 0x18 | 0x21 | 0x24 | 0x25 | 0x29 | 0x2A) || matches!(st, 5 | 0x13) && e32d == 1) {
+            self.me(p).b63 = 0;
+        }
+        let s = self.s(p);
         if s.b40 != 4 {
             return;
         }
