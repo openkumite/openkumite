@@ -22,6 +22,7 @@ pub mod motion;
 pub mod replay;
 pub mod round;
 pub mod script;
+pub mod shadow;
 pub mod skeleton;
 pub mod stage;
 pub mod vmath;
