@@ -199,12 +199,12 @@ pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, f: &kumi
 }
 
 /// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`,
-/// the camera's yaw (`cam`'s eye and target) and its lamp's flash [6530F2]; the lights.
-fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
+/// the camera's yaw (`cam`'s eye and target) and its lamp's flash [6530F2], stage 38's / 44's by its storm's flash; the lights.
+fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, s38: kumite_doa2::camera::Storm, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
     let t =
         kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]))?;
     let at = kumite_doa2::camera::Camera { e480: cam.eye.to_array(), e490: cam.target.to_array(), e46c: yaw, ..Default::default() };
-    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, lamp_flash, cam: at, ..Default::default() };
+    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, lamp_flash, s38, cam: at, ..Default::default() };
     let l = kumite_doa2::light::stage(&t, &f);
     cam.light = Some(fighter_light(&l));
     set_fog(cam, &t, &f);
@@ -539,6 +539,16 @@ fn pine_flash(spec: &str) -> Option<u16> {
     Some(u16::from_le_bytes([b(0x12)?, b(0x13)?]))
 }
 
+/// Stage 38's / 44's flash in a PINE dump's line (its "s38" 0x5F7A60.. and "flicker" [650A08]), for 0x361910's light.
+fn pine_storm_flash(spec: &str) -> Option<kumite_doa2::camera::Storm> {
+    let (file, k) = spec.rsplit_once(':')?;
+    let text = kumite_fs::read(Path::new(file)).ok()?;
+    let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
+    let word = |key: &str, o: usize| Some(u32::from_be_bytes(u32::from_str_radix(f[key].as_str()?.get(2 * o..2 * o + 8)?, 16).ok()?.to_le_bytes()));
+    let flash = (word("s38", 0xDC)? as u16 as i16, word("s38", 0xD4)? as i32, word("s38", 0xD8)?, (word("s38", 0xDC)? >> 16) as u16 as i16);
+    Some(kumite_doa2::camera::Storm { flash, flicker: f32::from_bits(word("flicker", 0)?), ..Default::default() })
+}
+
 /// The fighters' lights in a PINE dump's 0x532EA0 (0x190 bytes; none in older dumps): per light (0x80 each) its way
 /// (+0x30) and colour (+0x70), the ambient at +0x180.
 fn pine_lights(spec: &str) -> Option<kumite_doa2::light::Lights> {
@@ -712,7 +722,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.clip = Some(kumite_doa2::stage::CLIP);
     cam.strips_depth = true;
     let flash = arg(args, "--ee").and_then(|s| pine_flash(&s)).unwrap_or(0);
-    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), flash, &mut cam);
+    let s38 = arg(args, "--ee").and_then(|s| pine_storm_flash(&s)).unwrap_or_default();
+    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), flash, s38, &mut cam);
     // (the fighters' lights from the dump when it has them: an intro's or a win's camera light is not the stage's)
     if let (Some(own), Some(stage)) = (arg(args, "--ee").and_then(|s| pine_lights(&s)), stage) {
         for b in &bodies {
