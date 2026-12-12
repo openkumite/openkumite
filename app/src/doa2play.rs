@@ -427,6 +427,12 @@ impl Bout {
             }
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
             20 => self.scenery.place(r, &kumite_doa2::stage::twenty(&self.f.cam)),
+            24 => {
+                let draws = kumite_doa2::stage::twenty_four(&self.f.cam);
+                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
+                let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
+                self.scenery.place_faded(r, &draws, &tints);
+            }
             // shortcut: the flip-book's counter and the blades' turns start at 0 (the stage's load sets them by rand)
             5 => {
                 let spin = [(self.drawn << 9) as i32; 5];

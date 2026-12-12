@@ -5,8 +5,8 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::twenty;
 use kumite_doa2::stage::{eighteen, five, fourteen, nine, nineteen, ten, thirty_seven, thirty_six, two, walls, Five, Intro, Nine, Nineteen, Ten, ThirtySeven, ThirtySix};
+use kumite_doa2::stage::{twenty, twenty_four};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -95,6 +95,30 @@ fn our_stage_twenty_moon_is_the_games() {
         let c = kumite_doa2::camera::Camera { e468: pitch, e46c: yaw, ..Default::default() };
         let ours = twenty(&c).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
         same_draws(ours, vec![(58, want)], &format!("pitch {pitch:#x} yaw {yaw:#x}"));
+    }
+}
+
+/// stage_twenty_four_vs.json: on 25 frames of a VERSUS fight on stage 24 (doa2conv game --poke 1250:5c7714=a0018,
+/// doa2draw's s3/e24) the camera's yaw [64E46C] and eye [64E480] the frame before left, and the stage's chunks the game
+/// drew (all on the 1 m lift; not its sparks 98..103). The game culls chunks off the screen (0x371EA8): ours must hold
+/// every one it drew, and of each part seen from three sides the same side.
+#[test]
+fn our_stage_twenty_four_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_twenty_four_vs.json")).unwrap();
+    let sides = [[2, 3, 4], [5, 6, 7], [8, 9, 10], [42, 43, 44], [45, 46, 47], [48, 49, 50], [11, 12, 13]];
+    for f in fx.as_array().unwrap() {
+        let eye: Vec<f32> = f["eye"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        let c = kumite_doa2::camera::Camera { e46c: i32::try_from(f["yaw"].as_i64().unwrap()).unwrap(), e480: [eye[0], eye[1], eye[2]], ..Default::default() };
+        let ours: Vec<u32> = twenty_four(&c).into_iter().map(|d| d.0).collect();
+        let game: Vec<u32> = f["chunks"].as_array().unwrap().iter().map(|v| u32::try_from(v.as_u64().unwrap()).unwrap()).collect();
+        for k in &game {
+            assert!(ours.contains(k), "frame {}: the game's {k} not in ours {ours:?}", f["frame"]);
+        }
+        for s in sides {
+            if s.iter().any(|k| game.contains(k)) {
+                assert!(s.iter().all(|k| game.contains(k) == ours.contains(k)), "frame {}: side of {s:?}: ours {ours:?}", f["frame"]);
+            }
+        }
     }
 }
 
