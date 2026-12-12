@@ -5458,8 +5458,8 @@ impl App {
             for (k, record) in ttt.iter().enumerate().filter_map(|(k, r)| Some((k, (*r)?))) {
                 let mut g = kumite_game::Game::load(&self.assets, [record, record]).with_context(|| format!("Tekken Tag Tournament's fighter {record}"))?;
                 (g.fight.walls, g.fight.floor, g.ground) = (scene.walls.clone(), scene.floor.clone(), scene.ground.clone());
-                fight.set_extra(k, g, kumite_game::ai_data(&self.assets).map_err(|e| log::warn!("Tekken Tag Tournament's CPU: {e:#}")).ok());
                 names[k] = Some(self.roster.model_name(record).to_uppercase());
+                fight.set_extra(k, g, names[k].clone().unwrap_or_default(), kumite_game::ai_data(&self.assets).map_err(|e| log::warn!("Tekken Tag Tournament's CPU: {e:#}")).ok());
             }
             let record = |k: usize| ttt[k].unwrap_or(usize::MAX);
             let models = (0..2).map(|k| skinned_character(&r, fight.character(k), record(k), true)).collect();
@@ -10701,10 +10701,10 @@ fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height
 
 /// [`export_video`]'s steps, pictures and sound, the match loaded.
 #[cfg(not(target_arch = "wasm32"))]
-fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, free_cam: Option<debug::FreeCam>) -> Result<()> {
+fn record_video(app: &mut App, mut total: u64, out: &Path, width: u32, height: u32, free_cam: Option<debug::FreeCam>) -> Result<()> {
     use std::io::Write;
     app.debug.free_cam = free_cam;
-    let all = total + video::FPS;
+    let mut all = total + video::FPS;
     // a long video in parts of [`video::PART`] frames, `NAME_partK.mp4` (the MP4's media box is 32-bit: a file stays
     // under 4 GB at the full rate)
     let parts = all.div_ceil(video::PART);
@@ -10723,7 +10723,8 @@ fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, 
             }
         })
     };
-    for step in 0..all {
+    let mut step = 0;
+    while step < all {
         // (a part's end: its sound cut from the mix so far, so what rings over the cut goes on in the next)
         if step > 0 && step % video::PART == 0 {
             let events = app.audio.as_ref().and_then(|a| a.capture.as_ref()).map_or_else(Vec::new, |c| c.events.clone());
@@ -10739,6 +10740,11 @@ fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, 
                 c.step = step;
             }
             app.step();
+            // `--frames` at most: a Tekken 4 fight with no front end to go back to ends with its match (where the front
+            // end's select comes, 5 s after the WINS), then the second more
+            if app.t4front.is_none() && app.t4.as_ref().is_some_and(|r| r.won > 300) {
+                (total, all) = (step + 1, step + 1 + video::FPS);
+            }
             // (a Tekken 4 wall reaction's first frame, by the video's frame: where a cut finds it)
             for f in app.fight.iter().flat_map(|f| &f.bout.game.fight.fighters) {
                 if let Some(h) = f.t4wall.hit.filter(|h| h.frame == 0) {
@@ -10752,6 +10758,7 @@ fn record_video(app: &mut App, total: u64, out: &Path, width: u32, height: u32, 
         let img = app.renderer.as_ref().context("renderer")?.capture()?;
         writer.frame(img.rgba)?;
         encoded.store(step + 1, std::sync::atomic::Ordering::Relaxed);
+        step += 1;
     }
     let (events, music) = app.audio.as_ref().map_or((Vec::new(), 0.55), |a| (a.capture.as_ref().map_or_else(Vec::new, |c| c.events.clone()), a.music_volume));
     let sound = video::mix(&events, all, music);

@@ -1705,7 +1705,9 @@ impl T4Fight {
                     self.result_cam = kumite_sim::t4::ResultCamera::pick(case, &self.fight, [&*self.lists[0], &*self.lists[1]], self.stage, self.area, self.solo.then_some(0), w);
                 }
                 // (the winner's roster row: its short name, name voice, the frames to the "wins" sound)
-                let r = w.and_then(|w| self.lists[w].roster).map(|r| self.ui["roster"][r].clone()).unwrap_or_default();
+                // (a TTT fighter's: its own name, no name voice)
+                let r = w.filter(|&w| !self.is_extra(w)).and_then(|w| self.lists[w].roster).map(|r| self.ui["roster"][r].clone()).unwrap_or_default();
+                let short = w.and_then(|w| self.extra[w].as_ref()).map_or_else(|| r["short"].as_str().unwrap_or("").to_string(), |x| x.name.clone());
                 if n == t("result_text") {
                     // (0x1BBAB8: both +0x90 = -1 DRAW, SE 0xD2; one player against the CPU (0x2A9878 +0x27) YOU WIN / YOU
                     // LOSE by the player's side +0x29, SE 0xC6 / 0xC7, no name: PCSX2 story, t4eng11 and t4eng15's arc)
@@ -1724,7 +1726,7 @@ impl T4Fight {
                         None => {
                             r["voice"].as_u64().into_iter().for_each(|v| self.say(v));
                             let (y, pal) = (self.ui["banners"]["wins"]["y"].clone(), res["palette_win"].as_u64());
-                            self.banner("wins", r["short"].as_str().unwrap_or("").into(), pal, y[0].as_f64());
+                            self.banner("wins", short, pal, y[0].as_f64());
                             self.banner("wins", "WINS".into(), pal, y[1].as_f64());
                         }
                     }

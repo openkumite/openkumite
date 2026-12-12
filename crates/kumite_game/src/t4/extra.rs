@@ -16,6 +16,8 @@ pub const TTT: usize = 10_000;
 /// A side's TTT fighter.
 pub struct Extra {
     pub game: crate::Game,
+    /// Its name as the result's "<NAME> WINS" writes it (the T4 roster's short names have none for it).
+    pub name: String,
     /// Its frames as the fight's history keeps the T4 ones (the replay's).
     history: VecDeque<crate::Snapshot>,
     /// A round move under way (intro, win, lose): its frames left.
@@ -31,8 +33,8 @@ pub struct Extra {
 
 impl T4Fight {
     /// Side `k` played by TTT's `game` (its fighter 0; fighter 1 the partner of its throws, as the crossover loads it),
-    /// `ai` its CPU's data (none: no CPU plays it).
-    pub fn set_extra(&mut self, k: usize, mut game: crate::Game, ai: Option<Arc<kumite_sim::ai::AiData>>) {
+    /// `name` its result's name, `ai` its CPU's data (none: no CPU plays it).
+    pub fn set_extra(&mut self, k: usize, mut game: crate::Game, name: String, ai: Option<Arc<kumite_sim::ai::AiData>>) {
         // (drawn at TTT_SCALE: its normals kept their length, as the crossover's calibration keeps T4's)
         for v in &mut Arc::make_mut(&mut game.bodies[0]).character.vertices {
             v.normal = v.normal.map(|n| n / TTT_SCALE);
@@ -40,7 +42,7 @@ impl T4Fight {
         game.bodies[1] = game.bodies[0].clone();
         (self.swing[k], self.cloth[k], self.data[k]) = (Swing::default(), None, RoundData::default());
         self.effects.attacks[k] = None;
-        self.extra[k] = Some(Box::new(Extra { game, history: VecDeque::new(), busy: 0, hits: Vec::new(), sound: Default::default(), ai, cpu: None }));
+        self.extra[k] = Some(Box::new(Extra { game, name, history: VecDeque::new(), busy: 0, hits: Vec::new(), sound: Default::default(), ai, cpu: None }));
         self.seat_extras();
     }
 
@@ -325,6 +327,26 @@ impl T4Fight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `OK_T4_PACK` and `OK_TTT_ASSETS`: a round a TTT fighter wins reads its own name, not its stand-in's T4 one.
+    #[test]
+    fn a_ttt_winner_reads_its_own_name() {
+        let (Some(t4), Some(ttt)) = (std::env::var_os("OK_T4_PACK"), std::env::var_os("OK_TTT_ASSETS")) else { return };
+        let root = std::path::Path::new(&t4).join("assets");
+        let mut f = T4Fight::load(&root, [0, 0], [1, 1], None, Arc::default()).unwrap();
+        let assets = kumite_assets::Assets::new(std::path::Path::new(&ttt)).unwrap();
+        f.set_extra(0, crate::Game::load(&assets, [573, 573]).unwrap(), "ANNA".into(), None);
+        let g = &f;
+        let mut fight = Fight::new([&*g.lists[0], &*g.lists[1]], [0.0; 2], 0x4000, 900.0, true);
+        fight.p[1].health = 0;
+        (f.fight, f.phase) = (fight, Phase::Fight);
+        let mut texts = Vec::new();
+        for _ in 0..600 {
+            f.step([Pad::default(); 2]);
+            texts.extend(f.banners.iter().map(|b| b.text.clone()));
+        }
+        assert!(texts.iter().any(|t| t == "ANNA") && texts.iter().any(|t| t == "WINS") && !texts.iter().any(|t| t == "PAUL"), "{texts:?}");
+    }
 
     /// [`TTT_SCALE`] is the packs' own: T4's head-to-ankle span over TTT's, median over the fighters both have.
     #[test]
