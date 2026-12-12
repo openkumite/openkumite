@@ -200,6 +200,9 @@ const GREEN: Color32 = Color32::from_rgb(127, 216, 143);
 const ORANGE: Color32 = Color32::from_rgb(255, 179, 107);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
 
+/// Dead or Alive 2 converts and plays on the desktop only.
+const DOA2_HERE: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
+
 /// The games not finished yet, "ALPHA" or "BETA": "(BETA)" on the Game data screen and in its messages, the mark on
 /// their title and main menu (never in a fight, a replay or a video); the web page's names follow it (web/index.html).
 /// Leaving it: drop the game here.
@@ -243,7 +246,7 @@ fn part_about(p: Part) -> &'static str {
         Part::T4 => "PlayStation 2, Europe (SCES-50878). A game of its own, and arenas for Tekken Tag. Optional.",
         Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own: convert its disc here, or import its converted pack folder.",
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
-        Part::Doa2 => "PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026). A game of its own, converted by ok_doa2_converter (doa2conv pack); VS on the desktop.",
+        Part::Doa2 => "PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026). A game of its own: needed only as the main game; on the desktop.",
     }
 }
 
@@ -252,7 +255,7 @@ fn part_input(p: Part, folders: bool) -> &'static str {
         (Part::Cs, _) => "Choose the Half-Life folder (with cstrike/ and valve/).",
         (Part::Arcade, true) => "Choose the folder that holds its ROM set, MAME's tekken3.zip: a folder of its own, not Download itself.",
         (Part::Arcade, false) => "Choose its ROM set: MAME's tekken3.zip.",
-        (Part::Ttt | Part::T4 | Part::Vf4, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
+        (Part::Ttt | Part::T4 | Part::Vf4 | Part::Doa2, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         (_, true) => "Choose the folder that holds its disc image (a folder of its own, not Download itself): .cue with its .bin files, .chd, .iso, .pbp, or a .zip or .7z of them.",
         _ => "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
     }
@@ -798,8 +801,8 @@ impl Screen {
             Page::Home => {
                 let mut v: Vec<Row> = Part::ALL
                     .into_iter()
-                    // (Dead or Alive 2: converted outside the game, listed once it is)
-                    .filter(|&p| p != Part::Doa2 || status.parts[part_index(p)].converted)
+                    // (Dead or Alive 2: on the desktop, elsewhere listed once installed)
+                    .filter(|&p| p != Part::Doa2 || DOA2_HERE || status.parts[part_index(p)].converted)
                     .map(|p| {
                         let pv = &status.parts[part_index(p)];
                         let right = if pv.converted {
@@ -831,7 +834,7 @@ impl Screen {
                 let mut rows: Vec<_> = [Part::T3, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2]
                     .into_iter()
                     .filter(|p| cfg!(not(target_arch = "wasm32")) || matches!(p, Part::T3 | Part::Ttt | Part::Vf4))
-                    .filter(|&p| p != Part::Doa2 || status.parts[part_index(p)].converted)
+                    .filter(|&p| p != Part::Doa2 || DOA2_HERE || status.parts[part_index(p)].converted)
                     .map(|p| Row {
                         text: part_title(p),
                         on: !busy && !status.loading,
@@ -860,7 +863,7 @@ impl Screen {
                     (Part::Arcade, _, _) => "CHOOSE ROM SET",
                     _ => "CHOOSE DISC IMAGE",
                 };
-                let mut v = vec![row(choose, !busy && !picking && p != Part::Doa2, Act::Pick(p))];
+                let mut v = vec![row(choose, !busy && !picking && (p != Part::Doa2 || DOA2_HERE), Act::Pick(p))];
                 let skip = pv.skip.clone().unwrap_or_else(|| pv.skipped.clone());
                 for (k, &(name, label, size)) in optional(p).iter().enumerate() {
                     let has = |l: &[String]| l.iter().any(|s| s == name);
@@ -1396,27 +1399,23 @@ mod tests {
         }
     }
 
-    /// Dead or Alive 2 (converted outside the game) is listed only once its pack is there, as ALPHA, and the screen
-    /// offers no conversion of it.
+    /// Dead or Alive 2 is listed on the desktop, converted or not, and its disc is chosen there.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn doa2_is_listed_only_when_installed() {
+    fn doa2_is_listed_and_converted_on_the_desktop() {
         for converted in [false, true] {
             let mut s = Screen::new();
             let mut st = status();
             st.parts[part_index(Part::Doa2)].converted = converted;
             run(&mut s, &st);
-            assert_eq!(s.rows(&st).iter().any(|r| r.act == Act::Part(Part::Doa2)), converted);
+            assert!(s.rows(&st).iter().any(|r| r.act == Act::Part(Part::Doa2)));
             s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
             s.key(&PhysicalKey::Code(KeyCode::Enter));
             run(&mut s, &st);
-            let row = s.rows(&st).into_iter().find(|r| r.act == Act::ChooseMain(Part::Doa2));
-            assert_eq!(row.is_some(), converted);
-            if let Some(row) = row {
-                assert_eq!(row.text, "DEAD OR ALIVE 2 HARDCORE (ALPHA)");
-                s.page = Page::Game(Part::Doa2);
-                assert!(!s.rows(&st).iter().any(|r| r.act == Act::Pick(Part::Doa2) && r.on));
-            }
+            let row = s.rows(&st).into_iter().find(|r| r.act == Act::ChooseMain(Part::Doa2)).unwrap();
+            assert_eq!(row.text, "DEAD OR ALIVE 2 HARDCORE (ALPHA)");
+            s.page = Page::Game(Part::Doa2);
+            assert!(s.rows(&st).iter().any(|r| r.act == Act::Pick(Part::Doa2) && r.on));
         }
     }
 

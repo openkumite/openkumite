@@ -275,8 +275,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                 }
                 // (its own disc reading: an image, an archive of one or a folder of its files)
                 Part::Vf4 => ok_vf4_converter::pack::convert(&ctx, from).inspect_err(|_| drop(remove(&dir(Part::Vf4, root))))?,
-                // (converted outside the game; listed once installed)
-                Part::Doa2 => anyhow::bail!("Dead or Alive 2 is converted by ok_doa2_converter: doa2conv pack <disc image> {}", dir(Part::Doa2, root).display()),
+                // (its own disc reading, as Virtua Fighter 4's; shortcut: doa2conv's pack has no cancel, it runs to its end)
+                Part::Doa2 => ok_doa2_converter::pack::convert(from, &dir(Part::Doa2, root), log).inspect_err(|_| drop(remove(&dir(Part::Doa2, root))))?,
             }
         }
         Job::Remove(Part::T3) => {
@@ -333,8 +333,8 @@ pub fn size_of(dir: &Path) -> u64 {
 mod tests {
     use super::*;
 
-    /// An installed Dead or Alive 2 pack is found (the Game data screen lists it) and starts on the desktop; the
-    /// screen does not convert it.
+    /// An installed Dead or Alive 2 pack is found and starts on the desktop; its converter writes the format the
+    /// engine reads.
     #[test]
     fn doa2_pack_is_found_and_started() {
         let root = std::env::temp_dir().join(format!("ok_doa2_found_{}", std::process::id()));
@@ -343,8 +343,7 @@ mod tests {
         std::fs::write(dir(Part::Doa2, &root).join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":[],"stages":[]}"#).unwrap();
         let state = State::of(&root, Game::Doa2);
         assert!(state.get(Part::Doa2).is_some() && state.playable() == cfg!(not(target_os = "android")));
-        let e = run(&root, &Job::Convert(Part::Doa2, root.clone(), Vec::new()), &|_| {}, &AtomicBool::new(false)).unwrap_err();
-        assert!(format!("{e}").contains("doa2conv pack"));
+        assert_eq!(ok_doa2_converter::pack::FORMAT, kumite_doa2::FORMAT);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
