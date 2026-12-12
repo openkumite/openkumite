@@ -245,7 +245,7 @@ fn still_shadows(
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
 /// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
-/// code places its chunks itself (stage `number` 5's, 9's, 10's, 14's, 18's) keeps them all so, placed each frame (`Scenery::place`).
+/// code places its chunks itself (stage `number` 5's, 9's, 10's, 14's, 18's, 37's) keeps them all so, placed each frame (`Scenery::place`).
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
 pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
@@ -273,7 +273,7 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 5 | 9 | 10 | 14 | 18 | 38 | 44)) {
+        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 5 | 9 | 10 | 14 | 18 | 37 | 38 | 44)) {
             let v = m.vertices.iter().map(|v| lit(v, 0.0)).collect();
             // (stage 38's and 44's in their draw code's order, blended ones writing depth, as the GS's ZMSK 0 (M12's stage 44
             // GS dump); shortcut: 9's, 10's, 14's and 18's not, their listed (draw mode 2) chunks unported; upgrade with them)
@@ -722,6 +722,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             eye: eye.to_array(),
         }),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
+        // (a PINE line has no stage 37 state: the gates sunk, as 2.2 s into a round, no glow, no flicker)
+        (None, 37) => kumite_doa2::stage::thirty_seven(&kumite_doa2::stage::ThirtySeven { eye: eye.to_array(), to: target.to_array(), gate: 0.0, glow: 1.0, flicker: 0.0 }),
         (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),
         _ => Vec::new(),
     };

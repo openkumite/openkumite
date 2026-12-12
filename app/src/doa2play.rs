@@ -201,6 +201,9 @@ pub struct Bout {
     drawn: u32,
     /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
     lit: [u8; 9],
+    /// stage 37's gates' height (None: before the stage's load)
+    // shortcut: kept from the match's first round (the game's load sets it each round, 0 once a round is won: it has sunk by then)
+    gate: Option<f32>,
     /// stage 38's draw tables (the stage's "storm")
     storm: kumite_doa2::stage::StormTables,
     /// stage 38's bolts before the frame (kumite_doa2::stage::thirty_eight)
@@ -285,6 +288,7 @@ impl Bout {
             intro: if number == 9 { kumite_doa2::stage::Intro::new(&data) } else { None },
             drawn: 0,
             lit: [1; 9],
+            gate: None,
             storm,
             bolts: Default::default(),
             light: Default::default(),
@@ -419,6 +423,15 @@ impl Bout {
                 self.scenery.place_faded(r, &draws, &tints);
             }
             18 => self.scenery.place(r, &kumite_doa2::stage::eighteen(self.drawn, self.f.cam.e46c)),
+            37 => {
+                let gate = kumite_doa2::stage::thirty_seven_gate(self.gate, &self.f);
+                self.gate = Some(gate);
+                let s = &self.f.s37;
+                let draws = kumite_doa2::stage::thirty_seven(&kumite_doa2::stage::ThirtySeven { eye: cam.e480, to: cam.e490, gate, glow: s.glow, flicker: s.flicker });
+                // (0x35D908: chunk 51 by 0x2A9BC8 at the flicker's alpha)
+                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, if d.0 == 51 { s.flicker } else { 1.0 }]).collect();
+                self.scenery.place_faded(r, &draws, &tints);
+            }
             38 | 44 => {
                 let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
                 let mut draws: Vec<_> = kumite_doa2::stage::thirty_eight(&self.storm, &self.f, &self.bolts, g).into_iter().map(|(c, m)| (c, m, 1.0)).collect();

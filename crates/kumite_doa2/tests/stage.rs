@@ -5,7 +5,7 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{eighteen, five, fourteen, nine, ten, walls, Five, Intro, Nine, Ten};
+use kumite_doa2::stage::{eighteen, five, fourteen, nine, ten, thirty_seven, walls, Five, Intro, Nine, Ten, ThirtySeven};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -160,6 +160,27 @@ fn our_stage_five_is_the_games() {
         assert_eq!(ours.iter().map(|d| d.0).collect::<Vec<_>>(), want.iter().map(|d| u(&d[0])).collect::<Vec<_>>(), "frame {}", f["frame"]);
         for ((k, m), w) in ours.iter().zip(want) {
             assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - w[j + 1].as_f64().unwrap() as f32).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
+        }
+    }
+}
+
+/// stage_thirty_seven_vs.json: 22 frames of a VERSUS fight on stage 37 (doa2conv game from boot, --poke
+/// 1250:5c7714=a0025: the gates sinking, walks, attacks, a jump onto the rails; --dump and --peek) with 0x35BFC8's inputs
+/// ([64E480], [64E490], the gates' 0x5F4E2C, [692570], [692564] as the frame's step left them) and its draws in order
+/// but the sparks' and flames' (0x35DD28, 0x35EF48): [chunk table number, the game's rows to 4 places].
+#[test]
+fn our_stage_thirty_seven_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_thirty_seven_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 22);
+    let a = |v: &Value, i: usize| v[i].as_f64().unwrap() as f32;
+    for f in fx.as_array().unwrap() {
+        let v = |k: &str| f[k].as_f64().unwrap() as f32;
+        let t = ThirtySeven { eye: std::array::from_fn(|i| a(&f["eye"], i)), to: std::array::from_fn(|i| a(&f["to"], i)), gate: v("gate"), glow: v("glow"), flicker: v("flicker") };
+        let ours = thirty_seven(&t);
+        let want = f["draws"].as_array().unwrap();
+        assert_eq!(ours.iter().map(|d| u64::from(d.0)).collect::<Vec<_>>(), want.iter().map(|d| d[0].as_u64().unwrap()).collect::<Vec<_>>(), "frame {}", f["frame"]);
+        for ((k, m), w) in ours.iter().zip(want) {
+            assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - a(w, j + 1)).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
         }
     }
 }
