@@ -398,6 +398,735 @@ pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> 
     Some((233, m, [colour[0], colour[1], colour[2], a]))
 }
 
+/// 0x5E65C0: stage 5's five turbines (x, y, z and their turn about y at +0x18).
+const TURBINES: [([f32; 3], i32); 5] =
+    [([-3.065, 5.5, -30.879], 0xA71D), ([33.222, 5.5, -27.979], 0xA71D), ([24.531, 5.5, -6.126], 0x98E4), ([77.704, 5.5, 40.174], 0x98E4), ([3.036, 5.5, 20.064], 0x98E4)];
+/// 0x5E67B8 / 0x5E6758: stage 5's 24 railings' posts and rails.
+const POSTS: [u32; 24] = [147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 146, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169];
+
+/// Stage 5's draw code 0x31DB68's inputs: its flip-book's counter [653088] (+1 a frame, of 16), [650874] / [65307C]
+/// (the sea's swell, `Fight::s5`), the blades' turns 0x67BE78 (+0x200 a frame), the camera's yaw [64E46C] and eye.
+pub struct Five {
+    pub flip: u32,
+    pub s5: [u32; 2],
+    pub spin: [i32; 5],
+    pub yaw: i32,
+    pub eye: [f32; 3],
+}
+
+/// What stage 5's draw code 0x31DB68 draws in a fight ([64E32D] 0, the railings whole), all lifted 1 m: the sky 0x5E6890
+/// turned 0x2000 about y (0x31F020), lists 0x5E6BA8, 0x5E6680, 0x5E66A8, chunk 144, the flip-book 0x5E68C8; the turbines
+/// (0x3217D0: each pole 0x5E66B8, its blades 145 at its place turned y, then z by its spin; the one nearest the eye left
+/// out when the eye is over 19 m from the middle); 123, 124 on the swell + 0.02; 98; the sea 126..129, 125 at the swell
+/// less 3.1 (the swell = cos([650874] / ([65307C] + 0x78) pi) x 0.03); the railings' far half from the yaw's (0x31E030),
+/// the deck 88, 199..207, 99, the near half.
+/// shortcut: the sky's vertex animation 0x30B3F0, the water rings 0x30DD70, the railings broken by a fighter and the
+/// ring-out states ([64E32D], [653078]) are not ported; 0x2470C8 taken as under 4 (ee's VERSUS draws 140..143)
+pub fn five(f: &Five) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let mut sky = base;
+    sky.rot_y(0x2000);
+    let mut out: Vec<(u32, Mat)> = (208..=213).map(|k| (k, sky)).collect();
+    out.extend((117..=122).chain(130..=139).chain(140..=143).chain([144, 8 + ((f.flip % 16) >> 1)]).map(|k| (k, base)));
+    let dist = |a: [f32; 3], b: [f32; 3]| {
+        let v = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        crate::vmath::madd(crate::vmath::madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt()
+    };
+    let eye = [f.eye[0], 0.0, f.eye[2]];
+    let d: Vec<f32> = TURBINES.iter().map(|t| dist(eye, [t.0[0], 0.0, t.0[2]])).collect();
+    let nearest = (0..5).fold(0, |b, i| if d[i] < d[b] { i } else { b });
+    let far = 19.0 < dist(eye, [0.0; 3]);
+    for (i, (p, turn)) in TURBINES.iter().enumerate() {
+        if far && i == nearest {
+            continue;
+        }
+        out.push((2 + i as u32, base));
+        let mut m = base;
+        m.translate(*p);
+        m.rot_y(*turn);
+        m.rot_z(f.spin[i]);
+        out.push((145, m));
+    }
+    let n = (f.s5[1].wrapping_add(0x78)) as f32;
+    let swell = crate::vmath::cos(f.s5[0] as f32 / n * std::f32::consts::PI) * 0.03;
+    let mut m = base;
+    m.translate([0.0, swell + 0.02, 0.0]);
+    out.extend([(123, m), (124, m), (98, base)]);
+    let mut m = base;
+    m.translate([0.0, swell + -3.1, 0.0]);
+    out.extend([126, 127, 128, 129, 125].map(|k| (k, m)));
+    let from = ((f.yaw.wrapping_mul(0x18) / 0xFFFF) & 0xFF) as usize + 0x12;
+    let half = |out: &mut Vec<(u32, Mat)>, from: usize| {
+        for i in (from..from + 12).map(|i| i % 24) {
+            out.extend([(POSTS[i], base), (18 + 3 * i as u32, base)]);
+        }
+    };
+    half(&mut out, from);
+    out.extend([88].into_iter().chain(199..=207).chain([99]).map(|k| (k, base)));
+    half(&mut out, from + 12);
+    out
+}
+
+/// 0x5F4B50: stage 37's 8 gate posts (x, z, the way in x, z (made unit at the load, 0x35C358), its list 0x5F4B40 (64,
+/// 65, 66) or 0x5F4B48 (67, 68, 69) and turn +0x28, chunk 71's turn +0x2C).
+const POSTS37: [([u32; 4], u32, i32, i32); 8] = [
+    ([0x00000000, 0xC1400000, 0x00000000, 0x41400000], 64, 0, 0),
+    ([0xC107C3AC, 0xC107C3B2, 0x4107C3AC, 0x4107C3B2], 67, 0x4000, 0x2000),
+    ([0xC1400000, 0x00000000, 0x41400000, 0x00000000], 64, 0x4000, 0x4000),
+    ([0xC107C3B1, 0x4107C3A7, 0x4107C3B1, 0xC107C3A7], 67, 0x8000, 0x6000),
+    ([0x00000000, 0x41400000, 0x00000000, 0xC1400000], 64, 0x8000, 0x8000),
+    ([0x4107C3B4, 0x4107C3B5, 0xC107C3B4, 0xC107C3B5], 67, 0xC000, 0xA000),
+    ([0x41400000, 0x00000000, 0xC1400000, 0x00000000], 64, 0xC000, 0xC000),
+    ([0x4107C3B4, 0xC107C3B0, 0xC107C3B4, 0x4107C3B0], 67, 0, 0xE000),
+];
+
+/// A kind of stage 37's wall cells (0x5F4DB0, 0x90 apart: the lists at +0x20 .. +0x68 by 8, chunk table numbers), and
+/// the bounding centres (chunk +0x10) of its +0x58 list's first and last.
+struct Cell37 {
+    lists: [&'static [u32]; 10],
+    ends: [[f32; 3]; 2],
+}
+const CELLS37: [Cell37; 3] = [
+    Cell37 { lists: [&[24, 47], &[], &[27], &[44, 45], &[80, 78, 79], &[72], &[77], &[73, 74, 75, 76], &[25], &[26]], ends: [[-2.801, 0.325, -11.5004], [2.801, 0.325, -11.5004]] },
+    Cell37 { lists: [&[28, 48], &[36, 37, 38], &[31], &[], &[89, 87, 88], &[81], &[86], &[82, 83, 84, 85], &[29], &[30]], ends: [[6.6874, 0.325, -9.9444], [9.9995, 0.325, -6.6322]] },
+    Cell37 { lists: [&[32, 49], &[39, 40, 41], &[35], &[], &[98, 96, 97], &[90], &[95], &[91, 92, 93, 94], &[33], &[34]], ends: [[9.9218, 0.325, 5.9605], [5.9605, 0.325, 9.9217]] },
+];
+/// The 8 cells: their place +0 (x, z), outer point +0x10 (x, z), kind, turn +0x74 and neighbours +0x84 / +0x85.
+const WALLS37: [([u32; 4], usize, i32, [usize; 2]); 8] = [
+    ([0x3649539C, 0xC11F9993, 0x368637BD, 0xC13FFFF8], 0, 0, [7, 1]),
+    ([0x40E1B54E, 0xC0E1B559, 0x4107C3AC, 0xC107C3B2], 1, 0, [0, 2]),
+    ([0x411F9990, 0xB6A7C5AC, 0x413FFFF4, 0xB6C9539C], 0, 0xC000, [1, 3]),
+    ([0x40E1B557, 0x40E1B546, 0x4107C3B1, 0x4107C3A7], 2, 0, [2, 4]),
+    ([0x00000000, 0x411F9999, 0x00000000, 0x41400000], 0, 0x8000, [3, 5]),
+    ([0xC0E1B55B, 0x40E1B55F, 0xC107C3B4, 0x4107C3B5], 1, 0x8000, [4, 6]),
+    ([0xC11F9996, 0x360637BD, 0xC13FFFFC, 0x360637BD], 0, 0x4000, [5, 7]),
+    ([0xC0E1B55D, 0xC0E1B554, 0xC107C3B4, 0xC107C3B0], 2, 0x8000, [6, 0]),
+];
+/// 0x5F5290 (0x80 apart): stage 37's 16 fence panels (x, z, the way in x, z (unit at the load, 0x35D250)); the first 8
+/// draw +0x20 (7, 8, 10, 12, 14, 22), +0x58 (20) above the eye's 4.3 m (+0x64) and +0x44 (21) with the glow, the
+/// last 8 +0x20 (16, 43; 18 for 11 and 15); seen from behind +0x2C. All turned 0x2000 a panel but +0x28 of 8..15.
+const FENCES37: [[u32; 4]; 16] = [
+    [0xC06C8E54, 0xC10E8153, 0x406C8E54, 0x410E8153],
+    [0xC10E957D, 0xC06BCB92, 0x410E957D, 0x406BCB92],
+    [0xC10E8151, 0x406C8E47, 0x410E8151, 0xC06C8E47],
+    [0xC06BCB92, 0x410E957A, 0x406BCB92, 0xC10E957A],
+    [0x406C8E3F, 0x410E814E, 0xC06C8E3F, 0xC10E814E],
+    [0x410E9575, 0x406BCB92, 0xC10E9575, 0xC06BCB92],
+    [0x410E814C, 0xC06C8E32, 0xC10E814C, 0x406C8E32],
+    [0x406BCB92, 0xC10E9580, 0xC06BCB92, 0x410E9580],
+    [0x3649539C, 0xC114CCC7, 0xB649539C, 0x4114CCCC],
+    [0xC0D26F4A, 0xC0D26F54, 0x40D26F4A, 0x40D26F54],
+    [0xC114CCC3, 0xB68637BD, 0x4114CCC3, 0x368637BD],
+    [0xC0D26F52, 0x40D26F44, 0x40D26F52, 0xC0D26F44],
+    [0x00000000, 0x4114CCCC, 0x00000000, 0xC114CCCC],
+    [0x40D26F56, 0x40D26F58, 0xC0D26F56, 0xC0D26F58],
+    [0x4114CCCA, 0x360637BD, 0xC114CCCA, 0xB60637BD],
+    [0x40D26F58, 0xC0D26F50, 0xC0D26F58, 0x40D26F50],
+];
+
+/// Stage 37's draw code 0x35BFC8's inputs: the eye [64E480] and where it looks [64E490], the gates' height (cells
+/// +0x7C, `thirty_seven_gate`), the glow's scroll (+0x50) and the flicker (+0x44) of its state 0x692520 (`camera::Fire`).
+pub struct ThirtySeven {
+    pub eye: [f32; 3],
+    pub to: [f32; 3],
+    pub gate: f32,
+    pub glow: f32,
+    pub flicker: f32,
+}
+
+/// 0x35C5C0 (the stage's load) and 0x35C6C0 (each frame but paused): the gates (all 8 cells' +0x7C) stand 1.65 m at the
+/// load of a fight's first round ([64E4DF] 1, nobody's rounds won, [64E2E2] not 7, 0xB, 0x11, 0x12), else 0; sink 0.0125
+/// a frame while the phase [64E4E1] is below 2 and rise so in phase 4 once a side has won the match. None: the load.
+/// shortcut: [64E2E2] and the sides' 0x2C76E8 (+0x56 / +0x57) are read after the frame's step, not before it
+pub fn thirty_seven_gate(gate: Option<f32>, f: &crate::commands::Fight) -> f32 {
+    let won = f.sides[0].b3.max(f.sides[1].b3);
+    let Some(h) = gate else {
+        let up = f.e4df == 1 && won == 0 && !matches!(f.e2e2, 7 | 0xB | 0x11 | 0x12);
+        return if up { 1.65 } else { 0.0 };
+    };
+    let rise = f.e4e1 == 4 && f.e4df == 1 && !matches!(f.e2e2, 7 | 0xB) && (f.s37.was[2] | f.s37.was[3]) != 0 && won >= f.e4e5;
+    let step = match () {
+        _ if f.e452 != 0 => return h,
+        _ if f.e4e1 < 2 => -0.0125,
+        _ if rise => 0.0125,
+        _ => return h,
+    };
+    (h + step).clamp(0.0, 1.65)
+}
+
+/// What stage 37's draw code 0x35BFC8 draws in a fight, all lifted 1 m: list 0x5F4AB8; the gate posts (0x35C3A8: a
+/// post the eye is inside of and that is within 45 degrees of the view's way draws its list at its turn, chunk 71 too
+/// with the eye above 3.4 m; then 8 x 70 turned 0x2000 each); the fence panels (0x35D348, by their depth in the view,
+/// far first); the wall cells (0x35C9D8, so: from inside, one within 55 degrees draws +0x20, +0x28, +0x30 with the eye
+/// above 3.9 m, the gate +0x38 at its height; from outside +0x40, +0x48, +0x50 and +0x58 in the view's order; then a
+/// shown cell's +0x60 / +0x68 where its neighbour is not shown); chunk 50 (0x35D908) and 51 while it flickers.
+/// shortcut: the fighters' weights 0x2470C8 (+0x63) and [4898F0] (+0x64) are taken as 0 (VERSUS), the sparks, flames
+/// and burns (0x35E788, 0x35EF48, 0x35DB38) are not drawn
+pub fn thirty_seven(t: &ThirtySeven) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let f = |b: u32| f32::from_bits(b);
+    let dot = |a: [f32; 4], b: [f32; 4]| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    let [eye, to] = [t.eye, t.to];
+    let from = |x: f32, z: f32| [eye[0] - x, 0.0, eye[2] - z, 0.0];
+    let view = normalize([to[0] - eye[0], 0.0, to[2] - eye[2], 0.0]);
+    let depth = |p: [f32; 3]| (p[0] - eye[0]) * (to[0] - eye[0]) + (p[1] - eye[1]) * (to[1] - eye[1]) + (p[2] - eye[2]) * (to[2] - eye[2]);
+    let turned = |a: i32| {
+        let mut m = base;
+        m.rot_y(a);
+        m
+    };
+    let mut out: Vec<(u32, Mat)> = [0, 1, 2, 3, 4, 6, 46].map(|k| (k, base)).to_vec();
+    let list = |out: &mut Vec<(u32, Mat)>, l: &[u32], m: Mat| out.extend(l.iter().map(|&k| (k, m)));
+    for &(p, first, turn, near) in &POSTS37 {
+        let way = normalize([f(p[2]), 0.0, f(p[3]), 1.0]);
+        if 0.0 < dot(from(f(p[0]), f(p[1])), way) && dot(view, way) < f(0x3F3504F3) {
+            list(&mut out, &[first, first + 1, first + 2], turned(turn));
+            if 3.4 < eye[1] {
+                out.push((71, turned(near)));
+            }
+        }
+    }
+    let mut m = base;
+    for _ in 0..8 {
+        m.rot_y(0x2000);
+        out.push((70, m));
+    }
+    let mut fences: Vec<usize> = (0..16).collect();
+    fences.sort_by(|&a, &b| depth([f(FENCES37[b][0]), 1.0, f(FENCES37[b][1])]).total_cmp(&depth([f(FENCES37[a][0]), 1.0, f(FENCES37[a][1])])));
+    for i in fences {
+        let p = FENCES37[i];
+        let way = normalize([f(p[2]), 0.0, f(p[3]), 1.0]);
+        let (turn, inner) = (0x2000 * i as i32 % 0x10000, i < 8);
+        if !(0.0 < dot(from(f(p[0]), f(p[1])), way)) {
+            list(&mut out, if inner { &[109, 100, 103, 106, 102, 101, 105, 104, 108, 107, 99] } else { &[114, 110, 112, 113, 111] }, turned(turn));
+            continue;
+        }
+        if dot(view, way) >= f(0x3F3504F3) {
+            continue;
+        }
+        let own = [0, 0x2000, 0x4000, 0x8000, 0x8000, 0xA000, 0xC000, 0];
+        let first: &[u32] = match i {
+            0..8 => &[7, 8, 10, 12, 14, 22],
+            11 | 15 => &[18],
+            _ => &[16, 43],
+        };
+        list(&mut out, first, turned(if inner { turn } else { own[i - 8] }));
+        if inner && 4.3 < eye[1] {
+            out.push((20, turned(turn)));
+        }
+        if inner && -0.5 < t.glow && t.glow < 0.5 {
+            out.push((21, turned(turn)));
+        }
+    }
+    let mut cells: Vec<usize> = (0..8).collect();
+    cells.sort_by(|&a, &b| depth([f(WALLS37[b].0[0]), 1.0, f(WALLS37[b].0[1])]).total_cmp(&depth([f(WALLS37[a].0[0]), 1.0, f(WALLS37[a].0[1])])));
+    let mut shown = [false; 8];
+    for i in cells {
+        let (p, kind, turn, _) = WALLS37[i];
+        let c = &CELLS37[kind];
+        let inward = normalize([0.0 - f(p[0]), 0.0, 0.0 - f(p[1]), 0.0]);
+        let m = turned(turn);
+        if 0.0 <= dot(from(f(p[0]), f(p[1])), inward) {
+            if dot(view, inward) <= f(0x3F123180) {
+                shown[i] = true;
+                list(&mut out, c.lists[0], m);
+                list(&mut out, c.lists[1], m);
+                if 3.9 < eye[1] {
+                    list(&mut out, c.lists[2], m);
+                }
+                let mut g = base;
+                g.translate([0.0, t.gate, 0.0]);
+                g.rot_y(turn);
+                list(&mut out, c.lists[3], g);
+            }
+            continue;
+        }
+        list(&mut out, c.lists[4], m);
+        list(&mut out, c.lists[5], m);
+        let ends = c.ends.map(|e| depth(m.point(e)));
+        let mut back = c.lists[7].to_vec();
+        if ends[0] <= ends[1] {
+            back.reverse();
+        }
+        if 0.0 <= dot(from(f(p[2]), f(p[3])), inward) {
+            list(&mut out, c.lists[6], m);
+            list(&mut out, &back, m);
+        } else {
+            list(&mut out, &back, m);
+            list(&mut out, c.lists[6], m);
+        }
+    }
+    for (i, &(_, kind, turn, [l, r])) in WALLS37.iter().enumerate() {
+        if shown[i] {
+            for (n, k) in [(l, 8), (r, 9)] {
+                if !shown[n] {
+                    list(&mut out, CELLS37[kind].lists[k], turned(turn));
+                }
+            }
+        }
+    }
+    out.push((50, base));
+    if 0.0 < t.flicker {
+        out.push((51, base));
+    }
+    out
+}
+
+/// Stage 19's draw code's inputs: the eye [64E480], yaw [64E46C], the camera's zone [gp+0x8E8] (`camera::zone19`),
+/// the sides' zones (0x338560; None in the camera's), the phase [64E4E1], [64E32D], [64E337], the fences' fade
+/// [gp+0x8E0] (0..40), [gp+0x8FB] (the load's 0x339F38), [gp+0x8FC] / [gp+0x8FD] and the fences' states 0x686600.
+pub struct Nineteen {
+    pub eye: [f32; 3],
+    pub yaw: i32,
+    pub zone: u8,
+    pub zones: [Option<u8>; 2],
+    pub e4e1: u8,
+    pub e32d: u8,
+    pub e337: u8,
+    pub x8e0: u8,
+    pub x8fb: u8,
+    pub x8fc: u8,
+    pub x8fd: u8,
+    pub obj: [u8; 24],
+}
+
+/// Stage 19's copies (table, chunk table number, the count): records of 0x20 bytes, +0 the chunk, +4 the turn, +0x10
+/// the place.
+const COPIES19: [(&[(i32, [f32; 3])], u32); 10] = [
+    (&[(-49152, [15.2, 0.0, 4.8]), (-49152, [7.6, 0.0, 4.8]), (-49152, [0.0, 0.0, 4.8]), (-49152, [-15.2, 0.0, 4.8]), (-49152, [-7.6, 0.0, 4.8])], 153),
+    (
+        &[
+            (0, [19.0, 0.0, 6.8]),
+            (0, [15.2, 0.0, 6.8]),
+            (0, [11.4, 0.0, 6.8]),
+            (0, [7.6, 0.0, 6.8]),
+            (0, [3.8, 0.0, 6.8]),
+            (0, [0.0, 0.0, 6.8]),
+            (0, [-3.8, 0.0, 6.8]),
+            (0, [-7.6, 0.0, 6.8]),
+            (0, [-11.4, 0.0, 6.8]),
+            (0, [-15.2, 0.0, 6.8]),
+            (0, [-19.0, 0.0, 6.8]),
+        ],
+        54,
+    ),
+    (&[(0, [15.2, 0.0, -17.8]), (0, [7.6, 0.0, -17.8]), (0, [-15.2, 0.0, -17.8])], 102),
+    (
+        &[
+            (49152, [19.0, 0.0, -14.0]),
+            (49152, [19.0, 0.0, -6.4]),
+            (49152, [19.0, 0.0, 1.2]),
+            (32768, [15.2, 0.0, 5.0]),
+            (32768, [7.6, 0.0, 5.0]),
+            (32768, [0.0, 0.0, 5.0]),
+            (32768, [-7.6, 0.0, 5.0]),
+            (32768, [-15.2, 0.0, 5.0]),
+            (-49152, [-19.0, 0.0, -14.0]),
+            (-49152, [-19.0, 0.0, -6.4]),
+            (-49152, [-19.0, 0.0, 1.2]),
+        ],
+        103,
+    ),
+    (&[(0, [-15.2, 0.0, 4.7]), (0, [-7.6, 0.0, 4.7]), (0, [15.2, 0.0, 4.7]), (0, [7.6, 0.0, 4.7]), (0, [0.0, 0.0, 4.7])], 105),
+    (
+        &[
+            (-16384, [22.8, 0.0, -16.2]),
+            (-16384, [22.8, 0.0, -20.0]),
+            (-16384, [22.8, 0.0, -23.8]),
+            (0, [21.0, 0.0, -24.8]),
+            (0, [17.2, 0.0, -24.8]),
+            (0, [13.4, 0.0, -24.8]),
+            (0, [9.6, 0.0, -24.8]),
+            (0, [5.8, 0.0, -24.8]),
+            (0, [2.0, 0.0, -24.8]),
+            (0, [-5.6, 0.0, -24.8]),
+            (0, [-9.4, 0.0, -24.8]),
+            (0, [-13.2, 0.0, -24.8]),
+            (0, [-17.0, 0.0, -24.8]),
+            (0, [-20.8, 0.0, -24.8]),
+            (-49152, [-22.8, 0.0, -24.0]),
+            (-49152, [-22.8, 0.0, -20.2]),
+            (-49152, [-22.8, 0.0, -16.4]),
+            (0, [-1.8, 0.0, -24.8]),
+        ],
+        24,
+    ),
+    (&[(-16384, [15.2, 0.0, -17.8]), (-16384, [7.6, 0.0, -17.8]), (-16384, [-15.2, 0.0, -17.8])], 113),
+    (&[(-32768, [2.85, -0.26, -22.325]), (-32768, [2.85, -0.26, -21.025]), (-32768, [2.85, -0.26, -23.625]), (0, [-10.45, 0.0, -21.025]), (0, [-10.45, 0.0, -22.325])], 163),
+    (
+        &[
+            (16384, [-15.2, 0.0, 2.6]),
+            (0, [-3.8, 0.0, 1.2]),
+            (0, [3.8, 0.0, 1.2]),
+            (16384, [-15.2, 0.0, -2.6]),
+            (16384, [-15.2, 0.0, -10.2]),
+            (0, [-11.4, 0.0, 1.2]),
+            (0, [11.4, 0.0, 1.2]),
+            (16384, [7.6, 0.0, -2.6]),
+            (16384, [15.2, 0.0, -2.6]),
+            (16384, [-7.6, 0.0, 2.6]),
+            (16384, [0.0, 0.0, 2.6]),
+            (16384, [7.6, 0.0, 2.6]),
+            (16384, [15.2, 0.0, 2.6]),
+        ],
+        45,
+    ),
+    (&[(0, [11.4, 0.0, -6.4]), (16384, [7.6, 0.0, -10.2]), (16384, [15.2, 0.0, -10.2]), (0, [11.4, 0.0, -14.0])], 46),
+];
+
+/// 0x5E9CB8 / 0x5E9CF0: stage 19's 11 lamps (chunk, place, turn in degrees).
+const LAMPS19: [(u32, [f32; 4]); 11] = [
+    (114, [-8.318, 3.7441, -24.554, 37.5]),
+    (117, [-12.158, 2.365, -22.272, 38.0]),
+    (123, [-11.109, 3.359, -22.531, 39.0]),
+    (120, [-12.802, 2.931, -21.263, 35.0]),
+    (122, [-12.235, 1.344, -20.197, 49.0]),
+    (119, [-10.378, 1.726, -21.456, 30.0]),
+    (124, [-9.538, 4.071, -22.42, 40.0]),
+    (121, [-7.983, 2.042, -22.749, 50.0]),
+    (116, [-6.342, 2.29, -24.122, 27.6]),
+    (115, [-5.533, 1.398, -23.838, 18.0]),
+    (118, [-4.855, 2.154, -24.07, 22.0]),
+];
+
+/// 0x3A4C78 .. 0x3A3EE0: degrees as a turn (x 65536 / 360 in doubles, cut).
+fn turn(deg: f32) -> i32 {
+    (f64::from(deg) * 65536.0 / 360.0) as i32
+}
+
+/// What stage 19's draw code 0x335208 draws on the upper floor ([64E32D] 0), all lifted 1 m (chunk, matrix, alpha),
+/// and whether [gp+0x8E1] (the fences' fade counts up) is set: list 0x5E9C60, 208 and the lamps (0x335660), 40..44,
+/// 226, 229 (0x335B08), 52, 47, 49, 50 (0x3396D8), 51, 53, 48 (0x335D48), 20 / 16 / 18 / 22 (0x335F98), 154..162 by the
+/// zone (0x336060), the beams and their lamps (0x336348), 107..112, 95..106 by the zone (0x336900), the copies
+/// (0x336CE8 .. 0x337F10), the fences (0x336F40), 171..176 by the zone (0x337FF0) and the leaves 55..74 (0x338390).
+/// A side 2 zones from the camera's fades the fences out ([gp+0x8E0] x 0.0225), and in phase 4 some walls draw at 0.4.
+/// shortcut: [64E32D] 1 (the lower floor: 0x3398A0, 0x338160, the lamps turning), the broken fences falling or down
+/// (states 2 and 3) and 0x339498's fade of 52..50 in front of a side are not drawn / ported; upgrade with them
+pub fn nineteen(t: &Nineteen) -> (Vec<(u32, Mat, f32)>, bool) {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let zone = t.zone;
+    let mut fading = zone == 6;
+    let mut out: Vec<(u32, Mat, f32)> = Vec::new();
+    let list = |out: &mut Vec<(u32, Mat, f32)>, l: &[u32], a: f32| out.extend(l.iter().map(|&k| (k, base, a)));
+    let copies = |out: &mut Vec<(u32, Mat, f32)>, i: usize, turned: bool, keep: &dyn Fn(usize) -> bool| {
+        for (_, &(a, p)) in COPIES19[i].0.iter().enumerate().filter(|(n, _)| keep(*n)) {
+            let mut m = base;
+            m.translate(p);
+            if turned {
+                m.rot_y(a);
+            }
+            out.push((COPIES19[i].1, m, 1.0));
+        }
+    };
+    let pieces = t.x8fc < 4 && t.x8fd < 0xB;
+    // (0x338560: a side's zone off the camera's; one in the middle behind is the camera's own)
+    let far = |z: Option<u8>| z.unwrap_or(zone).abs_diff(zone) >= 2;
+    let far_side = far(t.zones[0]) || far(t.zones[1]);
+    let end = t.e4e1 == 4;
+    let side_in = |k: &[u8]| t.zones.iter().any(|z| k.contains(&z.unwrap_or(zone)));
+    list(&mut out, &[0, 1, 2, 3, 39, 225, 227, 228, 91, 92, 93, 90, 32, 36, 165, 168, 169, 170, 209, 210, 224], 1.0);
+    // 0x335660
+    out.push((208, base, 1.0));
+    if t.x8fc < 5 && t.x8fd < 0xC {
+        out.push((142, base, 1.0));
+    }
+    out.push((148, base, 1.0));
+    for (k, p) in LAMPS19 {
+        let mut m = base;
+        m.translate([p[0], p[1], p[2]]);
+        m.rot_y(turn(p[3]));
+        out.push((k, m, 1.0));
+    }
+    // 0x335B08
+    let a = if end && (zone == 6 || far_side) { 0.4 } else { 1.0 };
+    list(&mut out, &[40, 41, 42, 43, 44, 226, 229], a);
+    list(&mut out, &[52, 47, 49, 50], 1.0);
+    // 0x335D48
+    let fade = 1.0 - f32::from(t.x8e0) * 0.0225;
+    if zone == 6 && t.e337 == 0 {
+        list(&mut out, &[51, 53, 48], fade);
+    } else if far_side && t.x8fb == 0 {
+        fading = true;
+        list(&mut out, &[51, 53, 48], fade);
+    } else {
+        list(&mut out, &[51, 53, 48], 1.0);
+    }
+    // 0x335F98
+    if t.x8fc < 5 && t.x8fd < 0xC {
+        if !(zone == 3 && (0x1001..0x7000).contains(&t.yaw)) {
+            out.push((20, base, 1.0));
+        }
+        list(&mut out, &[16, 18, 22], 1.0);
+    } else {
+        list(&mut out, &[21, 17, 19, 23], 1.0);
+    }
+    // 0x336060
+    match zone {
+        0 | 1 => {
+            if -12.0 < t.eye[0] {
+                out.push((154, base, 1.0));
+            }
+            list(&mut out, &[155, 156, 157, 158, 159, 160, 161], 1.0);
+        }
+        2 => list(&mut out, &[154, 155, 156, 157, 158, 159, 160, 161], 1.0),
+        3 | 4 => {
+            list(&mut out, &[154, 155, 156, 157, 158, 159, 160], 1.0);
+            if t.eye[2] < 5.0 {
+                out.push((161, base, 1.0));
+            }
+        }
+        _ => list(&mut out, &[154, 155, 156, 157, 158, 159, 160, 161, 162], if zone == 6 && end { 0.4 } else { 1.0 }),
+    }
+    // 0x336348
+    if pieces {
+        copies(&mut out, 0, false, &|_| true);
+        copies(&mut out, 1, true, &|_| true);
+        list(&mut out, &[222, 223], 1.0);
+    }
+    out.push((38, base, 1.0));
+    if zone < 3 {
+        out.push((84, base, 1.0));
+    }
+    if zone >= 2 {
+        out.push((83, base, 1.0));
+    }
+    out.push((230, base, 0.4));
+    let lamps: &[u32] = match (zone, pieces) {
+        (0 | 1, true) => &[180, 186, 196, 198, 200, 181, 183, 206],
+        (0 | 1, false) => &[185, 187, 197, 199, 201, 182, 184, 207],
+        (3 | 4, true) => &[202, 188, 190, 192, 194, 196, 198, 200, 181, 183],
+        (3 | 4, false) => &[203, 189, 191, 193, 195, 197, 199, 201, 182, 184],
+        (_, true) => &[180, 186, 188, 190, 192, 194, 196, 198, 200, 181, 183],
+        (_, false) => &[185, 187, 189, 191, 193, 195, 197, 199, 201, 182, 184],
+    };
+    list(&mut out, lamps, 1.0);
+    list(&mut out, &[107, 108, 109, 110, 111, 112], 1.0);
+    // 0x336900 (its 0x338560 in phase 4 sets [gp+0x8E1] again as the fences' do)
+    let a = |fade: bool| if end && fade { 0.4 } else { 1.0 };
+    if end && matches!(zone, 0 | 2 | 4) && t.zones.contains(&None) {
+        fading = false;
+    }
+    match zone {
+        0 => {
+            list(&mut out, &[101, 97], a(side_in(&[2])));
+            list(&mut out, &[98, 99, 100], 1.0);
+        }
+        1 => list(&mut out, &[101, 104, 99, 100], 1.0),
+        2 => list(&mut out, &[95, 96, 104, 99, 100], a(side_in(&[0, 4]))),
+        3 => list(&mut out, &[95, 96, 104, 106], 1.0),
+        4 => {
+            list(&mut out, &[95, 96, 97], 1.0);
+            list(&mut out, &[106, 98], a(side_in(&[2])));
+        }
+        _ => list(&mut out, &[95, 96, 97, 98, 99, 100], a(zone == 6)),
+    }
+    copies(&mut out, 2, true, &|_| true);
+    copies(&mut out, 3, true, &|_| true);
+    // 0x336DF8: the gate's side while the yaw is 0x3001..=0xCFFF
+    if (t.yaw.wrapping_sub(0x3001) as u32) <= 0x9FFE {
+        list(&mut out, &[166, 167], 1.0);
+        copies(&mut out, 4, true, &|_| true);
+    }
+    copies(&mut out, 5, true, &|_| true);
+    // 0x336F40: a standing fence turned upside down every second one, 8 / 5 (0) or 5 / 6 (1) as the pieces allow
+    for (i, &o) in t.obj.iter().enumerate() {
+        if o > 1 {
+            continue;
+        }
+        let p = crate::camera::FENCES[i];
+        let mut m = base;
+        m.translate([f32::from_bits(p[0]), crate::camera::FENCE_Y, f32::from_bits(p[1])]);
+        m.rot_z(turn((i % 2 * 180) as f32));
+        m.rot_y(turn((i / 8 * 90) as f32));
+        let (whole, cut) = if o == 0 { (8, 9) } else { (5, 6) };
+        let mut near = || {
+            // (0x338560 for side 0 and 1: one in the middle behind sets [gp+0x8E1] by the camera's zone again)
+            if t.zones.contains(&None) {
+                fading = zone == 6;
+            }
+            !far_side || t.x8fb != 0
+        };
+        let d = if o == 0 && zone == 6 && t.e4e1 == 3 {
+            (5, 0.1)
+        } else if o == 1 && zone == 6 && t.e337 == 0 {
+            (5, fade)
+        } else if t.e32d != 0 {
+            (cut, 1.0)
+        } else if near() {
+            (if pieces { whole } else { cut }, 1.0)
+        } else {
+            (5, fade)
+        };
+        out.push((d.0, m, d.1));
+    }
+    copies(&mut out, 6, true, &|_| true);
+    copies(&mut out, 7, true, &|n| match zone {
+        0 | 1 => n < 3,
+        3 | 4 => n >= 3,
+        _ => true,
+    });
+    copies(&mut out, 8, true, &|_| true);
+    copies(&mut out, 9, true, &|_| true);
+    // 0x337FF0
+    list(
+        &mut out,
+        match zone {
+            0 => &[171, 174, 175],
+            1 => &[171, 174, 176],
+            2 => &[171, 173, 176],
+            3 => &[172, 173, 176],
+            4 => &[172, 173, 175],
+            _ => &[171, 173, 175],
+        },
+        1.0,
+    );
+    list(&mut out, &(55..=74).collect::<Vec<_>>(), 1.0);
+    (out, fading)
+}
+
+/// Stage 36's draw code's inputs: the camera's eye [64E480], target [64E490] and yaw [64E46C], and the doors' turn
+/// [653474] (degrees).
+pub struct ThirtySix {
+    pub eye: [f32; 3],
+    pub to: [f32; 3],
+    pub yaw: i32,
+    pub door: f32,
+}
+
+/// The doors' turn stage 36's draw code 0x356858 draws with, then the next: the stage's load 0x3554F8 sets 0 (90 with
+/// [64E2E2] 0xE, 0xF, 0x11 or 0x12), each draw adds 0.75 while under 90. None: the load.
+/// shortcut: the load's 90 with [64E4F4] 4 and [64E4DF] 2 and 0x357150's case (no turn) are not ported ([64E4F4],
+/// [64E337], [64E4DA] are not kept; 0 in VERSUS)
+pub fn thirty_six_door(door: Option<f32>, f: &crate::commands::Fight) -> (f32, f32) {
+    let d = door.unwrap_or(if matches!(f.e2e2, 0xE | 0xF | 0x11 | 0x12) { 90.0 } else { 0.0 });
+    (d, if d < 90.0 { d + 0.75 } else { d })
+}
+
+/// What stage 36's draw code 0x3555F8 draws (chunk, matrix, 0x2A9308's alpha), all lifted 1 m: the notice board's
+/// frame (0x358598: 16, 17 and 17 turned 0x8000), the floor 75 (0x356830), the cage 0x356858 (list 20, 19, 21, 18; 8 x
+/// 9 and 84 turned 0x2000 each; 12, then 6, 15, 5, 86, 14, 85, 13 at all turns but 0x8000; 4 x 4, 8, 10, 11 turned 0x4000
+/// each; each of the 8 sides the eye is inside of (its record [691BF0 + 0x20 i]: at ±6.9 / ±4.88, turned 0x2000 i)
+/// faded by the eye's distance in, 87 / 88 (the doors 89 / 90; 92 and the door 91 at 1 turning shut) by the eye's
+/// distance 15 from 0x5F4970 + 16 i, and two of the mesh 0 at x 1.435 and -1.385 (0x357548); 76 and 8 x 83) and the
+/// towers 0x357FB0 (but the one behind the yaw: 77, 79 and 80 but the one nearest the eye of 0x5F4260 (from 11.12 m
+/// out), each of 3 lamps 81 at 0x5F49F0 + 16 j in front of the eye, by 0x2A9668).
+/// shortcut: the board's letters (0x358598 from 0x358608), the breaking sides (0x3571B0, 0x357358: [650810] /
+/// [650811], 0x357D20) and 0x2470C8 (+0x63 / +0x64, taken as 0: VERSUS) are not ported
+pub fn thirty_six(t: &ThirtySix) -> Vec<(u32, Mat, f32)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let turned = |a: i32| {
+        let mut m = base;
+        m.rot_y(a);
+        m
+    };
+    let [eye, to] = [t.eye, t.to];
+    let mut out = vec![(16, base, 1.0), (17, base, 1.0), (17, turned(0x8000), 1.0), (75, base, 1.0)];
+    out.extend([20, 19, 21, 18].map(|k| (k, base, 1.0)));
+    for k in 0..8 {
+        out.extend([9, 84].map(|c| (c, turned(0x2000 * k), 1.0)));
+    }
+    let sides = || (0..8).filter(|&k| k != 4);
+    out.extend(sides().map(|k| (12, turned(0x2000 * k), 1.0)));
+    for k in sides() {
+        out.extend([6, 15, 5, 86, 14, 85, 13].map(|c| (c, turned(0x2000 * k), 1.0)));
+    }
+    for k in 0..4 {
+        out.extend([4, 8, 10, 11].map(|c| (c, turned(0x4000 * k), 1.0)));
+    }
+    let (x, z) = (eye[0], eye[2]);
+    for i in 0..8 {
+        // (the jump table 0x63D9D0: the eye's distance in from the side, outside below 0; the side's alpha; [652970 -
+        // 0x5818] 1.4142, not the exact root of 2)
+        let r2 = f32::from_bits(0x3FB5_0481);
+        let d = match i {
+            0 => z - -6.9,
+            1 => (x + z + 9.76) / r2,
+            2 => x - -6.9,
+            3 => (x - z + 9.76) / r2,
+            4 => -(z - 6.9),
+            5 => -((x + z - 9.76) / r2),
+            6 => -(x - 6.9),
+            _ => -((x - z - 9.76) / r2),
+        };
+        if d < 0.0 {
+            continue;
+        }
+        let a = d.min(1.0);
+        let turn = 0x2000 * i as i32;
+        let m = turned(turn);
+        let door = matches!(i, 3 | 7);
+        if door && t.door < 89.99 {
+            out.push((92, m, 1.0));
+            let mut d = base;
+            if i == 3 {
+                d.rot_y(0x8000);
+            }
+            d.translate([-6.824, 0.0, 2.933]);
+            d.rot_y((f64::from(t.door + 45.0) * 65536.0 / 360.0) as i32);
+            out.push((91, d, 1.0));
+            continue;
+        }
+        let p = [[0.0, -6.97], [-4.93, -4.93], [-6.97, 0.0], [-4.93, 4.93], [0.0, 6.97], [4.93, 4.93], [6.97, 0.0], [4.93, -4.93]][i];
+        let near = ((x - p[0]) * (x - p[0]) + (z - p[1]) * (z - p[1])).sqrt() < 15.0;
+        out.push(([[88, 87], [90, 89]][usize::from(door)][usize::from(near)], m, a));
+        let mut c = m;
+        c.translate([1.435, 0.0, -6.9]);
+        out.push((0, c, a));
+        c.translate([-2.82, 0.0, 0.0]);
+        out.push((0, c, a));
+    }
+    out.push((76, base, 1.0));
+    out.extend((0..8).map(|k| (83, turned(0x2000 * k), 1.0)));
+    // 0x357FB0: the tower behind the camera's yaw is not drawn; 0x358328 the lamp nearest the eye
+    let behind = (((t.yaw + 0x8000) / 0x2000 + 1) / 2 % 4) as u32;
+    let posts = [[5.88, -10.52], [-5.88, -10.52], [-10.52, -5.88], [-10.52, 5.88], [-5.88, 10.52], [5.88, 10.52], [10.52, 5.88], [10.52, -5.88]];
+    let dist = |p: [f32; 2]| ((p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z)).sqrt();
+    let nearest = if (x * x + z * z).sqrt() < 11.12 { 8 } else { (1..8).fold(0, |b, k| if dist(posts[k]) < dist(posts[b]) { k } else { b }) };
+    for k in (0..4).filter(|&k| k != behind) {
+        let m = turned(0x4000 * k as i32);
+        out.push((77, m, 1.0));
+        let mut c = m;
+        c.translate([5.88, 0.0, -10.52]);
+        if nearest != 2 * k as usize {
+            out.push((79, c, 1.0));
+        }
+        c.translate([-11.76, 0.0, 0.0]);
+        if nearest != 2 * k as usize + 1 {
+            out.push((80, c, 1.0));
+        }
+        for (n, dx) in [0.0, 3.5, -3.5].into_iter().enumerate() {
+            let p = [
+                [0.0, 8.0, -9.7],
+                [3.5, 8.0, -9.7],
+                [-3.5, 8.0, -9.7],
+                [-9.7, 8.0, 0.0],
+                [-9.7, 8.0, -3.5],
+                [-9.7, 8.0, 3.5],
+                [0.0, 8.0, 9.7],
+                [-3.5, 8.0, 9.7],
+                [3.5, 8.0, 9.7],
+                [9.7, 8.0, 0.0],
+                [9.7, 8.0, 3.5],
+                [9.7, 8.0, -3.5],
+            ][3 * k as usize + n];
+            let mut c = m;
+            c.translate([0.0, 7.0, -9.76]);
+            if n != 0 {
+                c.translate([dx, 0.0, 0.0]);
+            }
+            c.scale([0.7, 0.7, 1.0]);
+            if 0.0 < (to[0] - eye[0]) * (p[0] - eye[0]) + (to[1] - eye[1]) * (p[1] - eye[1]) + (to[2] - eye[2]) * (p[2] - eye[2]) {
+                out.push((81, c, 1.0));
+            }
+        }
+    }
+    out
+}
+
 /// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
 const BOOKS: [[u32; 32]; 2] = [
     [5, 16, 27, 31, 32, 33, 34, 35, 36, 6, 7, 8, 9, 10, 11, 8, 16, 14, 15, 17, 14, 19, 20, 21, 9, 23, 24, 25, 26, 28, 29, 30],
@@ -862,6 +1591,12 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (38, 90..=99) | (9, 233) => Some(15),
         (38, 137..=152) => Some(14),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
+        // (stage 37's through 0x2A9308 at 1: the walls and fences from outside; 51 by 0x2A9BC8 at the flicker's alpha)
+        (37, 51 | 72..=77 | 81..=86 | 90..=95 | 99..=114) => Some(3),
+        // (stage 19's leaves and 230 through 0x2A9308, its lamps through 0x2A9668)
+        (19, 55..=74 | 230 | 114..=124 | 142 | 148 | 180..=207) => Some(3),
+        // (stage 36's cage sides and doors through 0x2A9308, its lamps 81 through 0x2A9668)
+        (36, 0 | 81 | 87..=92) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
         // (stage 44 draws stage 38's parts by the same code: `forty_four`)
         (44, _) => (49..=201).find(|&k| forty_four(k) == Some(chunk)).and_then(|k| blend(38, k)),
@@ -922,6 +1657,23 @@ mod tests {
         let a = w(true).alpha([4.0, 0.0, -7.0]).unwrap();
         assert!((a - 2.0 / 17f32.sqrt()).abs() < 1e-6);
         assert_eq!(w(true).alpha([4.0, 0.0, -8.0]), None);
+    }
+
+    /// The ee's VERSUS fight on stage 37 (doa2draw scratch s2/e37): 0x5F4E2C 1.65 from the load, 0.0125 less a frame
+    /// from the phase's 0, 0 after 132.
+    #[test]
+    fn stage_thirty_sevens_gates_sink_at_the_fight() {
+        let mut f = crate::commands::Fight { e4df: 1, e2e2: 4, e4e1: 5, ..Default::default() };
+        let mut h = thirty_seven_gate(None, &f);
+        assert_eq!(h, 1.65);
+        h = thirty_seven_gate(Some(h), &f);
+        assert_eq!(h, 1.65);
+        f.e4e1 = 0;
+        for _ in 0..131 {
+            h = thirty_seven_gate(Some(h), &f);
+        }
+        assert!(0.0 < h && h < 0.0126);
+        assert_eq!(thirty_seven_gate(Some(h), &f), 0.0);
     }
 
     #[test]
