@@ -984,11 +984,9 @@ impl Ac<'_> {
         self.me(p).fbb0 = 1;
         self.falls_from(p, g);
         if self.s(p).fbe0 == 1 {
-            let h = &self.c.hits;
-            let i = self.s(p).fc48.wrapping_sub(h.wall_throws_at) / 0x14;
-            let side = if self.s(p).fc48 == 0 { 0 } else { h.wall_throws.get(i as usize).map_or(0, |r| r.5) };
+            self.wall_side(p);
             let m = self.me(p);
-            (m.b45, m.b14) = (u8::from(side == 1), m.fc18.wrapping_sub(0x4000));
+            m.b14 = m.fc18.wrapping_sub(0x4000);
         }
         let behind = matches!(self.s(p).b45, 1 | 4 | 6 | 9 | 0xB);
         let m = self.me(p);

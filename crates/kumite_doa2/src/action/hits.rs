@@ -1063,7 +1063,7 @@ impl Ac<'_> {
         }
         let m = self.me(v);
         m.x750 = [x + sin16(w.angle as i32) * w.dist, 0.0, z + cos16(w.angle as i32) * w.dist];
-        (m.fc18, m.fc20, m.fc28, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, -1, 1);
+        (m.fc18, m.fc20, m.fc28, m.fc30, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, 0, -1, 1);
         let to = w.angle.wrapping_sub(0x4000);
         let mut kind = r[0xC];
         if kind == 2 {
