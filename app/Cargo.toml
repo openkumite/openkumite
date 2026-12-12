@@ -39,6 +39,7 @@ matchbox_socket = "0.14"
 getrandom = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+kumite_doa2.workspace = true
 ggrs = "=0.13.0"
 futures = "0.3"
 # (matchbox's signalling runs on tokio: its loop is polled inside async-compat's tokio context)

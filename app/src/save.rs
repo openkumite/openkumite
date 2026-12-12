@@ -32,6 +32,7 @@ pub fn file() -> &'static str {
         Some("ttt") => "openkumite_save_ttt.json",
         Some("t4") => "openkumite_save_t4.json",
         Some("vf4") => "openkumite_save_vf4.json",
+        Some("doa2") => "openkumite_save_doa2.json",
         _ => FILE,
     }
 }

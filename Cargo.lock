@@ -2777,6 +2777,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumite_doa2"
+version = "0.7.7"
+dependencies = [
+ "anyhow",
+ "kumite_fs",
+ "serde_json",
+]
+
+[[package]]
 name = "kumite_fs"
 version = "0.7.7"
 dependencies = [
@@ -2820,6 +2829,7 @@ name = "kumite_packs"
 version = "0.7.7"
 dependencies = [
  "anyhow",
+ "kumite_doa2",
  "ok_converter_common",
  "ok_hl_cs_converter",
  "ok_tekken2_converter",
@@ -4046,6 +4056,7 @@ dependencies = [
  "jni",
  "js-sys",
  "kumite_assets",
+ "kumite_doa2",
  "kumite_fs",
  "kumite_game",
  "kumite_net",

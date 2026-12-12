@@ -1,0 +1,905 @@
+//! What a stage's own draw code shows of it by the camera (drawing only: nothing here is fought with).
+
+use crate::vmath::{normalize, sin16, Mat};
+use serde_json::Value;
+
+/// A wall chunk 0x32E568 (stage 12's draw) shows by the eye: its point and outward normal (the stage's frame, the
+/// floor at y 0), and whether it fades in (record +0xB == 0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wall {
+    pub chunk: u32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub fade: bool,
+}
+
+/// A stage's walls (stage_data/index.json's "walls"; none, or not that shape: none).
+pub fn walls(v: &Value) -> Vec<Wall> {
+    let f3 = |v: &Value| Some([v[0].as_f64()? as f32, v[1].as_f64()? as f32, v[2].as_f64()? as f32]);
+    let wall = |w: &Value| Some(Wall { chunk: u32::try_from(w["chunk"].as_u64()?).ok()?, point: f3(&w["point"])?, normal: f3(&w["normal"])?, fade: w["fade"].as_bool()? });
+    v.as_array().map(|a| a.iter().filter_map(wall).collect()).unwrap_or_default()
+}
+
+impl Wall {
+    /// 0x32E6E8..: d = normalize(eye - point) . normal (0x379648, 0x3793F0); a fading wall is drawn whole at d >= 0.5,
+    /// by 2 d through 0x2A9308 above 0, else not; the others whole at d >= 0. None: not drawn.
+    pub fn alpha(&self, eye: [f32; 3]) -> Option<f32> {
+        let v = normalize([eye[0] - self.point[0], eye[1] - self.point[1], eye[2] - self.point[2], 0.0]);
+        let d = (v[0] * self.normal[0] + v[1] * self.normal[1]) + v[2] * self.normal[2];
+        match self.fade {
+            true if d < 0.5 && 0.0 < d => Some(d + d),
+            true => (0.5 <= d).then_some(1.0),
+            false => (0.0 <= d).then_some(1.0),
+        }
+    }
+}
+
+/// Stage 9's draw code 0x325578's state: its clock [6530E8], the clock 0x329F20 placed the shaft by (a replay's record
+/// sets the clock after it), its turn [6530F8] (0x8000 in the intro's second side's turn), the moving object's place
+/// [67FA08] (0..8) and the camera's yaw [64E46C] and pitch [64E468].
+#[derive(Clone, Copy, Debug)]
+pub struct Nine {
+    pub t: i32,
+    pub shaft: i32,
+    pub turn: i32,
+    pub pick: i32,
+    pub yaw: i32,
+    pub pitch: i32,
+}
+
+impl Nine {
+    /// The fight's after its step, the clock `before` it: in a replay ([64E4E1] 3) the clock is the record's, set after
+    /// 0x329F20 placed the shaft by the one before. shortcut: the moving object's place [67FA08] taken as 1 (not drawn;
+    /// the game's is 0 an eighth of the time): keeping it in the Fight needs its RAM fixtures made again (their hash is
+    /// the Fight's every field); upgrade with their next making.
+    pub fn of(f: &crate::commands::Fight, before: i32) -> Nine {
+        let turn = if f.x3100[0] == 2 && f.x3100[1] != 2 { 0x8000 } else { 0 };
+        Nine { t: f.x30e8, shaft: if f.e4e1 == 3 { before } else { f.x30e8 }, turn, pick: 1, yaw: f.cam.e46c, pitch: f.cam.e468 }
+    }
+}
+
+/// Stage 9's intro tables (s09_dat.bin, 0x325020: the 30 offsets at the file's [+0xC], less 0x0C0D0F38, into
+/// [gp+0x7A8..0x81C]): 0x21C f32 each, read at the clock (to 0x21B, [6530E4]).
+#[derive(Clone, Debug, Default)]
+pub struct Intro(Vec<Vec<f32>>);
+
+impl Intro {
+    /// From the stage's data file; None when not that shape.
+    pub fn new(data: &[u8]) -> Option<Intro> {
+        let u32at = |o: usize| Some(u32::from_le_bytes(data.get(o..o.checked_add(4)?)?.try_into().ok()?));
+        let head = usize::try_from(u32at(0xC)?).ok()?;
+        let table = |k: usize| {
+            let at = head.checked_add(usize::try_from(u32at(head.checked_add(4 * k)?)?.wrapping_sub(0x0C0D_0F38)).ok()?)?;
+            Some(data.get(at..)?.get(..0x21C * 4)?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
+        };
+        (0..30).map(table).collect::<Option<_>>().map(Intro)
+    }
+
+    /// Table `k` ([gp+0x7A8 + 4k]) at clock `t`.
+    fn at(&self, k: usize, t: i32) -> f32 {
+        self.0.get(k).and_then(|v| v.get(t.clamp(0, 0x21B) as usize)).copied().unwrap_or(0.0)
+    }
+}
+
+/// The intro's angles: degrees to the circle's 0x10000 as the game's soft doubles do (x 65536.0 / [63C220] 360.0, cut).
+fn turned(deg: f32) -> i32 {
+    (f64::from(deg) * 65536.0 / 360.0) as i32
+}
+
+/// 0x5E7828 / 0x5E7838 / 0x5E7848 / 0x5E7858: where the shaft is at the clock's 0x5DB, 0x707 and 0x77F, and the
+/// moving object's start.
+const STOP: [[f32; 3]; 4] = [[0.0, 20.0, 71.0], [0.0, 45.0, 121.0], [0.0, 70.0, 171.0], [63.0, 26.75, 79.5]];
+
+/// 0x329F20: where the shaft has gone by clock `t` ([67F9C0]: down 20 by 0x3BF, along by 0x5DB, then on and on) and
+/// the moving object's place ([67F9D0], from 0x707).
+fn travel(t: i32) -> ([f32; 3], [f32; 3]) {
+    let [a, b, c, e] = STOP;
+    let p = match t {
+        ..0x21B => [0.0; 3],
+        0x21B..0x3BF => [0.0, 20.0 / 420.0 * (t - 0x21B) as f32, 0.0],
+        0x3BF..0x3FB => [0.0, 20.0, 0.0],
+        0x3FB..0x5DB => {
+            let s = (t - 0x3FB) as f32;
+            [a[0] / 480.0 * s, (a[1] - 20.0) / 480.0 * s + 20.0, a[2] / 480.0 * s]
+        }
+        0x5DB..0x617 => a,
+        0x617..0x707 => {
+            let s = (t - 0x617) as f32;
+            let s = s * s / 57600.0;
+            std::array::from_fn(|k| (b[k] - a[k]) * s + a[k])
+        }
+        _ => {
+            let (s, d) = ((t - 0x707) as f32, std::array::from_fn::<f32, 3, _>(|k| (c[k] - b[k]) / 120.0));
+            return (std::array::from_fn(|k| d[k] * s + b[k]), [e[0], d[1] * 3.5 * s + e[1], d[2] * 3.5 * s + e[2]]);
+        }
+    };
+    (p, e)
+}
+
+/// 0x5E71F8 / 0x5E71B8 / 0x5E7178 / 0x5E72C0 / 0x5E7258 / 0x5E7278 / 0x5E7370 / 0x5E73F8 / 0x5E7410: stage 9's chunk
+/// lists (table numbers).
+const L71F8: [u32; 24] = [18, 20, 21, 22, 23, 24, 28, 73, 74, 75, 76, 86, 87, 88, 89, 139, 140, 160, 161, 162, 163, 178, 185, 186];
+const L71B8: [u32; 15] = [19, 29, 26, 27, 56, 57, 78, 146, 147, 148, 149, 150, 187, 188, 189];
+const L7178: [u32; 15] = [60, 61, 62, 63, 81, 151, 152, 153, 159, 164, 165, 179, 180, 182, 183];
+const L72C0: [u32; 43] =
+    [77, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 6, 7, 8, 9, 10, 11, 171, 173, 176, 80, 30, 31, 32, 141];
+const L7258: [u32; 8] = [129, 130, 131, 132, 133, 167, 170, 175];
+const L7278: [u32; 17] = [124, 120, 121, 122, 123, 125, 126, 127, 128, 154, 155, 156, 157, 158, 168, 174, 177];
+const L7370: [u32; 32] = [34, 35, 36, 37, 38, 39, 45, 46, 47, 52, 55, 119, 124, 129, 130, 131, 132, 133, 114, 115, 116, 117, 118, 170, 171, 175, 176, 80, 30, 31, 32, 141];
+const L73F8: [u32; 5] = [4, 3, 2, 1, 0];
+
+/// The matrix 0x325578 draws with and what it has drawn: (chunk table number, matrix).
+struct Pen {
+    m: Mat,
+    out: Vec<(u32, Mat)>,
+}
+
+impl Pen {
+    fn draw(&mut self, k: &[u32]) {
+        self.out.extend(k.iter().map(|&k| (k, self.m)));
+    }
+
+    /// 0x325CB0 / 0x325B20's end / 0x325A90's: the shaft's rungs 80 and 141 up a tile, 5 by 10 apart.
+    fn rungs(&mut self, n: usize, both: bool) {
+        for _ in 0..n {
+            self.m.translate([0.0, 5.0, 10.0]);
+            self.draw(if both { &[80, 141] } else { &[141] });
+        }
+    }
+
+    /// 0x325B20: a shaft tile (the lists the camera's yaw `yaw` faces; `top`: without its rungs).
+    fn tile(&mut self, yaw: i32, top: bool) {
+        self.draw(&[119]);
+        self.draw(&L72C0);
+        let v = yaw as u32;
+        if v.wrapping_sub(0x9000) >= 0x3001 {
+            self.draw(&L7258);
+        }
+        if v.wrapping_sub(0x7000) >= 0x5001 {
+            self.draw(&L7278);
+        }
+        if v.wrapping_sub(0x2001) <= 0xBFFE && !top {
+            self.rungs(4, true);
+            self.m.translate([0.0, -20.0, -40.0]);
+        }
+    }
+}
+
+/// What stage 9's draw code 0x325578 draws: the shaft moving past by the clock (0x329F20), from its tiles 25 up and 50
+/// along apart, then the lift standing (its doors and lamps); before it the intro (`intro`'s tables: the lift's doors
+/// opening, the pit's machinery); its flare is `flare`. shortcut: the lamps' states
+/// (0x328908; all lit, 0x23 0), the door shown [6530F0] (all, -1: the only one seen) and the draws' colours and blending (0x2A9EA8, 0x30AC98) are not ported.
+pub fn nine(n: &Nine, intro: Option<&Intro>) -> Vec<(u32, Mat)> {
+    let t = n.t;
+    let (p, q) = travel(n.shaft);
+    let mut s0 = Mat::IDENTITY;
+    s0.translate([-p[0], 1.0 - p[1], -p[2]]);
+    s0.rot_y(n.turn);
+    let mut d = Pen { m: s0, out: Vec::new() };
+    // 0x327BA8: the lift's shaft walls, the cage going down (till 0x437) and its two wheels turning
+    let walls = |d: &mut Pen| {
+        d.m = s0;
+        if t >= 0x1F {
+            d.draw(&[25]);
+        }
+        d.draw(&L71F8);
+        d.draw(&L71B8);
+        if t < 0x437 {
+            let y = (t - 0x21B) as f32 * -0.047_619_05;
+            d.m.translate([0.0, y, 0.0]);
+            d.draw(&[79]);
+            for (x, a) in [(-4.125, t << 9), (4.125, (-t) << 9)] {
+                d.m = s0;
+                d.m.translate([x, y + 33.5, 15.5]);
+                d.m.rot_y(a);
+                d.draw(&[82, 90]);
+            }
+        }
+    };
+    // 0x327DE8: the gates sliding open (0x3BF..0x437) and shut (0x5DB..0x653)
+    let gates = |d: &mut Pen| {
+        d.m = s0;
+        d.draw(&L7178);
+        let x = match t {
+            ..0x3BF => 0.0,
+            0x3BF..0x437 => (t - 0x3BF) as f32 * -0.25,
+            0x437..0x5DB => -30.0,
+            0x5DB..0x653 => (t - 0x5DB) as f32 * 0.25 + -30.0,
+            _ => 0.0,
+        };
+        d.m.translate([x, 0.0, 0.0]);
+        d.draw(&[58]);
+        d.m.translate([x * -2.0, 0.0, 0.0]);
+        d.draw(&[59]);
+    };
+    // 0x325A90: the tile's top
+    let top = |d: &mut Pen| {
+        d.draw(&[80, 141, 170, 171, 77]);
+        d.rungs(2, false);
+    };
+    let up = [0.0, 25.0, 50.0];
+    let v = |k: usize| intro.map_or(0.0, |i| i.at(k, t));
+    // 0x3267A0: the pit's machinery (from 0x2BD only with the camera's pitch 0x1000..0x2000)
+    if t < 0x437 && (t < 0x2BD || (n.pitch as u32).wrapping_sub(0x1000) <= 0x1000) && intro.is_some() {
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            d.m = s0;
+            d.m.rot_y(a);
+            d.m.translate([0.0, 0.5, v(8 + k) - 4.0]);
+            d.draw(&[12]);
+        }
+        // the arms (64) and their three fingers (33) each: tables (y, z, arm's turn, fingers') 0x7D8.. / 0x7E8..
+        for (x, [y, z, r, f]) in [(0.0, [12, 13, 14, 15]), (2.0, [16, 17, 19, 18]), (-2.0, [16, 17, 19, 18]), (4.0, [12, 13, 14, 15]), (-4.0, [12, 13, 14, 15])] {
+            d.m = s0;
+            d.m.translate([x, v(y), v(z) - 4.0]);
+            d.m.rot_x(0xF000);
+            d.m.rot_z(turned(v(r)));
+            d.m.translate([0.0, 0.0, 0.5]);
+            let arm = d.m;
+            d.draw(&[64]);
+            for a in [0, 0x5555, 0xAAAA] {
+                d.m = arm;
+                d.m.rot_z(a);
+                d.m.translate([0.0, 0.0, 0.4]);
+                d.m.rot_x(turned(v(f)));
+                d.draw(&[33]);
+            }
+        }
+        if t < 0x186 {
+            // tables (y, z, turns about z, y, x) 0x7F8.. / 0x80C..
+            for (x, [y, z, c, b, a]) in [(0.0, [20, 21, 24, 23, 22]), (2.0, [28, 29, 27, 26, 25]), (-2.0, [28, 29, 27, 26, 25]), (4.0, [20, 21, 24, 23, 22]), (-4.0, [20, 21, 24, 23, 22])] {
+                d.m = s0;
+                d.m.translate([x, v(y), v(z) - 4.0]);
+                d.m.rot_z(turned(v(c)));
+                d.m.rot_y(turned(v(b)));
+                d.m.rot_x(turned(v(a)));
+                d.m.translate([0.0, 0.0, 0.5]);
+                d.draw(&[138]);
+            }
+        }
+        // the hatches, two a side, turned by the doors' tables 0x7B8..
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            for x in [4.0, -4.0] {
+                d.m = s0;
+                d.m.rot_y(a);
+                d.m.translate([x, -0.5, -16.0]);
+                d.m.rot_x(turned(v(4 + k)));
+                d.draw(&[5]);
+            }
+        }
+    }
+    match t {
+        ..0x437 => {
+            walls(&mut d);
+            gates(&mut d);
+        }
+        0x437..0x514 => {
+            walls(&mut d);
+            gates(&mut d);
+            d.m = s0;
+            // 0x325CB0: the shaft's foot
+            d.draw(&L7370);
+            d.draw(&[53, 54]);
+            d.rungs(4, true);
+            d.m.translate([0.0, -20.0, -40.0]);
+            d.m.translate(up);
+            top(&mut d);
+        }
+        0x514..0x653 => {
+            walls(&mut d);
+            gates(&mut d);
+            d.m = s0;
+            d.tile(n.yaw, false);
+            d.m.translate(up);
+            top(&mut d);
+        }
+        0x653..0x707 => {
+            gates(&mut d);
+            d.m = s0;
+            d.tile(n.yaw, false);
+            d.m.translate(up);
+            d.tile(n.yaw, false);
+        }
+        _ => {
+            if n.pick == 0 {
+                d.m.translate(q);
+                d.draw(&[83]);
+            }
+            d.m = s0;
+            d.tile(n.yaw, true);
+            for _ in 0..2 {
+                d.m.translate(up);
+                d.tile(n.yaw, false);
+            }
+            d.m.translate(up);
+            top(&mut d);
+        }
+    }
+    // the lift (0x3259AC..): it stands
+    let mut s0 = Mat::IDENTITY;
+    s0.translate([0.0, 1.0, 0.0]);
+    s0.rot_y(n.turn);
+    if t < 0x21B && intro.is_some() {
+        // 0x325FC4: the intro's floor, the four doors opening (tables 0x7A8.. their places, 0x7B8.. their turns; the
+        // first's lamps 65.. until 0x186) and the corners
+        d.m = s0;
+        d.draw(&[142, 143, 144, 145]);
+        for (k, a) in [0, 0x4000, 0x8000, 0xC000].into_iter().enumerate() {
+            d.m = s0;
+            d.m.rot_y(a);
+            d.m.translate([0.0, 0.0, if k == 2 { -v(2) } else { v(k) } - 4.0]);
+            d.m.rot_x(turned(v(4 + k)));
+            // 0x326520: 137 with ALPHA (0, 2, 0, 1)
+            d.draw(if k == 0 && t < 0x186 { &[65, 67, 69, 71] } else { &[66, 68, 70, 72, 137] });
+        }
+        // 0x326700
+        for (x, z, a) in [(-8.25, 8.25, 0x2000), (-8.25, -8.25, 0xE000), (8.25, 8.25, 0x6000), (8.25, -8.25, 0xA000)] {
+            d.m = s0;
+            d.m.translate([x, 0.5, z]);
+            d.m.rot_y(a);
+            d.draw(&[85, 84]);
+        }
+    }
+    if t >= 0x21B {
+        // 0x326334: the floor, the four doors (0x325D88 their five lamps each, 0x3265A0 / 0x325E58 drawn) and corners
+        d.m = s0;
+        d.draw(&[48, 49, 50, 51]);
+        let mut lamps = Vec::new();
+        for k in 0..4 {
+            d.m = s0;
+            d.m.rot_y(k << 14);
+            d.m.translate([0.0, 0.0, -16.0]);
+            let door = d.m;
+            for o in [[-4.0, 1.096, 5.1], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0]] {
+                d.m.translate(o);
+                lamps.push(d.m);
+            }
+            d.m = door;
+            d.draw(&[40, 41, 42, 43]);
+            d.draw(&L73F8);
+        }
+        for (x, z, a) in [(-8.25, 8.25, 0x2000), (-8.25, -8.25, 0xE000), (8.25, 8.25, 0x6000), (8.25, -8.25, 0xA000)] {
+            d.m = s0;
+            d.m.translate([x, 0.5, z]);
+            d.m.rot_y(a);
+            d.draw(&[44, 84]);
+        }
+        for m in lamps {
+            d.m = m;
+            d.draw(&[134, 135]);
+        }
+    }
+    d.out
+}
+
+/// 0x32A748 (stage 9's, after its draws): the flare, chunk 233 placed before the camera `c` by 0x30AD10 and added
+/// (ALPHA (0, 2, 0, 1), 0x2A94D8 by its alpha), its batch colour set by 0x32A690 (x 128 into qw2), at the clock `t`:
+/// 0x21B..0x5DB colour ([64C120] 0.7, [64C11C] 0.3, 0.3), alpha |sin(t << 9 + 0x6000)| x [64C124] 0.4; 0x5DB..0x617 the
+/// same from [64C12C] / [64C128] / [64C130] by |sin(t << 9 + 0x4000)|, faded by (0x617 - t) / 60; from 0x707 (0.5,
+/// 0.75, 1.25), alpha 0.5 |sin(0x111 t)| |sin(yaw)|; [64C138] / [64C140] 0.301 ahead, [64C134] / [64C13C] 0.57 wide.
+/// The chunk's colour, alpha and matrix; None when not drawn.
+pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> {
+    let (colour, a) = match t {
+        0x21B..=0x5DA => ([0.7, 0.3, 0.3], sin16((t << 9) + 0x6000).abs() * 0.4),
+        0x5DB..=0x616 => ([0.7, 0.3, 0.3], sin16((t << 9) + 0x4000).abs() * 0.4 * (0x617 - t) as f32 / 60.0),
+        0x707.. => ([0.5, 0.75, 1.25], sin16(t.wrapping_mul(0x111)).abs() * 0.5 * sin16(c.e46c).abs()),
+        _ => return None,
+    };
+    // 0x30AD10: at the eye, 0.301 along the view, turned as the camera (yaw, pitch back, roll), sized by tan(fov / 2)
+    let d = normalize([c.e490[0] - c.e480[0], c.e490[1] - c.e480[1], c.e490[2] - c.e480[2], 0.0]);
+    let (ahead, wide) = (f32::from_bits(0x3E9A_1CAC), f32::from_bits(0x3F11_EB85));
+    let mut m = Mat::IDENTITY;
+    m.translate(c.e480);
+    m.translate([d[0] * ahead, d[1] * ahead, d[2] * ahead]);
+    m.rot_y(c.e46c);
+    m.rot_x(-c.e468);
+    m.rot_z(c.e470);
+    let k = crate::vmath::tan16(turned(c.e4a0 * 0.5));
+    m.scale([wide * k, wide * k, 1.0]);
+    Some((233, m, [colour[0], colour[1], colour[2], a]))
+}
+
+/// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
+const BOOKS: [[u32; 32]; 2] = [
+    [5, 16, 27, 31, 32, 33, 34, 35, 36, 6, 7, 8, 9, 10, 11, 8, 16, 14, 15, 17, 14, 19, 20, 21, 9, 23, 24, 25, 26, 28, 29, 30],
+    [37, 48, 59, 63, 64, 65, 66, 67, 68, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 62],
+];
+
+/// What stage 14's draw code 0x330E98 draws on its `n`th call ([6508D4]): the stage at 3/4 size (0x378B28), lifted 1 m:
+/// list 0x5E9330 and a frame of each flip-book (n / 10, of 32), then chunk 75 at (0.2, 1.26, 0.8) turned about x by
+/// [6508C8] (0x7C00; [64EE39] 1). shortcut: [64EE39]'s other case (chunk 75 at (0.2, 1, 0)) and 0x331440 / 0x331720 /
+/// 0x331980 (chunk 74's and 75's vertices and colours) are not ported.
+pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
+    let mut m = Mat::IDENTITY;
+    m.translate([0.0, 1.0, 0.0]);
+    let lifted = m;
+    m.scale([0.75; 3]);
+    let frame = (n / 10 % 32) as usize;
+    let mut out: Vec<(u32, Mat)> = [0, 1, 2, 3, 4, 71, 72, 73, BOOKS[0][frame], BOOKS[1][frame]].map(|k| (k, m)).to_vec();
+    m = lifted;
+    m.translate([0.2, 1.26, 0.8]);
+    m.rot_x(0x7C00);
+    out.push((75, m));
+    out
+}
+
+/// 0x5E6128 / 0x5E61B8: stage 10's boxes and their lamps (x, y, z, its turn about y), 9 each.
+const BOXES: [([f32; 3], i32); 9] = [
+    ([0.0, 0.0, -14.0], 0),
+    ([-5.342, 0.0, -13.533], 1820),
+    ([5.342, 0.0, -13.533], -1820),
+    ([-14.751, 0.0, -8.9], 8192),
+    ([-17.323, 0.0, -4.428], 13653),
+    ([-18.028, 0.0, 0.854], 16384),
+    ([14.751, 0.0, -8.9], -8192),
+    ([17.323, 0.0, -4.428], -13653),
+    ([18.028, 0.0, 0.854], -16384),
+];
+const LAMPS: [([f32; 3], i32); 9] = [
+    ([0.0, 3.8, -17.904], 0),
+    ([-6.019, 3.8, -17.374], 1820),
+    ([6.019, 3.8, -17.374], -1820),
+    ([-17.331, 3.8, -11.478], 8192),
+    ([-20.867, 3.8, -5.371], 13653),
+    ([-21.279, 3.8, 0.864], 16384),
+    ([17.331, 3.8, -11.478], -8192),
+    ([20.867, 3.8, -5.371], -13653),
+    ([21.279, 3.8, 0.864], -16384),
+];
+/// 0x5E7C00 / 0x5E7C28: the audience's two chunks each, at 0x5E7D20 (x, y, z).
+const SEATS: [(u32, u32, [f32; 3]); 10] = [
+    (108, 112, [-18.9, 1.0, -1.8]),
+    (113, 114, [-17.2, 1.0, -7.25]),
+    (115, 116, [-14.3, 1.0, -11.55]),
+    (117, 118, [-8.208, 1.0, -14.279]),
+    (119, 120, [-2.7, 1.0, -15.0]),
+    (121, 122, [2.7, 1.0, -15.0]),
+    (123, 124, [8.208, 1.0, -14.279]),
+    (125, 126, [14.3, 1.0, -11.55]),
+    (127, 128, [17.2, 1.0, -7.25]),
+    (109, 110, [18.9, 1.0, -1.8]),
+];
+
+/// Stage 10's draw code 0x32AAC8's inputs: the eye [64E480], the camera's yaw u16 [64E46C], the fighters' places
+/// (0x48C310 + 0x68 p, +4) and its 9 curtain lights 0x682FE0 (1 lit).
+pub struct Ten {
+    pub eye: [f32; 3],
+    pub yaw: u16,
+    pub fighters: [[f32; 3]; 2],
+    pub lit: [u8; 9],
+}
+
+/// 0x32B640 in a fight: a fighter whose +0x40 is 4 (first side first) breaks the light 0x5E7DC0 (x -15 .. 15 by
+/// 3.75, z 3.7) nearest it: the others are lit again (0x32B3E0).
+pub fn ten_lights(lit: &mut [u8; 9], f: &crate::commands::Fight) {
+    let Some(p) = f.sides.iter().find(|s| s.b40 == 4).map(|s| s.pos) else { return };
+    let mut best = (100000.0, 0);
+    for k in 0..9 {
+        let d = (-15.0 + 3.75 * k as f32 - p[0]).hypot(3.7 - p[2]);
+        if d < best.0 {
+            best = (d, k);
+        }
+    }
+    *lit = [1; 9];
+    lit[best.1] = 0;
+}
+
+/// What stage 10's draw code 0x32AAC8 draws in a fight ([64E4E1] not 3, [64EF60] 0): chunk 0; 11, 13, 14, 16 (0x32C2B0);
+/// 1 and list 0x5E79D8; the curtain by the eye's z (above 3.7: 149, 133, 135, 8 x 148, the lit of 9 x 130 and 150;
+/// below 3: 149, 132, 134, 8 x 147 and the lit of 9 x 129; else 149, 133, 135, 8 x 147 and 9 x 129 faded); the
+/// boxes and lamps the yaw faces; 25, 99; the audience (0x32C048: a seat nearer the eye than the farther fighter and
+/// within 0.8 rad of the eye's way to the centre also draws its second chunk). All lifted 1 m.
+/// The alphas of the faded ones: ten_fades. shortcut: the replay's cases and 0x32C2F0's flare are not ported.
+pub fn ten(t: &Ten) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let mut out: Vec<(u32, Mat)> = [0, 11, 13, 14, 16, 1].map(|k| (k, base)).to_vec();
+    out.extend(L79D8.iter().map(|&k| (k, base)));
+    let z = t.eye[2];
+    let (rail, light, extra): (&[u32], (u32, u32), bool) = if 3.7 < z {
+        (&[149, 133, 135], (148, 130), true)
+    } else if z < 3.0 {
+        (&[149, 132, 134], (147, 129), false)
+    } else {
+        (&[149, 133, 135], (147, 129), false)
+    };
+    out.extend(rail.iter().map(|&k| (k, base)));
+    let mut m = base;
+    m.translate([-13.125, 0.0, 3.5]);
+    for _ in 0..8 {
+        out.push((light.0, m));
+        m.translate([3.75, 0.0, 0.0]);
+    }
+    let mut m = base;
+    m.translate([-15.0, 0.0, 3.7]);
+    for &on in &t.lit {
+        if on != 0 {
+            out.push((light.1, m));
+        }
+        m.translate([3.75, 0.0, 0.0]);
+    }
+    if extra {
+        let mut m = base;
+        m.translate([0.0, 0.0, 1.2]);
+        out.push((150, m));
+    }
+    let yaw = u32::from(t.yaw);
+    let (back, left) = (yaw.wrapping_sub(0x8800) > 0x5000, yaw.wrapping_sub(0x2800) > 0x5000);
+    let boxes = |out: &mut Vec<(u32, Mat)>, k: usize, first: Option<u32>| {
+        for (i, &(p, h)) in BOXES[k..k + 3].iter().enumerate() {
+            first.into_iter().for_each(|c| out.push((c, base)));
+            let mut m = if first.is_some() { base } else { Mat::IDENTITY };
+            m.translate(if first.is_some() { p } else { [p[0], p[1] + 1.0, p[2]] });
+            m.rot_y(h);
+            if i != 2 || first.is_none() {
+                out.push((100, m));
+            }
+            m.translate([0.0, -2.4, 0.0]);
+            out.push((87, m));
+            m.translate([0.0, 2.4, 0.0]);
+            out.push((86, m));
+        }
+    };
+    if back {
+        boxes(&mut out, 3, Some(24));
+    }
+    if left {
+        boxes(&mut out, 6, Some(98));
+    }
+    let lamp = |out: &mut Vec<(u32, Mat)>, k: usize| {
+        for &(p, h) in &LAMPS[k..k + 3] {
+            let mut m = Mat::IDENTITY;
+            m.translate([p[0], p[1] + 1.0, p[2]]);
+            m.rot_y(h);
+            out.push((100, m));
+        }
+    };
+    if back {
+        lamp(&mut out, 3);
+    }
+    if left {
+        lamp(&mut out, 6);
+    }
+    boxes(&mut out, 0, None);
+    lamp(&mut out, 0);
+    out.extend([25, 99].map(|k| (k, base)));
+    let near = seats_near(t);
+    for (&(a, b, _), near) in SEATS.iter().zip(near) {
+        out.push((a, base));
+        if near.is_some() {
+            out.push((b, base));
+        }
+    }
+    out
+}
+
+/// 0x32C048: per seat, the angle between the eye's way to it and its way to the centre when it is nearer the eye than
+/// the farther fighter and that angle is below 0.8 rad.
+fn seats_near(t: &Ten) -> [Option<f32>; 10] {
+    let dist = |p: [f32; 3]| ((p[0] - t.eye[0]).powi(2) + (p[1] - t.eye[1]).powi(2) + (p[2] - t.eye[2]).powi(2)).sqrt();
+    let far = dist(t.fighters[0]).max(dist(t.fighters[1]));
+    SEATS.map(|(_, _, p)| {
+        let (u, v) = (normalize([p[0] - t.eye[0], 0.0, p[2] - t.eye[2], 0.0]), normalize([-p[0], 0.0, -p[2], 0.0]));
+        Some((u[0] * v[0] + u[2] * v[2]).abs().min(1.0).acos()).filter(|&a| dist(p) < far && a < 0.8)
+    })
+}
+
+/// The alphas stage 10's draw code draws chunks with: the curtain's lights by the eye's z (0x32AC8C: above 3.7, 148 and
+/// 130 by 0x2A94D8 at (z - 4.1) / 6, at most 0.2, none below 0 (taken as 0); 0x32AEF4: from 3 to 3.7, 147 and 129 by
+/// 0x2A9308 at (3.7 - z) x 10 / 7); a near seat's first chunk (0x32C1E0: by 0x2A9308 at 1.5625 x its angle squared,
+/// at least 0.3). The others are drawn whole.
+pub fn ten_fades(t: &Ten) -> Vec<(u32, f32)> {
+    let z = t.eye[2];
+    let curtain = if 3.7 < z {
+        let a = ((z - 4.1) / 6.0).clamp(0.0, 0.2);
+        [(148, a), (130, a)]
+    } else if z < 3.0 {
+        [(147, 1.0), (129, 1.0)]
+    } else {
+        let a = (3.7 - z) * 10.0 / 7.0;
+        [(147, a), (129, a)]
+    };
+    let seats = SEATS.iter().zip(seats_near(t)).map(|(s, a)| (s.0, a.map_or(1.0, |a| (a * a * 1.5625).max(0.3))));
+    curtain.into_iter().chain(seats).collect()
+}
+
+/// 0x5E79D8: stage 10's 70 chunks drawn as they are.
+const L79D8: [u32; 70] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 18, 20, 22, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+    67, 68, 69, 70, 80, 81, 82, 83, 84, 85, 88, 90, 91, 94, 95, 102, 104, 103, 105,
+];
+
+/// The near and far distances DOA2 projects with: [64E4A4] / [64E4A8], set by 0x21DBE0 to [64A2EC] (0.3) and 32768 (its
+/// skies are domes ~1150 m out, stage 18's chunk 90), read into the projection by 0x21B6C8.
+pub const CLIP: (f32, f32) = (0.3, 32768.0);
+
+/// What stage 18's draw code 0x3338F8 draws on its `n`th call (0 first; the scene timers [653228] / [65322C] are 0 at the
+/// stage's start 0x333660 and add 0x888 / 0x2D8 a call) with the camera's yaw [64E46C] `yaw`, in a fight ([64EF60] 0:
+/// 0x3347E0 sets [653234] 1, [653240] stays 0): all lifted 1 m. Lists 0x5E9A30, 0x5E9B18, 0x5E9B58; 0x5E9A00 (through
+/// 0x2A9668); chunk 90; chunks 103 and 104 while the yaw is 0x1801..=0xDFFF; lists 0x5E9AD8 and 0x5E9AC0 (0x2A9668);
+/// list 0x5E9A20 bobbing (0, sin [653228] * 0.004 - 0.004, 0); chunk 10; list 0x5E9AF0 (its first only while the yaw
+/// is 0x8001..=0xEFFF); chunk 89 at 0x5E97E8 turned z, y, then x by 1441 + sin [65322C] * 1456.
+/// shortcut: the vertex animation 0x30B3F0 (0x5E9A00's, chunk 90's), the texture scroll 0x30A380 and the replay's
+/// cases ([64EF60] set) are not ported.
+pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let list = |l: &[u32]| l.iter().map(|&k| (k, base)).collect::<Vec<_>>();
+    let mut out = list(&[65, 66, 67, 68, 69, 70, 71, 72]);
+    out.extend(list(&[37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 77, 78, 79, 80]));
+    out.extend(list(&[19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 63, 64, 96, 97, 99, 100, 101, 102, 98]));
+    out.extend(list(&[48, 50, 49, 52, 51, 53, 90]));
+    if (yaw as u32).wrapping_sub(0x1801) <= 0xC7FE {
+        out.extend(list(&[103, 104]));
+    }
+    out.extend(list(&[91, 92, 93, 94, 95, 14, 15, 16, 17, 18]));
+    let mut m = base;
+    m.translate([0.0, sin16(0x888_u32.wrapping_mul(n) as i32) * 0.004 + -0.004, 0.0]);
+    out.extend([73, 74, 75, 76].map(|k| (k, m)));
+    out.push((10, base));
+    let gate = (yaw as u32).wrapping_sub(0x8001) < 0x6FFF;
+    out.extend(list(&[54, 55, 56, 57, 58, 59, 60, 61, 62, 105][usize::from(!gate)..]));
+    let mut m = base;
+    m.translate([1.538, 1.066, 8.78]);
+    m.rot_z(218);
+    m.rot_y(2266);
+    m.rot_x(1441 + (sin16(0x2D8_u32.wrapping_mul(n) as i32) * 1456.0) as i32);
+    out.push((89, m));
+    out
+}
+
+/// Stage 38's draw tables from the pack's `stage_data/index.json` "storm" (ok_doa2_converter `storm`): the arms'
+/// four 120-frame curves (0x5F62C0 / 0x5F64A0 turns about x, 0x5F6680 a height, 0x5F6860 a turn about y), "beat"
+/// 0x5F6A40, the intro smoke's places 0x5F6B30 and turns 0x5F72B0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StormTables {
+    pub swing: [Vec<f32>; 4],
+    pub beat: Vec<i32>,
+    pub smoke: Vec<[f32; 3]>,
+    pub smoke_turn: Vec<i32>,
+}
+
+impl StormTables {
+    pub fn from_json(v: &Value) -> Option<StormTables> {
+        let f = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect::<Vec<_>>());
+        let i = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_i64).map(|x| x as i32).collect::<Vec<_>>());
+        let smoke = v["smoke"].as_array()?.iter().map(|p| f(p).and_then(|p| p.try_into().ok())).collect::<Option<Vec<[f32; 3]>>>()?;
+        Some(StormTables { swing: [f(&v["swing"][0])?, f(&v["swing"][1])?, f(&v["swing"][2])?, f(&v["swing"][3])?], beat: i(&v["beat"])?, smoke, smoke_turn: i(&v["smoke_turn"])? })
+    }
+}
+
+/// 0x5F7890: the flip-book's chunk by its frame [5F7B46] (50, 5 frames each).
+const FLIP: [u32; 10] = [114, 115, 116, 117, 118, 119, 120, 121, 122, 123];
+/// 0x5F7728: a bolt's chunk by its frames (90, 3 each), from 172; 0x5F7970: the bolts' places (x, z; y 15).
+const BOLT_AT: [[f32; 2]; 6] = [[32.0, 241.0], [-115.0, 173.0], [-152.0, 46.0], [-57.0, 56.0], [-23.0, 89.5], [41.5, 59.0]];
+/// 0x5F79F0: the flash's turn by its bolt (3..5).
+const FLASH_YAW: [i32; 3] = [0x5555, 0x8000, 0xAAAA];
+
+/// What stage 38's task 0x360790 draws (lifted 1 m, [5F7B40] 1 as camera::stage_task keeps it), in its order: 0x361DA8
+/// the six sectors' sides by the yaw (0 / 1 / 2) and the two hidden toward an eye on a wall cell (0x305E90 8..);
+/// 0x360E40 chunks 154, 153 (+0x268, +0x264); 0x361488 chunk 124, the bolts' mirror images (y and z turned), list
+/// 0x5F7958, chunk 171; 0x360F48 the flip-book's frame; list 0x5F7638; 0x360FB8 the bolts striking (turned to the
+/// camera); 0x361090 the six arms (chunks 51, 52, 49, 50 by the swing curves, 56, and 128 with 129 where shown); lists
+/// 0x5F7600 and 0x5F7668; then 0x360A58 (0x361658 with the intro smoke: chunks 55 and 54 by its tables, list 0x5F76C0)
+/// the flash (chunk 111) and each shown sector's 125..127, its list and wheels 83..89 by [5F7B64] and [5F7B68].
+/// `before`: the bolts before the frame (0x361488 draws before the update). shortcut: the jitters 0x361090 / 0x360A58
+/// add (a random number each, kept in no RAM: up to 5 / 7.5 mm) are left at 0, and 0x30B3F0's vertex animation (153,
+/// 154) is not ported.
+pub fn thirty_eight(t: &StormTables, f: &crate::commands::Fight, before: &[(u16, i32); 6], g: &crate::ground::Ground) -> Vec<(u32, Mat)> {
+    let s = &f.s38;
+    let (yaw, eye) = (f.cam.e46c, f.cam.e480);
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    // 0x361DA8
+    let side: [u8; 6] = std::array::from_fn(|i| match (yaw as u32).wrapping_sub(0x2AAA * i as u32) & 0xFFFF {
+        0..0x1000 => 0,
+        0x1000..=0x7FFF => 1,
+        0x8000..=0xDFFF => 2,
+        _ => 0,
+    });
+    let mut hidden = [false; 7];
+    if g.wall(eye[0], eye[2]).kind >= 8 {
+        let a = 0xD555u32.wrapping_sub(u32::from(crate::vmath::atan2(eye[2], eye[0])));
+        for d in [0xAAA, 0u32.wrapping_sub(0xAAA)] {
+            if let Some(h) = hidden.get_mut((a.wrapping_add(d) & 0xFFFF) as usize / 0x2AAA) {
+                *h = true;
+            }
+        }
+    }
+    let list = |l: &[u32], m: Mat| l.iter().map(|&k| (k, m)).collect::<Vec<_>>();
+    let bolt = |i: usize, b: (u16, i32), mirror: bool| {
+        let mut m = base;
+        let [x, z] = BOLT_AT[i];
+        m.translate([x, if mirror { -15.0 } else { 15.0 }, z]);
+        m.rot_y(yaw);
+        if mirror {
+            m.rot_z(0x8000);
+        }
+        (172 + (b.1.clamp(0, 89) / 3) as u32, m)
+    };
+    let mut out = list(&[154, 153, 124], base);
+    out.extend(before.iter().enumerate().filter(|b| b.1 .0 != 0).map(|(i, &b)| bolt(i, b, true)));
+    out.extend(list(&[158, 159, 160, 161, 162, 163, 171], base));
+    out.push((FLIP[usize::from(s.flip / 5).min(9)], base));
+    out.extend(list(&[70, 72, 74, 76, 78, 80], base));
+    out.extend(s.bolts.iter().enumerate().filter(|b| b.1 .0 != 0).map(|(i, &b)| bolt(i, b, false)));
+    // 0x361090: the arms' pointers stop 0x77 frames into the 0xB5 cycle (the cycle here is the one after)
+    let k = (((i32::from(s.cycle) + 0xB4) % 0xB5).min(0x77)) as usize;
+    let curve = |c: usize| t.swing[c].get(k).copied().unwrap_or(0.0);
+    let (turn, height) = ([0, 1, 3].map(|c| curve(c) as i32), curve(2));
+    let level = s.level;
+    let arm = [0.0, 2.193 + 0.178 * level, -9.536 - 1.36 * level];
+    for i in 0..6 {
+        let mut sector = base;
+        sector.rot_y(0x2AAA * i);
+        let mut m = sector;
+        m.translate([0.0, height - 0.5, -15.024]);
+        out.push((51, m));
+        m.translate([0.0, -0.8, 0.454]);
+        m.rot_y(turn[2]);
+        out.push((52, m));
+        let mut m = sector;
+        m.translate([0.0, 8.632, -15.351]);
+        m.rot_x(turn[0]);
+        out.push((49, m));
+        m.translate([0.0, -2.661, 0.0]);
+        m.rot_x(turn[1]);
+        out.push((50, m));
+        let mut m = sector;
+        m.translate(arm);
+        out.push((56, m));
+        if !hidden[i as usize] {
+            out.extend(list(&[128, 129], sector));
+        }
+    }
+    out.extend(list(&[62, 63, 64, 82, 112, 113, 164, 165, 166, 167, 168, 169, 170], base));
+    out.extend(list(&[60, 61, 65, 66, 67, 68, 69, 156, 157], base));
+    // 0x360A58 / 0x361658
+    let mut m = base;
+    m.rot_y(FLASH_YAW.get(s.flash.3 as usize).copied().unwrap_or(0));
+    out.push((111, m));
+    let beat = t.beat.get((usize::from(s.beat as u16) + 59) % 60).copied().unwrap_or(0);
+    let smoke = s.smoke.0 != 0;
+    for i in 0..6 {
+        if hidden[i] {
+            continue;
+        }
+        let mut sector = base;
+        sector.rot_y(0x2AAA * i as i32);
+        let (l, wheels): (&[u32], &[u32]) = if smoke {
+            let n = s.smoke.1 as usize;
+            let mut m = sector;
+            m.translate(t.smoke.get(n).copied().unwrap_or_default());
+            out.push((55, m));
+            let mut m = sector;
+            m.translate([6.4479, 3.5602, -11.1772]);
+            m.rot_y(-0x1555);
+            m.rot_x(t.smoke_turn.get(n).copied().unwrap_or(0));
+            out.push((54, m));
+            (&[125, 126, 127, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136], &[83, 85, 86, 87, 88, 89])
+        } else {
+            match side[i] {
+                1 => (&[125, 127, 53, 57, 59, 109, 131, 133, 134, 136], &[83, 86, 87, 89]),
+                2 => (&[125, 126, 53, 57, 58, 109, 131, 132, 134, 135], &[83, 85, 87, 88]),
+                _ => (&[125, 126, 127, 53, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136], &[83, 85, 86, 87, 88, 89]),
+            }
+        };
+        out.extend(list(l, sector));
+        let mut m = sector;
+        m.translate([0.0, 3.672, -11.067]);
+        m.rot_x(s.spin);
+        out.extend(list(wheels, m));
+        let mut m = sector;
+        m.translate([1.598, 4.022, -14.35]);
+        m.rot_x(beat);
+        out.push((84, m));
+    }
+    out
+}
+
+/// 0x5E1F08: a ring's chunk by its frames / 4.
+const RING: [u32; 10] = [90, 91, 92, 93, 94, 95, 96, 97, 98, 99];
+/// 0x5E2278 ([gp+0x640] on stage 38): a splash's chunk and alpha by its frames.
+#[rustfmt::skip]
+const SPLASH: [(u32, f32); 36] = [
+    (137, 1.0), (137, 1.0), (138, 1.0), (139, 1.0), (139, 1.0), (140, 1.0), (141, 1.0), (141, 1.0), (142, 1.0), (143, 1.0),
+    (143, 1.0), (144, 1.0), (145, 1.0), (145, 1.0), (146, 1.0), (147, 1.0), (147, 1.0), (148, 1.0), (148, 1.0), (149, 1.0),
+    (149, 1.0), (149, 1.0), (150, 1.0), (150, 1.0), (150, 0.95), (150, 0.9), (151, 0.85), (151, 0.8), (151, 0.75), (151, 0.7),
+    (151, 0.65), (152, 0.6), (152, 0.5), (152, 0.4), (152, 0.2), (152, 0.1),
+];
+
+/// Stage 38's water after thirty_eight's draws, each with its alpha (0x2A9308's; 1 for 0x2A8900's), with [64E4DF] and
+/// the water shown (crate::camera::Water): 0x30DD70 each ring (ALPHA (0, 2, 0, 1)) at its place, twice its size wide,
+/// its frames / 4's chunk; then 0x30EDB0 each splash (ALPHA (0, 1, 0, 1)) moved 0.5 toward the eye [64E480], turned by
+/// the yaw [64E46C] and the pitch [64E468] back, sized (s, 0.75 s, s) by +0x20 x +0x24, lifted [64B9B8] -0.2, its axes
+/// x [64B9BC] 0.66, its frames' chunk with their alpha x +0x1C.
+pub fn water(f: &crate::commands::Fight) -> Vec<(u32, Mat, f32)> {
+    let w = &f.water;
+    if f.e4df == 0 || !w.shown {
+        return Vec::new();
+    }
+    // (0x48B060 the identity here: not lifted as thirty_eight's)
+    let base = Mat::IDENTITY;
+    let mut out: Vec<_> = w
+        .rings
+        .iter()
+        .map(|r| {
+            let mut m = base;
+            m.translate(r.at);
+            let s = r.size + r.size;
+            m.scale([s, 1.0, s]);
+            (RING[usize::try_from(r.frames >> 2).unwrap_or(0).min(9)], m, 1.0)
+        })
+        .collect();
+    for &i in &w.order {
+        let (Some(s), Some(&(_, frames))) = (w.splash.get(usize::from(i)), f.s38.splash.get(usize::from(i))) else { continue };
+        let mut m = base;
+        m.translate(s.at);
+        let e = f.cam.e480;
+        let d = normalize([e[0] - s.at[0], e[1] - s.at[1], e[2] - s.at[2], 0.0]);
+        m.translate([d[0] * 0.5, d[1] * 0.5, d[2] * 0.5]);
+        m.rot_y(f.cam.e46c);
+        m.rot_x(-f.cam.e468);
+        let k = s.scale * s.ring;
+        m.scale([k, k * 0.75, k]);
+        m.translate([0.0, -0.2, 0.0]);
+        m.scale([0.66; 3]);
+        let (chunk, a) = SPLASH[usize::try_from(frames).unwrap_or(0).min(35)];
+        out.push((chunk, m, a * s.alpha));
+    }
+    out
+}
+
+/// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
+/// 12's glass 38..45, stage 14's flip-books, stage 10's seats; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
+/// plus 3/4 of what is behind; shortcut: drawn as added), stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)) and stage 9's 137 (0x326520: the same).
+/// Stage 38's rings (0x30D898 over 0x5E1F08) and splashes (0x30E45C over 0x5E2278) are set up by 0x2A99F0(chunk, 2, 2):
+/// draw mode 2, listed and drawn after the fighters, and flag byte 2 (Q+0x28 >> 16), for which 0x2A81E8 sets TEST
+/// 0x71001 by 0x2A98C8 (FB_ONLY: no depth written; M12's GS dumps): 15 (added, ALPHA (0, 2, 0, 1)) and 14 (blended).
+pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
+    match (stage, chunk) {
+        (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
+        // (stage 9's flare (`flare`): draw mode 1, listed, added over the fighters)
+        (38, 90..=99) | (9, 233) => Some(15),
+        (38, 137..=152) => Some(14),
+        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
+        (14, 75) | (38, 171) | (9, 137) => Some(1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests: a failure stops them
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_nines_flare_sits_on_the_view_by_the_clock() {
+        let c = crate::camera::Camera { e480: [0.0, 2.0, -5.0], e490: [0.0, 2.0, 5.0], e4a0: 35.5, ..Default::default() };
+        assert!(flare(0x21A, &c).is_none() && flare(0x617, &c).is_none() && flare(0x706, &c).is_none());
+        let (k, m, t) = flare(0x37D, &c).unwrap();
+        assert_eq!((k, [t[0], t[1], t[2]]), (233, [0.7, 0.3, 0.3]));
+        let at = m.point([0.0, 0.0, 0.0]);
+        assert!((at[2] + 5.0 - 0.301).abs() < 1e-5 && (at[1] - 2.0).abs() < 1e-6, "{at:?}");
+    }
+
+    #[test]
+    fn a_wall_shows_to_an_eye_in_front_and_fades_at_a_slant() {
+        let w = |fade| Wall { chunk: 0, point: [0.0, 0.0, -8.0], normal: [0.0, 0.0, 1.0], fade };
+        assert_eq!(w(false).alpha([0.0, 1.0, 0.0]), Some(1.0));
+        assert_eq!(w(false).alpha([0.0, 1.0, -9.0]), None);
+        assert_eq!(w(true).alpha([0.0, 0.0, -7.0]), Some(1.0));
+        let a = w(true).alpha([4.0, 0.0, -7.0]).unwrap();
+        assert!((a - 2.0 / 17f32.sqrt()).abs() < 1e-6);
+        assert_eq!(w(true).alpha([4.0, 0.0, -8.0]), None);
+    }
+
+    #[test]
+    fn stage_tens_fades_are_the_draw_codes() {
+        let mut t = Ten { eye: [-17.0, 2.0, -1.6], yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] };
+        let s = ten_fades(&t);
+        assert_eq!(s[2], (108, 0.3));
+        assert_eq!(s[7], (121, 1.0));
+        t.eye[2] = 3.9;
+        assert_eq!(ten_fades(&t)[..2], [(148, 0.0), (130, 0.0)], "an eye 3.7 to 4.1 out: the lights hidden");
+    }
+}

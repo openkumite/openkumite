@@ -179,6 +179,9 @@ pub struct Camera {
     /// the deck) and the model the fighters behind it. The arcade game sorts its faces instead, and so do the
     /// original's drums here; sorted by triangle, a model's large faces come out in the wrong order.
     pub sky_depth: bool,
+    /// The stage's blended strips write depth too, as the PS2's (Dead or Alive 2: ZBUF ZMSK 0 until its shadows, which
+    /// test against the floor's): written before the fighters, their colour as drawn.
+    pub strips_depth: bool,
     /// The drum is an arcade stage's scene, which the arcade draws after its floor (OT 1010, the floor's tiles 1018 to
     /// 1021, 0x801D8FD0 / 0x801A96DC): its faces on the floor's level (the ground, 5 cm under it) over the floor, and
     /// its colours scaling its texels' bytes, 128 = 1, as the GPU does.
@@ -197,6 +200,9 @@ pub struct Camera {
     /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
     /// floor (Tekken Tag 0, Virtua Fighter 4 its fog's 255 x (1 - density)).
     pub fog: Option<([f32; 3], [f32; 3])>,
+    /// Dead or Alive 2's fog (0x2A5268, 0x2A5328): with `fog`, its line is A + B / depth in metres, clamped between the
+    /// line's floor and this.
+    pub fog_inverse: Option<f32>,
     /// Eddy's grass: the floor cells' vertices moved by a lattice ([`Grass`]).
     pub grass: Option<Grass>,
     /// Tekken Tag's: the 3D pass drawn on the frame's sRGB bytes (textures, colours, blending and fog as the PS2's GS
@@ -271,6 +277,7 @@ impl Camera {
             sky_first: false,
             sky_cull: true,
             sky_depth: false,
+            strips_depth: false,
             sky_scene: false,
             sky_rows: false,
             background: None,
@@ -279,6 +286,7 @@ impl Camera {
             floor_clip: None,
             floor_levels: None,
             fog: None,
+            fog_inverse: None,
             gamma: false,
             grass: None,
             floor_shades: None,
@@ -343,7 +351,8 @@ struct Globals {
     sky_eye: [f32; 4],
     view_x: [f32; 4],
     view_y: [f32; 4],
-    // Tekken Tag's arena fog: its colour (linear), the coefficient's line (w = 1 when on)
+    // Tekken Tag's arena fog: its colour (linear), the coefficient's line (w = 1 when on; 2 Dead or Alive 2's, fog_colour.w
+    // its ceiling)
     fog_colour: [f32; 4],
     fog_line: [f32; 4],
     // x 1: the 3D pass on the frame's sRGB bytes (Camera::gamma); y 1: an arcade scene (Camera::sky_scene)
@@ -407,6 +416,12 @@ struct Pipes {
     backdrop_pipeline: wgpu::RenderPipeline,
     negative_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    /// Dead or Alive 2's shadow chunks (0x2A2410), each in turn: its triangles facing the screen mark (stencil 1) the
+    /// pixels they are nearer than, the others unmark them, then the marked ones are darkened and done (0x80; the
+    /// PS2's alpha 0x5E, FBA). None without stencil bits.
+    doa2_shadow: Option<[wgpu::RenderPipeline; 3]>,
+    /// [`Camera::strips_depth`]: a strip's depth only.
+    strips_depth: wgpu::RenderPipeline,
     particle_alpha: wgpu::RenderPipeline,
     particle_add: wgpu::RenderPipeline,
     soft_alpha: wgpu::RenderPipeline,
@@ -659,7 +674,15 @@ fn blur(uv: vec2<f32>, dir: vec2<f32>, cut: f32) -> vec4<f32> {
 ";
 /// The glow's picture (its half-resolution targets).
 const GLOW: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The depth buffer's format: 32-bit float depth, with 8 stencil bits where the device has them (Dead or Alive 2's
+/// shadows mark their pixels in them as the PS2 does in the frame's alpha).
+fn depth_format(device: &wgpu::Device) -> wgpu::TextureFormat {
+    if device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
+        wgpu::TextureFormat::Depth32FloatStencil8
+    } else {
+        wgpu::TextureFormat::Depth32Float
+    }
+}
 /// Tekken Tag's shadow picture: its texels a side, and its half size across the light (metres: 0x342128's scale
 /// 1 / gp-0x67A4, 5800 mm a side).
 const SHADOW_MAP: u32 = 1024;
@@ -735,6 +758,8 @@ pub struct Renderer {
     shadow_map_pipelines: Vec<wgpu::RenderPipeline>,
     /// This frame's blob shadows ([`Renderer::set_blob_shadows`]).
     blobs: Vec<StaticVertex>,
+    /// This frame's Dead or Alive 2 shadow chunks ([`Renderer::set_doa2_shadows`]).
+    doa2_shadows: Vec<Vec<LineVertex>>,
     /// 2D pictures behind everything in the next frames, drawn first in this order (an arcade stage's sky): triangles
     /// in the original's 4:3 picture's own space (x and y -1..1 across it, y up; a wider window shows more of x),
     /// each with its texture.
@@ -792,7 +817,7 @@ impl Renderer {
         // (in a browser, WebGL2's limits so it runs on either WebGPU or WebGL2)
         let base = if cfg!(target_arch = "wasm32") { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() };
         // (2x anti-aliasing, where the adapter has it, needs its own formats' features)
-        let required_features = adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let required_features = adapter.features() & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::DEPTH32FLOAT_STENCIL8);
         let (device, queue) =
             adapter.request_device(&wgpu::DeviceDescriptor { label: Some("openkumite"), required_features, required_limits: base.using_resolution(adapter.limits()), ..Default::default() }).await?;
         let max = device.limits().max_texture_dimension_2d;
@@ -998,7 +1023,7 @@ impl Renderer {
 
         let skin_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint16x4, 3 => Float32x4, 4 => Float32x3, 5 => Float32x4];
         let static_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
-        use wgpu::CompareFunction::{Always, Less, LessEqual};
+        use wgpu::CompareFunction::{Always, Equal, Less, LessEqual};
         let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
         let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
         let line_layout = layout(&[Some(&globals_layout)]);
@@ -1052,7 +1077,13 @@ impl Renderer {
                     layout: Some(layout),
                     vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
                     primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil: Default::default(), bias }),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format(device),
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(depth_compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
                     multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -1105,6 +1136,43 @@ impl Renderer {
             let sub = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Subtract };
             let negative_pipeline = make("negative", &static_layout, "vs_backdrop", "fs_unlit", &static_vb, false, Always, tri, Some(wgpu::BlendState { color: sub, alpha: keep }));
             let line_pipeline = make("lines", &line_layout, "vs_line", "fs_line", &line_vb, false, Always, wgpu::PrimitiveTopology::LineList, None);
+            let strips_depth = make("strips depth", &static_layout, "vs_static", "fs_static", &static_vb, true, LessEqual, tri, Some(wgpu::BlendState { color: keep, alpha: keep }));
+            let doa2_shadow = depth_format(device).has_stencil_aspect().then(|| {
+                // (TEST 0x74000: not where done (DATE), nearer than the depth, depth not written; then the sprite:
+                // where marked, the frame x the vertices' colour, done)
+                let times = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
+                let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+                [
+                    ("doa2 shadow mark", Some(wgpu::Face::Back), Less, Equal, 0x80, wgpu::StencilOperation::Replace, 0x01, wgpu::ColorWrites::empty()),
+                    ("doa2 shadow unmark", Some(wgpu::Face::Front), Less, Equal, 0x80, wgpu::StencilOperation::Zero, 0x01, wgpu::ColorWrites::empty()),
+                    ("doa2 shadow", None, Always, Equal, 0x81, wgpu::StencilOperation::Invert, 0x80, wgpu::ColorWrites::ALL),
+                ]
+                .map(|(label, cull_mode, depth, compare, read_mask, pass_op, write_mask, colour)| {
+                    let face = wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
+                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some(label),
+                        layout: Some(&line_layout),
+                        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_line"), compilation_options: Default::default(), buffers: &[Some(line_vb[0].clone())] },
+                        primitive: wgpu::PrimitiveState { topology: tri, cull_mode, ..Default::default() },
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: depth_format(device),
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(depth),
+                            stencil: wgpu::StencilState { front: face, back: face, read_mask, write_mask },
+                            bias: Default::default(),
+                        }),
+                        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &shader,
+                            entry_point: Some("fs_line"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: times, alpha: keep }), write_mask: colour })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                })
+            });
             // particles: depth-tested against the scene, never written
             let particle_alpha = make("particles alpha", &static_layout, "vs_particle", "fs_particle_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
             let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
@@ -1170,7 +1238,13 @@ impl Renderer {
                 layout: Some(&reload_layout),
                 vertex: wgpu::VertexState { module: &blit_shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
                 primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(Always), stencil: Default::default(), bias: Default::default() }),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format(device),
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &blit_shader,
@@ -1200,6 +1274,8 @@ impl Renderer {
                 backdrop_pipeline,
                 negative_pipeline,
                 line_pipeline,
+                doa2_shadow,
+                strips_depth,
                 particle_alpha,
                 particle_add,
                 soft_alpha,
@@ -1223,7 +1299,7 @@ impl Renderer {
                 let fl = adapter.get_texture_format_features(f).flags;
                 fl.sample_count_supported(n) && (!resolve || fl.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
             };
-            (n == 4 || device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)) && ok(frame_format, true) && ok(gamma, true) && ok(DEPTH, false)
+            (n == 4 || device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)) && ok(frame_format, true) && ok(gamma, true) && ok(depth_format(&device), false)
         };
         let msaa_ok = [1, 2, 4].into_iter().filter(|&n| n == 1 || samples_ok(n)).collect();
         Ok(Self {
@@ -1269,6 +1345,7 @@ impl Renderer {
             shadow_map_group,
             shadow_map_pipelines,
             blobs: Vec::new(),
+            doa2_shadows: Vec::new(),
             backdrop: Vec::new(),
             negative: None,
             previous: None,
@@ -1349,7 +1426,7 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: DEPTH,
+                    format: depth_format(&self.device),
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 })
@@ -1379,7 +1456,7 @@ impl Renderer {
                     })
                     .create_view(&Default::default())
             };
-            t.msaa = Some((samples, format, make("scene samples", format), make("scene samples depth", DEPTH)));
+            t.msaa = Some((samples, format, make("scene samples", format), make("scene samples depth", depth_format(&self.device))));
         }
         self.scene.as_ref()
     }
@@ -1408,7 +1485,7 @@ impl Renderer {
         };
         let views = [(); 2].map(|_| make(GLOW, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING));
         let groups = [0, 1].map(|k| self.bind(&views[k], &self.blit_linear));
-        let depth = make(DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = make(depth_format(&self.device), wgpu::TextureUsages::RENDER_ATTACHMENT);
         self.glow = Some(Glow { size, views, groups, depth });
     }
 
@@ -1703,6 +1780,25 @@ impl Renderer {
         self.queue.write_buffer(&model.light, 0, bytemuck::cast_slice(&values));
     }
 
+    /// Dead or Alive 2's part's VU1 lighting (`kumite_assets::Character::part_lights`, lighting 7): its colour scale
+    /// (with the alpha), its highlight's colour (128 = 1), the highlight's and the lights' scales and the highlight's power
+    /// by the variant (L043: 4 and 6 none, 8 squared, 10 twice, 12 three times), by its program (character.md 12: 4,
+    /// L328, no highlight and the lights' scale 1; 6, L3C8, the colour scale unlit).
+    pub fn set_model_doa2(&self, model: &SkinnedModel, l: [f32; 11]) {
+        let power = 2f32.powf(((l[9] - 6.0) * 0.5).max(0.0));
+        let (z, w) = if l[10] == 4.0 { (0.0, 1.0) } else { (l[0], l[1]) };
+        let unlit = if l[10] == 6.0 { 1.0 } else { 0.0 };
+        let values = [[l[2], l[3], l[4], l[5]].map(|x| x / 128.0), [l[6] / 128.0, l[7] / 128.0, l[8] / 128.0, 0.0], [z, w, power, unlit]];
+        self.queue.write_buffer(&model.light, 0, bytemuck::cast_slice(&values));
+    }
+
+    /// Dead or Alive 2's fighters' lights 0 and 1 (each towards the light, its colour) when they are not the stage's: 0x2D3308
+    /// turns them after the stage's draw (an intro's or a win's camera light). None: the stage's.
+    pub fn set_model_doa2_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
+        let values = lights.map_or([[0.0; 4]; 4], |[a, b]| [a.0.extend(1.0), a.1.extend(0.0), b.0.extend(0.0), b.1.extend(0.0)].map(|v| v.to_array()));
+        self.queue.write_buffer(&model.light, 3 * 16, bytemuck::cast_slice(&values));
+    }
+
     /// The model's own shadow direction, toward its source. The floor and
     /// shadow atlas remain shared, so shadows from both fighters overlap normally.
     pub fn set_model_shadow(&self, model: &SkinnedModel, toward: Option<Vec3>) {
@@ -1732,6 +1828,12 @@ impl Renderer {
     /// colour the amount (of 1) taken off the floor's displayed colour.
     pub fn set_blob_shadows(&mut self, vertices: Vec<StaticVertex>) {
         self.blobs = vertices;
+    }
+
+    /// The next frame's Dead or Alive 2 shadow chunks (0x2A2410), drawn in turn before the fighters: each its
+    /// triangles in the world (closed, wound outward), every vertex's colour the frame's factor where it is inside.
+    pub fn set_doa2_shadows(&mut self, chunks: Vec<Vec<LineVertex>>) {
+        self.doa2_shadows = chunks;
     }
 
     /// A Tekken Tag model's own light 2 (towards it, its colour, 128 = 1), or the camera's: kept in its last bone.
@@ -1991,13 +2093,13 @@ impl Renderer {
                         ((v + 0.055) / 1.055).powf(2.4)
                     }
                 };
-                [lin(c[0]), lin(c[1]), lin(c[2]), 1.0]
+                [lin(c[0]), lin(c[1]), lin(c[2]), cam.fog_inverse.unwrap_or(1.0)]
             }),
             gamma: [f32::from(u8::from(gamma)), f32::from(u8::from(cam.sky_scene)), 0.0, 0.0],
             grass_grid: cam.grass.map_or([0.0; 4], |l| [l.first[0], l.first[1], l.cell[0], l.cell[1]]),
             grass_info: cam.grass.map_or([0.0; 4], |l| [l.row as f32, l.rows as f32, l.size, 1.0]),
             grass: cam.grass.map_or([[0.0; 4]; GRASS], |l| l.moves),
-            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], 1.0]),
+            fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], if cam.fog_inverse.is_some() { 2.0 } else { 1.0 }]),
             enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
@@ -2082,6 +2184,19 @@ impl Renderer {
         let line_buf = (!lines.is_empty()).then(|| self.buffer(bytemuck::cast_slice(lines), wgpu::BufferUsages::VERTEX));
         let blobs = std::mem::take(&mut self.blobs);
         let blob_buf = (!blobs.is_empty()).then(|| (self.buffer(bytemuck::cast_slice(&blobs), wgpu::BufferUsages::VERTEX), blobs.len() as u32));
+        let chunks = std::mem::take(&mut self.doa2_shadows);
+        let doa2_shadow_buf = (!chunks.is_empty()).then(|| {
+            let ranges: Vec<std::ops::Range<u32>> = chunks
+                .iter()
+                .scan(0u32, |at, c| {
+                    let r = *at..*at + c.len() as u32;
+                    *at = r.end;
+                    Some(r)
+                })
+                .collect();
+            (self.buffer(bytemuck::cast_slice(&chunks.concat()), wgpu::BufferUsages::VERTEX), ranges)
+        });
+        let stencil = depth_format(&self.device).has_stencil_aspect();
         let flat_bufs: Vec<(&wgpu::RenderPipeline, wgpu::Buffer, u32)> = particles
             .map(|p| {
                 [(&pipes.particle_alpha, p.flat_alpha), (&pipes.particle_add, p.flat_add)]
@@ -2153,7 +2268,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
                     depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
+                    stencil_ops: stencil.then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -2398,6 +2513,27 @@ impl Renderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*n, 0..1);
                 stats.draw_calls += 1;
+            }
+            if cam.strips_depth {
+                pass.set_pipeline(&pipes.strips_depth);
+                for m in statics.iter().filter(|m| matches!(m.blend, 1..=3) && !m.late) {
+                    pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    stats.draw_calls += 1;
+                }
+            }
+            if let (Some(pipelines), Some((buf, ranges))) = (&pipes.doa2_shadow, &doa2_shadow_buf) {
+                pass.set_stencil_reference(1);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                for r in ranges {
+                    for p in pipelines {
+                        pass.set_pipeline(p);
+                        pass.draw(r.clone(), 0..1);
+                        stats.draw_calls += 1;
+                    }
+                }
             }
             pass.set_pipeline(&pipes.soft_under);
             for (texture, buf, n) in &under_bufs {
@@ -2761,7 +2897,7 @@ fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
+            format: depth_format(device),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })

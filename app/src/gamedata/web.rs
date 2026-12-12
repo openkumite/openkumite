@@ -19,10 +19,11 @@ pub enum Part {
     Ttt,
     T4,
     Vf4,
+    Doa2,
 }
 
 impl Part {
-    pub const ALL: [Part; 7] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4];
+    pub const ALL: [Part; 8] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2];
 
     /// Its short name (the page's, the packs').
     pub fn kind(self) -> &'static str {
@@ -34,6 +35,7 @@ impl Part {
             Part::Ttt => "ttt",
             Part::T4 => "t4",
             Part::Vf4 => "vf4",
+            Part::Doa2 => "doa2",
         }
     }
 }

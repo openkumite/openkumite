@@ -1,0 +1,139 @@
+//! The stages' draw code against the game's (`ee` running SLUS_200.71): which walls stage 12's draw 0x32E568 shows,
+//! and how faded, by the eye, on every fight frame of doa2core's ee/rand.jsonl (2191 frames of stage 12); what stage
+//! 9's draw 0x325578 draws where, on 47 frames of scratch/s21's m2 fight (every phase of its clock); what stage 14's
+//! 0x330E98 draws on 37 frames of a VERSUS fight there (doa2conv game --poke 1250:5c7714=a000e: the VS stage list's
+//! third, 9, made 14).
+#![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
+
+use kumite_doa2::stage::{eighteen, fourteen, nine, ten, walls, Intro, Nine, Ten};
+use serde_json::Value;
+
+/// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
+/// game's draw: `-` none, `1` whole, `a` and an f32 the fade 0x2A9308 took.
+#[test]
+fn our_walls_are_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let index: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("stage_data/index.json")).unwrap()).unwrap();
+    let walls = walls(&index["stage12"]["walls"]);
+    assert_eq!(walls.len(), 38, "a pack with stage 12's walls");
+    let fx: Value = serde_json::from_str(include_str!("stage_walls_vs.json")).unwrap();
+    let frames = fx["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 2191);
+    let f = |h: &str| f32::from_bits(u32::from_str_radix(h, 16).unwrap());
+    for (k, line) in frames.iter().map(|l| l.as_str().unwrap()).enumerate() {
+        let eye = [f(&line[0..8]), f(&line[8..16]), f(&line[16..24])];
+        let mut rest = &line[24..];
+        for w in &walls {
+            let want = match &rest[..1] {
+                "-" => None,
+                "1" => Some(1.0),
+                _ => Some(f(&rest[1..9])),
+            };
+            rest = &rest[if want.is_some_and(|a| a != 1.0) { 9 } else { 1 }..];
+            assert_eq!(w.alpha(eye), want, "frame {k} chunk {}", w.chunk);
+        }
+    }
+}
+
+/// stage_nine_vs.json: per frame 0x325578's inputs (its clock, the clock the shaft was placed by, turn, moving object's place, the camera's yaw, the door
+/// shown) and its draws grouped by matrix (the game's rows, to 4 places): [matrix, chunk table numbers], the flare
+/// (chunk 233) left out.
+#[test]
+fn our_stage_nine_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_nine_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 47);
+    same_nines(&fx, nine_intro().as_ref());
+}
+
+/// stage_nine_intro_vs.json: as stage_nine_vs.json (plus the camera's pitch) from boot with stage 9 poked (--poke
+/// 1250:5c7714=a0009, doa2core s22/boot.p1 / p2): the attract's and the fight's intro, the clock 1..0x459.
+#[test]
+fn our_stage_nine_intro_is_the_games() {
+    let Some(intro) = nine_intro() else { return };
+    let fx: Value = serde_json::from_str(include_str!("stage_nine_intro_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 27);
+    same_nines(&fx, Some(&intro));
+}
+
+/// The pack's stage 9 intro tables (OK_DOA2_ASSETS).
+fn nine_intro() -> Option<Intro> {
+    let root = std::env::var_os("OK_DOA2_ASSETS")?;
+    Some(Intro::new(&std::fs::read(std::path::Path::new(&root).join("stage_data/s09_dat.bin")).unwrap()).unwrap())
+}
+
+fn same_nines(fx: &Value, intro: Option<&Intro>) {
+    let i = |v: &Value| i32::try_from(v.as_i64().unwrap_or(0)).unwrap();
+    for f in fx.as_array().unwrap() {
+        let n = Nine { t: i(&f["t"]), shaft: i(&f["shaft"]), turn: i(&f["turn"]), pick: i(&f["pick"]), yaw: i(&f["yaw"]), pitch: i(&f["pitch"]) };
+        assert_eq!(f["door"], -1, "all doors shown");
+        let ours = nine(&n, intro).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {} t {:#x}", f["frame"], n.t));
+    }
+}
+
+/// stage_fourteen_vs.json: per frame the counts [6508D4] 0x330E98 was called with (twice on some frames) and its draws
+/// as in stage_nine_vs.json.
+#[test]
+fn our_stage_fourteen_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_fourteen_vs.json")).unwrap();
+    for f in fx.as_array().unwrap() {
+        let ours = f["n"].as_array().unwrap().iter().flat_map(|n| fourteen(u32::try_from(n.as_u64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {}", f["frame"]));
+    }
+}
+
+/// stage_eighteen_vs.json: per frame of a VERSUS fight on stage 18 (--poke 1250:5c7714=a0012, sidestepping), the
+/// counts 0x3338F8 was called with (its timers [653228] / [65322C] are 0x888 and 0x2D8 times it), the camera's yaw
+/// [64E46C] and its draws as in stage_nine_vs.json.
+#[test]
+fn our_stage_eighteen_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_eighteen_vs.json")).unwrap();
+    for f in fx.as_array().unwrap() {
+        let calls = f["n"].as_array().unwrap().iter().zip(f["yaw"].as_array().unwrap());
+        let ours = calls
+            .flat_map(|(n, y)| eighteen(u32::try_from(n.as_u64().unwrap()).unwrap(), i32::try_from(y.as_i64().unwrap()).unwrap()))
+            .map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4])))
+            .collect();
+        same_draws(ours, drawn(f), &format!("frame {} yaw {}", f["frame"], f["yaw"]));
+    }
+}
+
+/// stage_ten_vs.json: per frame of a VERSUS fight on stage 10 (--poke 1250:5c7714=a000a, both sides pressing at
+/// random) 0x32AAC8's inputs (the eye, the yaw, the fighters' places, the lights after 0x32B640) and its draws as in
+/// stage_nine_vs.json.
+#[test]
+fn our_stage_ten_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_ten_vs.json")).unwrap();
+    let v3 = |v: &Value| -> [f32; 3] { std::array::from_fn(|j| v[j].as_f64().unwrap() as f32) };
+    for f in fx.as_array().unwrap() {
+        let t = Ten {
+            eye: v3(&f["eye"]),
+            yaw: u16::try_from(f["yaw"].as_u64().unwrap()).unwrap(),
+            fighters: [v3(&f["fighters"][0]), v3(&f["fighters"][1])],
+            lit: std::array::from_fn(|j| u8::try_from(f["lit"][j].as_u64().unwrap()).unwrap()),
+        };
+        let ours = ten(&t).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, drawn(f), &format!("frame {} yaw {:#x}", f["frame"], t.yaw));
+    }
+}
+
+/// A fixture frame's draws: (chunk table number, matrix) each.
+fn drawn(f: &Value) -> Vec<(u32, [f32; 16])> {
+    let mut want = Vec::new();
+    for d in f["draws"].as_array().unwrap() {
+        let m: [f32; 16] = std::array::from_fn(|j| d[0][j].as_f64().unwrap() as f32);
+        want.extend(d[1].as_array().unwrap().iter().map(|k| (u32::try_from(k.as_u64().unwrap()).unwrap(), m)));
+    }
+    want
+}
+
+/// Our draws are the game's, in any order (matrices to 2e-3).
+fn same_draws(mut ours: Vec<(u32, [f32; 16])>, mut want: Vec<(u32, [f32; 16])>, at: &str) {
+    let key = |d: &(u32, [f32; 16])| (d.0, d.1.map(|x| (x * 100.0).round() as i64));
+    ours.sort_by_key(key);
+    want.sort_by_key(key);
+    assert_eq!(ours.len(), want.len(), "{at}: {:?}", ours.iter().map(|d| d.0).collect::<Vec<_>>());
+    for (a, b) in ours.iter().zip(&want) {
+        assert!(a.0 == b.0 && a.1.iter().zip(&b.1).all(|(x, y)| (x - y).abs() < 2e-3), "{at}: ours {a:?} the game's {b:?}");
+    }
+}

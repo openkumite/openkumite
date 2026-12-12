@@ -171,7 +171,7 @@ impl Progress {
                     self.doing = l.trim_start_matches("[vf4] ").to_string();
                 }
             }
-            Kind::Install | Kind::Remove => {}
+            Kind::Convert(Part::Doa2) | Kind::Install | Kind::Remove => {}
         }
     }
 
