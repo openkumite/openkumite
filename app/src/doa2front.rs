@@ -278,7 +278,8 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
             // (stage 38's and 44's in their draw code's order, blended ones writing depth, as the GS's ZMSK 0 (M12's stage 44
             // GS dump); shortcut: 9's, 10's, 14's and 18's not, their listed (draw mode 2) chunks unported; upgrade with them)
             let in_order = matches!(number, 38 | 44);
-            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, in_order, copies: Vec::new(), shown: 0 });
+            let list = in_order && m.doa2_list != 0;
+            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, in_order, list, copies: Vec::new(), shown: 0 });
             continue;
         }
         let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
@@ -311,6 +312,8 @@ pub(crate) struct Part {
     texture: std::sync::Arc<kumite_render::Texture>,
     blend: u8,
     in_order: bool,
+    /// a list's batches (0x2AA4F0's): drawn after the fighters and their shadows
+    list: bool,
     copies: Vec<(StaticMesh, Mat, [f32; 4])>,
     shown: usize,
 }
@@ -349,6 +352,7 @@ impl Scenery {
                     None => {
                         let mesh = r.sorted_mesh(&moved(p), &p.indices, p.texture.clone()).blended(p.blend);
                         let mesh = if p.in_order { mesh.in_order() } else { mesh };
+                        let mesh = if p.list { mesh.late() } else { mesh };
                         p.copies.push((mesh, *m, a));
                     }
                 }

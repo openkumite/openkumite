@@ -816,6 +816,9 @@ pub struct Mesh {
     /// A Dead or Alive 2 stage's lit batch's VU1 lighting (primitive extras `doa2_light`, as [`Character::part_lights`]'):
     /// its vertices' colours are the engine's; last the VU1 program (0 in packs before it).
     pub doa2_light: Option<[f32; 10]>,
+    /// A Dead or Alive 2 stage batch's list (primitive extras `doa2_list`, its Q+0x34: 1 or 2; 0 none): drawn after the
+    /// fighters and their shadows.
+    pub doa2_list: u8,
 }
 
 /// A stage mesh's motion, by frames of 1/60 s.
@@ -1460,7 +1463,8 @@ impl Stage {
                 };
                 let doa2_light =
                     serde_json::from_value::<Vec<f32>>(prim_extras["doa2_light"].clone()).ok().filter(|l| matches!(l.len(), 9 | 10)).map(|l| std::array::from_fn(|i| l.get(i).copied().unwrap_or(0.0)));
-                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk, doa2_light });
+                let doa2_list = prim_extras["doa2_list"].as_u64().and_then(|l| u8::try_from(l).ok()).unwrap_or(0);
+                out.push(Mesh { texture, vertices, indices, motion, blend, fade: None, scroll, scale, frames, brk: None, order, chunk, doa2_light, doa2_list });
             }
             Ok(out)
         };
