@@ -539,7 +539,7 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
                 f.s5[0] = f.s5[0].wrapping_add(1);
             }
         }
-        24 => twenty_four(f),
+        24 => twenty_four(f, g),
         31 => thirty_one(f),
         // 0x321FC8's 0x323CF8 (with [64E4DF], even paused): two floats for its draws. shortcut: its skip in replays
         // ([64EF60], [64E35B] 0x4A, [64EE2C] 0xFB..0x171) is not ported
@@ -1680,13 +1680,16 @@ pub struct Drift {
     pub drawn: [i16; 2],
 }
 
-/// Stage 24's task 0x344040's drifting bits. shortcut: its other parts with random numbers (0x346788's pieces
-/// 0x68D150 when a fighter is down, 0x3461D0 / 0x345F30 moving them; 0x30F580's splashes) are not ported; port them
-/// when a trace reaches them.
-fn twenty_four(f: &mut Fight) {
+/// Stage 24's task 0x344040: the water's splashes (its height [64C974] 1.4), then the drifting bits. shortcut: its
+/// other parts with random numbers (0x346788's pieces 0x68D150 when a fighter is down, 0x3461D0 / 0x345F30 moving
+/// them) are not ported; port them when a trace reaches them.
+fn twenty_four(f: &mut Fight, g: &Ground) {
     // 0x345370 (on a K.O.'s replay going back): all free
     if f.e4e1 == 3 && f.replay.f3fe != 0 {
         f.s24.iter_mut().for_each(|d| d.life = -1);
+    }
+    if f.e452 == 0 {
+        splashes(f, g, f32::from_bits(0x3FB3_3333));
     }
     // 0x345A70: one in 32 frames a free one comes (60 frames). shortcut: [64E4DF] 2 (not ported) with [64E4F4] 1
     // spawns none either
@@ -1857,10 +1860,15 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
     if f.s38.smoke.0 == 0 {
         f.rng_f();
     }
-    // 0x30F580 (with [65081D] the phase): a limb (0x5E1EB0's bones) of a side with +0x53 out of the water (0x30FD50: 2.9
-    // high) from a cell of attribute 5 / 6 (0x30AA08) spawns a splash (0x30E818: two floats; none with the pool full).
-    // shortcut: the way in (0x30F770..) only splashes past 1.2 over the water by 0x30FCD0's ring (0x66E5B0), which only
-    // other stages fill (0x30FC38), so it is left out; when a stage that fills it is ported, port it.
+    splashes(f, g, f32::from_bits(0x4039_999A));
+}
+
+/// The water's splashes on stages 24 / 38 (their [gp+0x630]: the water's height `level`). 0x30F580 (with [65081D]
+/// the phase): a limb (0x5E1EB0's bones) of a side with +0x53 out of the water from a cell of attribute 5 / 6
+/// (0x30AA08) spawns a splash (0x30E818: two floats; none with the pool full). shortcut: the way in (0x30F770..)
+/// only splashes past 1.2 over the water by 0x30FCD0's ring (0x66E5B0), which only other stages fill (0x30FC38), so
+/// it is left out; when a stage that fills it is ported, port it. Then 0x30E950: a splash lasts 36 frames.
+fn splashes(f: &mut Fight, g: &Ground, level: f32) {
     if f.x081d == f.e4e1 {
         for p in 0..2 {
             if f.sides[p].b53 == 0 {
@@ -1868,7 +1876,7 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
             }
             for b in [2, 1, 3, 9, 5, 11] {
                 let [now, was] = f.sides[p].sk.joints_was[b];
-                if matches!(g.floor(f.e2e0, was[0], was[2]), 5 | 6) && 2.9 < now[1] && was[1] <= 2.9 {
+                if matches!(g.floor(f.e2e0, was[0], was[2]), 5 | 6) && level < now[1] && was[1] <= level {
                     if let Some(s) = f.s38.splash.iter_mut().find(|s| s.0 == 0) {
                         *s = (1, 0);
                         f.rng_f();
@@ -1878,7 +1886,6 @@ fn thirty_eight(f: &mut Fight, g: &Ground) {
             }
         }
     }
-    // 0x30E950: a splash lasts 36 frames
     for s in f.s38.splash.iter_mut().filter(|s| s.0 != 0) {
         s.1 += 1;
         if s.1 >= 0x24 {
@@ -3845,8 +3852,17 @@ fn tracks(f: &mut Fight, c: &Common) {
                     k.cur.eye = p;
                 }
             }
+        } else if k.x737 != 0 {
+            // 0x229144: the point carried from the stage's matrix a frame before (0x6E0, inverted by 0x379520) to the
+            // stage's now (0x620)
+            let p = if i == 0 { k.cur.target } else { k.cur.eye };
+            let q = k.stage.point(k.stage_was.rigid_inverse().point(p));
+            if i == 0 {
+                k.cur.target = q;
+            } else {
+                k.cur.eye = q;
+            }
         }
-        // shortcut: the stage's matrix moved without the track (+0x737, 0x229144) is not ported
     }
     let deg = |r: f32| r * 180.0 / f32::from_bits(0x4049_0FDB);
     let rad = |d: f32| d * f32::from_bits(0x4049_0FDB) / 180.0;

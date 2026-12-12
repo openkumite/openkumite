@@ -54,7 +54,7 @@ impl Ac<'_> {
             self.me(p).h2a = u8::from(!t);
         }
         for p in 0..2 {
-            self.throw_reach(p);
+            self.throw_reach(p, g);
         }
         let (t0, t1) = (self.s(0).x2ee0, self.s(1).x2ee0);
         if t0 != NONE && t1 != NONE {
@@ -498,10 +498,10 @@ impl Ac<'_> {
 
     /// 0x2CF490: `p`'s throw this frame (state 0x10, +0x39 1): its kind [652ED8] (0x2CEFF0) and action [652EE0]
     /// (bin [32]), else none.
-    fn throw_reach(&mut self, p: usize) {
+    fn throw_reach(&mut self, p: usize, g: &Ground) {
         let s = self.s(p);
         let (k, a) = if s.state == 0x10 && s.b39 == 1 {
-            let k = self.throw_kind_at(p);
+            let k = self.throw_kind_at(p, g);
             (k, self.b32_action(k, p))
         } else {
             (NONE, NONE)
@@ -512,7 +512,7 @@ impl Ac<'_> {
 
     /// 0x2CEFF0: whether `p`'s throw reaches the foe (range bin [32] [0x10] / 100, the foe in front within it and half
     /// a unit aside; [4FADC8 + 0x24] the farthest it went) and which of its 17 actions it takes (none: 0xFFFF).
-    fn throw_kind_at(&mut self, p: usize) -> u16 {
+    fn throw_kind_at(&mut self, p: usize, g: &Ground) -> u16 {
         let q = p ^ 1;
         let (me, foe) = (self.s(p), self.s(q));
         let mut range = f32::from(self.b32_action(0x10, p)) / 100.0;
@@ -560,7 +560,11 @@ impl Ac<'_> {
         if fs.state == 0xC || fs.fb60 == 1 || (fs.state == 0xF && fs.b48 == 1) {
             return self.c.hits.down_kinds.get(usize::from(self.around(p))).copied().unwrap_or(NONE);
         }
-        // shortcut: Gen Fu's 0x10D against a foe in states 0xA / 0xB checks the height over the ground (0x2A02F0)
+        // Gen Fu's 0x10D catches a foe in states 0xA / 0xB 0.5 to 2.0 over its floor (0x2A02F0): kind 0
+        let over = fs.place[0][1] - self.floor(q, g);
+        if me.chr == 6 && me.action == 0x10D && (0xA..=0xB).contains(&fs.state) && (0.5..2.0).contains(&over) {
+            return 0;
+        }
         NONE
     }
 
