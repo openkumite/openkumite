@@ -1337,6 +1337,19 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
+/// 0x33B964 (stage 20's draw code, in a fight): the moon, chunk 58, at (80, 110, -400) on the stage's 1 m lift, turned to
+/// face the eye (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
+/// shortcut: stage 20's other placed chunks (the rails 47, 48, 50, 59..66 by 0x33B8B0 / 0x33E268, the birds 67 by
+/// 0x33DB30) are not drawn and its listed ones stay where the converter puts them; upgrade with a port of 0x33B6F0
+pub fn twenty(c: &crate::camera::Camera) -> Vec<(u32, Mat)> {
+    let mut m = Mat::IDENTITY;
+    m.translate([0.0, 1.0, 0.0]);
+    m.translate([80.0, 110.0, -400.0]);
+    m.rot_y(c.e46c.wrapping_add(0x8000));
+    m.rot_x(c.e468.wrapping_neg());
+    vec![(58, m)]
+}
+
 /// 0x5E6128 / 0x5E61B8: stage 10's boxes and their lamps (x, y, z, its turn about y), 9 each.
 const BOXES: [([f32; 3], i32); 9] = [
     ([0.0, 0.0, -14.0], 0),

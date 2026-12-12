@@ -426,6 +426,7 @@ impl Bout {
                 self.scenery.place_faded(r, &draws, &tints);
             }
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            20 => self.scenery.place(r, &kumite_doa2::stage::twenty(&self.f.cam)),
             // shortcut: the flip-book's counter and the blades' turns start at 0 (the stage's load sets them by rand)
             5 => {
                 let spin = [(self.drawn << 9) as i32; 5];
