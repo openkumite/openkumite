@@ -1337,17 +1337,162 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
-/// 0x33B964 (stage 20's draw code, in a fight): the moon, chunk 58, at (80, 110, -400) on the stage's 1 m lift, turned to
-/// face the eye (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
-/// shortcut: stage 20's other placed chunks (the rails 47, 48, 50, 59..66 by 0x33B8B0 / 0x33E268, the birds 67 by
-/// 0x33DB30) are not drawn and its listed ones stay where the converter puts them; upgrade with a port of 0x33B6F0
+/// 0x5ED9F8: stage 20's rails (x, y, z, turn about y) and the chunk each draws whole (0x6897A8's, set at its load).
+const RAILS20: [([f32; 3], i32, u32); 20] = [
+    ([16.67, 1.2, -20.901], 0x5D55, 62),
+    ([14.099, 0.96, -18.33], 0x62AA, 62),
+    ([10.067, 0.56, -12.296], 0x6D55, 62),
+    ([8.675, 0.32, -8.936], 0x72AA, 62),
+    ([7.26, -0.08, -1.818], 0x7D55, 62),
+    ([7.26, -0.32, 1.818], 0x82AB, 62),
+    ([8.675, -0.72, 8.936], 0x8D56, 59),
+    ([10.067, -0.96, 12.296], 0x92AB, 59),
+    ([14.099, -1.36, 18.33], 0x9D56, 61),
+    ([16.67, -1.6, 20.901], 0xA2AB, 61),
+    ([7.176, 1.2, -31.728], 0xDD56, 65),
+    ([3.272, 0.96, -27.824], 0xE2AB, 65),
+    ([-2.848, 0.56, -18.665], 0xED56, 65),
+    ([-4.96, 0.32, -13.565], 0xF2AB, 65),
+    ([-7.11, -0.08, -2.76], 0xFD56, 65),
+    ([-7.11, -0.32, 2.76], 0x02AA, 65),
+    ([-4.96, -0.72, 13.565], 0x0D55, 63),
+    ([-2.848, -0.96, 18.665], 0x12AA, 63),
+    ([3.272, -1.36, 27.824], 0x1D55, 66),
+    ([7.176, -1.6, 31.728], 0x22AA, 66),
+];
+
+/// 0x5ED898: stage 20's lamps' glows (x, y, z, turn about y), 48 on the right side, 50 on the left (0x689750's).
+const GLOWS20: [([f32; 3], i32); 22] = [
+    ([9.168, 0.457, 10.7], 0x1000),
+    ([10.786, 0.245, 13.98], 0x1555),
+    ([7.993, 0.67, 7.237], 0x0AAA),
+    ([9.168, 1.737, -10.7], 0xF000),
+    ([7.04, 1.097, 0.0], 0),
+    ([7.279, 0.885, 3.65], 0x0555),
+    ([7.279, 1.31, -3.65], 0xFAAB),
+    ([10.786, 1.95, -13.98], 0xEAAB),
+    ([7.993, 1.525, -7.237], 0xF556),
+    ([12.818, 2.162, -17.021], 0xE556),
+    ([12.818, 0.03, 17.021], 0x1AAA),
+    ([-6.532, 0.882, 5.468], 0x0555),
+    ([-6.532, 1.314, -5.468], 0xFAAB),
+    ([-6.89, 1.098, 0.0], 0),
+    ([-1.278, 0.242, 20.945], 0x1555),
+    ([-5.463, 0.674, 10.842], 0x0AAA),
+    ([-3.701, 0.458, 16.031], 0x1000),
+    ([-5.463, 1.522, -10.842], 0xF556),
+    ([-1.278, 1.954, -20.945], 0xEAAB),
+    ([-3.701, 1.738, -16.031], 0xF000),
+    ([1.766, 2.162, -25.501], 0xE556),
+    ([1.766, 0.035, 25.501], 0x1AAA),
+];
+
+/// Stage 20's draw code 0x33B6F0 in a fight, its placed chunks on the stage's 1 m lift: the lamps' glows 0x33E0A0 (through
+/// 0x2A9308 at 1), the rails 0x33B8B0 (whole) and the moon 0x33B964, chunk 58 at (80, 110, -400) turned to face the eye
+/// (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
+/// shortcut: the glows' other two cases by [6532A4] (one side added, 0x2A94D8), the rails broken (0x6897A8's other
+/// chunks, faded), the flyer 47 (0x33BF68), the birds 67 (0x33DB30) and the glows' texture flip-book (0x30A380 over
+/// 0x5EF2D8's 16 TEX0: the PS2 shows short streaks, ours the first frame's whole tube) are not ported; upgrade with them
 pub fn twenty(c: &crate::camera::Camera) -> Vec<(u32, Mat)> {
+    let mut lift = Mat::IDENTITY;
+    lift.translate([0.0, 1.0, 0.0]);
+    let at = |p: [f32; 3], turn: i32| {
+        let mut m = lift;
+        m.translate(p);
+        m.rot_y(turn);
+        m
+    };
+    let mut out: Vec<(u32, Mat)> = GLOWS20.iter().enumerate().map(|(i, &(p, t))| (if i < 11 { 48 } else { 50 }, at(p, t))).collect();
+    out.extend(RAILS20.iter().map(|&(p, t, k)| (k, at(p, t))));
+    let mut m = at([80.0, 110.0, -400.0], c.e46c.wrapping_add(0x8000));
+    m.rot_x(c.e468.wrapping_neg());
+    out.push((58, m));
+    out
+}
+
+/// 0x5EF530: stage 24's walls 0x3442F8 hides while the camera's yaw - 0x8000 is between the two (the second past 0xFFFF:
+/// the range wraps).
+const WALLS24: [(u32, i32, i32); 20] = [
+    (71, 48241, 71907),
+    (67, 63715, 89201),
+    (68, 63715, 89201),
+    (63, 9102, 34588),
+    (64, 9102, 34588),
+    (41, 18204, 44600),
+    (51, 36408, 50972),
+    (79, 36408, 61895),
+    (78, 36408, 61895),
+    (80, 36408, 61895),
+    (54, 36408, 61895),
+    (56, 36408, 61895),
+    (57, 36408, 61895),
+    (58, 36408, 61895),
+    (39, 36408, 61895),
+    (14, 52792, 78279),
+    (1, 52792, 78279),
+    (59, 52792, 78279),
+    (60, 52792, 78279),
+    (74, 52792, 78279),
+];
+
+/// 0x5EF620: stage 24's parts drawn as seen from the left, ahead or the right (chunks), where they stand (x, z) and the
+/// yaw range that hides them (as WALLS24's); the seventh, 0x5EF710, the fourth pillar's.
+const SIDES24: [([u32; 3], [f32; 2], (i32, i32)); 7] = [
+    ([2, 3, 4], [-5.25, 14.8], (65536, 0)),
+    ([5, 6, 7], [-5.25, 14.8], (65536, 0)),
+    ([8, 9, 10], [-5.25, 14.8], (65536, 0)),
+    ([42, 43, 44], [-1.7, 13.8], (18204, 44600)),
+    ([45, 46, 47], [-8.62, 16.57], (18204, 44600)),
+    ([48, 49, 50], [-3.5, 13.85], (23665, 40049)),
+    ([11, 12, 13], [-5.25, 14.8], (0, 0)),
+];
+
+/// The chunk of `SIDES24` record `r` facing the eye: by the eye's angle to the part, within 0x1555 the middle one.
+fn side24(r: &([u32; 3], [f32; 2], (i32, i32)), eye: [f32; 3]) -> u32 {
+    let d = crate::vmath::atan2(r.1[0] - eye[0], r.1[1] - eye[2]) as i16;
+    r.0[if d.unsigned_abs() < 0x1555 {
+        1
+    } else if d <= 0 {
+        0
+    } else {
+        2
+    }]
+}
+
+/// Stage 24's draw code 0x344080 in a fight, on the stage's 1 m lift: the list 0x5EF390, the walls `WALLS24` the camera
+/// faces (the last through 0x2A9308 at 0.5), 65 and 69 at [64C97C] 0.1, `SIDES24` by 0x344478, the lamps 15..17
+/// (0x2A9668 at 1) and 53, the pillars 0x5EF740 (27, 31, 35 and `SIDES24`'s seventh by 0x3445B8) and the doors 0x5EF850
+/// (66, 70) whose face (0x345314) is towards the eye. The chunks, matrices and alphas.
+/// shortcut: the pillars' fade by the fighters (0x3445B8's counters [652D00..]), the glare 0x344F20 (62, and 66 / 70
+/// added), 24's texture scroll 0x344ED8, the sparks 98..103 (0x345A70) and the [64AF60] case (all walls drawn) are not
+/// ported; upgrade when a still shows them
+pub fn twenty_four(c: &crate::camera::Camera) -> Vec<(u32, Mat, f32)> {
     let mut m = Mat::IDENTITY;
     m.translate([0.0, 1.0, 0.0]);
-    m.translate([80.0, 110.0, -400.0]);
-    m.rot_y(c.e46c.wrapping_add(0x8000));
-    m.rot_x(c.e468.wrapping_neg());
-    vec![(58, m)]
+    let eye = c.e480;
+    let yaw = (c.e46c - 0x8000) & 0xFFFF;
+    let list = [18, 19, 20, 21, 22, 23, 28, 32, 36, 40, 52, 75, 24, 72, 76, 61, 77, 73, 26, 55];
+    let mut out: Vec<(u32, Mat, f32)> = list.iter().map(|&k| (k, m, 1.0)).collect();
+    for (i, &(k, lo, hi)) in WALLS24.iter().enumerate() {
+        let hidden = if hi > 0xFFFF { yaw < hi & 0xFFFF || lo < yaw } else { lo < yaw && yaw < hi };
+        if !hidden {
+            out.push((k, m, if i == 19 { 0.5 } else { 1.0 }));
+        }
+    }
+    out.extend([(65, m, 0.1), (69, m, 0.1)]);
+    for r in &SIDES24[..6] {
+        if !(r.2 .0 < yaw && yaw < r.2 .1) {
+            out.push((side24(r, eye), m, 1.0));
+        }
+    }
+    out.extend([15, 16, 17, 53].map(|k| (k, m, 1.0)));
+    out.extend([27, 31, 35, side24(&SIDES24[6], eye)].map(|k| (k, m, 1.0)));
+    for (k, p, n) in [(66, [-13.175, 12.163], [4.838, -2.825]), (70, [-12.15, 0.662], [6.662, 3.85])] {
+        if (eye[0] - p[0]) * n[0] + (eye[2] - p[1]) * n[1] > 0.0 {
+            out.push((k, m, 1.0));
+        }
+    }
+    out
 }
 
 /// 0x5E6128 / 0x5E61B8: stage 10's boxes and their lamps (x, y, z, its turn about y), 9 each.
@@ -1799,6 +1944,10 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (19, 55..=74 | 230 | 114..=124 | 142 | 148 | 180..=207) => Some(3),
         // (stage 36's cage sides and doors through 0x2A9308, its lamps 81 through 0x2A9668)
         (36, 0 | 81 | 87..=92) => Some(3),
+        // (stage 20's lamps' glows through 0x2A9308)
+        (20, 48 | 50) => Some(3),
+        // (stage 24's through 0x2A9308: the last wall and 65, 69)
+        (24, 65 | 69 | 74) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
         // (stage 44 draws stage 38's parts by the same code: `forty_four`)
         (44, _) => (49..=201).find(|&k| forty_four(k) == Some(chunk)).and_then(|k| blend(38, k)),

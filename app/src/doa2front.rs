@@ -273,8 +273,8 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        // (stage 20's moon alone: the rest of its draw code is not ported)
-        if let Some(chunk) = m.chunk.filter(|&c| matches!(number, 2 | 5 | 9 | 10 | 14 | 18 | 19 | 36 | 37 | 38 | 44) || (number, c) == (20, 58)) {
+        // (of stage 20's, the chunks `twenty` places)
+        if let Some(chunk) = m.chunk.filter(|&c| matches!(number, 2 | 5 | 9 | 10 | 14 | 18 | 19 | 24 | 36 | 37 | 38 | 44) || number == 20 && matches!(c, 48 | 50 | 58 | 59 | 61 | 62 | 63 | 65 | 66)) {
             let v = m.vertices.iter().map(|v| lit(v, 0.0)).collect();
             // (stage 38's and 44's in their draw code's order, blended ones writing depth, as the GS's ZMSK 0 (M12's stage 44
             // GS dump); shortcut: 9's, 10's, 14's and 18's not, their listed (draw mode 2) chunks unported; upgrade with them)
@@ -715,6 +715,12 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             d
         }
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
+        (None, 24) => {
+            let n = arg(args, "--ee").and_then(|s| pine_nine(&s));
+            let d = kumite_doa2::stage::twenty_four(&kumite_doa2::camera::Camera { e480: eye.to_array(), e46c: n.map_or(0, |n| n.yaw), ..Default::default() });
+            tints = d.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
+            d.into_iter().map(|(c, m, _)| (c, m)).collect()
+        }
         (None, 20) => {
             let n = arg(args, "--ee").and_then(|s| pine_nine(&s));
             kumite_doa2::stage::twenty(&kumite_doa2::camera::Camera { e468: n.map_or(0, |n| n.pitch), e46c: n.map_or(0, |n| n.yaw), ..Default::default() })
