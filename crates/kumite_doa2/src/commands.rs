@@ -735,6 +735,8 @@ pub struct Fight {
     pub hands_force: [bool; 2],
     /// per player its chest's spring (crate::face::Chest)
     pub chests: [crate::face::Chest; 2],
+    /// the water's rings and splashes as drawn (crate::camera::Water)
+    pub water: crate::camera::Water,
 }
 
 /// An effect slot (0x487EC0 + 0x30 slot): +0 1 / 2 on (2: just started), +0x28 its frames (kind 3), +0x2C the kind,
