@@ -803,7 +803,7 @@ pub struct Mesh {
     pub scale: [f32; 2],
     /// Its texture and the frames after it shown in turn, each for frames of 1/60 s (a Tekken 4 arena's flames:
     /// material extras `ps2_frames`, `ps2_fps`; the game uploads one picture at a time over the texture), whatever
-    /// moves it.
+    /// moves it. A Dead or Alive 2 stage's flip-book (0x30A380; its draw code picks the frame).
     pub frames: Option<(usize, u32)>,
     /// A Tekken 4 node's a breakable object's script shows or hides: its id (node extras `ps2_brk`; drawn while
     /// `kumite_sim::breaks::Breaks::shown`).
@@ -1463,7 +1463,7 @@ impl Stage {
                 let flip: Vec<usize> = extras["ps2_frames"].as_array().into_iter().flatten().filter_map(|t| doc.textures().nth(t.as_u64()? as usize).map(|t| t.source().index())).collect();
                 let in_row = flip.len() > 1 && flip.windows(2).all(|w| w[1] == w[0] + 1) && flip.last().is_some_and(|&l| l < images.len());
                 let (texture, frames) = match flip.first() {
-                    Some(&first) if t4 && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
+                    Some(&first) if (t4 || doa2) && in_row => (first, Some((flip.len(), (60.0 / extras["ps2_fps"].as_f64().unwrap_or(30.0).max(1.0)).round().max(1.0) as u32))),
                     _ => (texture, None),
                 };
                 let doa2_light =

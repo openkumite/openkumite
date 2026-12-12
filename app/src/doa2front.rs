@@ -249,9 +249,10 @@ fn still_shadows(
 // shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
 pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
     let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new(), order: Vec::new() };
+    let mut out = Scenery { meshes: Vec::new(), walls: Vec::new(), parts: Vec::new(), order: Vec::new(), flips: Vec::new() };
     for m in st.sky.iter().chain(&st.meshes) {
         let Some(t) = tex.get(m.texture) else { continue };
+        let pictures = m.frames.and_then(|(n, _)| tex.get(m.texture..m.texture + n)).map(<[_]>::to_vec);
         // (a lit batch: the shader lights it by the VU1's program (normal.w 128 more), its colour scale in the colour, the
         // highlight's colour x its scale and the lights' scale in the cell, 128 = 1)
         // (its program, character.md 12: 4, L328, no highlight and the lights' scale 1; 6, L3C8, the colour scale unlit)
@@ -281,12 +282,14 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
             let in_order = matches!(number, 38 | 44);
             let list = in_order && m.doa2_list != 0;
             out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, in_order, list, copies: Vec::new(), shown: 0 });
+            out.flips.extend(pictures.map(|p| (true, out.parts.len() - 1, chunk, p)));
             continue;
         }
         let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
         // (a fading wall drawn through 0x2A9308: blended by its vertices' alpha)
         let blend = if wall.is_some_and(|w| w.fade) { 3 } else { blend };
         out.meshes.push(r.sorted_mesh(&v, &m.indices, t.clone()).blended(blend));
+        out.flips.extend(pictures.zip(m.chunk).map(|(p, c)| (false, out.meshes.len() - 1, c, p)));
         if let Some(w) = wall {
             out.walls.push((out.meshes.len() - 1, w.clone(), v, 1.0));
         }
@@ -302,6 +305,8 @@ pub(crate) struct Scenery {
     parts: Vec<Part>,
     /// the parts' copies shown this frame (part, copy), in the draw code's order (blended ones write no depth: it decides)
     order: Vec<(usize, usize)>,
+    /// the flip-books' (0x30A380) meshes (a part's: true; its index), chunks and pictures
+    flips: Vec<(bool, usize, u32, Vec<std::sync::Arc<kumite_render::Texture>>)>,
 }
 
 /// A chunk's mesh the draw code moves: its vertices in the chunk's frame, and a copy for each time it is drawn
@@ -320,6 +325,21 @@ pub(crate) struct Part {
 }
 
 impl Scenery {
+    /// Each flip-book's picture: the `n(chunk)`th on from its first (`kumite_doa2::stage::flips`).
+    pub(crate) fn flip(&mut self, n: impl Fn(u32) -> u32) {
+        for (part, k, chunk, p) in &self.flips {
+            let t = &p[n(*chunk) as usize % p.len()];
+            match (part, self.parts.get_mut(*k), self.meshes.get_mut(*k)) {
+                (true, Some(part), _) => {
+                    part.texture = t.clone();
+                    part.copies.iter_mut().for_each(|c| c.0.set_texture(t.clone()));
+                }
+                (false, _, Some(m)) => m.set_texture(t.clone()),
+                _ => {}
+            }
+        }
+    }
+
     /// The draw code's chunks this frame: (chunk table number, its matrix: the game's rows), each drawn so.
     pub(crate) fn place(&mut self, r: &Renderer, draws: &[(u32, Mat)]) {
         self.place_faded(r, draws, &[]);
@@ -776,6 +796,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         _ => Vec::new(),
     };
     scenery.place_faded(&r, &draws, &tints);
+    // (the flip-books as the `frame`th draw shows them: --frames N for a dump whose stage clock is N)
+    scenery.flip(|c| kumite_doa2::stage::flips(number, (frame as u32).saturating_sub(1), c));
     let mut cam = Camera::new(eye, target, fov.to_radians());
     // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
     cam.background = Some([0, 0, 0]);

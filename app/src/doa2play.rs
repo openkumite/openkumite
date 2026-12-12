@@ -503,6 +503,8 @@ impl Bout {
             }
             _ => {}
         }
+        let (stage, n) = (self.f.e2e0, self.drawn.wrapping_sub(1));
+        self.scenery.flip(|c| kumite_doa2::stage::flips(stage, n, c));
         let statics = self.scenery.shown(r, cam.e480);
         // 0x23ECB0: the drawn sides' shadows (shortcut: [64F2C0 + p] / [64F2C8 + 4p], a side faded under 0.1, not ported)
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
