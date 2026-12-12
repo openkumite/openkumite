@@ -307,7 +307,7 @@ pub(crate) struct Part {
     indices: Vec<u32>,
     texture: std::sync::Arc<kumite_render::Texture>,
     blend: u8,
-    copies: Vec<(StaticMesh, Mat, f32)>,
+    copies: Vec<(StaticMesh, Mat, [f32; 4])>,
     shown: usize,
 }
 
@@ -317,19 +317,19 @@ impl Scenery {
         self.place_faded(r, draws, &[]);
     }
 
-    /// `place`, each draw with its vertices' alpha times its in `alphas` (0x2A9308; none: 1).
-    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], alphas: &[f32]) {
+    /// `place`, each draw with its vertices' colour and alpha times its in `tints` (0x2A9308's alpha, 0x32A690's colour; none: 1).
+    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], tints: &[[f32; 4]]) {
         let mut order = Vec::new();
         for (k, p) in self.parts.iter_mut().enumerate() {
             p.shown = 0;
             for (d, (_, m)) in draws.iter().enumerate().filter(|d| d.1 .0 == p.chunk) {
-                let a = alphas.get(d).copied().unwrap_or(1.0);
+                let a = tints.get(d).copied().unwrap_or([1.0; 4]);
                 order.push((d, k, p.shown));
                 let moved = |p: &Part| -> Vec<StaticVertex> {
                     p.v.iter()
                         .map(|v| {
                             let n = m.apply([v.normal[0], v.normal[1], v.normal[2]], 0.0);
-                            let color = [v.color[0], v.color[1], v.color[2], v.color[3] * a];
+                            let color = std::array::from_fn(|i| v.color[i] * a[i]);
                             StaticVertex { pos: m.point(v.pos), normal: [n[0], n[1], n[2], v.normal[3]], color, ..*v }
                         })
                         .collect()
@@ -675,20 +675,28 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let storm = kumite_doa2::stage::StormTables::from_json(&index[st.as_str()]["storm"]).unwrap_or_default();
         ee = arg(args, "--ee").and_then(|spec| pine_thirty_eight(&spec, &storm, &ground_of(root, &st).ok()?));
     }
-    let alphas: Vec<f32> = ee.iter().flatten().map(|d| d.2).collect();
+    let mut tints: Vec<[f32; 4]> = ee.iter().flatten().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
     let draws = match (ee.map(|d| d.into_iter().map(|(c, m, _)| (c, m)).collect()), number) {
         (Some(d), _) => d,
         (None, 9) => {
             let n = arg(args, "--ee").and_then(|s| pine_nine(&s)).unwrap_or(kumite_doa2::stage::Nine { t: 0x3EF, shaft: 0x3EF, turn: 0, pick: 1, yaw: 0, pitch: 0 });
             let intro = kumite_fs::read(&root.join("stage_data/s09_dat.bin")).ok().and_then(|d| kumite_doa2::stage::Intro::new(&d));
-            kumite_doa2::stage::nine(&n, intro.as_ref())
+            let mut d = kumite_doa2::stage::nine(&n, intro.as_ref());
+            // (and its flare, by the dump's camera; the roll taken as 0)
+            let c = kumite_doa2::camera::Camera { e480: eye.to_array(), e490: target.to_array(), e468: n.pitch, e46c: n.yaw, e4a0: fov, ..Default::default() };
+            if let Some((k, m, tint)) = kumite_doa2::stage::flare(n.t, &c) {
+                tints.resize(d.len(), [1.0; 4]);
+                tints.push(tint);
+                d.push((k, m));
+            }
+            d
         }
         (None, 14) => kumite_doa2::stage::fourteen(frame as u32),
         (None, 18) => kumite_doa2::stage::eighteen(frame as u32, 0),
         (None, 10) => kumite_doa2::stage::ten(&kumite_doa2::stage::Ten { eye: eye.to_array(), yaw: 0, fighters: [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], lit: [1; 9] }),
         _ => Vec::new(),
     };
-    scenery.place_faded(&r, &draws, &alphas);
+    scenery.place_faded(&r, &draws, &tints);
     let mut cam = Camera::new(eye, target, fov.to_radians());
     // (the game's frame starts with a black 640x448 sprite: behind the stage is black)
     cam.background = Some([0, 0, 0]);
