@@ -88,7 +88,7 @@ fn knockdown_breaks_a_fence_then_the_gap_allows_ringout() {
 fn cpu_fights_on_the_arena_stay_inside_its_walls() {
     let Some(root) = std::env::var_os("OK_VF4_ASSETS") else { return };
     let root = std::path::Path::new(&root);
-    let s = kumite_vf4::setup(root, ["JAK", "WLF"], "ARE").unwrap();
+    let s = kumite_vf4::setup(root, ["JAK", "WOL"], "ARE").unwrap();
     let ai: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("gameplay/cpu_ai.json")).unwrap()).unwrap();
     let mut cpus = [0, 1].map(|i| kumite_vf4::cpu::Cpu::new(&ai, s.fighters[i].char_id, 1 + i as u32).unwrap());
     let mut f = Fight::new(&s);
