@@ -257,6 +257,13 @@ impl Fighter {
         let blow = hit.filter(|h| !self.done && h.0 & 0x3fff != 0 && h.0 & 0x4000 == 0).map(|(damage, rx, cr, _)| {
             let rec = l.moves.reactions.get(rx as usize).map(Vec::as_slice).unwrap_or_default();
             let down = |strong| reaction(rec, false, strong, false, self.opp_state, 0, cr).is_some_and(|(r, _)| falls(l, r));
+            // the falling reaction's motion: its hips' height over the floor (track 4), the highest over the first
+            let rise = reaction(rec, false, false, false, self.opp_state, 0, cr).filter(|&(r, _)| falls(l, r)).and_then(|(r, _)| {
+                let m = l.dest(u32::from(r));
+                let hips = |k: u32| l.sample_at(m, k as f32).0[4];
+                let first = hips(0);
+                (first > 0.0).then(|| (0..l.len(m)).map(hips).fold(first, f32::max) / first - 1.0)
+            });
             Attack {
                 name: format!("t4_{:04x}", l.motion_of(self.mv)),
                 level: level(self.level),
@@ -270,6 +277,7 @@ impl Fighter {
                 counter_percent: 120,
                 knockdown: down(false),
                 counter_knockdown: down(true),
+                rise,
                 unblockable: self.level & 0x18 == 0,
                 volumes: self.attack.iter().take(self.live.min(2)).map(|s| Sweep { from: world([s[0], s[1], s[2]]), to: world([s[3], s[4], s[5]]), radius: 0.0 }).collect(),
             }

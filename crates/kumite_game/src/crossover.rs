@@ -452,6 +452,7 @@ impl Match {
                     stun: 0,
                     knockdown: true,
                     counter_knockdown: true,
+                    rise: None,
                     counter_stun: 0,
                     guard_stun: 0,
                     counter_percent: 100,
