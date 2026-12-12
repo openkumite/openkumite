@@ -206,6 +206,9 @@ pub struct Bout {
     gate: Option<f32>,
     /// stage 36's doors' turn and the round [64E4CE] it was loaded in (the stage's load: each round)
     door: Option<(u8, f32)>,
+    /// stage 19's fences' fade [gp+0x8E0] and the round it was loaded in (0x335198: each round)
+    // shortcut: [gp+0x8FB] taken as [64E4DF] 0 (0x339F38's [64E4DA] case not kept)
+    fade19: Option<(u8, u8)>,
     /// stage 38's draw tables (the stage's "storm")
     storm: kumite_doa2::stage::StormTables,
     /// stage 38's bolts before the frame (kumite_doa2::stage::thirty_eight)
@@ -292,6 +295,7 @@ impl Bout {
             lit: [1; 9],
             gate: None,
             door: None,
+            fade19: None,
             storm,
             bolts: Default::default(),
             light: Default::default(),
@@ -433,6 +437,32 @@ impl Bout {
                 let draws = kumite_doa2::stage::thirty_seven(&kumite_doa2::stage::ThirtySeven { eye: cam.e480, to: cam.e490, gate, glow: s.glow, flicker: s.flicker });
                 // (0x35D908: chunk 51 by 0x2A9BC8 at the flicker's alpha)
                 let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, if d.0 == 51 { s.flicker } else { 1.0 }]).collect();
+                self.scenery.place_faded(r, &draws, &tints);
+            }
+            19 => {
+                let (f, s) = (&self.f, &self.f.s19);
+                let zone = |p: [f32; 3]| kumite_doa2::camera::zone19(f.e313, p[0], p[2]);
+                let x8e0 = self.fade19.filter(|d| d.0 == f.e4ce).map_or(0, |d| d.1);
+                let t = kumite_doa2::stage::Nineteen {
+                    eye: cam.e480,
+                    yaw: cam.e46c,
+                    zone: s.zone[0],
+                    zones: [zone(f.sides[0].pos), zone(f.sides[1].pos)],
+                    e4e1: f.e4e1,
+                    e32d: f.e32d,
+                    // ([64E337] is not kept: 0 in a fight)
+                    e337: 0,
+                    x8e0,
+                    x8fb: u8::from(f.e4df == 0),
+                    x8fc: s.pieces.x8fc,
+                    x8fd: s.pieces.x8fd,
+                    obj: s.obj,
+                };
+                let (draws, fading) = kumite_doa2::stage::nineteen(&t);
+                // 0x338470: the fences' fade counts to 40 while [gp+0x8E1], else back to 0
+                self.fade19 = Some((f.e4ce, if fading { (x8e0 + 1).min(40) } else { x8e0.saturating_sub(1) }));
+                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
+                let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
                 self.scenery.place_faded(r, &draws, &tints);
             }
             36 => {
