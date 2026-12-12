@@ -122,6 +122,17 @@ pub const GOH: &[Technique] = &[
     Technique { command: "P,P", steps: &[(5, 0, 4), (5, 1, 3), (5, 0, 12), (5, 1, 3)] },
 ];
 
+/// DOA2: P / K / G (FREE); throws are FREE+P, holds back + FREE (7 high, 4 mid, 1 low).
+pub const KASUMI: &[Technique] = &[
+    Technique { command: "P,P,P,K", steps: &[(5, 0, 4), (5, 1, 2), (5, 0, 8), (5, 1, 2), (5, 0, 8), (5, 1, 2), (5, 0, 8), (5, 2, 2)] },
+    Technique { command: "6P", steps: &[(5, 0, 4), (6, 0, 2), (6, 1, 2)] },
+    Technique { command: "2K", steps: &[(5, 0, 4), (2, 0, 2), (2, 2, 2)] },
+    Technique { command: "6K", steps: &[(5, 0, 4), (6, 0, 2), (6, 2, 2)] },
+    Technique { command: "K", steps: &[(5, 0, 4), (5, 2, 2)] },
+    Technique { command: "P+G", steps: &[(5, 0, 4), (5, 5, 2)] },
+    Technique { command: "P,P", steps: &[(5, 0, 4), (5, 1, 2), (5, 0, 8), (5, 1, 2)] },
+];
+
 const TEKKEN_BASIC: &[Technique] =
     &[Technique { command: "1", steps: &[(5, 0, 4), (5, 1, 1)] }, Technique { command: "4", steps: &[(5, 0, 4), (5, 8, 1)] }, Technique { command: "d+4", steps: &[(5, 0, 4), (2, 8, 1)] }];
 const VF_BASIC: &[Technique] =
@@ -163,6 +174,7 @@ pub struct Decisions {
     pub turns: u32,
     pub retreats: u32,
     pub kick_strings: u32,
+    pub holds: u32,
 }
 
 struct Driver {
@@ -173,6 +185,7 @@ struct Driver {
     previous: Observation,
     guard: u32,
     guard_low: bool,
+    hold: bool,
     turn_input: u32,
     was_ready: bool,
     uses: Vec<u32>,
@@ -193,6 +206,7 @@ impl Driver {
             previous: Default::default(),
             guard: 0,
             guard_low: false,
+            hold: false,
             turn_input: 0,
             was_ready: false,
             uses: Vec::new(),
@@ -374,6 +388,7 @@ impl Sparring {
                 }
             },
             match game.setup.fighters[0].dir.as_str() {
+                _ if game.doa2.is_some() => KASUMI,
                 "AKI" => AKIRA,
                 "JAK" => JACKY,
                 "SAR" => SARAH,
@@ -408,6 +423,9 @@ impl Sparring {
             let struck = game.hits.iter().any(|h| h.attacker == 1 - k);
             let stunned = if k == 0 {
                 game.t4.as_ref().map_or_else(|| game.tekken.fight.fighters[0].stun_timer > 0, |t| t.fight.p[0].struck_now())
+            } else if let Some(x) = &game.doa2 {
+                // DOA2 hit / thrown / down / rising (states 8..0xD; 7 is its held guard)
+                (8..=0xD).contains(&x.f.sides[0].state)
             } else {
                 matches!(game.virtua.f[0].state, State::Hitstun | State::Blockstun | State::Rising)
             };
@@ -445,6 +463,9 @@ impl Sparring {
             d.previous = seen;
             let ready = if k == 0 {
                 game.t4.as_ref().map_or_else(|| game.tekken.fight.fighters[0].current_move(&game.tekken.fight.data).damage == 0, |t| t.fight.p[0].crossover_ready(&t.lists[0]))
+            } else if let Some(x) = &game.doa2 {
+                // neutral or stepping (states 0 / 1)
+                x.f.sides[0].state <= 1
             } else {
                 game.virtua.f[0].state.free()
             };
@@ -453,6 +474,7 @@ impl Sparring {
                 d.guard = 16 + d.random(10);
                 d.guard_low = seen.low;
                 d.stats.guards += 1;
+                d.hold = k == 1 && game.doa2.is_some() && d.random(100) < 45;
             }
             d.was_ready = ready;
             if d.guard > 0 && seen.low {
@@ -479,6 +501,10 @@ impl Sparring {
                 };
                 d.turn_input += 1;
                 pads(direction, 0, right)
+            } else if d.guard > 0 && ready && std::mem::take(&mut d.hold) {
+                d.stats.holds += 1;
+                // the hold's first frame: back (low: down-back, else up-back) with FREE
+                pads(if d.guard_low { 1 } else { 7 }, 4, right)
             } else if d.guard > 0 && ready {
                 pads(
                     if d.guard_low {
@@ -543,7 +569,8 @@ impl Sparring {
                 pads(6, 0, right)
             } else if styles[k] != Style::Grappler && seen.gap < 1.05 && d.wait > 12 && !seen.airborne && retreat_safe {
                 d.stats.retreats += 1;
-                pads(4, if k == 1 { 4 } else { 0 }, right)
+                // (DOA2's back + FREE is a hold, not a guarded retreat)
+                pads(4, if k == 1 && game.doa2.is_none() { 4 } else { 0 }, right)
             } else {
                 pads(5, 0, right)
             };

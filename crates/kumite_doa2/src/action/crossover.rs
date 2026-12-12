@@ -1,0 +1,472 @@
+//! Experimental crossover-v1 adapter (OpenKumite's own, not the game's): one DOA2 fighter (side 0) runs the game's
+//! frame against a stand-in (side 1, the same fighter's tables) put where the foreign fighter stands. The external
+//! match owns health, contacts, walls and rounds; this side's native hits are off ([64FBBA] 2) but for the frames a
+//! foreign blow or this side's throw is resolved by the game's own hit code (0x2CAEC0) against the stand-in.
+use super::Ac;
+use crate::chooser::{Common, Fighter};
+use crate::commands::{Fight, Side};
+use crate::ground::Ground;
+use crate::input::Pad;
+use crate::vmath::atan2;
+use anyhow::{Context, Result};
+use glam::Vec3;
+use kumite_sim::crossover::{Attack, Contact, Grab, Level, Sweep, View};
+use std::path::Path;
+
+/// Full health in the game's units (0x274D20's 240).
+pub const HEALTH: i32 = 240;
+/// A stage number none of the stage-specific code reads (its rows default as stage 6's).
+const STAGE: u8 = 6;
+
+pub struct Cross {
+    pub f: Fight,
+    pub d: [Fighter; 2],
+    pub c: Common,
+    /// The fight at its first fighting frame, both standing: a round's start.
+    start: Fight,
+    tiers: Vec<Ground>,
+    floor: f32,
+    /// Health in basis points of the full health (the external match's).
+    pub health: i32,
+    before: u16,
+    hits_was: [[f32; 4]; 15],
+    /// Per level (b4e: 0/1 high, 2 mid, 3 low) and knockdown: an action of this fighter's own attacks and its damage.
+    proxies: Vec<(u16, bool, u16, u8)>,
+    down: u16,
+    /// A hold or throw this side started against the stand-in: the stand-in is the partner until both recover.
+    pub paired: bool,
+    /// The partner's health (basis points) while paired.
+    pub partner_health: i32,
+    /// A hold took the foreign blow of the last frame: the stand-in is the held partner.
+    pub held: bool,
+    /// The foreign blow to resolve in the next frame: the stand-in's action, lethal, blocked, the damage.
+    blow: Option<(u16, bool, bool, i32)>,
+    throw: bool,
+}
+
+fn json(root: &Path, name: &str) -> Result<serde_json::Value> {
+    serde_json::from_slice(&kumite_fs::read(&root.join(name))?).with_context(|| format!("{name}: not JSON"))
+}
+
+impl Cross {
+    /// Fighter `name` (the pack's gameplay name: `kasumi`), character id `chr` (5 Kasumi), costume `costume`, from the
+    /// pack's game root, standing on a flat floor at `floor` metres.
+    pub fn load(root: &Path, name: &str, chr: u8, costume: u8, floor: f32) -> Result<Self> {
+        let index = json(root, "motion/index.json")?;
+        let mot = |n: &str| -> Result<crate::mot::Mot> {
+            let file = index[n].as_str().with_context(|| format!("motion/index.json: no {n}"))?;
+            Ok(crate::mot::Mot(kumite_fs::read(&root.join("motion").join(file))?))
+        };
+        let fighter = || -> Result<Fighter> {
+            let mut d = Fighter::from_json(&json(root, &format!("gameplay/{name}.json"))?).with_context(|| format!("gameplay/{name}.json: not a fighter's"))?;
+            d.mot = mot(name)?;
+            Ok(d)
+        };
+        let d = [fighter()?, fighter()?];
+        let mut c = Common::from_json(&json(root, "gameplay/common.json")?).context("gameplay/common.json: not the common tables")?;
+        c.mot = mot("common")?;
+        c.camera.bytes = kumite_fs::read(&root.join("gameplay/camera.bin"))?;
+        let tiers = vec![flat(floor)?];
+        let m = crate::round::Match { chr: [chr; 2], costume: [costume; 2], stage: STAGE, seed: 0xE3FB_C9E7, blink: [54, 120], cpu: [false; 2] };
+        let mut f = crate::round::start(&m, &c, &tiers[0]);
+        // the intro and GET READY, both sides idle, until the fight's first frame with both standing
+        for _ in 0..3000 {
+            crate::frame(&mut f, [&d[0], &d[1]], &c, &tiers, [Pad::default(); 2], None);
+            if f.e4e1 == 1 && f.x2eb3 == 2 && f.sides.iter().all(|s| s.state == 0) {
+                break;
+            }
+        }
+        anyhow::ensure!(f.e4e1 == 1, "the Dead or Alive 2 fight did not start");
+        let mut proxies = Vec::new();
+        let down = (0..d[0].actions.len() as u16).find(|&a| d[0].actions[usize::from(a)][2] == 0xC).unwrap_or(0);
+        {
+            let a = Ac { f: &mut f, d: [&d[0], &d[1]], c: &c };
+            for (k, r) in d[0].actions.iter().enumerate() {
+                let Some(at) = d[0].attacks.get(usize::from(r[3])) else { continue };
+                if !(2..=3).contains(&r[2]) || at.damage == 0 {
+                    continue;
+                }
+                let react = at.react[0] as u16;
+                let knocks = (6..=7).contains(&a.record16(1, react)[2]) || c.fight.move_ends.get(usize::from(a.record16(1, react)[2])).is_some_and(|e| e.0 == 1);
+                proxies.push((u16::from(at.level & 3), knocks, k as u16, at.damage));
+            }
+        }
+        let mut x = Self {
+            start: f.clone(),
+            f,
+            d,
+            c,
+            tiers,
+            floor,
+            health: 10000,
+            before: 0,
+            hits_was: [[0.0; 4]; 15],
+            proxies,
+            down,
+            paired: false,
+            partner_health: 10000,
+            held: false,
+            blow: None,
+            throw: false,
+        };
+        x.reset(Vec3::new(0.8, floor, 0.0), Vec3::new(-0.8, floor, 0.0));
+        Ok(x)
+    }
+
+    fn a(&mut self) -> Ac<'_> {
+        Ac { f: &mut self.f, d: [&self.d[0], &self.d[1]], c: &self.c }
+    }
+
+    /// A round's start at `at` facing `opponent`.
+    pub fn reset(&mut self, at: Vec3, opponent: Vec3) {
+        self.f = self.start.clone();
+        self.health = 10000;
+        (self.paired, self.blow, self.throw, self.held) = (false, None, false, false);
+        self.set_floor(at.y);
+        self.place(at, opponent);
+    }
+
+    pub fn set_floor(&mut self, floor: f32) {
+        if floor != self.floor {
+            if let Ok(g) = flat(floor) {
+                self.floor = floor;
+                self.tiers = vec![g];
+            }
+        }
+    }
+
+    pub fn place(&mut self, at: Vec3, opponent: Vec3) {
+        let way = u32::from(way(opponent - at));
+        let s = &mut self.f.sides[0];
+        s.pos = at.to_array();
+        (s.b14, s.b18, s.b1c) = (way, way, way);
+        self.stand_in(&View { position: opponent, forward: at - opponent, ..Default::default() });
+    }
+
+    pub fn position(&self) -> Vec3 {
+        Vec3::from(self.f.sides[0].pos)
+    }
+
+    /// The stand-in at `other`'s place and facing, standing as the round started.
+    fn stand_in(&mut self, other: &View) {
+        let way = u32::from(way(other.forward));
+        let mut s: Side = self.start.sides[1];
+        s.pos = other.position.with_y(self.floor).to_array();
+        (s.b14, s.b18, s.b1c) = (way, way, way);
+        s.place = [[s.pos[0], s.pos[1] + 1.0, s.pos[2]]; 2];
+        self.f.sides[1] = s;
+    }
+
+    /// One fight frame: `pad` this side's PS2 pad bits; `hits` the game's hit code on.
+    fn frame(&mut self, pad: u16, hits: bool) {
+        let pads = [Pad::from_pad(pad, self.before), Pad::default()];
+        self.before = pad;
+        // no damage taken off ([64FDAB] 1), the round clock held ([64E5A6] 5), no hits unless asked ([64FBBA] 2)
+        (self.f.fdab, self.f.e5a6, self.f.fbba) = (1, 5, if hits { 0 } else { 2 });
+        self.hits_was = self.f.sides[0].sk.hits;
+        let taken = |s: &Side| s.fd78.wrapping_add(s.fd80);
+        let was = taken(&self.f.sides[1]);
+        crate::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, &self.tiers, pads, None);
+        // the counters rise by the damage and drain back afterwards: only a rise is damage
+        let dealt = (taken(&self.f.sides[1]).wrapping_sub(was) as i32).max(0);
+        self.partner_health = (self.partner_health - dealt * 10000 / HEALTH).max(0);
+        // the stand-in's body is not the foreign one: a touch on it is not a hit
+        let s = &mut self.f.sides[0];
+        if !self.paired && s.b3e == 1 {
+            (s.b3e, s.sc.e438) = (0, 0);
+        }
+        for s in &mut self.f.sides {
+            s.health = s.e4e8;
+        }
+    }
+
+    /// A frame against `other`: `buttons` FREE / P / K and the directions on the screen (`right` toward `screen_right`).
+    /// A foreign blow taken (Self::hit) or a throw begun (Self::begin_throw) is resolved in it by the game's hit code.
+    pub fn step(&mut self, buttons: [bool; 3], dirs: [bool; 4], other: &View, screen_right: Vec3) {
+        if !self.paired {
+            self.stand_in(other);
+        }
+        let toward_right = (other.position - self.position()).dot(screen_right) > 0.0;
+        let [left, right, up, down] = dirs;
+        let (forward, back) = if toward_right { (right, left) } else { (left, right) };
+        // the game's forward is left when [64DCA8] is 1
+        let (l, r) = if self.f.sides[0].facing == 1 { (forward, back) } else { (back, forward) };
+        let bit = |on: bool, b: u16| if on { b } else { 0 };
+        let pad = bit(l, 0x8000) | bit(down, 0x4000) | bit(r, 0x2000) | bit(up, 0x1000) | bit(buttons[0], 0x80) | bit(buttons[1], 0x10) | bit(buttons[2], 0x20);
+        self.held = false;
+        let blow = self.blow.take();
+        if let Some((action, lethal, _, _)) = blow {
+            let state = self.d[1].actions.get(usize::from(action)).map_or(3, |r| r[2] as u8);
+            let mut a = self.a();
+            let s = a.me(1);
+            (s.action, s.next, s.state, s.b39, s.b3e, s.b49, s.b32, s.b3c) = (action, crate::commands::NONE, state, 1, 1, 1, 0, 0);
+            a.throw_kind(1);
+            // the bridge already marked this side's own blow; the stand-in's is the one that lands here
+            a.me(0).b3e = 0;
+            // a lethal blow knocks out (0x2CB3B8: the health under the damage)
+            a.me(0).health = if lethal { 1 } else { a.s(0).e4e8 };
+        }
+        let throw = std::mem::take(&mut self.throw);
+        // a paired action runs the game's hits phase as the original does: its throws advance and deal damage there
+        let paired = self.paired;
+        self.frame(pad, blow.is_some() || throw || paired);
+        let thrown = self.f.sides[1].b32 == 1 && self.f.sides[0].b32 == 0;
+        if let Some((_, _, blocked, damage)) = blow {
+            self.held = thrown;
+            if thrown {
+                self.paired = true;
+            } else if !blocked {
+                self.health = (self.health - damage).max(0);
+            }
+        }
+        if throw && thrown {
+            self.paired = true;
+        }
+    }
+
+    /// A frame with the pad idle (entrances, results).
+    pub fn pose_step(&mut self, other: &View) {
+        self.step([false; 3], [false; 4], other, Vec3::X);
+    }
+
+    /// This side's throw reaching (state 0x10, +0x39 1: 0x2CF490).
+    fn throwing(&self) -> bool {
+        let s = self.f.sides[0];
+        s.state == 0x10 && s.b39 == 1
+    }
+
+    /// The throw this side would land now on the stand-in: the game's reach test (0x2CF490) on a copy of the fight.
+    pub fn grab(&self, other: &View) -> Option<Grab> {
+        if self.paired || !self.throwing() {
+            return None;
+        }
+        let mut f = self.f.clone();
+        let mut a = Ac { f: &mut f, d: [&self.d[0], &self.d[1]], c: &self.c };
+        let g = &self.tiers[0];
+        a.hits(g);
+        (a.f.sides[1].b32 == 1).then(|| Grab { name: format!("doa2_{:03x}", self.f.sides[0].action), volumes: other.hurt.iter().map(|h| Sweep { radius: h.radius + 0.01, ..*h }).collect() })
+    }
+
+    /// The throw lands in the next frame, on the stand-in at the partner's place with its health.
+    pub fn begin_throw(&mut self, other: &View) {
+        self.stand_in(other);
+        (self.throw, self.paired, self.partner_health) = (true, true, other.health);
+    }
+
+    pub fn pair_recovered(&self) -> bool {
+        let [a, b] = self.f.sides;
+        let ground = |s: &Side| s.pos[1] <= self.floor + 0.03;
+        a.state == 0 && (b.state == 0 || b.state == 0xC || b.b32 == 0) && ground(&b)
+    }
+
+    pub fn release(&mut self, position: Vec3, facing: Vec3, health: i32, down: bool) {
+        self.paired = false;
+        self.health = health.max(0);
+        let s = &mut self.f.sides[0];
+        s.pos = position.with_y(self.floor).to_array();
+        let way = u32::from(way(facing));
+        (s.b14, s.b18, s.b1c) = (way, way, way);
+        let a = if down { self.down } else { 0 };
+        self.a().set_action(a, 0, 0);
+        super::move_start(&mut self.f, [&self.d[0], &self.d[1]], &self.c);
+    }
+
+    pub fn shift(&mut self, d: Vec3) {
+        let s = &mut self.f.sides[0];
+        for (p, d) in s.pos.iter_mut().zip(d.to_array()) {
+            *p += d;
+        }
+        for h in self.hits_was.iter_mut().chain(&mut s.sk.hits) {
+            for (p, d) in h.iter_mut().zip(d.to_array()) {
+                *p += d;
+            }
+        }
+    }
+
+    /// Both sides moved (a paired action against a wall).
+    pub fn pair_shift(&mut self, d: Vec3) {
+        for s in &mut self.f.sides {
+            for (p, d) in s.pos.iter_mut().zip(d.to_array()) {
+                *p += d;
+            }
+        }
+    }
+
+    /// The flat ground this side stands on.
+    pub fn ground(&self) -> &Ground {
+        &self.tiers[0]
+    }
+
+    pub fn grounded(&self) -> bool {
+        self.f.sides[0].pos[1] <= self.floor + 0.03
+    }
+
+    pub fn body(&self) -> Vec<Sweep> {
+        self.hurt(0)
+    }
+
+    fn hurt(&self, p: usize) -> Vec<Sweep> {
+        let s = &self.f.sides[p];
+        let mut v = Vec::new();
+        for j in 0..16 {
+            let pair = if s.sc.e440 == -1 { usize::from(*crate::skeleton::PAIRS.get(j).unwrap_or(&(j as u8))) } else { j };
+            match s.sc.hp20.get(pair).map(|k| k[0]) {
+                Some(1) => {
+                    let c = Vec3::from_slice(&s.sk.spheres[j][..3]);
+                    v.push(Sweep { from: c, to: c, radius: s.sk.radius[j] });
+                }
+                Some(3) => {
+                    let [a, b] = s.sk.capsules[j].map(|p| Vec3::from_slice(&p[..3]));
+                    // a capsule as spheres along it
+                    for k in 0..=3 {
+                        let c = a.lerp(b, k as f32 / 3.0);
+                        v.push(Sweep { from: c, to: c, radius: s.sk.cap_radius[j] });
+                    }
+                }
+                _ => {}
+            }
+        }
+        v
+    }
+
+    pub fn view(&self) -> View {
+        self.view_of(0)
+    }
+
+    /// Side `p`'s view: 1 the stand-in (the partner of this side's throw or hold).
+    pub fn view_of(&self, p: usize) -> View {
+        let s = self.f.sides[p];
+        let active = p == 0 && !self.paired && (2..=3).contains(&s.state) && s.b39 == 1 && s.sc.e438 == 0;
+        let attack = self.d[0].attacks.get(usize::from(self.d[0].actions.get(usize::from(s.action)).map_or(0xFF, |r| r[3]))).filter(|_| active && s.b32 == 0).map(|at| {
+            let pair = |i: usize| if s.sc.e440 == -1 { usize::from(*crate::skeleton::PAIRS.get(i).unwrap_or(&(i as u8))) } else { i };
+            let damage = i32::from(at.damage) * 10000 / HEALTH;
+            let knocks = self.proxies.iter().any(|x| x.2 == s.action && x.1);
+            Attack {
+                name: format!("doa2_{:03x}", s.action),
+                level: match at.level & 3 {
+                    0 | 1 => Level::High,
+                    2 => Level::Mid,
+                    _ => Level::Low,
+                },
+                damage,
+                native_damage: i32::from(at.damage),
+                impulses: None,
+                limb: 0,
+                stun: 0,
+                knockdown: knocks,
+                counter_knockdown: knocks,
+                counter_stun: 0,
+                guard_stun: 0,
+                // the counter blows' 1.25 (0x2CDBD0)
+                counter_percent: 125,
+                unblockable: false,
+                volumes: (0..15)
+                    .filter(|&i| s.sc.hp19[pair(i)][0] == 1)
+                    .map(|i| Sweep { from: Vec3::from_slice(&self.hits_was[i][..3]), to: Vec3::from_slice(&s.sk.hits[i][..3]), radius: s.sk.hit_radius[i] })
+                    .collect(),
+            }
+        });
+        let way = s.b1c as i32;
+        let floor = self.floor;
+        // a knocked side (state 9) is in the air until its pelvis is low
+        let low = s.sk.bones[2].0[3][1] - floor < 0.45;
+        View {
+            position: Vec3::from(s.pos).with_y(s.pos[1].max(floor)),
+            forward: Vec3::new(crate::vmath::cos16(way), 0.0, -crate::vmath::sin16(way)),
+            health: if p == 0 { self.health } else { self.partner_health },
+            crouch: s.b34 != 0,
+            guard: s.b41 != 0 || s.state == 7,
+            down: s.state == 0xC || (s.state == 9 && low) || (s.state == 0xD && (0x40..0x68).contains(&s.action)),
+            air: s.pos[1] > floor + 0.05 || (s.state == 9 && !low),
+            attacking: (2..=3).contains(&s.state),
+            invulnerable: (0xA..=0xB).contains(&s.state) && s.b4b == 1 || s.state == 0xF || s.b32 == 1,
+            hurt: self.hurt(p),
+            attack,
+        }
+    }
+
+    pub fn connected(&mut self) {
+        let s = &mut self.f.sides[0];
+        (s.b3e, s.sc.e438) = (1, 1);
+    }
+
+    /// A foreign blow: in the next frame the stand-in strikes with this fighter's own attack of its level (a knockdown
+    /// one for a knockdown) and the game's hit code picks the reaction, guard or hold. The damage is the match's (none
+    /// when a hold takes it).
+    pub fn hit(&mut self, hit: &Contact, attacker: &View) {
+        let level = match hit.attack.level {
+            Level::High => 0,
+            Level::Mid | Level::Ground => 2,
+            Level::Low | Level::SpecialLow => 3,
+        };
+        let best = |knock: Option<bool>| {
+            self.proxies
+                .iter()
+                .filter(|x| (x.0 == level || (level == 0 && x.0 == 1)) && knock.is_none_or(|k| x.1 == k))
+                .min_by_key(|x| (i32::from(x.3) * 10000 / HEALTH - hit.attack.damage).abs())
+                .map(|x| x.2)
+        };
+        let Some(action) = best(Some(hit.attack.knockdown)).or(best(None)) else { return };
+        self.stand_in(attacker);
+        self.partner_health = attacker.health;
+        let lethal = !hit.blocked && self.health - hit.attack.damage <= 0;
+        self.blow = Some((action, lethal, hit.blocked, hit.attack.damage));
+    }
+
+    /// The fighter's entrance (the 7th of its win list, 0x2C6E10's VERSUS rule) at `at` facing `forward`.
+    pub fn intro(&mut self, at: Vec3, forward: Vec3) -> u32 {
+        self.place(at, at + forward);
+        let a = super::intro_action(&self.f, &self.c, 0);
+        self.pose(a)
+    }
+
+    /// One of the fighter's win poses (its list's first three, 0x2C6400).
+    pub fn victory(&mut self, pick: usize) -> u32 {
+        let chr = self.f.sides[0].chr;
+        let list = self.c.fight.win_lists.iter().find(|r| r.0 == chr).map_or(self.c.fight.win_none, |r| r.2);
+        self.pose(list[pick % 3])
+    }
+
+    fn pose(&mut self, a: u16) -> u32 {
+        if a == 0xFFFF || usize::from(a) >= self.d[0].actions.len() {
+            return 180;
+        }
+        self.a().set_action(a, 0, 0);
+        super::move_start(&mut self.f, [&self.d[0], &self.d[1]], &self.c);
+        // its length: until the action ends, on a copy
+        let mut f = self.f.clone();
+        let tiers = &self.tiers;
+        (1..600)
+            .find(|_| {
+                (f.fdab, f.e5a6, f.fbba) = (1, 5, 2);
+                crate::frame(&mut f, [&self.d[0], &self.d[1]], &self.c, tiers, [Pad::default(); 2], None);
+                f.sides[0].action != a
+            })
+            .unwrap_or(600)
+            .max(60)
+    }
+}
+
+/// The way (u16 angle) of direction `d`: 0 along +x, a quarter turn toward -z.
+fn way(d: Vec3) -> u16 {
+    atan2(-d.z, d.x)
+}
+
+fn flat(floor: f32) -> Result<Ground> {
+    Ground::new(&serde_json::json!({ "flat": floor }), &[]).context("flat ground")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ways_turn_as_the_game_places_its_sides() {
+        // round::place: side 0 at way 0 faces +x
+        assert_eq!(way(Vec3::X), 0);
+        assert_eq!(way(Vec3::NEG_Z), 0x4000);
+        let w = i32::from(way(Vec3::new(0.6, 0.0, 0.8)));
+        assert!((crate::vmath::cos16(w) - 0.6).abs() < 0.01 && (crate::vmath::sin16(w) + 0.8).abs() < 0.01);
+    }
+}

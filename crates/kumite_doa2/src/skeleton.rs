@@ -927,7 +927,7 @@ fn ik(f: &mut Fight, g: &Ground, p: usize) {
 /// 0x291F58: player `p`'s nudge (s8 [64F0E0]: 0x52FDF0 added to the position, the pelvis's axes and bones 0..16
 /// once), the scale as drawn, then per bone 0..14 its place (kept with the one before) and its hit shapes (0x292228).
 /// 0x52F1D0: the slots of the other side's bones (with [64E440] -1; else 0x4F1AF8, the same slot)
-const PAIRS: [u8; 16] = [0, 1, 2, 9, 10, 11, 12, 13, 14, 3, 4, 5, 6, 7, 8, 15];
+pub(crate) const PAIRS: [u8; 16] = [0, 1, 2, 9, 10, 11, 12, 13, 14, 3, 4, 5, 6, 7, 8, 15];
 
 /// 0x278790 (the hit task 0x279118, after the motion task, but in phases 3 / 5 or with [64E452]): both +0x3E cleared;
 /// per player with +0x39 1 and no hit yet ([64E438]), 0x278870: the first of its attack spheres on (0x48C250's kind

@@ -10,6 +10,8 @@ publish.workspace = true
 kumite_fs.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+glam.workspace = true
+kumite_sim.workspace = true
 
 [lints]
 workspace = true

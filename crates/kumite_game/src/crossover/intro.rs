@@ -16,7 +16,9 @@ impl Match {
         self.phase_frame = 0;
         self.intro_seat = seat;
         let position = (self.spawn[0] + self.spawn[1]) * 0.5;
-        self.intro_frames = if seat == 1 {
+        self.intro_frames = if let (1, Some(d)) = (seat, &mut self.doa2) {
+            d.intro(position, -self.screen_right.cross(Vec3::Y)).clamp(1, 900)
+        } else if seat == 1 {
             self.virtua.crossover_intro(&self.setup, position, 0).clamp(1, 900)
         } else if let Some(t) = &mut self.t4 {
             t.crossover_intro(position, self.screen_right);
@@ -74,7 +76,11 @@ impl Match {
         } else {
             self.tekken.crossover_step(Pad::default(), &self.views[1]);
         }
-        self.virtua.crossover_pose_step(&self.setup);
+        if let Some(d) = &mut self.doa2 {
+            d.pose_step(&self.views[0]);
+        } else {
+            self.virtua.crossover_pose_step(&self.setup);
+        }
         self.refresh();
         // No contact pass, pad processing or clock tick until both source
         // preparations have played. The following step accepts the first input.
@@ -89,7 +95,13 @@ impl Match {
             t.sounds.clear();
         }
         let finished = if self.intro_seat == 1 {
-            self.virtua.crossover_pose_step(&self.setup);
+            if let Some(d) = &mut self.doa2 {
+                let mut target = self.views[0].clone();
+                target.position = self.views[1].position + Vec3::Z * 2.0;
+                d.pose_step(&target);
+            } else {
+                self.virtua.crossover_pose_step(&self.setup);
+            }
             self.phase_frame >= self.intro_frames
         } else if let Some(t) = &mut self.t4 {
             t.crossover_intro_step(&self.views[1], self.screen_right)

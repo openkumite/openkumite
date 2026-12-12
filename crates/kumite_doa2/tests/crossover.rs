@@ -1,0 +1,161 @@
+//! The crossover adapter on the pack's Kasumi (OK_DOA2_ASSETS, a pack's assets/; skipped without it): her size and
+//! floor contact in metres, her blows seen by the match, a foreign blow's reaction, guard, hold and throw resolved by
+//! the game's own hit code.
+#![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
+
+use glam::Vec3;
+use kumite_doa2::action::crossover::Cross;
+use kumite_sim::crossover::{Attack, Contact, Level, View};
+
+fn kasumi() -> Option<Cross> {
+    let root = std::path::PathBuf::from(std::env::var_os("OK_DOA2_ASSETS")?);
+    Some(Cross::load(&root, "kasumi", 5, 0, 0.25).unwrap())
+}
+
+/// A foreign fighter standing 0.9 m in front of her, facing her.
+fn foe(x: &Cross) -> View {
+    let at = x.position() + Vec3::NEG_X * 0.9;
+    View { position: at.with_y(0.25), forward: Vec3::X, health: 10000, hurt: vec![], ..Default::default() }
+}
+
+fn idle(x: &mut Cross, n: usize, buttons: [bool; 3], dirs: [bool; 4]) {
+    for _ in 0..n {
+        let f = foe(x);
+        x.step(buttons, dirs, &f, Vec3::NEG_X);
+    }
+}
+
+fn blow(level: Level, knockdown: bool) -> Contact {
+    let attack = Attack {
+        name: "test".into(),
+        level,
+        damage: 1500,
+        native_damage: 15,
+        impulses: None,
+        limb: 0,
+        stun: 0,
+        knockdown,
+        counter_knockdown: knockdown,
+        counter_stun: 0,
+        guard_stun: 0,
+        counter_percent: 100,
+        unblockable: false,
+        volumes: vec![],
+    };
+    Contact { attacker: 0, blocked: false, counter: false, point: Vec3::Y, attack }
+}
+
+#[test]
+fn kasumi_stands_on_the_floor_at_her_size() {
+    let Some(mut x) = kasumi() else { return };
+    idle(&mut x, 30, [false; 3], [false; 4]);
+    let bones = x.f.sides[0].sk.bones;
+    let ys: Vec<f32> = bones.iter().map(|b| b.0[3][1]).collect();
+    // bones 3 / 9: the ankles; 1 the head (its root, the neck)
+    let (feet, head) = (ys[3].min(ys[9]) - 0.25, ys[1] - 0.25);
+    eprintln!("ankles {feet}, head {head}, pelvis {}", ys[2] - 0.25);
+    assert!((0.03..0.15).contains(&feet), "feet on the floor: {feet}");
+    assert!((1.0..1.45).contains(&head), "head {head}");
+    let v = x.view();
+    assert!(!v.hurt.is_empty() && !v.air && !v.down && v.health == 10000);
+}
+
+#[test]
+fn her_punch_is_an_attack_with_volumes() {
+    let Some(mut x) = kasumi() else { return };
+    idle(&mut x, 10, [false; 3], [false; 4]);
+    let mut seen = None;
+    for k in 0..30 {
+        let f = foe(&x);
+        x.step([false, k < 3, false], [false; 4], &f, Vec3::NEG_X);
+        if let Some(a) = x.view().attack {
+            seen = Some(a);
+            break;
+        }
+    }
+    let a = seen.expect("P makes an active blow");
+    eprintln!("{} {:?} {} volumes {}", a.name, a.level, a.damage, a.volumes.len());
+    assert!(!a.volumes.is_empty() && a.damage > 0);
+}
+
+#[test]
+fn a_foreign_blow_takes_her_own_reaction_and_the_damage() {
+    let Some(mut x) = kasumi() else { return };
+    idle(&mut x, 10, [false; 3], [false; 4]);
+    let f = foe(&x);
+    x.hit(&blow(Level::Mid, false), &f);
+    idle(&mut x, 1, [false; 3], [false; 4]);
+    let s = x.f.sides[0];
+    eprintln!("state {:x} action {:x} health {}", s.state, s.action, x.health);
+    assert!(matches!(s.state, 8 | 9), "a hit reaction");
+    assert_eq!(x.health, 8500);
+    idle(&mut x, 200, [false; 3], [false; 4]);
+    assert_eq!(x.f.sides[0].state, 0, "she recovers");
+    let f = foe(&x);
+    x.hit(&blow(Level::Mid, true), &f);
+    idle(&mut x, 40, [false; 3], [false; 4]);
+    let v = x.view();
+    eprintln!("after a knockdown: state {:x} down {} air {}", x.f.sides[0].state, v.down, v.air);
+    assert!(v.down || v.air);
+}
+
+#[test]
+fn guard_and_hold_take_a_foreign_blow() {
+    let Some(mut x) = kasumi() else { return };
+    idle(&mut x, 10, [true, false, false], [false; 4]);
+    assert!(x.view().guard, "FREE guards");
+    let f = foe(&x);
+    x.hit(&Contact { blocked: true, ..blow(Level::Mid, false) }, &f);
+    idle(&mut x, 1, [true, false, false], [false; 4]);
+    eprintln!("guarded: state {:x}", x.f.sides[0].state);
+    assert_eq!(x.health, 10000);
+    idle(&mut x, 60, [false; 3], [false; 4]);
+    // 7 + FREE pressed together: her high hold (state 5)
+    idle(&mut x, 2, [true, false, false], [true, false, true, false]);
+    assert_eq!(x.f.sides[0].state, 5);
+    let f = foe(&x);
+    x.hit(&blow(Level::High, false), &f);
+    idle(&mut x, 1, [false; 3], [false; 4]);
+    eprintln!("hold: state {:x} action {:x} held {}", x.f.sides[0].state, x.f.sides[0].action, x.held);
+    assert!(x.held && x.paired, "the hold takes it");
+    assert_eq!(x.health, 10000);
+    let mut n = 0;
+    while x.paired && n < 400 {
+        idle(&mut x, 1, [false; 3], [false; 4]);
+        n += 1;
+        if x.pair_recovered() {
+            break;
+        }
+    }
+    eprintln!("hold over after {n}: partner health {}", x.partner_health);
+    assert!(x.partner_health < 10000, "the hold hurts");
+}
+
+#[test]
+fn her_throw_lands_on_a_standing_partner() {
+    let Some(mut x) = kasumi() else { return };
+    idle(&mut x, 10, [false; 3], [false; 4]);
+    let mut f = foe(&x);
+    f.position = x.position() + Vec3::NEG_X * 0.6;
+    f.health = 6000;
+    f.hurt = vec![kumite_sim::crossover::Sweep { from: f.position + Vec3::Y, to: f.position + Vec3::Y, radius: 0.3 }];
+    let mut grabbed = false;
+    for k in 0..30 {
+        x.step([k < 2, k < 2, false], [false; 4], &f, Vec3::NEG_X);
+        if let Some(g) = x.grab(&f) {
+            assert!(g.touches(&f));
+            x.begin_throw(&f);
+            grabbed = true;
+            break;
+        }
+    }
+    assert!(grabbed, "F+P reaches");
+    x.step([false; 3], [false; 4], &f, Vec3::NEG_X);
+    assert!(x.paired && x.f.sides[1].b32 == 1, "the throw lands");
+    // the partner keeps its own health, less the throw's
+    for _ in 0..200 {
+        x.step([false; 3], [false; 4], &f, Vec3::NEG_X);
+    }
+    let h = x.view_of(1).health;
+    assert!(h < 6000 && h > 0, "partner health {h}");
+}
