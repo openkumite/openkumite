@@ -368,13 +368,15 @@ impl Chest {
 }
 
 /// 0x23BEB0: the script's effect `k` started in `p`'s slot (+0x61): 4 runs as 3, 9 again as 0xA; the kind started
-/// is returned (negative with `k`).
-/// shortcut: only the slot's kind and start are kept (no place, side or character); 7 / 0x10 by the stage are not
-/// ported.
+/// is returned (negative with `k`); 7 on stages 1 / 0x13 is 0x10 but with [64E4DF] 3, 0x10 is 7 with it.
+/// shortcut: only the slot's kind and start are kept (no place, side or character).
 pub fn start(f: &mut Fight, p: usize, k: i16) -> i16 {
+    let (stage, e4df) = (f.e2e0, f.e4df);
     let Some(e) = f.effects.get_mut(usize::from(f.sides[p].b61)) else { return k };
     e.kind = match k.unsigned_abs() as u8 {
         4 => 3,
+        7 if matches!(stage, 1 | 0x13) && e4df != 3 => 0x10,
+        0x10 if e4df == 3 => 7,
         9 if e.kind == 9 => 0xA,
         a => a,
     };
@@ -396,8 +398,8 @@ pub fn stop(f: &mut Fight, p: usize) {
 /// 0x23C090 (0x235D18's after the voice task, per player): its slot's effect run; kinds 1..4 put out 16 particles at
 /// the start (0x23CEB0, drawing 3 / 2 / 2 / 0 random numbers each) and end when none is left (0x23D6D0); kind 3 counts
 /// its frames.
-/// shortcut: the particles' places (0x23D2F0, 0x23C218; no random numbers), the kinds 5..16 and the slot's owner check
-/// (0x466448) are not ported.
+/// Kind 0x10: sixteen. shortcut: the particles' places (0x23D2F0, 0x23C218; no random numbers), the kinds 5..15 and the
+/// slot's owner check (0x466448) are not ported.
 pub fn effects(f: &mut Fight) {
     f.x081e = 0;
     for p in 0..2 {
@@ -409,7 +411,15 @@ pub fn effects(f: &mut Fight) {
 fn slot(f: &mut Fight, p: usize) {
     let i = usize::from(f.sides[p].b61);
     let Some(&e) = f.effects.get(i) else { return };
-    if !(1..=2).contains(&e.on) || !(1..=4).contains(&e.kind) {
+    if !(1..=2).contains(&e.on) {
+        return;
+    }
+    f.effects[i].on = 1;
+    if e.kind == 0x10 {
+        sixteen(f, i);
+        return;
+    }
+    if !(1..=4).contains(&e.kind) {
         return;
     }
     if e.start == 1 {
@@ -433,6 +443,68 @@ fn slot(f: &mut Fight, p: usize) {
     e.on = 1;
     if f.e452 == 0 {
         parts(e);
+    }
+}
+
+/// 0x23DC88: kind 0x10 (stages 1 / 0x13 only, else off): at the start a random number and the 16 particles waiting
+/// 2 frames apart; then (but paused) each, done waiting (+2), steps: 0 (two random numbers) on, 1 for 10 frames, 2 for
+/// a random 0..3 + 0x32 - 2k, 3 for 0x14, then off; the slot off after 0x83 frames.
+/// shortcut: the particles' places, sizes and draws are not kept.
+fn sixteen(f: &mut Fight, i: usize) {
+    if !matches!(f.e2e0, 1 | 0x13) {
+        (f.effects[i].on, f.effects[i].start) = (0, 0);
+        return;
+    }
+    let pause = f.e452 != 0;
+    if f.effects[i].start == 1 {
+        (f.effects[i].frames, f.effects[i].start) = (0, 2);
+        f.rand();
+        for (k, q) in f.effects[i].parts.iter_mut().enumerate() {
+            (q[0], q[2], q[3]) = (0, 2 * k as u8, 0);
+        }
+    } else if !pause {
+        for k in 0..16 {
+            let mut q = f.effects[i].parts[k];
+            if q[2] as i8 > 0 {
+                q[2] -= 1;
+            } else {
+                match q[3] as i8 {
+                    0 => {
+                        f.rng_f();
+                        f.rand();
+                        q = [1, 0, q[2], 1];
+                    }
+                    1 => {
+                        q[1] = q[1].wrapping_add(1);
+                        if q[1] as i8 >= 10 {
+                            let r = f.rand() % 4;
+                            (q[1], q[3]) = ((r as u8).wrapping_sub(2 * k as u8).wrapping_add(0x32), 2);
+                        }
+                    }
+                    2 => {
+                        q[1] = q[1].wrapping_sub(1);
+                        if q[1] as i8 <= 0 {
+                            (q[1], q[3]) = (0x14, 3);
+                        }
+                    }
+                    3 => {
+                        q[1] = q[1].wrapping_sub(1);
+                        if q[1] == 0 {
+                            (q[0], q[3]) = (0, 0xFF);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            f.effects[i].parts[k] = q;
+        }
+    }
+    if !pause {
+        let e = &mut f.effects[i];
+        e.frames = e.frames.wrapping_add(1);
+        if e.frames as i16 >= 0x83 {
+            (e.on, e.start) = (0, 0);
+        }
     }
 }
 
