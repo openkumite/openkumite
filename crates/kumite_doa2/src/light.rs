@@ -242,7 +242,7 @@ impl Director {
 }
 
 /// The stage task's records for the frame of `f`: its stage's 3 lights, stage 9's light 0 by its clock.
-fn records(t: &Tables, f: &Fight) -> [Record; 3] {
+pub fn records(t: &Tables, f: &Fight) -> [Record; 3] {
     let mut rec = t.stages.get(usize::from(f.e2e0)).copied().unwrap_or_default();
     // (stage 9's task 0x325578: its light 0 by the clock, 0x32A4F8; not in a demo [64EF60])
     if f.e2e0 == 9 && f.ef60 == 0 {

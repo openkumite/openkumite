@@ -208,6 +208,10 @@ pub struct Bout {
     /// the fighters' lights' task (kumite_doa2::light) and the stage's and the fighters' lights after the last frame
     light: kumite_doa2::light::Director,
     lights: Option<[kumite_doa2::light::Lights; 2]>,
+    /// the costumes' shadow chunks, [652D94] (the shadows' level) and the last frame's way and darkness (kumite_doa2::shadow)
+    shadows: [crate::doa2front::Shadows; 2],
+    shadow_level: u16,
+    shade: Option<([f32; 4], u8)>,
     pub names: [&'static str; 2],
     sounds: Option<Sounds>,
     /// [64E4F1] / [64E4F3] the frame before (the announcer speaks on a change)
@@ -251,6 +255,7 @@ impl Bout {
         let bodies = [crate::doa2front::body(r, &chars[0]), crate::doa2front::body(r, &chars[1])];
         let faces = [0, 1].map(|k| crate::doa2front::face_of(&setup.fighters[k], &bodies[k]));
         let cloths = [0, 1].map(|k| crate::doa2front::cloths_of(&setup.fighters[k], &bodies[k]));
+        let shadows = setup.fighters.each_ref().map(|f| crate::doa2front::shadows_of(f));
         (d[0].chest, d[1].chest) = (faces[0].0.chest, faces[1].0.chest);
         let scenery = crate::doa2front::stage(r, &Stage::load(&setup.stage)?, &kumite_doa2::stage::walls(&st["walls"]), number);
         let clock = f.x30e8;
@@ -269,6 +274,9 @@ impl Bout {
             chains,
             chains_on: false,
             cloths,
+            shadows,
+            shadow_level: 0xFF,
+            shade: None,
             bodies,
             faces,
             faces_shown: [None; 2],
@@ -296,6 +304,7 @@ impl Bout {
         (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, &self.grounds, pads, Some(&mut self.hud));
         self.lights = self.c.light.as_ref().map(|t| [kumite_doa2::light::stage(t, &self.f), self.light.frame(t, &self.f)]);
+        self.shade = self.c.light.as_ref().and_then(|t| kumite_doa2::shadow::light(&self.f, &kumite_doa2::light::records(t, &self.f)[1], &mut self.shadow_level));
         // (the ground the fight is on after the frame, as kumite_doa2::frame takes it)
         let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
@@ -374,6 +383,7 @@ impl Bout {
         // (the GS modulates, fogs and blends the VU1's byte colours: the frame's bytes)
         camera.gamma = true;
         camera.clip = Some(kumite_doa2::stage::CLIP);
+        camera.strips_depth = true;
         camera.light = self.lights.as_ref().map(|l| crate::doa2front::fighter_light(&l[0]));
         if let Some([stage, own]) = &self.lights {
             for b in &self.bodies {
@@ -400,6 +410,15 @@ impl Bout {
             _ => {}
         }
         let statics = self.scenery.shown(r, cam.e480);
+        // 0x23ECB0: the drawn sides' shadows (shortcut: [64F2C0 + p] / [64F2C8 + 4p], a side faded under 0.1, not ported)
+        let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
+        let chunks = self.shade.map_or_else(Vec::new, |(way, d)| {
+            (0..2)
+                .filter(|&p| self.f.sides[p].b53 != 0)
+                .flat_map(|p| kumite_doa2::shadow::places(&self.f.sides[p].sk.bones, way, g, self.f.e2e0).map(|at| crate::doa2front::shadow_chunks(&self.shadows[p], &at, d)).unwrap_or_default())
+                .collect()
+        });
+        r.set_doa2_shadows(chunks);
         // both fighters' opaque parts before any blended one
         let on = |p: &usize| self.f.sides[*p].b53 != 0;
         let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().enumerate().filter(|(p, _)| on(p)).flat_map(|(_, b)| b).collect();
