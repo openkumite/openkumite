@@ -63,8 +63,8 @@ pub fn needed(part: Part, input: &Path) -> u64 {
         Part::T4 => 4_000_000_000,
         // (2.5 GB: the movies 1.0 GB, music and sounds 0.75 GB, the fighters 0.33 GB, the stages 0.2 GB and the rest)
         Part::Vf4 => 2_700_000_000,
-        // (converted outside the game)
-        Part::Doa2 => 0,
+        // (0.7 GB: the fighters, stages, sounds and music; and while it converts, the disc's files it reads, ~0.8 GB)
+        Part::Doa2 => 1_500_000_000,
     };
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (the arcade ROM set's .zip is read as it is)
