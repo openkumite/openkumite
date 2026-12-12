@@ -265,7 +265,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1431,6 +1431,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "ee"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_doa2_converter?rev=ec654389385273cac99b9191f498f732937c7c61#ec654389385273cac99b9191f498f732937c7c61"
+
+[[package]]
 name = "egui"
 version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1653,7 +1658,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2321,6 +2326,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2663,7 +2674,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link 0.2.1",
 ]
 
@@ -2748,7 +2759,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kumite_assets"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -2760,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_convert_web"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "kumite_packs",
@@ -2778,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_doa2"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "kumite_fs",
@@ -2787,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_fs"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -2796,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_game"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -2815,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_net"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "bincode",
  "ggrs",
@@ -2826,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_packs"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "kumite_doa2",
@@ -2843,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_render"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2858,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_sim"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -2871,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_vf4"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -3310,18 +3321,6 @@ name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
@@ -3914,6 +3913,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_doa2_converter"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_doa2_converter?rev=ec654389385273cac99b9191f498f732937c7c61#ec654389385273cac99b9191f498f732937c7c61"
+dependencies = [
+ "anyhow",
+ "ee",
+ "hound",
+ "ok_converter_common",
+ "png",
+ "rayon",
+ "serde",
+ "serde_json",
+ "walkdir 3.1.0",
+ "zip",
+]
+
+[[package]]
 name = "ok_hl_cs_converter"
 version = "0.1.0"
 source = "git+https://github.com/openkumite/ok_hl_cs_converter?branch=main#ad60134479d6ef743a348109052b51f0f5fd6242"
@@ -4033,7 +4049,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openkumite"
-version = "0.7.7"
+version = "0.8.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -4076,6 +4092,7 @@ dependencies = [
  "objc2-game-controller",
  "objc2-video-toolbox",
  "ok_converter_common",
+ "ok_doa2_converter",
  "ok_hl_cs_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",
@@ -4133,7 +4150,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4976,7 +4993,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6218,6 +6235,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "walkdir"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6897e18abc193f58aec41069822e567ed64bd0a906f9fcf8165cc6e64c0f4ed7"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6848,7 +6877,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7419,9 +7448,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.6.0"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80cc68510ea7553c30a69c732de5278e94183f68765af6c642dbccefd6ec777e"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "bzip2",
  "constant_time_eq",
@@ -7433,11 +7462,12 @@ dependencies = [
  "libc",
  "lzma-rust2 0.25.0",
  "memchr",
- "nix 0.32.0",
+ "nix 0.31.3",
  "ppmd-rust",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
+ "zopfli",
 ]
 
 [[package]]
@@ -7451,6 +7481,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zrip"

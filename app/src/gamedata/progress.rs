@@ -171,7 +171,16 @@ impl Progress {
                     self.doing = l.trim_start_matches("[vf4] ").to_string();
                 }
             }
-            Kind::Convert(Part::Doa2) | Kind::Install | Kind::Remove => {}
+            Kind::Convert(Part::Doa2) => {
+                // (its 8 lines: the disc, its files, the fighters, the stages, the fight data, the sounds, the HUD, the fingerprint)
+                if l.starts_with("[doa2] ") {
+                    self.count += 1;
+                    let at = (self.count as f32 / 8.0).min(1.0) * 0.97;
+                    self.mark(at, (at + 0.05).min(0.99), t);
+                    self.doing = l.trim_start_matches("[doa2] ").to_string();
+                }
+            }
+            Kind::Install | Kind::Remove => {}
         }
     }
 

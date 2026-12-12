@@ -29,8 +29,7 @@ The converters are separate crates the game links, each in its own repository:
 - [ok_tekken_tag_converter](https://github.com/openkumite/ok_tekken_tag_converter): Tekken Tag Tournament
 - [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter): Tekken 4
 - [ok_vf4_converter](https://github.com/openkumite/ok_vf4_converter): Virtua Fighter 4 Evolution
-- [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter): Dead or Alive 2 Hardcore (run on its own:
-  `doa2conv pack`, not from the Game data screen yet)
+- [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter): Dead or Alive 2 Hardcore
 - [ok_converter_common](https://github.com/openkumite/ok_converter_common): what they share (disc images, archives)
 
 ## Repository layout
@@ -72,7 +71,7 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
 | Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game) |
-| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its pack, made by ok_doa2_converter | a game of its own, in **alpha**, on the desktop (listed only once installed) |
+| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its disc image | a game of its own, in **alpha**, on the desktop (needed only as the main game) |
 
 The screen's MAIN GAME row always opens a game selector, including before any conversion. Choose a converted game
 to launch it, or an unconverted game to choose its disc. Virtua Fighter 4 Evolution needs only its own disc and pack;
@@ -103,8 +102,8 @@ are unfinished. Stage effects, facial gaze and some camera/lighting behavior sti
 See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.
 
 Dead or Alive 2 Hardcore is an **alpha** too: DEAD OR ALIVE 2 HARDCORE (ALPHA) on the Game data screen. The Game data
-screen does not convert it: make its pack with [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter)
-(`doa2conv pack <disc image> <game data>/packs/doa2`), and the screen lists it. It runs its own rules, hand-ported from
+screen converts its disc on the desktop ([ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter); its
+`doa2conv pack <disc image> <game data>/packs/doa2` makes the same pack). It runs its own rules, hand-ported from
 the game's code (`crates/kumite_doa2`) and checked frame by frame against it, on the desktop: a select of all 14
 fighters with every costume and the VERSUS arenas, then PLAY (P2 the game's CPU), VERSUS or WATCH; rounds, K.O., replay,
 the game's HUD, its move sounds, voices and VS music, 16:9. `--vs`, `--stage`, `--frames`, `--hash-log` and `--video`
