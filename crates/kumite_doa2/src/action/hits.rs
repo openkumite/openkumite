@@ -762,9 +762,12 @@ impl Ac<'_> {
         let q = p ^ 1;
         self.me(q).fbe0 = 0;
         let (me, foe) = (self.s(p), self.s(q));
-        let found = self.c.hits.wall_throws.iter().position(|&(chr, a, _, far, place, _)| {
-            chr == me.chr && a == me.action && (far == 0.0 || dist <= far) && (place == 0.0 || foe.fc40 == 0 && Self::wall_holds(foe.fc28, self.f.e2e0))
-        });
+        let found = self
+            .c
+            .hits
+            .wall_throws
+            .iter()
+            .position(|&(chr, a, _, far, place, _)| chr == me.chr && a == me.action && (far == 0.0 || dist <= far) && (place == 0.0 || foe.fc40 == 0 && Self::wall_holds(foe.fc28, self.f.e2e0)));
         let Some(i) = found else {
             self.me(q).fc10 = 0;
             return;

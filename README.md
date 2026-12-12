@@ -14,6 +14,7 @@ of the game, into standard formats: glTF 2.0, PNG, JSON, WAV/FLAC and AVI.
 | Tekken Tag Tournament | **beta** | PlayStation 2, USA v2.00 (SLUS-20001) |
 | Tekken 4 | **beta** | PlayStation 2, Europe (SCES-50878) |
 | Virtua Fighter 4 Evolution | **alpha** | PlayStation 2, USA (SLUS-20616) |
+| Dead or Alive 2 Hardcore | **alpha** | PlayStation 2, USA (SLUS-20071) |
 
 Tekken 3 can also take Tekken 2's fighters (PlayStation, USA v1.1), Counter-Strike's levels (Half-Life) and the
 arcade game's stages (MAME's `tekken3.zip`). Each game is converted on the **Game data** screen (see [Assets](#assets)):
@@ -28,6 +29,8 @@ The converters are separate crates the game links, each in its own repository:
 - [ok_tekken_tag_converter](https://github.com/openkumite/ok_tekken_tag_converter): Tekken Tag Tournament
 - [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter): Tekken 4
 - [ok_vf4_converter](https://github.com/openkumite/ok_vf4_converter): Virtua Fighter 4 Evolution
+- [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter): Dead or Alive 2 Hardcore (run on its own:
+  `doa2conv pack`, not from the Game data screen yet)
 - [ok_converter_common](https://github.com/openkumite/ok_converter_common): what they share (disc images, archives)
 
 ## Repository layout
@@ -38,6 +41,7 @@ The converters are separate crates the game links, each in its own repository:
 | `crates/kumite_sim/` | Deterministic 60 Hz fight simulation driven only by the converted JSON game data (no renderer) |
 | `crates/kumite_game/` | Game layer tying the assets to the simulation (bouts, tag, Force mode, effects, sound); no GPU, so fights run headless |
 | `crates/kumite_vf4/` | Virtua Fighter 4 Evolution's own deterministic 60 Hz fight rules, from its converted move data |
+| `crates/kumite_doa2/` | Dead or Alive 2 Hardcore's own deterministic 60 Hz fight rules, hand-ported from the game's code |
 | `crates/kumite_assets/` | Loads the converted assets: skinned glTF characters, stages, JSON game data, AVI movies |
 | `crates/kumite_render/` | wgpu renderer: skinned characters, stage geometry and backdrop, debug lines |
 | `crates/kumite_fs/` | File reads: the disk natively, the page's web server in a browser |
@@ -68,13 +72,15 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters; not yet in the browser) |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS). In the browser only the arenas for now |
 | Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game) |
+| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its pack, made by ok_doa2_converter | a game of its own, in **alpha**, on the desktop (listed only once installed) |
 
 The screen's MAIN GAME row always opens a game selector, including before any conversion. Choose a converted game
 to launch it, or an unconverted game to choose its disc. Virtua Fighter 4 Evolution needs only its own disc and pack;
 neither Tekken 3 nor Tekken Tag Tournament is required. Its title and main menu have a Game data button to return to
 the selector. The choice is kept as `openkumite_game` beside the save (absent means Tekken 3).
 Each keeps its own records: Tekken Tag Tournament's in `openkumite_save_ttt.json`, Tekken 4's in
-`openkumite_save_t4.json`, Virtua Fighter 4's in `openkumite_save_vf4.json`.
+`openkumite_save_t4.json`, Virtua Fighter 4's in `openkumite_save_vf4.json`, Dead or Alive 2's in
+`openkumite_save_doa2.json`.
 
 Tekken Tag Tournament and Tekken 4 are **betas**: the Game data screen names them TEKKEN TAG TOURNAMENT (BETA) and
 TEKKEN 4 (BETA), and their title and main menu (MODE SELECT) carry a BETA mark; fights, replays and videos do not.
@@ -95,6 +101,15 @@ on-screen pad. `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--train
 It remains **alpha**: Quest, other training activities, original replay behavior and full audiovisual parity
 are unfinished. Stage effects, facial gaze and some camera/lighting behavior still differ from the PS2 game.
 See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.
+
+Dead or Alive 2 Hardcore is an **alpha** too: DEAD OR ALIVE 2 HARDCORE (ALPHA) on the Game data screen. The Game data
+screen does not convert it: make its pack with [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter)
+(`doa2conv pack <disc image> <game data>/packs/doa2`), and the screen lists it. It runs its own rules, hand-ported from
+the game's code (`crates/kumite_doa2`) and checked frame by frame against it, on the desktop: a select of all 14
+fighters with every costume and the VERSUS arenas, then PLAY (P2 the game's CPU), VERSUS or WATCH; rounds, K.O., replay,
+the game's HUD, its move sounds, voices and VS music, 16:9. `--vs`, `--stage`, `--frames`, `--hash-log` and `--video`
+run it headless. Not there yet: the browser and Android, the game's menus and modes (story, tag battle, survival,
+training), online play, stage and danger-zone sounds, and parts of the CPU, stage drawing and lighting.
 
 With the arcade stages converted, OPTION, GRAPHICS, STAGES chooses ARCADE or PLAYSTATION (`--stages arcade|ps`). They
 only change what is drawn: the fingerprint, online play and replays are the same with them or without. Each has the
@@ -131,6 +146,7 @@ packs/t3arcade/                            the arcade stages (read as they are: 
 packs/ttt/                                 Tekken Tag Tournament (a game of its own: its `assets/` its game data)
 packs/t4/                                  Tekken 4 (a game of its own over Tekken Tag's data; its arenas for Tekken Tag)
 packs/vf4/                                 Virtua Fighter 4 Evolution (a game of its own: its `assets/` its game data)
+packs/doa2/                                Dead or Alive 2 Hardcore (a game of its own, from ok_doa2_converter)
 extras/                                    the packs installed: what they add to or change in Tekken 3's
 ```
 
