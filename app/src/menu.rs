@@ -1899,7 +1899,12 @@ impl Screen {
             Screen::Results(r) => r.draw(&painter, &v, art, roster),
             Screen::ForceResults(r) => r.draw(&painter, &v, art, roster),
             Screen::Records(r) => r.draw(&painter, &v, art, roster),
-            Screen::Movie(m, _) => m.draw(ctx, &painter, v.rect),
+            // (the whole window: a movie shown across it)
+            Screen::Movie(m, _) => {
+                let mut p = painter.clone();
+                p.set_clip_rect(window);
+                m.draw(ctx, &p, v.rect)
+            }
             Screen::Theater(t) => t.draw(&painter, &v, art),
             Screen::StaffRoll(r) => r.draw(&painter, &v, art),
         }
@@ -2134,7 +2139,7 @@ impl GraphicsMenu {
             ("SHADOWS", Some(if g.enhance.soft_shadows { "SOFT" } else { "ORIGINAL" }.to_string())),
             ("GLOW", Some(if g.enhance.glow { "ON" } else { "OFF" }.to_string())),
             ("MOTION", Some(if g.enhance.smooth_motion { "SMOOTH" } else { "ORIGINAL" }.to_string())),
-            ("HUD", Some(if g.enhance.wide_hud { "WIDE" } else { "4:3" }.to_string())),
+            ("SCREEN", Some(if g.enhance.wide_hud { "WIDE" } else { "4:3" }.to_string())),
             ("RECOMMENDED", None),
             ("DEFAULT", None),
             ("EXIT", None),

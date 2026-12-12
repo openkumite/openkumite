@@ -125,7 +125,7 @@ fn our_stage9_flash_fog_is_the_games() {
 /// (little-endian hex)].
 #[test]
 fn our_stage9_light_is_the_games() {
-    let root = std::env::var("OPENKUMITE_ASSETS").unwrap_or_else(|_| "assets".into());
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
     let t = Tables::from_json(&common["light"]).unwrap();
     let fx: Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/light_s9.json")).unwrap()).unwrap();

@@ -2551,6 +2551,8 @@ impl Renderer {
                     stats.draw_calls += 1;
                 }
             }
+            // shortcut: the shadows before the fighters, though the GS draws them after (M12): ours would darken a fighter
+            // lying in a slab (M12 s38_5's Hayabusa), the PS2's doesn't; upgrade: find why
             if let (Some(pipelines), Some((buf, ranges))) = (&pipes.doa2_shadow, &doa2_shadow_buf) {
                 pass.set_stencil_reference(1);
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -2572,6 +2574,18 @@ impl Renderer {
             }
             draw_skinned(&mut pass, &front, &mut stats);
             draw_strips(&mut pass, &t4_strips, &mut stats);
+            // Dead or Alive 2's stage's listed batches (0x250008's 0x2AA4F0) after the fighters and the shadows, in the
+            // statics' order: stage 38's water no longer takes the shadows (they fall on the pit's floor, outside their slab)
+            for m in statics.iter().filter(|m| m.in_order && m.late && m.blend <= 3) {
+                let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += m.count / 3;
+            }
             // Water composites after the bodies: submerged limbs come from
             // the underwater capture, above-water geometry keeps its depth.
             for (blend, target, pipeline) in [(17, &self.refraction, &pipes.refraction), (18, &self.reflection, &pipes.reflection)] {
