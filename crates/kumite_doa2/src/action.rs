@@ -1238,7 +1238,7 @@ fn reset(f: &mut Fight) {
         (s.fd00, s.fcf0) = (NONE, 0);
     }
     (f.fbea, f.x2eb2, f.e312, f.fbba, f.fbca, f.e51, f.fca2, f.fc80) = (-1, 0, 0, 0, -1, [0; 6], 0, 0);
-    (f.fd04, f.fd05, f.fd06) = (0, 0, 0);
+    (f.fd04, f.fd05, f.fd06, f.x740) = (0, 0, 0, [0.0; 3]);
 }
 
 /// 0x2A1930 (the motion task's after the push): per player on the ground its height at its place (0x2A02F0), not
@@ -1268,10 +1268,11 @@ pub fn ground_heights(f: &mut Fight, g: &crate::ground::Ground) {
 }
 
 /// 0x29D6D8: the physics reset: [64E314] 1.0, per player (0x29D500) its walk records 0x532640, its speeds, places,
-/// flights and slides 0. shortcut: the fields commands::Side does not hold are left out.
+/// flights, slides and landing places (0x531C00) 0. shortcut: the fields commands::Side does not hold are left out.
 pub fn reset_physics(f: &mut Fight) {
     f.e314 = 1.0;
     for s in &mut f.sides {
+        s.x1c00 = [0.0; 3];
         (s.moved, s.f4f0, s.vel, s.f468, s.f490, s.x2e28, s.f4d8, s.f4e0, s.f4e8, s.f4f8) = ([0.0; 2], 0x532640, [0.0; 3], 0, 0.0, 0, 0, 0.0, 0, 0);
         (s.kept, s.flown, s.place) = ([0.0; 3], [0.0; 3], [[0.0; 3]; 2]);
     }

@@ -629,10 +629,20 @@ fn place(s: &mut crate::commands::Side, g: &Ground, at: [f32; 2], way: u32, d: f
 
 /// 0x26AB50: a round's places: the loser at 2/3 of its place, facing the winner [64E4E4] (0x28D210) that is put 2
 /// away from it (on the ground, 0x305668), both facing each other; then the sides' reset (0x26AA40: health
-/// [64E4E8], +0x10 1.0, +0x53 1, +0x62 0xFF, the rest 0) and [64E350] the health. shortcut: a double down ([64E4E4]
-/// 2), stage kind 5 (0x26ABF0..) and the places in a wall (0x307D18 below 0) are not ported; kinds 0x15 / 0x1F keep
-/// the place
+/// [64E4E8], +0x10 1.0, +0x53 1, +0x62 0xFF, the rest 0) and [64E350] the health. A place in a wall (0x307D18 below
+/// 0) is put out of it; the winner's put the loser 2 away from it instead. shortcut: a double down ([64E4E4] 2) and
+/// stage kind 5 (0x26ABF0..) are not ported; kinds 0x15 / 0x1F keep the place
 fn places(f: &mut Fight, g: &Ground) {
+    // 0x307D18 below 0: out of the wall, along its side
+    let out = |pos: &mut [f32; 3]| {
+        let w = g.nearest(pos[0], pos[2], 3);
+        let a = (w.angle as i32 - 0x4000) & 0xFFFF;
+        if w.dist < 0.0 {
+            pos[0] -= w.dist * crate::vmath::cos16(a);
+            pos[2] += w.dist * crate::vmath::sin16(a);
+        }
+        w.dist < 0.0
+    };
     if f.e4e4 < 2 {
         let (w, l) = (usize::from(f.e4e4), usize::from(f.e4e4) ^ 1);
         let way = |f: &Fight| crate::vmath::atan2(-(f.sides[w].pos[2] - f.sides[l].pos[2]), f.sides[w].pos[0] - f.sides[l].pos[0]);
@@ -641,6 +651,7 @@ fn places(f: &mut Fight, g: &Ground) {
             let p = &mut f.sides[l].pos;
             (p[0], p[2]) = ((p[0] / 3.0) + (p[0] / 3.0), (p[2] / 3.0) + (p[2] / 3.0));
         }
+        out(&mut f.sides[l].pos);
         let back = (a + 0x8000) & 0xFFFF;
         let lp = f.sides[l].pos;
         f.sides[l].pos[1] = g.height(lp[0], lp[2]);
@@ -648,10 +659,20 @@ fn places(f: &mut Fight, g: &Ground) {
         let (x, z) = (lp[0] + (0.0 - 2.0 * crate::vmath::cos16(back as i32)), lp[2] + 2.0 * crate::vmath::sin16(back as i32));
         let s = &mut f.sides[w];
         (s.pos[0], s.pos[2], s.b1c, s.b14) = (x, z, back, back);
-        s.pos[1] = g.height(x, z);
+        let walled = out(&mut s.pos);
+        s.pos[1] = g.height(s.pos[0], s.pos[2]);
         let a = u32::from(way(f));
         f.sides[l].b14 = a;
         f.sides[w].b14 = (a + 0x8000) & 0xFFFF;
+        if walled {
+            let wp = f.sides[w].pos;
+            let (x, z) = (wp[0] + (0.0 - 2.0 * crate::vmath::cos16(a as i32)), wp[2] + 2.0 * crate::vmath::sin16(a as i32));
+            let s = &mut f.sides[l];
+            (s.pos, s.b1c, s.b14) = ([x, g.height(x, z), z], a, a);
+            let a = u32::from(way(f));
+            f.sides[l].b14 = a;
+            f.sides[w].b14 = (a + 0x8000) & 0xFFFF;
+        }
     }
     reset_sides(f);
 }
