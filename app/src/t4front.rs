@@ -5813,6 +5813,40 @@ mod tests {
     }
 
     #[test]
+    fn extra_fighters_are_the_selects_second_page() {
+        let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };
+        let mut f = Front::load(&Path::new(&pack).join("assets"), Some(&Progress::default())).expect("the pack's front end");
+        f.boot = BOOT;
+        f.extras = (0..3).map(|i| ExtraFighter { record: 573 + i, name: String::new(), face: String::new(), portrait: String::new() }).collect();
+        let right = Pad { right: true, ..Pad::default() };
+        let press = |f: &mut Front, p: Pad| {
+            f.step([p, Pad::default()], false);
+            f.step([Pad::default(); 2], false);
+        };
+        let cell = |f: &Front| if let Screen::Select { sides, .. } = &f.screen { sides[0].cell } else { usize::MAX };
+        // (off: right of the last column wraps on its page; on: the extras' page, its empty cells passed over)
+        f.select(Mode::Vs, [11, 10]);
+        (0..40).for_each(|_| f.step([Pad::default(); 2], false));
+        press(&mut f, right);
+        assert_eq!(cell(&f), 8);
+        f.progress.options.extra_fighters = true;
+        f.select(Mode::Vs, [3, 10]);
+        (0..40).for_each(|_| f.step([Pad::default(); 2], false));
+        press(&mut f, right);
+        assert_eq!(cell(&f), 20);
+        press(&mut f, right);
+        press(&mut f, right);
+        press(&mut f, right);
+        assert_eq!(cell(&f), 0, "past the extras' last: back to the first page");
+        // (picked: its fighter Tekken Tag Tournament's record, held cells kept only while the page is there)
+        f.select(Mode::Vs, [22, 10]);
+        assert_eq!(cell(&f), 22);
+        assert_eq!(roster_of(&f.fighters, f.open, 22, 0), EXTRA_ROSTER + 2);
+        f.select(Mode::Arcade, [22, 10]);
+        assert_eq!(cell(&f), 9);
+    }
+
+    #[test]
     fn tag_brawl_setup_plays_vs_selects_music() {
         // (VS select's music, SELECT 1P: TAG BRAWL's setup and its setup again after a match play the same)
         let Some(pack) = std::env::var_os("OK_T4_PACK") else { return eprintln!("skipped: OK_T4_PACK unset") };

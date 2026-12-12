@@ -7,8 +7,8 @@ use super::*;
 use kumite_sim::crossover::{contacts, View};
 
 /// TTT's fighters in Tekken 4's units: the median, over the 14 fighters both games have, of T4's standing head-to-ankle
-/// span over TTT's (TTT 0.974 of T4; TTT's stand at their profile heights, docs/crossover.md "Fighter size").
-pub const TTT_SCALE: f32 = 1.0264;
+/// span over TTT's (TTT 0.972 of T4; TTT's stand at their profile heights, docs/crossover.md "Fighter size").
+pub const TTT_SCALE: f32 = 1.0293;
 
 /// A fighter id from this on is Tekken Tag Tournament's model record `id - TTT` (the select's [`T4Fight::load`]).
 pub const TTT: usize = 10_000;
@@ -50,7 +50,7 @@ impl T4Fight {
             let Some(x) = x.as_mut() else { continue };
             match (sides[k], &x.cpu, &x.ai) {
                 (true, None, Some(data)) => {
-                    let ai = kumite_sim::ai::Ai::new(level.difficulty.min(3) as usize, 10, k);
+                    let ai = kumite_sim::ai::Ai::new(level.difficulty.min(3), 10, k);
                     x.cpu = Some((ai, data.rng(0x5EED ^ k as u32, x.game.fight.frame as u32), true));
                 }
                 (false, Some(_), _) => x.cpu = None,
@@ -153,9 +153,9 @@ impl T4Fight {
         fight.extra_step([&self.lists[0], &self.lists[1]], native, pads, [&local[0], &local[1]], axis);
         self.fight = fight;
         // the two kept apart by their bodies (half the overlap a frame as T4's push-out, 0.72 m between the roots at least)
-        for k in 0..2 {
+        for (k, s) in seen.iter_mut().enumerate() {
             if !self.is_extra(k) {
-                seen[k] = self.view(k);
+                *s = self.view(k);
             }
         }
         let d = (seen[1].position - seen[0].position).with_y(0.0);
@@ -350,6 +350,7 @@ mod tests {
             .collect();
         assert_eq!(r.len(), pairs.len());
         r.sort_by(f32::total_cmp);
-        assert!((r[r.len() / 2] - TTT_SCALE).abs() < 0.001, "{r:?}");
+        let median = (r[r.len() / 2 - 1] + r[r.len() / 2]) / 2.0;
+        assert!((median - TTT_SCALE).abs() < 0.001, "{median} of {r:?}");
     }
 }

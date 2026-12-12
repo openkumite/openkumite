@@ -8336,7 +8336,17 @@ impl App {
                     let f = &r.fight;
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
                     let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
-                    let mut h = hud::T4Hud { health: [0, 1].map(|k| f.fight.p[k].health.max(0)), max: f.max_health, clock: f.clock, wins, rounds, practice: f.practice, brawl: None, force: None, names: r.names.clone() };
+                    let mut h = hud::T4Hud {
+                        health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
+                        max: f.max_health,
+                        clock: f.clock,
+                        wins,
+                        rounds,
+                        practice: f.practice,
+                        brawl: None,
+                        force: None,
+                        names: r.names.clone(),
+                    };
                     if let Some(fo) = &f.force {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
                         // (under STAGE n CLEAR the score and the clock as its bonuses count)
