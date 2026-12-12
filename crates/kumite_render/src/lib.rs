@@ -422,6 +422,8 @@ struct Pipes {
     doa2_shadow: Option<[wgpu::RenderPipeline; 3]>,
     /// [`Camera::strips_depth`]: a strip's depth only.
     strips_depth: wgpu::RenderPipeline,
+    /// [`StaticMesh::in_order`]: the stage's added, multiplying and blended strips (vs_static) writing depth.
+    strips_in_order: Vec<wgpu::RenderPipeline>,
     particle_alpha: wgpu::RenderPipeline,
     particle_add: wgpu::RenderPipeline,
     soft_alpha: wgpu::RenderPipeline,
@@ -573,6 +575,10 @@ pub struct StaticMesh {
     flat: bool,
     /// Its points' lowest and highest corners: the floor shadow skips a mesh wholly off the shadow picture.
     bounds: [Vec3; 2],
+    /// A Dead or Alive 2 draw code's part (blend 0..3): drawn after the stage's other opaque meshes in the statics'
+    /// order, a blended one writing depth too (ZBUF ZMSK 0 for the whole stage): it hides what the code draws behind it
+    /// later (stage 44's water the pit's parts under it).
+    in_order: bool,
 }
 
 /// The points' lowest and highest corners.
@@ -622,6 +628,11 @@ impl StaticMesh {
     /// A Tekken 4 arena's mesh (`t4`).
     pub fn t4(self, t4: bool) -> Self {
         Self { t4, ..self }
+    }
+
+    /// The mesh drawn in the statics' order (`in_order`).
+    pub fn in_order(self) -> Self {
+        Self { in_order: true, ..self }
     }
 
     /// The mesh drawn after the stage's strips (`late`).
@@ -1181,6 +1192,9 @@ impl Renderer {
             let shade = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
             // the strips lie on the faces they light or shade (Hwoarang's floor: its stone added over the same quads), so
             // they pass where the depth is equal
+            let strips_in_order = [("fs_stage_add", add), ("fs_stage_shade", shade), ("fs_stage_blend", wgpu::BlendState::ALPHA_BLENDING.color)]
+                .map(|(fs, c)| make("stage strips in order", &static_layout, "vs_static", fs, &static_vb, true, LessEqual, tri, Some(wgpu::BlendState { color: c, alpha: keep })))
+                .into();
             let stage_blends = ["vs_static", "vs_sky"]
                 .into_iter()
                 .flat_map(|vs| {
@@ -1264,6 +1278,7 @@ impl Renderer {
                 line_pipeline,
                 doa2_shadow,
                 strips_depth,
+                strips_in_order,
                 particle_alpha,
                 particle_add,
                 soft_alpha,
@@ -1898,6 +1913,7 @@ impl Renderer {
             t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
+            in_order: false,
         }
     }
 
@@ -1935,6 +1951,7 @@ impl Renderer {
             t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
+            in_order: false,
         }
     }
 
@@ -2327,7 +2344,7 @@ impl Renderer {
                 let full = if std::ptr::eq(pipeline, &pipes.static_pipeline) { &pipes.static_z_pipeline } else { pipeline };
                 for (blend, pipeline) in [(0, pipeline), (5, pipeline), (4, full), (12, &pipes.sky_depth_biased)] {
                     pass.set_pipeline(pipeline);
-                    for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first) {
+                    for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first && !m.in_order) {
                         let group = match (m.blend, &self.previous) {
                             (5, Some(p)) => &p.1,
                             (5, None) => continue,
@@ -2342,12 +2359,22 @@ impl Renderer {
                     }
                 }
             }
+            for m in statics.iter().filter(|m| m.in_order && m.blend <= 3 && !m.late && !m.first) {
+                let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += m.count / 3;
+            }
         }
         // the stage's added, multiplying and blended strips (Tekken Tag's), over the stage it lights, shades or fades
         // (the grass's blended texels after the floor's strips: the PS2 draws every cell's ground, its overlay and its
         // painted shadow (ALPHA 0x89) before any cell's grass)
         let statics_in_order = statics.iter().filter(|m| m.blend != 4).chain(statics.iter().filter(|m| m.blend == 4));
-        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4) && !m.late).collect();
+        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4) && !m.late && !m.in_order).collect();
         // (then the late meshes: opaque with the stage's depth, then their own strips)
         let late = sky.iter().filter(|m| m.late);
         let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
@@ -2504,7 +2531,7 @@ impl Renderer {
             }
             if cam.strips_depth {
                 pass.set_pipeline(&pipes.strips_depth);
-                for m in statics.iter().filter(|m| matches!(m.blend, 1..=3) && !m.late) {
+                for m in statics.iter().filter(|m| matches!(m.blend, 1..=3) && !m.late && !m.in_order) {
                     pass.set_bind_group(1, m.texture.group(smooth), &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
