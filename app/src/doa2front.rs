@@ -211,6 +211,29 @@ fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), cam: &mut Camera)
     Some(l)
 }
 
+/// 0x23E370 for a dump's line: both sides' shadow chunks by its bones (`ee_line`), the stage's light 1 as `light_of`
+/// has it and [652D94] eased from 0xFF.
+// shortcut: the level a fight settles at (60 frames' easing), not the dump's own ([652D94] is not in it); upgrade: dump it
+fn still_shadows(root: &Path, number: u8, (x30e8, yaw): (i32, i32), (eye, target): (Vec3, Vec3), line: &serde_json::Value, g: &kumite_doa2::ground::Ground, s: &[Shadows; 2]) -> Vec<Vec<kumite_render::LineVertex>> {
+    let t =
+        kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]));
+    let (Some(t), Some((bones, ..))) = (t, ee_line(line)) else { return Vec::new() };
+    let at = kumite_doa2::camera::Camera { e480: eye.to_array(), e490: target.to_array(), e46c: yaw, ..Default::default() };
+    let f = kumite_doa2::commands::Fight { e2e0: number, e4df: 1, x30e8, cam: at, ..Default::default() };
+    let mut level = 0xFF;
+    let mut shade = None;
+    for _ in 0..60 {
+        shade = kumite_doa2::shadow::light(&f, &kumite_doa2::light::records(&t, &f)[1], &mut level);
+    }
+    let Some((way, d)) = shade else { return Vec::new() };
+    (0..2)
+        .flat_map(|p| {
+            let game: Vec<Mat> = bones[p].iter().map(|m| Mat(std::array::from_fn(|r| std::array::from_fn(|i| m[4 * r + i])))).collect();
+            kumite_doa2::shadow::places(&game, way, g, number).map(|at| shadow_chunks(&s[p], &at, d)).unwrap_or_default()
+        })
+        .collect()
+}
+
 /// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
 /// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
 /// eye (`walls`: stage_data's, kumite_doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
@@ -452,6 +475,36 @@ fn pine_lights(spec: &str) -> Option<kumite_doa2::light::Lights> {
     Some(kumite_doa2::light::Lights { ambient: v3(0x180)?, lights: [light(0)?, light(1)?, light(2)?] })
 }
 
+/// A costume's shadow chunks: per place of its list's 0xFC the stored vertices and the triangles' corners.
+pub(crate) type Shadows = Vec<Option<(Vec<[f32; 3]>, Vec<u32>)>>;
+
+/// The costume's shadow chunks (`<id>.shadow.json` beside its glb; none in packs before them); a triangle with a corner
+/// past the vertices is left out.
+pub(crate) fn shadows_of(glb: &Path) -> Shadows {
+    let v: Option<serde_json::Value> = kumite_fs::read(&glb.with_extension("shadow.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let chunk = |c: &serde_json::Value| -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
+        let pos: Vec<f32> = c["pos"].as_array()?.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
+        let pos = pos.as_chunks::<3>().0.to_vec();
+        let tris: Vec<u32> = c["tris"].as_array()?.iter().map(|x| x.as_u64().and_then(|i| u32::try_from(i).ok()).unwrap_or(u32::MAX)).collect();
+        let tris = tris.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|&i| (i as usize) < pos.len())).flatten().copied().collect();
+        Some((pos, tris))
+    };
+    v.as_ref().and_then(|v| v.as_array()).map(|a| a.iter().map(chunk).collect()).unwrap_or_default()
+}
+
+/// 0x2A2410 for one side: its chunks at their places (kumite_doa2::shadow::places, rows as the game's), the frame's
+/// factor (d / 2) / 128 (ALPHA_1 FIX, the frame's bytes) in every vertex.
+pub(crate) fn shadow_chunks(s: &Shadows, places: &[(usize, kumite_doa2::vmath::Mat)], d: u8) -> Vec<Vec<kumite_render::LineVertex>> {
+    let k = f32::from(d >> 1) / 128.0;
+    places
+        .iter()
+        .filter_map(|(at, m)| {
+            let (pos, tris) = s.get(*at)?.as_ref()?;
+            Some(tris.iter().filter_map(|&i| pos.get(i as usize)).map(|&p| kumite_render::LineVertex { pos: m.point(p), color: [k, k, k, 1.0] }).collect())
+        })
+        .collect()
+}
+
 /// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
 /// ([64E313] 0: its first).
 pub(crate) fn chains_of(glb: &Path) -> kumite_doa2::chains::Chains {
@@ -522,6 +575,9 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let text = kumite_fs::read(Path::new(file))?;
         let line = k.parse().ok().and_then(|k: usize| text.split(|&b| b == b'\n').nth(k));
         let f: serde_json::Value = line.and_then(|l| serde_json::from_slice(l).ok()).unwrap_or_default();
+        let clock = arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw));
+        let shadows = setup.fighters.each_ref().map(|f| shadows_of(f));
+        r.set_doa2_shadows(still_shadows(root, number, clock, (eye, target), &f, &ground_of(root, &st)?, &shadows));
         for k in 0..2 {
             let mut m = [kumite_doa2::face::Morph::default(); 2];
             for (c, m) in m.iter_mut().enumerate() {
@@ -559,6 +615,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.background = Some([0, 0, 0]);
     cam.gamma = true;
     cam.clip = Some(kumite_doa2::stage::CLIP);
+    cam.strips_depth = true;
     let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), &mut cam);
     // (the fighters' lights from the dump when it has them: an intro's or a win's camera light is not the stage's)
     if let (Some(own), Some(stage)) = (arg(args, "--ee").and_then(|s| pine_lights(&s)), stage) {
