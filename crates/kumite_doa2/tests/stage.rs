@@ -5,7 +5,8 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{eighteen, five, fourteen, nine, nineteen, ten, thirty_seven, thirty_six, walls, Five, Intro, Nine, Nineteen, Ten, ThirtySeven, ThirtySix};
+use kumite_doa2::stage::twenty;
+use kumite_doa2::stage::{eighteen, five, fourteen, nine, nineteen, ten, thirty_seven, thirty_six, two, walls, Five, Intro, Nine, Nineteen, Ten, ThirtySeven, ThirtySix};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -79,6 +80,21 @@ fn our_stage_fourteen_is_the_games() {
     for f in fx.as_array().unwrap() {
         let ours = f["n"].as_array().unwrap().iter().flat_map(|n| fourteen(u32::try_from(n.as_u64().unwrap()).unwrap())).map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
         same_draws(ours, drawn(f), &format!("frame {}", f["frame"]));
+    }
+}
+
+/// Stage 20's moon (0x33B964) on two frames of a VERSUS fight there (doa2conv game --poke 1250:5c7714=a0014, doa2draw's
+/// s3/e20): the camera's pitch [64E468] and yaw [64E46C] the frame before left, and the game's matrix of chunk 58.
+#[test]
+fn our_stage_twenty_moon_is_the_games() {
+    let frames: [(i32, i32, [f32; 16]); 2] = [
+        (-0x40C, 0x5E1B, [0.67347, 0.0, 0.73921, 0.0, -0.0733, 0.99507, 0.06678, 0.0, -0.73557, -0.09916, 0.67016, 0.0, 80.0, 111.0, -400.0, 1.0]),
+        (0, 0x1871, [-0.8254, 0.0, 0.56455, 0.0, 0.0, 1.0, 0.0, 0.0, -0.56455, 0.0, -0.8254, 0.0, 80.0, 111.0, -400.0, 1.0]),
+    ];
+    for (pitch, yaw, want) in frames {
+        let c = kumite_doa2::camera::Camera { e468: pitch, e46c: yaw, ..Default::default() };
+        let ours = twenty(&c).into_iter().map(|(k, m)| (k, std::array::from_fn(|j| m.0[j / 4][j % 4]))).collect();
+        same_draws(ours, vec![(58, want)], &format!("pitch {pitch:#x} yaw {yaw:#x}"));
     }
 }
 
@@ -237,6 +253,38 @@ fn our_stage_nineteen_is_the_games() {
         assert_eq!(ours.iter().map(|d| u64::from(d.0)).collect::<Vec<_>>(), want.iter().map(|d| d[0].as_u64().unwrap()).collect::<Vec<_>>(), "frame {}", f["frame"]);
         for ((k, m, _), w) in ours.iter().zip(want) {
             assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - a(w, j + 1)).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
+        }
+    }
+}
+
+/// stage_two_vs.json: 26 frames on stage 2 (doa2conv game from boot, --poke 1250:5c7714=a0002: the select's backdrop
+/// with the camera's target above 3 m, then a VERSUS fight's walks, attacks, a jump) with 0x314F68's inputs ([64E468] ..
+/// [64E4A0], [64E4DF] as the frame before left them) and its draws in order: [chunk table number, the game's rows to 4
+/// places (190: and its alpha)]. The flares' alphas take the game's random numbers: not compared.
+#[test]
+fn our_stage_two_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_two_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 26);
+    let a = |v: &Value, i: usize| v[i].as_f64().unwrap() as f32;
+    for f in fx.as_array().unwrap() {
+        let i = |k: &str| f[k].as_i64().unwrap() as i32;
+        let c = kumite_doa2::camera::Camera {
+            e468: i("pitch"),
+            e46c: i("yaw"),
+            e470: i("roll"),
+            e480: std::array::from_fn(|k| a(&f["eye"], k)),
+            e490: std::array::from_fn(|k| a(&f["to"], k)),
+            e4a0: f["fov"].as_f64().unwrap() as f32,
+            ..Default::default()
+        };
+        let ours = two(&c, (f["e4df"].as_u64() != Some(0)).then_some(&[0.0; 24]));
+        let want = f["draws"].as_array().unwrap();
+        assert_eq!(ours.iter().map(|d| u64::from(d.0)).collect::<Vec<_>>(), want.iter().map(|d| d[0].as_u64().unwrap()).collect::<Vec<_>>(), "frame {}", f["frame"]);
+        for ((k, m, alpha), w) in ours.iter().zip(want) {
+            assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - a(w, j + 1)).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
+            if *k == 190 {
+                assert!((alpha - a(w, 17)).abs() < 1e-4, "frame {} 190's alpha {alpha} {w}", f["frame"]);
+            }
         }
     }
 }

@@ -415,7 +415,18 @@ impl Bout {
                 }
                 self.scenery.place_faded(r, &draws, &tints);
             }
+            2 => {
+                // shortcut: the flares' random numbers from the frame's last state, not those 0x317758 took mid-frame (the
+                // fight keeps no copy: camera::stage_task only takes them); upgrade if their flicker must match
+                let mut g = kumite_doa2::commands::Fight { rng: self.f.rng, ..Default::default() };
+                let rand: [f32; 24] = std::array::from_fn(|_| g.rng_f());
+                let draws = kumite_doa2::stage::two(&self.f.cam, (self.f.e4df != 0).then_some(&rand));
+                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
+                let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
+                self.scenery.place_faded(r, &draws, &tints);
+            }
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            20 => self.scenery.place(r, &kumite_doa2::stage::twenty(&self.f.cam)),
             // shortcut: the flip-book's counter and the blades' turns start at 0 (the stage's load sets them by rand)
             5 => {
                 let spin = [(self.drawn << 9) as i32; 5];

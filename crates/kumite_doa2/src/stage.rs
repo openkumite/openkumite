@@ -384,7 +384,12 @@ pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> 
         0x707.. => ([0.5, 0.75, 1.25], sin16(t.wrapping_mul(0x111)).abs() * 0.5 * sin16(c.e46c).abs()),
         _ => return None,
     };
-    // 0x30AD10: at the eye, 0.301 along the view, turned as the camera (yaw, pitch back, roll), sized by tan(fov / 2)
+    Some((233, before_eye(c), [colour[0], colour[1], colour[2], a]))
+}
+
+/// 0x30AD10 with 0.301 and 0.57 (stage 9's [64C138] / [64C134], stage 2's [64BD2C] / [64BD28]): at the eye, 0.301
+/// along the view, turned as the camera (yaw, pitch back, roll), sized 0.57 tan(fov / 2).
+fn before_eye(c: &crate::camera::Camera) -> Mat {
     let d = normalize([c.e490[0] - c.e480[0], c.e490[1] - c.e480[1], c.e490[2] - c.e480[2], 0.0]);
     let (ahead, wide) = (f32::from_bits(0x3E9A_1CAC), f32::from_bits(0x3F11_EB85));
     let mut m = Mat::IDENTITY;
@@ -395,7 +400,188 @@ pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> 
     m.rot_z(c.e470);
     let k = crate::vmath::tan16(turned(c.e4a0 * 0.5));
     m.scale([wide * k, wide * k, 1.0]);
-    Some((233, m, [colour[0], colour[1], colour[2], a]))
+    m
+}
+
+/// 0x5E5830: stage 2's wall panels' steps from a wall's frame (each from the one before).
+const PANELS2: [[f32; 3]; 5] = [[-4.0, 1.096, 5.1], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+/// 0x5E5020: stage 2's 8 lamps 0x6782E8 as its load 0x314CCC sets them (x, z, turn about y +0x14; y 7 from 0x317CA0).
+const LAMPS2: [(f32, f32, i32); 8] =
+    [(0.0, -14.0, 0), (-14.0, 0.0, 0x4000), (0.0, 14.0, 0x8000), (14.0, 0.0, 0xC000), (-12.5, -12.5, 0x2000), (-12.5, 12.5, 0x6000), (12.5, 12.5, 0xA000), (12.5, -12.5, 0xE000)];
+/// 0x5E5220: the lamps' beams (x, y, z, the turn about y +0x14).
+const BEAMS2: [([f32; 3], i32); 8] = [
+    ([-11.25, 6.1, -11.25], 0x2000),
+    ([-11.25, 6.1, 11.25], 0x6000),
+    ([11.25, 6.1, 11.25], 0xA000),
+    ([11.25, 6.1, -11.25], 0xE000),
+    ([0.0, 6.1, -12.2], 0),
+    ([-12.2, 6.1, 0.0], 0x4000),
+    ([0.0, 6.1, 12.2], 0x8000),
+    ([12.2, 6.1, 0.0], 0xC000),
+];
+/// 0x5E5120 / 0x5E5320: the lamps and beams under the roof (x, y, z and the turn about y +0x14 of each; about x +0x10
+/// 0x2000).
+const HIGH2: [([f32; 3], i32, [f32; 3], i32); 8] = [
+    ([11.5, 20.0, -11.5], 0xE000, [-10.5, 18.5, -10.5], 0x2000),
+    ([-11.5, 20.0, 11.5], 0x6000, [-10.5, 18.5, 10.5], 0x6000),
+    ([11.5, 20.0, 11.5], 0xA000, [10.5, 18.5, 10.5], 0xA000),
+    ([-11.5, 20.0, -11.5], 0x2000, [10.5, 18.5, -10.5], 0xE000),
+    ([0.0, 20.0, -12.0], 0, [0.0, 18.5, -10.5], 0),
+    ([-12.0, 20.0, 0.0], 0x4000, [-10.5, 18.5, 0.0], 0x4000),
+    ([0.0, 20.0, 12.0], 0x8000, [0.0, 18.5, 10.5], 0x8000),
+    ([12.0, 20.0, 0.0], 0xC000, [10.5, 18.5, 0.0], 0xC000),
+];
+
+/// 0x317D20: the wall stage 2's eye is outside of ([65301E]: of the nearest of 0x5E5BD0's 4 points, the eye past 10 m
+/// on its side; else None) and the corners 43 left out ([653028 + i]: that set and the eye within 60 (squared, 0x371F38)
+/// of 0x5E5B90 + 16 i).
+fn outside2(eye: [f32; 3]) -> (Option<usize>, [bool; 4]) {
+    let near = |p: [f32; 2]| {
+        let (x, z) = (eye[0] - p[0], eye[2] - p[1]);
+        x * x + 0.0 * 0.0 + z * z
+    };
+    let mut best = (0, 10_000_000.0);
+    for (i, p) in [[0.0, -10.0], [-10.0, 0.0], [0.0, 10.0], [10.0, 0.0]].into_iter().enumerate() {
+        let d = near(p);
+        if d < best.1 {
+            best = (i, d);
+        }
+    }
+    let out = match best.0 {
+        0 => eye[2] < -10.0,
+        1 => eye[0] < -10.0,
+        2 => 10.0 < eye[2],
+        _ => 10.0 < eye[0],
+    };
+    let side = out.then_some(best.0);
+    (side, [[-10.0, 10.0], [10.0, 10.0], [10.0, -10.0], [-10.0, -10.0]].map(|p| side.is_some() && near(p) < 60.0))
+}
+
+/// 0x317758: lamp `i`'s lens flare from 0x5E5220 / 0x5E5320's `at` (lifted 1 m) toward the camera `c`: four sprites
+/// along the line from the eye to it, turned to face the eye (yaw, pitch back, then about the view by the lamp's way
+/// `s` + 0x8000), each 0.1 (the 4 round the walls: 0.01) + [64BC2C] 0.48 .. [64BC64] 0.45 m out, moved off the line by
+/// (1 - cos s) x [64BC30] .. [64BC68] and sized [64BC38] 0.02 .. [64BC6C] 0.03; drawn 188 (twice), 192 (twice), 188
+/// and 191 at `r`'s two random numbers x 0.25 + 0.55 (in a fight, [64E4DF]; else 0.7) x [64BC3C] 0.7 / [64BC44] 0.3 /
+/// 1 / 0.3 / 0.5 / 1.
+fn lens2(c: &crate::camera::Camera, at: [f32; 3], i: usize, r: Option<[f32; 2]>, out: &mut Vec<(u32, Mat, f32)>) {
+    let (s, near) = if i < 4 { ((c.e46c - 0x2000 - ((i as i32) << 14)) & 0xFFFF, 0.1) } else { ((c.e46c - ((i as i32 - 4) << 14)) & 0xFFFF, 0.01) };
+    let mut turn = Mat::IDENTITY;
+    turn.rot_y(c.e46c);
+    turn.rot_x(-c.e468);
+    turn.rot_z(s + 0x8000);
+    let e = c.e480;
+    let v = [at[0] - e[0], at[1] + 1.0 - e[1], at[2] - e[2]];
+    let dist = crate::vmath::madd(crate::vmath::madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt();
+    let off = 1.0 - crate::vmath::cos16(s);
+    // (the matrix at `along` m out on the line)
+    let on = |along: f32| {
+        let t = crate::vmath::div(near + along, dist);
+        let mut m = Mat::IDENTITY;
+        m.translate([e[0] + v[0] * t, e[1] + v[1] * t, e[2] + v[2] * t]);
+        turn.mul(&m)
+    };
+    let sprite = |m: Mat, by: f32, size: f32| {
+        let mut m = m;
+        m.translate([by, by, 0.0]);
+        m.scale([size, size, 1.0]);
+        m
+    };
+    let [a0, a1] = r.map_or([0.7; 2], |r| r.map(|x| x * 0.25 + 0.55));
+    let (m, by) = (on(0.48), off * 0.06 + 0.025);
+    out.extend([(188, sprite(m, by, 0.02), a0 * 0.7), (188, sprite(m, -by, 0.03), a0 * 0.3)]);
+    let (m, by) = (on(0.47), off * 0.15 + 0.04);
+    out.extend([(192, sprite(m, by, 0.02), a0), (192, sprite(m, -by, 0.02), a0 * 0.3)]);
+    out.push((188, sprite(on(0.46), off * 0.25 + 0.06, 0.01), a1 * 0.5));
+    out.push((191, sprite(on(0.45), off * 0.28 + 0.06, 0.03), a1));
+}
+
+/// What stage 2's draw code 0x314F68 draws in a fight (chunk, matrix, 0x2A94D8's alpha), all lifted 1 m but the flares:
+/// 13, lists 0x5E55F0, 0x5E5550, 0x5E5670 (0x2A9668 at 1), 0x5E5690, 44..47 with the eye outside a wall (0x317D20); the
+/// corners 43 at 0x5E5B50 + 16 i turned 0x2000 + 0x4000 i but those left out (0x315688); each wall but the one the eye
+/// is outside of (0x315788: turned 0x4000 i, 16 m out) 22..25 and its panels' frames 0x5E5520, then its 5 glass panels
+/// 64 (0x315548, at `PANELS2`; their scale 0x30AB38 does nothing); the 8 lamps 78 (7 m up, turned x 6371 = 7 x
+/// [64BB50] 0.2 x [64BB54] 4551) and their beams 26 (0x5E5220, x 0.7, turned x 5552) under ALPHA (0, 2, 0, 1), each with
+/// its lens flare (`lens2`); with the camera's target above 3 m the 8 under the roof (0x5E5120 / 0x5E5320), the first 4
+/// with flares; then in a fight 190 before the eye (0x3195B0: pitch [64E468] 0xC001..0xDFFF 0.25, to 0xEFFF from 0xE000
+/// x 0.65 / 4096 (0.25 at least), above it the rest to 0x10000 x 0.65 / 4096). `r` are the flares' random numbers, two
+/// a lamp, in a fight ([64E4DF]).
+/// shortcut: the walls breaking (0x3160B8's records 0x675BE0 +0x22 / +0x24, [653018] the broken wall, [65301A]'s
+/// count with the lamps off, 0x3161AC's fog 0x315930) and [64E2E2] 5's intro panels (0x319558) are not ported
+pub fn two(c: &crate::camera::Camera, r: Option<&[f32; 24]>) -> Vec<(u32, Mat, f32)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let mut out: Vec<(u32, Mat, f32)> =
+        [13].into_iter().chain(66..=77).chain((14..=21).chain(27..=42)).chain([48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 60, 62, 57, 59, 61, 63]).map(|k| (k, base, 1.0)).collect();
+    out.extend((80..=95).step_by(2).chain((81..=95).step_by(2)).map(|k| (k, base, 1.0)));
+    let (side, hidden) = outside2(c.e480);
+    if side.is_some() {
+        out.extend((44..=47).map(|k| (k, base, 1.0)));
+    }
+    let mut walls = [base; 4];
+    for (i, w) in walls.iter_mut().enumerate() {
+        w.rot_y((i as i32) << 14);
+        w.translate([0.0, 0.0, -16.0]);
+        if !hidden[i] {
+            let mut m = base;
+            m.translate([[-8.25, 0.5, 8.25], [8.25, 0.5, 8.25], [8.25, 0.5, -8.25], [-8.25, 0.5, -8.25]][i]);
+            m.rot_y(0x2000 + ((i as i32) << 14));
+            out.push((43, m, 1.0));
+        }
+    }
+    let shown: Vec<usize> = (0..4).filter(|&i| side != Some(i)).collect();
+    for &i in &shown {
+        out.extend([22, 23, 24, 25, 7, 6, 5, 4, 3].map(|k| (k, walls[i], 1.0)));
+    }
+    for &i in &shown {
+        let mut m = walls[i];
+        for p in PANELS2 {
+            m.translate(p);
+            out.push((64, m, 1.0));
+        }
+    }
+    let flares = |i: usize| r.map(|r| [r[2 * i], r[2 * i + 1]]);
+    for (i, ((x, z, turn), (at, beam))) in LAMPS2.iter().zip(BEAMS2).enumerate() {
+        let mut m = base;
+        m.translate([*x, 7.0, *z]);
+        m.rot_y(*turn);
+        m.rot_x((7.0f32 * 0.2 * 4551.0) as i32);
+        out.push((78, m, 1.0));
+        let mut m = base;
+        m.translate(at);
+        m.scale([0.7; 3]);
+        m.rot_y(beam);
+        m.rot_x((at[1] * 0.2 * 4551.0) as i32);
+        out.push((26, m, 1.0));
+        lens2(c, at, i, flares(i), &mut out);
+    }
+    if 3.0 < c.e490[1] {
+        for (i, (lamp, turn, at, beam)) in HIGH2.into_iter().enumerate() {
+            let mut m = base;
+            m.translate(lamp);
+            m.rot_y(turn);
+            m.rot_x(0x2000);
+            out.push((78, m, 1.0));
+            let mut m = base;
+            m.translate(at);
+            m.rot_y(beam);
+            m.rot_x(0x2000);
+            m.scale([0.7; 3]);
+            out.push((26, m, 1.0));
+            if i < 4 {
+                lens2(c, at, i, flares(8 + i), &mut out);
+            }
+        }
+    }
+    let p = c.e468 & 0xFFFF;
+    if r.is_some() && 0xC000 < p {
+        let a = match p {
+            ..=0xDFFF => 0.25,
+            0xE000..=0xEFFF => ((p - 0xE000) as f32 * 0.65 * f32::from_bits(0x3980_0000)).max(0.25),
+            _ => (0x10000 - p) as f32 * 0.65 * f32::from_bits(0x3980_0000),
+        };
+        out.push((190, before_eye(c), a));
+    }
+    out
 }
 
 /// 0x5E65C0: stage 5's five turbines (x, y, z and their turn about y at +0x18).
@@ -1151,6 +1337,19 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
+/// 0x33B964 (stage 20's draw code, in a fight): the moon, chunk 58, at (80, 110, -400) on the stage's 1 m lift, turned to
+/// face the eye (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
+/// shortcut: stage 20's other placed chunks (the rails 47, 48, 50, 59..66 by 0x33B8B0 / 0x33E268, the birds 67 by
+/// 0x33DB30) are not drawn and its listed ones stay where the converter puts them; upgrade with a port of 0x33B6F0
+pub fn twenty(c: &crate::camera::Camera) -> Vec<(u32, Mat)> {
+    let mut m = Mat::IDENTITY;
+    m.translate([0.0, 1.0, 0.0]);
+    m.translate([80.0, 110.0, -400.0]);
+    m.rot_y(c.e46c.wrapping_add(0x8000));
+    m.rot_x(c.e468.wrapping_neg());
+    vec![(58, m)]
+}
+
 /// 0x5E6128 / 0x5E61B8: stage 10's boxes and their lamps (x, y, z, its turn about y), 9 each.
 const BOXES: [([f32; 3], i32); 9] = [
     ([0.0, 0.0, -14.0], 0),
@@ -1589,6 +1788,9 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
         // (stage 9's flare (`flare`): draw mode 1, listed, added over the fighters)
         (38, 90..=99) | (9, 233) => Some(15),
+        // (stage 2's beams and flares under ALPHA (0, 2, 0, 1), its lamps 0x5E5670 through 0x2A9668)
+        (2, 26 | 188..=192) => Some(15),
+        (2, 80 | 82 | 84 | 86 | 88 | 90 | 92 | 94) => Some(3),
         (38, 137..=152) => Some(14),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         // (stage 37's through 0x2A9308 at 1: the walls and fences from outside; 51 by 0x2A9BC8 at the flicker's alpha)
