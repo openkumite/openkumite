@@ -825,11 +825,16 @@ pub fn water(f: &crate::commands::Fight) -> Vec<(u32, Mat, f32)> {
 /// The blending a stage's draw code gives chunk `chunk` (None: its strips' own): 3 (alpha) through 0x2A9308 (stage
 /// 12's glass 38..45, stage 14's flip-books, stage 10's seats; 0x2A9668's at 0.99: stage 18's), 1 (added) for stage 14's chunk 75 (ALPHA (1, 2, 2, 0, 0x60): its colour
 /// plus 3/4 of what is behind; shortcut: drawn as added), stage 38's water 171 (0x3615E0: ALPHA (0, 2, 0, 1)) and stage 9's 137 (0x326520: the same).
+/// Stage 38's rings (0x30D898 over 0x5E1F08) and splashes (0x30E45C over 0x5E2278) are set up by 0x2A99F0(chunk, 2, 2):
+/// draw mode 2, listed and drawn after the fighters, and flag byte 2 (Q+0x28 >> 16), for which 0x2A81E8 sets TEST
+/// 0x71001 by 0x2A98C8 (FB_ONLY: no depth written; M12's GS dumps): 15 (added, ALPHA (0, 2, 0, 1)) and 14 (blended).
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
-        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 137..=155 | 158..=163 | 172..=201) => Some(3),
-        (14, 75) | (38, 171 | 90..=99) | (9, 137) => Some(1),
+        (38, 90..=99) => Some(15),
+        (38, 137..=152) => Some(14),
+        (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
+        (14, 75) | (38, 171) | (9, 137) => Some(1),
         _ => None,
     }
 }
