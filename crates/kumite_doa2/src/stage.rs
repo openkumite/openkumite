@@ -1387,12 +1387,26 @@ const GLOWS20: [([f32; 3], i32); 22] = [
     ([1.766, 0.035, 25.501], 0x1AAA),
 ];
 
+/// How often the flip-book 0x30A380 has moved chunk `chunk`'s textures on (to its list's next) by stage `stage`'s `n`th
+/// draw (0 first; the stage's clock: 0 at its load, +1 a draw), as that draw shows them (0x2A8900 takes a batch's
+/// texture as it queues it): stage 20's every 4th draw from the first, before its chunks (0x33B818, 0x33DB9C), 24's every
+/// 4th after them (0x344ED8: the next draw shows it), 18's 91..95 every 4th, the others every 3rd, each before its chunk
+/// (0x333C34 .. 0x333D94).
+/// shortcut: stage 20's stop while [64E452] (the clock goes on) is not ported
+pub fn flips(stage: u8, n: u32, chunk: u32) -> u32 {
+    match (stage, chunk) {
+        (20, _) | (18, 91..=95) => n / 4 + 1,
+        (24, _) => n.div_ceil(4),
+        (18, _) => n / 3 + 1,
+        _ => 0,
+    }
+}
+
 /// Stage 20's draw code 0x33B6F0 in a fight, its placed chunks on the stage's 1 m lift: the lamps' glows 0x33E0A0 (through
 /// 0x2A9308 at 1), the rails 0x33B8B0 (whole) and the moon 0x33B964, chunk 58 at (80, 110, -400) turned to face the eye
 /// (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
 /// shortcut: the glows' other two cases by [6532A4] (one side added, 0x2A94D8), the rails broken (0x6897A8's other
-/// chunks, faded), the flyer 47 (0x33BF68), the birds 67 (0x33DB30) and the glows' texture flip-book (0x30A380 over
-/// 0x5EF2D8's 16 TEX0: the PS2 shows short streaks, ours the first frame's whole tube) are not ported; upgrade with them
+/// chunks, faded), the flyer 47 (0x33BF68) and the birds 67 (0x33DB30) are not ported; upgrade with them
 pub fn twenty(c: &crate::camera::Camera) -> Vec<(u32, Mat)> {
     let mut lift = Mat::IDENTITY;
     lift.translate([0.0, 1.0, 0.0]);
@@ -1464,7 +1478,7 @@ fn side24(r: &([u32; 3], [f32; 2], (i32, i32)), eye: [f32; 3]) -> u32 {
 /// (0x2A9668 at 1) and 53, the pillars 0x5EF740 (27, 31, 35 and `SIDES24`'s seventh by 0x3445B8) and the doors 0x5EF850
 /// (66, 70) whose face (0x345314) is towards the eye. The chunks, matrices and alphas.
 /// shortcut: the pillars' fade by the fighters (0x3445B8's counters [652D00..]), the glare 0x344F20 (62, and 66 / 70
-/// added), 24's texture scroll 0x344ED8, the sparks 98..103 (0x345A70) and the [64AF60] case (all walls drawn) are not
+/// added), the sparks 98..103 (0x345A70) and the [64AF60] case (all walls drawn) are not
 /// ported; upgrade when a still shows them
 pub fn twenty_four(c: &crate::camera::Camera) -> Vec<(u32, Mat, f32)> {
     let mut m = Mat::IDENTITY;
@@ -1691,8 +1705,8 @@ pub const CLIP: (f32, f32) = (0.3, 32768.0);
 /// 0x2A9668); chunk 90; chunks 103 and 104 while the yaw is 0x1801..=0xDFFF; lists 0x5E9AD8 and 0x5E9AC0 (0x2A9668);
 /// list 0x5E9A20 bobbing (0, sin [653228] * 0.004 - 0.004, 0); chunk 10; list 0x5E9AF0 (its first only while the yaw
 /// is 0x8001..=0xEFFF); chunk 89 at 0x5E97E8 turned z, y, then x by 1441 + sin [65322C] * 1456.
-/// shortcut: the vertex animation 0x30B3F0 (0x5E9A00's, chunk 90's), the texture scroll 0x30A380 and the replay's
-/// cases ([64EF60] set) are not ported.
+/// shortcut: the vertex animation 0x30B3F0 (0x5E9A00's, chunk 90's) and the replay's cases ([64EF60] set) are not
+/// ported.
 pub fn eighteen(n: u32, yaw: i32) -> Vec<(u32, Mat)> {
     let mut base = Mat::IDENTITY;
     base.translate([0.0, 1.0, 0.0]);
@@ -1987,6 +2001,17 @@ mod tests {
         assert_eq!(turned(&[53, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136]), [88, 92, 93, 94, 125, 147, 148, 149, 150, 151, 152]);
         assert_eq!(turned(&[158, 163, 172, 201, 114, 123, 90, 99, 137, 152]), [157, 162, 171, 200, 130, 139, 49, 58, 68, 83]);
         assert_eq!(forty_four(124), None);
+    }
+
+    /// The flip-books' textures in the PS2's RAM at doa2draw's M13 stills (list place now = its first's + flips, mod the
+    /// list's length): stage 20 at clock 279 (48's from 15 of 16 to 5, 52's from 35 of 67 to 38), 24 at 307 (chunk 24
+    /// from 0 of 19 to 1), 18 at 278 (91's from 0 of 10 to 0, 14's of 8 to 5, 73's of 16 to 13).
+    #[test]
+    fn flip_books_turn_as_the_ps2s_ram_shows() {
+        assert_eq!((15 + flips(20, 278, 48)) % 16, 5);
+        assert_eq!((35 + flips(20, 278, 52)) % 67, 38);
+        assert_eq!(flips(24, 306, 24) % 19, 1);
+        assert_eq!([flips(18, 277, 91) % 10, flips(18, 277, 14) % 8, flips(18, 277, 73) % 16], [0, 5, 13]);
     }
 
     #[test]
