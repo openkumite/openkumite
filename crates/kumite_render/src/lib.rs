@@ -1088,7 +1088,13 @@ impl Renderer {
                     layout: Some(layout),
                     vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
                     primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil: Default::default(), bias }),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth_format(device),
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(depth_compare),
+                        stencil: Default::default(),
+                        bias,
+                    }),
                     multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -1246,7 +1252,13 @@ impl Renderer {
                 layout: Some(&reload_layout),
                 vertex: wgpu::VertexState { module: &blit_shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
                 primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(false), depth_compare: Some(Always), stencil: Default::default(), bias: Default::default() }),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format(device),
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &blit_shader,

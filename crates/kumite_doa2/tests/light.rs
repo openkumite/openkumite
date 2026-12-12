@@ -140,3 +140,32 @@ fn our_stage9_light_is_the_games() {
     }
     assert!(rows.len() > 1500, "{} clocks", rows.len());
 }
+
+/// Stage 44's light 0 by its storm's flash (0x361910) against the game's: light_s44.json (doa2draw scratch
+/// p8/fix_l44.sh: ee from the fight's start v44.bin, 600 frames, at 0x361B00) per step the flash 0x5F7B34..0x5F7B40
+/// (frames, yaw, on, bolt), the flicker [650A08] and the record 0x5C52F0's +0x14..+0x3A it sets; bit for bit.
+#[test]
+fn our_stage44_flash_light_is_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
+    let t = Tables::from_json(&common["light"]).unwrap();
+    let fx: Value = serde_json::from_str(include_str!("light_s44.json")).unwrap();
+    let hex = |v: &Value| -> Vec<u8> {
+        let s = v.as_str().unwrap();
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    };
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let f3 = |b: &[u8], o: usize| [0, 4, 8].map(|i| f32::from_bits(u32_at(b, o + i)));
+    let mut lit = 0;
+    for step in fx.as_array().unwrap() {
+        let (s, fl, r) = (hex(&step[1]), hex(&step[2]), hex(&step[3]));
+        let mut f = Fight { e2e0: 44, ..Default::default() };
+        f.s38.flash = (i16::from_le_bytes([s[8], s[9]]), u32_at(&s, 0) as i32, u32_at(&s, 4), i16::from_le_bytes([s[10], s[11]]));
+        f.s38.flicker = f32::from_bits(u32_at(&fl, 0));
+        let got = kumite_doa2::light::records(&t, &f)[0];
+        let want = Record { kind: u16::from_le_bytes([r[0x24], r[0x25]]), ambient: f3(&r, 0), colour: f3(&r, 0x10), pitch: u32_at(&r, 0x1C), yaw: u32_at(&r, 0x20), point: [0.0; 3] };
+        assert_eq!(got, want, "step {}", step[0]);
+        lit += usize::from(want.kind != 0);
+    }
+    assert!(lit > 100, "{lit} lit frames");
+}
