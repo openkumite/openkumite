@@ -79,10 +79,18 @@ fn our_lights_are_the_games() {
 fn our_fog_is_the_games() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
     let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
-    let (colour, line, ceiling) = Tables::from_json(&common["light"]).unwrap().fog(12).unwrap();
+    let t = Tables::from_json(&common["light"]).unwrap();
+    let (colour, line, ceiling) = t.fog(&Fight { e2e0: 12, ..Default::default() }).unwrap();
     assert_eq!([line[0].to_bits(), line[1].to_bits()], [0x4181_A7BA, 0x43E3_9612]);
     assert_eq!((line[2], ceiling), (125.0, 225.0));
     assert_eq!(colour.map(|c| (c * 255.0).round()), [140.0, 95.0, 45.0]);
+    // stage 9's by its clock (0x327F20; ee, stage 9 boot (t3/boot.sh 5 4 with stage 9): step 2180 clock 0x40E yaw 0xB,
+    // step 3500 clock 0x756 yaw 0x14; no lamp flash)
+    for (x30e8, e46c, a, b) in [(0x40E, 0xB, 0xC366_7CFE, 0x45CC_53E4), (0x756, 0x14, 0xC32E_CB48, 0x4586_4F87)] {
+        let f = Fight { e2e0: 9, x30e8, cam: kumite_doa2::camera::Camera { e46c, ..Default::default() }, ..Default::default() };
+        let (_, line, _) = t.fog(&f).unwrap();
+        assert_eq!([line[0].to_bits(), line[1].to_bits()], [a, b], "clock {x30e8:#x}");
+    }
 }
 
 /// Stage 9's light 0 against the game's (0x32A4F8): light_s9.json, `ee` on the s22 boot on stage 9 at 0x32A678 (its

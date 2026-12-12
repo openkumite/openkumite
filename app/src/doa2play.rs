@@ -381,7 +381,7 @@ impl Bout {
             }
         }
         if let Some(t) = &self.c.light {
-            crate::doa2front::set_fog(&mut camera, t, self.f.e2e0);
+            crate::doa2front::set_fog(&mut camera, t, &self.f);
         }
         self.drawn = self.drawn.wrapping_add(1);
         match self.f.e2e0 {

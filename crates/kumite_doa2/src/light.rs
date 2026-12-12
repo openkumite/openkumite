@@ -51,13 +51,13 @@ impl Tables {
         })
     }
 
-    /// Stage `stage`'s fog as the VU program makes the GS's F (0x2A5268, 0x2A5328): A + B / depth, clamped between 255
-    /// less the F at the second depth and 255 less the F at the first; with its colour (0..1). None without a fog
-    /// (depths alike).
-    /// shortcut: the table's fog, as 0x30A4D0 sets it at the stage's start; stage code that moves it each frame (stage
-    /// 12's 0x328230, 0x315B2C) is not ported; upgrade: port them.
-    pub fn fog(&self, stage: u8) -> Option<([f32; 3], [f32; 3], f32)> {
-        let &[z1, z0, f0, f1, r, g, b] = self.fog.get(usize::from(stage))?;
+    /// The fog of `f`'s stage as the VU program makes the GS's F (0x2A5268, 0x2A5328): A + B / depth, clamped between
+    /// 255 less the F at the second depth and 255 less the F at the first; with its colour (0..1). None without a fog
+    /// (depths alike). The table's (0x30A4D0 at the stage's start) but stage 9's (0x327F20 each frame).
+    /// shortcut: 0x315B2C, which moves another stage's each frame, is not ported; upgrade: port it.
+    pub fn fog(&self, f: &crate::commands::Fight) -> Option<([f32; 3], [f32; 3], f32)> {
+        let v = *self.fog.get(usize::from(f.e2e0))?;
+        let [z1, z0, f0, f1, r, g, b] = if f.e2e0 == 9 { nine_fog(v, f) } else { v };
         if z1 == z0 {
             return None;
         }
@@ -65,6 +65,38 @@ impl Tables {
         let k = z1 * z0 * (f0 - f1) / (z1 - z0);
         Some(([r / 255.0, g / 255.0, b / 255.0], [a, k, 255.0 - f0], 255.0 - f1))
     }
+}
+
+/// 0x327F20: stage 9's fog by its clock [6530E8]: the table's `a` till 0x3BF, toward 0x5E7118's (black, nearer) by
+/// 0x437, then 0x5E7118's with its first depth 20 + 5 |sin| of the camera's yaw [64E46C]. A lamp's flash ([6530F2] c
+/// frames left) eases it over 30 frames toward black from (k + 3, k + 2) on, k = (|target - eye| - 3.7) x 0.2 (x c / 30
+/// while c < 31).
+fn nine_fog(a: [f32; 7], f: &crate::commands::Fight) -> [f32; 7] {
+    const B: [f32; 7] = [20.0, 10.0, 255.0, 40.0, 0.0, 0.0, 0.0];
+    let t = f.x30e8;
+    let mut v = match t {
+        ..0x3BF => a,
+        0x3BF..0x437 => {
+            let s = (t - 0x3BF) as f32 / 120.0;
+            std::array::from_fn(|i| a[i] + s * (B[i] - a[i]))
+        }
+        _ => {
+            let mut b = B;
+            b[0] = B[0] + crate::vmath::sin16(f.cam.e46c).abs() * 5.0;
+            b
+        }
+    };
+    let c = f.lamp_flash;
+    if c != 0 {
+        let d: [f32; 3] = std::array::from_fn(|i| f.cam.e490[i] - f.cam.e480[i]);
+        let mut k = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - 3.7) * 0.2;
+        if c < 0x1F {
+            k *= f32::from(c) / 30.0;
+        }
+        let to = [k + 3.0, k + 2.0, 255.0, 0.0, 0.0, 0.0, 0.0];
+        v = if c < 0x1F { std::array::from_fn(|i| to[i] + (v[i] - to[i]) * ((i32::from(c) - 30) as f32 / -30.0)) } else { to };
+    }
+    v
 }
 
 /// The lights the fighters are drawn with (0x532EA0 / 0x533020 at their draw): the ambient and per light its way
