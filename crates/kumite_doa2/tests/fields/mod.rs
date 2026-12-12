@@ -304,6 +304,7 @@ impl Ram {
             (s.f0e8, s.f0f0, s.fbc8, s.fc88, s.fc28) = (self.u32(0x64F0E8 + 4 * p), self.u32(0x64F0F0 + 4 * p), w(0x64FBC8), self.u32(0x64FC88 + 4 * p) as i32, w(0x64FC28));
             (s.fb80, s.fb88, s.fc18, s.x750, s.x1c00) = (w(0x64FB80), w(0x64FB88), self.u32(0x64FC18 + 4 * p), fl(0x5AE750 + 16 * p), fl(0x531C00 + 16 * p));
             (s.fc20, s.fc38) = (f32::from_bits(self.u32(0x64FC20 + 4 * p)), self.u32(0x64FC38 + 4 * p) as i32);
+            (s.fc30, s.fc48) = (self.u32(0x64FC30 + 4 * p), self.u32(0x64FC48 + 4 * p));
             (s.fbe8, s.fc78, s.fcd0) = (w(0x64FBE8), w(0x64FC78), w(0x64FCD0));
             (s.fb20, s.fb50, s.fca8, s.fcc0) = (w(0x64FB20), self.u32(0x64FB50 + 4 * p), w(0x64FCA8), w(0x64FCC0));
             let l = |a: u32| self.u32(a + 4 * p);
@@ -928,6 +929,8 @@ pub fn camera(r: &Ram) -> Camera {
         x851: b(0x851),
         rec: [rec(0), rec(1)],
         last: [last(0), last(1)],
+        x2a60: v3(0x2A60),
+        x2a70: w(0x2A70) as i32,
         x2a74: b(0x2A74),
         x2a80: w(0x2A80),
         x2a84: b(0x2A84),

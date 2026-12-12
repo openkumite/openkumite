@@ -342,6 +342,10 @@ pub struct HitTables {
     pub jumps: Vec<(i32, f32)>,
     pub jump_fall: [f32; 3],
     pub jump_lift: f32,
+    /// 0x5AB7D8: the wall throws (0x2BEF30): {character, action, new action, farthest (0: any), place (0: none), the
+    /// hit's side (0x2BF360)} and the first record's address ([64FC48] keeps a record's)
+    pub wall_throws: Vec<(u8, u16, u16, f32, f32, u8)>,
+    pub wall_throws_at: u32,
 }
 
 impl HitTables {
@@ -374,6 +378,15 @@ impl HitTables {
             jumps: v["jumps"]["records"].as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect::<Option<_>>()?,
             jump_fall: [0, 1, 2].map(|i| v["jumps"]["fall"][i].as_f64().unwrap_or(0.0) as f32),
             jump_lift: v["jumps"]["lift"].as_f64()? as f32,
+            wall_throws: v["wall_throws"]["records"]
+                .as_array()?
+                .iter()
+                .map(|r| {
+                    let (b, h) = (|i: usize| u8::try_from(r[i].as_u64()?).ok(), |i: usize| u16::try_from(r[i].as_u64()?).ok());
+                    Some((b(0)?, h(1)?, h(2)?, r[3].as_f64()? as f32, r[4].as_f64()? as f32, b(5)?))
+                })
+                .collect::<Option<_>>()?,
+            wall_throws_at: u32::try_from(v["wall_throws"]["base"].as_u64()?).ok()?,
             walks: v["walks"].as_array()?.iter().map(|c| c.as_array()?.iter().map(|r| Some((i32::try_from(r[0].as_i64()?).ok()?, r[1].as_f64()? as f32))).collect()).collect::<Option<_>>()?,
         })
     }

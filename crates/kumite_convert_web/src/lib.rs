@@ -160,6 +160,8 @@ fn pack(part: Option<Part>) -> Result<PackVfs> {
         Some(Part::Ttt) => 11,
         Some(Part::T4) => 13,
         Some(Part::Vf4) => 15,
+        // (Dead or Alive 2 plays on the desktop only so far)
+        Some(Part::Doa2) => bail!("Dead or Alive 2 Hardcore is not in the browser yet"),
         None => 6,
     };
     PackVfs::open(Box::new(Opfs(first)), Box::new(Opfs(first + 1)))
@@ -193,7 +195,7 @@ pub fn state() -> Result<String, String> {
 
 fn manifests() -> Result<kumite_packs::Manifests> {
     let m = |p: Part| -> Result<Option<Value>> { Ok(p.manifest(&pack(Some(p))?)) };
-    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)?, vf4: m(Part::Vf4)? })
+    Ok(kumite_packs::Manifests { t3: m(Part::T3)?, t2: m(Part::T2)?, cs: m(Part::Cs)?, arcade: m(Part::Arcade)?, ttt: m(Part::Ttt)?, t4: m(Part::T4)?, vf4: m(Part::Vf4)?, doa2: None })
 }
 
 fn state_json() -> Result<Value> {
@@ -276,6 +278,7 @@ fn job(options: &str) -> Result<String> {
                         // checkpoints. Publish the index before reopening the pack.
                         out.checkpoint(&[])?;
                     }
+                    Part::Doa2 => bail!("Dead or Alive 2 Hardcore is converted by ok_doa2_converter on the desktop"),
                 }
                 Ok(())
             })();

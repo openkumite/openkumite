@@ -53,11 +53,16 @@ impl Rand {
 /// parameters (0x2B3398: 5 levels x 8 stages of 60 i16, the CPU's +0x334..+0x3AC; `demo` ATTRACT's 0x2B5990), the
 /// bodies' reach (0x2B5A08 by +0x42: the distance classes' bounds), the moves' reach bits by class (0x2B5C00: the
 /// CPU's own, the opponent's), the characters' own inputs (0x30CD50 +0xC: character, chances by level, the motion,
-/// steps) and flags / step inputs (+0, +4, +8), the built-in step inputs.
+/// steps) and flags / step inputs (+0, +4, +8), the built-in step inputs; TEKKEN FORCE's own parameters (0x2B4658,
+/// as `params`) and its boss's level and stage by difficulty and Force stage (0x30CEA0, 0x30CEF0).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
 pub struct Data {
     pub params: Vec<Vec<Vec<i16>>>,
     pub demo: Vec<i16>,
+    #[serde(default)]
+    pub force: Vec<Vec<Vec<i16>>>,
+    #[serde(default)]
+    pub force_levels: Vec<Vec<Vec<u32>>>,
     pub reach: Vec<Vec<i16>>,
     pub masks: Vec<Vec<u32>>,
     pub own: Vec<(i16, Vec<i16>, u16, Vec<u32>)>,
@@ -181,6 +186,20 @@ pub struct Cpu {
     /// it sensed (+0x3CC..+0x40C, +0x414) (tests).
     pub reqs: std::collections::VecDeque<bool>,
     pub sensed: Option<Vec<i32>>,
+    /// TEKKEN FORCE (0x25CB18): what its rules read of the fight this frame (the caller's).
+    pub force: Option<ForceSeat>,
+}
+
+/// A CPU in TEKKEN FORCE: a soldier's (input 4) or the boss's; the one the player faces or the soldier nearest its
+/// foe (0x1B41F8: 1P's +0x68, gp-0x5378 from 0x1B40B8), whether its foe faces it (+0x68), the frames since it was
+/// placed (+0x2E4) and the game's difficulty (0x197C18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ForceSeat {
+    pub soldier: bool,
+    pub targeted: bool,
+    pub faced: bool,
+    pub age: u32,
+    pub difficulty: u32,
 }
 
 /// Where the game is, for the parameters (0x1C30E8): the mode (0x2A9878), the difficulty (0x197C18) and the stage
@@ -281,6 +300,13 @@ fn motion_1c5750(m: u16) -> bool {
     matches!(m, 0xB4 | 0xB7)
 }
 /// Throws (0x1C5840) and of them the ones broken by 1 + 2 (0x1C58C0).
+/// The opponent's motions TEKKEN FORCE's CPU meets apart (0x1C57F8; 0x1C5780 of a move of +0x28 bit 0x800000).
+fn motion_1c57f8(m: u16) -> bool {
+    matches!(m, 0xA95B | 0xA95E | 0xA95F | 0x9DD4 | 0x9DD6)
+}
+fn motion_1c5780(m: u16) -> bool {
+    matches!(m, 0x13C..=0x13D | 0xB7 | 0x163 | 0x9E0E..=0x9E0F | 0x91B3..=0x91B4 | 0x3D70..=0x3D71 | 0x3685)
+}
 fn motion_1c5840(m: u16) -> bool {
     matches!(m, 0xCF3F | 0xCF41..=0xCF53 | 0xCF75 | 0xCF77..=0xCF89)
 }
@@ -304,6 +330,7 @@ struct Run<'a> {
     /// The game's frame (gp-0x6b54) and mode (0x2A9878).
     frame: u32,
     mode: i32,
+    force: Option<ForceSeat>,
 }
 
 impl Run<'_> {
@@ -382,7 +409,9 @@ impl Cpu {
             // shortcut: mode 6's table 0x2B5918 (by its wins) is left out; upgrade with that mode
             let (d, st) = (at.difficulty.min(4), at.stage.min(7));
             let (d, st) = if at.mode == 5 { (1, st) } else { (d, st) };
-            let p = if matches!(at.mode, 1 | 10) { &self.data.demo[..] } else { self.data.params.get(d).and_then(|x| x.get(st)).map_or(&[][..], Vec::as_slice) };
+            // (TEKKEN FORCE its own table, 0x1C3578)
+            let table = if at.mode == 9 { &self.data.force } else { &self.data.params };
+            let p = if matches!(at.mode, 1 | 10) { &self.data.demo[..] } else { table.get(d).and_then(|x| x.get(st)).map_or(&[][..], Vec::as_slice) };
             for (i, v) in p.iter().enumerate() {
                 s.seth(0x334 + 2 * i, i32::from(*v));
             }
@@ -408,6 +437,13 @@ impl Cpu {
 
     /// Side `k`'s pad this frame (0x1C3D90): the PS2's bits, right forward (0x19DBE0 with side 0).
     pub fn pad(&mut self, rand: &mut Rand, k: usize, f: [&Fighter; 2], l: [&MoveList; 2], frame: u32, mode: i32) -> u16 {
+        // (a TEKKEN FORCE soldier's input, 0x19FABC: its CPU each frame while 0x1B41F8 or placed under 90 frames ago,
+        // else on a sixth of the frames while it has health; none with no health, 0x19FB50)
+        if let Some(g) = self.force.filter(|g| g.soldier) {
+            if !(g.targeted || g.age < 90) && (f[k].health <= 0 || rand.rand() % 6 != 0) {
+                return 0;
+            }
+        }
         let [a, b] = &mut self.side;
         let s = if k == 0 { a } else { b };
         let mut run = Run {
@@ -424,11 +460,38 @@ impl Cpu {
             ol: l[1 - k],
             frame,
             mode,
+            force: self.force,
         };
         run.main();
         let held = run.s.hu(6);
         run.s.seth(8, i32::from(held));
-        held
+        if f[k].health > 0 {
+            held
+        } else {
+            0
+        }
+    }
+
+    /// A placed soldier's parameters by its level (0x1D3CD0, the rest of its state kept from the soldier before):
+    /// TEKKEN FORCE's table (the arcade's at the lowest difficulty), its level 0..2 at row 0, 3..7 at row 1.
+    pub fn level(&mut self, level: usize, difficulty: usize) {
+        let l = level.min(7);
+        let d = usize::from(l >= 3);
+        let table = if difficulty == 0 { &self.data.params } else { &self.data.force };
+        let p = table.get(d).and_then(|x| x.get(l)).map_or(&[][..], Vec::as_slice);
+        let s = &mut self.side[0];
+        for (i, v) in p.iter().enumerate() {
+            s.seth(0x334 + 2 * i, i32::from(*v));
+        }
+        s.set(0x3C4, d as i32);
+        s.set(0x3C8, l as i32);
+        s.set(0x254, i32::from(s.h(0x36C).max(s.h(0x370))));
+    }
+
+    /// Side 0 as fighter `i`'s (0x1C3800's loop over TEKKEN FORCE's fighters: +0 not 1P's, +4 its index).
+    pub fn seat(&mut self, i: usize) {
+        self.side[0].set(0, i32::from(i > 0));
+        self.side[0].seth(4, i as i32);
     }
 }
 
@@ -476,6 +539,8 @@ impl Run<'_> {
             (0x426, [0x3F0, 0x3F4, 0x3F8]),
         ];
         for (sum, of) in sums {
+            // (TEKKEN FORCE's ahead only straight ahead, 0x1C4340)
+            let of = if sum == 0x418 && self.force.is_some() { &of[..1] } else { &of[..] };
             let n = of.iter().filter(|&&o| self.s.w(o) != 0).count();
             self.s.addh(sum, n as i32);
         }
@@ -892,7 +957,37 @@ impl Run<'_> {
         }
         self.s.seth(0x42A, 0);
         self.s.seth(0x428, 0);
+        // (TEKKEN FORCE, 0x1C7214: +0x428 how far off the opponent's facing I stand (65536 a turn), none while it stands
+        // (its moves 1, 4..14) facing me)
+        // shortcut: its foe's hits taken down for good (+0x27D >= 10: none either) are left out; upgrade with +0x27D
+        if let Some(g) = self.force {
+            let (pi, tau) = (std::f32::consts::PI, std::f32::consts::TAU);
+            let mut t = self.op.turn20;
+            if pi < t {
+                t -= tau;
+            } else if t < -pi {
+                t += tau;
+            }
+            if t < 0.0 {
+                t += tau;
+            }
+            let at = (t * 65535.0 / tau) as i32 as i16;
+            let (dx, dz) = ((self.me.hips[0] - self.op.hips[0]) as i32 as f32, (self.me.hips[2] - self.op.hips[2]) as i32 as f32);
+            let off = at.wrapping_sub((dx.datan2(dz) * 10430.378) as i32 as i16);
+            let stands = [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].iter().any(|&k| self.ol.alias(k) == self.op.mv);
+            if !(stands && g.faced) {
+                self.s.seth(0x42A, i32::from(off));
+                self.s.seth(0x428, i32::from(if off < 0 { !off } else { off }));
+            }
+        }
         false
+    }
+
+    /// TEKKEN FORCE's hold on attacks, follow-ups and defences (0x1CE288, 0x1CE708, 0x1CF008, 0x1CF950, 0x1D16E8,
+    /// 0x1D2290): none 40 degrees off the opponent's facing (+0x428) or while it throws (+0x14C); in my first 90 frames
+    /// (+0x2E4) only as 0x1B41F8's.
+    fn held(&self) -> bool {
+        self.force.is_some_and(|g| self.s.h(0x428) >= 0x1C71 && self.s.w(0x42C) == 0 || self.op.pair != 0 || g.age < 90 && !g.targeted)
     }
 
     /// The opponent's move's first cancel entry's window end (+0x0C -> +0x11).
@@ -2097,10 +2192,10 @@ impl Run<'_> {
         self.ol.commands(self.op.mv).iter().any(|c| c[1] == 0x8049)
     }
 
-    /// How often the opponent's current move is in its last 20 attacks (0x1D38B0; none in practice or with no
-    /// active frames).
+    /// How often the opponent's current move is in its last 20 attacks (0x1D38B0; none in practice, TEKKEN FORCE or
+    /// with no active frames).
     fn repeats(&self) -> i32 {
-        if matches!(self.mode, 7 | 8) || self.rec(self.its_move()).u8(0x30) == 0 {
+        if matches!(self.mode, 7 | 8) || self.force.is_some() || self.rec(self.its_move()).u8(0x30) == 0 {
             return 0;
         }
         let t = self.its_move();
@@ -2306,6 +2401,10 @@ impl Run<'_> {
             self.r.below(4)
         };
         self.s.set(0x26C, t);
+        // (TEKKEN FORCE: at once by chance against its motions 0x1C57F8, 0x1CB704)
+        if self.force.is_some() && motion_1c57f8(o.u16(0x14)) && self.r.rand() & 7 == 0 {
+            self.s.set(0x26C, 0);
+        }
         let _ = low;
     }
 
@@ -2575,9 +2674,9 @@ impl Run<'_> {
     /// Pick 0x12 (0x1CE288): attack: hold while +0x6C / +0x5C, then (by class: 1 / 12 at class 3, 1 / 8 at 2..) the
     /// attack's choice (0x1CD6A0) and a live candidate (0x1CBB70); +0x124 / +0x144 its follow-ups, +0x88 the last.
     fn b1ce288(&mut self) -> bool {
-        // (+0x2E4 the frames since the round's start (0x19A2C8, 0x1B0900) is past 90 before control: 0x1B41F8 never
-        // needed)
-        if ((self.s.w(0x430) - 3) as u32) < 2 && self.s.w(0x18) > 0 {
+        // (out of TEKKEN FORCE +0x2E4, the frames since the round's start (0x19A2C8, 0x1B0900), is past 90 before
+        // control)
+        if self.held() || ((self.s.w(0x430) - 3) as u32) < 2 && self.s.w(0x18) > 0 {
             return false;
         }
         let hold = i32::from(self.s.hu(8) & 0xF000);
@@ -2678,7 +2777,10 @@ impl Run<'_> {
     fn situation(&mut self) -> i32 {
         let o = self.rec(self.its_move());
         let op_f = i32::from(self.op.frame as i16);
-        if (self.s.w(0x2B0) >= 0 || self.s.w(0xC0) != 0) && !motion_1c5750(o.u16(0x14)) {
+        if self.held() {
+            return 0;
+        }
+        if (self.s.w(0x2B0) >= 0 || self.s.w(0xC0) != 0) && !motion_1c5750(o.u16(0x14)) && !(self.force.is_some() && motion_1c57f8(o.u16(0x14))) {
             return 0;
         }
         if self.s.w(0x94) == 0 && self.s.w(0x74) == 0 {
@@ -2743,6 +2845,22 @@ impl Run<'_> {
                 self.s.set(0xE8, 5);
                 return 2;
             }
+            // (TEKKEN FORCE, 0x1D1F24: the opponent's move of +0x28 bit 0x800000 guarded by chance, 1 / (17 - difficulty)
+            // in its motions 0x1C5780, else 1 / (6 - difficulty) or 1 / 4; never at the lowest)
+            if let Some(g) = self.force.filter(|_| o.u32(0x28) & 0x80_0000 != 0) {
+                let d = g.difficulty;
+                let r = self.r.rand() as u32;
+                let hit = if motion_1c5780(o.u16(0x14)) {
+                    r.is_multiple_of(17 - d.min(4))
+                } else if 6 - d.min(4) < 4 {
+                    r & 3 == 0
+                } else {
+                    r.is_multiple_of(6 - d.min(4))
+                };
+                if hit && d != 0 {
+                    return 2;
+                }
+            }
         }
         if self.s.w(0x94) >= 9 && self.r.rand() & 0x1F == 0 {
             return 1;
@@ -2776,7 +2894,10 @@ impl Run<'_> {
     /// frames off), else the defence (0x1CB348) or the guard; a sidestep on chance +0x35E.
     fn b1d2290(&mut self) -> bool {
         let o = self.rec(self.its_move()).u16(0x14);
-        if !(self.s.w(0x29C) != 0 && self.s.w(0x2B0) >= 0 && self.s.w(0x1C) < 4) && !motion_1c5750(o) {
+        if self.held() || !(self.s.w(0x29C) != 0 && self.s.w(0x2B0) >= 0 && self.s.w(0x1C) < 4) && !motion_1c5750(o) {
+            return false;
+        }
+        if self.force.is_some() && motion_1c57f8(o) {
             return false;
         }
         if self.s.w(0xDC) != 0 || self.chance(0x360) {
@@ -3092,7 +3213,7 @@ impl Run<'_> {
     /// Pick 0xE (0x1CE708): a move's follow-ups (+0x12C, from 0x1CBDE8) while +0x124: by chance +0x36A, up to +0x368
     /// of them, when sooner than the opponent's attack.
     fn b1ce708(&mut self) -> bool {
-        if self.s.w(0x124) <= 0 {
+        if self.s.w(0x124) <= 0 || self.held() {
             return false;
         }
         let list = self.open_of(0x12C, self.s.w(0x128));
@@ -3125,7 +3246,7 @@ impl Run<'_> {
     /// Pick 0xF (0x1CF008): throw / grab follow-ups (+0x14C from 0x1CBF20) while +0x144: up to +0x36C attacks, held
     /// back by 0x1CE620; the list kept for a recovering move or by chance +0x36E.
     fn b1cf008(&mut self) -> bool {
-        if self.s.w(0x144) <= 0 {
+        if self.s.w(0x144) <= 0 || self.held() {
             return false;
         }
         let list = self.open_of(0x14C, self.s.w(0x148));
@@ -3158,7 +3279,7 @@ impl Run<'_> {
     /// Pick 0x10 (0x1CF950): a move's late entries (+0x220 from 0x1CC120) while +0x218 isn't off: by chance +0x372,
     /// up to +0x370 attacks, held back by 0x1CE620.
     fn b1cf950(&mut self) -> bool {
-        if self.s.w(0x218) < 0 {
+        if self.s.w(0x218) < 0 || self.held() {
             return false;
         }
         let list = self.open_of(0x220, self.s.w(0x21C));

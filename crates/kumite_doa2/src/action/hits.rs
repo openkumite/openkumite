@@ -68,13 +68,13 @@ impl Ac<'_> {
             } else {
                 usize::from(self.f.rand() & 1)
             };
-            return self.throw_lands(w);
+            return self.throw_lands(w, g);
         }
         if t0 != NONE {
-            return self.throw_lands(0);
+            return self.throw_lands(0, g);
         }
         if t1 != NONE {
-            return self.throw_lands(1);
+            return self.throw_lands(1, g);
         }
         let (s0, s1) = (self.s(0), self.s(1));
         if (2..=3).contains(&s0.state) && (2..=3).contains(&s1.state) && s0.b3e == 1 && s1.b3e == 1 {
@@ -104,7 +104,7 @@ impl Ac<'_> {
             return;
         }
         for p in 0..2 {
-            if self.hold(p) {
+            if self.hold(p, g) {
                 return;
             }
         }
@@ -194,7 +194,7 @@ impl Ac<'_> {
     /// fails (0xFFEB / 0xFFF5 by 0x2C20F0); the characters' own answers to the foe's 0x96..0x99 (0x5AC358 / 0x5AC390;
     /// Kasumi's 0x6A / 0x6B: 0x818B) and under test 0x16; a move id lands the hold (0x2CD6E8), 0xFFEB.. a miss of its
     /// kind (0x2C0C88) starts 0x5ACC60's action. Whether it was taken.
-    fn hold(&mut self, p: usize) -> bool {
+    fn hold(&mut self, p: usize, g: &Ground) -> bool {
         // 0x5AC358 / 0x5AC390: per character the answers to the foe's 0x96 / 0x98 and 0x97 / 0x99 (and under test 0x16)
         const ANSWER: [[u16; 25]; 2] = [
             [0x161, 0x190, 0x152, 0x159, 0x1A3, 0x16F, 0x14D, 0x181, 0x191, 0x18F, NONE, NONE, 0x166, 0x182, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 0x1A5],
@@ -232,7 +232,7 @@ impl Ac<'_> {
             }
         }
         if code <= 0xFFEA {
-            self.hold_lands(code, p);
+            self.hold_lands(code, p, g);
             return true;
         }
         if code == NONE || !self.hold_fits(code, p) {
@@ -316,7 +316,7 @@ impl Ac<'_> {
     /// facing the camera's way; else the pair as a throw (0x2CE878's): the foe's side (0x2C13E0) on both, actions code /
     /// code + 1, the yaw the camera's, then placed (0x2BF4B0 by 0x2C0578); the HUD's CRITICAL HOLD
     /// ([64FB58]) and HI COUNTER HOLD / COUNTER HOLD (the foe's [64FB10] 1 / 2) on `p`'s side.
-    fn hold_lands(&mut self, code: u16, p: usize) {
+    fn hold_lands(&mut self, code: u16, p: usize, g: &Ground) {
         let q = p ^ 1;
         let t = self.hold_timing(p);
         self.me(q).sc.fb10 = t;
@@ -351,7 +351,7 @@ impl Ac<'_> {
         let s = self.me(p);
         (s.b5e, s.b5f, s.b5d) = (0, 1, 1);
         let k = u8::from(self.hit_from_behind(q));
-        self.throw_place(p, k);
+        self.throw_place(p, k, g);
         self.me(q).b5b = 0;
         self.f.x2eb2 = 1;
     }
@@ -601,16 +601,16 @@ impl Ac<'_> {
     /// ([652ED8] 8 and over) 0x2CE9E8), [64FCD0] = [64FC00] set. shortcut: the tag throws ([652EE0] 0xFFFB..0xFFFE:
     /// 0x2C38E8 / 0x2C3D18) are not ported. The HUD's HI COUNTER THROW / COUNTER THROW (the foe's [64FB10] 1 / 2) on
     /// `p`'s side.
-    fn throw_lands(&mut self, p: usize) {
-        let g = self.ground_throw(p);
-        self.me(p ^ 1).sc.fb10 = g;
-        match g {
+    fn throw_lands(&mut self, p: usize, g: &Ground) {
+        let k = self.ground_throw(p);
+        self.me(p ^ 1).sc.fb10 = k;
+        match k {
             1 => self.f.msgs.counter(p ^ 1, 5),
             2 => self.f.msgs.counter(p ^ 1, 2),
             _ => {}
         }
         let s = self.s(p);
-        self.throw_set(s.x2ee0, p, s.x2ed8 >= 8);
+        self.throw_set(s.x2ee0, p, s.x2ed8 >= 8, g);
         let s = self.me(p);
         s.fcd0 = u8::from(s.fc00 != 0);
     }
@@ -618,7 +618,7 @@ impl Ac<'_> {
     /// 0x2CE878 / 0x2CE9E8 (`downed`): throw `a` on both (the foe a + 1, thrown unless `p` is), their states, the side
     /// the foe goes (+0x3A: by its [652EC8] / [652ED0]; Gen Fu's 0x12D (0x2C0980) by the yaws; downed by 0x2C1258),
     /// the yaw +0x14 shared, +0x5F / +0x5D 1, +0x5E 0, the foe's +0x5B 0, [652EB2] 1; then the pair placed (0x2BF4B0).
-    fn throw_set(&mut self, a: u16, p: usize, downed: bool) {
+    fn throw_set(&mut self, a: u16, p: usize, downed: bool, g: &Ground) {
         let q = p ^ 1;
         self.throw_pair(a, p);
         let k;
@@ -650,7 +650,7 @@ impl Ac<'_> {
         }
         let s = self.me(p);
         (s.b5f, s.b5d, s.b5e) = (1, 1, 0);
-        self.throw_place(p, k);
+        self.throw_place(p, k, g);
         self.me(q).b5b = 0;
         self.f.x2eb2 = 1;
     }
@@ -673,10 +673,10 @@ impl Ac<'_> {
 
     /// 0x2CEB08: a throw's next step: `p`'s next action on both (0x2CE878's start), the walls (0x2BF3A8), the foe's
     /// +0x5B 0, [652EB2] 1; without test 6 the foe's [64FB10] 0.
-    pub(super) fn throw_next(&mut self, p: usize) {
+    pub(super) fn throw_next(&mut self, p: usize, g: &Ground) {
         let q = p ^ 1;
         self.throw_pair(self.s(p).next, p);
-        self.throw_walls(p);
+        self.throw_walls(p, g);
         self.me(q).b5b = 0;
         self.f.x2eb2 = 1;
         if !self.test(p, 6) {
@@ -684,20 +684,170 @@ impl Ac<'_> {
         }
     }
 
-    /// 0x2BF3A8: the walls of the pair: [64FC10] / [64FC78] of both cleared. shortcut: a throw of 0x5A7D88 by a wall
-    /// turned into its wall throw (0x2B8EA0) and the hold records' +0xD (0x2B98E0 / 0x2BEF30) are not ported; port
-    /// them with a trace that throws by a wall
-    fn throw_walls(&mut self, p: usize) {
-        for i in [p, p ^ 1] {
+    /// 0x2BF3A8: the walls of the pair: [64FC10] / [64FC78] of both cleared; unless the throw turns into a wall throw
+    /// (0x2B8EA0 kind 0) a wall behind the foe (0x2B98E0) with [64FC78] and test 0xE sets the foe's [64FB98] /
+    /// [64FBB0], else changes the throw by it (0x2BEF30).
+    fn throw_walls(&mut self, p: usize, g: &Ground) {
+        let q = p ^ 1;
+        for i in [p, q] {
             let s = self.me(i);
             (s.fc10, s.fc78) = (0, 0);
+        }
+        if self.wall_throw_start(p, g) {
+            return;
+        }
+        let dist = self.wall_behind(q, g);
+        if self.s(q).fc10 != 1 {
+            return;
+        }
+        if self.s(q).fc78 == 1 && self.test(q, 0xE) {
+            let s = self.me(q);
+            (s.fb98, s.fbb0) = (1, 1);
+            return;
+        }
+        self.wall_throw_set(p, dist);
+    }
+
+    /// 0x2B98E0: the wall behind thrown `q` when its throw / hold record (0x2BFCA8) has byte 0xD: a ray from `q` the
+    /// record's reach (+0x10) along the thrower's +0x18 + 0x4000 + the record's turn (+0x14, negated with `q`'s +0x3A
+    /// 1), half width 0x1555, mode 2, in a cone 0x1555 ([64FC40] 0), else 0x2AAA ([64FC40] 1 / 2 by its side): the wall
+    /// kept as wall_hit keeps it, [64FC30] the way + the turn; on the stages 1, 8, 0xF, 0x10, 0x1A, 0x22 and 0x23 a
+    /// straight wall of kind 0xC / 0xD / 0x18 sets [64FC78]. Its distance (0: none). shortcut: the stage objects first
+    /// (0x3066E8: stages 1, 13, 15, 19, 34, 41, 42) are not ported, like wall_hit's.
+    fn wall_behind(&mut self, q: usize, g: &Ground) -> f32 {
+        const WALLS: [u32; 9] = [0xA, 0xB, 0xC, 0xD, 0x10, 0x11, 0x14, 0x15, 0x18];
+        let s = self.me(q);
+        (s.fc10, s.fc78) = (0, 0);
+        let r = self.thrown_rec(q);
+        if r[0xD] == 0 {
+            return 0.0;
+        }
+        let reach = f32::from_le_bytes([r[0x10], r[0x11], r[0x12], r[0x13]]);
+        let mut turn = u32::from_le_bytes([r[0x14], r[0x15], r[0x16], r[0x17]]);
+        let s = self.s(q);
+        if s.b3a == 1 {
+            turn = turn.wrapping_neg();
+        }
+        let way = self.s(q ^ 1).b18.wrapping_add(0x4000).wrapping_add(turn);
+        let (x, z) = (s.pos[0], s.pos[2]);
+        let mut w = g.ray((reach, 0x1555, 0x1555), x, z, way, 2);
+        if WALLS.contains(&w.kind) {
+            self.me(q).fc40 = 0;
+        } else {
+            w = g.ray((reach, 0x1555, 0x2AAA), x, z, way, 2);
+            if WALLS.contains(&w.kind) {
+                self.me(q).fc40 = if w.off & 0xFFFF > 0x7FFF { 2 } else { 1 };
+            }
+        }
+        if !WALLS.contains(&w.kind) {
+            return 0.0;
+        }
+        let m = self.me(q);
+        m.x750 = [x + sin16(w.angle as i32) * w.dist, 0.0, z + cos16(w.angle as i32) * w.dist];
+        (m.fc18, m.fc20, m.fc28, m.fc30, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, w.angle.wrapping_add(turn), -1, 1);
+        if matches!(w.kind, 0xC | 0xD | 0x18) && m.fc40 == 0 && matches!(self.f.e2e0, 1 | 8 | 0xF | 0x10 | 0x1A | 0x22 | 0x23) {
+            self.me(q).fc78 = 1;
+        }
+        w.dist
+    }
+
+    /// 0x2BEF30: `p`'s throw by the wall `dist` behind the foe: the first wall throw record (0x5AB7D8) of `p`'s
+    /// character and action within its farthest distance, and with a place only when the foe's wall is straight on
+    /// ([64FC40] 0) and holds it (0x2BBF60), changes both actions (new, new + 1); none: the foe's [64FC10] 0. With a
+    /// place the pair moves so the foe stands that far from the wall (0x2BB950 true: [64FBE0] 1 and Leon's 0x132 off
+    /// the stages that hold (0x2BD690) 0x12E; else the wall's place snapped by the stage (0x2B7938)), turned round the
+    /// foe to [64FC30]; both [64FCB0] 1, the foe's [64FC10] 0 and [64FBE8] 1. The foe's [64FBE0] 0 first, its [64FC48]
+    /// the record.
+    fn wall_throw_set(&mut self, p: usize, dist: f32) {
+        let q = p ^ 1;
+        self.me(q).fbe0 = 0;
+        let (me, foe) = (self.s(p), self.s(q));
+        let found = self
+            .c
+            .hits
+            .wall_throws
+            .iter()
+            .position(|&(chr, a, _, far, place, _)| chr == me.chr && a == me.action && (far == 0.0 || dist <= far) && (place == 0.0 || foe.fc40 == 0 && Self::wall_holds(foe.fc28, self.f.e2e0)));
+        let Some(i) = found else {
+            self.me(q).fc10 = 0;
+            return;
+        };
+        let (_, _, new, _, place, _) = self.c.hits.wall_throws[i];
+        (self.me(p).action, self.me(q).action) = (new, new.wrapping_add(1));
+        if place != 0.0 {
+            let foe = self.s(q);
+            let (dx, dz) = (foe.pos[0] - foe.x750[0], foe.pos[2] - foe.x750[2]);
+            let len = (dx * dx + dz * dz).sqrt();
+            let (mut ox, mut oz) = (dx * place / len, dz * place / len);
+            if self.wall_holds_foe(q) {
+                self.me(q).fbe0 = 1;
+                if self.s(p).chr == 1 && self.s(p).action == 0x132 && !self.stage_holds(q) {
+                    self.me(p).action = 0x12E;
+                }
+            } else {
+                self.wall_snap(q);
+            }
+            let foe = self.s(q);
+            (ox, oz) = (ox + (foe.x750[0] - foe.pos[0]), oz + (foe.x750[2] - foe.pos[2]));
+            let turn = ((foe.fc30.wrapping_sub(foe.b14.wrapping_add(0x4000)).wrapping_sub(0x8000) & 0xFFFF) as i32 - 0x8000) as u32;
+            let m = self.me(p);
+            (m.pos[0], m.pos[2]) = (m.pos[0] + ox, m.pos[2] + oz);
+            let f = self.me(q);
+            (f.pos[0], f.pos[2]) = (f.pos[0] + ox, f.pos[2] + oz);
+            let at = f.pos;
+            let me = self.s(p);
+            let rel = [me.pos[0] - at[0], me.pos[1] - at[1], me.pos[2] - at[2]];
+            let (sn, cs) = (sin16(turn as i32), cos16(turn as i32));
+            for i in [p, q] {
+                let s = self.me(i);
+                (s.b14, s.b18, s.b1c) = (s.b14.wrapping_add(turn) & 0xFFFF, s.b18.wrapping_add(turn) & 0xFFFF, s.b1c.wrapping_add(turn) & 0xFFFF);
+                s.sc.fcb0 = 1;
+            }
+            self.me(p).pos = [at[0] + (rel[0] * cs + rel[2] * sn), at[1] + rel[1], at[2] + (-rel[0] * sn + rel[2] * cs)];
+            let f = self.me(q);
+            (f.fc10, f.fbe8) = (0, 1);
+        }
+        self.me(q).fc48 = self.c.hits.wall_throws_at + 0x14 * i as u32;
+    }
+
+    /// 0x2BA150 (thrown `p` with a wall, [64FC10]): until the move's frames ([64E518], 0x2C07F8) run out from [64FAC0], the pair
+    /// turns round its middle by an even share of the way left to face the wall ([64FC30]'s: from the middle to the
+    /// wall's place 0x5AE750, less the foe's +0x14 + 0x4000 + the record's turn (+0x14, negated with +0x440 not 1)),
+    /// the camera with it (0x21F110 unless [64EF60]: the middle and the step, the stage turned by 0x227C40).
+    /// shortcut: with the foe's [64FC00] 1 (tag) the camera's 0x23FCF8 is not ported; port with tag.
+    pub(super) fn wall_turn(&mut self, p: usize) {
+        let q = p ^ 1;
+        let h = self.f.e51[4];
+        if h == 0 || h < self.s(p).fac0 {
+            return;
+        }
+        let r = self.thrown_rec(p);
+        let mut turn = u32::from_le_bytes([r[0x14], r[0x15], r[0x16], r[0x17]]);
+        let (me, foe) = (self.s(p), self.s(q));
+        if me.sc.e440 != 1 {
+            turn = turn.wrapping_neg();
+        }
+        let mid: [f32; 3] = std::array::from_fn(|i| (foe.pos[i] + me.pos[i]) * 0.5);
+        let at = u32::from(atan2(me.x750[0] - mid[0], me.x750[2] - mid[2]));
+        let left = ((at.wrapping_sub(foe.b14.wrapping_add(turn.wrapping_add(0x4000))).wrapping_sub(0x8000) & 0xFFFF) as i32) - 0x8000;
+        let step = left / (i32::from(h) - i32::from(me.fac0) + 1);
+        let (sn, cs) = (sin16(step), cos16(step));
+        for i in [p, q] {
+            let s = self.me(i);
+            let rel = [s.pos[0] - mid[0], s.pos[1] - mid[1], s.pos[2] - mid[2]];
+            s.pos = [rel[0] * cs + rel[2] * sn + mid[0], rel[1] + mid[1], -rel[0] * sn + rel[2] * cs + mid[2]];
+            (s.b14, s.b18, s.b1c) = (s.b14.wrapping_add(step as u32) & 0xFFFF, s.b18.wrapping_add(step as u32) & 0xFFFF, s.b1c.wrapping_add(step as u32) & 0xFFFF);
+        }
+        if self.f.ef60 == 0 && self.s(q).fc00 != 1 {
+            let k = &mut self.f.cam;
+            (k.x2a60, k.x2a70, k.x2a74) = (mid, step, 1);
         }
     }
 
     /// 0x2BF4B0: the pair of throw / hold `p` set: Gen Fu's 0x12D clears the foe's [64FBB0] / +0x40 ([64FBCA] /
     /// [64FBEA] -1), [64FBE0] / [64FBE8] cleared, the walls (0x2BF3A8), then `p` placed from the foe at the distance of
     /// its record (bin [6] in state 4, else [7]) along -(the foe's +0x14 + 0x5ACC40[`k`]).
-    fn throw_place(&mut self, p: usize, k: u8) {
+    fn throw_place(&mut self, p: usize, k: u8, g: &Ground) {
         const TURN: [u32; 8] = [0, 0, 0x4000, 0xC000, 0, 0, 0xC000, 0x4000];
         let q = p ^ 1;
         if self.s(p).chr == 6 && self.s(p).action == 0x12D {
@@ -709,7 +859,7 @@ impl Ac<'_> {
             let s = self.me(i);
             (s.fbe0, s.fbe8) = (0, 0);
         }
-        self.throw_walls(p);
+        self.throw_walls(p, g);
         let src = if self.s(p).b32 != 0 { q } else { p };
         let b = self.bin(src);
         let recs = if self.s(p).state == 4 { &b.throws } else { &b.holds };
@@ -916,7 +1066,7 @@ impl Ac<'_> {
         }
         let m = self.me(v);
         m.x750 = [x + sin16(w.angle as i32) * w.dist, 0.0, z + cos16(w.angle as i32) * w.dist];
-        (m.fc18, m.fc20, m.fc28, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, -1, 1);
+        (m.fc18, m.fc20, m.fc28, m.fc30, m.fc38, m.fc10) = (w.angle.wrapping_sub(w.off) & 0xFFFF, w.dist, w.kind as u8, 0, -1, 1);
         let to = w.angle.wrapping_sub(0x4000);
         let mut kind = r[0xC];
         if kind == 2 {

@@ -273,6 +273,9 @@ pub struct Camera {
     /// the globals: the fighters' records and copies, +0x2A74, +0x2A80 the way kept, +0x2A86, +0x2A88
     pub rec: [Rec; 2],
     pub last: [Last; 2],
+    /// +0x2A60 / +0x2A70: the point and step a wall throw turns the stage round (0x21F110, 0x227C40 with +0x2A74 1)
+    pub x2a60: [f32; 3],
+    pub x2a70: i32,
     pub x2a74: u8,
     pub x2a80: u32,
     /// the win pose's view record (0x21EBE0; 0xFF none)
@@ -2514,6 +2517,8 @@ fn round_start(f: &mut Fight, g: &Ground) {
     *k = Camera {
         rec: k.rec,
         last: k.last,
+        x2a60: k.x2a60,
+        x2a70: k.x2a70,
         x2a74: k.x2a74,
         x2a80: k.x2a80,
         x2a84: k.x2a84,
@@ -3821,7 +3826,8 @@ fn program_mode(f: &mut Fight, c: &Common, g: &Ground) {
 }
 
 /// 0x227C40: the fighters' matrices (at their positions, turned to the fighters' way [64E460] + / - a quarter), the
-/// stage's kept and (+0x720) moved with the fighter +0x7DD.
+/// stage's kept and (+0x720) moved with the fighter +0x7DD (not with [64E452], [64EF60] and [64EF62] 0, [64E4E1] 3,
+/// [64E312], [64E308] or [64E4DF] 0), then turned round +0x2A60 by +0x2A70 with +0x2A74 (a wall throw's, 0x2BA150).
 fn matrices(f: &mut Fight) {
     let k = &mut f.cam;
     k.x737 = 0;
@@ -3832,23 +3838,33 @@ fn matrices(f: &mut Fight) {
         m.rot_y(i32::from(f.e460) + if p == 0 { 0x4000 } else { 0xC000 });
         k.players[p] = m;
     }
-    // shortcut: [64E452], [64EF60], [64E4E1] 3, [64E312], [64E308] or [64E4DF] 0 (0x227D54) are not ported
-    if k.x720 == 0 || f.e452 != 0 || f.ef60 != 0 || f.e4e1 == 3 || f.e312 != 0 || f.e308 != 0 || f.e4df == 0 {
+    if k.x720 == 0 {
         return;
     }
     let s = &f.sides[usize::from(k.x7dd & 1)];
-    let mut d = [s.pos[0] - s.kept[0], s.pos[2] - s.kept[2]];
-    // a position jump's first step takes all of it off, the others their step (0x227E30). shortcut: [4898F0] is not
-    // ported
-    if s.sc.x2fe3a != 0 && s.sk.shift_k == 2 {
-        d = [d[0] - (s.pos[0] - s.sk.shift[0]), d[1] - (s.pos[2] - s.sk.shift[1])];
-    } else if s.sc.x2fe3a != 0 {
-        d = [d[0] - s.sk.shift[2], d[1] - s.sk.shift[3]];
+    let mut d = [0.0; 2];
+    if !(f.e452 != 0 || f.ef60 != 0 && f.ef62 == 0 || f.e4e1 == 3 || f.e312 != 0 || f.e308 != 0 || f.e4df == 0) {
+        d = [s.pos[0] - s.kept[0], s.pos[2] - s.kept[2]];
+        // a position jump's first step takes all of it off, the others their step (0x227E30). shortcut: [4898F0] is
+        // not ported
+        if s.sc.x2fe3a != 0 && s.sk.shift_k == 2 {
+            d = [d[0] - (s.pos[0] - s.sk.shift[0]), d[1] - (s.pos[2] - s.sk.shift[1])];
+        } else if s.sc.x2fe3a != 0 {
+            d = [d[0] - s.sk.shift[2], d[1] - s.sk.shift[3]];
+        }
     }
     k.stage.0[3][0] += d[0];
     k.stage.0[3][2] += d[1];
     if d[0] != 0.0 || d[1] != 0.0 {
         k.x737 = 1;
+    }
+    if k.x2a74 != 0 {
+        let c = k.x2a60;
+        let mut m = Mat::IDENTITY;
+        m.translate(c);
+        m.rot_y(k.x2a70);
+        m.translate(c.map(|v| 0.0 - v));
+        (k.stage, k.x737) = (k.stage.mul(&m), 1);
     }
 }
 

@@ -3,8 +3,8 @@
 //! fights its target, the nearest standing foe (its thrower while thrown, its hitter once struck), by [`Fight`]'s frame
 //! (0x19ABE0) run per fighter against its target, the push-out and the hit tests per pair.
 //!
-//! shortcut: the event cameras (throws', K.O.'s) are left out and the fight camera frames the two furthest apart; the
-//! TARGET lock of Tekken 3's brawl is left out. Upgrade when the brawl goes online.
+//! shortcut: the event cameras (throws', K.O.'s) are left out and the camera frames the living as a group
+//! ([`Melee::frame_group`]); the TARGET lock of Tekken 3's brawl is left out. Upgrade when the brawl goes online.
 
 use super::*;
 
@@ -31,6 +31,11 @@ pub fn eye_fits(fl: &crate::Floor, place: [f32; 3], at: [f32; 3]) -> bool {
 /// A step of ground (mm).
 const RAISED: f32 = 300.0;
 
+/// The group camera's turn at most (radians a frame): 6 degrees a second among three or more, 45 between the last two;
+/// none while it looks within HOLD of across the group's main axis, all past twice that.
+const TURN: [f32; 2] = [0.1 * std::f32::consts::PI / 180.0, 0.75 * std::f32::consts::PI / 180.0];
+const HOLD: f32 = 10.0 * std::f32::consts::PI / 180.0;
+
 /// A round of the brawl.
 #[derive(Clone, Debug, Default)]
 pub struct Melee {
@@ -53,6 +58,8 @@ pub struct Melee {
     pub taken: Vec<i32>,
     /// The camera's pair.
     pub framed: (usize, usize),
+    /// The group camera's place and look-at (mm; None: the fight camera's, TEKKEN FORCE's).
+    pub group: Option<([f32; 3], [f32; 3])>,
     /// No leash (TEKKEN FORCE: its stage is walked through, its records wait off it).
     pub free: bool,
 }
@@ -140,11 +147,86 @@ impl Melee {
         self.swap_in(a, b);
         self.fight.restart_camera(l, under);
         self.swap_in(a, b);
+        self.group = None;
+        self.frame_group();
+    }
+
+    /// The camera of the living (OpenKumite's own: Tekken 4's frames two): the look-at their middle at the fight
+    /// camera's height, the eye the fight camera's distance and height off it, across their main axis on the side it
+    /// stands (never the other but by a cut), turned at most [`TURN`] a frame by how much the group lies along that axis,
+    /// eased by the fight camera's 0.06; off the arena's camera polygons turned at the most toward the nearest bearing
+    /// that fits, or cut to it past a quarter turn. Placed at once when there is none (a round's start).
+    fn frame_group(&mut self) {
+        use crate::detmath::DetMath;
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+        let live: Vec<[f32; 3]> = self.actors.iter().filter(|f| f.health > 0).map(|f| f.hips).collect();
+        // (a round's end: kept)
+        if live.len() < 2 {
+            return;
+        }
+        let n = live.len() as f32;
+        let (mx, mz) = live.iter().fold((0.0, 0.0), |m, p| (m.0 + p[0] / n, m.1 + p[2] / n));
+        let (sxx, szz, sxz) = live.iter().fold((0.0, 0.0, 0.0), |s, p| {
+            let (x, z) = (p[0] - mx, p[2] - mz);
+            (s.0 + x * x, s.1 + z * z, s.2 + x * z)
+        });
+        // the main axis' bearing (x by its sine, z by its cosine) and how much the group lies along it (0 round, 1 a line)
+        let axis = 0.5 * (2.0 * sxz).datan2(szz - sxx);
+        let long = ((szz - sxx) * (szz - sxx) + 4.0 * sxz * sxz).sqrt() / (sxx + szz).max(1.0);
+        let (fp, fa) = (self.fight.cam.place, self.fight.cam.at);
+        let (want_at, want_d, want_h) = ([mx, fa[1], mz], flat_dist2(fp, fa).sqrt(), fp[1] - fa[1]);
+        let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
+        let bearing = |p: [f32; 3], a: [f32; 3]| (p[0] - a[0]).datan2(p[2] - a[2]);
+        let (at, d, h, b) = match self.group {
+            Some((p, a)) => {
+                let (d, h, w) = (flat_dist2(p, a).sqrt(), p[1] - a[1], 0.06);
+                (mix(a, want_at, w), d + (want_d - d) * w, h + (want_h - h) * w, bearing(p, a))
+            }
+            None => (want_at, want_d, want_h, bearing(fp, fa)),
+        };
+        let mut off = wrap(axis + FRAC_PI_2 - b);
+        if off.abs() > FRAC_PI_2 {
+            off = wrap(off + PI);
+        }
+        let most = if live.len() > 2 { TURN[0] * long } else { TURN[1] };
+        let turn = if self.group.is_some() { off.abs().min(most * ((off.abs() - HOLD) / HOLD).clamp(0.0, 1.0)).copysign(off) } else { off };
+        let eye = |b: f32| {
+            let (s, c) = b.dsin_cos();
+            [at[0] + d * s, at[1] + h, at[2] + d * c]
+        };
+        let fits = |b: f32| self.fight.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()).is_none_or(|fl| eye_fits(fl, eye(b), at));
+        let mut b = b + turn;
+        // (an eye off the arena's camera polygons turns toward the nearest bearing that fits, by 5 degrees; one past a
+        // quarter turn away is cut to)
+        if !fits(b) {
+            if let Some(to) = (1..=36).flat_map(|k| [k as f32, -(k as f32)]).map(|k| b + k * 5.0 * PI / 180.0).find(|&x| fits(x)) {
+                let off = wrap(to - b);
+                b = if off.abs() > FRAC_PI_2 || self.group.is_none() { to } else { b + off.abs().min(TURN[1]).copysign(off) };
+            }
+        }
+        let place = eye(b);
+        self.group = Some((place, at));
+    }
+
+    /// The arena's walls moved (TEKKEN FORCE's doors, 0x201D50): every actor's, their paths kept.
+    pub fn set_walls(&mut self, walls: std::sync::Arc<[super::Wall]>) {
+        self.fight.walls = walls;
+        self.stand_walls();
+    }
+
+    /// Every actor's walls the fight's, less the broken objects' (0x206D28).
+    fn stand_walls(&mut self) {
+        let n = self.actors.len();
+        for k in 0..n {
+            self.swap_in(k, k.wrapping_add(1) % n);
+            self.fight.stand_walls();
+            self.swap_in(k, k.wrapping_add(1) % n);
+        }
     }
 
     /// The fight camera's place and look-at (mm).
     pub fn camera(&self) -> ([f32; 3], [f32; 3]) {
-        (self.fight.cam.place, self.fight.cam.at)
+        self.group.unwrap_or((self.fight.cam.place, self.fight.cam.at))
     }
 
     /// Two mutable fighters `i` != `j`.
@@ -198,6 +280,9 @@ impl Melee {
             }
         }
         self.swap_in(a, b);
+        if !self.free {
+            self.frame_group();
+        }
         let view = self.camera();
         let mirror = |p: u16| p & !0xA000 | (p & 0x2000) << 2 | (p & 0x8000) >> 2;
         let mut bits = vec![0u16; n];
@@ -305,11 +390,7 @@ impl Melee {
         let was = broken(&self.fight.breaks);
         self.fight.breaks.step();
         if broken(&self.fight.breaks) != was {
-            for k in 0..n {
-                self.swap_in(k, k.wrapping_add(1) % n);
-                self.fight.stand_walls();
-                self.swap_in(k, k.wrapping_add(1) % n);
-            }
+            self.stand_walls();
         }
         for f in &mut self.actors {
             (f.rise, f.was_y) = (f.hips[1] - f.was_y, f.hips[1]);

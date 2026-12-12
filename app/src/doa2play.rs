@@ -466,13 +466,15 @@ pub(crate) fn settings() -> kumite_render::RenderSettings {
 /// Headless: `--frames N` (default 600) of matches with both sides the CPU (`--p1 kas00 --p2 aya00 --stage
 /// stage09` the first, `--stage stage09,stage10` the stages in turn; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
 /// the last frame, `--hash-log N` the fight's hash every N frames, `--video F.mp4` every frame (60 a second, no
-/// sound), `--seed S` the first match's random seed.
+/// sound), `--seed S` the first match's random seed, `--pad1 SCRIPT` P1 a human playing that pad script ("f*30,n*5,1";
+/// buttons 1 FREE, 2 P, 3 F+P, 4 K; idle past its end).
 pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1280, 720));
     let frames: u64 = arg(args, "--frames").and_then(|f| f.parse().ok()).unwrap_or(600);
     let hash_every: Option<u64> = arg(args, "--hash-log").and_then(|n| n.parse().ok()).filter(|&n| n > 0);
     let seed: u32 = arg(args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(0xE3FB_C9E7);
     let ch = Choices::of(root)?;
+    let pad1 = arg(args, "--pad1").map(|s| kumite_game::parse_script(&s)).transpose()?;
     // (`--p1 zac01`: the costume drawn from that folder)
     let costume = |id: Option<String>| -> Option<(usize, u8)> {
         let id = id?;
@@ -492,7 +494,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let mut audio = video.is_some().then(crate::audio::Audio::capture);
     let (mut n, mut step) = (0u32, 0u64);
     while step < frames {
-        let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n), [true; 2])?;
+        let mut bout = Bout::load(&r, root, &ch, pick, seed.wrapping_add(n), [pad1.is_none(), true])?;
         log::info!("DOA2 match {}: {} vs {} on {}", n + 1, bout.names[0], bout.names[1], ch.stages[pick.stage]);
         if let Some(a) = audio.as_mut() {
             a.music(bout.music(n).as_ref());
@@ -500,7 +502,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
         // (a second after the match's end, the next)
         let mut after = 0;
         while step < frames && after < 60 {
-            bout.step([0, 0]);
+            bout.step([pad1.as_ref().and_then(|p| p.get(step as usize)).map_or(0, |&p| ps2(p)), 0]);
             let heard = bout.heard();
             if let Some(a) = audio.as_mut() {
                 if let Some(c) = a.capture.as_mut() {

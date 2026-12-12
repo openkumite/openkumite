@@ -1061,7 +1061,10 @@ impl Joint {
             let (s, _, t) = local.to_scale_rotation_translation();
             let (to, ahead) = (eye - (m * local).w_axis.truncate(), m.transform_vector3(Vec3::Z));
             let turn = to.x.atan2(to.z) - ahead.x.atan2(ahead.z);
-            m * Mat4::from_scale_rotation_translation(s, Quat::from_rotation_y(turn), t)
+            // (a Tekken 4 node of flag 0x2000, 0x180EF0: its x and z rows the eye's direction over its whole length,
+            // so narrower as the eye looks up or down at it)
+            let k = if j.fade.is_some_and(|f| f.flags & 0x2000 != 0) { Vec3::new(to.x, 0.0, to.z).length() / to.length().max(1e-6) } else { 1.0 };
+            m * Mat4::from_scale_rotation_translation(s * Vec3::new(k, 1.0, k), Quat::from_rotation_y(turn), t)
         })
     }
 }
@@ -1158,6 +1161,8 @@ pub struct Stage {
     /// A Tekken 4 arena's turn about y in its place (radians; the pack's placing root): its reflections are of its own
     /// axes (None: not a Tekken 4 arena).
     pub env_turn: Option<f32>,
+    /// A Tekken 4 arena's place: the pack's placing root, the PS2's arena metres to the fight's.
+    pub t4_place: Mat4,
     /// How many of [`Self::ground`]'s faces, first, are solid (the others blended: Lab's see-through floor, Jungle's
     /// water).
     pub ground_solid: usize,
@@ -1504,6 +1509,7 @@ impl Stage {
             mist: None,
             ground: vec![],
             env_turn: None,
+            t4_place: Mat4::IDENTITY,
             ground_solid: 0,
             floor: vec![],
             t4_rise: vec![],
@@ -1756,7 +1762,8 @@ impl Stage {
     /// the arcade stages' model); a node that moves (its animation: helicopters' flights and rotors), faces the eye
     /// (`ps2_billboard`: light glows, turned about y) or follows it (`camera_locked`: the far scenery) is a chain of
     /// joints. Its underlay floors (`ps2_underlay`) are drawn first without depth, as the PS2 draws them (blended ones 50 cm lower). Its fog
-    /// (`ps2_fog`: colour, near and far in m) is the GS's line, full at near, none at far; its fighter light is kept.
+    /// (`ps2_fog`: colour, near and far in m, the coefficient at each) is the GS's line; the PS2 clears to black, not to
+    /// the fog's colour; its fighter light is kept.
     fn t4_nodes<'a>(st: &mut Stage, doc: &'a gltf::Document, scene: &gltf::Scene<'a>, buffers: &[gltf::buffer::Data], mesh_data: &impl Fn(gltf::Mesh<'a>, Mat4) -> Result<Vec<Mesh>>) -> Result<()> {
         let get = |b: gltf::Buffer| Some(&buffers.get(b.index())?.0[..]);
         let extras = |x: Option<&Box<serde_json::value::RawValue>>| x.and_then(|x| serde_json::from_str::<serde_json::Value>(x.get()).ok()).unwrap_or_default();
@@ -1765,14 +1772,16 @@ impl Stage {
         let fog = &v["ps2_fog"];
         let near = fog["near"].as_f64().unwrap_or(0.0);
         if let Some(far) = fog["far"].as_f64().filter(|f| *f > near) {
-            let k = 255.0 / ((far - near) * 1000.0);
-            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(255.0 + k * near * 1000.0) as f32, -k as f32, 0.0]));
-            st.background = [0, 1, 2].map(|c| (fog["color"][c].as_f64().unwrap_or(0.0) * 255.0).clamp(0.0, 255.0) as u8);
+            // (0x2534D0: the coefficient `at_near` at near to `at_far` at far; older packs: 255 to 0)
+            let (a, b) = (fog["at_near"].as_f64().unwrap_or(255.0), fog["at_far"].as_f64().unwrap_or(0.0));
+            let k = (b - a) / ((far - near) * 1000.0);
+            st.fog = Some(([0, 1, 2].map(|c| fog["color"][c].as_f64().unwrap_or(0.0) as f32), [(a - k * near * 1000.0) as f32, k as f32, 0.0]));
         }
         st.fighter_light = v.get("fighter_light").cloned();
         // (the effects it starts: the way out the record's z turned by its YXZ angles, in the arena's place)
         let root = scene.nodes().next().map_or(Mat4::IDENTITY, |n| Mat4::from_cols_array_2d(&n.transform().matrix()));
         st.env_turn = Some((-root.x_axis.z).atan2(root.x_axis.x));
+        st.t4_place = root;
         let num = |a: &serde_json::Value, k: usize| a[k].as_f64().unwrap_or(0.0) as f32;
         let emitters = v["ps2_emitters"].as_array().into_iter().flatten();
         st.emitters = emitters
@@ -1865,8 +1874,9 @@ impl Stage {
                 let fading = !moving && fade.is_some() && meshes.iter().all(|m| matches!(m.blend, 1..=4 | 10 | 11));
                 if fading {
                     meshes = mesh_data(m, Mat4::IDENTITY)?;
-                } else if let (false, Some(f)) = (moving, fade) {
-                    // (a still node with solid layers fades too, 0x1814f4 on every node: its blended layers by their
+                } else if let (false, Some(f)) = (moving && !face, fade) {
+                    // (a still node, or one turned to the eye (0x180EF0: TEKKEN FORCE stage 2's trees), with solid layers
+                    // fades too, 0x1814f4 on every node: its blended layers by their
                     // colours, its opaque ones swapped for a blended copy while under 1; the converter's axis is the
                     // runtime node's +0x20, PCSX2 RAM, Hon-Maru: the railing gone with the eye beyond it)
                     // (a node of floors only: `Fade::floors`)
@@ -2224,6 +2234,21 @@ mod tests {
         let st = super::Stage::load(&file).unwrap();
         let flames: Vec<_> = st.sky.iter().filter_map(|m| m.frames).collect();
         assert!(flames.len() >= 4 && flames.iter().all(|&f| f == (32, 2)), "{flames:?}");
+    }
+
+    /// Arena's front-row crowd and the cage's flicker play the pictures the PS2 streams into them, one each two frames:
+    /// 100 crowd and 129 flicker pictures (converter `arena::STREAMS`), each picture a texture of its own.
+    #[test]
+    fn arenas_crowd_and_flicker_are_flipbooks() {
+        let Some(file) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4/assets/t4/stage_09.glb")).filter(|f| f.is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let st = super::Stage::load(&file).unwrap();
+        let books: Vec<_> = st.sky.iter().filter_map(|m| Some((m.texture, m.frames?))).collect();
+        assert!(books.iter().any(|b| b.1 == (100, 2)) && books.iter().any(|b| b.1 == (129, 2)), "{books:?}");
+        let crowd: Vec<usize> = books.iter().filter(|b| b.1 == (100, 2)).map(|b| b.0).collect();
+        let first = &st.textures[crowd[0]];
+        assert!(crowd.iter().any(|&t| t != crowd[0]) && st.textures[crowd[0] + 15].rgba != first.rgba, "the pictures differ");
     }
 
     /// Hon-Maru's outer boards (node 185, 570 mm over the fight floor) seen from the fight camera standing over them

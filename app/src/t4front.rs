@@ -69,6 +69,8 @@ struct Look {
     alpha: Option<f32>,
     /// The share of its width kept from the left (negative: from the right), the texels with it.
     cut: Option<f32>,
+    /// Stretched across a wider window about the screen's middle (OpenKumite's widescreen: the frame's smoke and bars).
+    wide: bool,
 }
 
 /// The pictures of the front end and what it draws with.
@@ -224,6 +226,43 @@ pub fn glyphs(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, 
     }
 }
 
+/// The text printer's colours (0x22C478's %C: 0x3109D0's RGBAQ, 0x80 a texel's own), doubled as the GS does.
+pub fn text_colour(id: u8) -> Color32 {
+    const RGB: [[u8; 3]; 17] = [
+        [0, 0, 0],
+        [0, 0, 0x70],
+        [0, 0x70, 0],
+        [0x70, 0, 0],
+        [0, 0x70, 0x70],
+        [0x70, 0, 0x70],
+        [0x70, 0x70, 0],
+        [0x70, 0x70, 0x70],
+        [0x70, 0x38, 0],
+        [0x70, 0x2A, 0x2A],
+        [0x30, 0x30, 0x30],
+        [0x48, 0x48, 0x48],
+        [0x70, 0x38, 0x38],
+        [0x4D, 0x57, 0x57],
+        [0x4D, 0x4E, 0x57],
+        [0, 0x40, 0x40],
+        [0xC8, 0x60, 0],
+    ];
+    let [r, g, b] = RGB.get(usize::from(id)).copied().unwrap_or([0x70; 3]).map(|c| c.saturating_mul(2));
+    Color32::from_rgb(r, g, b)
+}
+
+/// TEKKEN FORCE's popup font (0x22C478's font 1): the glyph font at 0.515, palette 23 in text colour `colour`, its pen
+/// at (`x`, `y`) its top left.
+#[allow(clippy::too_many_arguments)]
+pub fn force_text(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, hud: &Value, text: &str, (x, y): (f32, f32), colour: u8) {
+    glyphs(painter, v, art, root, hud, text, 23, (Some(x + force_text_w(text) / 2.0), y + 8.0), 0.515, text_colour(colour));
+}
+
+/// [`force_text`]'s width of `text`.
+pub fn force_text_w(text: &str) -> f32 {
+    text.chars().count() as f32 * 27.0 * 0.515
+}
+
 /// Scene 6's 3D: the projection 0x1D5EE0 (sx = 320 + 686.2423 X / Z, sy = 224 + 640.4928 Y / Z), row-vector matrices
 /// (0x1D5A20 Rz Ry Rx T, the name bars' Rx Ry Rz) and the engine's sincos 0x1D4C60, whose sine has the wrong sign past pi
 /// (P2's portrait turned -3.534 is so the mirror of P1's).
@@ -332,7 +371,11 @@ const GLOSS: [[f32; 3]; 4] = [[-152.0, 46.0, 22.5], [152.0, 46.0, 22.5], [-152.0
 
 fn fill(painter: &egui::Painter, v: &art::Screen, rgb: [u8; 3], alpha: f32) {
     if alpha > 0.0 {
-        painter.rect_filled(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)), 0.0, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (alpha.clamp(0.0, 1.0) * 255.0) as u8));
+        // (a wider window's sides too: they show the scene or the frame's smoke, else are black)
+        let window = egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)).union(painter.ctx().content_rect());
+        let mut painter = painter.clone();
+        painter.set_clip_rect(window);
+        painter.rect_filled(window, 0.0, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (alpha.clamp(0.0, 1.0) * 255.0) as u8));
     }
 }
 
@@ -343,6 +386,11 @@ fn sprite_picture(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Pa
     let Some(p) = usize::try_from(k).ok().and_then(|k| l.pictures.get(k)) else { return };
     let [x0, y0, x1, y1] = r;
     quad(painter, v, art, root, Some((&p.file, p.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, p.size[0], p.size[1]], [128.0; 3], 1.0, "alpha");
+}
+
+/// How much a wide window stretches the 640-wide screen about its middle (1: none).
+fn stretch(painter: &egui::Painter, v: &art::Screen) -> f32 {
+    (painter.ctx().content_rect().width() / v.rect.width()).max(1.0)
 }
 
 fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &Layout, id: i32, look: Look) {
@@ -363,6 +411,12 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     let (left, top) = (if p[0][0] <= p[1][0] { [a, b] } else { [b, a] }, if p[0][1] <= p[1][1] { [a, b] } else { [b, a] });
     let mut uv = [left[0].u, top[0].v, left[1].u, top[1].v];
     let (mut x0, mut x1) = (x0, x1);
+    let mut painter = painter.clone();
+    if look.wide {
+        let k = stretch(&painter, v);
+        (x0, x1) = (320.0 + (x0 - 320.0) * k, 320.0 + (x1 - 320.0) * k);
+        painter.set_clip_rect(painter.ctx().content_rect());
+    }
     match look.cut {
         Some(k) if k >= 0.0 => {
             x1 = x0 + (x1 - x0) * k;
@@ -379,7 +433,7 @@ fn sprite(painter: &egui::Painter, v: &art::Screen, art: &Art, root: &Path, l: &
     let alpha = (c[3] * 256.0 * look.alpha.unwrap_or(1.0)).trunc().clamp(0.0, 255.0) / 128.0;
     let image = look.image.unwrap_or(n.image);
     let Some(pic) = usize::try_from(image).ok().and_then(|k| l.pictures.get(k)) else { return };
-    quad(painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
+    quad(&painter, v, art, root, Some((&pic.file, pic.size)), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], uv, rgb, alpha, &n.blend);
 }
 
 /// PRACTICE's fight HUD (Europe's file 1389, the layout gp-0x5084 that 0x24E120 draws): the DAMAGE line, WALL HIT, the
@@ -1445,6 +1499,8 @@ impl Progress {
 
 /// Tekken 4's front end.
 pub struct Front {
+    /// SCREEN WIDE: the screens' smoke and bars across a wider window (else the PS2's 4:3 screen on black).
+    pub wide: bool,
     a: Assets,
     screen: Screen,
     prev: [Pad; 2],
@@ -1684,6 +1740,7 @@ impl Front {
             movies: kumite_sim::data::load(&root.join("t4/video/movies.json")).unwrap_or_default(),
         };
         let mut f = Front {
+            wide: true,
             a,
             screen: Screen::Mode { cursor: 0, frame: 0, open: 6, phase: 0.0, idle: 0, leave: None, pics: vec![(0, 2, 0)], diff: None },
             prev: [Pad::default(); 2],
@@ -1809,7 +1866,7 @@ impl Front {
     }
 
     /// TAG BRAWL's match from its setup: the main fight's choice (slots 1 and 3, each team's first, on one of VS's
-    /// arenas at random), each slot's pack fighter and costume button (costume c: button 1 + 2 c by
+    /// arenas at random, its locked STATUE and HON-MARU among them), each slot's pack fighter and costume button (costume c: button 1 + 2 c by
     /// [`kumite_game::t4::costume`]'s table).
     pub fn brawl_match(&self, setup: &crate::tagrun::TagSetup) -> Option<(Choice, [usize; 4], [u8; 4])> {
         let roster = self.brawl_roster();
@@ -1817,7 +1874,7 @@ impl Front {
         let ids = [ids[0]?, ids[1]?, ids[2]?, ids[3]?];
         let rosters = setup.slots.map(|s| roster.characters.get(s.character).map_or(0, |c| c.id));
         let buttons = std::array::from_fn(|k| if button_of(rosters[k]) != 1 { button_of(rosters[k]) } else { 1 + 2 * setup.slots[k].costume.min(1) as u8 });
-        let st = STAGES[self.seed as usize % STAGES.len()].0;
+        let st = STAGES.iter().map(|s| s.0).chain([10, FINAL_STAGE]).nth(self.seed as usize % (STAGES.len() + 2)).unwrap_or(0);
         let choice = Choice { mode: Mode::Vs, rosters: [rosters[0], rosters[2]], fighters: [ids[0], ids[2]], buttons: [buttons[0], buttons[2]], stage: 200 + st, area: None };
         Some((choice, ids, buttons))
     }
@@ -1904,7 +1961,7 @@ impl Front {
         self.screen = Screen::Title { frame: 0 };
         self.bg = crate::movie::Movie::load(&self.a.root.join("t4/front"), TITLE_MOVIE).map_err(|e| log::warn!("Tekken 4's title: {e:#}")).ok();
         if let Some(m) = self.bg.as_mut() {
-            m.looped = true;
+            (m.looped, m.across) = (true, self.wide);
         }
         (self.music, self.music_new) = (None, true);
     }
@@ -2161,7 +2218,7 @@ impl Front {
         // (over the arena dimmed, TRAINING still top right)
         fill(painter, v, [0, 0, 0], 0.6);
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(TRAINING_BAR), ..Look::default() });
+            fr(id, Look { color: (id == 3).then_some(TRAINING_BAR), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
         glyphs(painter, v, art, &a.root, &self.hud, "TRAINING", 23, (Some(479.0), 11.0), 0.52, Color32::WHITE);
@@ -3760,8 +3817,9 @@ impl Front {
 
     /// This frame's picture.
     pub fn draw(&self, painter: &egui::Painter, v: &art::Screen, art: &Art) {
-        // (the PS2's 4:3 screen: what lies past it, the 3D select's turned portraits, is not shown)
-        let painter = &painter.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)));
+        // (the PS2's 4:3 screen: what lies past it, the 3D select's turned portraits, is not shown; SCREEN WIDE: the window)
+        let screen = egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0));
+        let painter = &painter.with_clip_rect(if self.wide { painter.ctx().content_rect() } else { screen });
         // (CONTINUE? and GAME OVER over the lost match's scene, the records over their fly-through)
         if !self.over_fight() && self.flyby().is_none() {
             fill(painter, v, [0, 0, 0], 1.0);
@@ -3823,10 +3881,10 @@ impl Front {
         let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
         let t = |id: i32, look: Look| s(&a.theater, id, look);
         let k = 1.0 - open as f32 / 6.0;
-        s(&a.frame, 0, Look { color: Some(SMOKE), ..Look::default() });
-        s(&a.frame, 1, Look { color: Some(SMOKE), ..Look::default() });
+        s(&a.frame, 0, Look { color: Some(SMOKE), wide: self.wide, ..Look::default() });
+        s(&a.frame, 1, Look { color: Some(SMOKE), wide: self.wide, ..Look::default() });
         for id in [2, 3, 4] {
-            s(&a.frame, id, Look { sy: Some(k), color: (id == 3).then_some(BAR), ..Look::default() });
+            s(&a.frame, id, Look { sy: Some(k), color: (id == 3).then_some(BAR), wide: self.wide, ..Look::default() });
         }
         if open == 0 {
             s(&a.frame, 6, Look::default());
@@ -3930,8 +3988,11 @@ impl Front {
         let f = frame as f32;
         let shown = (f / fade).min(1.0).min(1.0 - (f - end as f32) / fade).clamp(0.0, 1.0);
         let page = &self.a.story["pages"][set];
+        // (a wide window: the picture across it, its top and bottom cut, the bar to its sides)
+        let k = if self.wide { stretch(painter, v) } else { 1.0 };
+        let (x0, x1, y0, y1) = (320.0 - 320.0 * k, 320.0 + 320.0 * k, 224.0 - 224.0 * k, 224.0 + 224.0 * k);
         if let Some(file) = page["pictures"][sub].as_str() {
-            quad(painter, v, art, &self.a.root, Some((file, [640.0, 448.0])), [[0.0, 0.0], [640.0, 0.0], [0.0, 448.0], [640.0, 448.0]], [0.0, 0.0, 640.0, 448.0], [128.0; 3], shown, "alpha");
+            quad(painter, v, art, &self.a.root, Some((file, [640.0, 448.0])), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, 640.0, 448.0], [128.0; 3], shown, "alpha");
         }
         // the bar (its pictures after the sub-pages'): circle NEXT, brighter over 20 frames once the page's lines are in,
         // START SKIP (PCSX2 t4eng11, by eye: a dark band over the bottom)
@@ -3939,7 +4000,7 @@ impl Front {
             let f = format!("t4/story/bar_{k:02}.png");
             quad(painter, v, art, &self.a.root, Some((&f, [w, 24.0])), [[x, 401.0], [x + w, 401.0], [x, 425.0], [x + w, 425.0]], [0.0, 0.0, w, 24.0], [128.0; 3], a * shown, "alpha");
         };
-        painter.rect_filled(egui::Rect::from_min_max(at(v, 0.0, 400.0), at(v, 640.0, 426.0)), 0.0, Color32::from_black_alpha((110.0 * shown) as u8));
+        painter.rect_filled(egui::Rect::from_min_max(at(v, x0, 400.0), at(v, x1, 426.0)), 0.0, Color32::from_black_alpha((110.0 * shown) as u8));
         let last = starts.last().copied().unwrap_or(0) as f32 + n("line", 150);
         let next = 0.45 + 0.55 * ((f - last) / n("next", 20)).clamp(0.0, 1.0);
         pic(0, 400.0, 24.0, next);
@@ -4163,10 +4224,10 @@ impl Front {
         let s = |l: &Layout, id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, look);
         let f22 = open as f32 / 6.0;
         let f21 = 1.0 - f22;
-        s(&a.frame, 0, Look { color: Some(smoke), ..Look::default() });
-        s(&a.frame, 1, Look { color: Some(smoke), ..Look::default() });
+        s(&a.frame, 0, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
+        s(&a.frame, 1, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
         for id in [2, 3, 4] {
-            s(&a.frame, id, Look { sy: Some(f21), color: (id == 3).then_some(bar), ..Look::default() });
+            s(&a.frame, id, Look { sy: Some(f21), color: (id == 3).then_some(bar), wide: self.wide, ..Look::default() });
         }
         if open == 0 {
             s(&a.frame, 6, Look::default());
@@ -4339,10 +4400,10 @@ impl Front {
         let a = &self.a;
         let l = &a.survival;
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        fr(0, Look { color: Some(RESULTS_SMOKE), ..Look::default() });
-        fr(1, Look { color: Some(RESULTS_SMOKE), ..Look::default() });
+        fr(0, Look { color: Some(RESULTS_SMOKE), wide: self.wide, ..Look::default() });
+        fr(1, Look { color: Some(RESULTS_SMOKE), wide: self.wide, ..Look::default() });
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(RESULTS_BAR), ..Look::default() });
+            fr(id, Look { color: (id == 3).then_some(RESULTS_BAR), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
@@ -4639,6 +4700,9 @@ impl Front {
             let Some((_, [w, h])) = art.pic_linear(&self.a.root.join(&f).to_string_lossy()) else { return };
             let (w, h) = (w as f32, h as f32);
             let (x0, y0, x1, y1) = (x - (w * scale / 2.0).floor(), y - (h * scale / 2.0).floor(), x + (w * scale / 2.0).floor(), y + (h * scale / 2.0).floor());
+            // (a wide window: the screen-wide bands stretched to its sides)
+            let k = if self.wide && w >= 640.0 { stretch(painter, v) } else { 1.0 };
+            let (x0, x1) = (320.0 + (x0 - 320.0) * k, 320.0 + (x1 - 320.0) * k);
             if blend == "subtract" {
                 crate::subtract::quad(painter, egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), self.a.root.join(&f), strength * alpha);
             } else {
@@ -4655,8 +4719,6 @@ impl Front {
     /// half size from 2 s after the K.O., a line a second, ADVANCE TO THE NEXT STAGE blinking).
     /// shortcut: the items' rows lack their pictures, the timer and the score are not counted up; the tints by eye;
     /// upgrade with the items' models and 0x1979A0's clear state
-    /// shortcut: ADVANCE TO THE NEXT STAGE blinks its blue; the PS2 cycles its 8 colours ((frame / 2) % 8), upgrade
-    /// once the font's colour ids are mapped to the glyphs' palettes
     fn draw_force_clear(&self, painter: &egui::Painter, v: &art::Screen, art: &Art, stage: usize, (left, got): ([u32; 7], [u32; 7]), (state, frame): (u8, u32)) {
         self.draw_scene_header(painter, v, art, RECORD_PAGES[FORCE_PAGE], 1.0);
         sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
@@ -4676,8 +4738,9 @@ impl Front {
                 self.force_line(painter, v, art, line, (*x, *y), *tint);
             }
         }
-        if state > 11 && (frame / 30).is_multiple_of(2) && stage + 1 < FORCE_STAGES.len() {
-            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", (146.0, 354.0), FORCE_BLUE);
+        // (ADVANCE in text colour (frame / 2) % 8, 0x2649E8)
+        if state > 11 && stage + 1 < FORCE_STAGES.len() {
+            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", (146.0, 354.0), text_colour((frame / 2 % 8) as u8));
         }
     }
 
@@ -4812,10 +4875,10 @@ impl Front {
         let a = &self.a;
         let l = &a.team;
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
-        fr(0, Look { color: Some(TEAM_SMOKE), ..Look::default() });
-        fr(1, Look { color: Some(TEAM_SMOKE), ..Look::default() });
+        fr(0, Look { color: Some(TEAM_SMOKE), wide: self.wide, ..Look::default() });
+        fr(1, Look { color: Some(TEAM_SMOKE), wide: self.wide, ..Look::default() });
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(TEAM_BAR), ..Look::default() });
+            fr(id, Look { color: (id == 3).then_some(TEAM_BAR), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
         let s = |id: i32, look: Look| sprite(painter, v, art, &a.root, l, id, Look { dy: look.dy - 448.0, ..look });
@@ -4916,10 +4979,10 @@ impl Front {
         let sides = &sides[..if mode.solo() && self.team_pick[1].is_none() { 1 } else { 2 }];
         let fr = |id: i32, look: Look| sprite(painter, v, art, &a.root, &a.frame, id, look);
         let (smoke, bar) = if *mode == Mode::Team { (TEAM_SMOKE, TEAM_BAR) } else { (SELECT_SMOKE, SELECT_BAR) };
-        fr(0, Look { color: Some(smoke), ..Look::default() });
-        fr(1, Look { color: Some(smoke), ..Look::default() });
+        fr(0, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
+        fr(1, Look { color: Some(smoke), wide: self.wide, ..Look::default() });
         for id in [2, 3, 4] {
-            fr(id, Look { color: (id == 3).then_some(bar), ..Look::default() });
+            fr(id, Look { color: (id == 3).then_some(bar), wide: self.wide, ..Look::default() });
         }
         fr(6, Look::default());
         for (k, t) in self.team_pick.iter().enumerate().filter(|_| *mode == Mode::Team) {
@@ -5070,23 +5133,26 @@ impl Front {
         };
         let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
         let grey = [128.0; 3];
+        // (SCREEN WIDE: the sky, the strip and the floor out to the window's sides)
+        let wide = if self.wide { (painter.clip_rect().width() / v.rect.width()).max(1.0) } else { 1.0 };
+        let (left, right) = (320.0 - 320.0 * wide, 320.0 + 320.0 * wide);
         // the sky: 240 x 176 scaled 2.664 about the middle, brightening over 30 frames, nearing on the exit
         if let Some(m) = &self.bg {
-            let k = 2.664 + 0.125 * exit.unwrap_or(0) as f32;
+            let k = (2.664 + 0.125 * exit.unwrap_or(0) as f32) * wide;
             let (hw, hh) = (120.0 * k, 88.0 * k);
-            let sub = painter.with_clip_rect(egui::Rect::from_min_max(at(v, 0.0, 0.0), at(v, 640.0, 448.0)));
+            let sub = painter.with_clip_rect(egui::Rect::from_min_max(at(v, left, 0.0), at(v, right, 448.0)));
             m.draw(painter.ctx(), &sub, egui::Rect::from_min_max(at(v, 320.0 - hw, 224.0 - hh), at(v, 320.0 + hw, 224.0 + hh)));
             fill(painter, v, [0, 0, 0], 1.0 - ease(fe, 30.0));
         }
         let drop = 160.0 * ex.unwrap_or(0.0);
         // the gradient strip (clear to black) and the floor band 110:5
         let mut g = Mesh::default();
-        for (p, a) in rect(0.0, 263.0 + drop, 640.0, 327.0 + drop).iter().zip([0, 0, 255, 255]) {
+        for (p, a) in rect(left, 263.0 + drop, right, 327.0 + drop).iter().zip([0, 0, 255, 255]) {
             g.vertices.push(Vertex { pos: at(v, p[0], p[1]), uv: egui::epaint::WHITE_UV, color: Color32::from_rgba_unmultiplied(0, 0, 0, a) });
         }
         g.indices.extend([0, 1, 2, 1, 3, 2]);
         painter.add(g);
-        draw("t4/front/f239_05.png".into(), rect(0.0, 294.0 + drop, 640.0, 448.0 + drop), None, grey, 1.0, false);
+        draw("t4/front/f239_05.png".into(), rect(left, 294.0 + drop, right, 448.0 + drop), None, grey, 1.0, false);
         let shown = |sd: &Side| roster_of(&self.fighters, self.open, sd.cell, f);
         // (PRACTICE / TRAINING: the CPU's side once P1's own is set)
         let n_sides = if mode.solo() || matches!(mode, Mode::Practice | Mode::Training) && sides[0].phase < 2 { 1 } else { 2 };
@@ -5171,9 +5237,9 @@ impl Front {
         // the HUD: the flare, CHOOSE YOUR FIGHTER and its bar fading in from frame 14
         let hud = if f >= 14 { ease(fe - 14.0, 30.0) * fade_out } else { 0.0 };
         if hud > 0.0 {
-            draw("t4/front/f239_04.png".into(), rect(0.0, 0.0, 640.0, 151.0), None, grey, 0.7 * hud, true);
+            draw("t4/front/f239_04.png".into(), rect(left, 0.0, right, 151.0), None, grey, 0.7 * hud, true);
             draw("t4/front/f239_07.png".into(), rect(116.0, 0.5, 524.0, 55.5), None, grey, hud, true);
-            draw("t4/front/f239_06.png".into(), rect(0.0, 0.0, 640.0, 56.0), None, grey, hud, true);
+            draw("t4/front/f239_06.png".into(), rect(left, 0.0, right, 56.0), None, grey, hud, true);
         }
         // the timer: its shadow growing in, the seconds in the glyph font, mirrored faintly under
         // shortcut: the 30 s count is shown, not acted on (the cursor's cell is not taken at 0); upgrade from 0x1E4A68
@@ -5253,9 +5319,12 @@ impl Front {
             let p = &d["pictures"][k];
             Some((p["file"].as_str()?.to_string(), [p["size"][0].as_f64()? as f32, p["size"][1].as_f64()? as f32]))
         };
+        // (a wide window: the screen-wide bands stretched to its sides)
+        let wide = if self.wide { stretch(painter, v) } else { 1.0 };
         // 0x24F450: a picture centred at (x, y), scaled, blended
         let spr = |k: usize, x: f32, y: f32, sx: f32, a: f32, blend: &str, flip_v: bool| {
             let Some((file, [w, h])) = pic(k) else { return };
+            let (x, sx) = if w * sx >= 640.0 { (320.0 + (x - 320.0) * wide, sx * wide) } else { (x, sx) };
             let (hw, hh) = (w * sx / 2.0, h / 2.0);
             let uv = if flip_v { [0.0, h, w, 0.0] } else { [0.0, 0.0, w, h] };
             quad(painter, v, art, &self.a.root, Some((&file, [w, h])), [[x - hw, y - hh], [x + hw, y - hh], [x - hw, y + hh], [x + hw, y + hh]], uv, [128.0; 3], a, blend);

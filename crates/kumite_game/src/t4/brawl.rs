@@ -19,6 +19,8 @@ const HEIGHT: f32 = 1000.0;
 /// The eye drawn toward the look-at at most this share of the way, or back at most this far (mm).
 const MAX_IN: f32 = 0.7;
 const MAX_BACK: f32 = 4000.0;
+/// The view widened at most this much (tan of its half) where the arena keeps the eye nearer than the four need.
+const WIDEST: f32 = 1.6;
 
 pub struct Brawl {
     /// Actors 1 and 3 as a fight of their own (its sides 0 and 1).
@@ -36,6 +38,22 @@ pub struct Brawl {
 /// Actor `a`'s fight (0 the main one, 1 the mates') and side there.
 fn half(a: usize) -> (usize, usize) {
     (a % 2, a / 2)
+}
+
+/// How far apart the living stand across the melee camera's picture, the nearest two (tan of the angle between them).
+fn apart(m: &Melee) -> f32 {
+    let (place, at) = m.camera();
+    let (e, f) = (Vec3::from(place), (Vec3::from(at) - Vec3::from(place)).normalize_or_zero());
+    let r = f.cross(Vec3::Y).normalize_or_zero();
+    let x: Vec<f32> = m.actors.iter().filter(|a| a.health > 0).map(|a| Vec3::from(a.hips) - e).map(|v| v.dot(r) / v.dot(f).max(1.0)).collect();
+    x.iter().enumerate().flat_map(|(i, a)| x[i + 1..].iter().map(move |b| (a - b).abs())).fold(f32::MAX, f32::min)
+}
+
+/// Does the line across the floor from `a` to `b` (x, z, mm) cross one of the arena's walls?
+fn crosses_wall(walls: &[kumite_sim::t4::Wall], a: [f32; 2], b: [f32; 2]) -> bool {
+    let side = |o: [f32; 2], p: [f32; 2], q: [f32; 2]| (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    let edges = walls.iter().flat_map(|(q, _)| (0..4).map(move |i| ([q[i][0], q[i][2]], [q[(i + 1) % 4][0], q[(i + 1) % 4][2]])));
+    edges.into_iter().any(|(p, q)| side(a, b, p) * side(a, b, q) < 0.0 && side(p, q, a) * side(p, q, b) < 0.0)
 }
 
 impl Brawl {
@@ -78,22 +96,31 @@ impl T4Fight {
     /// the other side, each team on the other's side of the HUD).
     fn brawl_round(&mut self) {
         let Some(mut b) = self.brawl.take() else { return };
+        // (the teams on their spots, else swapped where its camera would be cut; the mates on either side of the first
+        // members, the second team aside one way, the other or not, as shows the four furthest apart across the picture)
+        let mut best = ((false, false, f32::MIN), false, 1.0, 0.0);
         for flip in [false, true] {
-            self.brawl_start(&mut b, flip);
-            let (place, at) = b.melee.camera();
-            let other = [2.0 * at[0] - place[0], place[1], 2.0 * at[2] - place[2]];
-            let cut = b.melee.fight.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()).is_some_and(|fl| !eye_fits(fl, place, at) && eye_fits(fl, other, at));
-            if !cut {
-                break;
+            for (side, aside) in [1.0, -1.0].into_iter().flat_map(|s| [0.0, 0.25, -0.25].map(|a| (s, a))) {
+                self.brawl_start(&mut b, flip, side, aside);
+                let (place, at) = b.melee.camera();
+                let other = [2.0 * at[0] - place[0], place[1], 2.0 * at[2] - place[2]];
+                let cut = b.melee.fight.camera_events.floor.as_deref().filter(|fl| !fl.cam.is_empty()).is_some_and(|fl| !eye_fits(fl, place, at) && eye_fits(fl, other, at));
+                let apart = apart(&b.melee);
+                if (!cut, !flip, apart) > best.0 {
+                    best = ((!cut, !flip, apart), flip, side, aside);
+                }
             }
         }
+        self.brawl_start(&mut b, best.1, best.2, best.3);
         self.show_brawl(&mut b);
         (self.phase, self.clock) = (Phase::Start(0), self.round_frames);
         self.brawl = Some(b);
     }
 
-    /// The melee at a round's start, the two spots swapped (`flip`: P1's facing turned about).
-    fn brawl_start(&mut self, b: &mut Brawl, flip: bool) {
+    /// The melee at a round's start, the two spots swapped (`flip`: P1's facing turned about), the mates on the first
+    /// members' right (`side` 1, P1's way; -1 their left), the second team `aside` of [`BESIDE`] to its right (P1's team
+    /// as much to its left).
+    fn brawl_start(&mut self, b: &mut Brawl, flip: bool, side: f32, aside: f32) {
         let swap = |f: &mut T4Fight| {
             f.facing = f.facing.wrapping_add(0x8000);
             f.spots = f.spots.map(|s| [s[2], s[3], s[0], s[1]]);
@@ -107,10 +134,14 @@ impl T4Fight {
             swap(self);
             swap(&mut b.mates);
         }
+        // (the mates also half that further back from the foes: the camera looks across the teams, and a mate right
+        // beside its partner stood hidden behind it)
         let u = self.forward();
-        for (f, s) in [(&mut one, -0.5), (&mut two, 0.5)] {
-            for p in &mut f.p {
-                p.shift([u[1] * BESIDE * s, -u[0] * BESIDE * s]);
+        let back = if flip { -0.5 * BESIDE } else { 0.5 * BESIDE };
+        for (f, s, back) in [(&mut one, -0.5 * side, 0.0), (&mut two, 0.5 * side, back)] {
+            for (p, (away, aside)) in f.p.iter_mut().zip([(-back, -aside), (back, aside)]) {
+                let s = BESIDE * (s + aside);
+                p.shift([u[1] * s + u[0] * away, -u[0] * s + u[1] * away]);
             }
         }
         let [a0, a2] = std::mem::take(&mut one.p);
@@ -148,20 +179,26 @@ impl T4Fight {
         move |p: [f32; 3], was: f32| fl.as_deref().map_or(was, |fl| fl.under(Vec3::new(p[0], 0.0, p[2]), was + g) - g)
     }
 
-    /// The fight camera's eye and aim (m) on the floor under its pair, in its own field of view: the eye drawn back along
-    /// its line till all four are in the picture (a body's width and height about each one's hips), or in toward the
+    /// The melee's group camera's eye and aim (m) on the floor under its pair, in the fight's field of view: the eye drawn
+    /// back along its line till the living are in the picture (a body's width and height about each one's hips), or in toward the
     /// look-at where it stands off the arena, and only where [`eye_fits`] (a wider view or an eye past those places
     /// shows what Tekken 4's own camera never does: Jungle's water cut by its fades, its bank's floor layers).
-    pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3) {
-        // (a round's result: before its winner, as the fight of two's match result; the first of its team standing)
-        let won = match self.phase {
-            Phase::Result(Some(w), n) => Some((w, n)),
-            Phase::Won(w) => Some((w, 255)),
-            _ => None,
-        };
-        if let Some((a, n)) = won.and_then(|(w, n)| Some((b.members(w).find(|&a| b.melee.standing(a))?, n))) {
+    pub(super) fn brawl_camera(&self, b: &Brawl) -> (Vec3, Vec3, Option<f32>) {
+        if let Some((a, n)) = self.brawl_winner(b) {
             let (h, k) = half(a);
-            return if h == 0 { self.front(k, n) } else { b.mates.front(k, n) };
+            let (e, t) = if h == 0 { self.front(k, n) } else { b.mates.front(k, n) };
+            // (its eye where [`eye_fits`] and inside the walls with half a metre to spare: turned about the winner to the
+            // nearest bearing that is, else drawn in; the people before the winner hidden by [`Self::brawl_grounds`], as the
+            // fight of two's), over the camera floor as VS's
+            let fits = |e: Vec3| {
+                let (mm, to) = (e * crate::UNITS, t * crate::UNITS);
+                let past = mm + (mm - to).normalize_or_zero() * 500.0;
+                self.floor.as_deref().is_none_or(|fl| eye_fits(fl, mm.to_array(), to.to_array())) && !crosses_wall(&self.walls, [to.x, to.z], [past.x, past.z])
+            };
+            let turned = |deg: f32| t + Quat::from_rotation_y(deg.to_radians()) * (e - t);
+            let pulled = |k: u32| t + (e - t) * (1.0 - k as f32 / 10.0);
+            let e = (0..=36).flat_map(|k| [k as f32 * 5.0, k as f32 * -5.0]).map(turned).chain((1..8).map(pulled)).find(|&e| fits(e)).unwrap_or(e);
+            return (Vec3::new(e.x, e.y.max(self.camera_floor(e) + 0.2), e.z), t, None);
         }
         let g = self.brawl_ground(&b.melee);
         let ground = Vec3::Y * (if g.is_finite() { g } else { 0.0 }) / crate::UNITS;
@@ -169,13 +206,15 @@ impl T4Fight {
         let (place, at) = (Vec3::from(place), Vec3::from(at));
         let back = Vec3::new(place.x - at.x, 0.0, place.z - at.z).normalize_or_zero();
         let moved = |d: f32| place + back * d;
-        // (tan of half the view: the fight's 224 rows at 640.49 up and down, 320 columns at 686.24 across)
-        let (tan_v, tan_h) = (224.0 / 640.4927, 320.0 / 686.2427);
-        let all_in = |e: Vec3| {
+        // (tan of half the view: the fight's 224 rows at 640.49 up and down, across as wide as the picture shown)
+        let tan_v = 224.0 / 640.4927;
+        let tan_h = tan_v * self.aspect;
+        let all_in = |e: Vec3, s: f32| {
+            let (tan_h, tan_v) = (tan_h * s, tan_v * s);
             let f = (at - e).normalize_or_zero();
             let r = f.cross(Vec3::Y).normalize_or_zero();
             let u = r.cross(f);
-            b.melee.actors.iter().all(|a| {
+            b.melee.actors.iter().filter(|a| a.health > 0).all(|a| {
                 let v = Vec3::from(a.hips) - e;
                 let z = v.dot(f);
                 z > BODY && (v.dot(r).abs() + BODY) / z <= tan_h && (v.dot(u).abs() + HEIGHT) / z <= tan_v
@@ -203,11 +242,11 @@ impl T4Fight {
             } else {
                 0.0
             }
-        } else if all_in(place) {
+        } else if all_in(place, 1.0) {
             0.0
         } else {
             // back, as far as all four need and the arena lets it
-            let need = least(0.0, MAX_BACK, &|d| all_in(moved(d)));
+            let need = least(0.0, MAX_BACK, &|d| all_in(moved(d), 1.0));
             // (the last that fits: a step short of the first that does not)
             if fits(need) {
                 need
@@ -215,7 +254,40 @@ impl T4Fight {
                 (least(0.0, need, &|d| !fits(d)) - need / 4096.0).max(0.0)
             }
         };
-        (moved(d) / crate::UNITS + ground, at / crate::UNITS + ground)
+        // (the view widened as little as brings them all in, where the eye could not stand back far enough)
+        let s = if all_in(moved(d), 1.0) { 1.0 } else { least(1.0, WIDEST, &|s| all_in(moved(d), s)) };
+        (moved(d) / crate::UNITS + ground, at / crate::UNITS + ground, (s > 1.0).then(|| 2.0 * (tan_v * s).atan()))
+    }
+
+    /// A round's result: the actor its camera stands before (the first of the winning team standing) and the result's
+    /// frame (255: the match's).
+    fn brawl_winner(&self, b: &Brawl) -> Option<(usize, u32)> {
+        let (w, n) = match self.phase {
+            Phase::Result(Some(w), n) => (w, n),
+            Phase::Won(w) => (w, 255),
+            _ => return None,
+        };
+        Some((b.members(w).find(|&a| b.melee.standing(a))?, n))
+    }
+
+    /// TAG BRAWL's fighters the arena's people nearer than are hidden ([`crate::people_cut`]), their places on the
+    /// floor (m): the living, or the winner its result's camera stands before (the main fight's two alone left people
+    /// between the eye and the others, the eye among the crowd); none standing, the main fight's.
+    pub fn brawl_grounds(&self) -> Option<Vec<Vec3>> {
+        let b = self.brawl.as_ref()?;
+        let ground = |a: usize| {
+            let (h, k) = half(a);
+            if h == 0 {
+                self.grounds()[k]
+            } else {
+                b.mates.grounds()[k]
+            }
+        };
+        Some(match self.brawl_winner(b) {
+            Some((a, _)) => vec![ground(a)],
+            None => (0..b.melee.actors.len()).filter(|&a| b.melee.standing(a)).map(ground).collect(),
+        })
+        .filter(|g| !g.is_empty())
     }
 
     /// The fights' bodies to draw (the first members', then the mates'): body `m`'s fight and side.
@@ -381,35 +453,51 @@ impl T4Fight {
             }
             Phase::Result(w, n) => {
                 let won = w.filter(|&w| b.wins[w] >= self.rounds_to_win);
-                // the winners standing to their round moves where they stand
-                if n == 0 {
-                    for a in w.map(|w| b.members(w).collect::<Vec<_>>()).unwrap_or_default() {
-                        if !b.melee.standing(a) {
+                // the winners standing to their round moves where they stand, the others to theirs from the floor (as VS:
+                // the loser's lose move on the result's first frame, PCSX2; else nothing on screen moved for its 2.5 s)
+                if let (0, Some(w)) = (n, w) {
+                    for a in 0..b.teams.len() {
+                        let win = b.teams[a] == w;
+                        if win && !b.melee.standing(a) {
                             continue;
                         }
                         let (h, k) = half(a);
                         let f = if h == 0 { &mut *self } else { &mut b.mates };
-                        f.play(k, if won.is_some() { "win" } else { "round_win" });
+                        f.play(
+                            k,
+                            match (win, won.is_some()) {
+                                (true, true) => "win",
+                                (true, false) => "round_win",
+                                (false, true) => "lose",
+                                (false, false) => "round_lose",
+                            },
+                        );
                         f.shot = None;
                         b.melee.actors[a] = f.fight.p[k].clone();
                     }
                 }
-                if n == t("result_text") {
-                    let res = self.ui["banners"]["result"].clone();
-                    match w {
-                        None => {
-                            self.banner("result", "DRAW".into(), res["palette_draw"].as_u64(), None);
-                            self.se(0xD2);
-                        }
-                        Some(w) => {
-                            // (the winners' short names, the roster's: one a line; the match's end as Tekken 3's brawl: YOU
-                            // WIN / YOU LOSE when one team has players, else two on two the team's number)
-                            let humans: Vec<usize> = (0..teams).filter(|&t| b.members(t).any(|a| b.cpus[a].is_none())).collect();
-                            let short = |a: usize| b.own(self, a).roster.map(|r| self.ui["roster"][r]["short"].as_str().unwrap_or("").to_string());
-                            let (names, word) = match (won, &humans[..]) {
-                                (Some(_), &[h]) => (vec!["YOU".to_string()], if h == w { "WIN" } else { "LOSE" }),
-                                (Some(_), _) if teams == 2 => (vec![format!("TEAM {}", w + 1)], "WINS"),
-                                _ => (b.members(w).filter_map(short).collect(), "WINS"),
+                let res = self.ui["banners"]["result"].clone();
+                match w {
+                    None if n == t("result_text") => {
+                        self.banner("result", "DRAW".into(), res["palette_draw"].as_u64(), None);
+                        self.se(0xD2);
+                    }
+                    None => {}
+                    Some(w) => {
+                        // (the winners' roster rows; the match's end as Tekken 3's brawl: YOU WIN / YOU LOSE when one team
+                        // has players, else two on two the team's number)
+                        let humans: Vec<usize> = (0..teams).filter(|&t| b.members(t).any(|a| b.cpus[a].is_none())).collect();
+                        let you = match (won, &humans[..]) {
+                            (Some(_), &[h]) => Some(h == w),
+                            _ => None,
+                        };
+                        let rows: Vec<Value> = b.members(w).filter_map(|a| b.own(self, a).roster).map(|r| self.ui["roster"][r].clone()).collect();
+                        if n == t("result_text") {
+                            // (the winners' short names: one a line)
+                            let (names, word) = match you {
+                                Some(win) => (vec!["YOU".to_string()], if win { "WIN" } else { "LOSE" }),
+                                None if won.is_some() && teams == 2 => (vec![format!("TEAM {}", w + 1)], "WINS"),
+                                None => (rows.iter().map(|r| r["short"].as_str().unwrap_or("").to_string()).collect(), "WINS"),
                             };
                             let (y, pal) = (self.ui["banners"]["wins"]["y"].clone(), res["palette_win"].as_u64());
                             let first = y[0].as_f64().unwrap_or(194.0);
@@ -418,7 +506,25 @@ impl T4Fight {
                                 self.banner("wins", name.clone(), pal, Some(first + step * i as f64 - step * (names.len() as f64 - 1.0)));
                             }
                             self.banner("wins", word.into(), pal, y[1].as_f64());
-                            self.se(0xC8);
+                        }
+                        // (the announcer as VS's 0x1BBAB8: YOU WIN / YOU LOSE SE 0xC6 / 0xC7; else each winner's name voice
+                        // after the one before, its row's frames to the next, then "wins" SE 0xC8. The disc's announcer
+                        // bank has no team call, so two on two names the team's two, as its banner)
+                        match you {
+                            Some(win) if n == t("result_text") => self.se(if win { 0xC6 } else { 0xC7 }),
+                            Some(_) => {}
+                            None => {
+                                let mut at = t("result_text");
+                                for r in &rows {
+                                    if n == at {
+                                        r["voice"].as_u64().into_iter().for_each(|v| self.say(v));
+                                    }
+                                    at += r["wins_delay"].as_u64().unwrap_or(0) as u32;
+                                }
+                                if n == at {
+                                    self.se(0xC8);
+                                }
+                            }
                         }
                     }
                 }
@@ -534,7 +640,8 @@ mod tests {
     }
 
     /// `OK_T4_PACK`: each for themselves, slot 3 and then slot 4 the last one standing wins its round and the match
-    /// (rounds won by team, the phase holding a team past the fight's two sides) through its result to the win pose.
+    /// (rounds won by team, the phase holding a team past the fight's two sides) through its result to the win pose, the
+    /// others to their lose moves.
     #[test]
     fn slots_3_and_4_win_free_for_all() {
         let Some(p) = std::env::var_os("OK_T4_PACK") else {
@@ -565,6 +672,16 @@ mod tests {
             for i in 0..60 * 20 {
                 f.step_brawl([Pad::default(); 4]);
                 let _ = (f.camera(), f.visible(0), f.visible(1));
+                // (the losers to their lose moves from the floor on the result's first frame, as VS)
+                if f.phase == Phase::Result(Some(w), 1) {
+                    let b = f.brawl.as_ref().unwrap();
+                    for a in (0..4).filter(|&a| a != w) {
+                        let (h, k) = half(a);
+                        let data = if h == 0 { &f.data[k] } else { &b.mates.data[k] };
+                        let lose: Vec<u64> = data.rounds["lose"].as_array().unwrap().iter().filter_map(|o| o["chain"][0]["move"].as_u64()).collect();
+                        assert!(lose.contains(&u64::from(b.melee.actors[a].mv)), "slot {} loser {a}: move {} not one of {lose:?}", w + 1, b.melee.actors[a].mv);
+                    }
+                }
                 if f.match_won() && line.is_none() {
                     line = Some(i);
                 }
@@ -574,6 +691,162 @@ mod tests {
             let mut wins = vec![0; 4];
             wins[w] = 1;
             assert_eq!(f.brawl.as_ref().unwrap().wins, wins);
+        }
+    }
+
+    /// `OK_T4_PACK`: the match's result calls as VS's: each for themselves the winner's name voice on the result's line,
+    /// "wins" (SE 0xC8) its row's frames later; two on two the team's two names one after the other, then "wins"; one
+    /// team of players YOU WIN / YOU LOSE (SE 0xC6 / 0xC7), no name.
+    #[test]
+    fn result_calls_the_winners_names() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        let cpu = Some(Level { mode: 2, difficulty: 2, stage: 0 });
+        for (teams, cpus, w) in [(vec![0, 1, 2, 3], [cpu; 4], 2), (vec![0, 0, 1, 1], [cpu; 4], 1), (vec![0, 1, 2, 3], [None, cpu, cpu, cpu], 0), (vec![0, 1, 2, 3], [None, cpu, cpu, cpu], 3)] {
+            let mut f = T4Fight::load(&root, [0, 2], [1, 1], None, Arc::default()).unwrap();
+            let mates = T4Fight::load(&root, [1, 3], [1, 1], None, Arc::default()).unwrap();
+            f.rounds_to_win = 1;
+            f.brawl(mates, teams.clone(), cpus);
+            for _ in 0..600 {
+                if f.phase == Phase::Fight {
+                    break;
+                }
+                f.step_brawl([Pad::default(); 4]);
+            }
+            let b = f.brawl.as_mut().unwrap();
+            for (a, x) in b.melee.actors.iter_mut().enumerate() {
+                if teams[a] != w {
+                    x.health = 0;
+                }
+            }
+            let b = f.brawl.as_ref().unwrap();
+            let rows: Vec<Value> = b.members(w).map(|a| f.ui["roster"][b.own(&f, a).roster.unwrap()].clone()).collect();
+            let ui = f.ui.clone();
+            let iop = |v: &Value| ui["voices"]["iop"][v.as_u64().unwrap() as usize].as_str().unwrap().to_string();
+            let se = |id: &str| ui["voices"]["se"][id]["file"].as_str().unwrap().to_string();
+            let t = |k: &str| ui["timeline"][k].as_u64().unwrap() as usize;
+            let mut expected = Vec::new();
+            // (the step drawing the result's line: the one after match_won's)
+            let mut at = t("replay") + t("result_text") + 1;
+            match cpus[0] {
+                None => expected.push((at, se(if w == 0 { "0xc6" } else { "0xc7" }))),
+                Some(_) => {
+                    for r in &rows {
+                        expected.push((at, iop(&r["voice"])));
+                        at += r["wins_delay"].as_u64().unwrap() as usize;
+                    }
+                    expected.push((at, se("0xc8")));
+                }
+            }
+            let mut calls = Vec::new();
+            for i in 0..60 * 10 {
+                f.sounds.clear();
+                f.step_brawl([Pad::default(); 4]);
+                // (the announcer from the result on: the K.O.'s calls before it)
+                let said = f.sounds.iter().filter_map(|s| s.file.strip_prefix(&f.root).ok()).map(|s| s.to_string_lossy().into_owned());
+                calls.extend(said.filter(|s| i >= t("replay") && s.contains("announcer")).map(|s| (i, s)));
+            }
+            assert_eq!(calls, expected, "teams {teams:?}, players {:?}, winner {w}", cpus.map(|c| c.is_none()));
+        }
+    }
+
+    /// Arena `k` of the pack at `root`: its floor (with the camera polygons), walls and start area, as the app sets them.
+    fn on_arena(root: &Path, k: usize, ids: [[usize; 2]; 2], teams: Vec<usize>) -> T4Fight {
+        let st = kumite_assets::Stage::load(&root.join(format!("t4/stage_{k:02}.glb"))).unwrap();
+        let units = |t: &Vec<[Vec3; 3]>| t.iter().map(|t| t.map(|v| v * crate::UNITS)).collect();
+        let floor = Arc::new(kumite_sim::Floor { triangles: units(&st.floor), rise: units(&st.t4_rise), wet: units(&st.t4_wet), water: units(&st.t4_water), cam: units(&st.t4_cam) });
+        let walls: Arc<[kumite_sim::t4::Wall]> = st.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect();
+        let m: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("../manifest.json")).unwrap()).unwrap();
+        let e = m["stages"].as_array().unwrap().iter().find(|s| s["id"] == k).unwrap();
+        let area = e["areas"][e["start"].as_u64().unwrap() as usize].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect::<Vec<_>>();
+        let load = |ids| T4Fight::load(root, ids, [1, 1], Some(floor.clone()), Arc::default()).unwrap();
+        let mut f = load(ids[0]);
+        let mut mates = load(ids[1]);
+        for f in [&mut f, &mut mates] {
+            f.set_walls(walls.clone());
+            f.set_stage(k);
+            f.set_area(area.clone().try_into().unwrap());
+        }
+        let level = Some(Level { mode: 2, difficulty: 2, stage: 0 });
+        f.brawl(mates, teams, [level; 4]);
+        f
+    }
+
+    /// The fight's camera over a CPU match (fight frames only): the most it turns in a frame and in a second (degrees,
+    /// past the cuts: over 90 degrees in a frame), the cuts, the most the aim's speed changes in a frame (mm) and the
+    /// share of frames some living fighter's body (0.4 m beside its hips, 0.9 m above and below) leaves the picture as shown, 16:9.
+    fn camera_turns(f: &mut T4Fight) -> (f32, f32, u32, f32, f32) {
+        let (mut yaws, mut aims, mut out, mut n) = (Vec::<f32>::new(), Vec::<Vec3>::new(), 0, 0);
+        let (mut frame, mut second, mut cuts, mut jerk) = (0.0f32, 0.0f32, 0, 0.0f32);
+        for _ in 0..60 * 60 * 4 {
+            f.step_brawl([Pad::default(); 4]);
+            if f.match_won() {
+                break;
+            }
+            if f.phase != Phase::Fight {
+                (yaws, aims) = (Vec::new(), Vec::new());
+                continue;
+            }
+            let (e, t, fov) = f.camera();
+            let yaw = (e.x - t.x).atan2(e.z - t.z).to_degrees();
+            if let Some(&y) = yaws.last() {
+                let d = (yaw - y + 540.0).rem_euclid(360.0) - 180.0;
+                if d.abs() > 90.0 {
+                    cuts += 1;
+                    (yaws, aims) = (Vec::new(), Vec::new());
+                } else {
+                    frame = frame.max(d.abs());
+                }
+            }
+            yaws.push(yaw);
+            if yaws.len() > 60 {
+                second = second.max(yaws.windows(2).rev().take(60).map(|w| ((w[1] - w[0] + 540.0).rem_euclid(360.0) - 180.0).abs()).sum::<f32>());
+            }
+            aims.push(t * crate::UNITS);
+            if let [.., a, b, c] = aims[..] {
+                jerk = jerk.max((c - 2.0 * b + a).length());
+            }
+            let fw = (t - e).normalize();
+            let r = fw.cross(Vec3::Y).normalize();
+            let u = r.cross(fw);
+            let tan_v = fov.map_or(224.0 / 640.4927, |v| (v / 2.0).tan());
+            let tan_h = tan_v * f.aspect;
+            let b = f.brawl.as_ref().unwrap();
+            n += 1;
+            out += u32::from(b.melee.actors.iter().filter(|a| a.health > 0).any(|a| {
+                let v = Vec3::from(a.hips) / crate::UNITS - e;
+                let z = v.dot(fw);
+                z <= 0.4 || (v.dot(r).abs() + 0.4) / z > tan_h || (v.dot(u).abs() + 0.9) / z > tan_v
+            }));
+        }
+        (frame, second, cuts, jerk, out as f32 / n.max(1) as f32)
+    }
+
+    /// `OK_T4_PACK`: CPU matches of two on two and each for themselves on five arenas: the camera turns at most 1 degree
+    /// a frame and 50 a second (the last two's, or off the camera polygons; 6 among more), cuts at most twice a match and
+    /// keeps the living's whole bodies in the 16:9 picture 97% of the time (the camera that framed the two furthest apart
+    /// swung 4-90 degrees a frame with every new pair, up to 200 a second, and cut 17-32 times on Jungle and Laboratory;
+    /// framing for 4:3 cut bodies 4-10% of the time there), and starts each with the four apart across it (a mate beside
+    /// its partner stood hidden behind it).
+    #[test]
+    fn brawl_camera_holds_its_side() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        for (k, ids) in [(0, [[0, 2], [1, 3]]), (3, [[5, 6], [7, 8]]), (5, [[10, 11], [12, 4]]), (6, [[13, 14], [15, 9]]), (7, [[16, 17], [18, 2]])] {
+            for teams in [vec![0, 0, 1, 1], vec![0, 1, 2, 3]] {
+                let mut f = on_arena(&root, k, ids, teams.clone());
+                f.aspect = 16.0 / 9.0;
+                let start = apart(&f.brawl.as_ref().unwrap().melee);
+                let (frame, second, cuts, jerk, out) = camera_turns(&mut f);
+                eprintln!("arena {k} teams {teams:?}: most {frame:.2} deg a frame, {second:.1} a second, {cuts} cuts, aim jerk {jerk:.1} mm, {:.1}% out, {start:.3} apart at the start", out * 100.0);
+                assert!(frame <= 1.0 && second <= 50.0 && cuts <= 2 && out <= 0.03 && start >= 0.08, "arena {k} teams {teams:?}");
+            }
         }
     }
 }
