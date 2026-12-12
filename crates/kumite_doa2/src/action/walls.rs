@@ -130,24 +130,23 @@ impl Ac<'_> {
                 continue;
             }
             let (mut flags, mut acc, mut through) = (0u8, [0.0f32; 2], false);
-            // 0x2BAA00's first case: held ([64FBA0] 2 / 4, [64FC10] 1, 0x2A00B8) and moving not away from the place
-            // kept (0x5AE750), the wall it was thrown at ([64FC28], [64FC18]) at depth 0: [64FBC8] 1, the first point's
-            // flag; kind 0x12 lets it through the points
-            let s = self.s(p);
-            if (s.fba0 == 2 || s.fba0 == 4) && s.fc10 == 1 && self.held_back(p) && !(s.vel[0] == 0.0 && s.vel[2] == 0.0) {
-                let (dx, dz) = (s.x750[0] - s.pos[0], s.x750[2] - s.pos[2]);
-                let kind = u32::from(s.fc28);
-                if s.vel[0] * dx + s.vel[2] * dz <= 0.0 && kind >= 8 {
-                    if kind == 0x12 {
-                        through = true;
-                    } else {
-                        let m = self.me(p);
-                        (m.f0f0, m.fbc8, m.f0e8) = (s.fc18.wrapping_sub(0x4000), 1, kind);
-                        flags = POINT_FLAGS[0];
-                    }
-                    let met = self.wall_met(p, kind);
-                    self.me(p).sk.nudged = i8::from(met);
+            // the stage's own wall (0x2BAA00): [64FBC8] 1, the first point's flag, its push; kind 0x12 lets it through
+            // the points; its way and depth the deepest's so far
+            let wall = self.stage_wall(p);
+            if let Some((_, a, d)) = wall {
+                (dist[p], ang[p]) = (d, a);
+            }
+            if let Some((kind, a, d)) = wall.filter(|w| w.0 >= 8) {
+                if kind == 0x12 {
+                    through = true;
+                } else {
+                    let m = self.me(p);
+                    (m.f0f0, m.fbc8, m.f0e8) = (a.wrapping_sub(0x4000), 1, kind);
+                    flags = POINT_FLAGS[0];
+                    acc = [acc[0] + d * sin16(a as i32), acc[1] + d * cos16(a as i32)];
                 }
+                let met = self.wall_met(p, kind);
+                self.me(p).sk.nudged = i8::from(met);
             }
             for k in 0..8 {
                 let at = self.s(p).sk.bones[POINT_BONES[k]].point(POINT_AT[k]);
@@ -214,6 +213,38 @@ impl Ac<'_> {
         for p in 0..2 {
             self.zone_held(p);
         }
+    }
+
+    /// 0x2BAA00: `p`'s stage wall (kind, way, depth): held ([64FBA0] 2 / 4, [64FC10] 1, 0x2A00B8) and moving not away
+    /// from the place kept (0x5AE750), the wall it was thrown at ([64FC28], [64FC18]) at depth 0; else (unless over a
+    /// danger zone's edge before the fall, [64FBB0] 1) stage 0x13's lower floor (with [64E32D] 1) for those in the
+    /// tests 0xF / 0x10 (0x2BDED8): kind 9 past z -6, x 0.5 or x -8 (0x5A7CB0: the ways per side passed), both sides
+    /// [64FCB0] 1 with [64FAA0] 1. shortcut: the held ones' fences ([64FBE0] with [64F108]), the danger zones' edges
+    /// (the first switch, 0x2C5FA0), the other stages and stage 0x13's upper floor (its raised floor's cells) are not
+    /// ported: no wall.
+    fn stage_wall(&mut self, p: usize) -> Option<(u32, u32, f32)> {
+        let s = self.s(p);
+        if (s.fba0 == 2 || s.fba0 == 4) && s.fc10 == 1 && self.held_back(p) && !(s.vel[0] == 0.0 && s.vel[2] == 0.0) {
+            let (dx, dz) = (s.x750[0] - s.pos[0], s.x750[2] - s.pos[2]);
+            return (s.vel[0] * dx + s.vel[2] * dz <= 0.0).then_some((u32::from(s.fc28), s.fc18, 0.0));
+        }
+        if self.f.e312 == 0 && s.fbb0 == 1 || self.f.e2e0 != 0x13 || !(self.test(p, 0xF) || self.test(p, 0x10)) || self.f.e32d != 1 {
+            return None;
+        }
+        let [x, _, z] = s.pos;
+        let k = usize::from(-6.0 < z) | if 0.5 < x { 2 } else { 0 } | if x < -8.0 { 8 } else { 0 };
+        let (dx, dz) = [(0, 0), (0, 1), (1, 0), (1, 1), (0, 0), (0, 0), (0, 0), (0, 0), (-1, 0), (-1, 1)].get(k).copied().unwrap_or_default();
+        if k == 0 {
+            return None;
+        }
+        let fx = if dx < 0 { x - -8.0 } else if dx > 0 { x - 0.5 } else { 0.0 };
+        let fz = if dz > 0 { z - -6.0 } else { 0.0 };
+        if s.faa0 == 1 {
+            for s in &mut self.f.sides {
+                s.sc.fcb0 = 1;
+            }
+        }
+        Some((9, atan2(fx, fz).into(), (fx * fx + fz * fz).sqrt()))
     }
 
     /// 0x2B7CF8's +0x40 4 (held by a wall 0xC / 0xD / 0x18): kept only for a blow into it ([64FBA0] 2 / 4, [64FC10] 1,
