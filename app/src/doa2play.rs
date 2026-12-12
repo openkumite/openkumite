@@ -448,6 +448,12 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// The PS2's picture: its textures filtered as the GS's TEX1 has them for the 3D (MMAG 1 bilinear; measurement M12's
+/// stage 38 frame: all but the HUD's 44 vertices).
+pub(crate) fn settings() -> kumite_render::RenderSettings {
+    kumite_render::RenderSettings { smooth_textures: true, ..Default::default() }
+}
+
 /// Headless: `--frames N` (default 600) of matches with both sides the CPU (`--p1 kas00 --p2 aya00 --stage
 /// stage09` the first, `--stage stage09,stage10` the stages in turn; each next one other fighters, costumes and stage), `--size WxH` (1280x720); `--shot F.png`
 /// the last frame, `--hash-log N` the fight's hash every N frames, `--video F.mp4` every frame (60 a second, no
@@ -470,6 +476,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     let stage = stages.first().copied().unwrap_or(0);
     let mut pick = Pick { fighter: [a.0, b.0], costume: [a.1, b.1], stage };
     let mut r = Renderer::headless(size.0, size.1)?;
+    r.set_settings(settings());
     let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
     let mut video = arg(args, "--video").map(|v| crate::video::Writer::new(Path::new(&v), size.0, size.1)).transpose()?;
     // (a video's sound: what plays noted by step and mixed at the end)
@@ -612,6 +619,7 @@ mod window {
             window.set_title(&format!("OpenKumite: Dead or Alive 2 Hardcore{}", crate::gamedata::stage_note(crate::gamedata::Part::Doa2)));
             let size = window.inner_size();
             renderer.resize(size.width.max(1), size.height.max(1));
+            renderer.set_settings(settings());
             self.egui = Some(crate::debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), Some(&window)));
             self.window = Some(window);
             self.renderer = Some(renderer);
