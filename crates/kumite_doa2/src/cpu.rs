@@ -353,27 +353,26 @@ impl Ai<'_> {
         let (side, foe) = (self.side, self.foe());
         if self.rec().0[0xF5] == 1 && foe.b39 == 2 {
             self.r().0[0xF5] = 0;
-            // shortcut: 0x205AF8 is not ported yet
-            return;
+            return self.press();
         }
         let g = self.s().gd30;
         let press = |ai: &mut Self| ai.f.e4d5 >= 3 && ai.f.e520 != 0 && ai.foe().b39 == 2;
         if (8..13).contains(&g) || g == 0xF {
             if press(self) && self.f.sides[side ^ 1].gd18 as i16 >= 5 && self.press_chance() {
                 self.r().add_weights(0x2A, [10, 10, -10, -10]);
-                // shortcut: 0x205AF8 is not ported yet
+                self.press();
             } else {
                 self.punish();
             }
         } else if g == 7 {
             if press(self) && self.press_chance() {
-                // shortcut: 0x205AF8 is not ported yet
+                self.press();
             } else {
                 self.punish();
             }
         } else if g == 0xD && self.s().gd40 == 0xB1 {
             if press(self) && self.press_chance() {
-                // shortcut: 0x205AF8 is not ported yet
+                self.press();
             } else {
                 self.weigh();
             }
@@ -745,6 +744,40 @@ impl Ai<'_> {
         found[usize::from(i)]
     }
 
+    /// 0x205AF8: the push: its kind by the weights +0x2A (0x20B728 with the foe's [64DD18] at 0xC up, else 0x20B790)
+    /// into +0x1B: 0 / 1 lists 0..2 / 3..5 by the distance bands at +0x84, 2 / 3 within 1.8 of a foe open to it
+    /// (0x20B8D8) lists 9 / 0xA by its +0x34 (8 with this side's [64DCB0]) or the masked 0xB / 0xC.
+    fn press(&mut self) {
+        let (side, foe) = (self.side, self.foe());
+        self.r().0[0x1A] = 0;
+        let k = if self.f.sides[side ^ 1].gd18 as i16 >= 0xC { self.three_ways() } else { self.two_ways() };
+        self.r().0[0x1B] = k;
+        let (d, open) = (self.f.e45c, foe.b4b == 0 && foe.b36 == 0);
+        match k {
+            0 | 1 => {
+                let p = self.rec().w(0x84);
+                if let Some(i) = (0..3).find(|&i| d <= f32::from_le_bytes(self.ai4(p + 4 * i))) {
+                    self.pick(3 * u32::from(k) + i);
+                }
+            }
+            2 if open && d < 1.8 => self.pick(if self.f.sides[side].gcb0 != 0 {
+                8
+            } else if foe.b34 != 0 {
+                0xA
+            } else {
+                9
+            }),
+            3 if open && d < 1.8 => {
+                if foe.b34 != 0 {
+                    self.pick_masked(0xC, 3);
+                } else {
+                    self.pick_masked(0xB, 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 0x205818: the answer's kind by the weights +0x2A (0x20B728; 0x20B790 against a foe in state 8; again while
     /// [64DBB8] says 1 and it is 1) into +0x1B: 0 / 1 lists 0..2 / 3..5 by the distance bands at +0x84 (f32s; [64DBB8]
     /// 0 / 1), 2 / 3 within 1.8 of a foe open to it (0x20B8D8) the masked lists 6 / 7 or 0xB / 0xC by its +0x34 (list 8
@@ -1081,6 +1114,19 @@ impl Ai<'_> {
                         self.r().0[6] = 0;
                     }
                     if s.next == NONE && s.b3d == 1 {
+                        self.set_pc(pc + 4);
+                        continue;
+                    }
+                }
+                // 0x208134: 0x1A / 0x1B start the script `arg` (0x2069D0) once this side's +0x3D is 1 with nothing
+                // queued; in state 0 the opcode then in hand is passed (+4) and the script runs on, else it waits.
+                // The game reads +0x3D at me + 0x68 side: side 1's is [48C41D], a byte of a 1.0f (0) in a fight
+                0x1A | 0x1B => {
+                    if s.next == NONE && self.side == 0 && s.b3d == 1 {
+                        self.script(arg);
+                    }
+                    if self.s().state == 0 {
+                        let pc = self.rec().w(0xC);
                         self.set_pc(pc + 4);
                         continue;
                     }
