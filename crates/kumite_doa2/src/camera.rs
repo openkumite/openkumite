@@ -680,7 +680,23 @@ impl Default for Pieces {
         let piece = Piece { at: [0.0, -1.0, 0.0], falls: 1, ..Piece::default() };
         let mut kick_side = [0; 46];
         kick_side[..11].fill(-1);
-        Pieces { p: [piece; 60], stack: [-1; 64], top: 0, from: [0.0; 4], kicks: [0; 46], kick_side, groups: [0; 11], was: [[[0.0; 4]; 4]; 2], x8f1: 0, x8f8: 0, x8f9: 0, x8fa: 0, x8fc: 0, x8fd: 0, shake: [0; 2] }
+        Pieces {
+            p: [piece; 60],
+            stack: [-1; 64],
+            top: 0,
+            from: [0.0; 4],
+            kicks: [0; 46],
+            kick_side,
+            groups: [0; 11],
+            was: [[[0.0; 4]; 4]; 2],
+            x8f1: 0,
+            x8f8: 0,
+            x8f9: 0,
+            x8fa: 0,
+            x8fc: 0,
+            x8fd: 0,
+            shake: [0; 2],
+        }
     }
 }
 
@@ -737,7 +753,22 @@ const KICKS: [[u32; 4]; 46] = [
 impl Default for Fences {
     /// The stage's load (0x3351A0: 0x338688, the zone before 0xFF).
     fn default() -> Fences {
-        Fences { obj: [0; 24], rec: [1; 24], order: [0; 24], zone: [0, 0xFF], state: 0, timer: 0, last: -1, count: 0, both: 0, was: [0; 2], fall: [0; 2], at: [0.0; 3], falls: [0; 24], pieces: Pieces::default() }
+        Fences {
+            obj: [0; 24],
+            rec: [1; 24],
+            order: [0; 24],
+            zone: [0, 0xFF],
+            state: 0,
+            timer: 0,
+            last: -1,
+            count: 0,
+            both: 0,
+            was: [0; 2],
+            fall: [0; 2],
+            at: [0.0; 3],
+            falls: [0; 24],
+            pieces: Pieces::default(),
+        }
     }
 }
 
@@ -900,7 +931,13 @@ fn nineteen_replay(f: &mut Fight) {
     let back = f.replay.f3fe != 0;
     let mut fell = false;
     if f.e32d != 0 {
-        let p = if rec[24] >> 4 & 3 != 0 { Some(0) } else if rec[24] >> 6 != 0 { Some(1) } else { None };
+        let p = if rec[24] >> 4 & 3 != 0 {
+            Some(0)
+        } else if rec[24] >> 6 != 0 {
+            Some(1)
+        } else {
+            None
+        };
         if let Some(p) = p {
             (f.s19.fall[p], f.s19.pieces.shake[p], fell) = (1, 1, true);
         }
@@ -1083,8 +1120,8 @@ fn kicks(f: &mut Fight) {
 /// place, then point): (side, point, place).
 fn kick_place(f: &Fight) -> Option<(usize, usize, usize)> {
     let near = f32::from_bits(0x3E4C_CCCD);
-    for side in 0..2 {
-        let j = f.sides[side].sk.joints;
+    for (side, s) in f.sides.iter().enumerate() {
+        let j = s.sk.joints;
         for (place, row) in KICKS.iter().enumerate() {
             for point in [1, 0, 3, 9] {
                 // 0x28D760
@@ -2880,16 +2917,14 @@ fn fall_mode(f: &mut Fight, c: &Common, g: &Ground) {
         }
         f.cam.x784 = if f.e2e0 == 19 { 0xD } else { -1 };
     }
-    if f.cam.x784 == 0xD {
-        if f.cam.x7cc != 0 {
-            f.cam.x7cf = 1;
-            fight_mode(f, c, g);
-            let k = &mut f.cam;
-            if g.wall(k.want.eye[0], k.want.eye[2]).kind >= 8 {
-                (k.x7cf, k.x7db) = (1, k.x7db ^ 1);
-            }
-            fight_mode(f, c, g);
+    if f.cam.x784 == 0xD && f.cam.x7cc != 0 {
+        f.cam.x7cf = 1;
+        fight_mode(f, c, g);
+        let k = &mut f.cam;
+        if g.wall(k.want.eye[0], k.want.eye[2]).kind >= 8 {
+            (k.x7cf, k.x7db) = (1, k.x7db ^ 1);
         }
+        fight_mode(f, c, g);
     }
     f.cam.request(1, None);
     if mode_of(&f.cam) == 1 && f.e4e1 == 3 && f.e2e0 != 0x15 {

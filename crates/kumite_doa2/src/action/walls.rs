@@ -237,7 +237,13 @@ impl Ac<'_> {
         if k == 0 {
             return None;
         }
-        let fx = if dx < 0 { x - -8.0 } else if dx > 0 { x - 0.5 } else { 0.0 };
+        let fx = if dx < 0 {
+            x - -8.0
+        } else if dx > 0 {
+            x - 0.5
+        } else {
+            0.0
+        };
         let fz = if dz > 0 { z - -6.0 } else { 0.0 };
         if s.faa0 == 1 {
             for s in &mut self.f.sides {
@@ -723,7 +729,11 @@ impl Ac<'_> {
                 return s.b1c as u16;
             }
             let w = [s.sk.fwd[0] - pl[0], s.sk.fwd[2] - pl[2]];
-            if v[1] < 0.0 { (-w[0], -w[1]) } else { (w[0], w[1]) }
+            if v[1] < 0.0 {
+                (-w[0], -w[1])
+            } else {
+                (w[0], w[1])
+            }
         } else if s.b35 != 0 {
             (v[0], v[2])
         } else {
@@ -786,10 +796,7 @@ impl Ac<'_> {
             let danger = matches!(s.fba0, 2 | 4);
             let thirteen = st == 0x13 && self.f.e32d == 0;
             // 0x2B61C4 / 0x2B6220
-            let zone = s.b40 == 4
-                && danger
-                && !(thirteen && blow)
-                && (matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28) || thirteen || st == 0x29 && s.f0e8 != 0x18);
+            let zone = s.b40 == 4 && danger && !(thirteen && blow) && (matches!(st, 1 | 8 | 0xA..=0xC | 0xF | 0x10 | 0x15 | 0x1A | 0x22 | 0x23 | 0x28) || thirteen || st == 0x29 && s.f0e8 != 0x18);
             let a = if zone {
                 self.zone_hit(p, g, slot)
             } else if danger {
@@ -881,11 +888,14 @@ impl Ac<'_> {
         if matches!(st, 0xC | 0x29) {
             *slot = p as i8;
         }
-        self.wall_reaction(p, match st {
-            0xB | 0xC => 1,
-            0x29 => 8,
-            _ => 2,
-        })
+        self.wall_reaction(
+            p,
+            match st {
+                0xB | 0xC => 1,
+                0x29 => 8,
+                _ => 2,
+            },
+        )
     }
 
     /// 0x2BBFC0: the first side to fall ([64FBEA] -1) sets the place it falls from (0x5AE740): its place on its floor

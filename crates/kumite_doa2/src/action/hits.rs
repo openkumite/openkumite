@@ -1323,7 +1323,11 @@ impl Ac<'_> {
         }
         let (y, vy, fall) = (s.pos[1] - self.floor(p, g), s.vel[1], s.f4b0);
         let t = if fall == 0.0 { -(y / vy) } else { ((vy + (vy * vy + (fall + fall) * y).sqrt()) / fall).ceil() } as i32;
-        if -1 < t { t } else { 0 }
+        if -1 < t {
+            t
+        } else {
+            0
+        }
     }
 
     /// 0x29FA00: where a tumbling `p` comes down (0x531C00, at the ground's height): its place after the frames left

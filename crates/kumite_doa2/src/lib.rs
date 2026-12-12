@@ -52,11 +52,7 @@ pub fn manifest(root: &Path) -> Result<Value> {
 /// [64E2F0]). None without tiers.
 pub(crate) fn ground<'a>(f: &commands::Fight, tiers: &'a [ground::Ground]) -> Option<std::borrow::Cow<'a, ground::Ground>> {
     let g = tiers.get(usize::from(f.e313)).or(tiers.first())?;
-    Some(if f.e2e0 == 19 && f.e2e2 != 1 && f.e32d == 0 {
-        std::borrow::Cow::Owned(g.fenced(f.s19.obj.map(|o| !matches!(o, 2 | 3))))
-    } else {
-        std::borrow::Cow::Borrowed(g)
-    })
+    Some(if f.e2e0 == 19 && f.e2e2 != 1 && f.e32d == 0 { std::borrow::Cow::Owned(g.fenced(f.s19.obj.map(|o| !matches!(o, 2 | 3)))) } else { std::borrow::Cow::Borrowed(g) })
 }
 
 /// One fight frame as the game runs it for both players, from the pads' game buttons: the input task's frame 0x2016F0,
