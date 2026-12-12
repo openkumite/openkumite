@@ -5,7 +5,7 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{eighteen, five, fourteen, nine, ten, thirty_seven, walls, Five, Intro, Nine, Ten, ThirtySeven};
+use kumite_doa2::stage::{eighteen, five, fourteen, nine, ten, thirty_seven, thirty_six, walls, Five, Intro, Nine, Ten, ThirtySeven, ThirtySix};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -180,6 +180,27 @@ fn our_stage_thirty_seven_is_the_games() {
         let want = f["draws"].as_array().unwrap();
         assert_eq!(ours.iter().map(|d| u64::from(d.0)).collect::<Vec<_>>(), want.iter().map(|d| d[0].as_u64().unwrap()).collect::<Vec<_>>(), "frame {}", f["frame"]);
         for ((k, m), w) in ours.iter().zip(want) {
+            assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - a(w, j + 1)).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
+        }
+    }
+}
+
+/// stage_thirty_six_vs.json: 24 frames of a VERSUS fight on stage 36 (doa2conv game from boot, --poke 1250:5c7714=a0024:
+/// the doors shutting, walks, attacks, a jump) with 0x3555F8's inputs ([64E480], [64E490], [64E46C] as the frame before
+/// left them, [653474] as the one before that: the draw adds to it) and its draws in order but the notice board's
+/// letters (from 0x358620 on): [chunk table number, the game's rows to 4 places].
+#[test]
+fn our_stage_thirty_six_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_thirty_six_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 24);
+    let a = |v: &Value, i: usize| v[i].as_f64().unwrap() as f32;
+    for f in fx.as_array().unwrap() {
+        let t =
+            ThirtySix { eye: std::array::from_fn(|i| a(&f["eye"], i)), to: std::array::from_fn(|i| a(&f["to"], i)), yaw: f["yaw"].as_i64().unwrap() as i32, door: f["door"].as_f64().unwrap() as f32 };
+        let ours = thirty_six(&t);
+        let want = f["draws"].as_array().unwrap();
+        assert_eq!(ours.iter().map(|d| u64::from(d.0)).collect::<Vec<_>>(), want.iter().map(|d| d[0].as_u64().unwrap()).collect::<Vec<_>>(), "frame {}", f["frame"]);
+        for ((k, m, _), w) in ours.iter().zip(want) {
             assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - a(w, j + 1)).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
         }
     }

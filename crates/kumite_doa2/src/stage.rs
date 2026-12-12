@@ -674,6 +674,146 @@ pub fn thirty_seven(t: &ThirtySeven) -> Vec<(u32, Mat)> {
     out
 }
 
+/// Stage 36's draw code's inputs: the camera's eye [64E480], target [64E490] and yaw [64E46C], and the doors' turn
+/// [653474] (degrees).
+pub struct ThirtySix {
+    pub eye: [f32; 3],
+    pub to: [f32; 3],
+    pub yaw: i32,
+    pub door: f32,
+}
+
+/// The doors' turn stage 36's draw code 0x356858 draws with, then the next: the stage's load 0x3554F8 sets 0 (90 with
+/// [64E2E2] 0xE, 0xF, 0x11 or 0x12), each draw adds 0.75 while under 90. None: the load.
+/// shortcut: the load's 90 with [64E4F4] 4 and [64E4DF] 2 and 0x357150's case (no turn) are not ported ([64E4F4],
+/// [64E337], [64E4DA] are not kept; 0 in VERSUS)
+pub fn thirty_six_door(door: Option<f32>, f: &crate::commands::Fight) -> (f32, f32) {
+    let d = door.unwrap_or(if matches!(f.e2e2, 0xE | 0xF | 0x11 | 0x12) { 90.0 } else { 0.0 });
+    (d, if d < 90.0 { d + 0.75 } else { d })
+}
+
+/// What stage 36's draw code 0x3555F8 draws (chunk, matrix, 0x2A9308's alpha), all lifted 1 m: the notice board's
+/// frame (0x358598: 16, 17 and 17 turned 0x8000), the floor 75 (0x356830), the cage 0x356858 (list 20, 19, 21, 18; 8 x
+/// 9 and 84 turned 0x2000 each; 12, then 6, 15, 5, 86, 14, 85, 13 at all turns but 0x8000; 4 x 4, 8, 10, 11 turned 0x4000
+/// each; each of the 8 sides the eye is inside of (its record [691BF0 + 0x20 i]: at ±6.9 / ±4.88, turned 0x2000 i)
+/// faded by the eye's distance in, 87 / 88 (the doors 89 / 90; 92 and the door 91 at 1 turning shut) by the eye's
+/// distance 15 from 0x5F4970 + 16 i, and two of the mesh 0 at x 1.435 and -1.385 (0x357548); 76 and 8 x 83) and the
+/// towers 0x357FB0 (but the one behind the yaw: 77, 79 and 80 but the one nearest the eye of 0x5F4260 (from 11.12 m
+/// out), each of 3 lamps 81 at 0x5F49F0 + 16 j in front of the eye, by 0x2A9668).
+/// shortcut: the board's letters (0x358598 from 0x358608), the breaking sides (0x3571B0, 0x357358: [650810] /
+/// [650811], 0x357D20) and 0x2470C8 (+0x63 / +0x64, taken as 0: VERSUS) are not ported
+pub fn thirty_six(t: &ThirtySix) -> Vec<(u32, Mat, f32)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let turned = |a: i32| {
+        let mut m = base;
+        m.rot_y(a);
+        m
+    };
+    let [eye, to] = [t.eye, t.to];
+    let mut out = vec![(16, base, 1.0), (17, base, 1.0), (17, turned(0x8000), 1.0), (75, base, 1.0)];
+    out.extend([20, 19, 21, 18].map(|k| (k, base, 1.0)));
+    for k in 0..8 {
+        out.extend([9, 84].map(|c| (c, turned(0x2000 * k), 1.0)));
+    }
+    let sides = || (0..8).filter(|&k| k != 4);
+    out.extend(sides().map(|k| (12, turned(0x2000 * k), 1.0)));
+    for k in sides() {
+        out.extend([6, 15, 5, 86, 14, 85, 13].map(|c| (c, turned(0x2000 * k), 1.0)));
+    }
+    for k in 0..4 {
+        out.extend([4, 8, 10, 11].map(|c| (c, turned(0x4000 * k), 1.0)));
+    }
+    let (x, z) = (eye[0], eye[2]);
+    for i in 0..8 {
+        // (the jump table 0x63D9D0: the eye's distance in from the side, outside below 0; the side's alpha; [652970 -
+        // 0x5818] 1.4142, not the exact root of 2)
+        let r2 = f32::from_bits(0x3FB5_0481);
+        let d = match i {
+            0 => z - -6.9,
+            1 => (x + z + 9.76) / r2,
+            2 => x - -6.9,
+            3 => (x - z + 9.76) / r2,
+            4 => -(z - 6.9),
+            5 => -((x + z - 9.76) / r2),
+            6 => -(x - 6.9),
+            _ => -((x - z - 9.76) / r2),
+        };
+        if d < 0.0 {
+            continue;
+        }
+        let a = d.min(1.0);
+        let turn = 0x2000 * i as i32;
+        let m = turned(turn);
+        let door = matches!(i, 3 | 7);
+        if door && t.door < 89.99 {
+            out.push((92, m, 1.0));
+            let mut d = base;
+            if i == 3 {
+                d.rot_y(0x8000);
+            }
+            d.translate([-6.824, 0.0, 2.933]);
+            d.rot_y((f64::from(t.door + 45.0) * 65536.0 / 360.0) as i32);
+            out.push((91, d, 1.0));
+            continue;
+        }
+        let p = [[0.0, -6.97], [-4.93, -4.93], [-6.97, 0.0], [-4.93, 4.93], [0.0, 6.97], [4.93, 4.93], [6.97, 0.0], [4.93, -4.93]][i];
+        let near = ((x - p[0]) * (x - p[0]) + (z - p[1]) * (z - p[1])).sqrt() < 15.0;
+        out.push(([[88, 87], [90, 89]][usize::from(door)][usize::from(near)], m, a));
+        let mut c = m;
+        c.translate([1.435, 0.0, -6.9]);
+        out.push((0, c, a));
+        c.translate([-2.82, 0.0, 0.0]);
+        out.push((0, c, a));
+    }
+    out.push((76, base, 1.0));
+    out.extend((0..8).map(|k| (83, turned(0x2000 * k), 1.0)));
+    // 0x357FB0: the tower behind the camera's yaw is not drawn; 0x358328 the lamp nearest the eye
+    let behind = (((t.yaw + 0x8000) / 0x2000 + 1) / 2 % 4) as u32;
+    let posts = [[5.88, -10.52], [-5.88, -10.52], [-10.52, -5.88], [-10.52, 5.88], [-5.88, 10.52], [5.88, 10.52], [10.52, 5.88], [10.52, -5.88]];
+    let dist = |p: [f32; 2]| ((p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z)).sqrt();
+    let nearest = if (x * x + z * z).sqrt() < 11.12 { 8 } else { (1..8).fold(0, |b, k| if dist(posts[k]) < dist(posts[b]) { k } else { b }) };
+    for k in (0..4).filter(|&k| k != behind) {
+        let m = turned(0x4000 * k as i32);
+        out.push((77, m, 1.0));
+        let mut c = m;
+        c.translate([5.88, 0.0, -10.52]);
+        if nearest != 2 * k as usize {
+            out.push((79, c, 1.0));
+        }
+        c.translate([-11.76, 0.0, 0.0]);
+        if nearest != 2 * k as usize + 1 {
+            out.push((80, c, 1.0));
+        }
+        for (n, dx) in [0.0, 3.5, -3.5].into_iter().enumerate() {
+            let p = [
+                [0.0, 8.0, -9.7],
+                [3.5, 8.0, -9.7],
+                [-3.5, 8.0, -9.7],
+                [-9.7, 8.0, 0.0],
+                [-9.7, 8.0, -3.5],
+                [-9.7, 8.0, 3.5],
+                [0.0, 8.0, 9.7],
+                [-3.5, 8.0, 9.7],
+                [3.5, 8.0, 9.7],
+                [9.7, 8.0, 0.0],
+                [9.7, 8.0, 3.5],
+                [9.7, 8.0, -3.5],
+            ][3 * k as usize + n];
+            let mut c = m;
+            c.translate([0.0, 7.0, -9.76]);
+            if n != 0 {
+                c.translate([dx, 0.0, 0.0]);
+            }
+            c.scale([0.7, 0.7, 1.0]);
+            if 0.0 < (to[0] - eye[0]) * (p[0] - eye[0]) + (to[1] - eye[1]) * (p[1] - eye[1]) + (to[2] - eye[2]) * (p[2] - eye[2]) {
+                out.push((81, c, 1.0));
+            }
+        }
+    }
+    out
+}
+
 /// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
 const BOOKS: [[u32; 32]; 2] = [
     [5, 16, 27, 31, 32, 33, 34, 35, 36, 6, 7, 8, 9, 10, 11, 8, 16, 14, 15, 17, 14, 19, 20, 21, 9, 23, 24, 25, 26, 28, 29, 30],
@@ -1140,6 +1280,8 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         // (stage 37's through 0x2A9308 at 1: the walls and fences from outside; 51 by 0x2A9BC8 at the flicker's alpha)
         (37, 51 | 72..=77 | 81..=86 | 90..=95 | 99..=114) => Some(3),
+        // (stage 36's cage sides and doors through 0x2A9308, its lamps 81 through 0x2A9668)
+        (36, 0 | 81 | 87..=92) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
         // (stage 44 draws stage 38's parts by the same code: `forty_four`)
         (44, _) => (49..=201).find(|&k| forty_four(k) == Some(chunk)).and_then(|k| blend(38, k)),
