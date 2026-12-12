@@ -1872,3 +1872,39 @@ fn t4_jin_and_doa2_kasumi_ring_each_other_out_on_an_open_vf4_stage() {
         assert!(low < y - 0.1, "seat {loser} must fall below the ring: {low}");
     }
 }
+
+#[test]
+#[ignore = "requires converted TTT, T4, VF4 and DOA2 packs; run with OK_CROSSOVER_ROOT"]
+fn a_winner_off_the_ring_after_the_fight_falls_to_the_floor_outside() {
+    use kumite_game::crossover::sparring::Sparring;
+    let root = std::path::PathBuf::from(std::env::var_os("OK_CROSSOVER_ROOT").unwrap());
+    // (Castle's ring floor ends at its low railing: in this match Jin, the winner, walks over it after her ring-outs)
+    let mut m = pair("jin", "AKI", Some("CAS"));
+    m.t4 = Some(kumite_game::t4::T4Fight::load(&root.join("packs/t4/assets"), [9, 9], [1, 1], None, std::sync::Arc::new(vec![])).unwrap());
+    m.doa2 = Some(kumite_doa2::action::crossover::Cross::load(&root.join("packs/doa2/assets"), "kasumi", 5, 0, m.spawn[1].y, true).unwrap());
+    m.rounds = 5;
+    m.reset_round();
+    m.t4.as_mut().unwrap().set_cpu([true, false], kumite_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 7 });
+    let mut ai = Sparring::default();
+    // per seat: frames off the ring after the fight as the winner
+    let (mut off, mut fallen) = ([0; 2], 0);
+    for _ in 0..30000 {
+        let pads = ai.step(&m);
+        m.t4.as_mut().unwrap().fight.cpu_control = m.phase == Phase::Fight;
+        m.step(pads);
+        for k in 0..2 {
+            let winner_off = m.phase == Phase::Ko && m.winner == Some(k) && m.setup.stage.crossover_ringout(&m.views[k].hurt);
+            off[k] = if winner_off { off[k] + 1 } else { 0 };
+            if off[k] == 40 {
+                let low = m.views[k].hurt.iter().map(|b| b.to.y - b.radius).fold(f32::INFINITY, f32::min);
+                eprintln!("seat {k} won and left the ring at {:?}: its lowest sphere {low}", m.views[k].position);
+                assert!(low < m.spawn[k].y - 0.5, "the winner stands in the air over the floor outside: {low}");
+                fallen += 1;
+            }
+        }
+        if m.phase == Phase::Over {
+            break;
+        }
+    }
+    assert!(fallen >= 1, "no winner left the ring");
+}
