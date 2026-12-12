@@ -849,7 +849,7 @@ impl Ai<'_> {
 
     /// 0x206A30: the decision: the script at rec +0xC (u16 opcodes and their u16, 4 bytes) run while rec +6 is 1 until
     /// an opcode yields: 0 / 1 an action if facing ([64DCA0] 0 / 1; else the script ends), 2 / 3 an action in a guard /
-    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA / 0xD..0xF / 0xB wait (frames, a random
+    /// state 1, 4 an action, 5 the character's 0x3B7E68 plus it, 8 / 0x2A / 0x2B / 0x2C / 9 / 0xA / 0xD..0xF / 0xB / 0xC wait (frames, a random
     /// number, scaled by 7 - level / 16 (9 / 0xA as 0x2B / 0x2C); the last three step toward the foe 0x20A198), 0x22 back from a call (+0x10),
     /// 0x4E a random jump, 0x53 as 2 on a guard (+0x39 2), 0x12 a wait on [64DC48], 0x10 / 0x11 waits on the foe, 0x43 a switch on the action, 0x19 another script, 0x21 a call of one, 0x1E a list's action, 6 an action timed to the foe's move. Actions and waits only when free (0x203020).
     fn decide(&mut self) {
@@ -933,16 +933,19 @@ impl Ai<'_> {
                     }
                 }
                 // 0x20776C: a wait of `arg` frames counted only while the foe's hit frame ([64DC40] 1, this side
-                // not queued, +0x3B 2) or its hold window ([64DC38] 1, [64DD80] 0) is on; ends the script in state 0
-                0xB => {
+                // not queued, +0x3B 2) or its hold window ([64DC38] 1, [64DD80] 0) is on; ends the script in state 0.
+                // 0x20782C: 0xC the same with a random number below `arg` (0x203260), its first count also in the
+                // hold window ([64DC38] 1 with +0x3B 2)
+                0xB | 0xC => {
                     if self.rec().h(8) == 0 {
-                        self.r().set_h(8, arg);
-                        if arg == 0 {
+                        let t = if op == 0xC { self.below(arg) } else { arg };
+                        self.r().set_h(8, t);
+                        if t == 0 {
                             self.set_pc(pc + 4);
                             continue;
                         }
                     }
-                    if s.gc40 == 1 && s.next == NONE && s.b3b == 2 {
+                    if (s.gc40 == 1 || (op == 0xC && s.gc38 == 1)) && s.next == NONE && s.b3b == 2 {
                         self.count_down();
                     }
                     let s = self.s();
