@@ -474,14 +474,17 @@ impl Match {
     }
 
     /// A foreign body off the ring floor falls to the floor outside (out_floor_y): the ring-out's loser, and after the
-    /// fight's end either foreign seat whose body left the ring (VF4 judges ring-outs in the fight only, 0x11c3b0).
+    /// fight's end either foreign seat whose root left the ring (VF4 judges ring-outs in the fight only, 0x11c3b0).
     fn step_ringout_drop(&mut self) {
         for k in 0..2 {
             // (a native VF4 seat falls by its own fight)
             if k == 1 && self.doa2.is_none() {
                 continue;
             }
-            if self.ring_out != Some(k) && (self.phase == Phase::Fight || !self.setup.stage.crossover_ringout(&self.views[k].hurt)) {
+            // (its root off the ring floor: a limb over a walled edge is not)
+            let p = self.views[k].position;
+            let off = self.setup.stage.ring.is_some_and(|[x0, x1, z0, z1]| p.x < x0 || p.x > x1 || p.z < z0 || p.z > z1);
+            if self.ring_out != Some(k) && (self.phase == Phase::Fight || !off) {
                 continue;
             }
             self.out_speed[k] += self.setup.common.gravity;

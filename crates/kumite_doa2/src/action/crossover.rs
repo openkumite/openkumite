@@ -96,24 +96,24 @@ impl Cross {
             if !(2..=3).contains(&r[2]) || at.damage == 0 {
                 continue;
             }
-            // a knockdown: the game's own reaction to it landing (as Self::step lands a blow) is knocked or down (state
-            // 9 / 0xC) within 40 frames; its rise: her hips' (bone 2) highest over their first height until she is down
+            // a knockdown: the game's own reaction to it landing (as Self::step lands a blow) lays her down (state 0xC)
+            // before she stands again; its rise: her hips' (bone 2) highest over their first height until then
             let mut g = f.clone();
             land(&mut Ac { f: &mut g, d: [&d[0], &d[1]], c: &c }, k as u16, false);
             let ground = g.sides[0].pos[1];
             let hips = |g: &crate::commands::Fight| g.sides[0].sk.bones[2].0[3][1] - ground;
-            let (first, mut top, mut knocks) = (hips(&g), hips(&g), false);
-            // (a bound only: a knockdown is down well within it)
+            let (first, mut top, mut struck) = (hips(&g), hips(&g), false);
+            // (a bound only: a reaction ends well within it)
             for n in 0..240 {
                 (g.fdab, g.e5a6, g.fbba) = (1, 5, if n == 0 { 0 } else { 2 });
                 crate::frame(&mut g, [&d[0], &d[1]], &c, &tiers, [Pad::default(); 2], None);
-                knocks |= n < 40 && matches!(g.sides[0].state, 9 | 0xC);
                 top = top.max(hips(&g));
-                if g.sides[0].state == 0xC || n >= 40 && !knocks {
+                struck |= g.sides[0].state != 0;
+                if struck && matches!(g.sides[0].state, 0 | 0xC) {
                     break;
                 }
             }
-            proxies.push((u16::from(at.level & 3), knocks, k as u16, at.damage, 0, at.hold, top / first - 1.0));
+            proxies.push((u16::from(at.level & 3), g.sides[0].state == 0xC, k as u16, at.damage, 0, at.hold, top / first - 1.0));
         }
         for p in &mut proxies {
             let mut g = f.clone();

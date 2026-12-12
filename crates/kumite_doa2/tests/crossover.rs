@@ -94,10 +94,14 @@ fn a_foreign_blow_takes_her_own_reaction_and_the_damage() {
     assert_eq!(x.f.sides[0].state, 0, "she recovers");
     let f = foe(&x);
     x.hit(&blow(Level::Mid, true), &f);
-    idle(&mut x, 40, [false; 3], [false; 4]);
-    let v = x.view();
-    eprintln!("after a knockdown: state {:x} down {} air {}", x.f.sides[0].state, v.down, v.air);
-    assert!(v.down || v.air);
+    // (a crumple staggers first: she lies down within its reaction)
+    let mut down = 0;
+    for _ in 0..240 {
+        idle(&mut x, 1, [false; 3], [false; 4]);
+        down += usize::from(x.view().down);
+    }
+    eprintln!("after a knockdown: down {down} frames");
+    assert!(down > 0, "a knockdown lays her down");
 }
 
 /// A knockdown takes her own reaction of its kind (Attack::rise): a blow down (T4 Jin's 0x4085, its hips never over
