@@ -7,6 +7,8 @@ use kumite_sim::crossover::{Attack, Level};
 pub(super) enum Source {
     Tekken,
     Virtua,
+    /// The DOA2 seat's throw or hold, its stand-in the partner.
+    Doa2,
 }
 
 pub(super) struct Pair {
@@ -45,8 +47,13 @@ impl Match {
             } else {
                 self.tekken.fight.crossover_release(victim.position, victim.forward, victim.health, victim.down);
             }
+        } else if let Some(d) = &mut self.doa2 {
+            d.release(victim.position, victim.forward, victim.health, victim.down);
         } else {
             self.virtua.crossover_release(&self.setup, victim.position, victim.forward, victim.health, victim.down);
+        }
+        if let Some(d) = &mut self.doa2 {
+            d.paired = false;
         }
         if let Some(pose) = self.pose_override[1 - attacker].take() {
             self.pose_fade = Some(Fade { seat: 1 - attacker, frame: 0, pose });
@@ -88,7 +95,11 @@ impl Match {
             if push.length_squared() > 1e-8 {
                 self.wall_contacts[seat] += 1;
                 if attacker == 1 {
-                    self.virtua.crossover_pair_shift(push);
+                    if let Some(d) = &mut self.doa2 {
+                        d.pair_shift(push);
+                    } else {
+                        self.virtua.crossover_pair_shift(push);
+                    }
                     self.shift(0, push);
                 } else {
                     if let Some(t) = &mut self.t4 {
@@ -100,7 +111,7 @@ impl Match {
                             f.position += push * crate::UNITS;
                         }
                     }
-                    self.virtua.crossover_shift(push);
+                    self.shift(1, push);
                 }
                 self.refresh();
             }
@@ -115,10 +126,16 @@ impl Match {
     }
 
     pub fn grappling(&self) -> Option<usize> {
-        self.pair.as_ref().map(|p| usize::from(p.source == Source::Virtua))
+        self.pair.as_ref().map(|p| usize::from(p.source != Source::Tekken))
     }
 
     pub(super) fn try_grab(&mut self) {
+        if self.pair.is_none() && self.doa2.as_ref().is_some_and(|d| d.held) {
+            // the DOA2 seat's hold took the last frame's blow: the attacker is its partner now
+            self.begin_pair(Source::Doa2, "doa2_hold".into(), true);
+            self.throws[1] += 1;
+            return;
+        }
         if self.pair.is_some() || !self.hits.is_empty() {
             return;
         }
@@ -126,7 +143,10 @@ impl Match {
             Some(t) => t.crossover_grab(),
             None => self.tekken.fight.crossover_grab(&self.tekken.spheres()[0]),
         };
-        let vf = self.virtua.crossover_grab(&self.setup);
+        let vf = match &self.doa2 {
+            Some(d) => d.grab(&self.views[0]),
+            None => self.virtua.crossover_grab(&self.setup),
+        };
         // A simultaneous grab is resolved in alternating seat order.
         let grabs = [tekken, vf];
         for i in if self.frame & 1 == 0 { [0, 1] } else { [1, 0] } {
@@ -134,8 +154,20 @@ impl Match {
             if !g.touches(&self.views[1 - i]) {
                 continue;
             }
-            let source = if i == 0 { Source::Tekken } else { Source::Virtua };
+            let source = if i == 0 {
+                Source::Tekken
+            } else if self.doa2.is_some() {
+                Source::Doa2
+            } else {
+                Source::Virtua
+            };
             let connected = match source {
+                Source::Doa2 => {
+                    if let Some(d) = &mut self.doa2 {
+                        d.begin_throw(&self.views[0]);
+                    }
+                    false
+                }
                 Source::Virtua => {
                     if !self.virtua.crossover_begin_throw(&self.setup, &self.views[0]) {
                         continue;
@@ -151,38 +183,51 @@ impl Match {
                     false
                 }
             };
-            // The authored partner can wear a different costume, with a different
-            // joint order. Its palette must be decoded using that partner's rig.
-            let tekken_slot = usize::from(source == Source::Tekken);
-            let virtua_slot = usize::from(source == Source::Virtua);
-            let tekken_rig =
-                super::retarget::Rig::character(self.t4.as_ref().map_or(&self.tekken.bodies[tekken_slot].character, |t| &*t.characters[tekken_slot]), self.t4.as_ref().map(|t| t.crossover_scale()));
-            let virtua_rig = super::retarget::Rig::vf4(&self.setup.fighters[virtua_slot].joints);
-            let (source_rig, target_rig) = if source == Source::Virtua { (virtua_rig, tekken_rig) } else { (tekken_rig, virtua_rig) };
-            self.pair = Some(Pair {
-                source,
-                camera: self.new_grapple_camera(),
-                camera_request: None,
-                previous_flags: std::array::from_fn(|i| self.setup.info(i, &self.virtua.f[i].mot.name).map_or(0, |m| m.flags)),
-                frames: 0,
-                connected,
-                name: g.name.clone(),
-                health: self.views[1 - i].health,
-                source_rig,
-                target_rig,
-            });
+            self.begin_pair(source, g.name.clone(), connected);
             if connected {
                 self.throws[i] += 1;
             }
-            log::info!("crossover grab P{} {}", i + 1, g.name);
-            self.refresh();
             break;
         }
+    }
+
+    fn begin_pair(&mut self, source: Source, name: String, connected: bool) {
+        let i = usize::from(source != Source::Tekken);
+        // The authored partner can wear a different costume, with a different
+        // joint order. Its palette must be decoded using that partner's rig.
+        let tekken_slot = usize::from(source == Source::Tekken);
+        let virtua_slot = usize::from(source == Source::Virtua);
+        let tekken_rig =
+            super::retarget::Rig::character(self.t4.as_ref().map_or(&self.tekken.bodies[tekken_slot].character, |t| &*t.characters[tekken_slot]), self.t4.as_ref().map(|t| t.crossover_scale()));
+        let virtua_rig = match &self.doa2_character {
+            Some(c) if self.doa2.is_some() => super::retarget::Rig::doa2(c),
+            _ => super::retarget::Rig::vf4(&self.setup.fighters[virtua_slot].joints),
+        };
+        let (source_rig, target_rig) = if source == Source::Tekken { (tekken_rig, virtua_rig) } else { (virtua_rig, tekken_rig) };
+        self.pair = Some(Pair {
+            source,
+            camera: self.new_grapple_camera(),
+            camera_request: None,
+            previous_flags: std::array::from_fn(|i| self.setup.info(i, &self.virtua.f[i].mot.name).map_or(0, |m| m.flags)),
+            frames: 0,
+            connected,
+            name: name.clone(),
+            health: self.views[1 - i].health,
+            source_rig,
+            target_rig,
+        });
+        log::info!("crossover grab P{} {}", i + 1, name);
+        self.refresh();
     }
 
     pub(super) fn pair_view(&mut self) {
         let Some(p) = &self.pair else { return };
         match p.source {
+            Source::Doa2 => {
+                if let Some(d) = &self.doa2 {
+                    self.views[0] = d.view_of(1);
+                }
+            }
             Source::Virtua => self.views[0] = self.virtua.crossover_view_at(&self.setup, 1),
             Source::Tekken => {
                 self.views[1] = if let Some(t) = &self.t4 { t.crossover_partner_view() } else { self.tekken.fight.crossover_view_at(&self.tekken.spheres()[1], 1) };
@@ -201,6 +246,15 @@ impl Match {
             t.sounds.clear();
         }
         let (connected, recovered) = match pair.source {
+            Source::Doa2 => match &mut self.doa2 {
+                Some(d) => {
+                    let b = pads.1;
+                    let other = self.views[0].clone();
+                    d.step([b.g, b.p, b.k], [b.left, b.right, b.up, b.down], &other, self.screen_right);
+                    (d.f.sides[1].b32 == 1, d.pair_recovered())
+                }
+                None => (false, true),
+            },
             Source::Virtua => {
                 let mut p = [pads.1, virtua_pad(pads.0)];
                 for (p, f) in p.iter_mut().zip(&self.virtua.f) {
@@ -223,10 +277,10 @@ impl Match {
             }
         };
         if connected && !pair.connected {
-            self.throws[0] += 1;
+            self.throws[usize::from(pair.source != Source::Tekken)] += 1;
             pair.connected = true;
         }
-        let attacker = usize::from(pair.source == Source::Virtua);
+        let attacker = usize::from(pair.source != Source::Tekken);
         let old_health = pair.health;
         self.pair = Some(pair);
         self.refresh();
@@ -243,13 +297,19 @@ impl Match {
                 f.offset = Vec3::ZERO;
                 f.floor = victim.position.y * crate::UNITS;
             }
+        } else if let Some(d) = &mut self.doa2 {
+            d.health = victim.health;
+            let current = d.position();
+            d.shift(victim.position - current);
         } else {
             self.virtua.f[0].hp = (victim.health * kumite_vf4::fight::MAX_HP + 9999) / 10000;
             self.virtua.f[0].pos = victim.position;
         }
         if victim.health < old_health {
             let amount = old_health - victim.health;
-            let native = if attacker == 1 {
+            let native = if self.doa2.is_some() && attacker == 1 {
+                amount * kumite_doa2::action::crossover::HEALTH / 10000
+            } else if attacker == 1 {
                 amount * kumite_vf4::fight::MAX_HP / 10000
             } else if self.t4.is_some() {
                 amount * kumite_sim::t4::HEALTH / 10000
@@ -296,6 +356,9 @@ impl Match {
 
 impl Match {
     pub(super) fn own_world_pose(&self, seat: usize) -> Vec<glam::Mat4> {
+        if let (1, Some(d)) = (seat, &self.doa2) {
+            return doa2_pose(d, 0, self.doa2_character.as_ref());
+        }
         if seat == 1 {
             return self.setup.pose(0, &self.virtua.f[0]);
         }
@@ -305,6 +368,7 @@ impl Match {
     pub(super) fn grapple_pose(&mut self) {
         if let Some(pair) = &self.pair {
             let (seat, source) = match pair.source {
+                Source::Doa2 => (0, self.doa2.as_ref().map_or_else(Vec::new, |d| doa2_pose(d, 1, self.doa2_character.as_ref()))),
                 Source::Virtua => (0, self.setup.pose(1, &self.virtua.f[1])),
                 Source::Tekken => {
                     let (pose, place) = self.t4.as_ref().map_or_else(|| self.tekken.pose(1), |t| t.crossover_pose(1));
@@ -340,4 +404,10 @@ impl Match {
             t4.crossover_helpers(pose);
         }
     }
+}
+
+/// A DOA2 side's bones as world matrices per costume node (nodes past the 23 bones stay identity).
+pub(super) fn doa2_pose(d: &kumite_doa2::action::crossover::Cross, side: usize, c: Option<&kumite_assets::Character>) -> Vec<glam::Mat4> {
+    let bones = &d.f.sides[side].sk.bones;
+    (0..c.map_or(bones.len(), |c| c.nodes.len())).map(|b| bones.get(b).map_or(glam::Mat4::IDENTITY, |m| glam::Mat4::from_cols_slice(&m.0.concat()))).collect()
 }

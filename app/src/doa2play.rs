@@ -21,7 +21,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The fighters: their fight data's name, costume prefix, character id (the game's, 0x5A5AE0 + 1 a side) and name.
-const ROSTER: [(&str, &str, u8, &str); 14] = [
+pub(crate) const ROSTER: [(&str, &str, u8, &str); 14] = [
     ("kasumi", "kas", 5, "KASUMI"),
     ("ayane", "aya", 13, "AYANE"),
     ("zack", "zac", 0, "ZACK"),

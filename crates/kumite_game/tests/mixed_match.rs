@@ -1652,3 +1652,33 @@ fn paired_victory_legs_clear_the_foreign_mesh_without_snapping() {
     assert!(penetration < 0.012, "a winner's leg still penetrates the opponent by {penetration} m");
     assert!(jump < 0.10, "contact adaptation snapped a leg by {jump} m in one frame");
 }
+
+#[test]
+#[ignore = "requires converted TTT, T4, VF4 and DOA2 packs; run with OK_CROSSOVER_ROOT"]
+fn t4_jin_and_doa2_kasumi_fight_a_match_on_a_vf4_arena() {
+    use kumite_game::crossover::sparring::Sparring;
+    let root = std::path::PathBuf::from(std::env::var_os("OK_CROSSOVER_ROOT").unwrap());
+    let mut m = pair("jin", "AKI", Some("NOH"));
+    m.t4 = Some(kumite_game::t4::T4Fight::load(&root.join("packs/t4/assets"), [9, 9], [1, 1], None, std::sync::Arc::new(vec![])).unwrap());
+    m.doa2 = Some(kumite_doa2::action::crossover::Cross::load(&root.join("packs/doa2/assets"), "kasumi", 5, 0, m.spawn[1].y).unwrap());
+    m.reset_round();
+    let mut ai = Sparring::default();
+    let mut replay = false;
+    for _ in 0..20000 {
+        let pads = ai.step(&m);
+        m.step(pads);
+        replay |= m.phase == Phase::Replay;
+        assert!(m.views.iter().all(|v| v.position.is_finite()));
+        // Kasumi's root stays on the arena floor (her ankles: kumite_doa2's crossover test)
+        let y = m.views[1].position.y;
+        assert!(m.ring_out.is_some() || (y - m.spawn[1].y).abs() < 0.01 || m.views[1].air, "root {y}");
+        if m.phase == Phase::Over {
+            break;
+        }
+    }
+    eprintln!("T4 Jin / DOA2 Kasumi: {:?}, hits {:?}, blocks {:?}, throws {:?}, attacks {:?}", m.wins, m.hit_count, m.blocked_count, m.throws, m.attacks_seen);
+    assert!(m.hit_count.iter().all(|&n| n >= 3));
+    assert!(m.attacks_seen[1].len() >= 3);
+    assert_eq!(m.phase, Phase::Over);
+    assert!(replay);
+}

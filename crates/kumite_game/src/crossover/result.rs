@@ -43,6 +43,9 @@ impl Match {
         if let Some(f) = self.after_replay.take() {
             self.virtua.f[0] = f;
         }
+        if let (Some(d), Some(sides)) = (&mut self.doa2, self.doa2_after_replay.take()) {
+            d.f.sides = sides;
+        }
         if let (Some(t), Some(f)) = (&mut self.t4, self.t4_after_replay.take()) {
             t.crossover_restore(&f);
         }
@@ -61,7 +64,10 @@ impl Match {
         if self.clock == 0 {
             if let Some(w) = self.winner {
                 let loser = 1 - w;
-                self.timeout_loser_frames = if loser == 1 {
+                self.timeout_loser_frames = if let (1, Some(_)) = (loser, &self.doa2) {
+                    // DOA2 has no time-up loser pose: it keeps standing
+                    180
+                } else if loser == 1 {
                     self.virtua.crossover_defeat(&self.setup).clamp(90, 360)
                 } else if let Some(t) = &mut self.t4 {
                     t.crossover_defeat().clamp(90, 360)
@@ -83,7 +89,11 @@ impl Match {
             } else {
                 self.tekken.fight.crossover_release(views[0].position, views[0].forward, views[0].health, false);
             }
-            self.virtua.crossover_release(&self.setup, views[1].position, views[1].forward, views[1].health, false);
+            if let Some(d) = &mut self.doa2 {
+                d.release(views[1].position, views[1].forward, views[1].health, false);
+            } else {
+                self.virtua.crossover_release(&self.setup, views[1].position, views[1].forward, views[1].health, false);
+            }
         }
         self.start_winner_pose();
     }
@@ -92,7 +102,9 @@ impl Match {
         self.result_camera = None;
         self.loser_camera = None;
         let Some(w) = self.winner else { return };
-        let frames = if w == 1 {
+        let frames = if let (1, Some(d)) = (w, &mut self.doa2) {
+            d.victory(self.wins[1] as usize).clamp(180, 600)
+        } else if w == 1 {
             self.virtua.crossover_victory(&self.setup, self.wins[1] as usize).clamp(180, 600)
         } else if let Some(t) = &mut self.t4 {
             let (frames, paired) = t.crossover_victory(&self.views[1]);
@@ -122,7 +134,10 @@ impl Match {
 
     fn result_subject(&self, seat: usize) -> Subject {
         let pose = self.own_world_pose(seat);
-        let (hip, chest) = if seat == 1 {
+        let (hip, chest) = if seat == 1 && self.doa2.is_some() {
+            // the DOA2 costume's bones 2 (pelvis) and 0 (chest)
+            (Some(2), Some(0))
+        } else if seat == 1 {
             let j = &self.setup.fighters[0].joints;
             (j.iter().position(|j| j.name == "k_kosi"), j.iter().position(|j| j.name == "k_mune"))
         } else if let Some(t) = &self.t4 {
@@ -154,7 +169,9 @@ impl Match {
     }
 
     fn step_result_pose(&mut self, seat: usize) {
-        if seat == 1 {
+        if let (1, Some(d)) = (seat, &mut self.doa2) {
+            d.pose_step(&self.views[0]);
+        } else if seat == 1 {
             self.virtua.crossover_pose_step(&self.setup);
         } else if let Some(t) = &mut self.t4 {
             if self.result_pair.is_some() {
@@ -186,13 +203,18 @@ impl Match {
             }
         } else {
             self.step_result_pose(0);
-            self.virtua.crossover_step(&self.setup, Buttons::default(), &self.views[0], self.screen_right);
+            if let Some(d) = &mut self.doa2 {
+                d.pose_step(&self.views[0]);
+            } else {
+                self.virtua.crossover_step(&self.setup, Buttons::default(), &self.views[0], self.screen_right);
+            }
         }
         self.refresh();
         self.result_partner_pose();
         if self.phase_frame >= self.result_frames {
             if self.wins.iter().any(|&n| n >= self.rounds) {
                 self.phase = Phase::Over;
+                log::info!("crossover match over at frame {}, score {:?}", self.frame, self.wins);
             } else {
                 self.reset_round();
             }

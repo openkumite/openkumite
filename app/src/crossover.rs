@@ -23,10 +23,79 @@ fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// The share of the arena's ambient a DOA2 part takes (VF4's fighters take a share by material).
+const AMBIENT_SHARE: f32 = 0.5;
+
+/// The second seat's Dead or Alive 2 costume as drawn (doa2play's Bout parts): its chains, cloths and face.
+struct Doa2Body {
+    ch: kumite_assets::Character,
+    bodies: Vec<(bool, SkinnedModel, Vec<u32>)>,
+    faces: (kumite_doa2::face::Targets, Vec<usize>),
+    cloths: (kumite_doa2::cloth::Cloths, Vec<usize>),
+    chains: kumite_doa2::chains::Chains,
+    chains_on: bool,
+    sounds: Option<doa2play::Sounds>,
+}
+
+impl Doa2Body {
+    fn step(&mut self, x: &kumite_doa2::action::crossover::Cross) {
+        let s = &x.f.sides[0];
+        let inv: Vec<_> = s.sk.bones.iter().take(15).map(kumite_doa2::vmath::Mat::rigid_inverse).collect();
+        if self.chains_on {
+            self.chains.step(&s.sk.bones, &inv, x.ground());
+        } else {
+            self.chains.reset(&s.sk.bones, &inv, x.ground());
+        }
+        let body = kumite_doa2::cloth::Body { bones: &s.sk.bones, inv: &inv, held: self.cloths.0.held(&s.sk.bones) };
+        self.cloths.0.frame(!self.chains_on, &body, x.ground(), s);
+        self.chains_on = true;
+    }
+
+    /// The way side 0's hips face: across its thighs (`_L` the fighter's left; +x left, +z front at rest).
+    fn facing(&self, x: &kumite_doa2::action::crossover::Cross) -> Option<Vec3> {
+        let at = |name: &str| self.ch.nodes.iter().position(|n| n.name == name).and_then(|i| x.f.sides[0].sk.bones.get(i)).map(|m| Vec3::from_slice(&m.0[3][..3]));
+        let left = (at("thigh_L")? - at("thigh_R")?).with_y(0.0);
+        left.cross(Vec3::Y).try_normalize()
+    }
+
+    /// Its parts posed by side 0's bones (or the match's world pose for a paired action), face and cloths placed.
+    fn draw(&self, r: &Renderer, x: &kumite_doa2::action::crossover::Cross, pose: Option<&[glam::Mat4]>, light: Option<&kumite_render::StageLight>) -> Vec<&SkinnedModel> {
+        let s = &x.f.sides[0];
+        let mut nodes: Vec<glam::Mat4> = (0..self.ch.nodes.len()).map(|b| s.sk.bones.get(b).map_or(glam::Mat4::IDENTITY, |m| glam::Mat4::from_cols_slice(&m.0.concat()))).collect();
+        if let Some(pose) = pose {
+            for (n, p) in nodes.iter_mut().zip(pose) {
+                *n = *p;
+            }
+        } else {
+            let inv: Vec<_> = s.sk.bones.iter().take(15).map(kumite_doa2::vmath::Mat::rigid_inverse).collect();
+            for (j, m) in self.chains.joints(&s.sk.bones, &inv) {
+                if let Some(n) = nodes.get_mut(j) {
+                    *n = glam::Mat4::from_cols_slice(&m.0.concat());
+                }
+            }
+        }
+        let skin = self.ch.skin_matrices(&nodes, glam::Mat4::IDENTITY);
+        // the arena's key and first other light as the fighter's own lights 0 and 1 (the arena is not a DOA2 stage)
+        let own = light.map(|l| [(l.toward, l.key / AMBIENT_SHARE), l.more.map_or((l.toward, Vec3::ZERO), |m| (m[0].1, m[0].0 / AMBIENT_SHARE))]);
+        for (_, m, _) in &self.bodies {
+            r.update_bones(m, &skin);
+            r.set_model_doa2_lights(m, own);
+        }
+        let hands = x.f.hands[0].map(|h| h.shown());
+        let placed = if pose.is_none() { doa2front::cloth_places(&self.cloths.0, &self.ch, &skin) } else { Vec::new() };
+        doa2front::face(r, &self.ch, &self.bodies, &self.faces, &x.f.faces[0], &hands, x.f.chests[0].out, (&placed, &self.cloths.1));
+        // opaque parts first
+        let mut parts: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().collect();
+        parts.sort_by_key(|m| m.0);
+        parts.into_iter().map(|m| &m.1).collect()
+    }
+}
+
 struct Runtime {
     app: App,
     game: Match,
     vf: vf4front::SoloBody,
+    doa2: Option<Doa2Body>,
     vf_stage: Option<vf4front::Arena>,
     ttt: SkinnedModel,
     renderer: Renderer,
@@ -82,13 +151,28 @@ impl Runtime {
         let mut app = new_app(ttt_root.clone(), app_args)?.context("could not initialize crossover assets")?;
         let opponent = arg(args, "--opponent").unwrap_or_else(|| "vf4:AKI".into());
         let name = player.strip_prefix("ttt:").or_else(|| player.strip_prefix("t4:")).context("crossover P1 must be ttt:NAME or t4:NAME")?;
-        let vf_name = opponent.strip_prefix("vf4:").context("crossover P2 must be vf4:CODE (for example vf4:AKI)")?.to_uppercase();
         let (index, costume) = launch::fighter(&app.roster, name)?;
         let fighter = &app.roster.characters[index];
         let model = *fighter.costumes.get(costume).context("fighter has no model")?;
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("packs/vf4/manifest.json"))?)?;
+        // `doa2:NAME[:NN]`: a Dead or Alive 2 fighter (its costume NN, default 00); the VF4 seat then only brings its stage
+        let doa2 = match opponent.strip_prefix("doa2:") {
+            Some(spec) => {
+                let (who, nn) = spec.split_once(':').unwrap_or((spec, "00"));
+                let r = doa2play::ROSTER.iter().find(|r| norm(r.0) == norm(who) || norm(r.3) == norm(who)).with_context(|| format!("no DOA2 fighter {who}"))?;
+                let nn: u8 = nn.parse().context("doa2:NAME:NN, NN a costume number")?;
+                let doa2_root = root.join("packs/doa2/assets");
+                ensure!(doa2_root.is_dir(), "missing Dead or Alive 2 converted pack: {}", doa2_root.display());
+                Some((*r, nn, doa2_root))
+            }
+            None => None,
+        };
+        let vf_name = match &doa2 {
+            Some(_) => manifest["fighters"].as_array().and_then(|f| f.first()).and_then(|f| f["dir"].as_str()).context("VF4 pack has no fighters")?.to_string(),
+            None => opponent.strip_prefix("vf4:").context("crossover P2 must be vf4:CODE (for example vf4:AKI) or doa2:NAME")?.to_uppercase(),
+        };
         let vf_display = manifest["fighters"].as_array().into_iter().flatten().find(|f| f["dir"] == vf_name).and_then(|f| f["name"].as_str()).unwrap_or(&vf_name).to_uppercase();
-        let names = [fighter.name.to_uppercase(), vf_display];
+        let names = [fighter.name.to_uppercase(), doa2.as_ref().map_or(vf_display, |d| d.0 .3.to_string())];
         renderer.set_settings(kumite_render::RenderSettings { smooth_textures: true, ..Default::default() });
         let (mut game, scene, vf_stage, mut track, title) = if let Some(name) = requested.strip_prefix("vf4:") {
             let record = manifest["stages"]
@@ -170,6 +254,45 @@ impl Runtime {
             }
             ensure!(game.walls.as_ref().is_none_or(|w| !w.blocked(*p * 1000.0)), "spawn lies outside the T4 walk grid: {p:?}");
         }
+        let doa2 = match doa2 {
+            Some(((fighter, prefix, chr, _), nn, doa2_root)) => {
+                let folder = format!("{prefix}{nn:02}");
+                let setup = kumite_doa2::setup(&doa2_root, [&folder, &folder], "stage05").or_else(|_| -> Result<_> {
+                    // (any stage: only the costume is read)
+                    let m = kumite_doa2::manifest(&doa2_root)?;
+                    let st = m["stages"][0].as_str().context("DOA2 pack has no stages")?.to_string();
+                    kumite_doa2::setup(&doa2_root, [&folder, &folder], &st)
+                })?;
+                game.doa2 = Some(kumite_doa2::action::crossover::Cross::load(&doa2_root, fighter, chr, nn, game.spawn[1].y)?);
+                let ch = kumite_assets::Character::load(&setup.fighters[0])?;
+                let mut bodies = doa2front::body(&renderer, &ch);
+                // her drop shadow as the VF4 fighters' (make_shadow_mesh 0x2b4d20): her opaque triangles on the floor,
+                // on her first part (all her parts share one skin)
+                if let (Some((_, m, _)), Some(opaque)) = (bodies.first_mut(), ch.indices.get(..ch.blend_from)) {
+                    let v: Vec<_> = ch.vertices.iter().map(|v| SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: [0.0; 4] }).collect();
+                    renderer.set_shadow(m, &v, opaque);
+                }
+                // her parts take the arena's ambient by VF4's share, not whole (DOA2's colour x (ambient + lights)):
+                // the colour scale and highlight by the share, her own lights' colours divided by it (draw)
+                for ((_, m, _), l) in bodies.iter().zip(&ch.part_lights) {
+                    if l[10] != 6.0 {
+                        let mut l = *l;
+                        // (2..5 the colour scale, 5 its alpha, 6..9 the highlight's colour)
+                        for i in [2, 3, 4, 6, 7, 8] {
+                            l[i] *= AMBIENT_SHARE;
+                        }
+                        renderer.set_model_doa2(m, l);
+                    }
+                }
+                let faces = doa2front::face_of(&setup.fighters[0], &bodies);
+                let cloths = doa2front::cloths_of(&setup.fighters[0], &bodies);
+                let chains = doa2front::chains_of(&setup.fighters[0]);
+                game.doa2_character = Some(ch.clone());
+                let sounds = if args.iter().any(|a| a == "--mute") { None } else { doa2play::Sounds::load(&doa2_root) };
+                Some(Doa2Body { ch, bodies, faces, cloths, chains, chains_on: false, sounds })
+            }
+            None => None,
+        };
         game.reset_round();
         if !args.iter().any(|a| a == "--no-intros") {
             game.start_intros();
@@ -234,6 +357,7 @@ impl Runtime {
             app,
             game,
             vf,
+            doa2,
             vf_stage,
             ttt,
             renderer,
@@ -291,8 +415,12 @@ impl Runtime {
         self.preparation_frames += u64::from(phase == CrossPhase::Ready);
         let vf_was = (self.game.views[1].air, self.game.views[1].down);
         self.game.step(pads);
-        self.vf.step(&self.game.setup, &self.game.virtua, self.game.pose_override[1].as_deref());
-        let vf_landed = (vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down);
+        match (&mut self.doa2, &self.game.doa2) {
+            (Some(body), Some(x)) => body.step(x),
+            _ => self.vf.step(&self.game.setup, &self.game.virtua, self.game.pose_override[1].as_deref()),
+        }
+        // (no TTT landing dust for a DOA2 fighter: its sprites show as grey panels around her on the floor)
+        let vf_landed = self.game.doa2.is_none() && ((vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down));
         self.hud.crossover_step(&self.game);
         self.effects(vf_landed);
         self.sounds(phase, before);
@@ -352,9 +480,18 @@ impl Runtime {
                 self.sound_count += 1;
             }
         }
+        if let (Some(x), Some(s)) = (&g.doa2, self.doa2.as_ref().and_then(|b| b.sounds.as_ref())) {
+            // the sounds the DOA2 side's move scripts asked for this frame (0x29CA40, at most 4)
+            let d = &x.f.sides[0];
+            for sound in d.sc.sounds.iter().take(d.sc.sn as usize).flat_map(|&id| s.of(id, [d.chr; 2])) {
+                audio.sound(&sound);
+                self.voice_count[1] += 1;
+                self.sound_count += 1;
+            }
+        }
         let m = &g.virtua.f[0].mot;
         let from = if m.name == before.0 { before.1 } else { -1.0 };
-        if let Some(info) = g.setup.info(0, &m.name) {
+        if let Some(info) = g.setup.info(0, &m.name).filter(|_| g.doa2.is_none()) {
             for e in info.timeline.iter().filter(|e| e.kind == "sound2" && e.frame as f32 > from && e.frame as f32 <= m.f) {
                 if let Some(voice) = vf4front::character_voice(&self.vf_root, &self.sound_ids, &self.se, g.setup.fighters[0].char_id, 1, e.id) {
                     audio.sound(&voice);
@@ -484,6 +621,13 @@ impl Runtime {
                 cam.eye = eye;
                 cam.target = eye + forward;
                 cam.fov_y = fov;
+            } else if game.doa2.is_some() {
+                // a DOA2 entrance or win: a front view of the fighter as her motion turns her (the game's own camera is
+                // not crossed), head to feet
+                let at = pair[1] + Vec3::Y * 0.9;
+                let front = self.doa2.as_ref().zip(game.doa2.as_ref()).and_then(|(b, x)| b.facing(x)).unwrap_or(game.views[1].forward);
+                cam.eye = at + front * 3.3 + Vec3::Y * 0.2 + front.cross(Vec3::Y) * 0.5;
+                cam.target = at;
             } else {
                 let f = &game.virtua.f[0];
                 if let Some((eye, target, roll, fov)) = game.setup.info(0, &f.mot.name).and_then(|m| {
@@ -545,7 +689,10 @@ impl Runtime {
         if celebrating != Some(1) {
             models.push(&self.ttt);
         }
-        let vf_models = self.vf.draw(r, &game.setup, &game.virtua, game.pose_override[1].as_deref())?;
+        let vf_models = match (&self.doa2, &game.doa2) {
+            (Some(body), Some(x)) => body.draw(r, x, game.pose_override[1].as_deref(), cam.light.as_ref()),
+            _ => self.vf.draw(r, &game.setup, &game.virtua, game.pose_override[1].as_deref())?,
+        };
         if celebrating != Some(0) || game.result_paired() {
             models.extend(vf_models);
         }
@@ -591,7 +738,7 @@ impl Runtime {
 
     fn report(&self, args: &[String]) -> Result<()> {
         let g = &self.game;
-        let report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":self.sparring.decisions(),"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),g.virtua.f[0].mot.name.clone()]});
+        let report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":self.sparring.decisions(),"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))]});
         log::info!("crossover result: {report}");
         if let Some(p) = arg(args, "--report") {
             std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;

@@ -57,6 +57,8 @@ impl Match {
             return;
         };
         let mut shot = match pair.source {
+            // DOA2's throw cameras are its own camera task's, not crossed: the match's view stays
+            grapple::Source::Doa2 => return,
             grapple::Source::Tekken => {
                 let (eye, target, fov) = if let Some(t) = &self.t4 {
                     let (e, a, fov) = t.crossover_camera();

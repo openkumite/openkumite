@@ -107,6 +107,29 @@ fn virtua(name: &str) -> Option<Joint> {
     })
 }
 
+/// Dead or Alive 2's costume nodes: `_R` is the fighter's right, as VF4's `_r` (no collars, waist or toes).
+fn doa2(name: &str) -> Option<Joint> {
+    use Joint::*;
+    Some(match name {
+        "pelvis" => Hips,
+        "chest" => Chest,
+        "head" => Head,
+        "upperarm_R" => ArmL,
+        "forearm_R" => ElbowL,
+        "hand_R" => HandL,
+        "upperarm_L" => ArmR,
+        "forearm_L" => ElbowR,
+        "hand_L" => HandR,
+        "thigh_R" => ThighL,
+        "shin_R" => KneeL,
+        "foot_R" => FootL,
+        "thigh_L" => ThighR,
+        "shin_L" => KneeR,
+        "foot_L" => FootR,
+        _ => return None,
+    })
+}
+
 pub(super) struct Rig {
     bind: Vec<Mat4>,
     parent: Vec<Option<usize>>,
@@ -151,6 +174,9 @@ impl Rig {
             bind[i] = parent[i].map_or(local, |p| bind[p] * local);
         }
         Self { bind, parent, order, units, kind: c.nodes.iter().map(|n| tekken(&n.name, t4_scale.is_some())).collect(), torso_driver: None }
+    }
+    pub fn doa2(c: &Character) -> Self {
+        Self { kind: c.nodes.iter().map(|n| doa2(&n.name)).collect(), ..Self::character(c, None) }
     }
     pub fn vf4(joints: &[kumite_vf4::data::Joint]) -> Self {
         let mut parent: Vec<_> = joints.iter().map(|j| j.parent).collect();

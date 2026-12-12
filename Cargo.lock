@@ -2792,7 +2792,9 @@ name = "kumite_doa2"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "glam",
  "kumite_fs",
+ "kumite_sim",
  "serde_json",
 ]
 
@@ -2812,6 +2814,7 @@ dependencies = [
  "anyhow",
  "glam",
  "kumite_assets",
+ "kumite_doa2",
  "kumite_fs",
  "kumite_packs",
  "kumite_sim",

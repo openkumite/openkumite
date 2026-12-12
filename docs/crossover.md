@@ -1,4 +1,4 @@
-# Experimental Tekken × VF4 crossover
+# Experimental Tekken × VF4 (× DOA2) crossover
 
 The native desktop command line can load a Tekken Tag Tournament or Tekken 4 fighter and a
 Virtua Fighter 4 Evolution fighter on a converted TTT, Tekken 4, or VF4 arena. Tested pairs
@@ -107,6 +107,39 @@ openkumite --assets ROOT --mode crossover --player t4:nina \
 
 T4 fighters retain their native local simulation height while their models and
 contact volumes are placed on the VF4 stage floor, including raised platforms.
+
+## Dead or Alive 2 fighters
+
+`--opponent doa2:NAME[:NN]` (for example `doa2:kasumi`, costume `NN`, default 00) puts a
+Dead or Alive 2 Hardcore fighter in the second seat. It needs `ROOT/packs/doa2/assets/` and a
+VF4 arena (the VF4 pack still supplies the stage). Kasumi versus T4 Jin on VF4's Arena:
+
+```
+openkumite --assets ROOT --mode crossover --player t4:jin \
+  --opponent doa2:kasumi --stage vf4:ARE --ai 1,2
+```
+
+The fighter runs `kumite_doa2`'s own two-sided simulation (`action::crossover::Cross`): its side 0
+is the fighter, side 1 a stand-in with the same fighter's tables that each frame stands where the
+foreign fighter stands. Crossover decisions for DOA2 rules with no counterpart:
+
+- A foreign blow is replayed by the stand-in as one of the fighter's own attacks of the same level
+  (high, mid, low) and knockdown, with the damage nearest the foreign one. DOA2's own hit code
+  then picks the reaction, the guard or a hold (back + FREE). The match's damage, not the proxy's, is taken.
+- A hold that catches a foreign blow, and a throw (FREE+P) that reaches the foreign fighter, play
+  DOA2's paired action against the stand-in; its pose is retargeted onto the foreign fighter, the
+  damage is the stand-in's.
+- The fighter stands on a flat floor at the arena's height: no DOA2 danger zones, falls or tiers;
+  the VF4 arena's walls and ring-out decide for both seats.
+- DOA2 health 240 maps to the match's 10000. A time-up loser has no DOA2 motion and keeps standing.
+- Throw and hold cameras stay the match's; DOA2's entrance and win play its own motions with a
+  front camera that follows the way her hips turn. Sounds are the fighter's move-script sounds.
+- Her parts keep DOA2's own lighting formula but take the VF4 arena's lights; the arena's ambient
+  counts by half, as VF4 materials take a share of it. Her drop shadow is the VF4 fighters' kind
+  (her opaque triangles flattened on the floor). She raises no TTT landing dust.
+- The exhibition AI drives her with DOA2 inputs (FREE guards, back + FREE holds), but its guard
+  only starts when she is free to act, so in CPU-versus-CPU play she seldom guards or holds; DOA2's
+  own CPU is not bridged (known limit).
 
 ## Crossover rules
 
