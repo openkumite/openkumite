@@ -1767,3 +1767,84 @@ fn t4_jin_and_doa2_kasumi_stand_at_their_profile_ratio() {
     assert!((jin.0 / kas.0 / (1.8 / 1.575) - 1.0).abs() < 0.03, "{}", jin.0 / kas.0);
     assert!((1.80..1.87).contains(&jin.1) && (1.60..1.68).contains(&kas.1));
 }
+
+/// T4 Jin (T4's CPU) and DOA2 Kasumi (DOA2's CPU) on a VF4 arena, as the app's `--ai 1,2`.
+fn jin_and_kasumi(stage: &str) -> Match {
+    let root = std::path::PathBuf::from(std::env::var_os("OK_CROSSOVER_ROOT").unwrap());
+    let mut m = pair("jin", "AKI", Some(stage));
+    m.t4 = Some(kumite_game::t4::T4Fight::load(&root.join("packs/t4/assets"), [9, 9], [1, 1], None, std::sync::Arc::new(vec![])).unwrap());
+    m.doa2 = Some(kumite_doa2::action::crossover::Cross::load(&root.join("packs/doa2/assets"), "kasumi", 5, 0, m.spawn[1].y, true).unwrap());
+    m.reset_round();
+    m.t4.as_mut().unwrap().set_cpu([true, false], kumite_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 7 });
+    m
+}
+
+fn cpu_step(m: &mut Match, ai: &mut kumite_game::crossover::sparring::Sparring) {
+    let pads = ai.step(m);
+    m.t4.as_mut().unwrap().fight.cpu_control = m.phase == Phase::Fight;
+    m.step(pads);
+}
+
+#[test]
+#[ignore = "requires converted TTT, T4, VF4 and DOA2 packs; run with OK_CROSSOVER_ROOT"]
+fn doa2_kasumis_holds_catch_t4_jins_blows_and_play_out_on_him() {
+    let mut m = jin_and_kasumi("ARE");
+    (m.rounds, m.round_frames) = (9, 600 * 60);
+    let mut ai = kumite_game::crossover::sparring::Sparring::default();
+    let mut caught = 0;
+    for _ in 0..60000 {
+        let jin = m.views[0].health;
+        cpu_step(&mut m, &mut ai);
+        if m.doa2.as_ref().unwrap().held {
+            caught += 1;
+            assert_eq!(m.grappling(), Some(1), "a caught blow pairs Jin with her hold");
+            // DOA2's hold action (state 6) plays to its end; Jin's body takes the held stand-in's pose throughout
+            let (mut frames, mut holding, mut posed) = (0, 0, 0);
+            while m.grappling() == Some(1) && frames < 600 {
+                cpu_step(&mut m, &mut ai);
+                frames += 1;
+                holding += usize::from(m.doa2.as_ref().unwrap().f.sides[0].state == 6);
+                posed += usize::from(m.pose_override[0].is_some());
+            }
+            eprintln!("hold {caught}: {frames} paired frames, {holding} in the hold action, Jin {jin} -> {}", m.views[0].health);
+            assert!(m.grappling().is_none() && holding >= 40 && posed >= holding, "{frames} {holding} {posed}");
+            assert!(m.views[0].health < jin, "the hold's damage lands on Jin");
+        }
+        if m.phase == Phase::Over {
+            break;
+        }
+    }
+    eprintln!("{caught} holds caught Jin's blows; score {:?}", m.wins);
+    assert!(caught >= 3);
+}
+
+#[test]
+#[ignore = "requires converted TTT, T4, VF4 and DOA2 packs; run with OK_CROSSOVER_ROOT"]
+fn t4_jin_and_doa2_kasumi_ring_each_other_out_on_an_open_vf4_stage() {
+    // NOH's ring floor ends at 8.2 m with no wall (VF4's own collision: its edge walls disabled)
+    for loser in 0..2 {
+        let mut m = jin_and_kasumi("NOH");
+        let y = m.spawn[0].y;
+        m.spawn[loser] = Vec3::new(7.5, y, 0.0);
+        m.spawn[1 - loser] = Vec3::new(6.5, y, 0.0);
+        m.reset_round();
+        let mut ai = kumite_game::crossover::sparring::Sparring::default();
+        let mut hit = false;
+        for _ in 0..6000 {
+            cpu_step(&mut m, &mut ai);
+            hit |= m.hits.iter().any(|h| h.attacker == 1 - loser && !h.blocked);
+            if m.ring_out.is_some() || m.phase == Phase::Ko {
+                break;
+            }
+        }
+        eprintln!("seat {loser} near the edge: ring out {:?}, winner {:?}, health {:?}, root {:?}", m.ring_out, m.winner, m.views.each_ref().map(|v| v.health), m.views[loser].position);
+        assert_eq!((m.ring_out, m.winner), (Some(loser), Some(1 - loser)));
+        assert!(hit && m.views[loser].health > 0, "knocked out of the ring by a blow, not a K.O.");
+        // the loser falls below the ring
+        for _ in 0..65 {
+            cpu_step(&mut m, &mut ai);
+        }
+        let low = m.views[loser].hurt.iter().map(|b| b.to.y - b.radius).fold(f32::INFINITY, f32::min);
+        assert!(low < y - 0.1, "seat {loser} must fall below the ring: {low}");
+    }
+}
