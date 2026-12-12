@@ -167,7 +167,7 @@ impl Pen {
 
 /// What stage 9's draw code 0x325578 draws: the shaft moving past by the clock (0x329F20), from its tiles 25 up and 50
 /// along apart, then the lift standing (its doors and lamps); before it the intro (`intro`'s tables: the lift's doors
-/// opening, the pit's machinery). shortcut: the flare 0x32A748 (chunk 233, by the camera), the lamps' states
+/// opening, the pit's machinery); its flare is `flare`. shortcut: the lamps' states
 /// (0x328908; all lit, 0x23 0), the door shown [6530F0] (all, -1: the only one seen) and the draws' colours and blending (0x2A9EA8, 0x30AC98) are not ported.
 pub fn nine(n: &Nine, intro: Option<&Intro>) -> Vec<(u32, Mat)> {
     let t = n.t;
@@ -369,6 +369,33 @@ pub fn nine(n: &Nine, intro: Option<&Intro>) -> Vec<(u32, Mat)> {
         }
     }
     d.out
+}
+
+/// 0x32A748 (stage 9's, after its draws): the flare, chunk 233 placed before the camera `c` by 0x30AD10 and added
+/// (ALPHA (0, 2, 0, 1), 0x2A94D8 by its alpha), its batch colour set by 0x32A690 (x 128 into qw2), at the clock `t`:
+/// 0x21B..0x5DB colour ([64C120] 0.7, [64C11C] 0.3, 0.3), alpha |sin(t << 9 + 0x6000)| x [64C124] 0.4; 0x5DB..0x617 the
+/// same from [64C12C] / [64C128] / [64C130] by |sin(t << 9 + 0x4000)|, faded by (0x617 - t) / 60; from 0x707 (0.5,
+/// 0.75, 1.25), alpha 0.5 |sin(0x111 t)| |sin(yaw)|; [64C138] / [64C140] 0.301 ahead, [64C134] / [64C13C] 0.57 wide.
+/// The chunk's colour, alpha and matrix; None when not drawn.
+pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> {
+    let (colour, a) = match t {
+        0x21B..=0x5DA => ([0.7, 0.3, 0.3], sin16((t << 9) + 0x6000).abs() * 0.4),
+        0x5DB..=0x616 => ([0.7, 0.3, 0.3], sin16((t << 9) + 0x4000).abs() * 0.4 * (0x617 - t) as f32 / 60.0),
+        0x707.. => ([0.5, 0.75, 1.25], sin16(t.wrapping_mul(0x111)).abs() * 0.5 * sin16(c.e46c).abs()),
+        _ => return None,
+    };
+    // 0x30AD10: at the eye, 0.301 along the view, turned as the camera (yaw, pitch back, roll), sized by tan(fov / 2)
+    let d = normalize([c.e490[0] - c.e480[0], c.e490[1] - c.e480[1], c.e490[2] - c.e480[2], 0.0]);
+    let (ahead, wide) = (f32::from_bits(0x3E9A_1CAC), f32::from_bits(0x3F11_EB85));
+    let mut m = Mat::IDENTITY;
+    m.translate(c.e480);
+    m.translate([d[0] * ahead, d[1] * ahead, d[2] * ahead]);
+    m.rot_y(c.e46c);
+    m.rot_x(-c.e468);
+    m.rot_z(c.e470);
+    let k = crate::vmath::tan16(turned(c.e4a0 * 0.5));
+    m.scale([wide * k, wide * k, 1.0]);
+    Some((233, m, [colour[0], colour[1], colour[2], a]))
 }
 
 /// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
@@ -831,7 +858,8 @@ pub fn water(f: &crate::commands::Fight) -> Vec<(u32, Mat, f32)> {
 pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
     match (stage, chunk) {
         (12, 38..=45) | (14, 5..=68) | (18, 14..=18 | 48..=53 | 73..=76 | 91..=95) | (10, 108 | 113 | 115 | 117 | 119 | 121 | 123 | 125 | 127 | 109 | 129 | 130 | 133 | 135 | 147 | 148) => Some(3),
-        (38, 90..=99) => Some(15),
+        // (stage 9's flare (`flare`): draw mode 1, listed, added over the fighters)
+        (38, 90..=99) | (9, 233) => Some(15),
         (38, 137..=152) => Some(14),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
@@ -843,6 +871,16 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
 #[allow(clippy::unwrap_used)] // tests: a failure stops them
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_nines_flare_sits_on_the_view_by_the_clock() {
+        let c = crate::camera::Camera { e480: [0.0, 2.0, -5.0], e490: [0.0, 2.0, 5.0], e4a0: 35.5, ..Default::default() };
+        assert!(flare(0x21A, &c).is_none() && flare(0x617, &c).is_none() && flare(0x706, &c).is_none());
+        let (k, m, t) = flare(0x37D, &c).unwrap();
+        assert_eq!((k, [t[0], t[1], t[2]]), (233, [0.7, 0.3, 0.3]));
+        let at = m.point([0.0, 0.0, 0.0]);
+        assert!((at[2] + 5.0 - 0.301).abs() < 1e-5 && (at[1] - 2.0).abs() < 1e-6, "{at:?}");
+    }
 
     #[test]
     fn a_wall_shows_to_an_eye_in_front_and_fades_at_a_slant() {
