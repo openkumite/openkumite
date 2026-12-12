@@ -610,6 +610,27 @@ fn blast(f: &mut Fight) {
     }
 }
 
+/// 0x3384B0 / 0x338560: stage 19's zone of a place (x, z): 5 with [64E313], else 0..4 by x -11.4 / 3.8 and z -2.6;
+/// None in the middle behind z -2.6 (the camera's 6; 0x338560 then returns the camera's zone)
+pub fn zone19(e313: u8, x: f32, z: f32) -> Option<u8> {
+    let k = |w: u32| f32::from_bits(w);
+    Some(if e313 != 0 {
+        5
+    } else if x <= k(0xC1366666) {
+        u8::from(k(0xC0266666) < z)
+    } else if k(0x40733333) < x {
+        if z <= k(0xC0266666) {
+            4
+        } else {
+            3
+        }
+    } else if k(0xC0266666) < z {
+        2
+    } else {
+        return None;
+    })
+}
+
 /// Stage 19's fences (task 0x335208): the 24 fences' states 0x686600 (0 / 1 by the camera's zone, 2 broken, 3 down),
 /// the record's bytes 0x686E20 (1 standing, 0 broken this frame), the order they broke in 0x686E48, [653258] the
 /// camera's zone and [653259] the one before, [65325A] the breaking's state (1 broken, 2 falling, 3 done),
@@ -777,9 +798,9 @@ impl Default for Fences {
 }
 
 /// Stage 19's fences' places (x, z; 0x5EBFF0, 16 bytes apart; their y all 1.2).
-const FENCE_Y: f32 = f32::from_bits(0x3F99_999A);
+pub(crate) const FENCE_Y: f32 = f32::from_bits(0x3F99_999A);
 
-const FENCES: [[u32; 2]; 24] = [
+pub(crate) const FENCES: [[u32; 2]; 24] = [
     [0xC1366666, 0xC1880000],
     [0xC1366666, 0xC17CCCCD],
     [0xC1366666, 0xC169999A],
@@ -808,6 +829,11 @@ const FENCES: [[u32; 2]; 24] = [
 
 /// Stage 19's fences drawn (0 / 1) per camera zone, 4 fences a byte (0x5EBFC0, 6 a zone).
 const FENCE_ZONES: [u8; 48] = [0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0];
+
+/// 0x338618: the standing fences' states the camera's zone `zone` shows (FENCE_ZONES).
+pub fn fence_zones(zone: u8) -> [u8; 24] {
+    std::array::from_fn(|i| FENCE_ZONES.get(usize::from(zone) * 6 + i / 4).copied().unwrap_or(0))
+}
 
 /// Stage 19's task 0x335208, its parts that keep state or take random numbers, in its order: 0x335378 (out of the
 /// replay unless paused 0x338AA8, then the record's +0x32.. (the fences' bytes), +0x4A ([64E32D] | the falls << 4 / << 6)),
@@ -864,26 +890,11 @@ fn nineteen(f: &mut Fight) {
     (s.was[0], s.was[1]) = (f.e4ce, f.e32d);
     // 0x3355B0: 0x3384B0's zone of the camera's eye; a new one (0x338618) shows the standing fences by FENCE_ZONES
     let [x, _, z] = f.cam.e480;
-    let k = |w: u32| f32::from_bits(w);
-    s.zone[0] = if f.e313 != 0 {
-        5
-    } else if x <= k(0xC1366666) {
-        u8::from(k(0xC0266666) < z)
-    } else if k(0x40733333) < x {
-        if z <= k(0xC0266666) {
-            4
-        } else {
-            3
-        }
-    } else if k(0xC0266666) < z {
-        2
-    } else {
-        6
-    };
+    s.zone[0] = zone19(f.e313, x, z).unwrap_or(6);
     if s.zone[0] != s.zone[1] {
         for (i, o) in s.obj.iter_mut().enumerate() {
             if *o < 2 {
-                *o = FENCE_ZONES[usize::from(s.zone[0]) * 6 + i / 4];
+                *o = fence_zones(s.zone[0])[i];
             }
         }
     }

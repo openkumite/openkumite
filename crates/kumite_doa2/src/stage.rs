@@ -674,6 +674,319 @@ pub fn thirty_seven(t: &ThirtySeven) -> Vec<(u32, Mat)> {
     out
 }
 
+/// Stage 19's draw code's inputs: the eye [64E480], yaw [64E46C], the camera's zone [gp+0x8E8] (`camera::zone19`),
+/// the sides' zones (0x338560; None in the camera's), the phase [64E4E1], [64E32D], [64E337], the fences' fade
+/// [gp+0x8E0] (0..40), [gp+0x8FB] (the load's 0x339F38), [gp+0x8FC] / [gp+0x8FD] and the fences' states 0x686600.
+pub struct Nineteen {
+    pub eye: [f32; 3],
+    pub yaw: i32,
+    pub zone: u8,
+    pub zones: [Option<u8>; 2],
+    pub e4e1: u8,
+    pub e32d: u8,
+    pub e337: u8,
+    pub x8e0: u8,
+    pub x8fb: u8,
+    pub x8fc: u8,
+    pub x8fd: u8,
+    pub obj: [u8; 24],
+}
+
+/// Stage 19's copies (table, chunk table number, the count): records of 0x20 bytes, +0 the chunk, +4 the turn, +0x10
+/// the place.
+const COPIES19: [(&[(i32, [f32; 3])], u32); 10] = [
+    (&[(-49152, [15.2, 0.0, 4.8]), (-49152, [7.6, 0.0, 4.8]), (-49152, [0.0, 0.0, 4.8]), (-49152, [-15.2, 0.0, 4.8]), (-49152, [-7.6, 0.0, 4.8])], 153),
+    (
+        &[
+            (0, [19.0, 0.0, 6.8]),
+            (0, [15.2, 0.0, 6.8]),
+            (0, [11.4, 0.0, 6.8]),
+            (0, [7.6, 0.0, 6.8]),
+            (0, [3.8, 0.0, 6.8]),
+            (0, [0.0, 0.0, 6.8]),
+            (0, [-3.8, 0.0, 6.8]),
+            (0, [-7.6, 0.0, 6.8]),
+            (0, [-11.4, 0.0, 6.8]),
+            (0, [-15.2, 0.0, 6.8]),
+            (0, [-19.0, 0.0, 6.8]),
+        ],
+        54,
+    ),
+    (&[(0, [15.2, 0.0, -17.8]), (0, [7.6, 0.0, -17.8]), (0, [-15.2, 0.0, -17.8])], 102),
+    (
+        &[
+            (49152, [19.0, 0.0, -14.0]),
+            (49152, [19.0, 0.0, -6.4]),
+            (49152, [19.0, 0.0, 1.2]),
+            (32768, [15.2, 0.0, 5.0]),
+            (32768, [7.6, 0.0, 5.0]),
+            (32768, [0.0, 0.0, 5.0]),
+            (32768, [-7.6, 0.0, 5.0]),
+            (32768, [-15.2, 0.0, 5.0]),
+            (-49152, [-19.0, 0.0, -14.0]),
+            (-49152, [-19.0, 0.0, -6.4]),
+            (-49152, [-19.0, 0.0, 1.2]),
+        ],
+        103,
+    ),
+    (&[(0, [-15.2, 0.0, 4.7]), (0, [-7.6, 0.0, 4.7]), (0, [15.2, 0.0, 4.7]), (0, [7.6, 0.0, 4.7]), (0, [0.0, 0.0, 4.7])], 105),
+    (
+        &[
+            (-16384, [22.8, 0.0, -16.2]),
+            (-16384, [22.8, 0.0, -20.0]),
+            (-16384, [22.8, 0.0, -23.8]),
+            (0, [21.0, 0.0, -24.8]),
+            (0, [17.2, 0.0, -24.8]),
+            (0, [13.4, 0.0, -24.8]),
+            (0, [9.6, 0.0, -24.8]),
+            (0, [5.8, 0.0, -24.8]),
+            (0, [2.0, 0.0, -24.8]),
+            (0, [-5.6, 0.0, -24.8]),
+            (0, [-9.4, 0.0, -24.8]),
+            (0, [-13.2, 0.0, -24.8]),
+            (0, [-17.0, 0.0, -24.8]),
+            (0, [-20.8, 0.0, -24.8]),
+            (-49152, [-22.8, 0.0, -24.0]),
+            (-49152, [-22.8, 0.0, -20.2]),
+            (-49152, [-22.8, 0.0, -16.4]),
+            (0, [-1.8, 0.0, -24.8]),
+        ],
+        24,
+    ),
+    (&[(-16384, [15.2, 0.0, -17.8]), (-16384, [7.6, 0.0, -17.8]), (-16384, [-15.2, 0.0, -17.8])], 113),
+    (&[(-32768, [2.85, -0.26, -22.325]), (-32768, [2.85, -0.26, -21.025]), (-32768, [2.85, -0.26, -23.625]), (0, [-10.45, 0.0, -21.025]), (0, [-10.45, 0.0, -22.325])], 163),
+    (
+        &[
+            (16384, [-15.2, 0.0, 2.6]),
+            (0, [-3.8, 0.0, 1.2]),
+            (0, [3.8, 0.0, 1.2]),
+            (16384, [-15.2, 0.0, -2.6]),
+            (16384, [-15.2, 0.0, -10.2]),
+            (0, [-11.4, 0.0, 1.2]),
+            (0, [11.4, 0.0, 1.2]),
+            (16384, [7.6, 0.0, -2.6]),
+            (16384, [15.2, 0.0, -2.6]),
+            (16384, [-7.6, 0.0, 2.6]),
+            (16384, [0.0, 0.0, 2.6]),
+            (16384, [7.6, 0.0, 2.6]),
+            (16384, [15.2, 0.0, 2.6]),
+        ],
+        45,
+    ),
+    (&[(0, [11.4, 0.0, -6.4]), (16384, [7.6, 0.0, -10.2]), (16384, [15.2, 0.0, -10.2]), (0, [11.4, 0.0, -14.0])], 46),
+];
+
+/// 0x5E9CB8 / 0x5E9CF0: stage 19's 11 lamps (chunk, place, turn in degrees).
+const LAMPS19: [(u32, [f32; 4]); 11] = [
+    (114, [-8.318, 3.7441, -24.554, 37.5]),
+    (117, [-12.158, 2.365, -22.272, 38.0]),
+    (123, [-11.109, 3.359, -22.531, 39.0]),
+    (120, [-12.802, 2.931, -21.263, 35.0]),
+    (122, [-12.235, 1.344, -20.197, 49.0]),
+    (119, [-10.378, 1.726, -21.456, 30.0]),
+    (124, [-9.538, 4.071, -22.42, 40.0]),
+    (121, [-7.983, 2.042, -22.749, 50.0]),
+    (116, [-6.342, 2.29, -24.122, 27.6]),
+    (115, [-5.533, 1.398, -23.838, 18.0]),
+    (118, [-4.855, 2.154, -24.07, 22.0]),
+];
+
+/// 0x3A4C78 .. 0x3A3EE0: degrees as a turn (x 65536 / 360 in doubles, cut).
+fn turn(deg: f32) -> i32 {
+    (f64::from(deg) * 65536.0 / 360.0) as i32
+}
+
+/// What stage 19's draw code 0x335208 draws on the upper floor ([64E32D] 0), all lifted 1 m (chunk, matrix, alpha),
+/// and whether [gp+0x8E1] (the fences' fade counts up) is set: list 0x5E9C60, 208 and the lamps (0x335660), 40..44,
+/// 226, 229 (0x335B08), 52, 47, 49, 50 (0x3396D8), 51, 53, 48 (0x335D48), 20 / 16 / 18 / 22 (0x335F98), 154..162 by the
+/// zone (0x336060), the beams and their lamps (0x336348), 107..112, 95..106 by the zone (0x336900), the copies
+/// (0x336CE8 .. 0x337F10), the fences (0x336F40), 171..176 by the zone (0x337FF0) and the leaves 55..74 (0x338390).
+/// A side 2 zones from the camera's fades the fences out ([gp+0x8E0] x 0.0225), and in phase 4 some walls draw at 0.4.
+/// shortcut: [64E32D] 1 (the lower floor: 0x3398A0, 0x338160, the lamps turning), the broken fences falling or down
+/// (states 2 and 3) and 0x339498's fade of 52..50 in front of a side are not drawn / ported; upgrade with them
+pub fn nineteen(t: &Nineteen) -> (Vec<(u32, Mat, f32)>, bool) {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let zone = t.zone;
+    let mut fading = zone == 6;
+    let mut out: Vec<(u32, Mat, f32)> = Vec::new();
+    let list = |out: &mut Vec<(u32, Mat, f32)>, l: &[u32], a: f32| out.extend(l.iter().map(|&k| (k, base, a)));
+    let copies = |out: &mut Vec<(u32, Mat, f32)>, i: usize, turned: bool, keep: &dyn Fn(usize) -> bool| {
+        for (_, &(a, p)) in COPIES19[i].0.iter().enumerate().filter(|(n, _)| keep(*n)) {
+            let mut m = base;
+            m.translate(p);
+            if turned {
+                m.rot_y(a);
+            }
+            out.push((COPIES19[i].1, m, 1.0));
+        }
+    };
+    let pieces = t.x8fc < 4 && t.x8fd < 0xB;
+    // (0x338560: a side's zone off the camera's; one in the middle behind is the camera's own)
+    let far = |z: Option<u8>| z.unwrap_or(zone).abs_diff(zone) >= 2;
+    let far_side = far(t.zones[0]) || far(t.zones[1]);
+    let end = t.e4e1 == 4;
+    let side_in = |k: &[u8]| t.zones.iter().any(|z| k.contains(&z.unwrap_or(zone)));
+    list(&mut out, &[0, 1, 2, 3, 39, 225, 227, 228, 91, 92, 93, 90, 32, 36, 165, 168, 169, 170, 209, 210, 224], 1.0);
+    // 0x335660
+    out.push((208, base, 1.0));
+    if t.x8fc < 5 && t.x8fd < 0xC {
+        out.push((142, base, 1.0));
+    }
+    out.push((148, base, 1.0));
+    for (k, p) in LAMPS19 {
+        let mut m = base;
+        m.translate([p[0], p[1], p[2]]);
+        m.rot_y(turn(p[3]));
+        out.push((k, m, 1.0));
+    }
+    // 0x335B08
+    let a = if end && (zone == 6 || far_side) { 0.4 } else { 1.0 };
+    list(&mut out, &[40, 41, 42, 43, 44, 226, 229], a);
+    list(&mut out, &[52, 47, 49, 50], 1.0);
+    // 0x335D48
+    let fade = 1.0 - f32::from(t.x8e0) * 0.0225;
+    if zone == 6 && t.e337 == 0 {
+        list(&mut out, &[51, 53, 48], fade);
+    } else if far_side && t.x8fb == 0 {
+        fading = true;
+        list(&mut out, &[51, 53, 48], fade);
+    } else {
+        list(&mut out, &[51, 53, 48], 1.0);
+    }
+    // 0x335F98
+    if t.x8fc < 5 && t.x8fd < 0xC {
+        if !(zone == 3 && (0x1001..0x7000).contains(&t.yaw)) {
+            out.push((20, base, 1.0));
+        }
+        list(&mut out, &[16, 18, 22], 1.0);
+    } else {
+        list(&mut out, &[21, 17, 19, 23], 1.0);
+    }
+    // 0x336060
+    match zone {
+        0 | 1 => {
+            if -12.0 < t.eye[0] {
+                out.push((154, base, 1.0));
+            }
+            list(&mut out, &[155, 156, 157, 158, 159, 160, 161], 1.0);
+        }
+        2 => list(&mut out, &[154, 155, 156, 157, 158, 159, 160, 161], 1.0),
+        3 | 4 => {
+            list(&mut out, &[154, 155, 156, 157, 158, 159, 160], 1.0);
+            if t.eye[2] < 5.0 {
+                out.push((161, base, 1.0));
+            }
+        }
+        _ => list(&mut out, &[154, 155, 156, 157, 158, 159, 160, 161, 162], if zone == 6 && end { 0.4 } else { 1.0 }),
+    }
+    // 0x336348
+    if pieces {
+        copies(&mut out, 0, false, &|_| true);
+        copies(&mut out, 1, true, &|_| true);
+        list(&mut out, &[222, 223], 1.0);
+    }
+    out.push((38, base, 1.0));
+    if zone < 3 {
+        out.push((84, base, 1.0));
+    }
+    if zone >= 2 {
+        out.push((83, base, 1.0));
+    }
+    out.push((230, base, 0.4));
+    let lamps: &[u32] = match (zone, pieces) {
+        (0 | 1, true) => &[180, 186, 196, 198, 200, 181, 183, 206],
+        (0 | 1, false) => &[185, 187, 197, 199, 201, 182, 184, 207],
+        (3 | 4, true) => &[202, 188, 190, 192, 194, 196, 198, 200, 181, 183],
+        (3 | 4, false) => &[203, 189, 191, 193, 195, 197, 199, 201, 182, 184],
+        (_, true) => &[180, 186, 188, 190, 192, 194, 196, 198, 200, 181, 183],
+        (_, false) => &[185, 187, 189, 191, 193, 195, 197, 199, 201, 182, 184],
+    };
+    list(&mut out, lamps, 1.0);
+    list(&mut out, &[107, 108, 109, 110, 111, 112], 1.0);
+    // 0x336900 (its 0x338560 in phase 4 sets [gp+0x8E1] again as the fences' do)
+    let a = |fade: bool| if end && fade { 0.4 } else { 1.0 };
+    if end && matches!(zone, 0 | 2 | 4) && t.zones.contains(&None) {
+        fading = false;
+    }
+    match zone {
+        0 => {
+            list(&mut out, &[101, 97], a(side_in(&[2])));
+            list(&mut out, &[98, 99, 100], 1.0);
+        }
+        1 => list(&mut out, &[101, 104, 99, 100], 1.0),
+        2 => list(&mut out, &[95, 96, 104, 99, 100], a(side_in(&[0, 4]))),
+        3 => list(&mut out, &[95, 96, 104, 106], 1.0),
+        4 => {
+            list(&mut out, &[95, 96, 97], 1.0);
+            list(&mut out, &[106, 98], a(side_in(&[2])));
+        }
+        _ => list(&mut out, &[95, 96, 97, 98, 99, 100], a(zone == 6)),
+    }
+    copies(&mut out, 2, true, &|_| true);
+    copies(&mut out, 3, true, &|_| true);
+    // 0x336DF8: the gate's side while the yaw is 0x3001..=0xCFFF
+    if (t.yaw.wrapping_sub(0x3001) as u32) <= 0x9FFE {
+        list(&mut out, &[166, 167], 1.0);
+        copies(&mut out, 4, true, &|_| true);
+    }
+    copies(&mut out, 5, true, &|_| true);
+    // 0x336F40: a standing fence turned upside down every second one, 8 / 5 (0) or 5 / 6 (1) as the pieces allow
+    for (i, &o) in t.obj.iter().enumerate() {
+        if o > 1 {
+            continue;
+        }
+        let p = crate::camera::FENCES[i];
+        let mut m = base;
+        m.translate([f32::from_bits(p[0]), crate::camera::FENCE_Y, f32::from_bits(p[1])]);
+        m.rot_z(turn((i % 2 * 180) as f32));
+        m.rot_y(turn((i / 8 * 90) as f32));
+        let (whole, cut) = if o == 0 { (8, 9) } else { (5, 6) };
+        let mut near = || {
+            // (0x338560 for side 0 and 1: one in the middle behind sets [gp+0x8E1] by the camera's zone again)
+            if t.zones.contains(&None) {
+                fading = zone == 6;
+            }
+            !far_side || t.x8fb != 0
+        };
+        let d = if o == 0 && zone == 6 && t.e4e1 == 3 {
+            (5, 0.1)
+        } else if o == 1 && zone == 6 && t.e337 == 0 {
+            (5, fade)
+        } else if t.e32d != 0 {
+            (cut, 1.0)
+        } else if near() {
+            (if pieces { whole } else { cut }, 1.0)
+        } else {
+            (5, fade)
+        };
+        out.push((d.0, m, d.1));
+    }
+    copies(&mut out, 6, true, &|_| true);
+    copies(&mut out, 7, true, &|n| match zone {
+        0 | 1 => n < 3,
+        3 | 4 => n >= 3,
+        _ => true,
+    });
+    copies(&mut out, 8, true, &|_| true);
+    copies(&mut out, 9, true, &|_| true);
+    // 0x337FF0
+    list(
+        &mut out,
+        match zone {
+            0 => &[171, 174, 175],
+            1 => &[171, 174, 176],
+            2 => &[171, 173, 176],
+            3 => &[172, 173, 176],
+            4 => &[172, 173, 175],
+            _ => &[171, 173, 175],
+        },
+        1.0,
+    );
+    list(&mut out, &(55..=74).collect::<Vec<_>>(), 1.0);
+    (out, fading)
+}
+
 /// Stage 36's draw code's inputs: the camera's eye [64E480], target [64E490] and yaw [64E46C], and the doors' turn
 /// [653474] (degrees).
 pub struct ThirtySix {
@@ -1280,6 +1593,8 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         // (stage 37's through 0x2A9308 at 1: the walls and fences from outside; 51 by 0x2A9BC8 at the flicker's alpha)
         (37, 51 | 72..=77 | 81..=86 | 90..=95 | 99..=114) => Some(3),
+        // (stage 19's leaves and 230 through 0x2A9308, its lamps through 0x2A9668)
+        (19, 55..=74 | 230 | 114..=124 | 142 | 148 | 180..=207) => Some(3),
         // (stage 36's cage sides and doors through 0x2A9308, its lamps 81 through 0x2A9668)
         (36, 0 | 81 | 87..=92) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
