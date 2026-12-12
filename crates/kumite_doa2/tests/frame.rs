@@ -462,9 +462,10 @@ fn stage_38_runs_as_the_game() {
     run(&mut f, "t38", 1);
 }
 
-/// Stages 0, 2, 8, 20, 24, 31 and 37 (their tasks, the sway's wind; camera::stage_task): t0 .. t37 (doa2draw scratch
+/// Stages 0, 2, 8, 20, 24, 31, 37 and 44 (their tasks, the sway's wind; camera::stage_task): t0 .. t44 (doa2draw scratch
 /// p3: from the fight's start v0.bin .. v37.bin, boot.json's menus with the stage poked, then light/p1.txt and
-/// p2.txt; 600 frames) hash as the game's fields.
+/// p2.txt; 600 frames; t44 from p7/v44.bin by doa2core re/frame.py, 291 frames: then side 1's facing differs, a fight
+/// matter) hash as the game's fields.
 #[test]
 fn stages_run_as_the_game() {
     let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
@@ -477,6 +478,7 @@ fn stages_run_as_the_game() {
         ("t24", include_str!("frame_vs24.json")),
         ("t31", include_str!("frame_vs31.json")),
         ("t37", include_str!("frame_vs37.json")),
+        ("t44", include_str!("frame_vs44.json")),
     ] {
         let fx: Value = serde_json::from_str(text).unwrap();
         let mut ram = fields::Ram(Default::default());
@@ -519,6 +521,42 @@ fn stage_38_draws_as_the_game() {
         }
         assert!(left.is_empty(), "frame {}: the game draws more: {:?}", k + 1, left.iter().map(|d| d[0]).collect::<Vec<_>>());
     }
+}
+
+/// Stage 44's drawing (stage 38's code over its own chunks: kumite_doa2::stage::thirty_eight and water by forty_four)
+/// on t44's 291 frames is the game's (stage_44_draws_vs.json, doa2draw scratch p8/fix_d44.py over ee's `--dump` of the
+/// same run): each frame's chunks in the game's order (FNV-1a of "c,c,.."), and on every 30th frame from 1 each draw
+/// within 0.01 of the game's matrix (0x361090 / 0x360A58's jitters are not ported).
+#[test]
+fn stage_44_draws_as_the_game() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let fx: Value = serde_json::from_str(include_str!("frame_vs44.json")).unwrap();
+    let want: Value = serde_json::from_str(include_str!("stage_44_draws_vs.json")).unwrap();
+    let mut ram = fields::Ram(Default::default());
+    ram.put(&fx["ram"]);
+    let s = setup(&root, &ram);
+    let idx: Value = serde_json::from_slice(&std::fs::read(root.join("stage_data/index.json")).unwrap()).unwrap();
+    let t = kumite_doa2::stage::StormTables::from_json(&idx["stage44"]["storm"]).unwrap();
+    let mut f = fields::all(&ram, s.3);
+    let pads = fx["t44"]["pads"].as_array().unwrap();
+    for (k, p) in pads.iter().enumerate() {
+        let before = f.s38.bolts;
+        step(&mut f, &s, serde_json::from_value(p.clone()).unwrap());
+        let ours: Vec<(u32, kumite_doa2::vmath::Mat)> = kumite_doa2::stage::thirty_eight(&t, &f, &before, &s.2[usize::from(f.e313)])
+            .into_iter()
+            .chain(kumite_doa2::stage::water(&f).into_iter().map(|(c, m, _)| (c, m)))
+            .filter_map(|(c, m)| Some((kumite_doa2::stage::forty_four(c)?, m)))
+            .collect();
+        let order = ours.iter().map(|d| d.0.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(fnv(&order), want["order"][k].as_str().unwrap(), "frame {}: chunks {order} not in the game's order", k + 1);
+        let Some(w) = want["full"][(k + 1).to_string()].as_array() else { continue };
+        for ((c, m), g) in ours.iter().zip(w) {
+            let g: Vec<f32> = g.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+            assert!(m.0.iter().flatten().zip(&g[1..]).all(|(a, b)| (a - b).abs() < 0.01), "frame {}: chunk {c} at {m:?}, the game's {g:?}", k + 1);
+        }
+    }
+    assert_eq!(pads.len(), 291);
 }
 
 /// Stage 38's water (kumite_doa2::stage::water: the rings and splashes, after thirty_eight's draws) on a CPU match

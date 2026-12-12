@@ -199,12 +199,12 @@ pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, f: &kumi
 }
 
 /// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`,
-/// the camera's yaw (`cam`'s eye and target) and its lamp's flash [6530F2]; the lights.
-fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
+/// the camera's yaw (`cam`'s eye and target) and its lamp's flash [6530F2], stage 38's / 44's by its storm's flash; the lights.
+fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, s38: kumite_doa2::camera::Storm, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
     let t =
         kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]))?;
     let at = kumite_doa2::camera::Camera { e480: cam.eye.to_array(), e490: cam.target.to_array(), e46c: yaw, ..Default::default() };
-    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, lamp_flash, cam: at, ..Default::default() };
+    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, lamp_flash, s38, cam: at, ..Default::default() };
     let l = kumite_doa2::light::stage(&t, &f);
     cam.light = Some(fighter_light(&l));
     set_fog(cam, &t, &f);
@@ -273,9 +273,13 @@ pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Sce
         };
         let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
         let blend = m.chunk.and_then(|c| kumite_doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18 | 38)) {
+        if let Some(chunk) = m.chunk.filter(|_| matches!(number, 9 | 10 | 14 | 18 | 38 | 44)) {
             let v = m.vertices.iter().map(|v| lit(v, 0.0)).collect();
-            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, copies: Vec::new(), shown: 0 });
+            // (stage 38's and 44's in their draw code's order, blended ones writing depth, as the GS's ZMSK 0 (M12's stage 44
+            // GS dump); shortcut: 9's, 10's, 14's and 18's not, their listed (draw mode 2) chunks unported; upgrade with them)
+            let in_order = matches!(number, 38 | 44);
+            let list = in_order && m.doa2_list != 0;
+            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, in_order, list, copies: Vec::new(), shown: 0 });
             continue;
         }
         let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
@@ -307,6 +311,9 @@ pub(crate) struct Part {
     indices: Vec<u32>,
     texture: std::sync::Arc<kumite_render::Texture>,
     blend: u8,
+    in_order: bool,
+    /// a list's batches (0x2AA4F0's): drawn after the fighters and their shadows
+    list: bool,
     copies: Vec<(StaticMesh, Mat, [f32; 4])>,
     shown: usize,
 }
@@ -344,6 +351,8 @@ impl Scenery {
                     }
                     None => {
                         let mesh = r.sorted_mesh(&moved(p), &p.indices, p.texture.clone()).blended(p.blend);
+                        let mesh = if p.in_order { mesh.in_order() } else { mesh };
+                        let mesh = if p.list { mesh.late() } else { mesh };
                         p.copies.push((mesh, *m, a));
                     }
                 }
@@ -508,13 +517,13 @@ fn pine_thirty_eight(spec: &str, storm: &kumite_doa2::stage::StormTables, g: &ku
         fight.water.splash[i] = kumite_doa2::camera::Splash { at: v3(&pb, 0x30 * i)?, alpha: f32_(&pb, 0x30 * i + 0x1C)?, scale: f32_(&pb, 0x30 * i + 0x20)?, ring: f32_(&pb, 0x30 * i + 0x24)? };
     }
     let w = &mut fight.water;
-    // (each list: its count after it, the records' addresses in its order from its second word, as 0x30DAF0 adds them)
-    let n = u32_(&pb, 0x1A0)? as usize;
-    w.order = (0..n.min(8)).map(|i| Some(((u32_(&pb, 0x184 + 4 * i)? as usize).checked_sub(0x5E2830)? / 0x30) as u8)).collect::<Option<_>>()?;
-    let n = u32_(&rb, 0x360)? as usize;
+    // (each list: the last index after it (-1 as set up: none), the records' addresses in its order from its first word, as 0x30DAF0 adds them)
+    let n = (u32_(&pb, 0x1A0)? as i32 + 1).max(0) as usize;
+    w.order = (0..n.min(8)).map(|i| Some(((u32_(&pb, 0x180 + 4 * i)? as usize).checked_sub(0x5E2830)? / 0x30) as u8)).collect::<Option<_>>()?;
+    let n = (u32_(&rb, 0x360)? as i32 + 1).max(0) as usize;
     w.rings = (0..n.min(24))
         .map(|i| {
-            let o = (u32_(&rb, 0x304 + 4 * i)? as usize).checked_sub(0x5E24C0)?;
+            let o = (u32_(&rb, 0x300 + 4 * i)? as usize).checked_sub(0x5E24C0)?;
             Some(kumite_doa2::camera::Ring { rec: (o / 0x20) as u8, at: v3(&rb, o)?, frames: u16_(&rb, o + 0x10)? as i16, size: f32_(&rb, o + 0x18)? })
         })
         .collect::<Option<_>>()?;
@@ -532,6 +541,16 @@ fn pine_flash(spec: &str) -> Option<u16> {
     let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
     let b = |o: usize| u8::from_str_radix(f["misc"].as_str()?.get(2 * o..2 * o + 2)?, 16).ok();
     Some(u16::from_le_bytes([b(0x12)?, b(0x13)?]))
+}
+
+/// Stage 38's / 44's flash in a PINE dump's line (its "s38" 0x5F7A60.. and "flicker" [650A08]), for 0x361910's light.
+fn pine_storm_flash(spec: &str) -> Option<kumite_doa2::camera::Storm> {
+    let (file, k) = spec.rsplit_once(':')?;
+    let text = kumite_fs::read(Path::new(file)).ok()?;
+    let f: serde_json::Value = serde_json::from_slice(text.split(|&b| b == b'\n').nth(k.parse().ok()?)?).ok()?;
+    let word = |key: &str, o: usize| Some(u32::from_be_bytes(u32::from_str_radix(f[key].as_str()?.get(2 * o..2 * o + 8)?, 16).ok()?.to_le_bytes()));
+    let flash = (word("s38", 0xDC)? as u16 as i16, word("s38", 0xD4)? as i32, word("s38", 0xD8)?, (word("s38", 0xDC)? >> 16) as u16 as i16);
+    Some(kumite_doa2::camera::Storm { flash, flicker: f32::from_bits(word("flicker", 0)?), ..Default::default() })
 }
 
 /// The fighters' lights in a PINE dump's 0x532EA0 (0x190 bytes; none in older dumps): per light (0x80 each) its way
@@ -670,10 +689,13 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     // stage 9's, 10's, 14's and 18's chunks as the dump's line drew them (else, as in a PS2 line without draws, at the
     // fight's start, the `frame`th draw)
     let mut ee = arg(args, "--ee").map(|spec| ee_draws(&spec, &st)).transpose()?.filter(|d| !d.is_empty());
-    if number == 38 && ee.is_none() {
+    if matches!(number, 38 | 44) && ee.is_none() {
         let index: serde_json::Value = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let storm = kumite_doa2::stage::StormTables::from_json(&index[st.as_str()]["storm"]).unwrap_or_default();
         ee = arg(args, "--ee").and_then(|spec| pine_thirty_eight(&spec, &storm, &ground_of(root, &st).ok()?));
+        if number == 44 {
+            ee = ee.map(|d| d.into_iter().filter_map(|(c, m, a)| Some((kumite_doa2::stage::forty_four(c)?, m, a))).collect());
+        }
     }
     let mut tints: Vec<[f32; 4]> = ee.iter().flatten().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
     let draws = match (ee.map(|d| d.into_iter().map(|(c, m, _)| (c, m)).collect()), number) {
@@ -704,7 +726,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.clip = Some(kumite_doa2::stage::CLIP);
     cam.strips_depth = true;
     let flash = arg(args, "--ee").and_then(|s| pine_flash(&s)).unwrap_or(0);
-    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), flash, &mut cam);
+    let s38 = arg(args, "--ee").and_then(|s| pine_storm_flash(&s)).unwrap_or_default();
+    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), flash, s38, &mut cam);
     // (the fighters' lights from the dump when it has them: an intro's or a win's camera light is not the stage's)
     if let (Some(own), Some(stage)) = (arg(args, "--ee").and_then(|s| pine_lights(&s)), stage) {
         for b in &bodies {

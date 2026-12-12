@@ -30,6 +30,8 @@ pub struct Tables {
     /// Per stage its fog (0x5C9EB8, 0x30A4D0): two depths, the GS's F at the second and at the first, the colour rgb
     /// (0..255); none in packs before it.
     pub fog: Vec<[f32; 7]>,
+    /// Stage 38's / 44's flash curve by the flash's frames (0x5F7490, 90; none in packs before it).
+    pub flash: Vec<f32>,
 }
 
 impl Tables {
@@ -48,6 +50,7 @@ impl Tables {
             stages: v["stages"].as_array()?.iter().map(stage).collect::<Option<_>>()?,
             chr: v["chr"].as_array()?.iter().map(|c| u8::try_from(c.as_u64()?).ok()).collect::<Option<_>>()?,
             fog: v["fog"].as_array().into_iter().flatten().filter_map(fog).collect(),
+            flash: v["flash"].as_array().into_iter().flatten().filter_map(|x| Some(x.as_f64()? as f32)).collect(),
         })
     }
 
@@ -248,7 +251,20 @@ pub fn records(t: &Tables, f: &Fight) -> [Record; 3] {
     if f.e2e0 == 9 && f.ef60 == 0 {
         dawn(&mut rec[0], f.x30e8);
     }
+    // (stage 38's / 44's task 0x360790, also while [64E452] holds it)
+    if matches!(f.e2e0, 38 | 44) {
+        flash(&mut rec[0], t, f);
+    }
     rec
+}
+
+/// 0x361910: light 0 the flash of a bolt (crate::camera::Storm's flash): on while it is lit, from the bolt's yaw, its
+/// colour (min(3 c, 1.5), min(c, 0.5), 0) of the curve's c by its frames, times the flicker x [64D4F0] 0.3 + [64D4F4] 0.7.
+fn flash(r: &mut Record, t: &Tables, f: &Fight) {
+    let (on, frames, yaw, _) = f.s38.flash;
+    let c = usize::try_from(frames).ok().and_then(|i| t.flash.get(i)).copied().unwrap_or(0.0);
+    let k = f.s38.flicker * f32::from_bits(0x3E99_999A) + f32::from_bits(0x3F33_3333);
+    *r = Record { kind: u16::from(on != 0), colour: [(c * 3.0).min(1.5) * k, c.min(0.5) * k, 0.0], pitch: 0, yaw, point: [0.0; 3], ..*r };
 }
 
 /// The lights the stage is drawn with on the frame of `f`: the light table as the stage task sets it, before 0x2D3308

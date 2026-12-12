@@ -863,6 +863,25 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (38, 137..=152) => Some(14),
         (38, 49..=52 | 54..=56 | 111 | 114..=123 | 153..=155 | 158..=163 | 172..=201) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
+        // (stage 44 draws stage 38's parts by the same code: `forty_four`)
+        (44, _) => (49..=201).find(|&k| forty_four(k) == Some(chunk)).and_then(|k| blend(38, k)),
+        _ => None,
+    }
+}
+
+/// Stage 44 (the rig at night) runs stage 38's draw code (task 0x36D6F0: 0x36DDA0, 0x36E3A8, 0x36DE78, 0x36DEE8,
+/// 0x36DFB0, 0x36D9B8 and 0x36E5D8 are 0x360E40 .. 0x361658 over its own chunk table [gp+0xBB4] and lists
+/// 0x5FBC10..0x5FBF68; the rings 0x5E1F58 and splashes 0x5E2398 by 0x30D93C / 0x30E4A4) on the same state and
+/// tables: stage 38's chunk `c` as stage 44's, None for 0x361488's 124 (0x36E3A8 draws none before the mirror images).
+pub fn forty_four(c: u32) -> Option<u32> {
+    match c {
+        49..=89 => Some(c + 35),
+        90..=99 => Some(c - 41),
+        124 => None,
+        109..=136 => Some(c + 16),
+        137..=152 => Some(c - 69),
+        153..=155 => Some(c),
+        156..=201 => Some(c - 1),
         _ => None,
     }
 }
@@ -871,6 +890,18 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
 #[allow(clippy::unwrap_used)] // tests: a failure stops them
 mod tests {
     use super::*;
+
+    /// Stage 38's tables (0x5F7600.., 0x5E1F08, 0x5E2278) as `forty_four` turns them are stage 44's (0x5FBC10..,
+    /// 0x5E1F58, 0x5E2398): 600 frames of its draws matched ee's (doa2draw scratch p7/tmp44.rs).
+    #[test]
+    fn stage_fortyfours_tables_are_thirtyeights_turned() {
+        let turned = |l: &[u32]| l.iter().map(|&c| forty_four(c).unwrap()).collect::<Vec<_>>();
+        assert_eq!(turned(&[62, 63, 64, 82, 112, 113, 164, 165, 166, 167, 168, 169, 170]), [97, 98, 99, 117, 128, 129, 163, 164, 165, 166, 167, 168, 169]);
+        assert_eq!(turned(&[70, 72, 74, 76, 78, 80, 60, 61, 65, 66, 67, 68, 69, 156, 157]), [105, 107, 109, 111, 113, 115, 95, 96, 100, 101, 102, 103, 104, 155, 156]);
+        assert_eq!(turned(&[53, 57, 58, 59, 109, 131, 132, 133, 134, 135, 136]), [88, 92, 93, 94, 125, 147, 148, 149, 150, 151, 152]);
+        assert_eq!(turned(&[158, 163, 172, 201, 114, 123, 90, 99, 137, 152]), [157, 162, 171, 200, 130, 139, 49, 58, 68, 83]);
+        assert_eq!(forty_four(124), None);
+    }
 
     #[test]
     fn stage_nines_flare_sits_on_the_view_by_the_clock() {

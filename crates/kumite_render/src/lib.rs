@@ -418,10 +418,12 @@ struct Pipes {
     line_pipeline: wgpu::RenderPipeline,
     /// Dead or Alive 2's shadow chunks (0x2A2410), each in turn: its triangles facing the screen mark (stencil 1) the
     /// pixels they are nearer than, the others unmark them, then the marked ones are darkened and done (0x80; the
-    /// PS2's alpha 0x5E, FBA). None without stencil bits.
+    /// PS2's alpha 0x5E, FBA); drawn after the fighters, not on their pixels (0x80). None without stencil bits.
     doa2_shadow: Option<[wgpu::RenderPipeline; 3]>,
     /// [`Camera::strips_depth`]: a strip's depth only.
     strips_depth: wgpu::RenderPipeline,
+    /// [`StaticMesh::in_order`]: the stage's added, multiplying and blended strips (vs_static) writing depth.
+    strips_in_order: Vec<wgpu::RenderPipeline>,
     particle_alpha: wgpu::RenderPipeline,
     particle_add: wgpu::RenderPipeline,
     soft_alpha: wgpu::RenderPipeline,
@@ -573,6 +575,10 @@ pub struct StaticMesh {
     flat: bool,
     /// Its points' lowest and highest corners: the floor shadow skips a mesh wholly off the shadow picture.
     bounds: [Vec3; 2],
+    /// A Dead or Alive 2 draw code's part (blend 0..3): drawn after the stage's other opaque meshes in the statics'
+    /// order, a blended one writing depth too (ZBUF ZMSK 0 for the whole stage): it hides what the code draws behind it
+    /// later (stage 44's water the pit's parts under it).
+    in_order: bool,
 }
 
 /// The points' lowest and highest corners.
@@ -622,6 +628,11 @@ impl StaticMesh {
     /// A Tekken 4 arena's mesh (`t4`).
     pub fn t4(self, t4: bool) -> Self {
         Self { t4, ..self }
+    }
+
+    /// The mesh drawn in the statics' order (`in_order`).
+    pub fn in_order(self) -> Self {
+        Self { in_order: true, ..self }
     }
 
     /// The mesh drawn after the stage's strips (`late`).
@@ -1072,18 +1083,20 @@ impl Renderer {
                 // anti-aliased, the cut-outs' edges as coverage (the alpha itself not written); not the backdrops'
                 // (fs_unlit: their half-transparent texels' edges would show as lines)
                 let coverage = samples > 1 && matches!(fs, "fs_lit" | "fs_static");
+                // (the fighters' pixels marked 0x80, as the GS's FBA 1 under FBMSK 0x7F000000 sets their alpha's top bit:
+                // Dead or Alive 2's shadows (DATE) skip them)
+                let fighter = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, pass_op: wgpu::StencilOperation::Replace, ..Default::default() };
+                let stencil = if vs == "vs_skinned" && depth_format(device).has_stencil_aspect() {
+                    wgpu::StencilState { front: fighter, back: fighter, read_mask: 0, write_mask: 0x80 }
+                } else {
+                    Default::default()
+                };
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(layout),
                     vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
                     primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: depth_format(device),
-                        depth_write_enabled: Some(depth_write),
-                        depth_compare: Some(depth_compare),
-                        stencil: Default::default(),
-                        bias,
-                    }),
+                    depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil, bias }),
                     multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -1187,6 +1200,9 @@ impl Renderer {
             let shade = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
             // the strips lie on the faces they light or shade (Hwoarang's floor: its stone added over the same quads), so
             // they pass where the depth is equal
+            let strips_in_order = [("fs_stage_add", add), ("fs_stage_shade", shade), ("fs_stage_blend", wgpu::BlendState::ALPHA_BLENDING.color)]
+                .map(|(fs, c)| make("stage strips in order", &static_layout, "vs_static", fs, &static_vb, true, LessEqual, tri, Some(wgpu::BlendState { color: c, alpha: keep })))
+                .into();
             let stage_blends = ["vs_static", "vs_sky"]
                 .into_iter()
                 .flat_map(|vs| {
@@ -1276,6 +1292,7 @@ impl Renderer {
                 line_pipeline,
                 doa2_shadow,
                 strips_depth,
+                strips_in_order,
                 particle_alpha,
                 particle_add,
                 soft_alpha,
@@ -1910,6 +1927,7 @@ impl Renderer {
             t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
+            in_order: false,
         }
     }
 
@@ -1947,6 +1965,7 @@ impl Renderer {
             t4: false,
             flat: level(vertices),
             bounds: bounds(vertices),
+            in_order: false,
         }
     }
 
@@ -2339,7 +2358,7 @@ impl Renderer {
                 let full = if std::ptr::eq(pipeline, &pipes.static_pipeline) { &pipes.static_z_pipeline } else { pipeline };
                 for (blend, pipeline) in [(0, pipeline), (5, pipeline), (4, full), (12, &pipes.sky_depth_biased)] {
                     pass.set_pipeline(pipeline);
-                    for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first) {
+                    for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first && !m.in_order) {
                         let group = match (m.blend, &self.previous) {
                             (5, Some(p)) => &p.1,
                             (5, None) => continue,
@@ -2354,12 +2373,22 @@ impl Renderer {
                     }
                 }
             }
+            for m in statics.iter().filter(|m| m.in_order && m.blend <= 3 && !m.late && !m.first) {
+                let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += m.count / 3;
+            }
         }
         // the stage's added, multiplying and blended strips (Tekken Tag's), over the stage it lights, shades or fades
         // (the grass's blended texels after the floor's strips: the PS2 draws every cell's ground, its overlay and its
         // painted shadow (ALPHA 0x89) before any cell's grass)
         let statics_in_order = statics.iter().filter(|m| m.blend != 4).chain(statics.iter().filter(|m| m.blend == 4));
-        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4) && !m.late).collect();
+        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4) && !m.late && !m.in_order).collect();
         // (then the late meshes: opaque with the stage's depth, then their own strips)
         let late = sky.iter().filter(|m| m.late);
         let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
@@ -2516,7 +2545,7 @@ impl Renderer {
             }
             if cam.strips_depth {
                 pass.set_pipeline(&pipes.strips_depth);
-                for m in statics.iter().filter(|m| matches!(m.blend, 1..=3) && !m.late) {
+                for m in statics.iter().filter(|m| matches!(m.blend, 1..=3) && !m.late && !m.in_order) {
                     pass.set_bind_group(1, m.texture.group(smooth), &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2524,6 +2553,18 @@ impl Renderer {
                     stats.draw_calls += 1;
                 }
             }
+            pass.set_pipeline(&pipes.soft_under);
+            for (texture, buf, n) in &under_bufs {
+                pass.set_bind_group(1, &texture.bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..*n, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += n / 3;
+            }
+            pass.set_stencil_reference(0x80);
+            draw_skinned(&mut pass, &front, &mut stats);
+            draw_strips(&mut pass, &t4_strips, &mut stats);
+            // Dead or Alive 2's shadows after the fighters, as the GS draws them (M12): not on the fighters' marked pixels
             if let (Some(pipelines), Some((buf, ranges))) = (&pipes.doa2_shadow, &doa2_shadow_buf) {
                 pass.set_stencil_reference(1);
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -2535,16 +2576,18 @@ impl Renderer {
                     }
                 }
             }
-            pass.set_pipeline(&pipes.soft_under);
-            for (texture, buf, n) in &under_bufs {
-                pass.set_bind_group(1, &texture.bind_group, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..*n, 0..1);
+            // Dead or Alive 2's stage's listed batches (0x250008's 0x2AA4F0) after the fighters and the shadows, in the
+            // statics' order: stage 38's water no longer takes the shadows (they fall on the pit's floor, outside their slab)
+            for m in statics.iter().filter(|m| m.in_order && m.late && m.blend <= 3) {
+                let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
                 stats.draw_calls += 1;
-                stats.triangles += n / 3;
+                stats.triangles += m.count / 3;
             }
-            draw_skinned(&mut pass, &front, &mut stats);
-            draw_strips(&mut pass, &t4_strips, &mut stats);
             // Water composites after the bodies: submerged limbs come from
             // the underwater capture, above-water geometry keeps its depth.
             for (blend, target, pipeline) in [(17, &self.refraction, &pipes.refraction), (18, &self.reflection, &pipes.reflection)] {
@@ -2662,7 +2705,7 @@ impl Renderer {
                     depth_stencil_attachment: depth.map(|load| wgpu::RenderPassDepthStencilAttachment {
                         view: &gl.depth,
                         depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
+                        stencil_ops: depth_format(&self.device).has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                     }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
