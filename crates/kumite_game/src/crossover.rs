@@ -32,6 +32,17 @@ pub enum Phase {
     Over,
 }
 
+/// A DOA2 side as replayed: its fighters and their faces, hands and chests (the voices' mouths play back with them).
+type Doa2Shown = ([kumite_doa2::commands::Side; 2], [[kumite_doa2::face::Morph; 2]; 2], [[kumite_doa2::face::Hand; 2]; 2], [kumite_doa2::face::Chest; 2]);
+
+fn doa2_shown(f: &kumite_doa2::commands::Fight) -> Doa2Shown {
+    (f.sides, f.faces, f.hands, f.chests)
+}
+
+fn doa2_show(f: &mut kumite_doa2::commands::Fight, s: Doa2Shown) {
+    (f.sides, f.faces, f.hands, f.chests) = s;
+}
+
 struct ReplayFrame {
     tekken: [crate::Snapshot; 2],
     virtua: kumite_vf4::fight::Fighter,
@@ -39,7 +50,7 @@ struct ReplayFrame {
     axis: Vec3,
     fences: [bool; 24],
     t4: Option<crate::t4::CrossoverSnapshot>,
-    doa2: Option<[kumite_doa2::commands::Side; 2]>,
+    doa2: Option<Doa2Shown>,
     pose_override: [Option<Vec<glam::Mat4>>; 2],
     camera: Option<ActionCamera>,
 }
@@ -93,7 +104,7 @@ pub struct Match {
     replay_start: usize,
     ko_move_frames: u32,
     after_replay: Option<kumite_vf4::fight::Fighter>,
-    doa2_after_replay: Option<[kumite_doa2::commands::Side; 2]>,
+    doa2_after_replay: Option<Doa2Shown>,
     t4_after_replay: Option<crate::t4::CrossoverSnapshot>,
     result_frames: u32,
     result_pair: Option<(retarget::Rig, retarget::Rig)>,
@@ -504,7 +515,7 @@ impl Match {
             axis: self.screen_right,
             fences: self.virtua.crossover_fences(),
             t4: self.t4.as_ref().map(|t| t.crossover_snapshot()),
-            doa2: self.doa2.as_ref().map(|d| d.f.sides),
+            doa2: self.doa2.as_ref().map(|d| doa2_shown(&d.f)),
             pose_override: self.pose_override.clone(),
             camera: self.action_camera,
         });
@@ -558,8 +569,8 @@ impl Match {
             if let (Some(t), Some(f)) = (&mut self.t4, &a.t4) {
                 t.crossover_restore(f);
             }
-            if let (Some(d), Some(sides)) = (&mut self.doa2, a.doa2) {
-                d.f.sides = sides;
+            if let (Some(d), Some(shown)) = (&mut self.doa2, a.doa2) {
+                doa2_show(&mut d.f, shown);
             }
             if half {
                 self.virtua.f[0].pos = (a.virtua.pos + b.virtua.pos) * 0.5;
@@ -703,7 +714,7 @@ impl Match {
                 self.start_result();
             } else {
                 self.after_replay = Some(self.virtua.f[0].clone());
-                self.doa2_after_replay = self.doa2.as_ref().map(|d| d.f.sides);
+                self.doa2_after_replay = self.doa2.as_ref().map(|d| doa2_shown(&d.f));
                 self.after_fences = Some(self.virtua.crossover_fences());
                 self.t4_after_replay = self.t4.as_ref().map(|t| t.crossover_snapshot());
                 let frames = (self.ko_move_frames + 30 + 90).max(150) as usize;
