@@ -418,7 +418,7 @@ struct Pipes {
     line_pipeline: wgpu::RenderPipeline,
     /// Dead or Alive 2's shadow chunks (0x2A2410), each in turn: its triangles facing the screen mark (stencil 1) the
     /// pixels they are nearer than, the others unmark them, then the marked ones are darkened and done (0x80; the
-    /// PS2's alpha 0x5E, FBA). None without stencil bits.
+    /// PS2's alpha 0x5E, FBA); drawn after the fighters, not on their pixels (0x80). None without stencil bits.
     doa2_shadow: Option<[wgpu::RenderPipeline; 3]>,
     /// [`Camera::strips_depth`]: a strip's depth only.
     strips_depth: wgpu::RenderPipeline,
@@ -1083,18 +1083,20 @@ impl Renderer {
                 // anti-aliased, the cut-outs' edges as coverage (the alpha itself not written); not the backdrops'
                 // (fs_unlit: their half-transparent texels' edges would show as lines)
                 let coverage = samples > 1 && matches!(fs, "fs_lit" | "fs_static");
+                // (the fighters' pixels marked 0x80, as the GS's FBA 1 under FBMSK 0x7F000000 sets their alpha's top bit:
+                // Dead or Alive 2's shadows (DATE) skip them)
+                let fighter = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, pass_op: wgpu::StencilOperation::Replace, ..Default::default() };
+                let stencil = if vs == "vs_skinned" && depth_format(device).has_stencil_aspect() {
+                    wgpu::StencilState { front: fighter, back: fighter, read_mask: 0, write_mask: 0x80 }
+                } else {
+                    Default::default()
+                };
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(layout),
                     vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
                     primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: depth_format(device),
-                        depth_write_enabled: Some(depth_write),
-                        depth_compare: Some(depth_compare),
-                        stencil: Default::default(),
-                        bias,
-                    }),
+                    depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil, bias }),
                     multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -2551,8 +2553,18 @@ impl Renderer {
                     stats.draw_calls += 1;
                 }
             }
-            // shortcut: the shadows before the fighters, though the GS draws them after (M12): ours would darken a fighter
-            // lying in a slab (M12 s38_5's Hayabusa), the PS2's doesn't; upgrade: find why
+            pass.set_pipeline(&pipes.soft_under);
+            for (texture, buf, n) in &under_bufs {
+                pass.set_bind_group(1, &texture.bind_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..*n, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += n / 3;
+            }
+            pass.set_stencil_reference(0x80);
+            draw_skinned(&mut pass, &front, &mut stats);
+            draw_strips(&mut pass, &t4_strips, &mut stats);
+            // Dead or Alive 2's shadows after the fighters, as the GS draws them (M12): not on the fighters' marked pixels
             if let (Some(pipelines), Some((buf, ranges))) = (&pipes.doa2_shadow, &doa2_shadow_buf) {
                 pass.set_stencil_reference(1);
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -2564,16 +2576,6 @@ impl Renderer {
                     }
                 }
             }
-            pass.set_pipeline(&pipes.soft_under);
-            for (texture, buf, n) in &under_bufs {
-                pass.set_bind_group(1, &texture.bind_group, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..*n, 0..1);
-                stats.draw_calls += 1;
-                stats.triangles += n / 3;
-            }
-            draw_skinned(&mut pass, &front, &mut stats);
-            draw_strips(&mut pass, &t4_strips, &mut stats);
             // Dead or Alive 2's stage's listed batches (0x250008's 0x2AA4F0) after the fighters and the shadows, in the
             // statics' order: stage 38's water no longer takes the shadows (they fall on the pit's floor, outside their slab)
             for m in statics.iter().filter(|m| m.in_order && m.late && m.blend <= 3) {
@@ -2703,7 +2705,7 @@ impl Renderer {
                     depth_stencil_attachment: depth.map(|load| wgpu::RenderPassDepthStencilAttachment {
                         view: &gl.depth,
                         depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
-                        stencil_ops: None,
+                        stencil_ops: depth_format(&self.device).has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                     }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
