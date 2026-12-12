@@ -93,6 +93,33 @@ fn our_fog_is_the_games() {
     }
 }
 
+/// Stage 9's fog while a lamp flashes (0x327F20's [6530F2] branch) against the game's: fog_s9_flash.json, `ee` on the
+/// stage 9 boot (t3/boot.sh 5 4, stage poked 9) with [6530F2] poked to 0x46 at steps 2040, 2185 and 2300 (the clock
+/// before 0x3BF, in the blend and past 0x437), traced at 0x327F20 / 0x3282A4: [step, [6530E8], [6530F2], [64E46C],
+/// [64E480] and [64E490] xyz, 0x2A5268's A and B ([64F5A4], [64F5A8]) and the colour 0x532E90 (little-endian hex)].
+#[test]
+fn our_stage9_flash_fog_is_the_games() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let common: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(&root).join("gameplay/common.json")).unwrap()).unwrap();
+    let t = Tables::from_json(&common["light"]).unwrap();
+    let fx: Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fog_s9_flash.json")).unwrap()).unwrap();
+    let words = |v: &Value| -> Vec<f32> {
+        let s = v.as_str().unwrap();
+        (0..s.len()).step_by(8).map(|i| f32::from_bits(u32::from_str_radix(&s[i..i + 8], 16).unwrap().swap_bytes())).collect()
+    };
+    let rows = fx.as_array().unwrap();
+    for r in rows {
+        let c = words(&r[4]);
+        let cam = kumite_doa2::camera::Camera { e46c: r[3].as_i64().unwrap() as i32, e480: [c[0], c[1], c[2]], e490: [c[3], c[4], c[5]], ..Default::default() };
+        let f = Fight { e2e0: 9, x30e8: r[1].as_i64().unwrap() as i32, lamp_flash: r[2].as_u64().unwrap() as u16, cam, ..Default::default() };
+        let (colour, line, _) = t.fog(&f).unwrap();
+        let w = words(&r[5]);
+        assert_eq!([line[0].to_bits(), line[1].to_bits()], [w[0].to_bits(), w[1].to_bits()], "step {}", r[0]);
+        assert_eq!(colour, [w[2] / 255.0, w[3] / 255.0, w[4] / 255.0], "step {}", r[0]);
+    }
+    assert!(rows.iter().filter(|r| r[2] != 0).count() > 200, "{} rows", rows.len());
+}
+
 /// Stage 9's light 0 against the game's (0x32A4F8): light_s9.json, `ee` on the s22 boot on stage 9 at 0x32A678 (its
 /// 0x2D3050 done; steps 1..4200, each clock once): [[6530E8], light 0 on ([532EA0]), its way +0x30 and colour +0x70
 /// (little-endian hex)].
