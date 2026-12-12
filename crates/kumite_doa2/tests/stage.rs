@@ -5,7 +5,7 @@
 //! third, 9, made 14).
 #![allow(clippy::unwrap_used, clippy::panic)] // tests: a failure stops them
 
-use kumite_doa2::stage::{eighteen, fourteen, nine, ten, walls, Intro, Nine, Ten};
+use kumite_doa2::stage::{eighteen, five, fourteen, nine, ten, walls, Five, Intro, Nine, Ten};
 use serde_json::Value;
 
 /// stage_walls_vs.json: per frame the eye (3 big-endian f32 as hex) and per wall of the pack's list, in its order, the
@@ -135,5 +135,31 @@ fn same_draws(mut ours: Vec<(u32, [f32; 16])>, mut want: Vec<(u32, [f32; 16])>, 
     assert_eq!(ours.len(), want.len(), "{at}: {:?}", ours.iter().map(|d| d.0).collect::<Vec<_>>());
     for (a, b) in ours.iter().zip(&want) {
         assert!(a.0 == b.0 && a.1.iter().zip(&b.1).all(|(x, y)| (x - y).abs() < 2e-3), "{at}: ours {a:?} the game's {b:?}");
+    }
+}
+
+/// stage_five_vs.json: on 12 frames of a VERSUS fight on stage 5 (doa2conv game from boot, --poke 1250:5c7714=a0005,
+/// then 240 frames idle with --dump and --peek) 0x31DB68's inputs ([653088], [650874], [65307C], 0x67BE78, [64E46C],
+/// [64E480] as the frame before left them) and its draws in order: [chunk table number, the game's rows to 4 places].
+#[test]
+fn our_stage_five_is_the_games() {
+    let fx: Value = serde_json::from_str(include_str!("stage_five_vs.json")).unwrap();
+    assert_eq!(fx.as_array().unwrap().len(), 12);
+    let u = |v: &Value| v.as_u64().unwrap() as u32;
+    for f in fx.as_array().unwrap() {
+        let a = |k: &str, i: usize| f[k][i].as_f64().unwrap();
+        let five_in = Five {
+            flip: u(&f["flip"]),
+            s5: [u(&f["s5"][0]), u(&f["s5"][1])],
+            spin: std::array::from_fn(|i| a("spin", i) as i32),
+            yaw: u(&f["yaw"]) as i32,
+            eye: std::array::from_fn(|i| a("eye", i) as f32),
+        };
+        let ours = five(&five_in);
+        let want = f["draws"].as_array().unwrap();
+        assert_eq!(ours.iter().map(|d| d.0).collect::<Vec<_>>(), want.iter().map(|d| u(&d[0])).collect::<Vec<_>>(), "frame {}", f["frame"]);
+        for ((k, m), w) in ours.iter().zip(want) {
+            assert!(m.0.iter().flatten().enumerate().all(|(j, x)| (x - w[j + 1].as_f64().unwrap() as f32).abs() < 2e-3), "frame {} chunk {k}: {m:?} {w}", f["frame"]);
+        }
     }
 }

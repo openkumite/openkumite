@@ -405,6 +405,12 @@ impl Bout {
                 self.scenery.place_faded(r, &draws, &tints);
             }
             14 => self.scenery.place(r, &kumite_doa2::stage::fourteen(self.drawn)),
+            // shortcut: the flip-book's counter and the blades' turns start at 0 (the stage's load sets them by rand)
+            5 => {
+                let spin = [(self.drawn << 9) as i32; 5];
+                let five = kumite_doa2::stage::Five { flip: self.drawn, s5: self.f.s5, spin, yaw: self.f.cam.e46c, eye: cam.e480 };
+                self.scenery.place(r, &kumite_doa2::stage::five(&five));
+            }
             10 => {
                 kumite_doa2::stage::ten_lights(&mut self.lit, &self.f);
                 let t = kumite_doa2::stage::Ten { eye: cam.e480, yaw: cam.e46c as u16, fighters: [self.f.sides[0].pos, self.f.sides[1].pos], lit: self.lit };

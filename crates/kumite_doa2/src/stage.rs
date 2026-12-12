@@ -398,6 +398,76 @@ pub fn flare(t: i32, c: &crate::camera::Camera) -> Option<(u32, Mat, [f32; 4])> 
     Some((233, m, [colour[0], colour[1], colour[2], a]))
 }
 
+/// 0x5E65C0: stage 5's five turbines (x, y, z and their turn about y at +0x18).
+const TURBINES: [([f32; 3], i32); 5] =
+    [([-3.065, 5.5, -30.879], 0xA71D), ([33.222, 5.5, -27.979], 0xA71D), ([24.531, 5.5, -6.126], 0x98E4), ([77.704, 5.5, 40.174], 0x98E4), ([3.036, 5.5, 20.064], 0x98E4)];
+/// 0x5E67B8 / 0x5E6758: stage 5's 24 railings' posts and rails.
+const POSTS: [u32; 24] = [147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 146, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169];
+
+/// Stage 5's draw code 0x31DB68's inputs: its flip-book's counter [653088] (+1 a frame, of 16), [650874] / [65307C]
+/// (the sea's swell, `Fight::s5`), the blades' turns 0x67BE78 (+0x200 a frame), the camera's yaw [64E46C] and eye.
+pub struct Five {
+    pub flip: u32,
+    pub s5: [u32; 2],
+    pub spin: [i32; 5],
+    pub yaw: i32,
+    pub eye: [f32; 3],
+}
+
+/// What stage 5's draw code 0x31DB68 draws in a fight ([64E32D] 0, the railings whole), all lifted 1 m: the sky 0x5E6890
+/// turned 0x2000 about y (0x31F020), lists 0x5E6BA8, 0x5E6680, 0x5E66A8, chunk 144, the flip-book 0x5E68C8; the turbines
+/// (0x3217D0: each pole 0x5E66B8, its blades 145 at its place turned y, then z by its spin; the one nearest the eye left
+/// out when the eye is over 19 m from the middle); 123, 124 on the swell + 0.02; 98; the sea 126..129, 125 at the swell
+/// less 3.1 (the swell = cos([650874] / ([65307C] + 0x78) pi) x 0.03); the railings' far half from the yaw's (0x31E030),
+/// the deck 88, 199..207, 99, the near half.
+/// shortcut: the sky's vertex animation 0x30B3F0, the water rings 0x30DD70, the railings broken by a fighter and the
+/// ring-out states ([64E32D], [653078]) are not ported; 0x2470C8 taken as under 4 (ee's VERSUS draws 140..143)
+pub fn five(f: &Five) -> Vec<(u32, Mat)> {
+    let mut base = Mat::IDENTITY;
+    base.translate([0.0, 1.0, 0.0]);
+    let mut sky = base;
+    sky.rot_y(0x2000);
+    let mut out: Vec<(u32, Mat)> = (208..=213).map(|k| (k, sky)).collect();
+    out.extend((117..=122).chain(130..=139).chain(140..=143).chain([144, 8 + ((f.flip % 16) >> 1)]).map(|k| (k, base)));
+    let dist = |a: [f32; 3], b: [f32; 3]| {
+        let v = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        crate::vmath::madd(crate::vmath::madd(v[0] * v[0], v[1], v[1]), v[2], v[2]).abs().sqrt()
+    };
+    let eye = [f.eye[0], 0.0, f.eye[2]];
+    let d: Vec<f32> = TURBINES.iter().map(|t| dist(eye, [t.0[0], 0.0, t.0[2]])).collect();
+    let nearest = (0..5).fold(0, |b, i| if d[i] < d[b] { i } else { b });
+    let far = 19.0 < dist(eye, [0.0; 3]);
+    for (i, (p, turn)) in TURBINES.iter().enumerate() {
+        if far && i == nearest {
+            continue;
+        }
+        out.push((2 + i as u32, base));
+        let mut m = base;
+        m.translate(*p);
+        m.rot_y(*turn);
+        m.rot_z(f.spin[i]);
+        out.push((145, m));
+    }
+    let n = (f.s5[1].wrapping_add(0x78)) as f32;
+    let swell = crate::vmath::cos(f.s5[0] as f32 / n * std::f32::consts::PI) * 0.03;
+    let mut m = base;
+    m.translate([0.0, swell + 0.02, 0.0]);
+    out.extend([(123, m), (124, m), (98, base)]);
+    let mut m = base;
+    m.translate([0.0, swell + -3.1, 0.0]);
+    out.extend([126, 127, 128, 129, 125].map(|k| (k, m)));
+    let from = ((f.yaw.wrapping_mul(0x18) / 0xFFFF) & 0xFF) as usize + 0x12;
+    let half = |out: &mut Vec<(u32, Mat)>, from: usize| {
+        for i in (from..from + 12).map(|i| i % 24) {
+            out.extend([(POSTS[i], base), (18 + 3 * i as u32, base)]);
+        }
+    };
+    half(&mut out, from);
+    out.extend([88].into_iter().chain(199..=207).chain([99]).map(|k| (k, base)));
+    half(&mut out, from + 12);
+    out
+}
+
 /// 0x5E9350 / 0x5E9370: stage 14's two 32-frame flip-books (chunk table numbers).
 const BOOKS: [[u32; 32]; 2] = [
     [5, 16, 27, 31, 32, 33, 34, 35, 36, 6, 7, 8, 9, 10, 11, 8, 16, 14, 15, 17, 14, 19, 20, 21, 9, 23, 24, 25, 26, 28, 29, 30],
