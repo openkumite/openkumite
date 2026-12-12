@@ -732,12 +732,12 @@ pub fn start(m: &Match, c: &Common, g: &Ground) -> Fight {
     (f.fd62, f.e5a6, f.e524, f.e522, f.e5a9, f.fbca, f.fbea) = (1, 1, 1, 1, 1, -1, -1);
     (f.e45c, f.fd08, f.e3cc, f.e314, f.f508) = (2.0, 3.0, 1.0, 1.0, 0.8);
     (f.replay.size, f.replay.phase_was) = (300, 0xFF);
-    // the stage's load: stage 38's 0x3604F0 (each bolt's frames rand % 90; the flash lit, bolt 3's), stage 9's clocks
+    // the stage's load: stage 38's 0x3604C8 (stage 44's 0x36D458 the same; each bolt's frames rand % 90; the flash lit, bolt 3's), stage 9's clocks
     // (0x325020); then the sway 0x30C008: kind 1, +4 / +8 and +6 from the stage's entry (+0xC, +0x14; +0x2C all 0),
     // +8 = +4 + rand % +6, and a float; then the next frame's main loop
     match f.e2e0 {
         9 => (f.x3102, f.x30e8) = (256, 330),
-        38 => {
+        38 | 44 => {
             for i in 0..6 {
                 f.s38.bolts[i].1 = i32::from(f.rand() % 90);
             }

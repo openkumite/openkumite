@@ -549,7 +549,8 @@ pub fn stage_task(f: &mut Fight, g: &Ground) {
         }
         19 => nineteen(f),
         37 => thirty_seven(f),
-        38 => thirty_eight(f, g),
+        // (stage 44's 0x36D6F0 runs the same parts)
+        38 | 44 => thirty_eight(f, g),
         _ => {}
     }
     // 0x309420 (after the stage's task): [65081D] the phase it saw
