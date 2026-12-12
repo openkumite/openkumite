@@ -178,8 +178,14 @@ struct Scene {
     /// the fight's place mm, alpha).
     debris: Vec<(u32, Vec<DebrisCopy>)>,
     flying: Vec<(u32, glam::Mat4, f32)>,
+    /// TEKKEN FORCE's doors: their nodes' places from where they stand shut (node id, matrix mm) and those drawn so
+    /// (`brk`'s mesh, its matrix).
+    doors: Vec<(u32, glam::Mat4)>,
+    doors_drawn: HashMap<usize, glam::Mat4>,
     /// TEKKEN FORCE's name line: 1P's target's name and its pen (640 x 448).
     force_name: Option<(String, [f32; 2])>,
+    /// TEKKEN FORCE's popups over the scene ([`hud::T4Force::texts`]).
+    force_texts: Vec<(String, u8, [f32; 2])>,
     /// Tekken Tag's looping texture channels: each one, its texture, its frames' texels and the frame it shows.
     channels: Vec<(kumite_assets::TextureChannel, Arc<kumite_render::Texture>, Vec<kumite_assets::Image>, Option<usize>)>,
     frame: u64,
@@ -206,6 +212,8 @@ struct Scene {
     z_guard: bool,
     /// A Tekken 4 arena's turn in its place (Camera::env_turn).
     env_turn: Option<f32>,
+    /// A Tekken 4 arena's place (kumite_assets::Stage::t4_place).
+    t4_place: glam::Mat4,
     sky_picture: Option<(kumite_assets::SkyPicture, Arc<kumite_render::Texture>, [f32; 2], Arc<kumite_render::Texture>)>,
     /// The full-screen fill behind the stage (sRGB; one stage's sky blue, black elsewhere).
     background: [u8; 3],
@@ -1016,6 +1024,23 @@ fn ghosted([lo, hi]: [glam::Vec3; 2], triangles: &[[glam::Vec3; 3]], eye: glam::
     fighters.iter().any(|&f| [0.2, 0.6, 1.5].iter().map(|&h| f + glam::Vec3::Y * h).any(|t| crosses(eye, t) && triangles.iter().any(|&tri| meets(eye, t, tri))))
 }
 
+/// Does one of `triangles`' faces turned up lie on the arena's collision `floor` (within 5 cm over or under it)?
+fn on_floor(triangles: &[[glam::Vec3; 3]], floor: &[[glam::Vec3; 3]]) -> bool {
+    triangles.iter().filter(|[a, b, c]| (b - a).cross(c - a).normalize_or_zero().y > 0.8).any(|[a, b, c]| {
+        let p = (a + b + c) / 3.0;
+        floor.iter().any(|&[q, r, t]| {
+            // (p's barycentric place over the floor triangle, across xz)
+            let (e1, e2, d) = (r - q, t - q, p - q);
+            let det = e1.x * e2.z - e1.z * e2.x;
+            if det.abs() < 1e-9 {
+                return false;
+            }
+            let (u, v) = ((d.x * e2.z - d.z * e2.x) / det, (e1.x * d.z - e1.z * d.x) / det);
+            u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (q.y + u * e1.y + v * e2.y - p.y).abs() < 0.05
+        })
+    })
+}
+
 /// A mesh of a stage that moves: its place in the scene's `sky`.
 struct Moving {
     mesh: usize,
@@ -1029,7 +1054,8 @@ enum MovingKind {
     Frames { textures: Vec<Arc<kumite_render::Texture>>, step: u32 },
     /// Placed by its chain of joints (from its own axes, `vertices`), then by `place` (the stage's placement).
     /// Its texture coordinates slid `scroll` a frame (a Tekken 4 arena's water).
-    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2] },
+    /// `fade`: a fading node's fades and layer (the mesh's: 1 its opaque one, 2 that one's blended copy, 0 a blended one).
+    Track { vertices: Vec<StaticVertex>, chain: Vec<kumite_assets::Joint>, place: glam::Mat4, scroll: [f32; 2], fade: Option<(kumite_assets::Fade, u8)> },
     /// A still Tekken 4 node's layer faded by the eye and the fighters (`kumite_assets::Mesh::fade`: its part, 0
     /// blended, 1 opaque, 2 the opaque one's blended copy), its vertices sent again only when its fade changes
     /// (`shown`); `eased`: the node's +0x74 as of the last step before this one and as of this one, with their steps
@@ -1083,6 +1109,19 @@ impl Scene {
                 *shown = None;
             }
         }
+        // (TEKKEN FORCE's doors: a still node of one moved to its place now)
+        for (&k, (id, _, still, folded)) in &self.brk {
+            let Some(&(_, m)) = self.doors.iter().find(|d| d.0 == *id) else { continue };
+            if *folded || self.doors_drawn.get(&k) == Some(&m) {
+                continue;
+            }
+            let (Some(v), Some(mesh)) = (still, self.sky.get_mut(k)) else { continue };
+            self.doors_drawn.insert(k, m);
+            let at = |p: [f32; 3]| (m.transform_point3(glam::Vec3::from(p) * 1000.0) / 1000.0).to_array();
+            let turn = |n: [f32; 4]| m.transform_vector3(glam::Vec4::from(n).truncate()).extend(n[3]).to_array();
+            let v: Vec<StaticVertex> = v.iter().map(|v| StaticVertex { pos: at(v.pos), normal: turn(v.normal), ..*v }).collect();
+            r.move_mesh(mesh, &v);
+        }
         // (the camera's turn about y: what King's clouds turn from)
         let inv = self.view_proj.inverse();
         let to = inv.project_point3(glam::Vec3::Z) - inv.project_point3(glam::Vec3::ZERO);
@@ -1120,7 +1159,8 @@ impl Scene {
                         mesh.set_texture(t.clone());
                     }
                 }
-                MovingKind::Track { vertices, chain, place, scroll } => {
+                MovingKind::Track { vertices, chain, place, scroll, fade } => {
+                    let part = fade.map(|f| f.1);
                     // (an arcade stage's helicopter, `ko_flight_K`: neither drawn nor moved until the round is over
                     // (0x801E2A2C), then the way K picked when the round started, from its first key, held on its last)
                     let way = chain.first().and_then(|j| j.name.strip_prefix("ko_flight_")).and_then(|k| k.parse::<u64>().ok());
@@ -1141,23 +1181,40 @@ impl Scene {
                     // (Jungle's and Beach's sliding tiles, from their rest: hidden ones start 1 km down); a flying
                     // one's (Building's helicopters' beams) by its z now, as 0x181108 takes it from the node's matrix)
                     let flying = chain.iter().any(|j| !j.translations.is_empty() || !j.rotations.is_empty());
-                    let k = k * chain.last().and_then(|j| j.fade).map_or(1.0, |f| {
+                    // (a still node's sliding layer, no chain, by its own: TEKKEN FORCE stage 1's machine ghosted, PCSX2 t4force3 #19b)
+                    let node = chain.last().and_then(|j| j.fade).or(fade.map(|f| f.0)).map_or(1.0, |f| {
                         let rest = chain.iter().fold(*place, |r, j| r * over.get(&j.name).copied().unwrap_or_else(|| glam::Mat4::from_scale_rotation_translation(j.rest.2, j.rest.1, j.rest.0)));
                         let moved = m * rest.inverse();
                         let axis = if flying { m.transform_vector3(glam::Vec3::Z) } else { f.axis };
                         kumite_assets::Fade { axis, centre: moved.transform_point3(f.centre), ..f }.at(self.eye, to, self.view_proj, &self.fighters).0
                     });
+                    // (a node its fades gave 0 is not drawn, 0x181DC4; while under 1 its opaque layer gives way to its blended
+                    // copy, as a still node's: TEKKEN FORCE stage 2's far trees turned to the eye, 0x180EF0)
+                    if node == 0.0 || matches!((part, node < 1.0), (Some(1), true) | (Some(2), false)) {
+                        r.move_mesh(mesh, &vertices.iter().map(|v| StaticVertex { pos: [0.0; 3], ..*v }).collect::<Vec<_>>());
+                        continue;
+                    }
+                    let k = k * node;
                     // (a swaying lantern: sheared in its own axes by its height)
                     let shear = chain.last().and_then(|j| shears.get(&j.name)).copied().unwrap_or(glam::Vec3::ZERO);
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| {
                             let p = glam::Vec3::from(v.pos);
-                            StaticVertex { pos: m.transform_point3(p + shear * p.y).to_array(), color: v.color.map(|c| c * k), uv: [v.uv[0] + slid[0], v.uv[1] + slid[1]], ..*v }
+                            let color = if part == Some(2) { [v.color[0], v.color[1], v.color[2], v.color[3] * k] } else { v.color.map(|c| c * k) };
+                            StaticVertex { pos: m.transform_point3(p + shear * p.y).to_array(), color, uv: [v.uv[0] + slid[0], v.uv[1] + slid[1]], ..*v }
                         })
                         .collect();
                     r.move_mesh(mesh, &moved);
                 }
                 MovingKind::Fade { vertices, fade, part, shown, eased } => {
+                    // (a TEKKEN FORCE door's node: drawn again where the door stands when it moved)
+                    let door = self.brk.get(&m.mesh).and_then(|b| self.doors.iter().find(|d| d.0 == b.0)).map(|d| d.1);
+                    if let Some(d) = door.filter(|d| self.doors_drawn.get(&m.mesh) != Some(d)) {
+                        self.doors_drawn.insert(m.mesh, d);
+                        *shown = None;
+                    }
+                    let door = door.unwrap_or(glam::Mat4::IDENTITY);
+                    let at = |p: [f32; 3]| (door.transform_point3(glam::Vec3::from(p) * 1000.0) / 1000.0).to_array();
                     // (0x181D6C: +0x74 eased 0.1 a step toward the factor, unless the distance fade gave it)
                     // shortcut: a camera cut (0x2C73E0 + 0x1E0) does not take it at once; upgrade with the cameras' cuts
                     let (target, instant) = fade.at(self.eye, to, self.view_proj, &self.fighters);
@@ -1179,8 +1236,8 @@ impl Scene {
                     let moved: Vec<StaticVertex> = (vertices.iter())
                         .map(|v| match *part {
                             _ if gone => StaticVertex { pos: [0.0; 3], ..*v },
-                            2 => StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * k], ..*v },
-                            _ => StaticVertex { color: v.color.map(|c| c * k), ..*v },
+                            2 => StaticVertex { pos: at(v.pos), color: [v.color[0], v.color[1], v.color[2], v.color[3] * k], ..*v },
+                            _ => StaticVertex { pos: at(v.pos), color: v.color.map(|c| c * k), ..*v },
                         })
                         .collect();
                     r.move_mesh(mesh, &moved);
@@ -1904,7 +1961,10 @@ impl App {
             broken: Default::default(),
             debris: vec![],
             force_name: None,
+            force_texts: vec![],
             flying: vec![],
+            doors: vec![],
+            doors_drawn: HashMap::new(),
             channels: vec![],
             frame: 0,
             ko: None,
@@ -1918,6 +1978,7 @@ impl App {
             sky_floor_depth: false,
             z_guard: false,
             env_turn: None,
+            t4_place: glam::Mat4::IDENTITY,
             sky_picture: None,
             background: [0; 3],
             strip: None,
@@ -2061,14 +2122,18 @@ impl App {
                         if bounds[1].y - bounds[0].y < 0.3 {
                             continue;
                         }
+                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
+                        let triangles: Vec<[glam::Vec3; 3]> = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
+                        // (nor a floor: Mall's steps down to its lower floor went see-through under the fighters)
+                        if on_floor(&triangles, &st.floor) {
+                            continue;
+                        }
                         let vertices = conv(m);
                         let faded: Vec<StaticVertex> = vertices.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * GHOST], ..*v }).collect();
                         let gone = vec![StaticVertex { pos: [0.0; 3], ..vertices[0] }; vertices.len()];
                         let mut faint = r.sorted_mesh(&faded, &m.indices, tex[m.texture].clone()).blended(3).t4(true);
                         r.move_mesh(&mut faint, &gone);
                         scene.sky.push(faint);
-                        let at = |i: u32| m.vertices.get(i as usize).map(|v| glam::Vec3::from(v.pos));
-                        let triangles = m.indices.as_chunks::<3>().0.iter().filter_map(|&[a, b, c]| Some([at(a)?, at(b)?, at(c)?])).collect();
                         scene.ghosts.push(Ghost { opaque: k, faint: scene.sky.len() - 1, vertices, faded, bounds, triangles, on: false });
                     }
                 }
@@ -2086,7 +2151,7 @@ impl App {
                             let o = place(glam::Vec3::ZERO);
                             let place = glam::Mat4::from_cols((place(glam::Vec3::X) - o).extend(0.0), (place(glam::Vec3::Y) - o).extend(0.0), (place(glam::Vec3::Z) - o).extend(0.0), o.extend(1.0));
                             let vertices = m.vertices.iter().map(|v| StaticVertex { pos: v.pos, uv: v.uv, color: v.color, cell: v.cell, normal: v.normal }).collect();
-                            MovingKind::Track { vertices, chain, place, scroll: m.scroll }
+                            MovingKind::Track { vertices, chain, place, scroll: m.scroll, fade: m.fade }
                         }
                     };
                     Some(Moving { mesh, kind })
@@ -2150,7 +2215,7 @@ impl App {
                 (scene.sky_base_y, scene.sky_y_scale, scene.sky_first, scene.floor_period) = (st.sky_base_y, st.sky_y_scale, st.sky_first, st.floor_period);
                 // (a mesh carries the glb's whole vertex list: its own are the ones its indices name)
                 scene.wall_z = st.sky.first().and_then(|m| m.vertices.get(*m.indices.first()? as usize)).filter(|_| st.backdrop_wall).map(|v| place(glam::Vec3::from(v.pos)).z);
-                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth, scene.env_turn) = (st.sky_model, st.sky_cull, st.sky_floor_depth, st.env_turn);
+                (scene.sky_model, scene.sky_cull, scene.sky_floor_depth, scene.env_turn, scene.t4_place) = (st.sky_model, st.sky_cull, st.sky_floor_depth, st.env_turn, st.t4_place);
                 // (a Tekken 4 arena's floor is of its model: no z guard, which would cut the floor before the fighters)
                 scene.z_guard = st.sky_floor_depth && stage != 12 && st.walls.is_none();
                 scene.sky_picture = st
@@ -2586,7 +2651,8 @@ impl App {
         }
         // a fight's pause or practice menu: the music quieter (one call a step: the fade goes on after it)
         let ducked = self.game_paused() && self.bowl.is_none();
-        let fighting = self.fight.is_some() || self.tag.is_some();
+        // (Tekken 4's fight too: its announcer's and fighters' voices were keyed off a step after they started)
+        let fighting = self.fight.is_some() || self.tag.is_some() || self.t4.is_some();
         // Tekken Bowl's game over with nobody among TOP 5 BOWLERS: the music out over 240 frames (0x3F1764)
         let faded = self.bowl.as_ref().is_some_and(|b| b.top.as_ref().is_some_and(|(_, placed)| placed.iter().all(Option::is_none)));
         // Tekken 3's match call fades the music out over 180 frames (0x8003E060 -> 0x8006B6C8), YOU LOSE's only where
@@ -2910,6 +2976,7 @@ impl App {
                 match movie::Movie::load(&self.assets.root.join("t4"), n) {
                     Ok(mut m) => {
                         m.subtitles = self.t4front.as_ref().map(|f| f.subtitles(n)).unwrap_or_default();
+                        m.across = self.graphics.enhance.wide_hud;
                         self.screen = Some(Screen::Movie(Box::new(m), menu::AfterMovie::T4));
                         return;
                     }
@@ -5335,6 +5402,7 @@ impl App {
             }
             fight.debris = kumite_game::t4debris::Debris::from_pack(&scene.t4_breaks);
             fight.set_stage(stage - ttt::T4_ARENA);
+            fight.place = scene.t4_place;
             // (the fight area: the front end's, else `--area N`, else the pack's start: VS's)
             let area = choice.as_ref().map_or_else(|| std::env::args().skip_while(|a| a != "--area").nth(1).and_then(|v| v.parse().ok()), |c| c.area);
             let area = area.or_else(|| ttt::t4_entry(&self.assets.root, stage)?["start"].as_u64().map(|k| k as usize));
@@ -7443,6 +7511,10 @@ impl App {
         for p in &self.posers.shown {
             self.poser_models.entry(p.record).or_insert_with(|| skinned_character(r, &p.character, p.record, false));
         }
+        // (TAG BRAWL's camera frames the four across the picture shown: SCREEN 4:3's barred to 4:3)
+        if let Some(run) = self.t4.as_mut() {
+            run.fight.aspect = if self.graphics.enhance.wide_hud { r.aspect() } else { r.aspect().min(4.0 / 3.0) };
+        }
         // (the depth nearer than which the arena's people are hidden, in a fight)
         let mut people_cut = None;
         let (cam, lines) = match (self.fight.as_ref(), self.scene.as_ref()) {
@@ -7725,7 +7797,7 @@ impl App {
                 stage_view(&mut cam, scene, run.fight.hips(), false);
                 // ... nor of its people stand before the fighters (its eye may stand among the crowd)
                 let forward = (cam.target - cam.eye).normalize_or_zero();
-                people_cut = Some((cam.eye, forward, kumite_game::people_cut(cam.eye, forward, run.fight.grounds())));
+                people_cut = Some((cam.eye, forward, kumite_game::people_cut(cam.eye, forward, run.fight.brawl_grounds().unwrap_or_else(|| run.fight.grounds().to_vec()))));
                 // (the arena's fighter light: the ambient and three lights per vertex, VU1)
                 scene_lighting(&mut cam, scene);
                 (cam, Vec::new())
@@ -7851,10 +7923,46 @@ impl App {
                         let side = if run.fight.on_left(0) { 0.2 } else { -0.2 };
                         let eye = cam.view().transform_point3(glam::Vec3::from(foe.hips) / 1000.0 + s.arena) + glam::Vec3::new(side, 0.1, 0.3);
                         let p = cam.projection(r.aspect()).project_point3(eye);
-                        (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
+                        // (x on the 4:3 screen's 640, a wider window's sides past it)
+                        (p.z > 0.0 && p.z < 1.0).then_some((name, [(p.x * r.aspect() * 0.75 + 1.0) * 320.0, (1.0 - p.y) * 224.0 - 16.0]))
+                    });
+                    // (Force's popups over the scene, 0x25D300 / 0x25DEC8 / 0x2616A0: a struck one's 10 at its hips and a
+                    // fallen one's points 16 px over its hips, yellow; an item taken's LIFE UP (white, grey each other 4
+                    // frames) over its +n in green, CHARGE and BONUS in colour (frames left / 2) % 8, at its height)
+                    s.force_texts = run.fight.force.as_deref().map_or_else(Vec::new, |f| {
+                        let at = |p: glam::Vec3| {
+                            let q = cam.projection(r.aspect()).project_point3(cam.view().transform_point3(p / 1000.0 + s.arena));
+                            let [x, y] = [(q.x * r.aspect() * 0.75 + 1.0) * 320.0, (1.0 - q.y) * 224.0];
+                            // (none off the screen, 0x261C90: the window's, a wide one's sides too)
+                            (q.z > 0.0 && q.z < 1.0 && q.x.abs() <= 1.0 && (0.0..=448.0).contains(&y)).then_some([x, y])
+                        };
+                        let mut out = vec![];
+                        for p in &f.popups {
+                            let up = [150.0, 200.0, 300.0, 250.0, 150.0].get(usize::from(p.kind.saturating_sub(2))).copied().unwrap_or(0.0);
+                            let Some([x, y]) = at(glam::Vec3::from(p.at) + glam::Vec3::Y * if p.kind >= 2 { up } else { 0.0 }) else { continue };
+                            let cycle = (p.left >> 1 & 7) as u8;
+                            match p.kind {
+                                0 => out.push((p.value.to_string(), 6, [x, y])),
+                                2..=4 => {
+                                    out.push(("LIFE UP".into(), if p.left & 4 == 0 { 10 } else { 7 }, [x - 34.0, y]));
+                                    out.push((format!("+{}", p.value), 2, [x - if p.value < 10 { 14.0 } else { 21.0 }, y + 16.0]));
+                                }
+                                5 => out.push(("CHARGE".into(), cycle, [x - 42.0, y])),
+                                6 => out.push(("BONUS".into(), cycle, [x, y])),
+                                _ => {}
+                            }
+                        }
+                        for (k, e) in f.enemies.iter().enumerate() {
+                            let (Some(e), Some(a)) = (e.as_ref().filter(|e| e.dead), f.melee.actors.get(2 + k)) else { continue };
+                            if let Some([x, y]) = at(glam::Vec3::from(a.hips)) {
+                                out.push((e.score.to_string(), 6, [x, y - 16.0]));
+                            }
+                        }
+                        out
                     });
                     // (Force's items: their models where they lie, turned, blinking their last 120 frames: 0x25DEC8)
                     if let Some(f) = run.fight.force.as_deref() {
+                        s.doors = (f.stage.objects.iter().zip(&f.doors)).flat_map(|(o, d)| o.nodes.iter().map(move |&n| (n, d.place(o)))).collect();
                         s.broken.extend(FORCE_ITEM_NODES);
                         s.flying.extend(f.items.iter().filter(|it| it.left == 0 || it.left > 120 || it.left % 2 == 1).map(|it| {
                             // (raised its kind's height over the floor, 0x2DD178; stage 3's BONUS at 0.8)
@@ -8190,8 +8298,7 @@ impl App {
                     }
                 });
                 let wide_hud = self.graphics.enhance.wide_hud;
-                // (a Tekken 4 arena with the HUD in its 4:3 place: the picture 4:3 too, as Tekken 4 has no wide
-                // picture (its model ends past the 4:3 view, Statue); the view's height kept, the sides barred)
+                // (SCREEN 4:3 on a Tekken 4 arena: the picture 4:3 as the PS2's, the view's height kept, the sides barred)
                 let bars = !wide_hud && self.scene.as_ref().is_some_and(|s| !s.ground.is_empty());
                 // Tekken 4's fight HUD
                 let t4_hud = self.t4.as_ref().and_then(|r| {
@@ -8203,7 +8310,10 @@ impl App {
                         let more = fo.players.iter().skip(1).map(|&a| fo.melee.actors.get(a).map_or(0, |x| x.health.max(0))).collect();
                         // (under STAGE n CLEAR the score and the clock as its bonuses count)
                         let (score, clock) = self.t4front.as_ref().and_then(|f| f.force_clear_hud()).unwrap_or((fo.score, fo.timer));
-                        (h.clock, h.force) = (clock, Some((score, more)));
+                        let bonuses = fo.popups.iter().filter(|p| p.kind == 1).map(|p| (p.value, p.left, p.row)).collect();
+                        let chain = (fo.chain_left > 0).then_some((fo.chain, fo.chain_x, fo.chain_flash));
+                        let texts = self.scene.as_ref().map(|s| s.force_texts.clone()).unwrap_or_default();
+                        (h.clock, h.force) = (clock, Some(hud::T4Force { score, more, kills: fo.kills, chain, bonuses, texts }));
                         // (P2's bar: 1P's target's health, a soldier's of its full (0x2626E0 on FM+0x1DD0))
                         h.health[1] = fo
                             .melee
@@ -8300,6 +8410,9 @@ impl App {
                     });
                     todo
                 });
+                if let Some(f) = self.t4front.as_mut() {
+                    f.wide = wide_hud;
+                }
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
@@ -8321,19 +8434,20 @@ impl App {
                     }
                     if let Some((doc, plates, h, shown, labels, banners, practice)) = &t4_hud {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_hud")));
-                        // (the wide HUD moves the banners to the window's sides; the top row stays whole: its bars' frames
-                        // close around the timer)
+                        // (the wide HUD moves each side's bars, names and banners out to the window's sides, the timer
+                        // kept in the middle; what stands over the scene stays on the 4:3 screen's places)
                         let v = art::Screen::fit(ctx.content_rect());
+                        let hud_v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
                         // (TRAINING: no bars, names nor clock, PCSX2)
                         if *shown && t4_drill.is_none() {
                             match &h.force {
-                                Some((score, more)) => {
-                                    hud::t4_force(&painter, &v, art, t4_root, doc, h, *score, more);
+                                Some(fh) => {
+                                    hud::t4_force(&painter, &hud_v, art, t4_root, doc, h, fh);
                                     if let (Some(f), Some((name, at))) = (self.t4front.as_ref(), self.scene.as_ref().and_then(|s| s.force_name.as_ref())) {
                                         f.draw_force_name(&painter, &v, art, name, *at);
                                     }
                                 }
-                                None => hud::t4(&painter, &v, art, t4_root, doc, *plates, h),
+                                None => hud::t4(&painter, &hud_v, art, t4_root, doc, *plates, h),
                             }
                             if let Some((p, damage, marks, lines, combo, said)) = practice {
                                 let project = |m: glam::Vec3| project_point(&cam, size, ctx.content_rect(), &v, m).map(|(x, y)| [x * 640.0 / art::SCREEN_W, y * 448.0 / art::SCREEN_H]);
@@ -8342,7 +8456,7 @@ impl App {
                                 p.combo(&painter, &v, art, t4_root, combo, said);
                             }
                         }
-                        let v = if wide_hud { art::Screen::fit_wide(ctx.content_rect()) } else { v };
+                        let v = hud_v;
                         hud::t4_banners(&painter, &v, art, t4_root, doc, banners);
                         // shortcut: the labels' turns (40 frames each, 20 between) and GAME OVER's look are by eye on a
                         // PCSX2 recording; upgrade from the attract scene's draw
@@ -9041,7 +9155,7 @@ fn project_point(cam: &Camera, size: [u32; 2], window: egui::Rect, view: &art::S
 /// foe side by side.
 fn draw_target_marks(ctx: &egui::Context, cam: &Camera, size: [u32; 2], marks: &[(usize, glam::Vec3, bool)]) {
     let view = art::Screen::fit(ctx.content_rect());
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("target_marks"))).with_clip_rect(view.rect);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("target_marks"))).with_clip_rect(ctx.content_rect());
     for (k, &(p, at, locked)) in marks.iter().enumerate() {
         let Some((x, y)) = project_point(cam, size, ctx.content_rect(), &view, at) else { continue };
         let (j, n) = (marks[..k].iter().filter(|m| m.1 == at).count(), marks.iter().filter(|m| m.1 == at).count());
@@ -11389,7 +11503,8 @@ Graphics (also OPTION > GRAPHICS):
                                the original's nearest texels, linear, or mipmapped (trilinear, anisotropic)
   --look original|enhanced     the original's picture, or OpenKumite's improvements (the rows below)
   --aa off|2x|4x               anti-aliasing
-  --hud 4:3|wide               the fight's HUD in the original's 4:3 picture, or out to a wider window's edges
+  --hud wide|4:3               widescreen (the default: the 3D and the HUD across the window), or the original's
+                               4:3 picture's HUD (Tekken 4: its picture too, the sides barred)
   --shadows original|soft      Tekken Tag's shadows as the PS2's, or finer with soft edges
   --glow on|off                the added lights (sparks, flames, lamps) glow
   --motion original|smooth     the fighters and the camera drawn between the 60 Hz steps (a faster display)
@@ -12010,6 +12125,19 @@ fn run(data: std::path::PathBuf, root: std::path::PathBuf, args: Vec<String>) ->
 
 #[cfg(test)]
 mod tests {
+    /// A step's tread on the collision floor is a floor, a crate's top a metre over it is not.
+    #[test]
+    fn a_face_on_the_collision_floor_is_a_floor() {
+        use glam::Vec3;
+        let floor = [[Vec3::new(-5.0, -0.8, -5.0), Vec3::new(5.0, -0.8, 5.0), Vec3::new(5.0, -0.8, -5.0)]];
+        let tread = |y: f32| [Vec3::new(1.0, y, 0.0), Vec3::new(2.0, y, 1.0), Vec3::new(2.0, y, 0.0)];
+        assert!(super::on_floor(&[tread(-0.79)], &floor));
+        assert!(!super::on_floor(&[tread(0.2)], &floor));
+        // (a face turned down there is no floor)
+        let [a, b, c] = tread(-0.8);
+        assert!(!super::on_floor(&[[a, c, b]], &floor));
+    }
+
     /// #416: the attract demo brings the extra fighters (Tekken 2's) too, after the original's list.
     #[test]
     fn the_demo_fights_bring_the_extra_fighters() {

@@ -2360,6 +2360,14 @@ impl Fighter {
         self.mats.iter_mut().for_each(|m| (m[3][0], m[3][2]) = (m[3][0] + d[0], m[3][2] + d[1]));
     }
 
+    /// The body moved `dy` up (mm): a copy put on another floor's level (TEKKEN FORCE's camera frames its pair over
+    /// the floor at 0, as the fight camera's frame).
+    pub fn lift(&mut self, dy: f32) {
+        self.hips[1] += dy;
+        self.bones.iter_mut().for_each(|b| b[1] += dy);
+        self.mats.iter_mut().for_each(|m| m[3][1] += dy);
+    }
+
     /// The yaw of move `m`'s track 2 at frame `f` - 1 (0x1A0ED8: 0x184A98 turns X by channel 6, Y by 7, then about the
     /// result's z row by 8; 0x1844D8 atan2(-m02, m00)).
     /// shortcut: +0x4C (1-5, 7: 0) is always 0 here; upgrade with +0x4C
@@ -4398,14 +4406,14 @@ impl ReplayCamera {
         Self { turn, winner, level, ..Self::default() }
     }
 
-    /// One frame of 0x21B760 on the fight as the replay shows it, `under` the floor's height under a place (given the
-    /// last): the winner's camera point turned by the ring's turn to (+-2500, 3000) off it (x negated by the turn's low
-    /// bit), below +0x2C down by 3.4 x its pelvis's height less 2900 (all under 2500 mm apart, none past 5000); without a
+    /// One frame of 0x21B760 on the fight as the replay shows it, `floor` the camera floor under a place
+    /// ([`camera_floor`], the fight's floor at 0): the winner's camera point turned by the ring's turn to (+-2500, 3000)
+    /// off it (x negated by the turn's low bit), below +0x2C down by 3.4 x its pelvis's height less 2900 (all under 2500 mm apart, none past 5000); without a
     /// winner 4 m off the look-at at sin / cos 60 and 2 m up. The look-at between the two points by their distances from
-    /// it (0x21EAB0), the eye put at the fight camera's distance (0x21EC50) from it, at least 200 mm over its floor
-    /// (0x21E6E8), then eased: the eye 0.028 and the look-at 0.2 a frame after the first (0x21E320).
+    /// it (0x21EAB0), the eye put at the fight camera's distance (0x21EC50) from it, at least 200 mm over its camera
+    /// floor (0x21E6E8), then eased: the eye 0.028 and the look-at 0.2 a frame after the first (0x21E320).
     /// shortcut: the ceiling 0x21DBF8 over the eye is left out (Tekken 4's arenas are open); upgrade with its table.
-    pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], under: impl Fn([f32; 3], f32) -> f32) {
+    pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], floor: impl Fn([f32; 3]) -> f32) {
         const U: f32 = std::f32::consts::TAU / 65536.0;
         let [pa, pb] = Camera::points((&f.p[0], l[0]), (&f.p[1], l[1]));
         let between = |place: [f32; 3]| {
@@ -4440,7 +4448,7 @@ impl ReplayCamera {
         let dir = normalize([place[0] - at[0], place[1] - at[1], place[2] - at[2], 0.0]);
         let d = far(pa, pb, at, place);
         place = [at[0] + dir[0] * d, at[1] + dir[1] * d, at[2] + dir[2] * d];
-        place[1] = place[1].max(under(place, f32::NEG_INFINITY) + 200.0);
+        place[1] = place[1].max(floor(place) + 200.0);
         if self.frames == 0 {
             (self.place, self.at) = (place, at);
         } else {
@@ -4592,16 +4600,16 @@ impl ResultCamera {
         Self { id, count, turn_by, at_by, table, share: 1.0, ..Self::default() }
     }
 
-    /// One frame of 0x2201A0 on the fight, `under` the floor's height under a place (given the last; the fight's
+    /// One frame of 0x2201A0 on the fight, `floor` the camera floor under a place ([`camera_floor`], the fight's
     /// floor at 0): t = frames / count on the 9th degree curve of its 10 keys (0x21D610 / 0x21D6E8), turned by
     /// 0x8000 - the turn about its point (0x21E0B0: the side's camera point, 300 up for shots 3, 4 and 6; between the
     /// two, 0x21EBC0) and put by height (shots 3 / 4 / 6: the key's y + the point's - 400; 5 / 7 the key's y + the
-    /// point's, 7's point halfway from the side's (at least 968) to 1000); at least 200 over its floor (0x21E6E8; 7 at
+    /// point's, 7's point halfway from the side's (at least 968) to 1000); at least 200 over it (0x21E6E8; 7 at
     /// most 4280, 0x21E8B0; none for shot 1 off arena 10, shot 0 on arena 6), eased 0.05 a frame after the first
     /// (0x21E320); shots 9, 0xA, 0xF and 0x10 look 1 m over the eye; 8, 0xB-0xE hold their first frame's camera moved
     /// by their offsets (0x31C2E8); shots 0-2 fade out of the picture over their 60 frames (0x21D508: 1 - sin t 90).
     /// shortcut: the ceiling (0x21DBF8) is left out, as the replay's
-    pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], stage: usize, under: impl Fn([f32; 3], f32) -> f32) {
+    pub fn step(&mut self, f: &Fight, l: [&MoveList; 2], stage: usize, floor: impl Fn([f32; 3]) -> f32) {
         use std::f32::consts::{FRAC_PI_2, TAU};
         let r = &f.camera_events.result;
         let (Some(keys), Some(_)) = (r.keys.get(self.table), r.offsets.get(4)) else { return };
@@ -4653,7 +4661,7 @@ impl ResultCamera {
             if self.id == 7 && self.turn_by.is_some() {
                 place[1] = place[1].min(4280.0);
             }
-            place[1] = place[1].max(under(place, f32::NEG_INFINITY) + 200.0);
+            place[1] = place[1].max(floor(place) + 200.0);
         }
         let (mut place, mut at) = if self.frames > 0 {
             let (p, a, _) = blend((self.shown.0, self.shown.1, 0.0), (place, base, 0.0), 0.05);
@@ -4728,6 +4736,32 @@ const SHOTS: [u8; 15] = [0, 1, 0x10, 0x20, 0x21, 2, 3, 0x12, 0x22, 0x23, 4, 5, 0
 
 /// The fight camera's field of view (degrees across; the replay's [`REPLAY_FOV`]).
 pub const FIGHT_FOV: f32 = 50.0;
+
+/// 0x21DA58: the floor a camera's eye stays 200 over (0x21E6E8) at `p` (x, z) on arena `stage` (0x197B98), `eye` the
+/// floor under it (0x218F10): fixed on some arenas, a line along x (6) or z (10) on others, Jungle's at least 400 and
+/// 500 up.
+/// shortcut: the floor-mode word gp-0x5F30 (0x215ED8, 1: no floor) is taken as 0, as the event cameras'.
+pub fn camera_floor(stage: usize, p: [f32; 3], eye: impl Fn() -> f32) -> f32 {
+    // (0x21D788: held past the ends)
+    let line = |t: f32, ts: &[f32], ys: &[f32]| {
+        let i = ts.iter().rposition(|&a| a <= t).unwrap_or(0).min(ts.len() - 2);
+        ys[i] + (ys[i + 1] - ys[i]) * ((t - ts[i]) / (ts[i + 1] - ts[i])).clamp(0.0, 1.0)
+    };
+    match stage {
+        0 => 4481.0,
+        2 => eye().max(400.0),
+        3 => eye().max(400.0) + 500.0,
+        4 => 471.0,
+        5 => 487.0,
+        6 => line(p[0], &[-4810.0, -3500.0, -2000.0, 2000.0, 4810.0], &[1375.0, 1075.0, 500.0, 500.0, 1375.0]),
+        7 => eye().max(4100.0),
+        8 => 232.0,
+        9 => 178.0,
+        10 => line(p[2], &[6000.0, 16720.0], &[700.0, 0.0]),
+        11 => 177.0,
+        _ => eye(),
+    }
+}
 
 /// 0x21D5B0: `a` to `b` by `t` (0..1) on half a cosine.
 fn ease(t: f32, a: f32, b: f32) -> f32 {

@@ -610,7 +610,13 @@ impl Scene {
             None
         };
         let mut music = music(root, &stage_code, setup.fighters[0].char_id);
-        let hud = crate::vf4hud::Hud::load(root, [0, 1].map(|i| setup.fighters[i].char_id), training).map(|h| (h, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None)));
+        // (the HUD wide unless SCREEN 4:3, the save's or --hud's)
+        let graphics = crate::save::Records::load(&[], &[]).graphics;
+        let wide = graphics.with_args(|n| arg(args, n), |n| args.iter().any(|a| a == n)).map_or(true, |g| g.enhance.wide_hud);
+        let hud = crate::vf4hud::Hud::load(root, [0, 1].map(|i| setup.fighters[i].char_id), training).map(|mut h| {
+            h.wide = wide;
+            (h, crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None))
+        });
         let json = |f: &str| kumite_fs::read(&root.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
         let (sound_ids, se) = (json("gameplay/sounds.json"), json("audio/se.json"));
         if stage_code == "DUR" && args.iter().any(|s| s == "--slow-dural") {
@@ -1969,7 +1975,7 @@ mod window {
                 return;
             }
             let made = (|| -> Result<()> {
-                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(960, 720));
+                let attrs = Window::default_attributes().with_title("OpenKumite: Virtua Fighter 4 Evolution").with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
                 #[cfg(target_arch = "wasm32")]
                 let attrs = winit::platform::web::WindowAttributesExtWebSys::with_append(attrs, true);
                 let window = Arc::new(el.create_window(attrs)?);

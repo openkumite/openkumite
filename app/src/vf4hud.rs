@@ -59,6 +59,8 @@ struct TrainingCount {
 
 pub struct Hud {
     pub arcade: Option<kumite_vf4::arcade::State>,
+    /// The wide HUD (OpenKumite's): each side's half out to the window's edges, the middle kept.
+    pub wide: bool,
     root: PathBuf,
     ingame: serde_json::Value,
     message: serde_json::Value,
@@ -70,6 +72,11 @@ pub struct Hud {
     faces: [usize; 2],
     char_ids: [usize; 2],
     tex: HashMap<String, Option<TextureHandle>>,
+}
+
+/// How far the wide HUD (`wide` window pixels a side) moves what is centred at x of the 512-wide screen `screen`.
+fn side(screen: Rect, wide: f32, x: f32) -> f32 {
+    crate::art::Screen { rect: screen, wide }.side(x * crate::art::SCREEN_W / 512.0).rect.left() - screen.left()
 }
 
 /// `face_ofs` 0x54fea0: the gam_con_face layouts' frame for each character id (AKI SAR LAU SHN JEF PAI JAK KAG LIO WLF
@@ -91,7 +98,7 @@ impl Hud {
         let last = MAX_HP as f32;
         let trail = [Trail { last, ..Default::default() }; 2];
         let training = training.then(TrainingCount::default);
-        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, char_ids, tex: HashMap::new(), arcade: None })
+        Some(Self { root: root.to_path_buf(), ingame: ingame?, message, hud, training, trail, faces, char_ids, tex: HashMap::new(), arcade: None, wide: true })
     }
 
     /// One frame of the trails (DrawEnergy's first loops; it runs once a frame).
@@ -115,6 +122,15 @@ impl Hud {
         }
     }
 
+    /// The window's room beside the 4:3 screen, each side, the wide HUD's (0: none).
+    fn wide_room(&self, ctx: &egui::Context) -> f32 {
+        if self.wide {
+            crate::art::Screen::fit_wide(ctx.content_rect()).wide
+        } else {
+            0.0
+        }
+    }
+
     fn texture(&mut self, ctx: &egui::Context, file: &str) -> Option<TextureHandle> {
         let root = &self.root;
         self.tex
@@ -135,12 +151,14 @@ impl Hud {
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let painter = ctx.layer_painter(egui::LayerId::background());
         let at = |x: f32, y: f32| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
+        // (the wide HUD: a cel moved out by its middle's side; the round messages stay whole)
+        let wide = std::cell::Cell::new(self.wide_room(ctx));
         let mut put = |hud: &mut Self, file: &str, uv: [f32; 4], xy: [f32; 4], alpha: f32| {
             let Some(t) = hud.texture(ctx, file) else { return };
             let [w, h] = t.resolution().map(|s| s.max(1) as f32);
             let (a, b) = (at(xy[0], xy[1]), at(xy[2], xy[3]));
             // (a mirrored cel: its corners the other way round)
-            let rect = Rect::from_two_pos(a, b);
+            let rect = Rect::from_two_pos(a, b).translate(egui::vec2(side(screen, wide.get(), (xy[0] + xy[2]) / 2.0), 0.0));
             let (mut u0, mut v0, mut u1, mut v1) = (uv[0] / w, uv[1] / h, uv[2] / w, uv[3] / h);
             if xy[0] > xy[2] {
                 (u0, u1) = (u1, u0);
@@ -243,6 +261,7 @@ impl Hud {
             Some(kumite_vf4::arcade::State::GameOver) => vec![(15, 180)],
             _ => shown,
         };
+        wide.set(0.0);
         for (id, since) in shown {
             for (i, (c, cels)) in self.message_letters(id).into_iter().enumerate() {
                 // effect_1: 3 steps of 4 frames every letter at 0.6 + 0.2 (1 - t / 4), then letter i from t = since - 12 - 4 i:
@@ -270,10 +289,13 @@ impl Hud {
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         let painter = ctx.layer_painter(egui::LayerId::background());
+        // (Command Training's counter by its 4:3 panel)
+        let wide = if command { 0.0 } else { self.wide_room(ctx) };
         let mut put = |file: &str, uv: [f32; 4], xy: [f32; 4], color| {
             let Some(tex) = self.texture(ctx, file) else { return };
             let [w, h] = tex.resolution().map(|v| v as f32);
-            painter.image(tex.id(), Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])), Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
+            let rect = Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])).translate(egui::vec2(side(screen, wide, (xy[0] + xy[2]) / 2.0), 0.0));
+            painter.image(tex.id(), rect, Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
         };
         for (side, id) in char_ids.into_iter().enumerate() {
             if id != 3 && (id != 13 || command) {

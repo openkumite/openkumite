@@ -2791,8 +2791,8 @@ pub fn scenery_cut(eye: Vec3, forward: Vec3, roots: [Vec3; 2]) -> f32 {
 
 /// Tekken Tag's fight's cut for the arena's people (0x3D9468, gp-0x6128): the nearer fighter's depth (+0x620, m along
 /// `forward`, a unit vector, from `eye`), at least 3 m (gp-0x7B00).
-pub fn people_cut(eye: Vec3, forward: Vec3, roots: [Vec3; 2]) -> f32 {
-    roots.map(|r| (r - eye).dot(forward)).into_iter().fold(f32::MAX, f32::min).max(3.0)
+pub fn people_cut(eye: Vec3, forward: Vec3, roots: impl IntoIterator<Item = Vec3>) -> f32 {
+    roots.into_iter().map(|r| (r - eye).dot(forward)).fold(f32::MAX, f32::min).max(3.0)
 }
 
 /// The CPU AI tables (gamedata/ai.json; a game without them, a Tekken Tag pack before format 7, gets none).

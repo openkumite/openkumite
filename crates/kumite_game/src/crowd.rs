@@ -324,4 +324,39 @@ mod tests {
         let frames: Vec<Option<usize>> = (0..6).map(|_| (w.now().map(|n| n.1), w.step()).0).collect();
         assert_eq!(frames, [Some(0), Some(1), Some(2), Some(3), None, None]);
     }
+
+    /// Underground's crowd (Tekken 4 pack, OK_T4_ROOT: a game folder with it; skipped without) moves: every person who
+    /// shows has some bone elsewhere 15 frames on, as PCSX2's stills 0.25 s apart show them (job t4arenalife).
+    #[test]
+    fn undergrounds_people_move() {
+        let Some(root) = std::env::var_os("OK_T4_ROOT").map(|r| std::path::PathBuf::from(r).join("packs/t4")).filter(|r| r.join("manifest.json").is_file()) else {
+            return eprintln!("skipping: no OK_T4_ROOT");
+        };
+        let manifest: Value = serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
+        let entry = manifest["stages"].as_array().unwrap().iter().find(|s| s["id"] == 8).unwrap();
+        let mut moved = 0;
+        for (k, p) in entry["people"].as_array().unwrap().iter().enumerate() {
+            let model = p["model"].as_u64().unwrap() as usize;
+            let mut ch = kumite_assets::Character::load(&root.join(format!("assets/stages/stage_208_p{model}.glb"))).unwrap();
+            for set in 0..4 {
+                if let Ok(b) = std::fs::read(root.join(format!("assets/stages/stage_208_motions_{set}.glb"))) {
+                    ch.add_motions(&b).unwrap();
+                }
+            }
+            let mut w = Walker::new(p, &entry["walk"], &entry["scales"], k as u32 + 1);
+            for m in p["motions"].as_array().unwrap().iter().filter_map(Value::as_u64) {
+                let c = ch.clip(&format!("stage_208_m{m}")).unwrap();
+                w.frames.insert((model, m as usize), ch.clips[c].frames.max(1) as i32);
+            }
+            // (only while in its own model: a script step may wear another)
+            let pose = |w: &Walker| w.now().filter(|_| w.model() == model).map(|(m, f, _, _)| ch.pose(ch.clip(&format!("stage_208_m{m}")).unwrap(), f, false));
+            let before = pose(&w);
+            (0..15).for_each(|_| w.step());
+            if let (Some(a), Some(b)) = (before, pose(&w)) {
+                assert!(a.iter().zip(&b).any(|(a, b)| !a.abs_diff_eq(*b, 1e-4)), "person {k} stands still");
+                moved += 1;
+            }
+        }
+        assert!(moved > 50, "{moved}");
+    }
 }

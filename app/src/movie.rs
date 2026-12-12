@@ -51,6 +51,8 @@ pub struct Movie {
     pub looped: bool,
     /// Cleared to white around it, not black.
     pub white: bool,
+    /// Shown across a wide window, its top and bottom cut (Tekken 4's on SCREEN WIDE).
+    pub across: bool,
     /// The picture in the 240-line screen (w, h), centred; None: the whole frame.
     size: Option<(f32, f32)>,
     /// Black steps before it starts.
@@ -80,6 +82,7 @@ impl Movie {
             shown: RefCell::new(None),
             looped: false,
             white: false,
+            across: false,
             size: None,
             wait: 0,
             captions: Vec::new(),
@@ -225,7 +228,9 @@ impl Movie {
         }
         if let Some((_, tex)) = shown.as_ref() {
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
+            // (across: the picture's height scaled as its width to the window's)
+            let k = if self.across { (ctx.content_rect().width() / rect.width()).max(1.0) } else { 1.0 };
+            painter.image(tex.id(), egui::Rect::from_center_size(rect.center(), rect.size() * k), uv, egui::Color32::WHITE);
         }
         // Tekken 4's subtitles (0x229710: flags & 0xF the layout, 0 bottom, 1 centre, 2 / 3 top; 0x400 black; the first
         // line's y in the 448-line picture by the lines' count)
