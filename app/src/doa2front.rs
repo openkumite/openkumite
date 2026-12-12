@@ -189,23 +189,25 @@ pub(crate) fn own_lights(r: &Renderer, parts: &[(bool, SkinnedModel, Vec<u32>)],
     }
 }
 
-/// Stage `number`'s fog on `cam` (kumite_doa2::light::Tables::fog; none in packs before it), after its field of view: the
-/// VU's depth is the eye's times the tangent of half of it (0x48AFE0's w column: 0.3201 at 35.5 degrees).
-pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, number: u8) {
-    if let Some((colour, [a, b, floor], ceiling)) = t.fog(number) {
+/// The fog of `f`'s stage on `cam` (kumite_doa2::light::Tables::fog; none in packs before it), after its field of view:
+/// the VU's depth is the eye's times the tangent of half of it (0x48AFE0's w column: 0.3201 at 35.5 degrees).
+pub(crate) fn set_fog(cam: &mut Camera, t: &kumite_doa2::light::Tables, f: &kumite_doa2::commands::Fight) {
+    if let Some((colour, [a, b, floor], ceiling)) = t.fog(f) {
         let line = [a, b / (cam.fov_y * 0.5).tan(), floor];
         (cam.fog, cam.fog_inverse) = (Some((colour, line)), Some(ceiling));
     }
 }
 
-/// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`;
-/// the lights.
-fn light_of(root: &Path, number: u8, x30e8: i32, cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
+/// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`
+/// and the camera's yaw (`cam`'s eye and target); the lights.
+fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), cam: &mut Camera) -> Option<kumite_doa2::light::Lights> {
     let t =
         kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]))?;
-    let l = kumite_doa2::light::stage(&t, &kumite_doa2::commands::Fight { e2e0: number, x30e8, ..Default::default() });
+    let at = kumite_doa2::camera::Camera { e480: cam.eye.to_array(), e490: cam.target.to_array(), e46c: yaw, ..Default::default() };
+    let f = kumite_doa2::commands::Fight { e2e0: number, x30e8, cam: at, ..Default::default() };
+    let l = kumite_doa2::light::stage(&t, &f);
     cam.light = Some(fighter_light(&l));
-    set_fog(cam, &t, number);
+    set_fog(cam, &t, &f);
     Some(l)
 }
 
@@ -557,7 +559,7 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     cam.background = Some([0, 0, 0]);
     cam.gamma = true;
     cam.clip = Some(kumite_doa2::stage::CLIP);
-    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or(0x3EF, |n| n.t), &mut cam);
+    let stage = light_of(root, number, arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw)), &mut cam);
     // (the fighters' lights from the dump when it has them: an intro's or a win's camera light is not the stage's)
     if let (Some(own), Some(stage)) = (arg(args, "--ee").and_then(|s| pine_lights(&s)), stage) {
         for b in &bodies {
