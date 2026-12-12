@@ -586,7 +586,7 @@ impl Cross {
     }
 }
 
-/// The stand-in's blow `action` lands on this side in the next frame's hits (0x2CAEC0), `lethal` knocking out.
+/// The stand-in's blow `action` lands on this side in the next frame's hits, `lethal` knocking out.
 fn land(a: &mut Ac, action: u16, lethal: bool) {
     let state = a.d[1].actions.get(usize::from(action)).map_or(3, |r| r[2] as u8);
     let s = a.me(1);
