@@ -1337,17 +1337,77 @@ pub fn fourteen(n: u32) -> Vec<(u32, Mat)> {
     out
 }
 
-/// 0x33B964 (stage 20's draw code, in a fight): the moon, chunk 58, at (80, 110, -400) on the stage's 1 m lift, turned to
-/// face the eye (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
-/// shortcut: stage 20's other placed chunks (the rails 47, 48, 50, 59..66 by 0x33B8B0 / 0x33E268, the birds 67 by
-/// 0x33DB30) are not drawn and its listed ones stay where the converter puts them; upgrade with a port of 0x33B6F0
+/// 0x5ED9F8: stage 20's rails (x, y, z, turn about y) and the chunk each draws whole (0x6897A8's, set at its load).
+const RAILS20: [([f32; 3], i32, u32); 20] = [
+    ([16.67, 1.2, -20.901], 0x5D55, 62),
+    ([14.099, 0.96, -18.33], 0x62AA, 62),
+    ([10.067, 0.56, -12.296], 0x6D55, 62),
+    ([8.675, 0.32, -8.936], 0x72AA, 62),
+    ([7.26, -0.08, -1.818], 0x7D55, 62),
+    ([7.26, -0.32, 1.818], 0x82AB, 62),
+    ([8.675, -0.72, 8.936], 0x8D56, 59),
+    ([10.067, -0.96, 12.296], 0x92AB, 59),
+    ([14.099, -1.36, 18.33], 0x9D56, 61),
+    ([16.67, -1.6, 20.901], 0xA2AB, 61),
+    ([7.176, 1.2, -31.728], 0xDD56, 65),
+    ([3.272, 0.96, -27.824], 0xE2AB, 65),
+    ([-2.848, 0.56, -18.665], 0xED56, 65),
+    ([-4.96, 0.32, -13.565], 0xF2AB, 65),
+    ([-7.11, -0.08, -2.76], 0xFD56, 65),
+    ([-7.11, -0.32, 2.76], 0x02AA, 65),
+    ([-4.96, -0.72, 13.565], 0x0D55, 63),
+    ([-2.848, -0.96, 18.665], 0x12AA, 63),
+    ([3.272, -1.36, 27.824], 0x1D55, 66),
+    ([7.176, -1.6, 31.728], 0x22AA, 66),
+];
+
+/// 0x5ED898: stage 20's lamps' glows (x, y, z, turn about y), 48 on the right side, 50 on the left (0x689750's).
+const GLOWS20: [([f32; 3], i32); 22] = [
+    ([9.168, 0.457, 10.7], 0x1000),
+    ([10.786, 0.245, 13.98], 0x1555),
+    ([7.993, 0.67, 7.237], 0x0AAA),
+    ([9.168, 1.737, -10.7], 0xF000),
+    ([7.04, 1.097, 0.0], 0),
+    ([7.279, 0.885, 3.65], 0x0555),
+    ([7.279, 1.31, -3.65], 0xFAAB),
+    ([10.786, 1.95, -13.98], 0xEAAB),
+    ([7.993, 1.525, -7.237], 0xF556),
+    ([12.818, 2.162, -17.021], 0xE556),
+    ([12.818, 0.03, 17.021], 0x1AAA),
+    ([-6.532, 0.882, 5.468], 0x0555),
+    ([-6.532, 1.314, -5.468], 0xFAAB),
+    ([-6.89, 1.098, 0.0], 0),
+    ([-1.278, 0.242, 20.945], 0x1555),
+    ([-5.463, 0.674, 10.842], 0x0AAA),
+    ([-3.701, 0.458, 16.031], 0x1000),
+    ([-5.463, 1.522, -10.842], 0xF556),
+    ([-1.278, 1.954, -20.945], 0xEAAB),
+    ([-3.701, 1.738, -16.031], 0xF000),
+    ([1.766, 2.162, -25.501], 0xE556),
+    ([1.766, 0.035, 25.501], 0x1AAA),
+];
+
+/// Stage 20's draw code 0x33B6F0 in a fight, its placed chunks on the stage's 1 m lift: the lamps' glows 0x33E0A0 (through
+/// 0x2A9308 at 1), the rails 0x33B8B0 (whole) and the moon 0x33B964, chunk 58 at (80, 110, -400) turned to face the eye
+/// (about y by the camera's yaw [64E46C] + 0x8000, about x by its pitch [64E468] back).
+/// shortcut: the glows' other two cases by [6532A4] (one side added, 0x2A94D8), the rails broken (0x6897A8's other
+/// chunks, faded), the flyer 47 (0x33BF68), the birds 67 (0x33DB30) and the glows' texture flip-book (0x30A380 over
+/// 0x5EF2D8's 16 TEX0: the PS2 shows short streaks, ours the first frame's whole tube) are not ported; upgrade with them
 pub fn twenty(c: &crate::camera::Camera) -> Vec<(u32, Mat)> {
-    let mut m = Mat::IDENTITY;
-    m.translate([0.0, 1.0, 0.0]);
-    m.translate([80.0, 110.0, -400.0]);
-    m.rot_y(c.e46c.wrapping_add(0x8000));
+    let mut lift = Mat::IDENTITY;
+    lift.translate([0.0, 1.0, 0.0]);
+    let at = |p: [f32; 3], turn: i32| {
+        let mut m = lift;
+        m.translate(p);
+        m.rot_y(turn);
+        m
+    };
+    let mut out: Vec<(u32, Mat)> = GLOWS20.iter().enumerate().map(|(i, &(p, t))| (if i < 11 { 48 } else { 50 }, at(p, t))).collect();
+    out.extend(RAILS20.iter().map(|&(p, t, k)| (k, at(p, t))));
+    let mut m = at([80.0, 110.0, -400.0], c.e46c.wrapping_add(0x8000));
     m.rot_x(c.e468.wrapping_neg());
-    vec![(58, m)]
+    out.push((58, m));
+    out
 }
 
 /// 0x5EF530: stage 24's walls 0x3442F8 hides while the camera's yaw - 0x8000 is between the two (the second past 0xFFFF:
@@ -1884,6 +1944,8 @@ pub fn blend(stage: u8, chunk: u32) -> Option<u8> {
         (19, 55..=74 | 230 | 114..=124 | 142 | 148 | 180..=207) => Some(3),
         // (stage 36's cage sides and doors through 0x2A9308, its lamps 81 through 0x2A9668)
         (36, 0 | 81 | 87..=92) => Some(3),
+        // (stage 20's lamps' glows through 0x2A9308)
+        (20, 48 | 50) => Some(3),
         // (stage 24's through 0x2A9308: the last wall and 65, 69)
         (24, 65 | 69 | 74) => Some(3),
         (14, 75) | (38, 171) | (9, 137) => Some(1),
