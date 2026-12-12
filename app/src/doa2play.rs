@@ -296,6 +296,8 @@ impl Bout {
         (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, &self.grounds, pads, Some(&mut self.hud));
         self.lights = self.c.light.as_ref().map(|t| [kumite_doa2::light::stage(t, &self.f), self.light.frame(t, &self.f)]);
+        // (the ground the fight is on after the frame, as kumite_doa2::frame takes it)
+        let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
         // shortcut: the chains reset once, at the match's first frame; upgrade: where the game resets them (rounds?)
         // (0x234EE0: a side off the stage, +0x53 0 (the other's intro turn, the loser in the win pose), is neither
         // drawn nor its chains stepped)
