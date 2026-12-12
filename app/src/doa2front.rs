@@ -214,7 +214,15 @@ fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), cam: &mut Camera)
 /// 0x23E370 for a dump's line: both sides' shadow chunks by its bones (`ee_line`), the stage's light 1 as `light_of`
 /// has it and [652D94] eased from 0xFF.
 // shortcut: the level a fight settles at (60 frames' easing), not the dump's own ([652D94] is not in it); upgrade: dump it
-fn still_shadows(root: &Path, number: u8, (x30e8, yaw): (i32, i32), (eye, target): (Vec3, Vec3), line: &serde_json::Value, g: &kumite_doa2::ground::Ground, s: &[Shadows; 2]) -> Vec<Vec<kumite_render::LineVertex>> {
+fn still_shadows(
+    root: &Path,
+    number: u8,
+    (x30e8, yaw): (i32, i32),
+    (eye, target): (Vec3, Vec3),
+    line: &serde_json::Value,
+    g: &kumite_doa2::ground::Ground,
+    s: &[Shadows; 2],
+) -> Vec<Vec<kumite_render::LineVertex>> {
     let t =
         kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| kumite_doa2::light::Tables::from_json(&c["light"]));
     let (Some(t), Some((bones, ..))) = (t, ee_line(line)) else { return Vec::new() };
