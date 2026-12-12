@@ -175,8 +175,11 @@ impl Rig {
         }
         Self { bind, parent, order, units, kind: c.nodes.iter().map(|n| tekken(&n.name, t4_scale.is_some())).collect(), torso_driver: None }
     }
-    pub fn doa2(c: &Character) -> Self {
-        Self { kind: c.nodes.iter().map(|n| doa2(&n.name)).collect(), ..Self::character(c, None) }
+    /// A DOA2 costume's rig at its crossover size `scale` (Cross::scale).
+    pub fn doa2(c: &Character, scale: f32) -> Self {
+        let mut r = Self::character(c, None);
+        r.bind.iter_mut().for_each(|b| b.w_axis = (b.w_axis.truncate() * scale).extend(1.0));
+        Self { kind: c.nodes.iter().map(|n| doa2(&n.name)).collect(), units: scale, ..r }
     }
     pub fn vf4(joints: &[kumite_vf4::data::Joint]) -> Self {
         let mut parent: Vec<_> = joints.iter().map(|j| j.parent).collect();

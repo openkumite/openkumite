@@ -2813,6 +2813,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "glam",
+ "gltf",
  "kumite_assets",
  "kumite_doa2",
  "kumite_fs",

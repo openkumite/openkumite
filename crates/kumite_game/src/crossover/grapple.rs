@@ -199,8 +199,8 @@ impl Match {
         let virtua_slot = usize::from(source == Source::Virtua);
         let tekken_rig =
             super::retarget::Rig::character(self.t4.as_ref().map_or(&self.tekken.bodies[tekken_slot].character, |t| &*t.characters[tekken_slot]), self.t4.as_ref().map(|t| t.crossover_scale()));
-        let virtua_rig = match &self.doa2_character {
-            Some(c) if self.doa2.is_some() => super::retarget::Rig::doa2(c),
+        let virtua_rig = match (&self.doa2_character, &self.doa2) {
+            (Some(c), Some(d)) => super::retarget::Rig::doa2(c, d.scale),
             _ => super::retarget::Rig::vf4(&self.setup.fighters[virtua_slot].joints),
         };
         let (source_rig, target_rig) = if source == Source::Tekken { (tekken_rig, virtua_rig) } else { (virtua_rig, tekken_rig) };
@@ -407,8 +407,9 @@ impl Match {
     }
 }
 
-/// A DOA2 side's bones as world matrices per costume node (nodes past the 23 bones stay identity).
+/// A DOA2 side's bones as world matrices per costume node, at its crossover size (nodes past the 23 bones stay identity).
 pub(super) fn doa2_pose(d: &kumite_doa2::action::crossover::Cross, side: usize, c: Option<&kumite_assets::Character>) -> Vec<glam::Mat4> {
     let bones = &d.f.sides[side].sk.bones;
-    (0..c.map_or(bones.len(), |c| c.nodes.len())).map(|b| bones.get(b).map_or(glam::Mat4::IDENTITY, |m| glam::Mat4::from_cols_slice(&m.0.concat()))).collect()
+    let size = glam::Mat4::from_scale(glam::Vec3::splat(d.scale));
+    (0..c.map_or(bones.len(), |c| c.nodes.len())).map(|b| bones.get(b).map_or(glam::Mat4::IDENTITY, |m| size * glam::Mat4::from_cols_slice(&m.0.concat()))).collect()
 }

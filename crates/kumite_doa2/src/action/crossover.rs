@@ -17,9 +17,49 @@ use std::path::Path;
 pub const HEALTH: i32 = 240;
 /// A stage number none of the stage-specific code reads (its rows default as stage 6's).
 const STAGE: u8 = 6;
+/// The fighters' heights in the Dreamcast manual (inches: Kasumi 5'2") and their costume 00's standing height, sole to
+/// crown (metres; the hair is painted on the head: Ayane's headband, Gen Fu's cap and Tengu's tokin and mask left out).
+/// DOA2 draws its cast closer in height than these; the crossover's other games stand at their profile heights.
+/// (Bayman is not in the manual: his own size.)
+const STATURE: [(&str, f32, f32); 13] = [
+    ("kasumi", 62.0, 1.651),
+    ("ayane", 62.0, 1.653),
+    ("leifang", 64.0, 1.667),
+    ("janlee", 68.0, 1.803),
+    ("tina", 69.0, 1.669),
+    ("ryu", 70.0, 1.781),
+    ("zack", 71.0, 1.762),
+    ("bass", 77.0, 1.838),
+    ("genfu", 67.0, 1.672),
+    ("hika", 67.0, 1.639),
+    ("bayman", 76.0, 1.869),
+    ("karate", 71.0, 1.824),
+    ("tengu", 85.0, 1.970),
+];
+
+/// Fighter `name`'s size in the crossover: its profile height over its own (STATURE), 1 for one not listed.
+pub fn scale_of(name: &str) -> f32 {
+    STATURE.iter().find(|s| s.0 == name).map_or(1.0, |s| s.1 * 0.0254 / s.2)
+}
+
+/// `v` with its places and volumes `k` times (from this side's own metres to the match's, Cross::scale, or back).
+fn scaled(v: &View, k: f32) -> View {
+    let mut v = v.clone();
+    v.position *= k;
+    v.head = v.head.map(|h| h * k);
+    let sweeps = |s: &mut Vec<Sweep>| s.iter_mut().for_each(|s| (s.from, s.to, s.radius) = (s.from * k, s.to * k, s.radius * k));
+    sweeps(&mut v.hurt);
+    if let Some(a) = &mut v.attack {
+        sweeps(&mut a.volumes);
+    }
+    v
+}
 
 pub struct Cross {
     pub f: Fight,
+    /// The fighter drawn, struck and moving at this size about the match's origin (scale_of): the game runs in its own
+    /// metres, the match's are these times them.
+    pub scale: f32,
     pub d: [Fighter; 2],
     pub c: Common,
     /// The fight at its first fighting frame, both standing: a round's start.
@@ -75,6 +115,8 @@ impl Cross {
             Ok(d)
         };
         let d = [fighter()?, fighter()?];
+        let scale = scale_of(name);
+        let floor = floor / scale;
         let mut c = Common::from_json(&json(root, "gameplay/common.json")?).context("gameplay/common.json: not the common tables")?;
         c.mot = mot("common")?;
         c.camera.bytes = kumite_fs::read(&root.join("gameplay/camera.bin"))?;
@@ -128,6 +170,7 @@ impl Cross {
         let mut x = Self {
             start: f.clone(),
             f,
+            scale,
             d,
             c,
             tiers,
@@ -147,7 +190,7 @@ impl Cross {
             live: None,
             before_in: 0,
         };
-        x.reset(Vec3::new(0.8, floor, 0.0), Vec3::new(-0.8, floor, 0.0));
+        x.reset(Vec3::new(0.8, floor, 0.0) * scale, Vec3::new(-0.8, floor, 0.0) * scale);
         Ok(x)
     }
 
@@ -165,6 +208,7 @@ impl Cross {
     }
 
     pub fn set_floor(&mut self, floor: f32) {
+        let floor = floor / self.scale;
         if floor != self.floor {
             if let Ok(g) = flat(floor) {
                 self.floor = floor;
@@ -174,6 +218,7 @@ impl Cross {
     }
 
     pub fn place(&mut self, at: Vec3, opponent: Vec3) {
+        let (at, opponent) = (at / self.scale, opponent / self.scale);
         let way = u32::from(way(opponent - at));
         let s = &mut self.f.sides[0];
         s.pos = at.to_array();
@@ -182,7 +227,7 @@ impl Cross {
     }
 
     pub fn position(&self) -> Vec3 {
-        Vec3::from(self.f.sides[0].pos)
+        Vec3::from(self.f.sides[0].pos) * self.scale
     }
 
     /// The stand-in at `other`'s place and facing, with its health, playing what the foreign fighter does as this
@@ -190,7 +235,7 @@ impl Cross {
     /// the round started when it stands again, the proxy of a foreign blow (Self::proxy) from its first active frame
     /// when one goes live; the reactions to this side's blows are the game's (Self::connected).
     fn stand_in(&mut self, other: &View) {
-        let me = self.view_of(1);
+        let me = self.own_view(1);
         // the foreign blow coming (the frames to its first live frame) or live (0)
         let blow = other.windup.as_ref().map(|(a, n)| (a, *n)).or(other.attack.as_ref().map(|a| (a, 0)));
         // the next foreign blow: another move, or a windup after the live frames (a string's next blow)
@@ -305,10 +350,11 @@ impl Cross {
     /// A frame against `other`: `buttons` FREE / P / K and the directions on the screen (`right` toward `screen_right`).
     /// A foreign blow taken (Self::hit) or a throw begun (Self::begin_throw) is resolved in it by the game's hit code.
     pub fn step(&mut self, buttons: [bool; 3], dirs: [bool; 4], other: &View, screen_right: Vec3) {
+        let other = &scaled(other, 1.0 / self.scale);
         if !self.paired {
             self.stand_in(other);
         }
-        let toward_right = (other.position - self.position()).dot(screen_right) > 0.0;
+        let toward_right = (other.position - Vec3::from(self.f.sides[0].pos)).dot(screen_right) > 0.0;
         let [left, right, up, down] = dirs;
         let (forward, back) = if toward_right { (right, left) } else { (left, right) };
         // the game's forward is left when [64DCA8] is 1
@@ -384,7 +430,7 @@ impl Cross {
 
     /// The throw lands in the next frame, on the stand-in at the partner's place with its health.
     pub fn begin_throw(&mut self, other: &View) {
-        self.stand_in(other);
+        self.stand_in(&scaled(other, 1.0 / self.scale));
         (self.throw, self.paired, self.partner_health) = (true, true, other.health);
     }
 
@@ -398,7 +444,7 @@ impl Cross {
         self.paired = false;
         self.health = health.max(0);
         let s = &mut self.f.sides[0];
-        s.pos = position.with_y(self.floor).to_array();
+        s.pos = (position / self.scale).with_y(self.floor).to_array();
         let way = u32::from(way(facing));
         (s.b14, s.b18, s.b1c) = (way, way, way);
         let a = if down { self.down } else { 0 };
@@ -407,6 +453,7 @@ impl Cross {
     }
 
     pub fn shift(&mut self, d: Vec3) {
+        let d = d / self.scale;
         let s = &mut self.f.sides[0];
         for (p, d) in s.pos.iter_mut().zip(d.to_array()) {
             *p += d;
@@ -420,6 +467,7 @@ impl Cross {
 
     /// Both sides moved (a paired action against a wall).
     pub fn pair_shift(&mut self, d: Vec3) {
+        let d = d / self.scale;
         for s in &mut self.f.sides {
             for (p, d) in s.pos.iter_mut().zip(d.to_array()) {
                 *p += d;
@@ -437,7 +485,7 @@ impl Cross {
     }
 
     pub fn body(&self) -> Vec<Sweep> {
-        self.hurt(0)
+        scaled(&View { hurt: self.hurt(0), ..Default::default() }, self.scale).hurt
     }
 
     fn hurt(&self, p: usize) -> Vec<Sweep> {
@@ -470,6 +518,11 @@ impl Cross {
 
     /// Side `p`'s view: 1 the stand-in (the partner of this side's throw or hold).
     pub fn view_of(&self, p: usize) -> View {
+        scaled(&self.own_view(p), self.scale)
+    }
+
+    /// Side `p`'s view in the game's own metres.
+    fn own_view(&self, p: usize) -> View {
         let s = self.f.sides[p];
         let active = p == 0 && !self.paired && (2..=3).contains(&s.state) && s.b39 == 1 && s.sc.e438 == 0;
         let attack = self.d[0].attacks.get(usize::from(self.d[0].actions.get(usize::from(s.action)).map_or(0xFF, |r| r[3]))).filter(|_| active && s.b32 == 0).map(|at| {
@@ -540,7 +593,7 @@ impl Cross {
             return;
         }
         let Some((action, _)) = self.proxy(&hit.attack) else { return };
-        self.stand_in(attacker);
+        self.stand_in(&scaled(attacker, 1.0 / self.scale));
         self.partner_health = attacker.health;
         let lethal = !hit.blocked && self.health - hit.attack.damage <= 0;
         self.blow = Some((action, lethal, hit.blocked, hit.attack.damage));
@@ -575,7 +628,7 @@ impl Cross {
     /// The game's camera (eye, target, vertical field of view in radians) as its last frame left it.
     pub fn camera(&self) -> (Vec3, Vec3, f32) {
         let k = &self.f.cam;
-        (Vec3::from(k.e480), Vec3::from(k.e490), k.e4a0.to_radians())
+        (Vec3::from(k.e480) * self.scale, Vec3::from(k.e490) * self.scale, k.e4a0.to_radians())
     }
 
     fn pose(&mut self, a: u16) -> u32 {

@@ -1729,6 +1729,8 @@ fn t4_jin_and_doa2_kasumi_fight_a_match_on_a_vf4_arena() {
             // (0x297010 keeps the point at least 1 away from her head, along the same line)
             let hd = Vec3::from_slice(&s.sk.bones[1].0[3][..3]);
             let way = |p: Vec3| (p - hd).normalize();
+            // (in DOA2's own metres: the match's over her crossover size)
+            let jin_head = jin_head / m.doa2.as_ref().unwrap().scale;
             looks += usize::from(way(Vec3::from(s.sk.look.target)).dot(way(jin_head + Vec3::Y * 0.1)) > 2f32.to_radians().cos());
         }
         if m.phase == Phase::Over {
@@ -1755,28 +1757,43 @@ fn t4_jin_and_doa2_kasumi_fight_a_match_on_a_vf4_arena() {
 
 #[test]
 #[ignore = "requires converted TTT, T4, VF4 and DOA2 packs; run with OK_CROSSOVER_ROOT"]
-fn t4_jin_and_doa2_kasumi_stand_at_their_profile_ratio() {
+fn t4_jin_and_doa2_kasumi_stand_at_their_profile_heights() {
     let root = std::path::PathBuf::from(std::env::var_os("OK_CROSSOVER_ROOT").unwrap());
-    let mut m = pair("jin", "AKI", Some("NOH"));
-    m.t4 = Some(kumite_game::t4::T4Fight::load(&root.join("packs/t4/assets"), [9, 9], [1, 1], None, std::sync::Arc::new(vec![])).unwrap());
-    m.reset_round();
-    let kasumi = kumite_assets::Character::load(&root.join("packs/doa2/assets/models/char/kas00.glb")).unwrap();
-    let t4 = m.t4.as_ref().unwrap();
-    // standing (bind) sole to head joint and to the mesh's top, in the match's metres: T4's at its crossover scale,
-    // DOA2's units as they are (its models against the DC manual's profiles average 1.007 m a unit)
-    let measure = |c: &kumite_assets::Character, head: &str, unit: f32| {
-        let j = c.joints.iter().position(|&n| c.nodes[n].name == head).unwrap();
-        let ys = c.vertices.iter().map(|v| v.pos[1]);
-        let (sole, top) = (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max));
-        ((c.inverse_bind[j].inverse().w_axis.y - sole) * unit, (top - sole) * unit)
+    let m = jin_and_kasumi("ARE", [false, false]);
+    let (t4, doa2) = (m.t4.as_ref().unwrap(), m.doa2.as_ref().unwrap());
+    // standing (bind) sole to crown, without hair: the top of the meshes holding a vertex that follows `face` most (the
+    // first of equal weights). Jin's face mesh (his expression bones') is his skull, his hair spikes are meshes over it;
+    // Kasumi's face follows her head and her hair is painted on it
+    let stature = |file: &str, face: &str| {
+        let (doc, buffers, _) = gltf::import(root.join(file)).unwrap();
+        let j = doc.skins().next().unwrap().joints().position(|n| n.name() == Some(face)).unwrap();
+        let (mut sole, mut crown, mut top) = (f32::MAX, f32::MIN, f32::MIN);
+        for p in doc.meshes().flat_map(|m| m.primitives().collect::<Vec<_>>()) {
+            let r = p.reader(|b| Some(&buffers[b.index()]));
+            let ys: Vec<f32> = r.read_positions().unwrap().map(|p| p[1]).collect();
+            let joints: Vec<[u16; 4]> = r.read_joints(0).unwrap().into_u16().collect();
+            let weights: Vec<[f32; 4]> = r.read_weights(0).unwrap().into_f32().collect();
+            let high = ys.iter().copied().fold(f32::MIN, f32::max);
+            sole = ys.iter().copied().fold(sole, f32::min);
+            top = top.max(high);
+            if joints.iter().zip(&weights).any(|(jo, w)| usize::from(jo[(0..4).rev().max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap()]) == j) {
+                crown = crown.max(high);
+            }
+        }
+        (crown - sole, top - sole)
     };
-    let jin = measure(&t4.characters[0], "bone_003", t4.crossover_scale() / 1000.0);
-    let kas = measure(&kasumi, "head", 1.0);
-    eprintln!("Jin head joint {:.3} m, top {:.3} m; Kasumi head joint {:.3} m, top {:.3} m", jin.0, jin.1, kas.0, kas.1);
-    // the manuals: Jin 180 cm (TTT), Kasumi 5'2" (DOA2): 1.143; the head joints, free of hair and stance, keep it
-    // within DOA2's own spread of its models about their profiles (0.94..1.065)
-    assert!((jin.0 / kas.0 / (1.8 / 1.575) - 1.0).abs() < 0.03, "{}", jin.0 / kas.0);
-    assert!((1.80..1.87).contains(&jin.1) && (1.60..1.68).contains(&kas.1));
+    let (jin, jin_all) = stature("packs/t4/assets/t4/fighters/09.glb", "bone_098");
+    let (kas, _) = stature("packs/doa2/assets/models/char/kas00.glb", "head");
+    let (jin, jin_all) = (jin / 1000.0, jin_all / 1000.0);
+    // (the costume the match loaded)
+    let ys = t4.characters[0].vertices.iter().map(|v| v.pos[1]);
+    assert_eq!(ys.clone().fold(f32::MIN, f32::max) - ys.fold(f32::MAX, f32::min), jin_all * 1000.0);
+    eprintln!("native: Jin {jin:.4} (T4 units / 1000; hair {jin_all:.4}), Kasumi {kas:.4} m; scales {} {}", t4.crossover_scale(), doa2.scale);
+    let (jin, kas) = (jin * t4.crossover_scale(), kas * doa2.scale);
+    eprintln!("crossover: Jin {jin:.4} m, Kasumi {kas:.4} m");
+    // the manuals: Jin 180 cm (TTT), Kasumi 5'2" (DOA2's Dreamcast manual)
+    assert!((jin / kas / (1.8 / 1.575) - 1.0).abs() < 0.015, "{}", jin / kas);
+    assert!((jin / 1.8 - 1.0).abs() < 0.02 && (kas / 1.575 - 1.0).abs() < 0.02, "{jin} {kas}");
 }
 
 /// T4 Jin and DOA2 Kasumi on a VF4 arena; `cpu`: each seat played by its game's own CPU, as the app's `--ai 1,2`
@@ -2027,8 +2044,10 @@ fn doa2_holds_place_t4_jin_where_doa2_places_the_held_side() {
             jin_cpu_step(&mut m, Buttons::default());
             frames += 1;
             let Some(pose) = &m.pose_override[0] else { continue };
-            let held = &m.doa2.as_ref().unwrap().f.sides[1].sk.bones;
-            let at = |b: usize| Vec3::from_slice(&held[b].0[3][..3]);
+            let d = m.doa2.as_ref().unwrap();
+            let held = &d.f.sides[1].sk.bones;
+            // (the match's metres: DOA2's own times her crossover size)
+            let at = |b: usize| Vec3::from_slice(&held[b].0[3][..3]) * d.scale;
             worst[0] = worst[0].max(pose[hips].w_axis.truncate().distance(at(pelvis)));
             worst[1] = worst[1].max(pose[jin_head].w_axis.truncate().distance(at(head)));
         }

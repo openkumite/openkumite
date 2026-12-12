@@ -292,18 +292,29 @@ models stand at their profile heights, so every TTT fighter keeps its own size
 relative to the others. The owned-pack test `ttt_scale_is_the_packs_median`
 checks the constant.
 
-DOA2 needs no calibration: its unit is the metre. Against the profile heights of the
+DOA2's unit is the metre, but DOA2 draws its cast closer in height than their profiles: against the
 [Dreamcast manual](https://archive.org/download/Dead_or_Alive_2_2000_Tecmo_US/Dead_or_Alive_2_2000_Tecmo_US.pdf#page=11)
-(Kasumi and Ayane 5'2", Lei Fang 5'4", Jann Lee 5'8", Tina 5'9", Hayabusa 5'10", Zack
-5'11", Bass 6'5"), the converted models' standing opaque meshes (sole to crown; the hair is
-painted on the head) measure 0.940 to 1.065 of them, 1.007 on average: DOA2 draws its cast
-closer in height than the profiles (Bass 1.838, Kasumi 1.651), not in another unit. Kasumi's
-head joint stands 1.387 m over her soles, the crossover's T4 Jin's (TTT-calibrated, above)
-1.553 m: 1.120 against the profiles' 180 / 157.5 = 1.143. Their full meshes, Jin's hair
-spikes included, are 1.816 m and 1.651 m. In the fight Jin looks taller still because
-Kasumi's DOA2 stance is deep (bent knees) and his T4 stance is upright; both are their
-games' own motions. `t4_jin_and_doa2_kasumi_stand_at_their_profile_ratio` checks these
-heights.
+(Kasumi and Ayane 5'2", Lei Fang 5'4", Gen Fu and Helena 5'7", Jann Lee 5'8", Tina 5'9", Hayabusa
+5'10", Zack and Ein 5'11", Leon 6'4", Bass 6'5", Tengu 7'1"), the converted costume 00 meshes, sole to
+crown (the hair is painted on the head), measure 0.94 to 1.07 of them (Kasumi 1.651 m against 1.575 m,
+Bass 1.838 m against 1.956 m). The other adapters stand at their profile heights (Jin is calibrated
+against TTT, whose models do), so in the crossover only each DOA2 fighter is drawn at a fixed size about
+the match's origin: its profile height over its standing crown (`kumite_doa2::action::crossover::STATURE`;
+Ayane's headband, Gen Fu's cap and Tengu's tokin and mask left out). Kasumi is 0.954, Tina 1.050, Bass
+1.064, Tengu 1.096; Bayman, not in the manual, keeps his own size. Standalone DOA2 never uses it.
+
+The DOA2 game keeps running in its own metres; `Cross` converts at its boundary as the T4 adapter does:
+the views, bodies, hit and hold volumes, positions, floor, shifts, throw placement and its win camera
+are the match's, the drawn bones and the retargeting rig (`Rig::doa2`) are scaled, and the normals are
+shortened by the same factor so that DOA2's lighting, which keeps their length, is unchanged. Replays
+store the game's own state, so they need nothing.
+
+`t4_jin_and_doa2_kasumi_stand_at_their_profile_heights` measures like with like: each fighter's bind
+pose, sole to the top of the skull, the meshes holding the face (Jin's face mesh, skinned to his
+expression bones; his hair spikes are separate meshes 1.7 cm over it; Kasumi's face and painted hair
+follow her head). Jin measures 1.800 m (1.816 m with his hair) and Kasumi 1.575 m (natively 1.651 m, a
+ratio of 1.090), a ratio of 1.143 like the profiles' 180 / 157.5; the test requires the ratio within
+1.5% and each height within 2%.
 
 Foreign grapple poses also solve T4 procedural shoulder, elbow and wrist helpers
 after retargeting and during the return to native motion. Without that solve,

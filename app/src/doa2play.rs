@@ -384,7 +384,7 @@ impl Bout {
             if shown != self.faces_shown[k] || !parts.is_empty() {
                 self.faces_shown[k] = shown;
                 let placed = crate::doa2front::cloth_places(cl, &self.chars[k], &skin);
-                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &hands, self.f.chests[k].out, (&placed, parts));
+                crate::doa2front::face(r, &self.chars[k], &self.bodies[k], &self.faces[k], &self.f.faces[k], &hands, self.f.chests[k].out, (&placed, parts), 1.0);
             }
         }
         let cam = &self.f.cam;

@@ -74,7 +74,9 @@ impl Doa2Body {
                 }
             }
         }
-        let skin = self.ch.skin_matrices(&nodes, glam::Mat4::IDENTITY);
+        // (a paired pose is the match's already, at her crossover size)
+        let size = if pose.is_some() { glam::Mat4::IDENTITY } else { glam::Mat4::from_scale(Vec3::splat(x.scale)) };
+        let skin = self.ch.skin_matrices(&nodes, size);
         // the arena's key and first other light as the fighter's own lights 0 and 1 (the arena is not a DOA2 stage)
         let own = light.map(|l| [(l.toward, l.key / AMBIENT_SHARE), l.more.map_or((l.toward, Vec3::ZERO), |m| (m[0].1, m[0].0 / AMBIENT_SHARE))]);
         for (_, m, _) in &self.bodies {
@@ -82,8 +84,9 @@ impl Doa2Body {
             r.set_model_doa2_lights(m, own);
         }
         let hands = x.f.hands[0].map(|h| h.shown());
-        let placed = if pose.is_none() { doa2front::cloth_places(&self.cloths.0, &self.ch, &skin) } else { Vec::new() };
-        doa2front::face(r, &self.ch, &self.bodies, &self.faces, &x.f.faces[0], &hands, x.f.chests[0].out, (&placed, &self.cloths.1));
+        // (the cloths run in the game's own metres)
+        let placed = if pose.is_none() { doa2front::cloth_places(&self.cloths.0, &self.ch, &self.ch.skin_matrices(&nodes, glam::Mat4::IDENTITY)) } else { Vec::new() };
+        doa2front::face(r, &self.ch, &self.bodies, &self.faces, &x.f.faces[0], &hands, x.f.chests[0].out, (&placed, &self.cloths.1), 1.0 / x.scale);
         // opaque parts first
         let mut parts: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().collect();
         parts.sort_by_key(|m| m.0);
@@ -265,7 +268,11 @@ impl Runtime {
                 })?;
                 game.doa2 = Some(kumite_doa2::action::crossover::Cross::load(&doa2_root, fighter, chr, nn, game.spawn[1].y, arg(args, "--ai").is_some_and(|l| l.split(',').any(|s| s == "2")))?);
                 let ch = kumite_assets::Character::load(&setup.fighters[0])?;
-                let mut bodies = doa2front::body(&renderer, &ch);
+                // DOA2's lighting keeps the normals' length: shortened by her crossover size, they stay unit once skinned
+                let unit = 1.0 / game.doa2.as_ref().map_or(1.0, |d| d.scale);
+                let mut lit = ch.clone();
+                lit.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * unit));
+                let mut bodies = doa2front::body(&renderer, &lit);
                 // her drop shadow as the VF4 fighters' (make_shadow_mesh 0x2b4d20): her opaque triangles on the floor,
                 // on her first part (all her parts share one skin)
                 if let (Some((_, m, _)), Some(opaque)) = (bodies.first_mut(), ch.indices.get(..ch.blend_from)) {
