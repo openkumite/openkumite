@@ -327,7 +327,13 @@ impl Br3App {
     }
 
     /// The game's front end (the install has its files, data format 2), else the viewer.
-    pub(super) fn attach(&mut self, window: Arc<Window>, renderer: Renderer) {
+    pub(super) fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) {
+        // The window can receive its first resize while WebGPU is still requesting a device.
+        // Use its current physical size before presenting the first frame.
+        let size = window.inner_size();
+        if (size.width, size.height) != (renderer.config.width, renderer.config.height) {
+            renderer.resize(size.width, size.height);
+        }
         self.window = Some(window);
         self.renderer = Some(renderer);
         #[cfg(not(target_arch = "wasm32"))]
