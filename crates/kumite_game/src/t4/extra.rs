@@ -145,6 +145,8 @@ impl T4Fight {
             return self.step_pair(pads, axis);
         }
         let seen = [0, 1].map(|k| self.view(k));
+        // (each TTT seat's root before its step: the walls keep it off the cells it moves into)
+        let before = [0, 1].map(|k| self.extra[k].as_ref().map(|x| x.game.fight.fighters[0].root()));
         for k in 0..2 {
             let Some(x) = self.extra[k].as_mut() else { continue };
             x.busy = x.busy.saturating_sub(1);
@@ -259,8 +261,7 @@ impl T4Fight {
         }
         for k in 0..2 {
             let full = self.max_health;
-            let Some(x) = self.extra[k].as_mut() else { continue };
-            let before = x.game.fight.fighters[0].root();
+            let (Some(x), Some(before)) = (self.extra[k].as_mut(), before[k]) else { continue };
             x.game.crossover_arena(before, struck[k]);
             // (the stand-in's health is the TTT fighter's share of its full: its 0 only at its 0)
             let f = &x.game.fight.fighters[0];
