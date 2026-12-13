@@ -15,6 +15,9 @@ of the game, into standard formats: glTF 2.0, PNG, JSON, WAV/FLAC and AVI.
 | Tekken 4 | **beta** | PlayStation 2, Europe (SCES-50878) |
 | Virtua Fighter 4 Evolution | **alpha** | PlayStation 2, USA (SLUS-20616) |
 | Dead or Alive 2 Hardcore | **alpha** | PlayStation 2, USA (SLUS-20071) |
+| Bloody Roar | **alpha**, dedicated versus mode | PlayStation, USA (SCUS-94199) and Bloody Roar 2 |
+| Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) |
+| Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) |
 
 Tekken 3 can also take Tekken 2's fighters (PlayStation, USA v1.1), Counter-Strike's levels (Half-Life) and the
 arcade game's stages (MAME's `tekken3.zip`). Each game is converted on the **Game data** screen (see [Assets](#assets)):
@@ -22,7 +25,7 @@ choose the game, choose its disc image, and the game converts it; MAIN GAME then
 
 The converters are separate crates the game links, each in its own repository:
 
-- [ok_tekken3_converter](https://github.com/openkumite/ok_tekken3_converter): Tekken 3 (required)
+- [ok_tekken3_converter](https://github.com/openkumite/ok_tekken3_converter): Tekken 3
 - [ok_tekken2_converter](https://github.com/openkumite/ok_tekken2_converter),
   [ok_hl_cs_converter](https://github.com/openkumite/ok_hl_cs_converter) and
   [ok_tekken3_arcade_converter](https://github.com/openkumite/ok_tekken3_arcade_converter): optional packs beside it
@@ -30,6 +33,7 @@ The converters are separate crates the game links, each in its own repository:
 - [ok_tekken4_converter](https://github.com/openkumite/ok_tekken4_converter): Tekken 4
 - [ok_vf4_converter](https://github.com/openkumite/ok_vf4_converter): Virtua Fighter 4 Evolution
 - [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter): Dead or Alive 2 Hardcore
+- [ok_br1_converter](https://github.com/openkumite/ok_br1_converter), [ok_br2_converter](https://github.com/openkumite/ok_br2_converter) and [ok_br3_converter](https://github.com/openkumite/ok_br3_converter) convert the three Bloody Roar discs
 - [ok_converter_common](https://github.com/openkumite/ok_converter_common): what they share (disc images, archives)
 
 ## Repository layout
@@ -41,6 +45,8 @@ The converters are separate crates the game links, each in its own repository:
 | `crates/kumite_game/` | Game layer tying the assets to the simulation (bouts, tag, Force mode, effects, sound); no GPU, so fights run headless |
 | `crates/kumite_vf4/` | Virtua Fighter 4 Evolution's own deterministic 60 Hz fight rules, from its converted move data |
 | `crates/kumite_doa2/` | Dead or Alive 2 Hardcore's own deterministic 60 Hz fight rules, hand-ported from the game's code |
+| `crates/kumite_beast/` | Bloody Roar players from [OpenKumiteBeast v0.2.0](https://github.com/openkumite/open_kumite_beast/tree/v0.2.0), including their simulation, menus, rendering and tests |
+| `crates/kumite_br_packs/` | Disc readers and pack writers shared by the native and browser conversion jobs |
 | `crates/kumite_assets/` | Loads the converted assets: skinned glTF characters, stages, JSON game data, AVI movies |
 | `crates/kumite_render/` | wgpu renderer: skinned characters, stage geometry and backdrop, debug lines |
 | `crates/kumite_fs/` | File reads: the disk natively, the page's web server in a browser |
@@ -72,6 +78,22 @@ copied; the space it needs is checked before it starts. Choose:
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS) |
 | Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game) |
 | Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its disc image | a game of its own, in **alpha**, on the desktop (needed only as the main game) |
+
+**Bloody Roar** uses the same **Game data → Main game** menu on desktop, web and Android. Pick the game and
+choose the original US disc image. For a multi-track disc, choose its CUE with all its BIN files, or a ZIP or
+7z archive containing the full set. In a browser, select the CUE and tracks together. On Android an archive keeps
+the tracks together in the file picker. The conversions stay on the device. None of these entries requires Tekken.
+
+* **Bloody Roar** opens a two-player versus match on Beast’s PS1 engine. Convert both PS1 discs to select the
+  four imported fighters and eleven stages. This mode has no standalone BR1 campaign.
+* **Bloody Roar 2** opens Beast’s normal menus, including replays and network play. The first disc adds its
+  fighters and stages in supported modes. Both entries share the same converted files and PS1 records.
+* **Bloody Roar 3** uses its own menus, local multiplayer and memory card. On a keyboard F1 switches between
+  the game and model viewer. The European disc (SLES-50203) is incompatible with the US runtime.
+
+Use F10, Escape or Android Back to return to Game data. Native installs use `packs/br1`, `packs/br2` and
+`packs/br3` under the asset root. Saves live under `beast` in the OpenKumite save directory. The web build
+keeps packs in browser storage. Each game uses the original converter’s manifest.
 
 The screen's MAIN GAME row always opens a game selector, including before any conversion. Choose a converted game
 to launch it, or an unconverted game to choose its disc. Virtua Fighter 4 Evolution needs only its own disc and pack;

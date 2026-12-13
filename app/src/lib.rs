@@ -47,6 +47,7 @@ mod audio;
 #[path = "audio_web.rs"]
 mod audio;
 mod ballview;
+mod beast;
 mod blobshadow;
 mod commands;
 mod controls;
@@ -11515,6 +11516,11 @@ pub fn main() -> Result<()> {
     }
     let game_root = packs::game_root(&root, state.game);
     anyhow::ensure!(game_root.is_dir(), "{}: its pack has no {}", gamedata::NOT_YET, game_root.display());
+    #[cfg(not(target_os = "android"))]
+    if beast::selected() {
+        anyhow::ensure!(state.ready(), "Please convert the required Bloody Roar discs in Game data");
+        return datascreen::Root::beast(root, args).run();
+    }
     // (Dead or Alive 2: a game of its own; `--ee` stills of the game's own poses, a headless run, or its window)
     if state.game == packs::Game::Doa2 {
         #[cfg(not(target_arch = "wasm32"))]
@@ -11712,6 +11718,14 @@ pub fn main() {
         use winit::platform::web::EventLoopExtWebSys;
         match EventLoop::new() {
             Ok(l) => l.spawn_app(datascreen::Root::data("assets".into(), args)),
+            Err(e) => page_error(&format!("The game did not start: {e}")),
+        }
+        return;
+    }
+    if beast::selected() {
+        use winit::platform::web::EventLoopExtWebSys;
+        match EventLoop::new() {
+            Ok(l) => l.spawn_app(datascreen::Root::beast("assets".into(), args)),
             Err(e) => page_error(&format!("The game did not start: {e}")),
         }
         return;
