@@ -47,6 +47,8 @@ impl Match {
             } else {
                 self.tekken.fight.crossover_release(victim.position, victim.forward, victim.health, victim.down);
             }
+        } else if let Some(b) = &mut self.br3 {
+            b.release(&victim);
         } else if let Some(d) = &mut self.doa2 {
             d.release(victim.position, victim.forward, victim.health, victim.down);
         } else {
@@ -145,6 +147,7 @@ impl Match {
         };
         let vf = match &self.doa2 {
             Some(d) => d.grab(&self.views[0]),
+            None if self.br3.is_some() => None,
             None => self.virtua.crossover_grab(&self.setup),
         };
         // A simultaneous grab is resolved in alternating seat order.
@@ -199,8 +202,9 @@ impl Match {
         let virtua_slot = usize::from(source == Source::Virtua);
         let tekken_rig =
             super::retarget::Rig::character(self.t4.as_ref().map_or(&self.tekken.bodies[tekken_slot].character, |t| &*t.characters[tekken_slot]), self.t4.as_ref().map(|t| t.crossover_scale()));
-        let virtua_rig = match &self.doa2_character {
-            Some(c) if self.doa2.is_some() => super::retarget::Rig::doa2(c),
+        let virtua_rig = match (&self.br3, &self.doa2_character) {
+            (Some(b), _) => b.rig(),
+            (_, Some(c)) if self.doa2.is_some() => super::retarget::Rig::doa2(c),
             _ => super::retarget::Rig::vf4(&self.setup.fighters[virtua_slot].joints),
         };
         let (source_rig, target_rig) = if source == Source::Tekken { (tekken_rig, virtua_rig) } else { (virtua_rig, tekken_rig) };
@@ -297,6 +301,8 @@ impl Match {
                 f.offset = Vec3::ZERO;
                 f.floor = victim.position.y * crate::UNITS;
             }
+        } else if let Some(b) = &mut self.br3 {
+            b.partner(&victim);
         } else if let Some(d) = &mut self.doa2 {
             d.health = victim.health;
             let current = d.position();
@@ -358,6 +364,9 @@ impl Match {
 
 impl Match {
     pub(super) fn own_world_pose(&self, seat: usize) -> Vec<glam::Mat4> {
+        if let (1, Some(b)) = (seat, &self.br3) {
+            return b.world_pose();
+        }
         if let (1, Some(d)) = (seat, &self.doa2) {
             return doa2_pose(d, 0, self.doa2_character.as_ref());
         }

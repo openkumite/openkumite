@@ -394,8 +394,8 @@ command line.
 
 ## Experimental crossover
 
-The native CLI can run a TTT fighter against a VF4 fighter on a Tekken 4 arena.
-Start with Paul versus Akira on Statue; see [setup, controls and experimental limitations](docs/crossover.md).
+The desktop CLI can pit a Tekken Tag Tournament or Tekken 4 fighter against a VF4, DOA2 or Bloody Roar 3 opponent.
+Try [Bakuryu against Yoshimitsu](docs/crossover.md#bakuryu-against-yoshimitsu) or [Paul against Akira](docs/crossover.md).
 
 ## Releases
 

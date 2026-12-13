@@ -1,0 +1,475 @@
+//! BR3 exhibition rules. Use the converted 60 Hz poses for both rendering and collision.
+//! The crossover owns the clock, contact resolution, arena and health scale.
+use super::{Buttons, Contact, Result, Vec3, View};
+use anyhow::ensure;
+use glam::Mat4;
+use kumite_sim::crossover::{Attack, Level, Sweep};
+use std::collections::BTreeMap;
+
+/// Slots in the BR3 skeleton are stable across costumes. The glTF joint indices are not.
+pub struct Pose {
+    pub slots: [Vec3; 21],
+    pub skin: Vec<Mat4>,
+}
+
+struct Clip {
+    poses: Vec<Pose>,
+    strike: Option<Strike>,
+}
+
+#[derive(Clone, Copy)]
+struct Strike {
+    limb: usize,
+    peak: u32,
+    level: Level,
+    damage: i32,
+    heavy: bool,
+}
+
+impl Strike {
+    fn measure(id: u16, poses: &[Pose]) -> Option<Self> {
+        let (limbs, level, damage, heavy) = match id {
+            144 => ([10, 14], Level::High, 560, false),
+            147 => ([10, 14], Level::Mid, 690, false),
+            146 => ([10, 14], Level::Mid, 980, true),
+            160 => ([17, 20], Level::High, 850, false),
+            162 => ([17, 20], Level::Mid, 1190, true),
+            163 => ([17, 20], Level::Low, 710, false),
+            _ => return None,
+        };
+        // Measure extension relative to the hips so the lunge can't move the active
+        // window into recovery. Each fighter and each form has its own timing.
+        let mut best = f32::NEG_INFINITY;
+        let mut strike = Self { limb: limbs[0], peak: 0, level, damage, heavy };
+        for (frame, pose) in poses.iter().enumerate().skip(3).take(33) {
+            for limb in limbs {
+                let reach = pose.slots[limb].z - pose.slots[1].z;
+                if reach > best {
+                    best = reach;
+                    strike.limb = limb;
+                    strike.peak = frame as u32;
+                }
+            }
+        }
+        Some(strike)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct State {
+    pub position: Vec3,
+    forward: Vec3,
+    health: i32,
+    motion: u16,
+    frame: u32,
+    lock: u32,
+    connected: bool,
+    transform_held: bool,
+    beast: bool,
+    meter: u32,
+    push: Vec3,
+    previous: [Vec3; 21],
+}
+
+const FULL: u32 = 600;
+
+/// Palette entry for paired moves authored on the opponent's rig.
+#[derive(Clone, Copy, Default)]
+pub struct Bone {
+    pub slot: Option<usize>,
+    pub parent: Option<usize>,
+    pub inverse_bind: Mat4,
+}
+
+pub struct Fighter {
+    bones: [Vec<Bone>; 2],
+    forms: [BTreeMap<u16, Clip>; 2],
+    pub(super) state: State,
+}
+
+impl Fighter {
+    /// The app supplies poses so the simulation has no graphics or Beast runtime dependency.
+    pub fn load(bones: [Vec<Bone>; 2], mut sample: impl FnMut(bool, u16) -> Result<Vec<Pose>>) -> Result<Self> {
+        let mut forms = [BTreeMap::new(), BTreeMap::new()];
+        for (i, form) in forms.iter_mut().enumerate() {
+            for id in [0, 1, 2, 16, 28, 32, 36, 40, 64, 65, 108, 110, 144, 146, 147, 160, 162, 163, 432] {
+                let poses = sample(i == 1, id)?;
+                ensure!(!poses.is_empty(), "BR3 motion {id} has no frames");
+                form.insert(id, Clip { strike: Strike::measure(id, &poses), poses });
+            }
+        }
+        let mut fighter = Self { bones, forms, state: State::default() };
+        fighter.reset(Vec3::ZERO, Vec3::NEG_X);
+        Ok(fighter)
+    }
+
+    pub(super) fn reset(&mut self, position: Vec3, other: Vec3) {
+        self.state = State { position, forward: (other - position).with_y(0.).normalize_or(Vec3::NEG_X), health: 10000, meter: FULL, ..Default::default() };
+        self.state.previous = self.joints();
+    }
+
+    fn clip(&self) -> &Clip {
+        &self.forms[usize::from(self.state.beast)][&self.state.motion]
+    }
+
+    fn pose(&self) -> &Pose {
+        let frames = &self.clip().poses;
+        &frames[(self.state.frame as usize).min(frames.len() - 1)]
+    }
+
+    fn placement(&self) -> Mat4 {
+        let f = self.state.forward;
+        let root = self.pose().slots[1].with_y(0.);
+        Mat4::from_translation(self.state.position) * Mat4::from_rotation_y(f.x.atan2(f.z)) * Mat4::from_translation(-root)
+    }
+
+    fn joints(&self) -> [Vec3; 21] {
+        let world = self.placement();
+        self.pose().slots.map(|p| world.transform_point3(p))
+    }
+
+    fn bones(&self) -> &[Bone] {
+        &self.bones[usize::from(self.beast())]
+    }
+
+    pub(super) fn rig(&self) -> super::retarget::Rig {
+        super::retarget::Rig::br3(self.bones())
+    }
+
+    pub(super) fn world_pose(&self) -> Vec<Mat4> {
+        self.skin(None).into_iter().zip(self.bones()).map(|(m, b)| m * b.inverse_bind.inverse()).collect()
+    }
+
+    pub(super) fn partner(&mut self, victim: &View) {
+        self.state.position = victim.position;
+        self.state.health = victim.health;
+        self.state.forward = victim.forward;
+        self.state.push = Vec3::ZERO;
+        self.state.previous = self.joints();
+    }
+
+    pub(super) fn release(&mut self, victim: &View) {
+        self.partner(victim);
+        if victim.health <= 0 {
+            self.start(108, u32::MAX);
+        } else if victim.down {
+            self.start(110, 30);
+        } else {
+            self.stance();
+        }
+    }
+
+    pub fn skin(&self, paired: Option<&[Mat4]>) -> Vec<Mat4> {
+        if let Some(pose) = paired.filter(|p| p.len() == self.bones().len()) {
+            return pose.iter().zip(self.bones()).map(|(m, b)| *m * b.inverse_bind).collect();
+        }
+        let world = self.placement();
+        self.pose().skin.iter().map(|m| world * *m).collect()
+    }
+
+    pub fn beast(&self) -> bool {
+        self.state.beast
+    }
+    pub fn meter(&self) -> f32 {
+        self.state.meter as f32 / FULL as f32
+    }
+    pub fn motion(&self) -> u16 {
+        self.state.motion
+    }
+    pub(super) fn frame(&self) -> u32 {
+        self.state.frame
+    }
+    pub(super) fn free(&self) -> bool {
+        self.state.lock == 0 && self.state.health > 0
+    }
+    pub(super) fn stunned(&self) -> bool {
+        matches!(self.state.motion, 32 | 36 | 40 | 64 | 65 | 108 | 110)
+    }
+
+    pub(super) fn body(&self) -> Vec<Sweep> {
+        let p = self.joints();
+        [1, 5].map(|i| Sweep { from: p[i], to: p[i], radius: 0.21 }).to_vec()
+    }
+
+    pub(super) fn view(&self) -> View {
+        let s = &self.state;
+        let joints = self.joints();
+        let sphere = |i: usize, radius| Sweep { from: s.previous[i], to: joints[i], radius };
+        let mut v = View {
+            position: s.position,
+            forward: s.forward,
+            health: s.health,
+            head: Some(joints[6]),
+            guard: matches!(s.motion, 28 | 32 | 36) || (s.motion == 16 && s.lock == 0),
+            crouch: matches!(s.motion, 16 | 36 | 147 | 163),
+            down: matches!(s.motion, 40 | 108),
+            invulnerable: s.motion == 110 && s.frame < 10,
+            attacking: self.clip().strike.is_some(),
+            hurt: [1, 4, 5, 6, 8, 12, 15, 16, 17, 18, 19, 20]
+                .into_iter()
+                .map(|i| {
+                    sphere(
+                        i,
+                        match i {
+                            1 | 4 | 5 => 0.20,
+                            6 => 0.16,
+                            _ => 0.13,
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        if let Some(a) = self.clip().strike.filter(|a| !s.connected && s.frame <= a.peak + 2) {
+            let damage = if s.beast { a.damage * 5 / 4 } else { a.damage };
+            let mut attack = Attack {
+                name: format!("br3_{}{:03}", if s.beast { "beast_" } else { "" }, s.motion),
+                level: a.level,
+                damage,
+                native_damage: damage / 50,
+                impulses: None,
+                turn: None,
+                limb: a.limb as u32,
+                stun: if a.heavy { 24 } else { 15 },
+                counter_stun: 26,
+                guard_stun: 9,
+                counter_percent: 125,
+                knockdown: a.heavy,
+                counter_knockdown: a.heavy || a.level == Level::Low,
+                rise: None,
+                unblockable: false,
+                volumes: vec![],
+            };
+            let until = a.peak.saturating_sub(2 + s.frame);
+            if until == 0 {
+                attack.volumes.push(sphere(a.limb, if a.limb >= 17 { 0.19 } else { 0.155 }));
+                v.attack = Some(attack);
+            } else {
+                v.windup = Some((attack, until));
+            }
+        }
+        v
+    }
+
+    fn start(&mut self, id: u16, lock: u32) {
+        self.state.motion = id;
+        self.state.frame = 0;
+        self.state.lock = lock;
+        self.state.connected = false;
+    }
+
+    pub(super) fn pose_step(&mut self) {
+        self.state.previous = self.joints();
+        self.state.frame = (self.state.frame + 1) % self.clip().poses.len() as u32;
+    }
+
+    pub(super) fn entrance(&mut self, position: Vec3, forward: Vec3) -> u32 {
+        self.state.position = position;
+        self.state.forward = forward;
+        self.start(432, 0);
+        self.clip().poses.len() as u32
+    }
+
+    pub(super) fn stance(&mut self) {
+        self.start(0, 0);
+    }
+
+    pub(super) fn connected(&mut self) {
+        self.state.connected = true;
+    }
+
+    pub(super) fn hit(&mut self, h: &Contact, other: &View) {
+        let dir = (self.state.position - other.position).with_y(0.).normalize_or(-self.state.forward);
+        let crouch = self.view().crouch;
+        self.state.push = dir
+            * if h.blocked {
+                0.018
+            } else if h.attack.knockdown {
+                0.095
+            } else {
+                0.042
+            };
+        if h.blocked {
+            self.start(if crouch { 36 } else { 32 }, h.attack.guard_stun.max(1));
+        } else {
+            self.state.health = (self.state.health - h.attack.damage).max(0);
+            if self.state.health == 0 {
+                self.start(108, u32::MAX);
+            } else if h.attack.knockdown {
+                self.start(40, 42);
+            } else {
+                self.start(if h.attack.damage > 700 { 65 } else { 64 }, h.attack.stun.max(1));
+            }
+        }
+    }
+
+    pub(super) fn step(&mut self, pad: Buttons, other: &View, right: Vec3) {
+        self.state.previous = self.joints();
+        self.state.position += self.state.push;
+        self.state.push *= 0.84;
+        let transform = pad.p && pad.k;
+        let pressed = transform && !self.state.transform_held;
+        self.state.transform_held = transform;
+        if self.state.beast {
+            self.state.meter = self.state.meter.saturating_sub(1);
+        } else {
+            self.state.meter = (self.state.meter + 1).min(FULL);
+        }
+        if !self.free() {
+            let prev = self.pose().slots[1].z;
+            self.state.frame += 1;
+            self.state.lock = self.state.lock.saturating_sub(1);
+            if self.clip().strike.is_some() {
+                let dz = (self.pose().slots[1].z - prev).clamp(-0.055, 0.075);
+                self.state.position += self.state.forward * dz;
+            }
+            if self.state.motion == 40 && self.state.lock == 0 {
+                self.start(110, 30);
+            }
+            return;
+        }
+        self.state.forward = (other.position - self.state.position).with_y(0.).normalize_or(self.state.forward);
+        let forward = if self.state.forward.dot(right) > 0. { pad.right } else { pad.left };
+        let back = if self.state.forward.dot(right) > 0. { pad.left } else { pad.right };
+        if self.state.beast && self.state.meter == 0 {
+            self.state.beast = false;
+            self.stance();
+        }
+        if pressed && !self.state.beast && self.state.meter == FULL {
+            self.state.beast = true;
+            self.start(0, 8);
+            self.state.previous = self.joints();
+            return;
+        }
+        if !transform && (pad.p || pad.k) && !pad.g {
+            let id = match (pad.p, pad.down, forward) {
+                (true, true, _) => 147,
+                (true, _, true) => 146,
+                (true, _, _) => 144,
+                (false, true, _) => 163,
+                (false, _, true) => 162,
+                (false, _, _) => 160,
+            };
+            self.start(id, 0);
+            self.state.lock = self.clip().poses.len() as u32;
+            return;
+        }
+        let id = if pad.down {
+            16
+        } else if pad.g {
+            28
+        } else if forward {
+            1
+        } else if back {
+            2
+        } else {
+            0
+        };
+        if self.state.motion == id {
+            self.pose_step();
+        } else {
+            self.start(id, 0);
+        }
+        match id {
+            1 => self.state.position += self.state.forward * 0.041,
+            2 => self.state.position -= self.state.forward * 0.032,
+            0 if pad.up => self.state.position += self.state.forward.cross(Vec3::Y) * 0.035,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use kumite_sim::crossover::contacts;
+
+    // Two mirrored synthetic skeletons, with extension on frame 7. No converted data in the test.
+    fn fighter() -> Fighter {
+        Fighter::load([vec![], vec![]], |beast, _| {
+            Ok((0..18)
+                .map(|i| {
+                    let mut slots = [Vec3::Y; 21];
+                    slots[if beast { 10 } else { 14 }].z = if i == 7 { 0.8 } else { 0.1 };
+                    Pose { slots, skin: vec![Mat4::IDENTITY] }
+                })
+                .collect())
+        })
+        .unwrap()
+    }
+
+    fn target() -> View {
+        let position = Vec3::NEG_X;
+        let p = position + Vec3::Y;
+        View { position, forward: Vec3::X, health: 10000, hurt: vec![Sweep { from: p, to: p, radius: 0.2 }], ..Default::default() }
+    }
+
+    #[test]
+    fn punch_tracks_the_moving_wrist_and_connects_once() {
+        let mut b = fighter();
+        let other = target();
+        b.step(Buttons { p: true, ..Default::default() }, &other, Vec3::X);
+        assert!(b.view().windup.is_some());
+        let mut hits = 0;
+        for _ in 0..19 {
+            b.step(Buttons::default(), &other, Vec3::X);
+            let hit = contacts([&other, &b.view()]);
+            if let Some(h) = hit.first() {
+                assert_eq!(h.attack.limb, 14);
+                assert_eq!(b.frame(), 7);
+                hits += 1;
+                b.connected();
+            }
+        }
+        assert_eq!(hits, 1);
+        assert!(b.free());
+    }
+
+    #[test]
+    fn beast_runs_out_and_a_held_input_does_not_transform_again() {
+        let mut b = fighter();
+        let pad = Buttons { p: true, k: true, ..Default::default() };
+        b.step(pad, &target(), Vec3::X);
+        assert!(b.beast());
+        assert_eq!(b.meter(), 1.);
+        for _ in 0..2 * FULL {
+            b.step(pad, &target(), Vec3::X);
+        }
+        assert!(!b.beast());
+        b.step(Buttons::default(), &target(), Vec3::X);
+        b.step(pad, &target(), Vec3::X);
+        assert!(b.beast());
+        b.reset(Vec3::ZERO, Vec3::X);
+        assert!(!b.beast());
+        assert_eq!(b.view().forward, Vec3::X);
+    }
+
+    #[test]
+    fn guard_respects_height_and_knockdown_recovers() {
+        let mut b = fighter();
+        let mut other = target();
+        b.step(Buttons { g: true, ..Default::default() }, &other, Vec3::X);
+        let mut attacker = fighter();
+        attacker.start(146, 12);
+        attacker.state.frame = 7;
+        let mut a = attacker.view().attack.unwrap();
+        a.volumes = b.view().hurt;
+        other.attack = Some(a);
+        let hit = contacts([&other, &b.view()]).remove(0);
+        assert!(hit.blocked);
+        b.hit(&hit, &other);
+        assert_eq!(b.view().health, 10000);
+        for _ in 0..12 {
+            b.step(Buttons { down: true, g: true, ..Default::default() }, &other, Vec3::X);
+        }
+        let hit = contacts([&other, &b.view()]).remove(0);
+        assert!(!hit.blocked);
+        b.hit(&hit, &other);
+        assert!(b.view().down);
+        for _ in 0..80 {
+            b.step(Buttons::default(), &other, Vec3::X);
+        }
+        assert!(b.free() && !b.view().down && b.view().health < 10000);
+    }
+}

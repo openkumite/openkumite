@@ -1,5 +1,5 @@
-//! Experimental TTT/VF4 singles. One clock and contact pass, two native drivers. The second seat is VF4's or, with
-//! `doa2`, a Dead or Alive 2 fighter's (kumite_doa2's adapter); a VF4 stage's walls and ring stay VF4's.
+//! Crossover singles. One clock and contact pass for Tekken against VF4, DOA2 or BR3.
+//! VF4 stages retain their native walls and ring regardless of who occupies the second seat.
 use crate::Game;
 use anyhow::Result;
 use glam::Vec3;
@@ -12,6 +12,7 @@ use kumite_sim::{
 use kumite_vf4::fight::{Buttons, Fight, Setup};
 use std::{path::Path, sync::Arc};
 
+pub mod br3;
 mod camera;
 pub use camera::ActionCamera;
 mod grapple;
@@ -50,6 +51,7 @@ struct ReplayFrame {
     axis: Vec3,
     fences: [bool; 24],
     t4: Option<crate::t4::CrossoverSnapshot>,
+    br3: Option<br3::State>,
     doa2: Option<Doa2Shown>,
     pose_override: [Option<Vec<glam::Mat4>>; 2],
     camera: Option<ActionCamera>,
@@ -62,6 +64,8 @@ pub struct Match {
     pub t4_own_size: bool,
     pub setup: Setup,
     pub virtua: Fight,
+    pub br3: Option<br3::Fighter>,
+    br3_after_replay: Option<br3::State>,
     /// The second seat's Dead or Alive 2 fighter, in place of the VF4 one (still loaded: its stage).
     pub doa2: Option<kumite_doa2::action::crossover::Cross>,
     /// Its costume, for retargeting paired actions.
@@ -152,6 +156,8 @@ impl Match {
             t4_own_size: false,
             setup,
             virtua,
+            br3: None,
+            br3_after_replay: None,
             doa2: None,
             doa2_character: None,
             doa2_after_replay: None,
@@ -250,6 +256,10 @@ impl Match {
         if let Some(d) = &mut self.doa2 {
             d.reset(self.spawn[1], self.spawn[0]);
         }
+        if let Some(b) = &mut self.br3 {
+            b.reset(self.spawn[1], self.spawn[0]);
+        }
+        self.br3_after_replay = None;
         self.doa2_after_replay = None;
         if let Some(t4) = &mut self.t4 {
             if !self.t4_own_size {
@@ -270,7 +280,13 @@ impl Match {
             Some(t4) => t4.crossover_view(0),
             None => self.tekken.fight.crossover_view(&self.tekken.spheres()[0]),
         };
-        let other = self.doa2.as_ref().map_or_else(|| self.virtua.crossover_view(&self.setup), |d| d.view());
+        let other = if let Some(b) = &self.br3 {
+            b.view()
+        } else if let Some(d) = &self.doa2 {
+            d.view()
+        } else {
+            self.virtua.crossover_view(&self.setup)
+        };
         self.views = [tekken, other];
         self.pair_view();
     }
@@ -284,6 +300,8 @@ impl Match {
             }
         } else if let Some(d) = &mut self.doa2 {
             d.shift(delta);
+        } else if let Some(b) = &mut self.br3 {
+            b.state.position += delta;
         } else {
             self.virtua.crossover_shift(delta);
         }
@@ -291,7 +309,15 @@ impl Match {
 
     /// The second seat's root.
     fn other_position(&self) -> Vec3 {
-        self.doa2.as_ref().map_or(self.virtua.f[0].pos, |d| d.position())
+        if let Some(b) = &self.br3 {
+            b.state.position
+        } else {
+            self.doa2.as_ref().map_or(self.virtua.f[0].pos, |d| d.position())
+        }
+    }
+
+    fn foreign_opponent(&self) -> bool {
+        self.br3.is_some() || self.doa2.is_some()
     }
 
     fn constrain(&mut self, before: [Vec3; 2]) {
@@ -307,12 +333,18 @@ impl Match {
         } else {
             self.tekken.spheres()[0].push.iter().map(|s| kumite_sim::crossover::Sweep { from: s.centre / 1000.0, to: s.centre / 1000.0, radius: s.radius / 1000.0 }).collect()
         };
-        let other_body = self.doa2.as_ref().map_or_else(|| self.virtua.crossover_body(), |d| d.body());
+        let other_body = if let Some(b) = &self.br3 {
+            b.body()
+        } else if let Some(d) = &self.doa2 {
+            d.body()
+        } else {
+            self.virtua.crossover_body()
+        };
         let overlap = kumite_sim::crossover::body_overlap(&tekken_body, &other_body, axis);
         // Native T4 push-out resolves half the penetration each frame. Keep a
         // root minimum too, while gradual limb separation avoids a visual snap.
         let distance = (0.72 - dist).max((overlap * 0.5).min(0.2)).max(0.0);
-        let rising = if self.doa2.is_some() {
+        let rising = if self.foreign_opponent() {
             self.views[1].down
         } else {
             matches!(self.virtua.f[0].state, kumite_vf4::fight::State::Down | kumite_vf4::fight::State::Landed | kumite_vf4::fight::State::Rising)
@@ -358,6 +390,8 @@ impl Match {
             let floor = self.floor.as_ref().map_or(self.spawn[k].y, |f| f.under(now[k] * 1000.0, self.spawn[k].y * 1000.0) / 1000.0);
             if k == 0 {
                 self.tekken.fight.fighters[0].floor = floor * 1000.0;
+            } else if let Some(b) = &mut self.br3 {
+                b.state.position.y = floor;
             } else if let Some(d) = &mut self.doa2 {
                 d.set_floor(floor);
             } else {
@@ -394,8 +428,8 @@ impl Match {
                 self.tekken.fight.crossover_rebound();
             }
         }
-        let vf_out = if self.doa2.is_some() {
-            // the DOA2 seat meets the VF4 polygons and ring as a foreign body, as the Tekken seat does
+        let vf_out = if self.foreign_opponent() {
+            // the visiting fighter meets the VF4 polygons and ring as a foreign body, as the Tekken seat does
             let delta = self.views[1].position - before[1];
             let body: Vec<_> = self.views[1].hurt.iter().map(|b| kumite_sim::crossover::Sweep { from: b.to - delta, ..*b }).collect();
             let (push, _) = self.virtua.crossover_external_walls(&self.setup, &body, false);
@@ -449,7 +483,7 @@ impl Match {
         self.phase = Phase::Ko;
         self.phase_frame = 0;
         self.ko_move_frames = 0;
-        if loser == 0 || self.doa2.is_some() {
+        if loser == 0 || self.foreign_opponent() {
             // No VF4 animation IDs cross the boundary. Enter this fighter's
             // native knockdown and let the shared arena lower its floor.
             use kumite_sim::crossover::{Attack, Level};
@@ -478,7 +512,9 @@ impl Match {
                 },
             };
             if loser == 1 {
-                if let Some(d) = &mut self.doa2 {
+                if let Some(b) = &mut self.br3 {
+                    b.hit(&hit, &self.views[0]);
+                } else if let Some(d) = &mut self.doa2 {
                     d.hit(&hit, &self.views[0]);
                 }
             } else if let Some(t4) = &mut self.t4 {
@@ -495,7 +531,7 @@ impl Match {
     fn step_ringout_drop(&mut self) {
         for k in 0..2 {
             // (a native VF4 seat falls by its own fight)
-            if k == 1 && self.doa2.is_none() {
+            if k == 1 && !self.foreign_opponent() {
                 continue;
             }
             // (its root off the ring floor: a limb over a walled edge is not)
@@ -515,7 +551,9 @@ impl Match {
             self.out_drop[k] = (self.out_drop[k] - self.out_speed[k]).max(self.setup.stage.out_floor_y - self.spawn[k].y);
             let floor = self.spawn[k].y + self.out_drop[k];
             if k == 1 {
-                if let Some(d) = &mut self.doa2 {
+                if let Some(b) = &mut self.br3 {
+                    b.state.position.y = floor;
+                } else if let Some(d) = &mut self.doa2 {
                     d.set_floor(floor);
                 }
             } else if let Some(t4) = &mut self.t4 {
@@ -541,6 +579,7 @@ impl Match {
             axis: self.screen_right,
             fences: self.virtua.crossover_fences(),
             t4: self.t4.as_ref().map(|t| t.crossover_snapshot()),
+            br3: self.br3.as_ref().map(|b| b.state),
             doa2: self.doa2.as_ref().map(|d| doa2_shown(&d.f)),
             pose_override: self.pose_override.clone(),
             camera: self.action_camera,
@@ -604,6 +643,10 @@ impl Match {
             for i in 0..2 {
                 self.views[i].position = if half { (a.positions[i] + b.positions[i]) * 0.5 } else { a.positions[i] };
             }
+            if let (Some(f), Some(state)) = (&mut self.br3, a.br3) {
+                f.state = state;
+                f.state.position = self.views[1].position;
+            }
             self.screen_right = a.axis;
             return;
         }
@@ -624,7 +667,9 @@ impl Match {
             } else {
                 self.tekken.crossover_step(pads.0, &self.views[1]);
             }
-            if let Some(d) = &mut self.doa2 {
+            if let Some(b) = &mut self.br3 {
+                b.step(pads.1, &self.views[0], self.screen_right);
+            } else if let Some(d) = &mut self.doa2 {
                 d.step([pads.1.g, pads.1.p, pads.1.k], [pads.1.left, pads.1.right, pads.1.up, pads.1.down], &self.views[0], self.screen_right);
             } else {
                 self.virtua.crossover_step(&self.setup, pads.1, &self.views[0], self.screen_right);
@@ -660,6 +705,8 @@ impl Match {
                         } else {
                             self.tekken.fight.crossover_connected(h.blocked, h.counter);
                         }
+                    } else if let Some(b) = &mut self.br3 {
+                        b.connected();
                     } else if let Some(d) = &mut self.doa2 {
                         d.connected();
                     } else {
@@ -672,7 +719,9 @@ impl Match {
                         if let Some(t4) = &mut self.t4 {
                             t4.crossover_hit(1, h);
                         }
-                        if let Some(d) = &mut self.doa2 {
+                        if let Some(b) = &mut self.br3 {
+                            b.hit(h, &self.views[0]);
+                        } else if let Some(d) = &mut self.doa2 {
                             d.hit(h, &self.views[0]);
                         } else {
                             self.virtua.crossover_hit(&self.setup, h, at);
@@ -717,6 +766,8 @@ impl Match {
                 self.ko_move_frames = self.winner.map_or(0, |w| {
                     if w == 0 {
                         self.tekken.fight.fighters[0].frame
+                    } else if let Some(b) = &self.br3 {
+                        b.frame()
                     } else if self.doa2.is_some() {
                         0
                     } else {
@@ -740,6 +791,7 @@ impl Match {
                 self.start_result();
             } else {
                 self.after_replay = Some(self.virtua.f[0].clone());
+                self.br3_after_replay = self.br3.as_ref().map(|b| b.state);
                 self.doa2_after_replay = self.doa2.as_ref().map(|d| doa2_shown(&d.f));
                 self.after_fences = Some(self.virtua.crossover_fences());
                 self.t4_after_replay = self.t4.as_ref().map(|t| t.crossover_snapshot());

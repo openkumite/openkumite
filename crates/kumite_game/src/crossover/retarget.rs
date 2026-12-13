@@ -178,6 +178,38 @@ impl Rig {
     pub fn doa2(c: &Character) -> Self {
         Self { kind: c.nodes.iter().map(|n| doa2(&n.name)).collect(), ..Self::character(c, None) }
     }
+    pub fn br3(bones: &[super::br3::Bone]) -> Self {
+        use Joint::*;
+        // The arm and leg chains are adjacent slots in the original BR3 rig.
+        let parent: Vec<_> = bones.iter().map(|b| b.parent).collect();
+        let kind = bones
+            .iter()
+            .map(|b| {
+                Some(match b.slot? {
+                    1 => Hips,
+                    4 => Waist,
+                    5 => Chest,
+                    6 => Head,
+                    7 => CollarL,
+                    8 => ArmL,
+                    9 => ElbowL,
+                    10 => HandL,
+                    11 => CollarR,
+                    12 => ArmR,
+                    13 => ElbowR,
+                    14 => HandR,
+                    15 => ThighL,
+                    16 => KneeL,
+                    17 => FootL,
+                    18 => ThighR,
+                    19 => KneeR,
+                    20 => FootR,
+                    _ => return None,
+                })
+            })
+            .collect();
+        Self { order: order(&parent), parent, units: 1., bind: bones.iter().map(|b| b.inverse_bind.inverse()).collect(), kind, torso_driver: None }
+    }
     pub fn vf4(joints: &[kumite_vf4::data::Joint]) -> Self {
         let mut parent: Vec<_> = joints.iter().map(|j| j.parent).collect();
         // The exported skin hierarchy puts k_mune under the hips, but VF4's

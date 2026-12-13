@@ -2001,6 +2001,13 @@ impl Machine {
                 let spp = self.fx_sp(regs);
                 let o = self.ram.r32(a);
                 let s3 = self.ram.r32(b);
+                // Four-player effects can outlive their source object. Do not follow a stale
+                // address through a RAM mirror or dispatch the effect with work at address 0.
+                let Some((s4, bytes)) = fx_follow_layout(&self.ram, o, s3, self.ram.r32(spp)) else {
+                    self.set_result(regs, 0);
+                    self.fx_pop(regs, 4);
+                    return Some(q + 4);
+                };
                 let t = self.f_1248ac(0x19, FX_TASK, 0x100);
                 if t == 0 {
                     self.set_result(regs, 0);
@@ -2019,15 +2026,14 @@ impl Machine {
                 self.ram.w32(t + 0xe8, 1);
                 self.ram.w32(t + 0xec, t + 0xe8);
                 self.ram.w32(t + 0xf0, t + 0xe8);
-                let d = self.ram.r32(self.ram.r32(t + 0xd8) + 0x1c);
-                let mut s4 = self.ram.r32(d + 0x1c);
-                if s4 == 0 {
-                    s4 = self.ram.r32(d + 0xc);
-                }
-                let al = |v: u32| v.wrapping_add(0xf) & 0xffff_fff0;
-                let size = self.ram.r32(spp);
-                let bytes = al(s3.wrapping_mul(0x18)).wrapping_add(al(s3.wrapping_mul(size))).wrapping_add((s4 << 1).wrapping_mul(s3 << 4));
+                let al = |v: u32| (v + 0xf) & !0xf;
                 let e0 = self.f_123544(FX_POOL, bytes);
+                if e0 == 0 {
+                    self.f_124cf4(t);
+                    self.set_result(regs, 0);
+                    self.fx_pop(regs, 4);
+                    return Some(q + 4);
+                }
                 self.ram.w32(t + 0xe0, e0);
                 let bc = al(s3.wrapping_mul(0x18)).wrapping_add(e0);
                 self.ram.w32(t + 0xbc, bc);
@@ -3000,5 +3006,37 @@ impl Machine {
             }
             _ => return None,
         })
+    }
+}
+
+fn fx_follow_layout(ram: &Ram, object: u32, count: u32, size: u32) -> Option<(u32, u32)> {
+    let field = |base: u32, offset: u32| (base != 0 && base <= ram.bytes.len() as u32 - offset - 4).then(|| ram.r32(base + offset));
+    let set = field(object, 0x10)?;
+    let model = field(set, 0x1c)?;
+    let mut parts = field(model, 0x1c)?;
+    if parts == 0 {
+        parts = field(model, 0xc)?;
+    }
+    let aligned = |n: u32| Some(count.checked_mul(n)?.checked_add(15)? & !15);
+    let buffers = parts.checked_mul(32)?.checked_mul(count)?;
+    let bytes = aligned(0x18)?.checked_add(aligned(size)?)?.checked_add(buffers)?;
+    (bytes > 0 && bytes <= ram.bytes.len() as u32).then_some((parts, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn following_effect_needs_a_live_object_and_bounded_buffers() {
+        let mut ram = Ram::default();
+        ram.w32(0x210, 0x400);
+        ram.w32(0x41c, 0x600);
+        ram.w32(0x60c, 3);
+        assert_eq!(fx_follow_layout(&ram, 0x200, 1, 0x200), Some((3, 0x280)));
+        assert_eq!(fx_follow_layout(&ram, 0x0200_0200, 1, 0x200), None);
+        assert_eq!(fx_follow_layout(&ram, 0x200, u32::MAX, 0x200), None);
+        ram.w32(0x61c, 0x0400_0400);
+        assert_eq!(fx_follow_layout(&ram, 0x200, 1, 0x200), None);
     }
 }

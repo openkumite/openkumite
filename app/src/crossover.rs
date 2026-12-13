@@ -1,4 +1,5 @@
 //! Native command-line experiment. Does not select a main game or write records.
+mod br3;
 use super::*;
 use anyhow::{bail, ensure};
 use glam::Vec3;
@@ -101,7 +102,8 @@ impl Doa2Body {
 struct Runtime {
     app: Box<App>,
     game: Match,
-    vf: vf4front::SoloBody,
+    vf: Option<vf4front::SoloBody>,
+    br3: Option<br3::Body>,
     doa2: Option<Doa2Body>,
     vf_stage: Option<vf4front::Arena>,
     ttt: SkinnedModel,
@@ -140,7 +142,9 @@ impl Runtime {
         let ttt_root = root.join("packs/ttt/assets");
         let vf4_root = root.join("packs/vf4/assets");
         let t4_root = root.join("packs/t4/assets");
-        let requested = arg(args, "--stage").unwrap_or_else(|| "t4:statue".into());
+        let opponent = arg(args, "--opponent").unwrap_or_else(|| "vf4:AKI".into());
+        let br3_choice = opponent.strip_prefix("br3:");
+        let requested = arg(args, "--stage").unwrap_or_else(|| if br3_choice.is_some() { "ttt:yoshimitsu-a".into() } else { "t4:statue".into() });
         let player = arg(args, "--player").unwrap_or_else(|| "ttt:paul".into());
         let t4_player = player.starts_with("t4:");
         for (name, p) in [("TTT", &ttt_root), ("VF4", &vf4_root)] {
@@ -156,7 +160,6 @@ impl Runtime {
         save::set_read_only();
         let app_args = vec!["openkumite".into(), "--mute".into()];
         let mut app = new_app(ttt_root.clone(), app_args)?.context("could not initialize crossover assets")?;
-        let opponent = arg(args, "--opponent").unwrap_or_else(|| "vf4:AKI".into());
         let name = player.strip_prefix("ttt:").or_else(|| player.strip_prefix("t4:")).context("crossover P1 must be ttt:NAME or t4:NAME")?;
         // `t4:NAME`: Tekken 4's own fighter, played and drawn from its pack; Tag's namesake only sizes him (a fighter
         // Tag has not keeps Tekken 4's size, Tag's first fighter then holding the Tag seat his replaces, unseen)
@@ -188,12 +191,12 @@ impl Runtime {
             }
             None => None,
         };
-        let vf_name = match &doa2 {
-            Some(_) => manifest["fighters"].as_array().and_then(|f| f.first()).and_then(|f| f["dir"].as_str()).context("VF4 pack has no fighters")?.to_string(),
-            None => opponent.strip_prefix("vf4:").context("crossover P2 must be vf4:CODE (for example vf4:AKI) or doa2:NAME")?.to_uppercase(),
+        let vf_name = match doa2.is_some() || br3_choice.is_some() {
+            true => manifest["fighters"].as_array().and_then(|f| f.first()).and_then(|f| f["dir"].as_str()).context("VF4 pack has no fighters")?.to_string(),
+            false => opponent.strip_prefix("vf4:").context("crossover P2 must be vf4:CODE, doa2:NAME or br3:NAME")?.to_uppercase(),
         };
         let vf_display = manifest["fighters"].as_array().into_iter().flatten().find(|f| f["dir"] == vf_name).and_then(|f| f["name"].as_str()).unwrap_or(&vf_name).to_uppercase();
-        let names = [t4_fighter.as_ref().map_or(&fighter.name, |f| &f.1).to_uppercase(), doa2.as_ref().map_or(vf_display, |d| d.0 .3.to_string())];
+        let mut names = [t4_fighter.as_ref().map_or(&fighter.name, |f| &f.1).to_uppercase(), doa2.as_ref().map_or(vf_display, |d| d.0 .3.to_string())];
         renderer.set_settings(kumite_render::RenderSettings { smooth_textures: true, ..Default::default() });
         let (mut game, scene, vf_stage, mut track, title) = if let Some(name) = requested.strip_prefix("vf4:") {
             let record = manifest["stages"]
@@ -263,6 +266,14 @@ impl Runtime {
             }
             ensure!(game.walls.as_ref().is_none_or(|w| !w.blocked(*p * 1000.0)), "spawn lies outside the T4 walk grid: {p:?}");
         }
+        let br3 = if let Some(choice) = br3_choice {
+            let (body, fighter) = br3::Body::load(&renderer, &root.join("packs/br3"), choice)?;
+            names[1].clone_from(&body.name);
+            game.br3 = Some(fighter);
+            Some(body)
+        } else {
+            None
+        };
         let doa2 = match doa2 {
             Some(((fighter, prefix, chr, _), nn, doa2_root)) => {
                 let folder = format!("{prefix}{nn:02}");
@@ -307,7 +318,7 @@ impl Runtime {
             game.start_intros();
         }
         let ttt = skinned_character(&renderer, game.t4.as_ref().map_or(&game.tekken.bodies[0].character, |t| &*t.characters[0]), if t4_player { usize::MAX } else { model }, t4_player);
-        let vf = vf4front::SoloBody::load(&renderer, &game.setup)?;
+        let vf = if br3.is_none() && doa2.is_none() { Some(vf4front::SoloBody::load(&renderer, &game.setup)?) } else { None };
         let ui = debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), None);
         let hud_root = if let Some(p) = arg(args, "--hud-assets") {
             PathBuf::from(p)
@@ -364,12 +375,17 @@ impl Runtime {
         }
         app.scene = scene;
         log::info!("crossover-v1: {} vs {} on {title}; spawn {:?}", names[0], names[1], game.spawn);
-        let se = serde_json::from_slice(&std::fs::read(vf4_root.join("audio/se.json"))?)?;
-        let sound_ids = serde_json::from_slice(&std::fs::read(vf4_root.join("gameplay/sounds.json"))?)?;
+        let (se, sound_ids) = if br3.is_some() && !vf4_root.join("audio/se.json").is_file() {
+            (Default::default(), Default::default())
+        } else {
+            let table = |name: &str| std::fs::read(vf4_root.join(name)).with_context(|| format!("missing VF4 {name}, reconvert the VF4 pack"));
+            (serde_json::from_slice(&table("audio/se.json")?)?, serde_json::from_slice(&table("gameplay/sounds.json")?)?)
+        };
         Ok(Self {
             app,
             game,
             vf,
+            br3,
             doa2,
             vf_stage,
             ttt,
@@ -431,12 +447,13 @@ impl Runtime {
         self.preparation_frames += u64::from(phase == CrossPhase::Ready);
         let vf_was = (self.game.views[1].air, self.game.views[1].down);
         self.game.step(pads);
-        match (&mut self.doa2, &self.game.doa2) {
-            (Some(body), Some(x)) => body.step(x),
-            _ => self.vf.step(&self.game.setup, &self.game.virtua, self.game.pose_override[1].as_deref()),
+        if let (Some(body), Some(x)) = (&mut self.doa2, &self.game.doa2) {
+            body.step(x);
+        } else if let Some(vf) = &mut self.vf {
+            vf.step(&self.game.setup, &self.game.virtua, self.game.pose_override[1].as_deref());
         }
         // (no TTT landing dust for a DOA2 fighter: its sprites show as grey panels around her on the floor)
-        let vf_landed = self.game.doa2.is_none() && ((vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down));
+        let vf_landed = self.game.br3.is_none() && self.game.doa2.is_none() && ((vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down));
         self.hud.crossover_step(&self.game);
         self.effects(vf_landed);
         self.sounds(phase, before);
@@ -507,7 +524,7 @@ impl Runtime {
         }
         let m = &g.virtua.f[0].mot;
         let from = if m.name == before.0 { before.1 } else { -1.0 };
-        if let Some(info) = g.setup.info(0, &m.name).filter(|_| g.doa2.is_none()) {
+        if let Some(info) = g.setup.info(0, &m.name).filter(|_| g.br3.is_none() && g.doa2.is_none()) {
             for e in info.timeline.iter().filter(|e| e.kind == "sound2" && e.frame as f32 > from && e.frame as f32 <= m.f) {
                 if let Some(voice) = vf4front::character_voice(&self.vf_root, &self.sound_ids, &self.se, g.setup.fighters[0].char_id, 1, e.id) {
                     audio.sound(&voice);
@@ -644,7 +661,7 @@ impl Runtime {
                 cam.eye = eye;
                 cam.target = target;
                 cam.fov_y = fov;
-            } else if game.doa2.is_some() {
+            } else if game.br3.is_some() || game.doa2.is_some() {
                 // a DOA2 entrance: a front view of the fighter as her motion turns her (the game's own camera is not
                 // crossed), head to feet
                 let at = pair[1] + Vec3::Y * 0.9;
@@ -712,12 +729,16 @@ impl Runtime {
         if celebrating != Some(1) {
             models.push(&self.ttt);
         }
-        let vf_models = match (&self.doa2, &game.doa2) {
-            (Some(body), Some(x)) => body.draw(r, x, game.pose_override[1].as_deref(), cam.light.as_ref()),
-            _ => self.vf.draw(r, &game.setup, &game.virtua, game.pose_override[1].as_deref())?,
+        let paired = game.pose_override[1].as_deref();
+        let opponent = if let (Some(body), Some(f)) = (&self.br3, &game.br3) {
+            body.draw(r, f, paired)
+        } else if let (Some(body), Some(x)) = (&self.doa2, &game.doa2) {
+            body.draw(r, x, paired, cam.light.as_ref())
+        } else {
+            self.vf.as_ref().context("missing opponent body")?.draw(r, &game.setup, &game.virtua, paired)?
         };
         if celebrating != Some(0) || game.result_paired() {
-            models.extend(vf_models);
+            models.extend(opponent);
         }
         if let Some(scene) = &scene {
             models.extend(scene.people.iter().filter(|p| p.walker.now().is_some() && !p.hidden.get()).filter_map(|p| p.body().map(|b| &b.2)));
@@ -761,7 +782,7 @@ impl Runtime {
 
     fn report(&self, args: &[String]) -> Result<()> {
         let g = &self.game;
-        let report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":self.sparring.decisions(),"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))]});
+        let report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":self.sparring.decisions(),"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),if let Some(b)=&g.br3 {format!("br3_{}{:03}",if b.beast(){"beast_"}else{""},b.motion())} else {g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))}]});
         log::info!("crossover result: {report}");
         if let Some(p) = arg(args, "--report") {
             std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;
@@ -775,7 +796,7 @@ fn vf_script(s: &str) -> Result<Vec<Buttons>> {
     for token in s.split(',').filter(|s| !s.is_empty()) {
         let (keys, n) = token.split_once('*').unwrap_or((token, "1"));
         let n = n.parse::<usize>()?;
-        ensure!(n <= 36000 && out.len() + n <= 216000, "VF4 script too long");
+        ensure!(n <= 36000 && out.len() + n <= 216000, "P2 script too long");
         let mut p = Buttons::default();
         for key in keys.split('+') {
             match key {
@@ -787,7 +808,7 @@ fn vf_script(s: &str) -> Result<Vec<Buttons>> {
                 "g" => p.g = true,
                 "p" => p.p = true,
                 "k" => p.k = true,
-                _ => bail!("unknown VF4 script input {key}"),
+                _ => bail!("unknown P2 script input {key}"),
             }
         }
         out.extend(std::iter::repeat_n(p, n));

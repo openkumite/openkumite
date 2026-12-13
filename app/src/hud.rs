@@ -463,8 +463,17 @@ impl Hud {
                 art.sprite(&painter, &v, &["exe"], &t, d.gem_size[0], d.gem_size[1], d.gem_x[i] + d.gem_step[i] * k as f32, d.gem_y, Color32::WHITE);
             }
         }
+        if let Some(b) = &game.br3 {
+            let color = if b.beast() { Color32::from_rgb(255, 176, 50) } else { Color32::from_rgb(94, 222, 248) };
+            painter.rect_filled(v.rect(271., 90., 86., 6.), 1., Color32::from_black_alpha(185));
+            let width = 84. * b.meter();
+            painter.rect_filled(v.rect(356. - width, 91., width, 4.), 0., color);
+        }
         timer(d, &painter, &v, art, game.clock);
-        crate::debug::mark_under(&painter);
+        // VF4 stages can place foreground geometry in front of the camera.
+        if !game.vf4_walls {
+            crate::debug::mark_under(&painter);
+        }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
         if paused {
             art.text(&painter, &v, 1, 0, 154.0, 220.0, "PAUSE", Color32::WHITE);

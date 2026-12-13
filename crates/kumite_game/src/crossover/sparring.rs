@@ -49,6 +49,16 @@ pub const PAUL: &[Technique] = &[
     Technique { command: "1,2", steps: &[(5, 0, 4), (5, 1, 1), (5, 0, 9), (5, 2, 1)] },
 ];
 
+const BR3: &[Technique] = &[
+    Technique { command: "P", steps: &[(5, 0, 2), (5, 1, 2)] },
+    Technique { command: "K", steps: &[(5, 0, 2), (5, 2, 2)] },
+    Technique { command: "2K", steps: &[(2, 0, 2), (2, 2, 2)] },
+    Technique { command: "6K", steps: &[(6, 0, 2), (6, 2, 2)] },
+    Technique { command: "6P", steps: &[(6, 0, 2), (6, 1, 2)] },
+    Technique { command: "2P", steps: &[(2, 0, 2), (2, 1, 2)] },
+    Technique { command: "P+K", steps: &[(5, 0, 2), (5, 3, 2)] },
+];
+
 pub const AKIRA: &[Technique] = &[
     Technique { command: "214P", steps: &[(5, 0, 4), (2, 0, 2), (1, 0, 2), (4, 0, 2), (4, 1, 3)] },
     Technique { command: "46P", steps: &[(5, 0, 4), (4, 0, 2), (6, 0, 2), (6, 1, 3)] },
@@ -388,6 +398,7 @@ impl Sparring {
                 }
             },
             match game.setup.fighters[0].dir.as_str() {
+                _ if game.br3.is_some() => BR3,
                 _ if game.doa2.is_some() => KASUMI,
                 "AKI" => AKIRA,
                 "JAK" => JACKY,
@@ -427,6 +438,8 @@ impl Sparring {
             let struck = game.hits.iter().any(|h| h.attacker == 1 - k);
             let stunned = if k == 0 {
                 game.t4.as_ref().map_or_else(|| game.tekken.fight.fighters[0].stun_timer > 0, |t| t.fight.p[0].struck_now())
+            } else if let Some(b) = &game.br3 {
+                b.stunned()
             } else if let Some(x) = &game.doa2 {
                 // DOA2 hit / thrown / down / rising (states 8..0xD; 7 is its held guard)
                 (8..=0xD).contains(&x.f.sides[0].state)
@@ -467,6 +480,8 @@ impl Sparring {
             d.previous = seen;
             let ready = if k == 0 {
                 game.t4.as_ref().map_or_else(|| game.tekken.fight.fighters[0].current_move(&game.tekken.fight.data).damage == 0, |t| t.fight.p[0].crossover_ready(&t.lists[0]))
+            } else if let Some(b) = &game.br3 {
+                b.free()
             } else if let Some(x) = &game.doa2 {
                 // neutral or stepping (states 0 / 1)
                 x.f.sides[0].state <= 1

@@ -404,6 +404,9 @@ impl Machine {
         let bone = self.f_16e40c(s4, self.ram.ri16(s1 + 0xc) as i32 as u32);
         let parts = self.ram.r32(self.ram.r32(self.ram.r32(self.ram.r32(s3 + 0x1c) + 0x10) + 0x1c) + 0x2c);
         self.ram.w32(s3 + 0xc, parts);
+        // This is fresh task storage, but the pool reuses bytes from freed objects.
+        // Initialize the embedded shape group's link before its first insertion.
+        self.ram.w32(s3 + 0x34, 0);
         self.f_1260b0(s3 + 0x30, 0x001f_50a8);
         self.f_126100(s3 + 0x30, 0x001f_50a8);
         self.ram.w32(s3 + 0x60, 0x2004);
@@ -723,6 +726,9 @@ impl Machine {
         self.ram.w32(s2 + 0x1c, a1);
         let parts = self.ram.r32(self.ram.r32(self.ram.r32(a1 + 0x10) + 0x1c) + 0x2c);
         self.ram.w32(s2 + 0xc, parts);
+        // This is fresh task storage, but the pool reuses bytes from freed objects.
+        // Initialize the embedded shape group's link before its first insertion.
+        self.ram.w32(s2 + 0x34, 0);
         self.f_1260b0(s2 + 0x30, 0x001f_50a8);
         self.f_126100(s2 + 0x30, 0x001f_50a8);
         self.ram.w32(s2 + 0x60, 0x2004);

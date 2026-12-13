@@ -16,7 +16,9 @@ impl Match {
         self.phase_frame = 0;
         self.intro_seat = seat;
         let position = (self.spawn[0] + self.spawn[1]) * 0.5;
-        self.intro_frames = if let (1, Some(d)) = (seat, &mut self.doa2) {
+        self.intro_frames = if let (1, Some(b)) = (seat, &mut self.br3) {
+            b.entrance(position, self.screen_right.cross(Vec3::Y))
+        } else if let (1, Some(d)) = (seat, &mut self.doa2) {
             d.intro(position, -self.screen_right.cross(Vec3::Y)).clamp(1, 900)
         } else if seat == 1 {
             self.virtua.crossover_intro(&self.setup, position, 0).clamp(1, 900)
@@ -76,7 +78,9 @@ impl Match {
         } else {
             self.tekken.crossover_step(Pad::default(), &self.views[1]);
         }
-        if let Some(d) = &mut self.doa2 {
+        if let Some(b) = &mut self.br3 {
+            b.pose_step();
+        } else if let Some(d) = &mut self.doa2 {
             d.pose_step(&self.views[0]);
         } else {
             self.virtua.crossover_pose_step(&self.setup);
@@ -95,7 +99,9 @@ impl Match {
             t.sounds.clear();
         }
         let finished = if self.intro_seat == 1 {
-            if let Some(d) = &mut self.doa2 {
+            if let Some(b) = &mut self.br3 {
+                b.pose_step();
+            } else if let Some(d) = &mut self.doa2 {
                 let mut target = self.views[0].clone();
                 target.position = self.views[1].position + Vec3::Z * 2.0;
                 d.pose_step(&target);

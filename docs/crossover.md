@@ -1,16 +1,17 @@
-# Experimental Tekken × VF4 (× DOA2) crossover
+# Experimental desktop crossover
 
-The native desktop command line can load a Tekken Tag Tournament or Tekken 4 fighter and a
-Virtua Fighter 4 Evolution fighter on a converted TTT, Tekken 4, or VF4 arena. Tested pairs
-include Paul versus Akira on Statue and Jin versus Jacky on Aquarium. This is OpenKumite's Rust gameplay code;
-no emulator or guest executable runs in the match.
+Play offline with one Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,
+Dead or Alive 2 or Bloody Roar 3 opponent. The fighters share one arena and one round clock.
+Share a keyboard or hand either side to the CPU.
 
 The converted asset root needs TTT and VF4. The T4 pack is needed for a T4 fighter or arena:
 
 ```
 ROOT/packs/ttt/assets/
 ROOT/packs/vf4/assets/
-ROOT/packs/t4/assets/
+ROOT/packs/t4/assets/       (for T4)
+ROOT/packs/doa2/assets/     (for DOA2)
+ROOT/packs/br3/             (for BR3, with manifest.json and models/)
 ```
 
 The HUD uses converted Tekken 3 artwork: the TTT pack's `assets/t3/` extras,
@@ -20,6 +21,46 @@ for your own discs. T4 voice fixes require converter pack format 13 (or the
 converter’s `refresh_voices` example for an existing pack). VF4 entrance cameras require
 VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refresh
 `assets/gameplay/cameras.json`).
+
+## Bakuryu against Yoshimitsu
+
+Convert your BR3 disc through **Game data** in OpenKumite. The US and European editions use the same
+pack directory. Keep the TTT, VF4 and HUD data described above in the same asset root.
+This example gives the CPU Yoshimitsu and puts you on the right as Bakuryu.
+
+```sh
+cargo run --release -p openkumite -- \
+  --assets ROOT --mode crossover \
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage ttt:yoshimitsu-a --ai 1
+```
+
+| Bakuryu on player 2 | Keyboard |
+| --- | --- |
+| Walk toward or away from the opponent | Left or Right |
+| Step sideways | Up |
+| Guard standing or crouched | J or Down + J |
+| Punch or kick | K or L |
+| Advancing punch or kick | Toward + K or L |
+| Crouching punch or low kick | Down + K or L |
+| Transform when the blue bar is full | K + L together |
+
+Beast form increases damage by 25%. The orange bar drains over ten seconds of action.
+After returning to human form, the blue bar refills in ten seconds. Space pauses, Enter starts
+a rematch and Escape exits. Omit `--ai 1` to play locally against a second person or use
+`--ai 2` to control Yoshimitsu. For an exhibition, use `--ai 1,2`.
+
+Choose any of the 14 BR3 fighters by name or three-letter pack code. For example,
+`--opponent br3:BAK:2` uses Bakuryu's second costume. Costumes are numbered 1 to 3.
+A P2 script uses `p` for punch, `k` for kick, `g` for guard and `p+k` for transformation.
+
+The BR3 adapter samples the converted human and beast animations at 60 Hz. Its six basic attacks
+use the moving wrists and ankles for contact, with the active frames measured from each clip.
+Crossover sets damage, stun and Beast timing. Tekken can throw a BR3 opponent and the pose
+uses that fighter's own skeleton. BR3 throws, full command strings, character voice scripts
+and Beast Drives remain outside this mode. Launch Bloody Roar 3 from the main menu for its
+original game rules.
+
+## Paul against Akira
 
 ```
 cargo run --release -p openkumite -- \
