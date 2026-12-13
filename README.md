@@ -269,7 +269,8 @@ The page takes the game data from the first of:
 1. the conversion the browser keeps: on the page's setup, choose each game's files (Tekken 3's disc image tracks,
    and optionally Tekken 2's, and the Half-Life folder) and the page converts them in a worker (`web/convert_worker.js`
    running `crates/kumite_convert_web`), into the browser's storage (OPFS): the Tekken 3 pack as `assets.pack` and
-   `assets.idx`, the Tekken 2 and Counter-Strike packs as `t2.*` and `cs.*`, and the packs installed as `extras.*`,
+   `assets.idx`, the Tekken 2 and Counter-Strike packs as `t2.*` and `cs.*`, Tekken Tag Tournament's, Tekken 4's (played with Tekken Tag's)
+   and VF4's as `ttt.*`, `t4.*` and `vf4.*`, and the packs installed as `extras.*`,
    read over the Tekken 3 pack. A folder kumite_converter wrote can still be dropped on the page (or picked with
    **Choose folder…**) and is copied in as the Tekken 3 pack. The **Game data** button over the game shows the size and
    whether the browser protects it from clean-ups, converts games, and replaces or removes the data.
