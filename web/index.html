@@ -626,10 +626,16 @@
     if (beast()) {
       const ps2 = mainGame() === 'br3';
       const base = await pack(ps2 ? 'br3' : 'br2');
-      if (!base?.files.has('manifest.json') || !base.files.has(ps2 ? 'game/SLUS_202.12' : 'engine/tables.okt')) return null;
-      if (ps2 && !base.files.has('game/image00/ISSHIKI/TITLE/TITLE.SEQ')) return null;
-      // The two PS1 modes read the same packs, with BR1 files mounted under br1/.
-      if (!ps2) {
+      if (!base?.files.has('manifest.json')) return null;
+      if (ps2) {
+        let manifest;
+        try { manifest = JSON.parse(await base.files.get('manifest.json').text()); } catch { return null; }
+        const boot = manifest?.game === 'Bloody Roar 3 (Europe) SLES-50203' ? 'game/SLES_502.03'
+          : manifest?.game === 'Bloody Roar 3 (USA) SLUS-20212' ? 'game/SLUS_202.12' : null;
+        if (!boot || manifest.format !== 2 || !base.files.has(boot) || !base.files.has('game/image00/ISSHIKI/TITLE/TITLE.SEQ')) return null;
+      } else {
+        // The two PS1 modes read the same packs, with BR1 files mounted under br1/.
+        if (!base.files.has('engine/tables.okt')) return null;
         const extra = await pack('br1');
         if (extra?.files.has('manifest.json') && extra.files.has('engine/tables.okt')) {
           for (const [p, file] of extra.files) base.files.set('br1/' + p, file);

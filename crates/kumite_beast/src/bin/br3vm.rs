@@ -48,7 +48,7 @@ mod desktop {
         };
         let script = args.get(2).cloned().unwrap_or_else(|| "isshiki/title/title".into());
         let frames: u32 = args.get(3).and_then(|f| f.parse().ok()).unwrap_or(300);
-        let program = std::fs::read(dir.join("game/SLUS_202.12")).unwrap_or_else(|e| {
+        let program = kumite_beast::assets::br3::read_program(&dir).unwrap_or_else(|e| {
             eprintln!("{}: {e}", dir.display());
             std::process::exit(1)
         });

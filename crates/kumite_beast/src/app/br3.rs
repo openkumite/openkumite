@@ -360,7 +360,7 @@ impl Br3App {
 
     fn start_game(&mut self) {
         let dir = self.cfg.data_dir.clone();
-        let program = kumite_fs::read(&dir.join("game/SLUS_202.12"));
+        let program = kumite_fs::read(&dir.join(self.cfg.data.program));
         match program.map_err(|e| e.to_string()).and_then(|p| Machine::new(&p, Box::new(Install(dir)))) {
             Ok(mut m) if kumite_fs::exists(&self.cfg.data_dir.join("game/image00/ISSHIKI/TITLE/TITLE.SEQ")) => {
                 // the CPU players unpredictable as against a person at a PS2 (`fight::br3::cpu`): a new seed every

@@ -13,6 +13,18 @@ use serde::Deserialize;
 pub const BR3_DIR: &str = crate::platform::game_data::BR3_DIR;
 /// `manifest.json` `game` of this data.
 pub const GAME: &str = "Bloody Roar 3 (USA) SLUS-20212";
+pub const GAME_EU: &str = "Bloody Roar 3 (Europe) SLES-50203";
+const TITLE: &str = "game/image00/ISSHIKI/TITLE/TITLE.SEQ";
+
+// A manifest may select an edition, never a path on the host.
+fn program_path(game: &str) -> Option<&'static str> {
+    match game {
+        GAME => Some("game/SLUS_202.12"),
+        GAME_EU => Some("game/SLES_502.03"),
+        _ => None,
+    }
+}
+
 /// The data formats this build reads (`manifest.json` `format`).
 pub const FORMAT_MIN: u32 = 1;
 pub const FORMAT_MAX: u32 = 2;
@@ -122,6 +134,7 @@ struct Raw {
 /// What the install holds.
 #[derive(Clone, Debug)]
 pub struct Br3Data {
+    pub program: &'static str,
     pub source: String,
     pub fighters: Vec<Fighter>,
     pub stages: Vec<Stage>,
@@ -134,7 +147,7 @@ pub fn is_br3_manifest(m: &[u8]) -> bool {
     struct G {
         game: String,
     }
-    serde_json::from_slice::<G>(m).is_ok_and(|g| g.game == GAME)
+    serde_json::from_slice::<G>(m).is_ok_and(|g| program_path(&g.game).is_some())
 }
 
 /// The quick check: the manifest is this data's, of a format this build reads, with fighters and stages, and every
@@ -145,9 +158,9 @@ pub fn quick_check(manifest: Option<&[u8]>, size: &dyn Fn(&str) -> Option<u64>) 
         Ok(r) => r,
         Err(e) => return (Br3Verdict::Broken(format!("its manifest.json: {e}")), None),
     };
-    if raw.game != GAME {
+    let Some(program) = program_path(&raw.game) else {
         return (Br3Verdict::Broken(format!("its manifest.json is of {}", raw.game)), None);
-    }
+    };
     if raw.format < FORMAT_MIN {
         return (Br3Verdict::Broken(format!("made by an older converter (format {}): convert it again", raw.format)), None);
     }
@@ -156,6 +169,13 @@ pub fn quick_check(manifest: Option<&[u8]>, size: &dyn Fn(&str) -> Option<u64>) 
     }
     if raw.fighters.is_empty() || raw.stages.is_empty() {
         return (Br3Verdict::Broken("no fighters or no stages".into()), None);
+    }
+    if raw.format >= 2 {
+        for path in [program, TITLE] {
+            if raw.files.get(path).is_none_or(|file| file.size == 0) {
+                return (Br3Verdict::Broken(format!("{path} missing from manifest")), None);
+            }
+        }
     }
     for (path, f) in &raw.files {
         if !safe_path(path) {
@@ -172,7 +192,7 @@ pub fn quick_check(manifest: Option<&[u8]>, size: &dyn Fn(&str) -> Option<u64>) 
             return (Br3Verdict::Broken(format!("{p} is not listed")), None);
         }
     }
-    (Br3Verdict::Ok, Some(Br3Data { source: raw.source, fighters: raw.fighters, stages: raw.stages, music: raw.music }))
+    (Br3Verdict::Ok, Some(Br3Data { program, source: raw.source, fighters: raw.fighters, stages: raw.stages, music: raw.music }))
 }
 
 /// `quick_check` of the install folder `dir`.
@@ -184,6 +204,14 @@ pub fn check_dir(dir: &std::path::Path) -> (Br3Verdict, Option<Br3Data>) {
     };
     let size = |p: &str| std::fs::metadata(dir.join(p)).ok().filter(|m| m.is_file()).map(|m| m.len());
     quick_check(manifest.as_deref(), &size)
+}
+
+/// Read the program selected by a checked install for the desktop demo and VM tools.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_program(dir: &std::path::Path) -> Result<Vec<u8>, String> {
+    let (verdict, data) = check_dir(dir);
+    let data = data.ok_or_else(|| verdict.note())?;
+    std::fs::read(dir.join(data.program)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -199,6 +227,23 @@ mod tests {
             "files": {"models/CHR/ALI/0000.glb": {"size": size, "crc32": 1}},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn program_must_match_the_manifest_region() {
+        for (game, expected, other) in [(GAME, "game/SLUS_202.12", "game/SLES_502.03"), (GAME_EU, "game/SLES_502.03", "game/SLUS_202.12")] {
+            let mut m: serde_json::Value = serde_json::from_slice(&manifest(2, 10)).unwrap();
+            m["game"] = game.into();
+            m["files"][TITLE] = serde_json::json!({"size":10});
+            m["files"][other] = serde_json::json!({"size":10});
+            let check = |m: &serde_json::Value| quick_check(Some(&serde_json::to_vec(m).unwrap()), &|_| Some(10)).1;
+            assert!(check(&m).is_none());
+            m["files"].as_object_mut().unwrap().remove(other);
+            m["files"][expected] = serde_json::json!({"size":10});
+            assert_eq!(check(&m).unwrap().program, expected);
+            m["files"].as_object_mut().unwrap().remove(TITLE);
+            assert!(check(&m).is_none());
+        }
     }
 
     #[test]

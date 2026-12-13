@@ -3,7 +3,7 @@
 //! - the memory card's screen 0x16c2c4 (kind 5 at the start: the card job 5 the scripts' job task runs, its
 //!   messages; kind 6 after a mode's end: the save when the records changed (0x12d194) and AUTO SAVE is on);
 //! - the legal text screen 0x16c568 (kind 0: the copyright lines in the system font, 0x168 frames);
-//! - the movies (ACT, HUDSONCI, BR through 0x1c9d8c, `movie`), the opening's mark 0x12b7a8;
+//! - the movies (ACT, HUDSONCI or VIRGIN, BR through 0x1c9d8c, `movie`), the opening's mark 0x12b7a8;
 //! - the title.
 //!
 //! Each screen is its loop's states as the program has them: 0 its set up, 1 its frame, 0xf0 / 0xf1 its end once the
@@ -25,8 +25,9 @@ const LINE: u32 = 0x01ed_fa10;
 const LEGAL_LINES: [u32; 8] = [0x0020_2c60, 0x0020_2c90, 0x0020_2cc0, 0x0020_2cf0, 0x0020_2d20, 0x0020_2cf0, 0x0020_2d50, 0x0020_2d80];
 const LEGAL_LINES_1: [u32; 4] = [0x0020_2db0, 0x0020_2de0, 0x0020_2e10, 0x0020_2e38];
 /// The movies' paths (the program's strings) and their skip checks.
-const ACT: u32 = 0x0020_7018;
+const FIRST_LOGO: u32 = 0x0020_7018;
 const HUDSONCI: u32 = 0x0020_7030;
+const VIRGIN: u32 = 0x0020_7038;
 const BR: u32 = 0x0020_7050;
 
 /// A step of the main loop.
@@ -57,11 +58,14 @@ pub struct BootScreen {
 impl Machine {
     /// The game's start: the card's check, the logos, the legal text, the opening, the title.
     pub(crate) fn boot_steps_start(&mut self) {
+        // The European main loop plays Hudson first, then the skippable Virgin logo and
+        // the second set of legal lines. Its first movie path occupies the US ACT slot.
+        let (second_logo, legal) = if self.ram.europe { (BootStep::Movie(VIRGIN, 1), 1) } else { (BootStep::Movie(HUDSONCI, 3), 0) };
         self.boot_run(&[
             BootStep::Card(5),
-            BootStep::Movie(ACT, 3),
-            BootStep::Movie(HUDSONCI, 3),
-            BootStep::Legal(0),
+            BootStep::Movie(FIRST_LOGO, 3),
+            second_logo,
+            BootStep::Legal(legal),
             BootStep::Opening,
             BootStep::Movie(BR, 1),
             BootStep::Title,

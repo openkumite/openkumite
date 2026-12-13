@@ -29,14 +29,14 @@ impl GameFiles for Install {
 /// The BR3 install, None to skip.
 fn install() -> Option<PathBuf> {
     let dir = std::env::var_os("BR3_EXPORT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../okb3_export"));
-    dir.join("game/SLUS_202.12").is_file().then_some(dir)
+    dir.join("manifest.json").is_file().then_some(dir)
 }
 
 /// The demo `name` played to its end: the run and the program's functions it called that are not ported.
 fn play(dir: &Path, name: &str) -> (DemoRun, Vec<u32>) {
     let text = std::fs::read_to_string(Path::new("tests/br3").join(name)).expect("the demo");
     let demo = Demo::parse(&text).expect("a valid demo");
-    let program = std::fs::read(dir.join("game/SLUS_202.12")).expect("the program");
+    let program = kumite_beast::assets::br3::read_program(dir).expect("the program");
     let mut m = Machine::new(&program, Box::new(Install(dir.to_path_buf()))).expect("the machine");
     let mut run = DemoRun::start(demo, &mut m);
     while run.running() {

@@ -96,7 +96,7 @@ fn checked_manifest(p: Part, path: &Path) -> Option<Value> {
     match p {
         Part::Br1 if !kumite_beast::assets::manifest::check_dir_br1(path).usable() => None,
         Part::Br2 if !kumite_beast::assets::manifest::check_dir(path).usable() => None,
-        Part::Br3 if !path.join("game/SLUS_202.12").is_file() || !path.join("game/image00/ISSHIKI/TITLE/TITLE.SEQ").is_file() || !kumite_beast::assets::br3::check_dir(path).0.usable() => None,
+        Part::Br3 if !kumite_beast::assets::br3::check_dir(path).0.usable() => None,
         _ => Some(manifest),
     }
 }
@@ -438,7 +438,7 @@ mod tests {
         let result = run(&root, &Job::Convert(Part::Br3, path.clone().unwrap_or(bad), vec![]), &|_| {}, &AtomicBool::new(false));
         let err = result.unwrap_err();
         if path.is_some() {
-            assert!(err.to_string().contains("SLUS-20212"), "{err}");
+            assert!(err.to_string().contains("SLUS-20212") && err.to_string().contains("SLES-50203"), "{err}");
         }
         assert_eq!(std::fs::read(original).unwrap(), b"previous");
         assert!(!dest.with_extension("part").exists());

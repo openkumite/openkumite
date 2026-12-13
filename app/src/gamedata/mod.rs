@@ -249,7 +249,7 @@ fn part_about(p: Part) -> &'static str {
         Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
         Part::Br1 => "PlayStation, USA (SCUS-94199). Four fighters and eleven stages. Also requires Bloody Roar 2.",
         Part::Br2 => "PlayStation, USA (SCUS-94424). Optional fighters and stages from Bloody Roar if installed.",
-        Part::Br3 => "PlayStation 2, USA (SLUS-20212). Includes local multiplayer.",
+        Part::Br3 => "PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203). Local multiplayer.",
         Part::Doa2 => "PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026). A game of its own: needed only as the main game; on the desktop.",
     }
 }

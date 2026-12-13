@@ -4,15 +4,16 @@
 //!
 //! State: the whole of it (a snapshot of the RAM is the game's state)
 
-use super::ram_map::{DATA_SECTIONS, RAM_SIZE};
+use super::ram_map::{DATA_SECTIONS, LIT4, PAL_CRC32, PAL_DATA_POINTERS, PAL_DELTA, PAL_FLOAT_TAIL, PAL_STRING_BLOCK, RAM_SIZE};
 
 pub struct Ram {
     pub bytes: Vec<u8>,
+    pub(super) europe: bool,
 }
 
 impl Default for Ram {
     fn default() -> Self {
-        Ram { bytes: vec![0; RAM_SIZE] }
+        Ram { bytes: vec![0; RAM_SIZE], europe: false }
     }
 }
 
@@ -48,12 +49,16 @@ impl Ram {
         }
         let shoff = u32_at(0x20).ok_or("short ELF")? as usize;
         let shnum = u16_at(0x30).ok_or("short ELF")? as usize;
+        // Only apply the regional fixups to the verified European revision.
+        self.europe = crate::base::hash::crc32(elf) == PAL_CRC32;
         for &(addr, size) in &DATA_SECTIONS {
+            let source = if self.europe { addr - PAL_DELTA } else { addr };
+            let size = if self.europe && addr == LIT4 { size - 4 } else { size };
             let mut found = false;
             for i in 0..shnum {
                 let h = shoff + 40 * i;
                 let (sa, so, ss) = (u32_at(h + 12).ok_or("short ELF")?, u32_at(h + 16).ok_or("short ELF")? as usize, u32_at(h + 20).ok_or("short ELF")?);
-                if sa == addr && ss == size {
+                if sa == source && ss == size {
                     let src = elf.get(so..so + ss as usize).ok_or("a section past the file")?;
                     self.bytes[at(addr)..at(addr) + src.len()].copy_from_slice(src);
                     found = true;
@@ -63,7 +68,35 @@ impl Ram {
                 return Err(format!("the program has no section of {size:#x} bytes at {addr:#x}"));
             }
         }
+        if self.europe {
+            self.relocate_europe();
+        }
         Ok(())
+    }
+
+    /// Translate only the in-memory data used by the port. The original file and pack CRC stay intact.
+    fn relocate_europe(&mut self) {
+        for &(first, count, stride) in PAL_DATA_POINTERS {
+            for i in 0..count {
+                let slot = first + i * stride;
+                let mut target = self.r32(slot) + PAL_DELTA;
+                if PAL_STRING_BLOCK.contains(&(target as usize)) {
+                    target -= 8;
+                }
+                self.w32(slot, target);
+            }
+        }
+        // The script and effect handlers in these two tables are 64 bytes earlier on PAL.
+        for (first, count) in [(0x1f64a0, 45), (0x1f7510, 16)] {
+            for i in 0..count {
+                let slot = first + i * 4;
+                self.w32(slot, self.r32(slot) + 0x40);
+            }
+        }
+        // The small data has an additional PAL TV label before the script name suffixes.
+        // Shift its pointers along with the rest of the block after relocating their targets.
+        self.bytes.copy_within(PAL_STRING_BLOCK, PAL_STRING_BLOCK.start - 8);
+        self.bytes.copy_within(PAL_FLOAT_TAIL, PAL_FLOAT_TAIL.start + 4);
     }
 
     #[inline]
@@ -178,5 +211,51 @@ impl Ram {
         let s = self.slice(a, 256);
         let n = s.iter().position(|&b| b == 0).unwrap_or(s.len());
         String::from_utf8_lossy(&s[..n]).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pal_fixups_only_touch_the_mapped_tables_and_blocks() {
+        let mut ram = Ram::default();
+        ram.w32(0x1f8de0, 0x20da10);
+        ram.w32(0x1f5520, 0x20c540);
+        ram.w32(0x1f65d8, 0x200020); // two halfwords, not a pointer
+        ram.w32(0x1f64a0, 0x14a654);
+        ram.w32(0x20cc18, 123);
+        ram.w32(0x20cc20, 0); // the empty suffix of a fighter script
+        ram.w32(0x20c368, 456);
+        ram.relocate_europe();
+        assert_eq!(ram.r32(0x1f8de0), 0x20da90);
+        assert_eq!(ram.r32(0x1f5520), 0x20c5b8);
+        assert_eq!(ram.r32(0x1f65d8), 0x200020);
+        assert_eq!(ram.r32(0x1f64a0), 0x14a694);
+        assert_eq!(ram.r32(0x20cc18), 0);
+        assert_eq!(ram.r32(0x20c36c), 456);
+    }
+
+    #[test]
+    fn us_section_layout_loads_without_relocation() {
+        let mut elf = vec![0; 0x40 + DATA_SECTIONS.len() * 40];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[0x20..0x24].copy_from_slice(&0x40u32.to_le_bytes());
+        elf[0x30..0x32].copy_from_slice(&(DATA_SECTIONS.len() as u16).to_le_bytes());
+        for (i, (addr, size)) in DATA_SECTIONS.into_iter().enumerate() {
+            let h = 0x40 + i * 40;
+            let start = elf.len();
+            elf[h + 12..h + 16].copy_from_slice(&addr.to_le_bytes());
+            elf[h + 16..h + 20].copy_from_slice(&(start as u32).to_le_bytes());
+            elf[h + 20..h + 24].copy_from_slice(&size.to_le_bytes());
+            elf.resize(start + size as usize, 0);
+        }
+        let mut ram = Ram::default();
+        ram.load_program(&elf).unwrap();
+        assert!(!ram.europe);
+        assert_eq!(ram.r32(0x1f8de0), 0);
+        elf.pop();
+        assert!(ram.load_program(&elf).is_err());
     }
 }

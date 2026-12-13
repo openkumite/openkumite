@@ -17,7 +17,7 @@ of the game, into standard formats: glTF 2.0, PNG, JSON, WAV/FLAC and AVI.
 | Dead or Alive 2 Hardcore | **alpha** | PlayStation 2, USA (SLUS-20071) |
 | Bloody Roar | **alpha**, dedicated versus mode | PlayStation, USA (SCUS-94199) and Bloody Roar 2 |
 | Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) |
-| Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) |
+| Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203) |
 
 Tekken 3 can also take Tekken 2's fighters (PlayStation, USA v1.1), Counter-Strike's levels (Half-Life) and the
 arcade game's stages (MAME's `tekken3.zip`). Each game is converted on the **Game data** screen (see [Assets](#assets)):
@@ -89,7 +89,7 @@ the tracks together in the file picker. The conversions stay on the device. None
 * **Bloody Roar 2** opens Beast’s normal menus, including replays and network play. The first disc adds its
   fighters and stages in supported modes. Both entries share the same converted files and PS1 records.
 * **Bloody Roar 3** uses its own menus, local multiplayer and memory card. On a keyboard F1 switches between
-  the game and model viewer. The European disc (SLES-50203) is incompatible with the US runtime.
+  the game and model viewer. Both regions use the same pack slot. Installing another region replaces the pack.
 
 Use F10, Escape or Android Back to return to Game data. Native installs use `packs/br1`, `packs/br2` and
 `packs/br3` under the asset root. Saves live under `beast` in the OpenKumite save directory. The web build

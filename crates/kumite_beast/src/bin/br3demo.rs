@@ -59,7 +59,7 @@ mod desktop {
         let [data, demo] = &pos[..] else { fail(USAGE) };
         let data = PathBuf::from(data);
         let demo = kumite_beast::read_br3_demo(&PathBuf::from(demo)).unwrap_or_else(|e| fail(&e));
-        let program = std::fs::read(data.join("game/SLUS_202.12")).unwrap_or_else(|e| fail(&format!("{}: {e}", data.display())));
+        let program = kumite_beast::assets::br3::read_program(&data).unwrap_or_else(|e| fail(&format!("{}: {e}", data.display())));
         let mut m = Machine::new(&program, Box::new(Install(data.clone()))).unwrap_or_else(|e| fail(&e));
         if let Some(w) = std::env::var("OKB_BR3WATCH").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
             kumite_beast::fight::br3::ram::WATCH.store(w, std::sync::atomic::Ordering::Relaxed);

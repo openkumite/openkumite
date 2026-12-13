@@ -4385,8 +4385,8 @@ dependencies = [
 
 [[package]]
 name = "ok_br3_converter"
-version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_br3_converter.git?tag=v0.1.0#19c5269b76ba3fadf2708137176f07ef8895a079"
+version = "0.1.1"
+source = "git+https://github.com/openkumite/ok_br3_converter.git?tag=v0.1.1#0199e31a7069ae46fa38b16a8bdb9d7f6568f602"
 dependencies = [
  "anyhow",
  "png",

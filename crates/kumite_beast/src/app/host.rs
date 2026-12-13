@@ -63,7 +63,7 @@ impl Player {
                 return kumite_fs::packed_size(&root.join(rel));
             });
             let data = data.ok_or_else(|| verdict.note())?;
-            if !kumite_fs::exists(&root.join("game/SLUS_202.12")) || !kumite_fs::exists(&root.join("game/image00/ISSHIKI/TITLE/TITLE.SEQ")) {
+            if !kumite_fs::exists(&root.join(data.program)) || !kumite_fs::exists(&root.join("game/image00/ISSHIKI/TITLE/TITLE.SEQ")) {
                 return Err("Convert the original Bloody Roar 3 disc again to play.".into());
             }
             let cfg = br3::Br3Config { data_dir: root.into(), data, p1: None, p2: None, stage: None, locked };

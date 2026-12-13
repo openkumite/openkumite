@@ -88,13 +88,13 @@ impl Part {
     pub fn manifest(self, pack: &dyn Vfs) -> Option<Value> {
         let m: Value = serde_json::from_slice(&pack.read("manifest.json").ok()?).ok()?;
         // Beast manifests identify the disc by title and serial instead of a pack key.
-        let disc = match self {
-            Part::Br1 => "Bloody Roar (USA) SCUS-94199",
-            Part::Br2 => "Bloody Roar II (USA) SCUS-94424",
-            Part::Br3 => "Bloody Roar 3 (USA) SLUS-20212",
+        let correct_disc = match self {
+            Part::Br1 => m["game"] == "Bloody Roar (USA) SCUS-94199",
+            Part::Br2 => m["game"] == "Bloody Roar II (USA) SCUS-94424",
+            Part::Br3 => matches!(m["game"].as_str(), Some("Bloody Roar 3 (USA) SLUS-20212" | "Bloody Roar 3 (Europe) SLES-50203")),
             _ => return (m["format"].is_i64() && (self == Part::T3 || m["pack"] == self.kind())).then_some(m),
         };
-        (m["game"] == disc && m["format"] == self.format()).then_some(m)
+        (correct_disc && m["format"] == self.format()).then_some(m)
     }
 
     /// The format its converter writes now.

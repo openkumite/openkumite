@@ -6,6 +6,58 @@
 
 /// The executable's sections the port loads (data, read-only data, small data; the BSS is zero).
 pub const DATA_SECTIONS: [(u32, u32); 4] = [(0x001f_3980, 0x6d58), (0x001f_a700, 0x1_1798), (0x0020_bf00, 0x4b0), (0x0020_c400, 0x1aa1)];
+// SLES-50203 uses the same data layout with an earlier base, an extra small-data string
+// and one fewer float. The port's constants refer to SLUS-20212 throughout.
+pub const PAL_CRC32: u32 = 0xe075_16f4;
+pub const PAL_DELTA: u32 = 0x80;
+pub const LIT4: u32 = 0x20bf00;
+pub const PAL_FLOAT_TAIL: std::ops::Range<usize> = 0x20c368..0x20c3ac;
+pub const PAL_STRING_BLOCK: std::ops::Range<usize> = 0x20c4c0..0x20ccd8;
+
+// Slots containing addresses in the four initialized sections, in the port's address space.
+// These are explicit tables: many packed halfwords and character strings also look like pointers.
+// Each entry is (first slot, number of pointers, byte stride).
+pub const PAL_DATA_POINTERS: &[(u32, u32, u32)] = &[
+    // system, character and status strings
+    (0x1f4e70, 2, 4),
+    (0x1f5520, 15, 4),
+    (0x1f5560, 6, 4),
+    (0x1f5e80, 192, 4),
+    (0x1f63b0, 16, 4),
+    (0x1f6430, 3, 4),
+    (0x1f6440, 15, 4),
+    (0x1f6480, 8, 4),
+    // commands and pad labels
+    (0x1f6db0, 32, 4),
+    (0x1f7394, 25, 8),
+    (0x1f7630, 8, 4),
+    (0x1f7660, 14, 4),
+    // file paths, character codes, card names and icons
+    (0x1f8dc8, 5, 4),
+    (0x1f8de0, 27, 4),
+    (0x1f8e50, 8, 4),
+    (0x1f8f80, 3, 4),
+    (0x1f8f90, 3, 4),
+    // sound and library data
+    (0x1f931c, 1, 4),
+    (0x1f9328, 1, 4),
+    (0x1f93e8, 11, 4),
+    (0x1f94dc, 1, 4),
+    (0x1f9500, 9, 4),
+    (0x1f9f74, 1, 4),
+    (0x1f9f7c, 3, 4),
+    (0x1f9fac, 1, 4),
+    (0x1fa264, 1, 4),
+    (0x1fa270, 256, 4),
+    // read-only and small-data pointer arrays
+    (0x1fe158, 22, 4),
+    (0x208cf8, 3, 4),
+    (0x20bd28, 10, 4),
+    (0x20c558, 1, 4),
+    (0x20cd10, 2, 4),
+    (0x20de24, 1, 4),
+];
+
 /// The RAM's size (32 MiB).
 pub const RAM_SIZE: usize = 32 << 20;
 

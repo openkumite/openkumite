@@ -75,8 +75,8 @@ const FLOW: u32 = 0x001f_5288;
 const FLOW_FRAMES: u32 = 600;
 
 impl Machine {
-    /// The game's start as its main loop (0x1bade0) runs it (`boot`): the memory card's check, the logo movies (ACT,
-    /// HUDSONCI, not skippable), the legal text, the opening movie (BR, any button skips), then the title.
+    /// The game's start as its main loop (0x1bade0) runs it (`boot`): the memory card's check, the regional logo movies,
+    /// the legal text, the opening movie (BR, any button skips), then the title.
     pub fn boot_start(&mut self) -> u32 {
         self.boot_steps_start();
         1

@@ -227,21 +227,20 @@ fn open_br3(p: &Path) -> Result<super::imports::br3::Disc, String> {
     super::imports::br3::open(src).map_err(|e| e.to_string())
 }
 
-/// About what a the PS2 game conversion writes.
+/// Allow space for the full PS2 pack, including the original movie streams.
 #[cfg(feature = "br3-converter")]
-const BR3_BYTES: u64 = 560 << 20;
+const BR3_BYTES: u64 = 900 << 20;
 
-/// Checks a the PS2 game image (module header): it installs as a game of its own, beside the main one.
+/// Check the PS2 disc before offering to install it as a separate game.
 #[cfg(feature = "br3-converter")]
 pub fn inspect_br3(p: &Path) -> Result<Found, String> {
     let disc = open_br3(p)?;
     let what = match disc.source() {
-        "chd" => "A CHD disc image of Bloody Roar 3 (USA): converted here and installed as a game of its own.",
-        "iso" => "An ISO disc image of Bloody Roar 3 (USA): converted here and installed as a game of its own.",
-        _ => "A BIN/CUE disc image of Bloody Roar 3 (USA): converted here and installed as a game of its own.",
+        "chd" => "A CHD disc image of Bloody Roar 3 (USA or Europe): converted here and installed as a game of its own.",
+        "iso" => "An ISO disc image of Bloody Roar 3 (USA or Europe): converted here and installed as a game of its own.",
+        _ => "A BIN/CUE disc image of Bloody Roar 3 (USA or Europe): converted here and installed as a game of its own.",
     };
-    let warn = Some("Bloody Roar 3 support is new: stages, fighters and music so far, no fights yet. Its movies are not converted.".to_string());
-    Ok(Found { path: p.to_path_buf(), what: what.into(), bytes: BR3_BYTES, warn })
+    Ok(Found { path: p.to_path_buf(), what: what.into(), bytes: BR3_BYTES, warn: None })
 }
 
 /// Converts the PS2 game's disc into `dirs.part` (`Dirs::sub(BR3_DIR)`), checks it and installs it, as the imported
