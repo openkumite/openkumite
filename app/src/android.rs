@@ -476,9 +476,14 @@ impl Data {
                     self.picking = Some(part);
                     Some(if part == Part::Cs { PICK_GAME } else { PICK_DISC })
                 }
-                // (a .zip: for the first game not converted yet, or Tekken 3)
+                // Follow Main game for the three disc packs. BR1 needs the second disc as well.
                 Some(Command::Import) => {
-                    self.picking = Some([Part::T3, Part::T2, Part::Cs].into_iter().find(|p| self.jobs.state.get(*p).is_none()).unwrap_or(Part::T3));
+                    let state = &self.jobs.state;
+                    self.picking = Some(match state.game.part() {
+                        Part::Br1 if state.get(Part::Br1).is_some() && state.get(Part::Br2).is_none() => Part::Br2,
+                        p @ (Part::Br1 | Part::Br2 | Part::Br3) => p,
+                        _ => [Part::T3, Part::T2, Part::Cs].into_iter().find(|p| state.get(*p).is_none()).unwrap_or(Part::T3),
+                    });
                     Some(PICK_ZIP)
                 }
                 Some(Command::Play) if self.jobs.state.playable() && !self.jobs.busy() => {
