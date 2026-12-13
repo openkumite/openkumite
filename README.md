@@ -19,6 +19,8 @@ of the game, into standard formats: glTF 2.0, PNG, JSON, WAV/FLAC and AVI.
 | Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) |
 | Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203) |
 
+You can also [play as Bakuryu against Yoshimitsu](#experimental-crossover) in an offline desktop match.
+
 Tekken 3 can also take Tekken 2's fighters (PlayStation, USA v1.1), Counter-Strike's levels (Half-Life) and the
 arcade game's stages (MAME's `tekken3.zip`). Each game is converted on the **Game data** screen (see [Assets](#assets)):
 choose the game, choose its disc image, and the game converts it; MAIN GAME then picks which one plays.
@@ -70,17 +72,18 @@ copied; the space it needs is checked before it starts. Choose:
 
 | | | Gives |
 |---|---|---|
-| Tekken 3 (PlayStation, USA, SLUS-00402) | its disc image | Tekken 3 (required only to play Tekken 3) |
+| Tekken 3 (PlayStation, USA, SLUS-00402) | its disc image | Tekken 3 and a source of HUD artwork and announcer audio for crossover matches |
 | Tekken 2 (PlayStation, USA v1.1) | its disc image | its fighters in the roster (optional) |
 | Counter-Strike (Half-Life) | the Half-Life folder, with `cstrike/` and `valve/` | its levels as arenas, two more Tekken Force stages (optional) |
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
-| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta** (needed only as the main game; its own menus, select, modes and HUD, and OpenKumite's Tag Brawl with its fighters) |
+| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | a game of its own, in **beta**, with its own menus, modes, HUD and OpenKumite's Tag Brawl. Also required for crossover matches. |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image | a game of its own, in **beta** (with Tekken Tag Tournament converted too); its 12 arenas also join Tekken Tag's (OPTIONS, GAME OPTIONS, TEKKEN 4 ARENAS) |
-| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha** (needed only as the main game) |
-| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its disc image | a game of its own, in **alpha**, on the desktop (needed only as the main game) |
+| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha**. Also required for crossover matches. |
+| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its disc image | a game of its own, in **alpha**, on the desktop. Adds DOA2 opponents to crossover matches. |
 
-**Bloody Roar** uses the same **Game data → Main game** menu on desktop, web and Android. Pick the game and
-choose the original US disc image. For a multi-track disc, choose its CUE with all its BIN files, or a ZIP or
+**Bloody Roar** uses the same **Game data → Main game** menu on desktop, web and Android. Choose a US disc
+image for Bloody Roar or Bloody Roar 2. Bloody Roar 3 accepts US and European discs.
+For a multi-track disc, choose its CUE with all its BIN files, or a ZIP or
 7z archive containing the full set. In a browser, select the CUE and tracks together. On Android an archive keeps
 the tracks together in the file picker. The conversions stay on the device. None of these entries requires Tekken.
 
@@ -394,8 +397,39 @@ command line.
 
 ## Experimental crossover
 
-The desktop CLI can pit a Tekken Tag Tournament or Tekken 4 fighter against a VF4, DOA2 or Bloody Roar 3 opponent.
-Try [Bakuryu against Yoshimitsu](docs/crossover.md#bakuryu-against-yoshimitsu) or [Paul against Akira](docs/crossover.md).
+Play offline on desktop with a Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,
+Dead or Alive 2 or Bloody Roar 3 opponent.
+
+**Play as Bakuryu against CPU Yoshimitsu.** Use [Game data](#assets) to convert Tekken Tag Tournament,
+Virtua Fighter 4 Evolution and Bloody Roar 3 into the same asset folder. Crossover requires the VF4 pack
+even on Tekken stages. The HUD and announcer use Tekken 3 data from the Tag pack's extras or a separate
+Tekken 3 conversion. Replace `/path/to/assets` with the folder that contains `packs/` and run this from
+the repository root.
+
+```sh
+cargo run --release --bin openkumite -- \
+  --assets "/path/to/assets" --mode crossover \
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage ttt:yoshimitsu-a --ai 1
+```
+
+| Bakuryu (player 2) | Keyboard |
+|---|---|
+| Walk | Left or Right |
+| Sidestep | Up |
+| Guard or crouch guard | J or Down + J |
+| Punch or kick | K or L |
+| Advancing or crouching attack | Hold Toward or Down and press K or L |
+| Transform when the blue bar is full | K + L together |
+| Pause, rematch or quit | Space, Enter or Escape |
+
+Use `--ai 2` to control Yoshimitsu, or omit `--ai 1` for two local players. Player 1 uses WASD to move
+and U, I, O and P for Tekken buttons 1 through 4.
+
+All 14 BR3 fighters have three costumes and six basic strikes in crossover.
+For example, `--opponent br3:BAK:2` selects Bakuryu's second costume. For the full BR3 move lists,
+throws and Beast Drives, launch **Bloody Roar 3** from **Main game**.
+
+See the [crossover guide](docs/crossover.md) for pack paths, other matchups and mode limitations.
 
 ## Releases
 
