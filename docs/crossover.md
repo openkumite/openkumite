@@ -25,13 +25,17 @@ VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refr
 ## Bakuryu against Yoshimitsu
 
 Convert your BR3 disc through **Game data** in OpenKumite. The US and European editions use the same
-pack directory. Keep the TTT, VF4 and HUD data described above in the same asset root.
-This example gives the CPU Yoshimitsu and puts you on the right as Bakuryu.
+pack directory. Keep the DOA2 Hardcore, TTT, VF4 and HUD data in the same asset root.
+This example gives the CPU Yoshimitsu and puts you on the right as Bakuryu in the DOA2 cage.
+Stage 36 uses the converted floor, all eight wall segments, animated gate, lights and music.
+The walls contain movement, knockback and throws. They stay intact for the entire match.
+Stage 36 is the only DOA2 arena available in crossover. With a BR3 opponent, omitting
+`--stage` selects it when installed and falls back to `ttt:yoshimitsu-a` otherwise.
 
 ```sh
 cargo run --release -p openkumite -- \
   --assets ROOT --mode crossover \
-  --player ttt:yoshimitsu --opponent br3:bakuryu --stage ttt:yoshimitsu-a --ai 1
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage36 --ai 1
 ```
 
 | Bakuryu on player 2 | Keyboard |
@@ -42,7 +46,7 @@ cargo run --release -p openkumite -- \
 | Punch or kick | K or L |
 | Advancing punch or kick | Toward + K or L |
 | Crouching punch or low kick | Down + K or L |
-| Transform when the blue bar is full | K + L together |
+| Transform when the blue bar is full | H or K + L together |
 
 Beast form increases damage by 25%. The orange bar drains over ten seconds of action.
 After returning to human form, the blue bar refills in ten seconds. Space pauses, Enter starts
@@ -118,9 +122,9 @@ and J/K/L for VF4 guard/punch/kick. Space pauses; Enter restarts the match;
 Escape exits. Losing window focus pauses and releases held keys.
 
 The route is CLI-only and offline. It does not change the selected main game or
-write progression records. The first seat must be TTT or T4 and the second VF4. Fighter
-names/costumes use `ttt:NAME[:COSTUME]`; T4 uses `t4:NAME` (first costume), and VF4 uses the converted fighter code.
-Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, or `vf4:NAME/CODE`.
+write progression records. The first seat takes TTT or T4 and the second takes VF4, DOA2 or BR3.
+Use `ttt:NAME[:COSTUME]` for Tag, `t4:NAME` for the first T4 costume and `vf4:CODE` for VF4.
+Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, `doa2:stage36` or `vf4:NAME/CODE`.
 
 ```
 openkumite --assets ROOT --mode crossover --player ttt:jin \
@@ -161,8 +165,8 @@ contact volumes are placed on the VF4 stage floor, including raised platforms.
 ## Dead or Alive 2 fighters
 
 `--opponent doa2:NAME[:NN]` (for example `doa2:kasumi`, costume `NN`, default 00) puts a
-Dead or Alive 2 Hardcore fighter in the second seat. It needs `ROOT/packs/doa2/assets/` and a
-VF4 arena (the VF4 pack still supplies the stage). Kasumi versus T4 Jin on VF4's Arena:
+Dead or Alive 2 Hardcore fighter in the second seat. It needs `ROOT/packs/doa2/assets/`.
+This example pairs Kasumi with T4 Jin on the VF4 Arena.
 
 ```
 openkumite --assets ROOT --mode crossover --player t4:jin \
@@ -189,7 +193,7 @@ foreign fighter stands. Crossover decisions for DOA2 rules with no counterpart:
   DOA2's paired action against the stand-in; its pose is retargeted onto the foreign fighter, the
   damage is the stand-in's.
 - The fighter stands on a flat floor at the arena's height: no DOA2 danger zones, falls or tiers;
-  the VF4 arena's walls and ring-out decide for both seats. VF4's Arena (ARE) has four enabled
+  the selected arena sets the boundaries for both seats. VF4's Arena (ARE) has four enabled
   walls 10 m tall at 5.0 m (as Aquarium's glass): no ring-outs there, in VF4 itself as here. Open
   stages such as NOH ring out either fighter. VF4 judges ring-outs in the fight only; after it, a
   foreign fighter whose root walks off the ring floor (a winner in the K.O.) falls to the floor
@@ -245,12 +249,12 @@ normalizes damage against each game's full health, applies high/mid/low guard
 rules and counter damage (a lying fighter is reached only by VF4's down attacks and by
 the Tekken blows whose own hit mask has the lying bit 4, as T4's 0x1A5C08 and TTT's
 0x800442A4 test it: most lows and many mids), and owns the clock, score, body separation and T4 wall
-and floor constraints, or the selected VF4 arena's collision planes. The match
+and floor constraints, VF4 collision planes or the DOA2 cage walls. The match
 uses native body push spheres to separate overlapping poses, in addition to a
 minimum root distance. Attacking VF4 spheres are excluded from body push, and
 standing fighters give space to a grounded fighter getting up. The camera
 tracks the fighters together and removes foreground scenery from their sightlines
-on both kinds of arena. There are no ring-outs on these T4 arenas.
+on enclosed stages. T4 arenas and the DOA2 cage have no ring-outs.
 
 Reaction selection across the two games is experimental: an external hit maps to
 a native reaction family. Tekken reactions use their native pushback curves, turned off straight away
@@ -384,7 +388,7 @@ Scripted pads override the AI for that seat. P1 accepts the existing Tekken
 `--p1` syntax. P2 accepts `--p2 'n*60,p,n*29,k,n*90'`: `l/r/u/d/g/p/k`, `+`
 for simultaneous buttons, and `*N` to repeat. The final scripted pad remains held;
 end with `n` to release it. `--positions x1,z1,x2,z2` overrides spawns in metres
-and rejects positions outside the T4 walk grid or the VF4 arena's walls.
+and rejects positions outside the T4 walk grid, VF4 walls or DOA2 cage.
 
 The owned-pack integration test is opt-in:
 

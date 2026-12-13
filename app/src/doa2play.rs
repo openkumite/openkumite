@@ -485,10 +485,7 @@ impl Bout {
             36 => {
                 let (door, next) = kumite_doa2::stage::thirty_six_door(self.door.filter(|d| d.0 == self.f.e4ce).map(|d| d.1), &self.f);
                 self.door = Some((self.f.e4ce, next));
-                let draws = kumite_doa2::stage::thirty_six(&kumite_doa2::stage::ThirtySix { eye: cam.e480, to: cam.e490, yaw: cam.e46c, door });
-                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
-                let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
-                self.scenery.place_faded(r, &draws, &tints);
+                self.scenery.place_cage(r, &kumite_doa2::stage::ThirtySix { eye: cam.e480, to: cam.e490, yaw: cam.e46c, door });
             }
             38 | 44 => {
                 let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];

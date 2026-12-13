@@ -70,7 +70,7 @@ impl Match {
         let Some(attacker) = self.grappling() else { return };
         for seat in 0..2 {
             let view = &self.views[seat];
-            let mut push = Vec3::ZERO;
+            let mut push = self.cage_position(view.position) - view.position;
             if self.vf4_walls {
                 if self.enclosed {
                     push = self.setup.stage.crossover_wall_position(before[seat], view.position, 0.35) - view.position;

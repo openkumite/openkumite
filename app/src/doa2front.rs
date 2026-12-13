@@ -345,6 +345,13 @@ impl Scenery {
         self.place_faded(r, draws, &[]);
     }
 
+    pub(crate) fn place_cage(&mut self, r: &Renderer, view: &kumite_doa2::stage::ThirtySix) {
+        let draws = kumite_doa2::stage::thirty_six(view);
+        let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
+        let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
+        self.place_faded(r, &draws, &tints);
+    }
+
     /// `place`, each draw with its vertices' colour and alpha times its in `tints` (0x2A9308's alpha, 0x32A690's colour; none: 1).
     pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], tints: &[[f32; 4]]) {
         let mut order = Vec::new();

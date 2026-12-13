@@ -504,7 +504,8 @@ impl Sparring {
             let turn = ready && me.forward.dot(toward.normalize_or_zero()) < 0.25;
             let retreat_to = me.position - toward.normalize_or_zero() * 0.7;
             let retreat_safe = game.setup.stage.ring.is_none_or(|[x0, x1, z0, z1]| retreat_to.x > x0 && retreat_to.x < x1 && retreat_to.z > z0 && retreat_to.z < z1)
-                && game.walls.as_ref().is_none_or(|walls| !walls.blocked(retreat_to * 1000.0));
+                && game.walls.as_ref().is_none_or(|walls| !walls.blocked(retreat_to * 1000.0))
+                && game.cage_position(retreat_to).distance_squared(retreat_to) < 1e-8;
             let input = if let Some((index, frame)) = d.pending {
                 let t = &profiles[k][index];
                 d.pending = (frame + 1 < t.frames()).then_some((index, frame + 1));

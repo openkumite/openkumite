@@ -2,6 +2,7 @@
 //! and its walls (the edges 0x306090 / 0x307290 read).
 
 use crate::vmath::{atan2, cos16, div, sin16, tan16};
+use glam::Vec2;
 use serde_json::Value;
 
 /// The ground 0x305668 / 0x3059A8 read ([650784..]: cell, base, min x / z, max x / z, rows [65079C], row length
@@ -44,7 +45,66 @@ pub struct Wall {
     pub off: u32,
 }
 
+/// The eight corners of Stage 36, inset by the fighter's clearance.
+#[derive(Clone, Debug)]
+pub struct Cage([Vec2; 8]);
+
+impl Cage {
+    /// Slide along a wall or stop at the nearest corner, even when a large
+    /// displacement crosses several panels in the same frame.
+    pub fn confine(&self, x: f32, z: f32) -> [f32; 2] {
+        let p = Vec2::new(x, z);
+        let mut nearest = p;
+        let mut distance = f32::INFINITY;
+        for (i, &a) in self.0.iter().enumerate() {
+            let edge = self.0[(i + 1) % 8] - a;
+            if edge.perp_dot(p - a) >= 0.0 {
+                continue;
+            }
+            let t = ((p - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+            let q = a + edge * t;
+            let d = p.distance_squared(q);
+            if d < distance {
+                nearest = q;
+                distance = d;
+            }
+        }
+        nearest.to_array()
+    }
+}
+
 impl Ground {
+    /// Follow the solid edges in ring order, skipping the longer 0xfe guides.
+    /// Reject open or non-convex loops instead of letting a fighter escape.
+    pub fn cage(&self, margin: f32) -> Option<Cage> {
+        let walls: Vec<_> = self.edges.iter().filter(|e| e.kind == 12).collect();
+        if walls.len() != 8 {
+            return None;
+        }
+        let mut points = [Vec2::ZERO; 8];
+        let first = walls[0].a;
+        let mut next = first;
+        for (i, point) in points.iter_mut().enumerate() {
+            let e = walls.iter().find(|e| e.a == next)?;
+            *point = Vec2::from(*self.points.get(usize::from(e.a))?);
+            if (e.b == first) != (i == 7) {
+                return None;
+            }
+            next = e.b;
+        }
+        // Offset both adjoining faces by exactly the same distance.
+        let mut corners = points;
+        for (i, p) in corners.iter_mut().enumerate() {
+            let a = (*p - points[(i + 7) % 8]).try_normalize()?.perp();
+            let b = (points[(i + 1) % 8] - *p).try_normalize()?.perp();
+            if a.perp_dot(b) <= 0.0 || -p.dot(b) <= margin {
+                return None;
+            }
+            *p += (a + b) * (margin / (1.0 + a.dot(b)));
+        }
+        Some(Cage(corners))
+    }
+
     /// From a variant of the pack's `stage_data/index.json` "ground" and the stage's data file; None when not that
     /// shape.
     pub fn new(g: &Value, data: &[u8]) -> Option<Ground> {
@@ -556,6 +616,28 @@ impl Ground {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cage_keeps_fast_steps_inside_all_eight_faces() {
+        let mut g = Ground {
+            points: vec![[1., 3.], [-1., 3.], [-3., 1.], [-3., -1.], [-1., -3.], [1., -3.], [3., -1.], [3., 1.]],
+            edges: (0..8).map(|a| Edge { a, b: (a + 1) % 8, kind: 12, angle: 0 }).collect(),
+            ..Default::default()
+        };
+        g.edges.reverse();
+        g.edges.push(Edge { a: 0, b: 4, kind: 254, angle: 0 });
+        let cage = g.cage(0.4).unwrap();
+        assert_eq!(cage.confine(1., -1.), [1., -1.]);
+        for x in -12..=12 {
+            for z in -12..=12 {
+                let [a, b] = cage.confine(x as f32, z as f32).map(f32::abs);
+                assert!(a.max(b) <= 2.6001);
+                assert!(a + b <= 4.0001 - 0.4 * 2f32.sqrt());
+            }
+        }
+        g.edges[1].kind = 254;
+        assert!(g.cage(0.4).is_none());
+    }
 
     #[test]
     fn the_ground_weighs_its_grid_and_is_flat_off_it() {

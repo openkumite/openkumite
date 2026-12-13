@@ -94,6 +94,7 @@ pub struct Match {
     pub wall_contacts: [u32; 2],
     pub floor: Option<Arc<Floor>>,
     pub walls: Option<Arc<Walls>>,
+    pub doa2_cage: Option<kumite_doa2::ground::Cage>,
     pub vf4_walls: bool,
     enclosed: bool,
     /// Loser of a ring-out, independent of remaining health.
@@ -184,6 +185,7 @@ impl Match {
             wall_contacts: [0; 2],
             floor: None,
             walls: None,
+            doa2_cage: None,
             vf4_walls,
             enclosed,
             ring_out: None,
@@ -320,6 +322,12 @@ impl Match {
         self.br3.is_some() || self.doa2.is_some()
     }
 
+    pub fn cage_position(&self, p: Vec3) -> Vec3 {
+        let Some(cage) = &self.doa2_cage else { return p };
+        let [x, z] = cage.confine(p.x, p.z);
+        Vec3::new(x, p.y, z)
+    }
+
     fn constrain(&mut self, before: [Vec3; 2]) {
         if self.ring_out.is_some() || self.pair.is_some() {
             return;
@@ -359,8 +367,8 @@ impl Match {
         now[0] -= axis * distance * share;
         now[1] += axis * distance * (1.0 - share);
         for k in 0..2 {
-            if self.enclosed {
-                let corrected = self.setup.stage.crossover_wall_position(before[k], now[k], 0.35);
+            if self.enclosed || self.doa2_cage.is_some() {
+                let corrected = if self.enclosed { self.setup.stage.crossover_wall_position(before[k], now[k], 0.35) } else { self.cage_position(now[k]) };
                 if corrected.distance_squared(now[k]) > 1e-8 {
                     self.wall_contacts[k] += 1;
                 }

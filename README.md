@@ -400,16 +400,17 @@ command line.
 Play offline on desktop with a Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,
 Dead or Alive 2 or Bloody Roar 3 opponent.
 
-**Play as Bakuryu against CPU Yoshimitsu.** Use [Game data](#assets) to convert Tekken Tag Tournament,
-Virtua Fighter 4 Evolution and Bloody Roar 3 into the same asset folder. Crossover requires the VF4 pack
-even on Tekken stages. The HUD and announcer use Tekken 3 data from the Tag pack's extras or a separate
+**Play as Bakuryu against CPU Yoshimitsu in the octagonal cage on DOA2 Stage 36.**
+Use [Game data](#assets) to convert Tekken Tag Tournament, Virtua Fighter 4 Evolution,
+Dead or Alive 2 Hardcore and Bloody Roar 3 into the same asset folder. Crossover requires the VF4 pack
+even on other games' stages. The HUD and announcer use Tekken 3 data from the Tag pack's extras or a separate
 Tekken 3 conversion. Replace `/path/to/assets` with the folder that contains `packs/` and run this from
 the repository root.
 
 ```sh
 cargo run --release --bin openkumite -- \
   --assets "/path/to/assets" --mode crossover \
-  --player ttt:yoshimitsu --opponent br3:bakuryu --stage ttt:yoshimitsu-a --ai 1
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage36 --ai 1
 ```
 
 | Bakuryu (player 2) | Keyboard |
@@ -419,7 +420,7 @@ cargo run --release --bin openkumite -- \
 | Guard or crouch guard | J or Down + J |
 | Punch or kick | K or L |
 | Advancing or crouching attack | Hold Toward or Down and press K or L |
-| Transform when the blue bar is full | K + L together |
+| Transform when the blue bar is full | H or K + L together |
 | Pause, rematch or quit | Space, Enter or Escape |
 
 Use `--ai 2` to control Yoshimitsu, or omit `--ai 1` for two local players. Player 1 uses WASD to move

@@ -471,7 +471,7 @@ impl Hud {
         }
         timer(d, &painter, &v, art, game.clock);
         // VF4 stages can place foreground geometry in front of the camera.
-        if !game.vf4_walls {
+        if !game.vf4_walls && game.doa2_cage.is_none() {
             crate::debug::mark_under(&painter);
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
