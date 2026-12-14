@@ -4356,11 +4356,18 @@ impl Front {
             Screen::BrawlModes { cursor, .. } => self.draw_brawl_modes(painter, v, art, *cursor),
             Screen::Brawl(t) => self.draw_brawl(painter, v, art, t),
         }
-        if let Some((p, _)) = self.costume_notice.filter(|_| matches!(self.screen, Screen::Select { stage: None, exit: None, .. } | Screen::Brawl(_))) {
-            let msg = format!("{}P   COSTUME TAKEN   CHOOSE ANOTHER", p + 1);
+        if let (Some((p, _)), Screen::Select { mode, stage: None, exit: None, .. }) = (self.costume_notice, &self.screen) {
+            let seat = if p == 1 && matches!(mode, Mode::Practice | Mode::Training) {
+                "CPU"
+            } else if p == 0 {
+                "1P"
+            } else {
+                "2P"
+            };
+            let msg = format!("{seat}   COSTUME TAKEN   CHOOSE ANOTHER");
             let w = self.text_width(&msg) / 2.0;
-            painter.rect_filled(egui::Rect::from_min_max(at(v, 310.0 - w, 387.0), at(v, 330.0 + w, 417.0)), 2.0, Color32::from_black_alpha(235));
-            self.text(painter, v, art, &msg, 320.0 - w, 390.0);
+            painter.rect_filled(egui::Rect::from_min_max(at(v, 310.0 - w, 416.0), at(v, 330.0 + w, 446.0)), 2.0, Color32::from_black_alpha(235));
+            self.text(painter, v, art, &msg, 320.0 - w, 419.0);
         }
         if let (Some(mark), true) = (crate::gamedata::release_stage(crate::gamedata::Part::T4), matches!(self.screen, Screen::Title { .. } | Screen::Mode { .. })) {
             glyphs(painter, v, art, &self.a.root, &self.hud, mark, 23, (Some(598.0), 436.0), 0.4, Color32::from_rgb(222, 214, 96));
@@ -4745,9 +4752,10 @@ impl Front {
                 self.text(painter, v, art, &format!("{}P", p + 1), x + 4.0, y + 2.0 + 12.0 * p as f32);
             }
         }
-        let hint = match t.cursor {
-            Cursor::Face(_) => format!("PICK FOR SLOT {}   START: FIGHT   2P-4P: START TO JOIN", t.current + 1),
-            Cursor::Slot(_) => "BUTTON: CPU / 1P / 2P / 3P / 4P   START: FIGHT".to_string(),
+        let hint = match (self.costume_notice, t.cursor) {
+            (Some((player, _)), _) => format!("{}P   COSTUME TAKEN   CHOOSE ANOTHER", player + 1),
+            (None, Cursor::Face(_)) => format!("PICK FOR SLOT {}   START: FIGHT   2P-4P: START TO JOIN", t.current + 1),
+            (None, Cursor::Slot(_)) => "BUTTON: CPU / 1P / 2P / 3P / 4P   START: FIGHT".to_string(),
         };
         self.text(painter, v, art, &hint, 320.0 - self.text_width(&hint) / 2.0, 428.0);
     }
