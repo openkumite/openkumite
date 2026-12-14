@@ -791,11 +791,67 @@ pub struct Renderer {
     pub clear: wgpu::Color,
 }
 
+// GLSL ES lacks the noperspective qualifier. The scene shader is
+// compiled at startup even on the Game data screen, before a stage is loaded.
+// As in WebGL, interpolate the floor shade with perspective on GLES.
+fn scene_shader(backend: wgpu::Backend) -> std::borrow::Cow<'static, str> {
+    let source = include_str!("shader.wgsl");
+    if backend == wgpu::Backend::Gl {
+        source.replace("@interpolate(linear) ", "").into()
+    } else {
+        source.into()
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn adreno(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("adreno")
+}
+
 impl Renderer {
     /// Create the renderer for a window (anything wgpu can make a surface from).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn new(target: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Result<Self> {
         pollster::block_on(Self::new_async(target, width, height))
+    }
+
+    /// On Android, surface creation or device setup can fail after
+    /// adapter selection. Retry with a fresh surface and instance. For
+    /// Adreno (#474), try GLES before building Vulkan pipelines.
+    #[cfg(target_os = "android")]
+    pub fn new(target: impl Into<wgpu::SurfaceTarget<'static>> + Clone, width: u32, height: u32) -> Result<Self> {
+        use wgpu::Backends;
+        let allowed = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+        let mut deferred = false;
+        let mut errors = Vec::new();
+        for (i, backend) in [Backends::VULKAN, Backends::GL, Backends::VULKAN].into_iter().enumerate() {
+            if !allowed.contains(backend) || (i == 2 && !deferred) {
+                continue;
+            }
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            desc.backends = backend;
+            let instance = wgpu::Instance::new(desc);
+            let attempt = || -> Result<Option<Self>> {
+                let surface = instance.create_surface(target.clone())?;
+                let adapter = pollster::block_on(Self::adapter(&instance, Some(&surface)))?;
+                if i == 0 && allowed.contains(Backends::GL) && adreno(&adapter.get_info().name) {
+                    return Ok(None);
+                }
+                pollster::block_on(Self::with_adapter(instance, Some(surface), adapter, width, height)).map(Some)
+            };
+            match attempt() {
+                Ok(Some(renderer)) => return Ok(renderer),
+                Ok(None) => {
+                    deferred = true;
+                    log::info!("Adreno detected, trying GLES before Vulkan");
+                }
+                Err(e) => {
+                    log::warn!("Android graphics setup on {backend:?} failed: {e:#}");
+                    errors.push(format!("{backend:?} {e:#}"));
+                }
+            }
+        }
+        anyhow::bail!("no Android renderer for {allowed:?}: {}", errors.join(", "))
     }
 
     /// The same, waiting for the GPU without blocking (a browser cannot block).
@@ -813,20 +869,32 @@ impl Renderer {
     }
 
     async fn init(instance: wgpu::Instance, surface: Option<wgpu::Surface<'static>>, width: u32, height: u32) -> Result<Self> {
-        let adapter = instance
+        let adapter = Self::adapter(&instance, surface.as_ref()).await?;
+        Self::with_adapter(instance, surface, adapter, width, height).await
+    }
+
+    async fn adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> Result<wgpu::Adapter> {
+        instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: surface.as_ref(),
+                compatible_surface: surface,
                 force_fallback_adapter: false,
                 ..Default::default()
             })
             .await
-            .context("no GPU adapter")?;
+            .context("no GPU adapter")
+    }
+
+    async fn with_adapter(instance: wgpu::Instance, surface: Option<wgpu::Surface<'static>>, adapter: wgpu::Adapter, width: u32, height: u32) -> Result<Self> {
         let info = adapter.get_info();
         log::info!("GPU: {info:?}");
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         // (in a browser, WebGL2's limits so it runs on either WebGPU or WebGL2)
-        let base = if cfg!(target_arch = "wasm32") { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() };
+        let base = if cfg!(target_arch = "wasm32") || (cfg!(target_os = "android") && info.backend == wgpu::Backend::Gl) {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+        };
         // (2x anti-aliasing, where the adapter has it, needs its own formats' features)
         let required_features = adapter.features() & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::DEPTH32FLOAT_STENCIL8);
         let (device, queue) =
@@ -1023,10 +1091,7 @@ impl Renderer {
             })
         };
         let glow_blur = ["fs_blur_x", "fs_blur_y"].map(|fs| post(fs, GLOW, None));
-        // shortcut: WebGL 2 (GLSL ES 3.0) has no noperspective, so there Tekken 3's floor shade is interpolated with
-        // perspective; the w trick (shade * w and w, divided per pixel) would match it, if WebGL ever needs it exact
-        let source = include_str!("shader.wgsl");
-        let source = if cfg!(target_arch = "wasm32") && info.backend == wgpu::Backend::Gl { source.replace("@interpolate(linear) ", "").into() } else { source.into() };
+        let source = scene_shader(info.backend);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("openkumite"), source: wgpu::ShaderSource::Wgsl(source) });
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 });
         let skinned_layout = layout(&[Some(&globals_layout), Some(&texture_layout), Some(&bones_layout)]);
@@ -2963,6 +3028,20 @@ fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gles_startup_shader_avoids_unsupported_interpolation() {
+        assert!(!super::scene_shader(wgpu::Backend::Gl).contains("@interpolate(linear)"));
+        assert!(super::scene_shader(wgpu::Backend::Vulkan).contains("@interpolate(linear)"));
+    }
+
+    #[test]
+    fn android_compatibility_is_specific_to_adreno() {
+        assert!(super::adreno("Adreno (TM) 640"));
+        assert!(super::adreno("QUALCOMM ADRENO 730"));
+        assert!(!super::adreno("Mali-G78"));
+        assert!(!super::adreno("Android Emulator OpenGL ES Translator"));
+    }
+
     use super::*;
 
     #[test]

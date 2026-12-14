@@ -275,6 +275,25 @@ impl T4Fight {
             let full = self.max_health;
             let (Some(x), Some(before)) = (self.extra[k].as_mut(), before[k]) else { continue };
             x.game.crossover_arena(before, struck[k]);
+            // The walk grid only stops the root. Test the guest's actual
+            // scaled body against the same wall segments as in Tag.
+            if let Some(w) = x.game.fight.walls.clone().filter(|w| !w.segments.is_empty()) {
+                let g = &mut x.game;
+                let (pose, place) = g.drawn_pose(0, true);
+                let f = &mut g.fight.fighters[0];
+                let pivot = f.root().with_y(f.floor);
+                let nodes: Vec<_> = pose
+                    .iter()
+                    .map(|m| {
+                        let point = place.transform_point3(m.w_axis.truncate()) * crate::UNITS;
+                        pivot + (point - pivot) * TTT_SCALE
+                    })
+                    .collect();
+                f.t4_keep_out(&w, &nodes, &[]);
+                if let Some(floor) = &g.fight.floor {
+                    f.floor = floor.under(f.root(), f.floor);
+                }
+            }
             // (the stand-in's health is the TTT fighter's share of its full: its 0 only at its 0)
             let f = &x.game.fight.fighters[0];
             let h = i64::from(f.health.max(0)) * i64::from(full) / i64::from(f.max_health.max(1));
@@ -452,7 +471,7 @@ impl T4Fight {
     /// Side `k` moved by `d` (m): a TTT fighter's root, a T4 fighter's body.
     fn shift(&mut self, k: usize, d: Vec3) {
         match self.extra[k].as_mut() {
-            Some(x) => x.game.fight.fighters[0].position += d.with_y(0.0) * crate::UNITS,
+            Some(x) => x.game.fight.fighters[0].shift_on_stage(d.with_y(0.0) * crate::UNITS),
             None => self.fight.p[k].crossover_shift([d.x * crate::UNITS, d.z * crate::UNITS]),
         }
     }

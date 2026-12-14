@@ -4213,7 +4213,16 @@ impl Fight {
             self.breaks.step();
             for (_, r) in self.breaks.records.iter().enumerate().filter(|(k, _)| was.get(*k) == Some(&false) && self.breaks.ended(*k)) {
                 if let Some(w) = self.walls.as_mut() {
-                    std::sync::Arc::make_mut(w).free(&r.cells);
+                    let walls = std::sync::Arc::make_mut(w);
+                    walls.free(&r.cells);
+                    // Keep segment indices stable for the other scripts.
+                    // These zero-length segments no longer push the body
+                    // or block a path to one of the stage's spectators.
+                    for &k in &r.walls {
+                        if let Some(s) = walls.segments.get_mut(k) {
+                            *s = [0.0; 6];
+                        }
+                    }
                 }
             }
         }
@@ -4275,7 +4284,7 @@ impl Fight {
             if !w.crosses_wall(b, now) {
                 continue;
             }
-            f.position += Vec3::new(b.x - now.x, 0.0, b.z - now.z);
+            f.shift_on_stage(Vec3::new(b.x - now.x, 0.0, b.z - now.z));
             stopped = true;
         }
         stopped
@@ -4729,11 +4738,9 @@ impl Fight {
             let half = if whole { 1 } else { 2 };
             if t3 {
                 // (cut down in the game's z, OpenKumite's negated)
-                f.position.x += (d[0] >> (half - 1)) as f32;
-                f.position.z -= (-d[1] >> (half - 1)) as f32;
+                f.shift_on_stage(Vec3::new((d[0] >> (half - 1)) as f32, 0.0, -(-d[1] >> (half - 1)) as f32));
             } else {
-                f.position.x += (d[0] / half) as f32;
-                f.position.z += (d[1] / half) as f32;
+                f.shift_on_stage(Vec3::new((d[0] / half) as f32, 0.0, (d[1] / half) as f32));
             }
             // (Tekken 3's +0xD5: this fighter's push vector is not nothing)
             f.pushed = !t3 || d != [0, 0];

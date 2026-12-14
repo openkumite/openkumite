@@ -1446,6 +1446,9 @@ impl App {
         bout.cpu_poses = setup.as_ref().is_some_and(|s| matches!(s.mode, Mode::TeamBattle | Mode::Survival));
         // (not in the attract demo, 0x3B5328's callers)
         bout.team_intro = self.roster.ttt.is_some() && setup.as_ref().is_none_or(|s| s.mode != Mode::Watch);
+        if self.intro.is_none() && testing && self.net.is_none() && replaying.is_none() && (setup.is_some() || self.roster.ttt.is_some()) {
+            self.net_start[0] = true;
+        }
         match setup.as_ref().map(|s| s.mode) {
             // a game without its menus yet (Tekken Tag: no screens.json) plays its fight as a match
             None if self.roster.screens.is_null() => {}
@@ -3464,6 +3467,9 @@ impl App {
             let frame = fight.bout.game.fight.frame;
             for &[k, frames, _] in self.t4_break.iter().filter(|b| u64::from(b[2]) == frame) {
                 fight.bout.game.fight.breaks.hit(k as usize, frames);
+            }
+            for (pad, skip) in pads.iter_mut().zip(std::mem::take(&mut self.net_start)) {
+                pad.start |= skip;
             }
             fight.bout.step(pads);
         }
@@ -7304,6 +7310,11 @@ impl App {
                 let codes = if ttt { vec![0x41, 0x42] } else { vec![menu::sfx::join()] };
                 codes.into_iter().for_each(menu::sfx::play);
             }
+            return true;
+        }
+        // Let the pad take this through replay recording and netplay.
+        if key == Key::Start && fight.pause.is_none() && fight.bout.in_entrance() {
+            self.net_start[side] = true;
             return true;
         }
         // START skips the replay (and with rounds to go the win pose) or ends the win pose
@@ -11651,7 +11662,7 @@ Sandbox (straight into a free fight):
   --p1 SCRIPT, --p2 SCRIPT     scripted pads (e.g. \"f*30,n*5,1,n*40\"; @file reads one); --p3, --p4: the tag
                                brawl's 3P and 4P
   --play STEP:PLAYER:ANIM,...  start moves at fight steps
-  --intro V | --no-intro       the round's camera fly-in variant, or none
+  --intro V | --no-intro       the camera fly-in variant, or skip local entrances
 
 Debug and testing:
   --debug                      the debug tools (F1 panel, F2 pause, F3 step, F4 hit volumes, F5 reset round,

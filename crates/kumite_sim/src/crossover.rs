@@ -335,7 +335,7 @@ impl Fight {
             let f = &mut self.fighters[0];
             let now = f.root();
             if w.crosses_wall(before, now) {
-                f.position += Vec3::new(before.x - now.x, 0.0, before.z - now.z);
+                f.shift_on_stage(Vec3::new(before.x - now.x, 0.0, before.z - now.z));
             }
         }
         if let Some(floor) = self.floor.clone() {

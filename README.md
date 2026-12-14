@@ -120,8 +120,10 @@ Virtua Fighter 4 Evolution runs its own high-level Rust fight rules (`crates/kum
 Android and in the browser. Select it as MAIN GAME and convert its own disc; no Tekken disc is needed.
 The frontend includes animated menus, character selection, Arcade courses, Versus with personal records,
 and Free Training. Keyboard controls are arrows to move, J for guard, K for punch, L for kick and Enter for
-START/pause. Android has on-screen G/P/K and direction controls; the browser also accepts gamepads and its
-on-screen pad. `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
+START/pause. Gamepads work on desktop, Android and web. Use the stick or D-pad to move,
+Square/X to guard, Cross/A to punch, Circle/B to kick and Triangle/Y for punch + kick.
+Start pauses and Select goes back. A second controller plays player 2 in Versus.
+Android and the browser also have on-screen controls. `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
 It remains **alpha**: Quest, other training activities, original replay behavior and full audiovisual parity
 are unfinished. Stage effects, facial gaze and some camera/lighting behavior still differ from the PS2 game.
 See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.
@@ -239,6 +241,11 @@ moves on to the next one: Tab or O (player 2: comma or numpad 3), R3 on a gamepa
 The marker over that foe is filled while locked on; the lock lets go when the foe goes down.
 Keys and pad buttons can be changed under OPTION (KEYBOARD, KEY CONFIGURATION).
 
+In Tekken 3 and Tekken Tag Tournament, press Start during the first entrance to go straight
+to the round call. Use `--no-intro` to skip entrances in local matches automatically.
+In Tag, OPTIONS → CONTROLLER SETUP works with the Tag pack alone. Hold a button or select
+one with Left/Right, then use Up/Down to change its action. You can also reassign TAG.
+
 ### Debug and testing
 
 F1 debug panel, F2 pause, F3 step a frame, F4 hit volumes, F5 reset round, F6/F7 recording and P2 behaviour,
@@ -260,6 +267,10 @@ openkumite --ttt-unlocks original                # Tekken Tag: characters, modes
 Headless example tools live in `crates/kumite_game/examples/` (`cpu_match`, `trace`, `ko_trace`, ...).
 
 ## Android build
+
+The main renderer tries OpenGL ES first on Adreno and when Vulkan setup fails.
+The selected GPU and backend appear in `adb logcat -s openkumite`. Bloody Roar uses
+its own renderer once opened.
 
 `sh packaging/android/build.sh` builds `target/android/openkumite.apk` for arm64 phones and tablets (needs
 `ANDROID_HOME`, `ANDROID_NDK_HOME`, cargo-ndk and a JDK).
@@ -401,6 +412,8 @@ Each game uses its own collision rules and move data.
 
 - **Tekken 3 and Tekken Tag Tournament** check every crossed cell on stages with a wall grid.
   Impact effects start where the strike enters the first eligible body volume.
+  On Tekken 4 stages, wall reactions keep the corrected position across frames. A knockout
+  uses the fighter's own fall animation. Broken obstacles release their collision segments.
 - **Tekken 4** uses wider integer arithmetic for long strikes so the middle of a sweep can connect.
 - **Virtua Fighter 4 Evolution** checks for overlap even when both fighters move at the same speed and direction.
 - **Dead or Alive 2 Hardcore** accounts for the wall correction when testing the pelvis and drops missing hit shapes.

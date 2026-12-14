@@ -1322,6 +1322,55 @@ mod window {
     use winit::keyboard::{KeyCode, PhysicalKey};
     use winit::window::{Window, WindowId};
 
+    use crate::controls::PadButton as B;
+
+    fn combine(a: Buttons, b: Buttons) -> Buttons {
+        Buttons { left: a.left || b.left, right: a.right || b.right, up: a.up || b.up, down: a.down || b.down, g: a.g || b.g, p: a.p || b.p, k: a.k || b.k }
+    }
+
+    // A window can poll several times between two fight ticks. Remember
+    // short taps until the next tick and keep held buttons across ticks.
+    #[derive(Default)]
+    struct FightPads {
+        held: [Buttons; 2],
+        taps: [Buttons; 2],
+    }
+
+    impl FightPads {
+        fn update(&mut self, side: usize, d: kumite_sim::input::Pad, held: &[B], playing: bool, presses: &mut Vec<(usize, B)>) {
+            let old = self.held[side];
+            let has = |b| held.contains(&b);
+            let now = Buttons { left: d.left, right: d.right, up: d.up, down: d.down, g: has(B::West), p: has(B::South) || has(B::North), k: has(B::East) || has(B::North) };
+            self.held[side] = now;
+            if playing {
+                let tap = |b| presses.contains(&(side, b));
+                let buttons = Buttons {
+                    left: now.left && !old.left,
+                    right: now.right && !old.right,
+                    up: now.up && !old.up,
+                    down: now.down && !old.down,
+                    g: tap(B::West),
+                    p: tap(B::South) || tap(B::North),
+                    k: tap(B::East) || tap(B::North),
+                };
+                self.taps[side] = combine(self.taps[side], buttons);
+            } else {
+                self.taps[side] = Buttons::default();
+                // D-pad presses already have events. A stick has only axes.
+                for (button, active, previous) in [(B::Left, now.left, old.left), (B::Right, now.right, old.right), (B::Up, now.up, old.up), (B::Down, now.down, old.down)] {
+                    if active && !previous && !presses.contains(&(side, button)) {
+                        presses.push((side, button));
+                    }
+                }
+            }
+        }
+
+        fn take(&mut self, keys: [Buttons; 2], versus: bool) -> [Buttons; 2] {
+            let taps = std::mem::take(&mut self.taps);
+            std::array::from_fn(|i| if i == 0 || versus { combine(keys[i], combine(self.held[i], taps[i])) } else { keys[i] })
+        }
+    }
+
     pub(crate) struct Play {
         root: std::path::PathBuf,
         args: Vec<String>,
@@ -1340,10 +1389,9 @@ mod window {
         held: std::collections::HashSet<KeyCode>,
         script: Vec<Buttons>,
         p1_script: Vec<Buttons>,
-        #[cfg(target_arch = "wasm32")]
         gamepads: crate::gamepad::Gamepads,
-        #[cfg(target_arch = "wasm32")]
-        pad_buttons: [Buttons; 2],
+        controls: crate::controls::Controls,
+        pads: FightPads,
         #[cfg(target_arch = "wasm32")]
         page_size: [f64; 2],
         clock: web_time::Instant,
@@ -1927,7 +1975,7 @@ mod window {
             }
         }
 
-        fn pads(&self) -> [Buttons; 2] {
+        fn pads(&mut self) -> [Buttons; 2] {
             let k = |c| self.held.contains(&c);
             let keyboard = Buttons {
                 left: k(KeyCode::ArrowLeft),
@@ -1944,13 +1992,7 @@ mod window {
             } else {
                 self.script.get(self.steps as usize).copied().unwrap_or_default()
             };
-            #[cfg(target_arch = "wasm32")]
-            let [p1, p2] = std::array::from_fn(|i| {
-                let a = [p1, p2][i];
-                let b = self.pad_buttons[i];
-                Buttons { left: a.left || b.left, right: a.right || b.right, up: a.up || b.up, down: a.down || b.down, g: a.g || b.g, p: a.p || b.p, k: a.k || b.k }
-            });
-            [p1, p2]
+            self.pads.take([p1, p2], self.versus)
         }
     }
 
@@ -2034,21 +2076,13 @@ mod window {
                     }
                     return;
                 }
-                if let WindowEvent::KeyboardInput { event, .. } = &event {
-                    use winit::keyboard::NativeKeyCode;
-                    if let PhysicalKey::Unidentified(NativeKeyCode::Android(code)) = event.physical_key {
-                        let key = match code {
-                            4 => Some(KeyCode::Escape),
-                            96 => Some(KeyCode::KeyK),
-                            97 => Some(KeyCode::KeyL),
-                            99 => Some(KeyCode::KeyJ),
-                            108 => Some(KeyCode::Enter),
-                            _ => None,
-                        };
-                        if let Some(k) = key {
-                            self.key(el, k, event.state, event.repeat);
-                            return;
-                        }
+                if let WindowEvent::KeyboardInput { device_id, event, .. } = &event {
+                    if self.gamepads.key(*device_id, event.physical_key, event.state == ElementState::Pressed, event.repeat) {
+                        return;
+                    }
+                    if event.physical_key == PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Android(4)) {
+                        self.key(el, KeyCode::Escape, event.state, event.repeat);
+                        return;
                     }
                 }
                 if matches!(event, WindowEvent::Focused(false)) {
@@ -2281,17 +2315,22 @@ mod window {
                 if (self.title.is_some() || self.menu_active) && crate::gamedata::web::open_asked() {
                     self.game_data = true;
                 }
-                let controls = crate::controls::Controls::default();
-                let presses = self.gamepads.poll(&controls);
-                let directions = self.gamepads.pads4(&controls);
+            }
+            {
+                let mut presses: Vec<_> = self.gamepads.poll(&self.controls).into_iter().map(|(p, b, _)| (p, b)).collect();
+                let directions = self.gamepads.pads4(&self.controls);
                 let held = self.gamepads.held();
-                use crate::controls::PadButton as B;
-                self.pad_buttons = std::array::from_fn(|i| {
-                    let d = directions[i].unwrap_or_default();
-                    let has = |b| held[i].as_ref().is_some_and(|h| h.contains(&b));
-                    Buttons { left: d.left, right: d.right, up: d.up, down: d.down, g: has(B::West), p: has(B::South) || has(B::North), k: has(B::East) || has(B::North) }
-                });
-                for (side, button, _) in presses {
+                let menu = self.title.is_some()
+                    || self.menu_active
+                    || self.pause.active()
+                    || self.training_active()
+                    || self.vs_session.showing_result
+                    || self.arcade.as_ref().is_some_and(|a| a.state() != kumite_vf4::arcade::State::Fighting)
+                    || self.scene.as_ref().and_then(|s| s.command.as_ref()).is_some_and(|c| c.page == kumite_vf4::command::Page::Demo);
+                for i in 0..2 {
+                    self.pads.update(i, directions[i].unwrap_or_default(), held[i].as_deref().unwrap_or_default(), !menu, &mut presses);
+                }
+                for (side, button) in presses {
                     if side > 1 {
                         continue;
                     }
@@ -2321,10 +2360,13 @@ mod window {
                     } else {
                         c
                     };
-                    if self.title.is_some() || self.menu_active || self.pause.active() || self.training_active() || self.vs_session.showing_result || matches!(c, KeyCode::Enter | KeyCode::Escape) {
+                    if menu || matches!(c, KeyCode::Enter | KeyCode::Escape) {
                         self.key(el, c, ElementState::Pressed, false);
                     }
                 }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
                 if let (Some(w), Some(page)) = (&self.window, web_sys::window()) {
                     if let (Some(cw), Some(ch)) = (page.inner_width().ok().and_then(|v| v.as_f64()), page.inner_height().ok().and_then(|v| v.as_f64())) {
                         if self.page_size != [cw, ch] && cw > 0.0 && ch > 0.0 {
@@ -2382,10 +2424,9 @@ mod window {
                 held: Default::default(),
                 script,
                 p1_script,
-                #[cfg(target_arch = "wasm32")]
                 gamepads: crate::gamepad::Gamepads::new(),
-                #[cfg(target_arch = "wasm32")]
-                pad_buttons: Default::default(),
+                controls: Default::default(),
+                pads: Default::default(),
                 #[cfg(target_arch = "wasm32")]
                 page_size: [0.0; 2],
                 clock: web_time::Instant::now(),
@@ -2405,6 +2446,37 @@ mod window {
                 pause: Default::default(),
                 error: None,
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod controller_tests {
+        use super::*;
+
+        #[test]
+        fn taps_survive_polls_once_and_second_pad_plays_only_in_versus() {
+            let mut pads = FightPads::default();
+            let keys = [Buttons::default(); 2];
+            pads.update(0, Default::default(), &[], true, &mut vec![(0, B::North)]);
+            pads.update(0, Default::default(), &[], true, &mut vec![]);
+            pads.update(1, kumite_sim::input::Pad { right: true, ..Default::default() }, &[B::West], true, &mut vec![]);
+            assert_eq!(pads.take(keys, false), [Buttons { p: true, k: true, ..Default::default() }, keys[1]]);
+            assert_eq!(pads.take(keys, true), [keys[0], Buttons { g: true, right: true, ..Default::default() }]);
+            pads.update(1, Default::default(), &[], true, &mut vec![]);
+            assert_eq!(pads.take(keys, true), keys);
+        }
+
+        #[test]
+        fn stick_moves_menu_once_without_doubling_a_dpad_press() {
+            let mut pads = FightPads::default();
+            let down = kumite_sim::input::Pad { down: true, ..Default::default() };
+            let mut events = vec![(0, B::Down)];
+            pads.update(0, down, &[], false, &mut events);
+            pads.update(1, down, &[], false, &mut events);
+            assert_eq!(events, [(0, B::Down), (1, B::Down)]);
+            events.clear();
+            pads.update(1, down, &[], false, &mut events);
+            assert!(events.is_empty());
         }
     }
 }
