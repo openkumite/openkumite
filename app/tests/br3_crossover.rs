@@ -1,9 +1,17 @@
 //! End-to-end check with original-disc exports and a GPU. Run with OPENKUMITE_ASSETS set to the pack root.
 use anyhow::{ensure, Result};
 use serde_json::Value;
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn capture(name: &str, opponent: &str, args: &[&str]) -> Result<Value> {
+    capture_checked(name, opponent, args, |_| Ok(()))
+}
+
+fn capture_checked(name: &str, opponent: &str, args: &[&str], check: impl FnOnce(&Path) -> Result<()>) -> Result<Value> {
     let root = PathBuf::from(std::env::var("OPENKUMITE_ASSETS")?);
     let work = std::env::temp_dir().join(format!("openkumite_br3_cross_{}_{name}", std::process::id()));
     fs::create_dir_all(&work)?;
@@ -24,10 +32,46 @@ fn capture(name: &str, opponent: &str, args: &[&str]) -> Result<Value> {
     ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let result = serde_json::from_slice(&fs::read(&report)?)?;
     assert!(fs::metadata(&shot)?.len() > 0);
+    check(&shot)?;
     fs::remove_file(shot)?;
     fs::remove_file(report)?;
     fs::remove_dir_all(work)?;
     Ok(result)
+}
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn beast_gauge_drains_and_recharges_at_360p() -> Result<()> {
+    // Count the visible gold, amber and blue pixels across the lower bevel.
+    // Allow for filtering and the clipped ends of the strip.
+    let measure = |frame: &str, input: &str| -> Result<[i32; 3]> {
+        let mut widths = [0; 3];
+        let args = ["--stage", "doa2:stage36", "--size", "640x360", "--no-intros", "--frames", frame, "--p2", input];
+        capture_checked("gauge", "br3:bakuryu", &args, |shot| {
+            let mut reader = png::Decoder::new(std::io::BufReader::new(fs::File::open(shot)?)).read_info()?;
+            let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| anyhow::anyhow!("invalid screenshot size"))?];
+            let info = reader.next_frame(&mut buf)?;
+            let channels = info.color_type.samples();
+            ensure!(info.width == 640 && info.height == 360 && channels >= 3);
+            let row = &buf[338 * info.line_size..339 * info.line_size];
+            for p in row.chunks_exact(channels).skip(476).take(128) {
+                let (r, g, b) = (p[0], p[1], p[2]);
+                if r > 95 && b < r / 2 {
+                    widths[usize::from(g < r - r / 4)] += 1;
+                } else if b > 90 && r < 8 && g < b - b / 4 {
+                    widths[2] += 1;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(widths)
+    };
+    // 100 ready ticks, 49 transformation ticks, then 600 each way.
+    for (frame, input, expected) in [("142", "n", [122, 0, 0]), ("449", "p+k,n", [0, 62, 0]), ("749", "p+k,n", [0, 0, 0]), ("1049", "p+k,n", [0, 0, 62]), ("1349", "p+k,n", [122, 0, 0])] {
+        let actual = measure(frame, input)?;
+        assert!(actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 5), "frame {frame}: expected {expected:?}, got {actual:?}");
+    }
+    Ok(())
 }
 
 #[test]

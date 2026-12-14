@@ -47,7 +47,7 @@ cargo run --release -p openkumite -- \
 | Punch or kick | K or L |
 | Advancing punch or kick | Toward + K or L |
 | Crouching punch or low kick | Down + K or L |
-| Transform when the blue bar is full | H or K + L together |
+| Transform when BEASTCHANGE!! appears | H or K + L together |
 
 The 49-frame change plays BR3 motion 26. The ring contracts, a burst spreads over the floor,
 and the human and Beast models alternate every two frames before the Beast takes over.
@@ -55,8 +55,10 @@ The electricity follows the fighter as control returns. The round clock, the opp
 scripted inputs wait during the cut-in. Replay uses the recorded effect frames without
 repeating the sound. The opening, KO replay and next round fade in over 30, 10 and 15 frames.
 
-Beast form increases damage by 25%. The orange bar drains over ten seconds of action.
-After returning to human form, the blue bar refills in ten seconds. Space pauses, Enter starts
+The lower-right Beast gauge uses the BR3 pack’s `game/image00/ISSHIKI/GAGE.TI` artwork.
+A full gold bar and **BEASTCHANGE!!** mean you can transform. The amber bar drains over
+ten seconds of action in Beast form, which increases damage by 25%. After returning to
+human form the bar refills in blue over ten seconds. Space pauses, Enter starts
 a rematch and Escape exits. Omit `--ai 1` to play locally against a second person or use
 `--ai 2` to control Yoshimitsu. For an exhibition, use `--ai 1,2`.
 

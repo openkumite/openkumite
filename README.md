@@ -420,7 +420,7 @@ cargo run --release --bin openkumite -- \
 | Guard or crouch guard | J or Down + J |
 | Punch or kick | K or L |
 | Advancing or crouching attack | Hold Toward or Down and press K or L |
-| Transform when the blue bar is full | H or K + L together |
+| Transform when BEASTCHANGE!! appears | H or K + L together |
 | Pause, rematch or quit | Space, Enter or Escape |
 
 Use `--ai 2` to control Yoshimitsu, or omit `--ai 1` for two local players. Player 1 uses WASD to move
@@ -429,6 +429,9 @@ and U, I, O and P for Tekken buttons 1 through 4.
 To record a 360p exhibition, replace `--ai 1` in the example with
 `--ai 1,2 --rounds 1 --frames 5700 --size 640x360 --video fight.mp4`.
 The recording ends after the winner shot and includes the slow-motion replay.
+
+Bakuryu’s Beast gauge sits in the lower right. Gold means he can transform. The amber bar
+drains in Beast form, and the blue bar refills in human form.
 
 In crossover, **H** starts the 49-frame Beast change. The BR3 pack supplies the animation, ring,
 floor burst, electricity and sound effects. The round clock pauses during the change.

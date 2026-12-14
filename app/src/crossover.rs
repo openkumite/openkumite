@@ -362,6 +362,9 @@ impl Runtime {
             data.extra_names.insert(hud_info.models[i], names[i].clone());
         }
         let mut hud = hud::Hud::new(data);
+        if game.br3.is_some() {
+            hud.beast = Some(hud::beast::Gauge::load(&ui.ctx, &root.join("packs/br3"))?);
+        }
         hud.reset(&hud_info);
         let vfx = kumite_game::vfx::Vfx::new(&app.assets);
         ensure!(vfx.data.as_ref().is_some_and(|d| !d.bursts.is_empty()), "TTT effect paths missing from converted pack");

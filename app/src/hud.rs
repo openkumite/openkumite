@@ -8,6 +8,8 @@ use egui::Color32;
 use kumite_game::bout::{Announcement, Bout, Phase};
 use serde_json::Value;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod beast;
 pub mod tag;
 
 /// Who plays and how the fight is shown.
@@ -380,6 +382,8 @@ impl HudData {
 
 pub struct Hud {
     pub data: HudData,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub beast: Option<beast::Gauge>,
     /// Tekken Tag with Tekken 3's HUD in its extras (`Art::t3`): its layout for Tekken 3's modes, the names in its
     /// font on its plates.
     pub t3: Option<HudData>,
@@ -425,7 +429,14 @@ struct BallHud {
 
 impl Hud {
     pub fn new(data: HudData) -> Self {
-        Self { data, t3: None, state: HudState::default(), view_proj: None }
+        Self {
+            data,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            beast: None,
+            t3: None,
+            state: HudState::default(),
+            view_proj: None,
+        }
     }
 
     /// Original Tekken 3 artwork and bar animation driven by a mixed match.
@@ -494,11 +505,8 @@ impl Hud {
                 art.sprite(&painter, &v, &["exe"], &t, d.gem_size[0], d.gem_size[1], d.gem_x[i] + d.gem_step[i] * k as f32, d.gem_y, Color32::WHITE);
             }
         }
-        if let Some(b) = &game.br3 {
-            let color = if b.beast() { Color32::from_rgb(255, 176, 50) } else { Color32::from_rgb(94, 222, 248) };
-            painter.rect_filled(v.rect(271., 90., 86., 6.), 1., Color32::from_black_alpha(185));
-            let width = 84. * b.meter();
-            painter.rect_filled(v.rect(356. - width, 91., width, 4.), 0., color);
+        if let (Some(gauge), Some(fighter)) = (&self.beast, &game.br3) {
+            gauge.draw(&painter, fighter, self.state.frame);
         }
         timer(d, &painter, &v, art, game.clock);
         // VF4 stages can place foreground geometry in front of the camera.
