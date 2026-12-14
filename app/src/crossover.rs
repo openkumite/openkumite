@@ -484,11 +484,12 @@ impl Runtime {
         let vf_landed = self.game.br3.is_none() && self.game.doa2.is_none() && ((vf_was.0 && !self.game.views[1].air) || (!vf_was.1 && self.game.views[1].down));
         self.hud.crossover_step(&self.game);
         self.effects(vf_landed);
-        if !was_beast && self.game.br3.as_ref().is_some_and(|b| b.beast()) {
+        if phase == self.game.phase && matches!(phase, CrossPhase::Fight | CrossPhase::Ko | CrossPhase::Replay) && self.game.br3.as_ref().is_some_and(|b| b.beast() != was_beast) {
             let centre = self.game.views[1].position + Vec3::Y;
             let flash = centre + self.game.screen_right.cross(Vec3::Y) * 0.36;
             self.vfx.burst_at(1, flash, None, false, 0.0);
-            self.vfx.light = Some(([0.85, 0.46, 0.12], 12, flash, 12));
+            let color = if was_beast { [0.16, 0.47, 0.7] } else { [0.85, 0.46, 0.12] };
+            self.vfx.light = Some((color, 12, flash, 12));
         }
         self.sounds(phase, before);
         if let Some(stage) = &mut self.vf_stage {
@@ -585,7 +586,7 @@ impl Runtime {
     }
 
     fn hit_events(g: &Match) -> Vec<kumite_sim::HitEvent> {
-        g.hits
+        g.displayed_hits()
             .iter()
             .map(|h| {
                 let delta = h.attack.volumes.iter().map(|s| s.to - s.from).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared())).unwrap_or(Vec3::ZERO);
@@ -614,8 +615,13 @@ impl Runtime {
 
     fn effects(&mut self, vf_landed: bool) {
         let g = &self.game;
-        if g.phase == CrossPhase::Ready && g.phase_frame <= 1 {
+        if (g.phase == CrossPhase::Ready && g.phase_frame <= 1) || (matches!(g.phase, CrossPhase::Intro | CrossPhase::Replay | CrossPhase::Result) && g.phase_frame == 0) {
             self.vfx.clear();
+        }
+        // The KO replay displays two ticks per recorded sample. Keep the
+        // burst on the in-between frame without spawning or advancing it twice.
+        if g.phase == CrossPhase::Replay && g.phase_frame > 1 && g.phase_frame % 2 == 1 {
+            return;
         }
         let events = Self::hit_events(g);
         let (pose, place) = g.tekken.pose(0);
@@ -683,6 +689,15 @@ impl Runtime {
                 if let Some(f) = fov {
                     cam.fov_y = f;
                 }
+            } else if winner == 0 && intro.is_some() && game.doa2_cage.is_some() {
+                // The Tag team shot looks back at the fighter. In the cage
+                // orbit on the facing side and leave room for the landing.
+                let u = (game.phase_frame as f32 / 90.).clamp(0., 1.);
+                let t = u * u * (3. - 2. * u);
+                let (x, z) = (1.18 - t).sin_cos();
+                let base = game.spawn[0].midpoint(game.spawn[1]);
+                cam.target = base + Vec3::Y * (0.96 + 0.56 * (1. - u * 3.).max(0.));
+                cam.eye = cam.target + Vec3::new(x, 0., z) * (5.5 - 2.15 * t) + Vec3::Y * 0.18;
             } else if winner == 0 {
                 let (eye, forward, fov) = kumite_game::view_camera(&game.tekken.camera.view);
                 cam.eye = eye;
@@ -702,6 +717,12 @@ impl Runtime {
                 let front = self.doa2.as_ref().zip(game.doa2.as_ref()).and_then(|(b, x)| b.facing(x)).unwrap_or(game.views[1].forward);
                 cam.eye = at + front * 3.3 + Vec3::Y * 0.2 + front.cross(Vec3::Y) * 0.5;
                 cam.target = at;
+                if intro.is_none() && game.br3.is_some() {
+                    // Keep the winner above the banner and move in gently.
+                    let t = (game.phase_frame as f32 / 180.).min(1.);
+                    cam.target.y -= 0.30;
+                    cam.eye = cam.target + front * (4.40 - 0.35 * t) + Vec3::Y * 0.32 + front.cross(Vec3::Y) * 0.45;
+                }
             } else {
                 let f = &game.virtua.f[0];
                 if let Some((eye, target, roll, fov)) = game.setup.info(0, &f.mot.name).and_then(|m| {
@@ -734,7 +755,9 @@ impl Runtime {
         cam.hit_light = self.vfx.hit_light().map(|(c, k, p)| (c.map(|v| v * k), p));
         if let Some(arena) = &self.doa_stage {
             if celebrating.is_none() {
-                let partner = game.grappling().and_then(|i| game.pose_override[1 - i].as_deref());
+                // A Tag hit reaction also uses an override, but only a
+                // paired action should change how the camera frames a lift.
+                let partner = if game.br3.is_some() { game.pose_override[1].as_deref() } else { game.pose_override.iter().find_map(Option::as_deref) };
                 let height = self.br3.as_ref().map_or(0., |b| b.height);
                 cage::frame_duel(&mut cam, r.aspect(), pair, height, partner);
             }

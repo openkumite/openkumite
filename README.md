@@ -426,6 +426,10 @@ cargo run --release --bin openkumite -- \
 Use `--ai 2` to control Yoshimitsu, or omit `--ai 1` for two local players. Player 1 uses WASD to move
 and U, I, O and P for Tekken buttons 1 through 4.
 
+To record a 360p exhibition, replace `--ai 1` in the example with
+`--ai 1,2 --rounds 1 --frames 5700 --size 640x360 --video fight.mp4`.
+The recording ends after the winner shot and includes the slow-motion replay.
+
 All 14 BR3 fighters have three costumes and six basic strikes in crossover.
 For example, `--opponent br3:BAK:2` selects Bakuryu's second costume. For the full BR3 move lists,
 throws and Beast Drives, launch **Bloody Roar 3** from **Main game**.

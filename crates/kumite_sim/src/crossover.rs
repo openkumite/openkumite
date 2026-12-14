@@ -109,16 +109,18 @@ pub struct Grab {
 
 impl Grab {
     pub fn touches(&self, victim: &View) -> bool {
-        victim.health > 0 && !victim.invulnerable && !victim.down && !victim.air && !victim.crouch && self.volumes.iter().any(|s| victim.hurt.iter().any(|h| touches(*s, *h)))
+        victim.health > 0 && !victim.invulnerable && !victim.down && !victim.air && !victim.crouch && self.volumes.iter().any(|s| victim.hurt.iter().any(|h| contact_point(*s, *h).is_some()))
     }
 }
 
 /// Relative swept spheres, including fast strikes crossing a moving victim.
-fn touches(a: Sweep, b: Sweep) -> bool {
+fn contact_point(a: Sweep, b: Sweep) -> Option<Vec3> {
     let p = a.from - b.from;
     let d = (a.to - a.from) - (b.to - b.from);
-    let t = if d.length_squared() > 1e-10 { (-p.dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-    (p + t * d).length_squared() <= (a.radius + b.radius).powi(2)
+    let t = if d.length_squared() > 1e-10 { (-p.dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 1.0 };
+    // Use the same instant for collision and the impact spark. The limb
+    // can already be well past the victim by the end of the step.
+    ((p + t * d).length_squared() <= (a.radius + b.radius).powi(2)).then(|| a.from.lerp(a.to, t).midpoint(b.from.lerp(b.to, t)))
 }
 
 /// Separation along the fighters' horizontal axis for overlapping native body
@@ -149,7 +151,7 @@ pub fn contacts(pair: [&View; 2]) -> Vec<Contact> {
         {
             continue;
         }
-        let point = attack.volumes.iter().find_map(|s| victim.hurt.iter().find(|h| touches(*s, **h)).map(|h| (h.to + s.to) * 0.5));
+        let point = attack.volumes.iter().find_map(|s| victim.hurt.iter().find_map(|h| contact_point(*s, *h)));
         let Some(point) = point else { continue };
         let front = victim.forward.dot(me.position - victim.position) > 0.0;
         let level_guard = match attack.level {
@@ -498,7 +500,9 @@ mod tests {
         };
         let a = View { position: Vec3::NEG_X, forward: Vec3::X, health: 10000, hurt: vec![Sweep { from: Vec3::Y, to: Vec3::Y, radius: 0.2 }], attack: Some(attack), ..Default::default() };
         let mut b = View { position: Vec3::X, forward: Vec3::NEG_X, ..a.clone() };
-        assert_eq!(contacts([&a, &b]).len(), 2);
+        let trade = contacts([&a, &b]);
+        assert_eq!(trade.len(), 2);
+        assert_eq!(trade[0].point, Vec3::Y);
         b.guard = true;
         assert!(contacts([&a, &b])[0].blocked);
         b.crouch = true;

@@ -456,6 +456,20 @@ impl Hud {
             return;
         }
         let d = &self.data;
+        // A replay shows earlier poses. Do not cover them with the final
+        // health, timer and gauges or draw the replay call across the bars.
+        if game.phase == Phase::Replay {
+            if !paused {
+                d.replay.draw(&overlay, &v, art);
+            }
+            return;
+        }
+        if game.br3.is_some() && matches!(game.phase, Phase::Result | Phase::Over) {
+            if !paused {
+                self.result(d, &overlay, &v, art, game.winner, info);
+            }
+            return;
+        }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("crossover_hud"))).with_clip_rect(v.clip());
         for i in 0..2 {
             draw_bar(d, &painter, &v, art, d.bar_xy[i], i, self.state.shown[i], self.state.trail[i]);
@@ -511,13 +525,8 @@ impl Hud {
                 };
                 t.draw(&painter, &v, art);
             }
-            Phase::Replay => {
-                if game.phase_frame & 16 == 0 {
-                    d.replay.draw(&painter, &v, art);
-                }
-            }
             Phase::Result | Phase::Over => self.result(d, &painter, &v, art, game.winner, info),
-            Phase::Intro | Phase::Fight => {}
+            Phase::Intro | Phase::Fight | Phase::Replay => {}
         }
     }
 

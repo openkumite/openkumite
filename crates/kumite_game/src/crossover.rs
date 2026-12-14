@@ -45,6 +45,7 @@ fn doa2_show(f: &mut kumite_doa2::commands::Fight, s: Doa2Shown) {
 }
 
 struct ReplayFrame {
+    hits: Vec<Contact>,
     tekken: [crate::Snapshot; 2],
     virtua: kumite_vf4::fight::Fighter,
     positions: [Vec3; 2],
@@ -581,6 +582,7 @@ impl Match {
             self.replay.pop_front();
         }
         self.replay.push_back(ReplayFrame {
+            hits: self.hits.clone(),
             tekken: [self.tekken.snapshot(0), self.tekken.snapshot(1)],
             virtua: self.virtua.f[0].clone(),
             positions: self.views.each_ref().map(|v| v.position),
@@ -596,6 +598,16 @@ impl Match {
 
     fn start_result(&mut self) {
         self.begin_result();
+    }
+
+    /// Presentation alone can replay contacts. Live damage, hit counts and
+    /// audio use the simulation events exactly once.
+    pub fn displayed_hits(&self) -> &[Contact] {
+        if self.phase == Phase::Replay && self.phase_frame > 0 {
+            let index = self.replay_start + self.phase_frame as usize / 2;
+            return self.replay.get(index).map_or(&[], |f| f.hits.as_slice());
+        }
+        &self.hits
     }
 
     /// The same result call policy used by Tekken 3's round machine.
@@ -742,6 +754,12 @@ impl Match {
                         if let Some(t4) = &mut self.t4 {
                             t4.crossover_hit(0, h);
                         } else {
+                            // A BR3 counter can replace a high attack with a low reaction
+                            // immediately. Show the actual contact pose as the spark starts,
+                            // then use the same short blend as a released throw.
+                            if self.br3.is_some() && self.pose_fade.is_none() {
+                                self.pose_fade = Some(grapple::Fade { seat: 0, frame: 0, pose: self.own_world_pose(0) });
+                            }
                             self.tekken.fight.crossover_hit(h, at);
                         }
                     }

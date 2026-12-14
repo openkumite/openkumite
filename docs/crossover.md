@@ -60,6 +60,9 @@ A P2 script uses `p` for punch, `k` for kick, `g` for guard and `p+k` for transf
 
 The BR3 adapter samples the converted human and beast animations at 60 Hz. Its six basic attacks
 use the moving wrists and ankles for contact, with the active frames measured from each clip.
+The renderer blends between poses as a fighter crouches, stands or starts a strike. Contact timing
+still follows the source clips. The slow-motion replay plays contact effects at half speed and hides
+the final health bars and clock.
 Crossover sets damage, stun and Beast timing. Tekken can throw a BR3 opponent and the pose
 uses that fighter's own skeleton. BR3 throws, full command strings, character voice scripts
 and Beast Drives remain outside this mode. Launch Bloody Roar 3 from the main menu for its

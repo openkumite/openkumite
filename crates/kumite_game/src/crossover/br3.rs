@@ -55,8 +55,18 @@ impl Strike {
     }
 }
 
+/// The previous clip and sample travel with the replay snapshot. Presentation
+/// can then blend the cut without changing contact volumes or delaying inputs.
+#[derive(Clone, Copy)]
+struct Transition {
+    motion: u16,
+    frame: u32,
+    ticks: u8,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
+    transition: Option<Transition>,
     pub position: Vec3,
     forward: Vec3,
     health: i32,
@@ -118,8 +128,12 @@ impl Fighter {
     }
 
     fn placement(&self) -> Mat4 {
+        self.place(self.pose())
+    }
+
+    fn place(&self, pose: &Pose) -> Mat4 {
         let f = self.state.forward;
-        let root = self.pose().slots[1].with_y(0.);
+        let root = pose.slots[1].with_y(0.);
         Mat4::from_translation(self.state.position) * Mat4::from_rotation_y(f.x.atan2(f.z)) * Mat4::from_translation(-root)
     }
 
@@ -145,6 +159,7 @@ impl Fighter {
         self.state.health = victim.health;
         self.state.forward = victim.forward;
         self.state.push = Vec3::ZERO;
+        self.state.transition = None;
         self.state.previous = self.joints();
     }
 
@@ -164,6 +179,28 @@ impl Fighter {
             return pose.iter().zip(self.bones()).map(|(m, b)| *m * b.inverse_bind).collect();
         }
         let world = self.placement();
+        if let Some(t) = self.state.transition {
+            let frames = &self.forms[usize::from(self.beast())][&t.motion].poses;
+            let from = &frames[(t.frame as usize).min(frames.len() - 1)];
+            let prior = self.place(from);
+            let u = (self.state.frame + 1) as f32 / f32::from(t.ticks);
+            let weight = u * u * (3.0 - 2.0 * u);
+            // Interpolate at each joint pivot, not the skin matrix origin.
+            // Keep the incoming root and facing so a moving fighter can't
+            // slide back toward the previous position during the blend.
+            return self
+                .bones()
+                .iter()
+                .zip(&from.skin)
+                .zip(&self.pose().skin)
+                .map(|((bone, a), b)| {
+                    let bind = bone.inverse_bind.inverse();
+                    let (sa, ra, pa) = (prior * *a * bind).to_scale_rotation_translation();
+                    let (sb, rb, pb) = (world * *b * bind).to_scale_rotation_translation();
+                    Mat4::from_scale_rotation_translation(sa.lerp(sb, weight), ra.slerp(rb, weight), pa.lerp(pb, weight)) * bone.inverse_bind
+                })
+                .collect();
+        }
         self.pose().skin.iter().map(|m| world * *m).collect()
     }
 
@@ -252,15 +289,28 @@ impl Fighter {
     }
 
     fn start(&mut self, id: u16, lock: u32) {
+        let s = &mut self.state;
+        s.transition =
+            (s.motion != id && id != 432 && s.motion != 432).then_some(Transition { motion: s.motion, frame: s.frame, ticks: if matches!(id, 32 | 36 | 40 | 64 | 65 | 108) { 3 } else { 5 } });
         self.state.motion = id;
         self.state.frame = 0;
         self.state.lock = lock;
         self.state.connected = false;
     }
 
+    fn advance_pose(&mut self, looping: bool) {
+        self.state.frame += 1;
+        if looping {
+            self.state.frame %= self.clip().poses.len() as u32;
+        }
+        if self.state.frame == 0 || self.state.transition.is_some_and(|t| self.state.frame + 1 >= u32::from(t.ticks)) {
+            self.state.transition = None;
+        }
+    }
+
     pub(super) fn pose_step(&mut self) {
         self.state.previous = self.joints();
-        self.state.frame = (self.state.frame + 1) % self.clip().poses.len() as u32;
+        self.advance_pose(true);
     }
 
     pub(super) fn entrance(&mut self, position: Vec3, forward: Vec3) -> u32 {
@@ -317,7 +367,7 @@ impl Fighter {
         }
         if !self.free() {
             let prev = self.pose().slots[1].z;
-            self.state.frame += 1;
+            self.advance_pose(false);
             self.state.lock = self.state.lock.saturating_sub(1);
             if self.clip().strike.is_some() {
                 let dz = (self.pose().slots[1].z - prev).clamp(-0.055, 0.075);
@@ -334,10 +384,12 @@ impl Fighter {
         if self.state.beast && self.state.meter == 0 {
             self.state.beast = false;
             self.stance();
+            self.state.transition = None;
         }
         if pressed && !self.state.beast && self.state.meter == FULL {
             self.state.beast = true;
             self.start(0, 8);
+            self.state.transition = None;
             self.state.previous = self.joints();
             return;
         }
@@ -403,6 +455,36 @@ mod tests {
         let position = Vec3::NEG_X;
         let p = position + Vec3::Y;
         View { position, forward: Vec3::X, health: 10000, hurt: vec![Sweep { from: p, to: p, radius: 0.2 }], ..Default::default() }
+    }
+
+    #[test]
+    fn crouch_blends_visually_and_restores_the_same_replay_sample() {
+        let mut b = Fighter::load([vec![Bone::default()], vec![Bone::default()]], |_, id| {
+            let h = if id == 16 { 0.5 } else { 1.0 };
+            Ok((0..16).map(|_| Pose { slots: [Vec3::Y * h; 21], skin: vec![Mat4::from_translation(Vec3::Y * h)] }).collect())
+        })
+        .unwrap();
+        let crouch = Buttons { down: true, ..Default::default() };
+        let other = target();
+        let mut heights = vec![1.0];
+        for _ in 0..5 {
+            b.step(crouch, &other, Vec3::X);
+            heights.push(b.skin(None)[0].w_axis.y);
+            assert!(b.view().crouch);
+            assert_eq!(b.view().head.unwrap().y, 0.5);
+        }
+        assert!(heights.windows(2).all(|w| w[0] > w[1]));
+        assert_eq!(heights[5], 0.5);
+        b.step(Buttons::default(), &other, Vec3::X);
+        let snapshot = b.state;
+        let shown = b.skin(None);
+        assert!(shown[0].w_axis.y > 0.5 && shown[0].w_axis.y < 1.);
+        for _ in 0..20 {
+            b.step(Buttons::default(), &other, Vec3::X);
+        }
+        assert_eq!(b.skin(None)[0].w_axis.y, 1.);
+        b.state = snapshot;
+        assert_eq!(b.skin(None), shown);
     }
 
     #[test]
