@@ -117,7 +117,8 @@ on its title.
 Tekken 4 uses its own move data, menus, arenas, walls and uneven floors. Choose STORY BATTLE, ARCADE,
 TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable **Game options → Extra fighters**
 to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
-For [online play](#online-play), press Right on TEAM BATTLE and choose **ONLINE**. The title and character
+For local **Tag Brawl**, press Right on VS BATTLE. For [online play](#online-play), including
+both Tag Brawl modes, press Right on TEAM BATTLE and choose **ONLINE**. The title and character
 select movies are still missing. Fights can differ from the PS2 game.
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on
@@ -394,8 +395,15 @@ or two players. The room checks the engine build and Tekken 4 game data before s
 | VS Battle | 2 | Pick one fighter each. First to two rounds wins. |
 | Team Battle | 2 | The host chooses two to eight fighters per team. Winners carry health into the next pairing. |
 | Tekken Force | 2–4 | Choose one fighter per player before starting. The same group plays all four stages together. |
+| Tag Brawl 2 on 2 | 2–4 | Four fighters share the arena. 1P picks a partner before fighter selection. |
+| Tag Brawl Free for All | 2–4 | Each fighter plays for their own round wins. The last fighter standing wins the round. |
 
-The host selects the mode. In VS and Team Battle, 1P can change the arena with Up or Down
+In **Tag Brawl**, CPU fighters fill any empty slots. In 2 on 2, use Left or Right and Start
+to choose teams. With two players, choose 2P as your partner to play together against the CPU
+or keep the default to face each other. Each player picks their own fighter. After picking a
+fighter, 1P can choose each CPU fighter or press Start to accept the remaining defaults.
+
+The host selects the mode. In VS, Team Battle and Tag Brawl, 1P can change the arena with Up or Down
 before locking in. Use Left and Right to choose from the 19 Tekken 4 fighters and an attack
 button to pick a costume. Back undoes a pick or returns to the room. The timer fills empty slots.
 Online matches use shared default rules and leave local unlocks and options unchanged.
@@ -419,9 +427,10 @@ Records, unlocks and settings are kept as JSON in the system's application data 
 
 ## Replays
 
-In Tekken 4, press Right on **SURVIVAL** to open **REPLAYS**. Each device saves the completed
-online VS match, each Team Battle pairing and each Force stage separately. You can watch a later
-stage directly. The file includes the starting score, team health and inputs corrected by rollback.
+In Tekken 4, press Right on **SURVIVAL** to open **REPLAYS**. Each device saves online VS and
+Tag Brawl matches, each Team Battle pairing and each Force stage separately. You can watch a later
+stage directly. Replays preserve teams, CPU assignments, starting score, team health and inputs
+corrected by rollback.
 
 Every match is recorded and saved as a replay when it ends: Arcade, VS, Team Battle, Time Attack, Survival, Ball and
 its 2 ON 2, the extra levels, the tag brawl (Tag Arcade too), each Force stage (players joining on the way too), online

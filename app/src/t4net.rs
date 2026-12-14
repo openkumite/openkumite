@@ -1,5 +1,5 @@
 //! Tekken 4 rooms use the common ordered lobby and GGRS transport. One session and
-//! one independently playable replay per VS match, team pairing or Force stage.
+//! one independently playable replay per VS match, team pairing, Tag Brawl or Force stage.
 use super::*;
 use crate::netplay::NetGame;
 use crate::room::OnlineMode as Mode;
@@ -25,24 +25,77 @@ const ARENAS: [(usize, &str); 12] = [
 ];
 type Pick = (usize, u8);
 
+/// Picks and network pads stay in room order, followed by any CPU picks.
+/// The melee groups actors by team. Only the host's choice of partner is
+/// needed to reconstruct that order, including for replays.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Lineup {
+    humans: usize,
+    partner: Option<usize>,
+}
+impl Lineup {
+    fn new(mode: Mode, humans: usize) -> Option<Self> {
+        match mode {
+            Mode::T4TagTeams => Some(Self { humans, partner: Some(2) }),
+            Mode::T4TagFree => Some(Self { humans, partner: None }),
+            _ => None,
+        }
+    }
+    fn order(self) -> [usize; 4] {
+        match self.partner {
+            Some(2) => [0, 2, 1, 3],
+            Some(3) => [0, 3, 1, 2],
+            _ => [0, 1, 2, 3],
+        }
+    }
+    fn player(self, actor: usize) -> Option<usize> {
+        let p = self.order()[actor];
+        (p < self.humans).then_some(p)
+    }
+    fn name(self, p: usize) -> String {
+        if p < self.humans {
+            format!("{}P", p + 1)
+        } else {
+            format!("CPU {}", p + 1 - self.humans)
+        }
+    }
+    fn actor(self, player: usize) -> usize {
+        self.order().iter().position(|&p| p == player).unwrap_or(player)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Setup {
     mode: Mode,
     arena: usize,
     picks: Vec<Vec<Pick>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineup: Option<Lineup>,
 }
 impl Setup {
+    fn players(&self) -> usize {
+        self.lineup.map_or(self.picks.len(), |l| l.humans)
+    }
+    fn actors(&self, lineup: Lineup) -> [Pick; 4] {
+        lineup.order().map(|p| self.picks[p][0])
+    }
     pub fn valid(&self) -> bool {
         let n = self.picks.first().map_or(0, Vec::len);
-        Mode::T4.contains(&self.mode)
-            && self.mode.fits(self.picks.len())
+        let valid_lineup = match (self.mode, self.lineup) {
+            (Mode::T4TagTeams, Some(Lineup { partner: Some(1..=3), .. })) | (Mode::T4TagFree, Some(Lineup { partner: None, .. })) => self.picks.len() == 4,
+            (Mode::T4TagTeams | Mode::T4TagFree, _) => false,
+            (_, l) => l.is_none(),
+        };
+        valid_lineup
+            && Mode::T4.contains(&self.mode)
+            && self.mode.fits(self.players())
             && if self.mode == Mode::T4Team { (2..=8).contains(&n) } else { n == 1 }
             && if self.mode == Mode::T4Force { self.arena == 12 } else { ARENAS.iter().any(|a| a.0 == self.arena) }
             && self.picks.iter().all(|t| t.len() == n && t.iter().enumerate().all(|(k, &(id, b))| id < NAMES.len() && (1..=4).contains(&b) && !t[..k].iter().any(|p| p.0 == id)))
     }
 
     pub fn fits(&self, mode: Option<Mode>, players: usize) -> bool {
-        mode == Some(self.mode) && self.picks.len() == players && self.valid()
+        mode == Some(self.mode) && self.players() == players && self.valid()
     }
 }
 
@@ -50,25 +103,32 @@ pub struct Select {
     mode: Mode,
     arena: usize,
     size: usize,
-    choosing_size: bool,
+    choosing_rules: bool,
+    lineup: Option<Lineup>,
     pub local: std::ops::Range<usize>,
     cursor: [usize; 4],
     picks: Vec<Vec<Pick>>,
 }
 impl Select {
     pub fn new(mode: Mode, seed: u32) -> Self {
+        let lineup = Lineup::new(mode, 2);
         Self {
             local: 0..0,
             mode,
             arena: seed as usize % ARENAS.len(),
             size: if mode == Mode::T4Team { 2 } else { 1 },
-            choosing_size: mode == Mode::T4Team,
+            choosing_rules: matches!(mode, Mode::T4Team | Mode::T4TagTeams),
+            lineup,
             cursor: [0, 1, 2, 3],
-            picks: vec![vec![]; 2],
+            picks: vec![vec![]; if lineup.is_some() { 4 } else { 2 }],
         }
     }
     pub fn seats(&mut self, players: usize) {
-        self.picks.resize_with(players.min(4), Vec::new);
+        if let Some(l) = &mut self.lineup {
+            l.humans = players;
+        } else {
+            self.picks.resize_with(players.min(4), Vec::new);
+        }
     }
     fn advance(&mut self, p: usize, delta: usize) {
         for _ in 0..NAMES.len() {
@@ -78,23 +138,59 @@ impl Select {
             }
         }
     }
+    fn next_cpu(&self) -> Option<usize> {
+        let humans = self.lineup?.humans;
+        (humans..4).find(|&i| self.picks[i].is_empty())
+    }
     pub fn key(&mut self, p: usize, key: Key) -> Outcome {
-        if p >= self.picks.len() {
+        let humans = self.lineup.map_or(self.picks.len(), |l| l.humans);
+        if p >= humans || p >= self.picks.len() {
             return Outcome::None;
         }
+        // After locking in, 1P chooses the remaining CPU fighters in turn.
+        let host = p == 0;
+        let p = if host && self.lineup.is_some() && !self.picks[0].is_empty() {
+            let next = self.next_cpu().unwrap_or(4);
+            if key == Key::Back {
+                if next == humans {
+                    0
+                } else {
+                    next - 1
+                }
+            } else if next == 4 {
+                return Outcome::None;
+            } else {
+                next
+            }
+        } else {
+            p
+        };
         if key == Key::Back {
             if let Some((id, _)) = self.picks[p].pop() {
                 self.cursor[p] = id;
                 return Outcome::None;
             }
+            if host && self.mode == Mode::T4TagTeams && !self.choosing_rules && self.picks.iter().all(Vec::is_empty) {
+                self.choosing_rules = true;
+                return Outcome::None;
+            }
             return Outcome::Quit;
         }
-        if self.choosing_size {
-            if p == 0 {
+        if self.choosing_rules {
+            if host {
+                if let Some(Lineup { partner: Some(partner), .. }) = &mut self.lineup {
+                    match key {
+                        Key::Left | Key::Down => *partner = if *partner == 1 { 3 } else { *partner - 1 },
+                        Key::Right | Key::Up => *partner = *partner % 3 + 1,
+                        Key::Button(_) | Key::Start => self.choosing_rules = false,
+                        _ => {}
+                    }
+                    return Outcome::None;
+                }
                 match key {
                     Key::Left | Key::Down => self.size = if self.size == 2 { 8 } else { self.size - 1 },
                     Key::Right | Key::Up => self.size = if self.size == 8 { 2 } else { self.size + 1 },
-                    Key::Button(_) | Key::Start => self.choosing_size = false,
+                    Key::Button(_) | Key::Start => self.choosing_rules = false,
                     _ => {}
                 }
             }
@@ -106,13 +202,20 @@ impl Select {
         match key {
             Key::Left => self.advance(p, NAMES.len() - 1),
             Key::Right => self.advance(p, 1),
-            Key::Up | Key::Down if p == 0 && self.mode != Mode::T4Force => {
+            Key::Up | Key::Down if host && self.mode != Mode::T4Force => {
                 self.arena = (self.arena + if key == Key::Up { 1 } else { ARENAS.len() - 1 }) % ARENAS.len();
             }
             Key::Start | Key::Button(_) => {
                 let button = if let Key::Button(k) = key { k.min(3) as u8 + 1 } else { 1 };
                 self.picks[p].push((self.cursor[p], button));
                 self.advance(p, 1);
+                if host && self.lineup.is_some() && key == Key::Start {
+                    for i in humans..4 {
+                        if self.picks[i].is_empty() {
+                            self.picks[i].push((self.cursor[i], 1));
+                        }
+                    }
+                }
                 if self.picks.iter().all(|t| t.len() == self.size) {
                     return self.finish();
                 }
@@ -129,7 +232,7 @@ impl Select {
             }
         }
         let arena = if self.mode == Mode::T4Force { 12 } else { ARENAS[self.arena].0 };
-        Outcome::StartT4(Box::new(Setup { mode: self.mode, arena, picks: self.picks.clone() }))
+        Outcome::StartT4(Box::new(Setup { mode: self.mode, arena, picks: self.picks.clone(), lineup: self.lineup }))
     }
     pub fn draw(&self, painter: &egui::Painter, v: &art::Screen) {
         use egui::{Align2, Color32, FontId};
@@ -139,7 +242,16 @@ impl Select {
         painter.rect_filled(v.rect, 0., Color32::from_rgb(8, 16, 29));
         centre(47., 14., "TEKKEN 4    /    ONLINE", ice);
         centre(78., 27., &self.mode.name(&serde_json::Value::Null), Color32::WHITE);
-        if self.choosing_size {
+        if self.choosing_rules {
+            if let Some(l) = self.lineup {
+                let [a, b, c, d] = l.order().map(|p| l.name(p));
+                centre(159., 18., "1P   /   CHOOSE TEAMS", ice);
+                centre(215., 25., &format!("<   {a} + {b}   >"), gold);
+                centre(257., 15., "VS", ice);
+                centre(299., 25., &format!("{c} + {d}"), Color32::WHITE);
+                centre(402., 16., "Left and right to change     Start to confirm", ice);
+                return;
+            }
             centre(196., 18., "1P   /   TEAM SIZE", ice);
             centre(245., 38., &format!("<   {}   >", self.size), gold);
             centre(402., 16., "Left and right to change     Start to confirm", ice);
@@ -149,23 +261,47 @@ impl Select {
         let stage = if force { "Co-op    /    Stage 1 of 4".to_owned() } else { format!("Arena    /    {}", ARENAS[self.arena].1) };
         centre(112., 18., &stage, gold);
         for (p, picks) in self.picks.iter().enumerate() {
-            let y = if force { 164. + p as f32 * 56. } else { 182. + p as f32 * 104. };
+            let y = if force || self.lineup.is_some() { 164. + p as f32 * 56. } else { 182. + p as f32 * 104. };
             let ready = picks.len() == self.size;
             let at = picks.len().min(self.size - 1);
             let label = if ready { format!("{}    /    READY", NAMES[picks[at].0]) } else { format!("<    {}    >", NAMES[self.cursor[p]]) };
             let pos = if self.size > 1 { format!("   {} / {}", at + 1, self.size) } else { String::new() };
-            let mine = self.local.contains(&p);
+            let choosing_cpu = self.next_cpu() == Some(p) && !self.picks[0].is_empty();
+            let mine = self.local.contains(&p) || (choosing_cpu && self.local.contains(&0));
             let bg = if mine { Color32::from_rgb(23, 67, 101) } else { Color32::from_rgb(22, 46, 69) };
             painter.rect_filled(v.rect(23., y - 20., 322., 40.), 4., bg);
             if mine {
                 painter.rect_filled(v.rect(23., y - 20., 3., 40.), 1., ice);
             }
-            centre(y, 18., &format!("{}P{}{}     {label}", p + 1, if mine { " • YOU" } else { "" }, pos), if ready { gold } else { Color32::WHITE });
+            let seat = self.lineup.map_or_else(|| format!("{}P", p + 1), |l| l.name(p));
+            if let Some(l) = self.lineup.filter(|l| l.partner.is_some()) {
+                let (team, colour) = if l.actor(p) < 2 { ("A", Color32::from_rgb(255, 143, 133)) } else { ("B", ice) };
+                painter.text(v.pos(39., y), Align2::CENTER_CENTER, team, FontId::proportional(16. * v.rect.height() / 480.), colour);
+            }
+            centre(
+                y,
+                if self.lineup.is_some() { 16. } else { 18. },
+                &format!(
+                    "{seat}{}{}     {label}",
+                    if choosing_cpu {
+                        " • 1P"
+                    } else if mine {
+                        " • YOU"
+                    } else {
+                        ""
+                    },
+                    pos
+                ),
+                if ready { gold } else { Color32::WHITE },
+            );
             if self.size > 1 {
                 for (k, line) in picks.chunks(4).enumerate() {
                     centre(y + 34. + k as f32 * 17., 14., &line.iter().map(|x| NAMES[x.0]).collect::<Vec<_>>().join("   /   "), ice);
                 }
             }
+        }
+        if self.lineup.is_some_and(|l| l.humans < 4) {
+            centre(374., 14., "1P picks CPU fighters or uses Start for defaults", gold);
         }
         centre(396., 15., "Left and right to choose     Attack to lock costume", ice);
         if !force {
@@ -180,6 +316,7 @@ impl Select {
 #[derive(Clone)]
 pub struct State {
     inner: T4Fight,
+    lineup: Option<Lineup>,
     tape: Tape,
     playback: Option<Playback>,
     end: u32,
@@ -204,12 +341,21 @@ impl std::ops::DerefMut for State {
 }
 impl From<T4Fight> for State {
     fn from(inner: T4Fight) -> Self {
-        Self { inner, tape: Tape::default(), playback: None, end: 0 }
+        Self { inner, lineup: None, tape: Tape::default(), playback: None, end: 0 }
     }
 }
 impl State {
+    fn start_brawl(&mut self, mates: T4Fight, lineup: Lineup) {
+        let mode = if lineup.partner.is_some() { tagrun::TagMode::Teams } else { tagrun::TagMode::Free };
+        let level = kumite_sim::t4::cpu::Level { mode: 2, difficulty: t4front::DIFFICULTY_DEFAULT, stage: 7 };
+        self.inner.brawl(mates, mode.teams(), std::array::from_fn(|a| lineup.player(a).is_none().then_some(level)));
+        self.lineup = Some(lineup);
+    }
+    pub(super) fn brawl_player(&self, actor: usize) -> Option<usize> {
+        self.lineup?.player(actor)
+    }
     pub fn play(&mut self, inputs: Arc<[StepInput]>) {
-        let players = self.force.as_ref().map_or(2, |f| f.players.len());
+        let players = self.lineup.map_or_else(|| self.force.as_ref().map_or(2, |f| f.players.len()), |l| l.humans);
         self.playback = Some(Playback { inputs, at: 0, history: vec![Default::default(); players] });
     }
     pub fn played(&self) -> usize {
@@ -228,9 +374,12 @@ impl State {
         let Some(p) = self.playback.as_mut() else { return };
         let Some(i) = p.inputs.get(p.at).copied() else { return };
         for (k, (state, pad)) in p.history.iter_mut().zip(Self::pads(i)).enumerate() {
-            let left = match self.inner.force.as_ref() {
-                Some(f) => !f.melee.actors[f.players[k]].right,
-                None => self.inner.on_left(k),
+            let left = if let Some(f) = &self.inner.force {
+                !f.melee.actors[f.players[k]].right
+            } else if let (Some(b), Some(l)) = (&self.inner.brawl, self.lineup) {
+                !b.melee.actors[l.actor(k)].right
+            } else {
+                self.inner.on_left(k)
             };
             state.update(pad, left);
         }
@@ -250,7 +399,10 @@ impl State {
         if self.playback.is_none() {
             self.tape.push(i);
         }
-        if self.force.is_some() {
+        if let Some(lineup) = self.lineup {
+            let pads = Self::pads(i);
+            self.step_brawl(lineup.order().map(|p| if p < lineup.humans { pads[p] } else { Pad::default() }));
+        } else if self.force.is_some() {
             self.step_force(&Self::pads(i));
         } else {
             self.step(i.pads);
@@ -305,6 +457,10 @@ impl Series {
             && (force || (self.stage == 0 && self.score == 0))
     }
     fn pair(&self) -> [Pick; 2] {
+        if let Some(l) = self.setup.lineup {
+            let [a, _, c, _] = self.setup.actors(l);
+            return [a, c];
+        }
         [0, 1].map(|p| self.setup.picks[p][self.member[p]])
     }
     fn choice(&self, f: &mut t4front::Front) -> t4front::Choice {
@@ -341,7 +497,12 @@ impl Series {
             return;
         }
         let pads = s.tape.to_vec();
-        let (title, result) = if let Some(f) = &s.force {
+        let (title, result) = if let (Some(b), Some(l)) = (&s.brawl, self.setup.lineup) {
+            let names = self.setup.actors(l).map(|(id, _)| NAMES[id]);
+            let fighters = if l.partner.is_some() { format!("{} + {} vs {} + {}", names[0], names[1], names[2], names[3]) } else { names.join(" / ") };
+            let score = b.wins.iter().map(u32::to_string).collect::<Vec<_>>().join("–");
+            (format!("TEKKEN 4 {} · {fighters}", self.setup.mode.name(&serde_json::Value::Null)), score)
+        } else if let Some(f) = &s.force {
             let players = self.setup.picks.iter().map(|t| NAMES[t[0].0]).collect::<Vec<_>>().join(" + ");
             let status = if f.over == Some(true) { "CLEAR" } else { "GAME OVER" };
             (format!("TEKKEN FORCE {} · {players}", self.stage + 1), format!("{status} · {}", f.score))
@@ -480,7 +641,13 @@ impl App {
         let choice = series.choice(&mut o.front);
         let file = ttt::t4_file(choice.stage).context("unknown Tekken 4 arena")?;
         anyhow::ensure!(kumite_fs::exists(&self.assets.root.join(file)), "Tekken 4 arena missing");
-        if series.setup.mode == Mode::T4Force {
+        if let Some(lineup) = series.setup.lineup {
+            let slots = series.setup.actors(lineup);
+            self.start_t4_with(Some(choice))?;
+            let (run, mates) = self.load_t4_mates([slots[1].0, slots[3].0], [slots[1].1, slots[3].1])?;
+            run.fight.start_brawl(mates, lineup);
+            log::info!("Tekken 4 online {:?}: fighters {:?}, room order {:?}", series.setup.mode, slots.map(|s| s.0), lineup.order());
+        } else if series.setup.mode == Mode::T4Force {
             self.start_t4_force(choice)?;
             let run = self.t4.as_mut().context("missing Tekken Force fight")?;
             let force = run.fight.force.as_mut().context("missing Tekken Force stage")?;
@@ -592,7 +759,7 @@ mod tests {
         for mode in Mode::T4 {
             for seats in 0..=4 {
                 let t = setup(mode, seats);
-                assert_eq!(t.valid(), seats == 2 || mode == Mode::T4Force && seats > 2);
+                assert_eq!(t.valid(), seats == 2 || matches!(mode, Mode::T4Force | Mode::T4TagTeams | Mode::T4TagFree) && seats > 2);
                 assert!(!t.fits(Some(mode), seats + 1));
                 assert!(!t.fits(Some(Mode::Versus), seats));
                 let wire = serde_json::to_vec(&room::MatchSetup::T4(Box::new(t.clone()))).unwrap();
@@ -650,6 +817,109 @@ mod tests {
         }
         assert!(!r.team_next(1, 10));
         assert!(!r.valid());
+    }
+
+    #[test]
+    fn brawl_teams_cpu_picks_and_room_validation() {
+        for humans in 2..=4 {
+            for (direction, order) in [(Key::Left, [0, 1, 2, 3]), (Key::Right, [0, 3, 1, 2]), (Key::Start, [0, 2, 1, 3])] {
+                let mut s = Select::new(Mode::T4TagTeams, 0);
+                s.seats(humans);
+                s.key(1, Key::Left);
+                s.key(0, direction);
+                if direction != Key::Start {
+                    s.key(0, Key::Start);
+                }
+                s.key(0, Key::Up);
+                for p in 1..humans {
+                    s.key(p, Key::Button(p));
+                }
+                let Outcome::StartT4(t) = s.key(0, Key::Start) else { panic!() };
+                assert!(t.fits(Some(Mode::T4TagTeams), humans));
+                assert_eq!(t.arena, 1);
+                let l = t.lineup.unwrap();
+                assert_eq!(l.order(), order);
+                for (a, p) in order.into_iter().enumerate() {
+                    assert_eq!(l.player(a), (p < humans).then_some(p));
+                    assert_eq!(t.actors(l)[a], (p, if p < humans { p as u8 + 1 } else { 1 }));
+                }
+            }
+        }
+        let mut s = Select::new(Mode::T4TagFree, 1);
+        s.seats(2);
+        s.key(0, Key::Button(1));
+        s.key(0, Key::Right);
+        s.key(0, Key::Button(3));
+        s.key(0, Key::Back);
+        s.key(0, Key::Right);
+        s.key(0, Key::Button(2));
+        s.key(0, Key::Button(0));
+        let Outcome::StartT4(mut t) = s.key(1, Key::Start) else { panic!() };
+        assert_eq!(t.picks, vec![vec![(0, 2)], vec![(1, 1)], vec![(4, 3)], vec![(3, 1)]]);
+        assert!(t.fits(Some(Mode::T4TagFree), 2));
+        assert!(!t.fits(Some(Mode::T4TagFree), 4));
+        t.lineup.as_mut().unwrap().partner = Some(1);
+        assert!(!t.valid());
+        t.mode = Mode::T4TagTeams;
+        for partner in [None, Some(0), Some(4), Some(usize::MAX)] {
+            t.lineup.as_mut().unwrap().partner = partner;
+            assert!(!t.valid());
+        }
+        t.lineup.as_mut().unwrap().partner = Some(2);
+        t.picks.pop();
+        assert!(!t.valid());
+        t.lineup = None;
+        assert!(!t.valid());
+        let mut vs = setup(Mode::T4Vs, 2);
+        vs.lineup = Lineup::new(Mode::T4TagFree, 2);
+        assert!(!vs.valid());
+    }
+
+    #[test]
+    fn brawl_rollback_and_replay_follow_room_players() {
+        let Some(root) = root() else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let first = T4Fight::load(&root, [0, 4], [1, 3], None, Arc::default()).unwrap();
+        let mates = T4Fight::load(&root, [2, 3], [2, 1], None, Arc::default()).unwrap();
+        for (humans, partner) in [(2, Some(1)), (2, Some(2)), (3, Some(3)), (4, Some(2)), (2, None), (3, None), (4, None)] {
+            let l = Lineup { humans, partner };
+            let mut s = State::from(first.clone());
+            s.start_brawl(mates.clone(), l);
+            let b = s.brawl.as_ref().unwrap();
+            assert_eq!(b.melee.cpu.len(), 4);
+            for (a, cpu) in b.melee.cpu.iter().enumerate() {
+                assert_eq!(cpu.is_some(), l.player(a).is_none());
+            }
+            assert_eq!(b.wins.len(), if partner.is_some() { 2 } else { 4 });
+            let frames = if humans == 2 { 1080 } else { 600 };
+            let (sums, rollbacks) = play(s.clone(), humans, frames, &State::inputs);
+            same_everywhere(&sums, rollbacks, frames);
+            let mut watch = s.clone();
+            let mut reference = s.inner.clone();
+            for frame in 0..390 {
+                let pads: [Pad; 4] = std::array::from_fn(|p| Pad { buttons: if frame % 17 == 0 { 16 } else { 1 << p }, left: p % 2 == 1, right: p % 2 == 0, ..Default::default() });
+                reference.step_brawl(std::array::from_fn(|a| l.player(a).map_or(Pad::default(), |p| pads[p])));
+                s.inputs(&pads[..humans]);
+                assert_eq!(s.net_hash(), reference.net_hash());
+            }
+            watch.play(replay::decode(&replay::encode(&s.tape.to_vec())).into());
+            while !watch.finished() {
+                watch.playback_step();
+            }
+            assert_eq!(watch.checksum(), s.checksum());
+            assert_eq!(watch.history().len(), humans);
+            for (p, (_, h)) in watch.history().iter().enumerate() {
+                assert_eq!(h.held, 1 << p);
+            }
+            let before = s.checksum();
+            s.brawl.as_mut().unwrap().melee.actors[3].health -= 1;
+            assert_ne!(s.checksum(), before);
+            s.brawl.as_mut().unwrap().melee.actors[3].health += 1;
+            s.brawl.as_mut().unwrap().wins[1] += 1;
+            assert_ne!(s.checksum(), before);
+        }
     }
 
     fn root() -> Option<std::path::PathBuf> {

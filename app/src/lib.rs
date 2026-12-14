@@ -5673,17 +5673,23 @@ impl App {
         let (choice, ids, buttons) = f.brawl_match(&setup).context("a TAG BRAWL slot without its fighter")?;
         let level = f.cpu_level(t4front::Mode::Vs);
         self.start_t4_with(Some(choice))?;
+        let (run, mates) = self.load_t4_mates([ids[1], ids[3]], [buttons[1], buttons[3]])?;
+        run.fight.brawl(mates, setup.mode.teams(), setup.slots.map(|s| s.player.is_none().then_some(level)));
+        log::info!("Tekken 4 TAG BRAWL: fighters {ids:?}, {:?}", setup.mode);
+        run.brawl = Some(setup);
+        Ok(())
+    }
+
+    /// Actors 1 and 3 share the main pair's arena and have their own skins, effects and name plates.
+    fn load_t4_mates(&mut self, ids: [usize; 2], buttons: [u8; 2]) -> Result<(&mut T4Run, kumite_game::t4::T4Fight)> {
         let (Some(run), Some(scene), Some(r)) = (self.t4.as_mut(), self.scene.as_ref(), self.renderer.as_ref()) else { anyhow::bail!("Tekken 4's fight did not start") };
-        let mates = kumite_game::t4::T4Fight::load(&self.assets.root, [ids[1], ids[3]], [buttons[1], buttons[3]], scene.floor.clone(), scene.ground.clone())?;
+        let mates = kumite_game::t4::T4Fight::load(&self.assets.root, ids, buttons, scene.floor.clone(), scene.ground.clone())?;
         run.models.extend(mates.characters.iter().map(|c| skinned_character(r, c, usize::MAX, true)));
         let atlas = |p: Option<&String>| p.and_then(|p| effect_atlas(r, &self.assets.root.join(p), true));
         let e = &mates.effects;
         run.mate_effects = [run.effects[0].clone(), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
         run.mate_plates = [0, 1].map(|k| run.hud.as_ref()?.get("plate_of_roster")?.get(mates.lists[k].roster?)?.as_u64().map(|p| p as usize));
-        run.fight.brawl(mates, setup.mode.teams(), setup.slots.map(|s| s.player.is_none().then_some(level)));
-        log::info!("Tekken 4 TAG BRAWL: fighters {ids:?}, {:?}", setup.mode);
-        run.brawl = Some(setup);
-        Ok(())
+        Ok((run, mates))
     }
 
     /// TEKKEN FORCE (0x2A9878 = 9): the stage's arena and P1's fight as VS's, P2 the boss, the soldiers' bodies beside.
@@ -8590,13 +8596,13 @@ impl App {
                     let mut plates = r.plates;
                     // (TAG BRAWL, as Tekken 3's: two on two a team a side, its members a row each; each for themselves 1P's
                     // and 2P's slots on top, 3P's and 4P's below, each with its own rounds won)
-                    if let (Some(b), Some(setup)) = (&f.brawl, &r.brawl) {
+                    if let Some(b) = &f.brawl {
                         let free = b.wins.len() > 2;
                         let rows = if free { [[0, 1], [2, 3]] } else { [[0, 2], [1, 3]] };
                         let health = |a: usize| b.melee.actors.get(a).map_or(0, |x| x.health.max(0));
                         let plate = |a: usize| if a.is_multiple_of(2) { r.plates[a / 2] } else { r.mate_plates[a / 2] };
                         let wins = |row: [usize; 2]| row.map(|a| b.teams.get(a).and_then(|&t| b.wins.get(t)).copied().unwrap_or(0));
-                        let label = |a: usize| match setup.slots[a].player {
+                        let label = |a: usize| match r.brawl.as_ref().map_or_else(|| f.brawl_player(a), |s| s.slots[a].player) {
                             Some(p) => (format!("{}P", p + 1), tagrun::PLAYER_COLOURS[p.min(3)]),
                             None => ("CPU".to_string(), egui::Color32::from_gray(170)),
                         };

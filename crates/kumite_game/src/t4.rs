@@ -399,7 +399,7 @@ impl T4Fight {
     pub fn net_hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325_u64;
         let mut add = |x: u32| h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
-        let side = |w: Option<usize>| w.map_or(2, |k| k as u32);
+        let side = |w: Option<usize>| w.map_or(if self.brawl.is_some() { 4 } else { 2 }, |k| k as u32);
         let phase = match self.phase {
             Phase::Intro(k, t) => [0, k as u32, t, 0],
             Phase::Start(t) => [1, 0, t, 0],
@@ -410,39 +410,55 @@ impl T4Fight {
             Phase::Won(w) => [6, w as u32, 0, 0],
         };
         phase.into_iter().chain(self.wins).chain([self.round, self.clock, self.seed, self.ended[0] as u32, self.ended[1] as u32]).for_each(&mut add);
-        let (sim, actors) = match self.force.as_deref() {
-            None => (&self.fight, &self.fight.p[..]),
-            Some(f) => {
-                [f.frames, f.timer, f.score, f.kills, f.chain, f.chain_left, u32::from(f.boss), f.over.map_or(2, u32::from)].into_iter().chain(f.taken).for_each(&mut add);
-                for &flag in &f.flags {
-                    add(u32::from(flag));
-                }
-                for i in f.players.iter().chain(&f.melee.target) {
-                    add(*i as u32);
-                }
-                for &(a, b) in &f.melee.links {
-                    add(a as u32);
-                    add(b as u32);
-                }
-                for e in &f.enemies {
-                    add(u32::from(e.is_some()));
-                    if let Some(e) = e {
-                        add(u32::from(e.placed));
-                        add(u32::from(e.dead));
-                        [e.age, e.score, e.since, e.counter].map(u32::from).into_iter().for_each(&mut add);
-                    }
-                }
-                for d in &f.doors {
-                    add(u32::from(d.state));
-                    add(d.turn.to_bits());
-                    d.shift.map(f32::to_bits).into_iter().for_each(&mut add);
-                }
-                for i in &f.items {
-                    [i.kind, i.left, i.amount].map(u32::from).into_iter().for_each(&mut add);
-                    i.at.map(f32::to_bits).into_iter().for_each(&mut add);
-                }
-                (&f.melee.fight, &f.melee.actors[..])
+        let (sim, actors) = if let Some(b) = self.brawl.as_deref() {
+            let m = &b.melee;
+            add(0x42524157);
+            add(b.wins.len() as u32);
+            b.wins.iter().copied().for_each(&mut add);
+            for a in 0..m.actors.len() {
+                add(b.teams[a] as u32);
+                add(m.target[a] as u32);
+                add(u32::from(m.cpu[a].is_some()));
             }
+            m.down.iter().copied().map(u32::from).for_each(&mut add);
+            m.taken.iter().for_each(|&d| add(d as u32));
+            for &(a, b) in &m.links {
+                add(a as u32);
+                add(b as u32);
+            }
+            (&m.fight, &m.actors[..])
+        } else if let Some(f) = self.force.as_deref() {
+            [f.frames, f.timer, f.score, f.kills, f.chain, f.chain_left, u32::from(f.boss), f.over.map_or(2, u32::from)].into_iter().chain(f.taken).for_each(&mut add);
+            for &flag in &f.flags {
+                add(u32::from(flag));
+            }
+            for i in f.players.iter().chain(&f.melee.target) {
+                add(*i as u32);
+            }
+            for &(a, b) in &f.melee.links {
+                add(a as u32);
+                add(b as u32);
+            }
+            for e in &f.enemies {
+                add(u32::from(e.is_some()));
+                if let Some(e) = e {
+                    add(u32::from(e.placed));
+                    add(u32::from(e.dead));
+                    [e.age, e.score, e.since, e.counter].map(u32::from).into_iter().for_each(&mut add);
+                }
+            }
+            for d in &f.doors {
+                add(u32::from(d.state));
+                add(d.turn.to_bits());
+                d.shift.map(f32::to_bits).into_iter().for_each(&mut add);
+            }
+            for i in &f.items {
+                [i.kind, i.left, i.amount].map(u32::from).into_iter().for_each(&mut add);
+                i.at.map(f32::to_bits).into_iter().for_each(&mut add);
+            }
+            (&f.melee.fight, &f.melee.actors[..])
+        } else {
+            (&self.fight, &self.fight.p[..])
         };
         add(sim.rand.seed);
         add(sim.rand.g2);

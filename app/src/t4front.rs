@@ -1408,7 +1408,7 @@ fn option_defaults(p: &mut Progress, page: usize) {
 /// ROUND TIME's seconds (help texts 17..22: the last the infinity).
 const ROUND_TIMES: [u32; 6] = [30, 40, 60, 80, 99, u32::MAX];
 /// GAME DIFFICULTY's DEFAULT (MEDIUM, as a fresh save shows it).
-const DIFFICULTY_DEFAULT: usize = 1;
+pub(crate) const DIFFICULTY_DEFAULT: usize = 1;
 /// The OPTIONS pages' rows: OPTIONS, GAME OPTIONS, SOUND OPTIONS (their layouts' nodes 100 / 200 / 400 + row).
 const OPTION_ROWS: [usize; 3] = [7, 8, 5];
 /// GAME OPTIONS' EXTRA FIGHTERS, a row after EXIT (there with the Tekken Tag Tournament pack only).
