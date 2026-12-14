@@ -144,6 +144,9 @@ impl Machine {
 
     /// The fighter `f`'s two node positions (6 and, for the second, the nodes 6 and 3 of `g`) nearest distance.
     fn ai_node(&mut self, f: u32, node: u32) -> [f32; 4] {
+        if let Some(nodes) = &self.cpu_nodes {
+            return nodes[usize::from(self.ram.r16(f + 4) == 1)][usize::from(node == 6)];
+        }
         let m = self.ram.r32(f + 0x110);
         let i = self.f_16e40c(m, node);
         let m = self.ram.r32(f + 0x110);

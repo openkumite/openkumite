@@ -30,7 +30,7 @@ pub const FORMAT_MIN: u32 = 1;
 pub const FORMAT_MAX: u32 = 2;
 
 /// Pack paths and card names use slash-separated components on every platform.
-pub(crate) fn safe_path(path: &str) -> bool {
+pub fn safe_path(path: &str) -> bool {
     !path.contains(['\\', ':', '\0']) && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
 }
 

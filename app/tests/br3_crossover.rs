@@ -41,8 +41,8 @@ fn capture_checked(name: &str, opponent: &str, args: &[&str], check: impl FnOnce
 
 #[test]
 #[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
-fn beast_gauge_drains_and_recharges_at_360p() -> Result<()> {
-    // Count the visible gold, amber and blue pixels across the lower bevel.
+fn beast_gauge_matches_native_tiers_and_flash_at_360p() -> Result<()> {
+    // Count the visible yellow, white and blue pixels across the lower bevel.
     // Allow for filtering and the clipped ends of the strip.
     let measure = |frame: &str, input: &str| -> Result<[i32; 3]> {
         let mut widths = [0; 3];
@@ -54,10 +54,10 @@ fn beast_gauge_drains_and_recharges_at_360p() -> Result<()> {
             let channels = info.color_type.samples();
             ensure!(info.width == 640 && info.height == 360 && channels >= 3);
             let row = &buf[338 * info.line_size..339 * info.line_size];
-            for p in row.chunks_exact(channels).skip(476).take(128) {
+            for p in row.chunks_exact(channels).skip(458).take(128) {
                 let (r, g, b) = (p[0], p[1], p[2]);
-                if r > 95 && b < r / 2 {
-                    widths[usize::from(g < r - r / 4)] += 1;
+                if r > 95 && g > 95 && r.abs_diff(g) < 8 {
+                    widths[usize::from(b > r / 2)] += 1;
                 } else if b > 90 && r < 8 && g < b - b / 4 {
                     widths[2] += 1;
                 }
@@ -66,8 +66,11 @@ fn beast_gauge_drains_and_recharges_at_360p() -> Result<()> {
         })?;
         Ok(widths)
     };
-    // 100 ready ticks, 49 transformation ticks, then 600 each way.
-    for (frame, input, expected) in [("142", "n", [122, 0, 0]), ("449", "p+k,n", [0, 62, 0]), ("749", "p+k,n", [0, 0, 0]), ("1049", "p+k,n", [0, 0, 62]), ("1349", "p+k,n", [122, 0, 0])] {
+    // First charge already complete. The second fills one pixel per
+    // 60 active ticks. At the burst the two charges share one strip.
+    for (frame, input, expected) in
+        [("142", "n", [0, 0, 0]), ("2020", "n", [32, 0, 0]), ("122", "p+k,n", [0, 0, 0]), ("149", "p+k,n", [64, 0, 0]), ("151", "p+k,n", [0, 64, 0]), ("1349", "p+k,n", [64, 0, 0])]
+    {
         let actual = measure(frame, input)?;
         assert!(actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 5), "frame {frame}: expected {expected:?}, got {actual:?}");
     }
@@ -89,6 +92,8 @@ fn yoshimitsu_vs_bakuryu() -> Result<()> {
     assert_eq!(changing["effect_frames"], 22);
     let transformed = run("br3:BAK:2", &["--no-intros", "--frames", "170", "--p2", "p+k,n*50"])?;
     assert_eq!(transformed["motions"][1], "br3_beast_000");
+    assert_eq!(transformed["br3"]["native_cpu"], false);
+    assert_eq!(transformed["br3"]["energy"], 7680 + 25);
     let grab = run("br3:BAK", &["--no-intros", "--positions", "-0.42,0,0.42,0", "--frames", "143", "--p1", "n*3,1+3*3,n*220"])?;
     assert_eq!(grab["throws"][0], 1);
     Ok(())
@@ -109,6 +114,10 @@ fn bakuryu_in_the_doa2_cage() -> Result<()> {
     let duel = run(&["--ai", "1,2", "--rounds", "1", "--frames", "5350"])?;
     assert_eq!(duel["phase"], "Over");
     assert_eq!(duel["ring_outs"], serde_json::json!([0, 0]));
+    assert_eq!(duel["br3"]["native_cpu"], true);
+    assert!(duel["cpu_decisions"][0]["tag_inputs"].as_u64().is_some_and(|n| n > 0));
+    assert!(duel["cpu_decisions"][1]["guards"].as_u64().is_some_and(|n| n > 0));
+    assert!(duel["attacks_observed"][1].as_array().is_some_and(|a| a.iter().any(|m| m.as_str().is_some_and(|id| id.starts_with("br3_beast_")))));
     for i in 0..2 {
         assert!(duel["hits"][i].as_u64().is_some_and(|n| n > 0));
         assert!(duel["positions"][i][1].as_f64().is_some_and(|y| (y - 1.07).abs() < 0.001));
@@ -152,5 +161,28 @@ fn advancing_punch_waits_for_the_arm_and_respects_distance() -> Result<()> {
     assert_eq!(far["attacks_observed"][1], serde_json::json!(["br3_146"]));
     assert_eq!(far["blocks"][1], 0);
     assert_eq!(far["hits"][1], 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and all BR3 characters plus a GPU"]
+fn br3_disc_cpus_obey_scripted_seats_and_fight_from_either_side() -> Result<()> {
+    let run = |code: &str, positions: &str, frames: &str| {
+        capture("cpu", &format!("br3:{code}"), &["--stage", "doa2:stage36", "--no-intros", "--size", "640x360", "--positions", positions, "--ai", "2", "--p2", "n*60", "--frames", frames])
+    };
+    // A scripted seat hands off after 60 fight frames. The VM must not
+    // buffer inputs during the script or the preceding preparation.
+    let quiet = run("BAK", "1.6,0,-1.6,0", "160")?;
+    assert_eq!(quiet["br3"]["energy"], 7680 + 60);
+    assert_eq!(quiet["cpu_decisions"][1]["attacks"], 0);
+    for (i, code) in ["ALI", "BAK", "BUS", "GAD", "JEN", "LON", "MAR", "RON", "SHU", "STU", "ULI", "YUG", "MBA", "URA"].iter().enumerate() {
+        let positions = if i % 2 == 0 { "-1.6,0,1.6,0" } else { "1.6,0,-1.6,0" };
+        let result = run(code, positions, "1550")?;
+        assert_eq!(result["br3"]["native_cpu"], true, "{code}");
+        assert!(result["cpu_decisions"][1]["attacks"].as_u64().is_some_and(|n| n > 0), "{code}");
+        let hits = result["hits"][1].as_u64().unwrap();
+        let blocks = result["blocks"][1].as_u64().unwrap();
+        assert!(hits + blocks > 0, "no contact for {code}");
+    }
     Ok(())
 }

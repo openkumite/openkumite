@@ -114,6 +114,8 @@ pub struct Machine {
     /// (engine) the VS screen's portraits and names past the program's own two (a 4-fighter fight's), ended with it
     pub vs_extra_sprites: Vec<u32>,
     pub cpu_fighter: u32,
+    /// Crossover torso/head samples for op 2c.c5 when there are no native models.
+    pub cpu_nodes: Option<[[[f32; 4]; 2]; 2]>,
     /// the main loop's steps left and the screen of the one showing (`boot`)
     pub boot_steps: std::collections::VecDeque<boot::BootStep>,
     pub boot_screen: Option<boot::BootScreen>,
@@ -209,6 +211,7 @@ impl Machine {
             secrets_open: true,
             vs_extra_sprites: Vec::new(),
             cpu_fighter: 0,
+            cpu_nodes: None,
             boot_steps: Default::default(),
             boot_screen: None,
             textures_generation: 0,

@@ -452,7 +452,8 @@ cargo run --release --bin openkumite -- \
 | Guard or crouch guard | J or Down + J |
 | Punch or kick | K or L |
 | Advancing or crouching attack | Hold Toward or Down and press K or L |
-| Transform when BEASTCHANGE!! appears | H or K + L together |
+| Transform when the Beast prompt appears | H or K + L together |
+| Hyper Beast at full charge | H + J or K + L + J |
 | Pause, rematch or quit | Space, Enter or Escape |
 
 Use `--ai 2` to control Yoshimitsu, or omit `--ai 1` for two local players. Player 1 uses WASD to move
@@ -462,12 +463,19 @@ To record a 360p exhibition, replace `--ai 1` in the example with
 `--ai 1,2 --rounds 1 --frames 5700 --size 640x360 --video fight.mp4`.
 The recording ends after the winner shot and includes the slow-motion replay.
 
-Bakuryu’s Beast gauge sits in the lower right. Gold means he can transform. The amber bar
-drains in Beast form, and the blue bar refills in human form.
+Bakuryu starts ready to transform. The lower-right gauge shows the **second** charge in
+yellow, so an empty strip with **BEAST CHANGE!!** is ready. Watch for the animated Beast
+button after the message fades. At full charge the strip flashes white.
+
+Normal Beast form lasts until a knockdown or throw breaks a depleted gauge. Taking hits
+costs energy. After reverting, build the blue charge by fighting and guarding. Hyper Beast
+uses a timed gauge and locks transformation for the rest of the match once spent.
 
 In crossover, **H** starts the 49-frame Beast change. The BR3 pack supplies the animation, ring,
 floor burst, electricity and sound effects. The round clock pauses during the change.
-CPU Yoshimitsu uses 14 Tekken Tag commands. He can close in for throws, punish a missed attack
+With `--ai 2`, the BR3 fighter runs the decision script from your converted disc.
+Crossover maps those inputs to the available moves. CPU Yoshimitsu uses 14 opening
+commands and Tekken Tag’s CPU tables for follow-ups. He can close in for throws, punish a missed attack
 and use different attacks against a crouch or standing guard.
 
 All 14 BR3 fighters have three costumes and six basic strikes in crossover.

@@ -105,6 +105,7 @@ struct Runtime {
     game: Match,
     vf: Option<vf4front::SoloBody>,
     br3: Option<br3::Body>,
+    br3_cpu: Option<br3::cpu::Cpu>,
     doa2: Option<Doa2Body>,
     doa_stage: Option<cage::Arena>,
     vf_stage: Option<vf4front::Arena>,
@@ -379,6 +380,11 @@ impl Runtime {
                 }
             }
         }
+        let mut sparring = kumite_game::crossover::sparring::Sparring::default();
+        if ai[0] && br3.is_some() && !t4_player {
+            sparring.enable_tag_followups(app.ai.clone(), game.tekken.copy_seed);
+        }
+        let br3_cpu = br3.as_ref().filter(|_| ai[1]).map(|body| br3::cpu::Cpu::load(&root.join("packs/br3"), &body.code)).transpose()?;
         if let Some(t4) = game.t4.as_mut().filter(|_| ai[0]) {
             // Tekken 4's own CPU plays its seat, at VS BATTLE's level with the default GAME DIFFICULTY (t4front's cpu_level)
             t4.set_cpu([true, false], kumite_sim::t4::cpu::Level { mode: 2, difficulty: 1, stage: 7 });
@@ -408,6 +414,7 @@ impl Runtime {
             game,
             vf,
             br3,
+            br3_cpu,
             doa2,
             doa_stage,
             vf_stage,
@@ -417,7 +424,7 @@ impl Runtime {
             names,
             stage_name: title,
             ai,
-            sparring: Default::default(),
+            sparring,
             scripts: (p1, p2),
             input_frame: 0,
             audio,
@@ -459,11 +466,13 @@ impl Runtime {
         if let Some(t4) = &mut self.game.t4 {
             t4.fight.cpu_control = self.ai[0] && self.scripts.0.get(frame).is_none() && self.game.phase == CrossPhase::Fight;
         }
-        let automated = self.sparring.step_enabled(&self.game, [self.ai[0] && self.scripts.0.get(frame).is_none(), self.ai[1] && self.scripts.1.get(frame).is_none()]);
+        let automated = self.sparring.step_enabled(&self.game, [self.ai[0] && self.scripts.0.get(frame).is_none(), self.ai[1] && self.br3_cpu.is_none() && self.scripts.1.get(frame).is_none()]);
         if self.ai[0] {
             pads.0 = automated.0;
         }
-        if self.ai[1] {
+        if let (Some(cpu), Some(fighter)) = (&mut self.br3_cpu, &self.game.br3) {
+            pads.1 = cpu.step(&self.game, fighter, self.scripts.1.get(frame).is_some());
+        } else if self.ai[1] {
             pads.1 = automated.1;
         }
         if let Some(p) = self.scripts.0.get(frame).or_else(|| if self.ai[0] { None } else { self.scripts.0.last() }) {
@@ -477,6 +486,7 @@ impl Runtime {
         self.preparation_frames += u64::from(phase == CrossPhase::Ready);
         let vf_was = (self.game.views[1].air, self.game.views[1].down);
         let changing = self.game.changing_form();
+        let gauge = self.game.br3.as_ref().map(|b| b.energy());
         self.game.step(pads);
         if let (Some(body), Some(x)) = (&mut self.doa2, &self.game.doa2) {
             body.step(x);
@@ -488,7 +498,7 @@ impl Runtime {
         self.hud.crossover_step(&self.game);
         self.effects(vf_landed);
         if !changing {
-            self.sounds(phase, before);
+            self.sounds(phase, before, gauge);
         }
         if let Some(stage) = &mut self.vf_stage {
             stage.step(&self.game.setup, &self.game.virtua);
@@ -497,7 +507,7 @@ impl Runtime {
         }
     }
 
-    fn sounds(&mut self, phase: CrossPhase, before: (String, f32)) {
+    fn sounds(&mut self, phase: CrossPhase, before: (String, f32), gauge: Option<i32>) {
         let Some(audio) = &mut self.audio else {
             return;
         };
@@ -508,10 +518,17 @@ impl Runtime {
         if g.phase == CrossPhase::Replay {
             return;
         }
-        if g.phase == CrossPhase::Fight && g.br3.as_ref().is_some_and(|b| b.beast() && b.change_frame() == Some(0)) {
-            if let Some(pcm) = self.br3.as_ref().and_then(|body| body.change_sound.as_ref()) {
-                audio.pcm(pcm);
-                self.sound_count += 1;
+        if phase == CrossPhase::Fight && g.phase == CrossPhase::Fight {
+            if let (Some(previous), Some(b), Some(sounds)) = (gauge, &g.br3, self.br3.as_ref().and_then(|body| body.sounds.as_ref())) {
+                use kumite_game::crossover::br3::{FULL, READY};
+                if b.change_frame() == Some(0) {
+                    audio.pcm(if b.beast() { &sounds.change } else { &sounds.revert });
+                    self.sound_count += 1;
+                }
+                if [READY, FULL].iter().any(|&mark| previous < mark && b.energy() >= mark) {
+                    audio.pcm(&sounds.ready);
+                    self.sound_count += 1;
+                }
             }
         }
         let events = Self::hit_events(g);
@@ -853,7 +870,17 @@ impl Runtime {
 
     fn report(&self, args: &[String]) -> Result<()> {
         let g = &self.game;
-        let report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":self.sparring.decisions(),"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),if let Some(b)=&g.br3 {format!("br3_{}{:03}",if b.beast(){"beast_"}else{""},b.motion())} else {g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))}]});
+        let mut decisions = self.sparring.decisions();
+        if let Some(cpu) = &self.br3_cpu {
+            decisions[1] = cpu.decisions;
+        }
+        let mut report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":decisions,"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),if let Some(b)=&g.br3 {format!("br3_{}{:03}",if b.beast(){"beast_"}else{""},b.motion())} else {g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))}]});
+        if let Some(b) = &g.br3 {
+            report["br3"] = serde_json::json!({
+                "native_cpu": self.br3_cpu.is_some(), "energy": b.energy(), "ready": b.can_transform(),
+                "beast": b.beast(), "hyper": b.hyper(), "spent": b.spent()
+            });
+        }
         log::info!("crossover result: {report}");
         if let Some(p) = arg(args, "--report") {
             std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;

@@ -1,8 +1,10 @@
 //! Deterministic exhibition inputs. Commands pass through the native drivers;
 //! this never selects a motion, applies damage or bypasses recovery directly.
 use super::{Match, Phase};
+use kumite_sim::ai::{Ai, AiData, AiRng, Sight};
 use kumite_sim::input::Pad;
 use kumite_vf4::fight::{Buttons, State};
+use std::sync::Arc;
 
 pub struct Technique {
     pub command: &'static str,
@@ -207,6 +209,7 @@ pub struct Decisions {
     pub retreats: u32,
     pub kick_strings: u32,
     pub holds: u32,
+    pub tag_inputs: u32,
 }
 
 struct Driver {
@@ -463,17 +466,57 @@ impl Technique {
     }
 }
 
+/// Tekken Tag can select follow-ups from the current move's own command
+/// list. The BR3 opponent has no Tekken move record, so spacing, guard
+/// pressure and the opening command still use the crossover observations.
+struct TagCpu {
+    data: Arc<AiData>,
+    ai: Ai,
+    rng: AiRng,
+}
+
+impl TagCpu {
+    fn step(&mut self, game: &Match) -> Pad {
+        let f = &game.tekken.fight;
+        let other = &game.views[1];
+        // Slot one is crossover_step's inert look target. It supplies the
+        // guest's root and facing without advancing a second Tekken fight.
+        let sight = Sight {
+            gd: &f.data,
+            me: f.fighters[0].seen(),
+            op: &f.fighters[1],
+            facing_right: (other.position - game.views[0].position).dot(game.screen_right) > 0.,
+            opp_chest: game.br3.as_ref().map_or(1425., |b| (b.effect_joints()[3].y - other.position.y) * 1000.),
+            ball: None,
+            force: None,
+            melee: false,
+            partner: None,
+        };
+        let mut pad = self.ai.think(&self.data, &mut self.rng, &sight);
+        pad.buttons &= 0xf;
+        pad
+    }
+}
+
 pub struct Sparring {
     drivers: [Driver; 2],
+    tag: Option<TagCpu>,
 }
 
 impl Default for Sparring {
     fn default() -> Self {
-        Self { drivers: [Driver::new(0x713ac942), Driver::new(0xc29b0637)] }
+        Self { drivers: [Driver::new(0x713ac942), Driver::new(0xc29b0637)], tag: None }
     }
 }
 
 impl Sparring {
+    pub fn enable_tag_followups(&mut self, data: Arc<AiData>, seed: u32) {
+        let rng = data.rng(0x2545_F491, seed);
+        if rng.low {
+            self.tag = Some(TagCpu { data, ai: Ai::new(2, 7, 0), rng });
+        }
+    }
+
     pub fn decisions(&self) -> [Decisions; 2] {
         self.drivers.each_ref().map(|d| d.stats)
     }
@@ -488,12 +531,18 @@ impl Sparring {
         if game.changing_form() {
             return Default::default();
         }
+        if game.phase != Phase::Fight || !enabled[0] {
+            if let Some(tag) = &mut self.tag {
+                tag.ai.new_round();
+            }
+        }
         if game.phase != Phase::Fight || game.grappling().is_some() {
             for d in &mut self.drivers {
                 d.reset();
             }
             return Default::default();
         }
+        let tag = self.tag.as_mut().filter(|_| enabled[0]).map(|cpu| cpu.step(game));
         let profiles = [
             if let Some(t4) = &game.t4 {
                 match t4.lists[0].character {
@@ -685,6 +734,9 @@ impl Sparring {
                     if k == 1 { 4 } else { 0 },
                     right,
                 )
+            } else if let Some(pad) = tag.filter(|p| k == 0 && !ready && *p != Pad::default()) {
+                d.stats.tag_inputs += 1;
+                (pad, Buttons::default())
             } else if !ready {
                 pads(5, 0, right)
             } else if seen.down {
@@ -709,7 +761,7 @@ impl Sparring {
                         seen.gap.min(0.85)
                     };
                     // A BR3 driver cannot request another change with an empty gauge.
-                    let profile = if k == 1 && game.br3.as_ref().is_some_and(|b| b.beast() || b.meter() < 1.) { &BR3[..BR3.len() - 1] } else { profiles[k] };
+                    let profile = if k == 1 && game.br3.as_ref().is_some_and(|b| !b.can_transform()) { &BR3[..BR3.len() - 1] } else { profiles[k] };
                     d.approach = d.choose(profile, Observation { gap, ..seen }, k == 1, styles[k]).map(|i| (i, 0));
                 }
                 if let Some((index, age)) = d.approach {

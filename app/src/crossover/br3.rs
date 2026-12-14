@@ -1,5 +1,6 @@
 //! Read the BR3 pack once. The match reuses the resulting poses and GPU meshes across rounds.
 mod change;
+pub mod cpu;
 use super::{norm, Context, Path, Renderer, Result, SkinVertex, SkinnedModel};
 use anyhow::ensure;
 use glam::Mat4;
@@ -8,13 +9,14 @@ use kumite_game::crossover::br3::{Bone, Fighter, Pose};
 
 pub(super) struct Body {
     pub name: String,
+    pub code: String,
     pub(super) change: change::Change,
-    pub(super) change_sound: Option<std::sync::Arc<[f32]>>,
+    pub(super) sounds: Option<Sounds>,
     forms: [Vec<SkinnedModel>; 2],
     pub(super) height: f32,
 }
 
-fn load_models(root: &Path, choice: &str) -> Result<(String, [Br3Model; 2])> {
+fn load_models(root: &Path, choice: &str) -> Result<(String, String, [Br3Model; 2])> {
     let (who, costume) = choice.split_once(':').unwrap_or((choice, "1"));
     let n = costume.parse::<u8>().context("br3:NAME[:COSTUME] expects a costume number from 1 to 3")?;
     ensure!((1..=3).contains(&n), "BR3 costume must be 1, 2 or 3");
@@ -31,7 +33,7 @@ fn load_models(root: &Path, choice: &str) -> Result<(String, [Br3Model; 2])> {
         Ok(model)
     };
     let models = [load(false)?, load(true)?];
-    Ok((name, models))
+    Ok((name, f.code.clone(), models))
 }
 
 fn skeleton(model: &Br3Model) -> Vec<Bone> {
@@ -124,7 +126,13 @@ fn upload(r: &Renderer, model: &Br3Model) -> Result<Vec<SkinnedModel>> {
 
 /// Compile both cues of BR3 move 0xbe through its own sound driver once.
 /// This keeps the same 22-frame interval in live play and recorded video.
-fn change_audio(root: &Path) -> Option<std::sync::Arc<[f32]>> {
+pub(super) struct Sounds {
+    pub change: std::sync::Arc<[f32]>,
+    pub revert: std::sync::Arc<[f32]>,
+    pub ready: std::sync::Arc<[f32]>,
+}
+
+fn load_audio(root: &Path) -> Option<Sounds> {
     use kumite_beast::{
         audio::{br3::Br3Sound, Audio},
         output::br3_sound::{SeParam, SoundCmd},
@@ -140,12 +148,17 @@ fn change_audio(root: &Path) -> Option<std::sync::Arc<[f32]>> {
     let mut pcm = mixer.render_offline(22 * 800);
     driver.apply(&mut mixer, [cue(18)]);
     pcm.extend(mixer.render_offline(48000));
-    Some(pcm.into())
+    let mut effect = |number| {
+        driver.apply(&mut mixer, [SoundCmd::StopAll, cue(number)]);
+        mixer.render_offline(48000).into()
+    };
+    // BR3 sound requests 0x12b (revert) and 0x12d (either threshold).
+    Some(Sounds { change: pcm.into(), revert: effect(43), ready: effect(45) })
 }
 
 impl Body {
     pub fn load(r: &Renderer, root: &Path, choice: &str, cage: bool, sound: bool) -> Result<(Self, Fighter)> {
-        let (name, models) = load_models(root, choice)?;
+        let (name, code, models) = load_models(root, choice)?;
         let bones = models.each_ref().map(skeleton);
         let slots = [body_slots(&bones[0])?, body_slots(&bones[1])?];
         let mut top = 0.0f32;
@@ -158,7 +171,7 @@ impl Body {
             Ok(poses)
         })?;
         let forms = [upload(r, &models[0])?, upload(r, &models[1])?];
-        Ok((Self { name, forms, height: top, change: change::Change::load(r, root).context("load BR3 transformation effects")?, change_sound: if sound { change_audio(root) } else { None } }, fighter))
+        Ok((Self { name, code, forms, height: top, change: change::Change::load(r, root).context("load BR3 transformation effects")?, sounds: if sound { load_audio(root) } else { None } }, fighter))
     }
 
     pub fn draw(&self, r: &Renderer, f: &Fighter, paired: Option<&[Mat4]>) -> Vec<&SkinnedModel> {

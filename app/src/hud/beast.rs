@@ -1,8 +1,8 @@
 //! Player two's BR3 energy gauge. Use the disc's GAGE.TI frame and clipped
-//! strip (0x146e5c / 0x14715c) with crossover's single charge.
+//! strip (0x146e5c / 0x14715c) with the native two-stage charge.
 use anyhow::{ensure, Context, Result};
 use egui::{pos2, vec2, Color32, Painter, Rect, TextureHandle};
-use kumite_game::crossover::br3::Fighter;
+use kumite_game::crossover::br3::{Fighter, FULL, READY};
 use std::path::Path;
 
 pub struct Gauge(TextureHandle);
@@ -16,39 +16,58 @@ impl Gauge {
         Ok(Self(ctx.load_texture("br3_gauge", image, egui::TextureOptions::LINEAR)))
     }
 
-    pub fn draw(&self, painter: &Painter, fighter: &Fighter, frame: u32) {
+    pub fn draw(&self, painter: &Painter, fighter: &Fighter) {
+        if fighter.spent() {
+            return;
+        }
+        let frame = fighter.gauge_frame();
         let area = painter.clip_rect();
         // Keep the original proportions on both 4:3 and wide screens.
         let scale = (area.width() / 640.).min(area.height() / 360.);
-        let origin = area.right_bottom() - vec2(176., 38.) * scale;
+        let origin = area.right_bottom() - vec2(196., 38.) * scale;
         let sprite = |x, y, [u, v, w, h]: [f32; 4], flip, color| {
             let dst = Rect::from_min_size(origin + vec2(x, y) * scale, vec2(w, h) * scale);
             let (left, right) = if flip { (u + w, u) } else { (u, u + w) };
             let uv = Rect::from_min_max(pos2(left / 256., v / 256.), pos2(right / 256., (v + h) / 256.));
             painter.image(self.0.id(), dst, uv, color);
         };
-        let energy = fighter.meter();
-        let ready = !fighter.beast() && energy >= 1.;
-        // A slow pulse replaces the PS2's two-frame flash. The HUD clock
-        // stops on pause, and the fill always follows the simulation.
-        let pulse = (frame % 60).abs_diff(30) as u8;
-        let tint = if fighter.beast() {
-            Color32::from_rgb(255, 96 + pulse * 2, 22)
-        } else if ready {
-            Color32::from_rgb(255, 225 + pulse, 34 + pulse * 4)
+        // 0x14715c. Each human tier occupies the entire strip. The
+        // transformed gauge uses the combined energy and a different scale.
+        let energy = fighter.energy().max(0);
+        let flash = frame & 2 != 0;
+        let (fill, denominator, tint) = if fighter.gauge_beast() {
+            (energy, FULL, if fighter.hyper() || flash { Color32::WHITE } else { Color32::YELLOW })
+        } else if energy >= READY {
+            (energy - READY, READY, if energy == FULL && flash { Color32::WHITE } else { Color32::YELLOW })
         } else {
-            Color32::from_rgb(0, 160, 255)
+            (energy, READY, Color32::from_rgb(0, 160, 255))
         };
         sprite(0., 0., [0., 32., 156., 24.], true, Color32::WHITE);
-        // Both frame and fill are mirrored on P2. Crop the fill from
-        // the atlas rather than stretching its bevel as energy drains.
-        let width = (128. * energy).round();
+        // P2's mirrored strip has an independently truncated U origin and width.
+        let width = (128 * fill / denominator) as f32;
         if width > 0. {
-            sprite(12., 4., [144. - width, 60., width, 16.], true, tint);
+            let u = (144. - 128. * fill as f32 / denominator as f32).floor();
+            sprite(14., 4., [u, 60., width, 16.], true, tint);
         }
-        let label = if ready { [128., 152., 128., 16.] } else { [128., 168., 52., 16.] };
-        let x = 142. - label[2];
-        sprite(x + 1., -16., label, false, Color32::BLACK);
-        sprite(x, -17., label, false, Color32::WHITE);
+        if energy >= READY && !fighter.gauge_beast() {
+            // The announcement slides in, then gives way to the animated
+            // Beast button. The original plate and button share GAGE.TI.
+            if frame < 180 {
+                let x = 38. + 24. * 0.85_f32.powi(frame.min(50) as i32);
+                let label = [128., 152., 128., 16.];
+                sprite(x + 1., -17., label, false, Color32::BLACK);
+                sprite(x, -18., label, false, if frame % 20 < 10 && energy < FULL { Color32::YELLOW } else { Color32::WHITE });
+            }
+            if frame >= 180 || energy == FULL {
+                let pressed = frame % 50 >= 25;
+                let v = if pressed { 232. } else { 208. };
+                let dst = Rect::from_min_size(origin + vec2(-44., 2.) * scale, vec2(48., 24.) * scale);
+                let uv = Rect::from_min_max(pos2(0.5, v / 256.), pos2(160. / 256., (v + 24.) / 256.));
+                painter.image(self.0.id(), dst, uv, Color32::WHITE);
+                if pressed {
+                    sprite(-46., -10., [128., 168., 52., 16.], false, Color32::YELLOW);
+                }
+            }
+        }
     }
 }

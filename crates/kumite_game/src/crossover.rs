@@ -260,7 +260,11 @@ impl Match {
             d.reset(self.spawn[1], self.spawn[0]);
         }
         if let Some(b) = &mut self.br3 {
-            b.reset(self.spawn[1], self.spawn[0]);
+            if self.wins == [0, 0] {
+                b.reset(self.spawn[1], self.spawn[0]);
+            } else {
+                b.next_round(self.spawn[1], self.spawn[0]);
+            }
         }
         self.br3_after_replay = None;
         self.doa2_after_replay = None;
@@ -741,7 +745,7 @@ impl Match {
                             self.tekken.fight.crossover_connected(h.blocked, h.counter);
                         }
                     } else if let Some(b) = &mut self.br3 {
-                        b.connected();
+                        b.connected(h.attack.native_damage, h.blocked);
                     } else if let Some(d) = &mut self.doa2 {
                         d.connected();
                     } else {

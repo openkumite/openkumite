@@ -506,7 +506,7 @@ impl Hud {
             }
         }
         if let (Some(gauge), Some(fighter)) = (&self.beast, &game.br3) {
-            gauge.draw(&painter, fighter, self.state.frame);
+            gauge.draw(&painter, fighter);
         }
         timer(d, &painter, &v, art, game.clock);
         // VF4 stages can place foreground geometry in front of the camera.

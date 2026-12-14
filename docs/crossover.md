@@ -47,7 +47,8 @@ cargo run --release -p openkumite -- \
 | Punch or kick | K or L |
 | Advancing punch or kick | Toward + K or L |
 | Crouching punch or low kick | Down + K or L |
-| Transform when BEASTCHANGE!! appears | H or K + L together |
+| Transform when the Beast prompt appears | H or K + L together |
+| Hyper Beast at full charge | H + J or K + L + J |
 
 The 49-frame change plays BR3 motion 26. The ring contracts, a burst spreads over the floor,
 and the human and Beast models alternate every two frames before the Beast takes over.
@@ -56,15 +57,43 @@ scripted inputs wait during the cut-in. Replay uses the recorded effect frames w
 repeating the sound. The opening, KO replay and next round fade in over 30, 10 and 15 frames.
 
 The lower-right Beast gauge uses the BR3 pack’s `game/image00/ISSHIKI/GAGE.TI` artwork.
-A full gold bar and **BEASTCHANGE!!** mean you can transform. The amber bar drains over
-ten seconds of action in Beast form, which increases damage by 25%. After returning to
-human form the bar refills in blue over ten seconds. Space pauses, Enter starts
+The match starts at 7,680 energy, enough to transform. **BEAST CHANGE!!** and then
+the animated button show that you are ready. The yellow strip starts empty at that
+threshold and flashes at 15,359. In normal Beast form the strip shows both charges
+together. It flashes yellow and white every two simulation frames.
+
+Human fighters gain energy over time, through contact and by guarding. Gains triple
+at 19% health or less. In Beast form, hits consume energy and part of the damage
+can heal. A light hit can empty the gauge without ending Beast form. A knockdown or
+throw can then break it. The first charge refills in blue. Normal Beast form and
+remaining charge carry into the next round.
+
+At maximum energy, add Guard to the change input for Hyper Beast. Its gauge loses
+21 units per active tick after the cut-in. When it expires or the round ends, the
+fighter returns to human form and the gauge stays unavailable until a rematch.
+
+Space pauses, Enter starts
 a rematch and Escape exits. Omit `--ai 1` to play locally against a second person or use
 `--ai 2` to control Yoshimitsu. For an exhibition, use `--ai 1,2`.
 
 Choose any of the 14 BR3 fighters by name or three-letter pack code. For example,
 `--opponent br3:BAK:2` uses Bakuryu's second costume. Costumes are numbered 1 to 3.
-A P2 script uses `p` for punch, `k` for kick, `g` for guard and `p+k` for transformation.
+A P2 script uses `p` for punch, `k` for kick, `g` for guard, `p+k` for transformation and
+`p+k+g` for Hyper Beast at full charge.
+
+Under `--ai 2`, BR3 runs the chosen fighter’s `CHR/<code>/0010.SEQ` at skill 200
+out of 255. It reads the opponent’s distance, attack height and timing, health,
+posture and form through the BR3 runtime. The adapter translates the script’s
+relative directions and buttons to the available moves. A long-range attack can
+become an approach when the matching lunge is unavailable. The CPU waits during
+the cut-in. Scripted inputs take priority. The JSON report includes `br3.energy`,
+`br3.ready`, `br3.beast`, `br3.hyper`, `br3.spent` and `br3.native_cpu`.
+
+Against a BR3 guest, Tekken Tag keeps its crossover opening tactics and uses
+`gamedata/ai.json` to choose follow-up inputs during attacks. Its CPU sees the
+guest’s position, facing and chest height through a stand-in. `cpu_decisions[0].tag_inputs`
+counts frames of native input. Older Tag packs without CPU tables keep the existing
+crossover commands.
 
 The BR3 adapter samples the converted human and beast animations at 60 Hz. Its six basic attacks
 cover the attacking forearm or shin through to the hand or foot. The adapter estimates each
@@ -72,7 +101,7 @@ strike’s active frames from forward reach and motion across the full clip for 
 includes late spinning kicks and punches that lead with the elbow. Body and attack volumes
 follow the same blended joints you see as the fighter crouches, stands or starts a strike.
 The slow-motion replay plays contact effects at half speed and hides the final health bars and clock.
-Crossover sets damage, stun and Beast timing. Tekken can throw a BR3 opponent and the pose
+Crossover sets damage and stun. Beast strikes retain their 25% damage bonus. Tekken can throw a BR3 opponent and the pose
 uses that fighter's own skeleton. BR3 throws, full command strings, character voice scripts
 and Beast Drives remain outside this mode. Launch Bloody Roar 3 from the main menu for its
 original game rules.
