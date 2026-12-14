@@ -151,7 +151,7 @@ impl View {
                     req.push(Request::Seek(pos as usize));
                 }
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let button = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).size(16.0))).on_hover_text(tip).clicked();
                     if button(ui, "⏮", "Start (Home)") {
                         req.push(Request::Seek(0));
