@@ -15,6 +15,7 @@ pub const TTT_SCALE: f32 = 1.0293;
 pub const TTT: usize = 10_000;
 
 /// A side's TTT fighter.
+#[derive(Clone)]
 pub struct Extra {
     pub game: crate::Game,
     /// Its name as the result's "<NAME> WINS" writes it (the T4 roster's short names have none for it).
@@ -35,6 +36,7 @@ pub struct Extra {
 /// A throw between the games (docs/crossover.md's "Standing throws"): the thrower's own controller plays both its roles,
 /// by its own grab window and paired motions; its partner's pose is retargeted onto the thrown fighter's bones, its
 /// partner's place and health are the thrown one's, which takes them back once both have recovered.
+#[derive(Clone)]
 struct Pair {
     thrower: usize,
     frames: u32,
@@ -44,7 +46,7 @@ struct Pair {
 }
 
 /// The throw under way between the games and the thrown side's drawn pose (world, m): this frame's, and the replay's.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Paired {
     pair: Option<Box<Pair>>,
     shown: Option<(usize, Vec<Mat4>)>,
@@ -60,7 +62,7 @@ impl T4Fight {
             v.normal = v.normal.map(|n| n / TTT_SCALE);
         }
         game.bodies[1] = game.bodies[0].clone();
-        (self.swing[k], self.cloth[k], self.data[k]) = (Swing::default(), None, RoundData::default());
+        (self.swing[k], self.cloth[k], self.data[k]) = (Swing::default(), None, Arc::default());
         self.effects.attacks[k] = None;
         self.extra[k] = Some(Box::new(Extra { game, name, history: VecDeque::new(), busy: 0, hits: Vec::new(), sound: Default::default(), ai, cpu: None }));
         self.seat_extras();

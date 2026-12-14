@@ -42,6 +42,7 @@ pub struct Snapshot {
 /// The match at a step, of whichever kind, with its HUD.
 #[derive(Clone)]
 pub enum Match {
+    T4(Box<crate::t4net::State>),
     /// A fight (a Force stage's: with the run and its stage), its HUD and what its sounds go by.
     Fight {
         bout: Box<Bout>,

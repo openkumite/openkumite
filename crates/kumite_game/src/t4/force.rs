@@ -230,6 +230,7 @@ pub struct Popup {
     pub row: u16,
 }
 
+#[derive(Clone)]
 pub struct Force {
     pub stage: Arc<Stage>,
     /// The five soldier types' models and lists.

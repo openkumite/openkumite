@@ -22,6 +22,21 @@ the paper doors are intact before an impact. During the boss entrance the
 enemy health bar should disappear and then return when the fight starts.
 Check both 4∶3 and widescreen for enemy names that extend past the edge.
 
+## Online co-op
+
+In Mode Select, press Right on **Team Battle** and choose **Online**. Seat two to four
+players, then have the host choose **Tekken Force**. Each player picks a fighter.
+Players join before stage one. Leaving during a stage ends that session for the group.
+Stage clears carry the score and bonuses forward. Each new stage gets a fresh rollback
+session. Open **Replays** beside **Survival** to watch a completed stage.
+
+To check rollback with converted data, run the following command from the engine repository.
+The tests compare simulated peers with delayed inputs and verify replay playback.
+
+```sh
+OK_T4_PACK=/path/to/packs/t4 cargo test --release -p openkumite --lib t4net -- --nocapture
+```
+
 ## Comparing the camera with the PS2
 
 The optional tests use a local pack and frame traces from the PS2 game

@@ -596,7 +596,7 @@ fn shown_stage(i: usize, frame: u32) -> usize {
 }
 
 /// MODE SELECT's items (table 0x30D4C8): name, needs two pads, help text, separator / label / bullet / picture nodes.
-const ITEMS: [(&str, bool, usize, [i32; 4]); 12] = [
+const ITEMS: [(&str, bool, usize, [i32; 4]); 14] = [
     ("STORY BATTLE", false, 0, [100, 200, 400, 500]),
     ("ARCADE", false, 1, [101, 201, 401, 501]),
     ("VS BATTLE", true, 3, [102, 202, 402, 502]),
@@ -612,6 +612,8 @@ const ITEMS: [(&str, bool, usize, [i32; 4]); 12] = [
     ("TIME ATTACK", false, 2, [-1, 211, -1, 511]),
     // (OpenKumite's own, reached with right on VS BATTLE: its picture and help)
     ("TAG BRAWL", false, 3, [-1, -1, -1, 502]),
+    ("ONLINE", false, 3, [-1, -1, -1, 503]),
+    ("REPLAYS", false, 3, [-1, -1, -1, 504]),
 ];
 /// TEKKEN FORCE's stages (arenas 12..15) and their bosses (PCSX2 t4force1: P2's character, +0x40, at each stage; the
 /// ending's CAST): the first P2's pick at the select (0x1DF3A8: its RANDOM record, 0x1E33B0 drawing from [`FORCE_POOL`]
@@ -628,6 +630,12 @@ const FORCE_BLUE: Color32 = Color32::from_rgb(170, 180, 255);
 /// The clear's points a count of each (0x2DECF8: a second left, a percent of life, then an item of each kind: LIFE UP
 /// small, medium, large, CHARGE, BONUS).
 const FORCE_POINTS: [u32; 7] = [100, 100, 10, 30, 50, 100, 7650];
+
+pub(crate) fn force_bonus(score: u32, (frames_left, health, full, [a, b, c, d, e]): (u32, i32, i32, [u32; 5])) -> (u32, [u32; 7]) {
+    let left = [frames_left / 60, (health.max(0) * 100 / full.max(1)) as u32, a, b, c, d, e];
+    let total = left.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>();
+    ((score + total).min(999_999), left)
+}
 
 /// STAGE n CLEAR's item rows (kind, count) of the counts so far: LIFE UP's three and CHARGE, BONUS when one was taken
 /// (`all` the whole counts; 0x264AF0).
@@ -665,11 +673,15 @@ const THEATER_ITEM: usize = 9;
 /// TAG BRAWL (OpenKumite's own mode: Tekken 3's four slots, [`crate::tagrun::TagSelect`], with Tekken 4's fighters) in
 /// [`ITEMS`], beside VS BATTLE as TIME ATTACK is beside ARCADE.
 const BRAWL_ITEM: usize = 11;
+const ONLINE_ITEM: usize = 12;
+const REPLAYS_ITEM: usize = 13;
 /// MODE SELECT's row of an item (TIME ATTACK ARCADE's, TAG BRAWL VS BATTLE's).
 fn mode_row(item: usize) -> usize {
     match item {
         TIME_ATTACK_ITEM => 1,
         BRAWL_ITEM => 2,
+        ONLINE_ITEM => 3,
+        REPLAYS_ITEM => 4,
         c => c,
     }
 }
@@ -1718,6 +1730,8 @@ pub struct Front {
     theater: Option<(usize, std::collections::VecDeque<Show>)>,
     /// TAG BRAWL's setup done (taken by the app), 3P's and 4P's pads (the app's, each step) and their last.
     pub brawl: Option<crate::tagrun::TagSetup>,
+    pub online: bool,
+    pub replays: bool,
     pub more: [Pad; 2],
     more_prev: [Pad; 2],
     /// EXTRA FIGHTERS' fighters (the app's, from the Tekken Tag Tournament pack; none: no such row nor page).
@@ -1939,6 +1953,8 @@ impl Front {
             practice: [0, 0, 0, 1, 0],
             theater: None,
             brawl: None,
+            online: false,
+            replays: false,
             more: [Pad::default(); 2],
             more_prev: [Pad::default(); 2],
             extras: Vec::new(),
@@ -2255,6 +2271,17 @@ impl Front {
         self.select(mode, [cell(last[0]), cell(last[1])]);
     }
 
+    /// Recreate the same boss and costumes for every peer and for a replay
+    /// starting at a later stage, without advancing the offline random sequence.
+    pub(crate) fn online_force(&mut self, seed: u32, fighter: usize, button: u8, stage: usize) -> Choice {
+        let saved = self.seed;
+        self.seed = seed;
+        let choice = self.force_begin(fighter, button, stage);
+        self.seed = saved;
+        self.force = None;
+        choice
+    }
+
     /// TEKKEN FORCE's run begun by fighter `fighter` (costume `button`) from stage `stage` (0 the first): its pick, the
     /// first stage's boss drawn (0x1E33B0).
     pub fn force_begin(&mut self, fighter: usize, button: u8, stage: usize) -> Choice {
@@ -2302,7 +2329,7 @@ impl Front {
     }
 
     /// The roster index of the pack's fighter `fighter`.
-    fn roster(&self, fighter: usize) -> usize {
+    pub(crate) fn roster(&self, fighter: usize) -> usize {
         self.fighters.iter().position(|&f| f == Some(fighter)).unwrap_or(0)
     }
 
@@ -2330,10 +2357,7 @@ impl Front {
             (self.music, self.music_new) = (self.song("continue"), true);
             return;
         }
-        let [a, b, c, d, e] = taken;
-        let left = [frames_left / 60, (health.max(0) * 100 / full.max(1)) as u32, a, b, c, d, e];
-        let total = left.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>();
-        let new = (score + total).min(999_999);
+        let (new, left) = force_bonus(score, (frames_left, health, full, taken));
         r.totals.push(new.saturating_sub(r.score));
         r.score = new;
         self.screen = Screen::ForceClear { stage: r.stage, left, got: [0; 7], base: score, state: 1, frame: 0 };
@@ -3551,10 +3575,10 @@ impl Front {
                     Some(TIME_ATTACK_ITEM)
                 } else if left[0] && *cursor == TIME_ATTACK_ITEM {
                     Some(1)
-                } else if right[0] && *cursor == 2 {
-                    Some(BRAWL_ITEM)
-                } else if left[0] && *cursor == BRAWL_ITEM {
-                    Some(2)
+                } else if right[0] && (2..=4).contains(cursor) {
+                    Some(BRAWL_ITEM + *cursor - 2)
+                } else if left[0] && *cursor >= BRAWL_ITEM {
+                    Some(mode_row(*cursor))
                 } else {
                     None
                 };
@@ -3565,6 +3589,12 @@ impl Front {
                     se.push(11);
                 } else if ok[0] && *frame > 15 {
                     // (the modes this front end plays; the others stay)
+                    if matches!(*cursor, ONLINE_ITEM | REPLAYS_ITEM) {
+                        self.online = *cursor == ONLINE_ITEM;
+                        self.replays = *cursor == REPLAYS_ITEM;
+                        self.se(10);
+                        return;
+                    }
                     if *cursor == BRAWL_ITEM {
                         se.push(10);
                         self.screen = Screen::BrawlModes { cursor: 0, frame: 0 };
@@ -4469,9 +4499,30 @@ impl Front {
                 s(&a.mode, 410, Look { color: Some(if i == row { SEL } else { NORM }), ..Look::default() });
                 // (OpenKumite's TAG BRAWL beside VS BATTLE as TIME ATTACK beside ARCADE: its slash a row down, its name
                 // in the banners' font)
-                s(&a.mode, 210, Look { dy: BRAWL_DY, ..Look::default() });
-                let tint = if *cursor == BRAWL_ITEM { SEL } else { NORM }.map(|c| (c * 2.0 * 255.0).min(255.0) as u8);
-                glyphs(painter, v, art, &a.root, &self.hud, "TAG BRAWL", 23, (Some(BRAWL_X), BRAWL_Y), 0.52, Color32::from_rgb(tint[0], tint[1], tint[2]));
+                for item in [BRAWL_ITEM, ONLINE_ITEM, REPLAYS_ITEM] {
+                    let dy = (item - BRAWL_ITEM) as f32 * BRAWL_DY;
+                    let dx = if item == ONLINE_ITEM {
+                        39.0
+                    } else if item == BRAWL_ITEM {
+                        7.0
+                    } else {
+                        0.0
+                    };
+                    s(&a.mode, 210, Look { dx, dy: BRAWL_DY + dy, ..Look::default() });
+                    let tint = if *cursor == item { SEL } else { NORM }.map(|c| (c * 2.0 * 255.0).min(255.0) as u8);
+                    glyphs(
+                        painter,
+                        v,
+                        art,
+                        &a.root,
+                        &self.hud,
+                        ITEMS[item].0,
+                        23,
+                        (Some(BRAWL_X + if item == ONLINE_ITEM { 30.0 } else { 0.0 }), BRAWL_Y + dy),
+                        0.52,
+                        Color32::from_rgb(tint[0], tint[1], tint[2]),
+                    );
+                }
             }
         }
         // 0x27C550 the pictures: the old one dims out, the new one slides in (its edges and texels together)
@@ -4507,7 +4558,18 @@ impl Front {
         }
         s(&a.mode, 510, Look::default());
         if (0..11).all(|i| cnt(i) <= 0) {
-            self.text(painter, v, art, a.messages.get(ITEMS[*cursor].2).map_or("", String::as_str), 36.0, 338.0);
+            self.text(
+                painter,
+                v,
+                art,
+                match *cursor {
+                    ONLINE_ITEM => "Play VS, Team Battle or Tekken Force online.",
+                    REPLAYS_ITEM => "Watch saved matches.",
+                    _ => a.messages.get(ITEMS[*cursor].2).map_or("", String::as_str),
+                },
+                36.0,
+                338.0,
+            );
         }
         if let Some(n) = leave {
             fill(painter, v, [0, 0, 0], *n as f32 / 30.0);

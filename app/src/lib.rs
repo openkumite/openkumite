@@ -102,6 +102,7 @@ mod rumble_mac;
 mod save;
 mod subtract;
 mod t4front;
+mod t4net;
 mod tagrun;
 mod theater;
 mod ttt;
@@ -386,7 +387,7 @@ struct EmbuRun {
 
 /// Tekken 4 as the main game: its fight (Steve and Paul by their own moves, [`kumite_game::t4`]) and their GPU models.
 struct T4Run {
-    fight: kumite_game::t4::T4Fight,
+    fight: t4net::State,
     models: Vec<SkinnedModel>,
     /// The HUD's pictures (`t4/ui/hud.json`) and each side's name plate in them; a side with none (a Tekken Tag
     /// Tournament fighter's) its name.
@@ -869,6 +870,7 @@ struct App {
     t4: Option<T4Run>,
     /// Tekken 4's front end (the main game's menus between its matches).
     t4front: Option<t4front::Front>,
+    t4_online: Option<Box<t4net::Online>>,
     /// The records page's stage fly-through (its arena the scene): per frame eye, look-at (m), roll, field of view; and
     /// the arena it plays on: the last fight's (0x35A45C as it stands, PCSX2 t4eng31: Shinjuku's after a fight there).
     t4_flyby: Option<Vec<[f32; 8]>>,
@@ -1745,7 +1747,9 @@ impl App {
     fn begin_replay(&mut self) {
         let Some(next) = self.replay_next.take() else { return };
         let (entry, inputs) = *next;
-        if let Some(t) = self.tag.as_mut() {
+        if let Some(t) = self.t4.as_mut() {
+            t.fight.play(inputs);
+        } else if let Some(t) = self.tag.as_mut() {
             t.game.play(inputs);
         } else if let Some(f) = self.fight.as_mut() {
             f.bout.play(inputs);
@@ -1799,7 +1803,9 @@ impl App {
             let cloth = self.fight.as_ref().map(|f| f.cloth.borrow().clone()).or_else(|| self.tag.as_ref().map(|t| t.cloth.borrow().clone())).unwrap_or_default();
             Box::new(ArenaCopy { frame: s.frame, arena: s.arena, weather: s.weather.clone(), objects: s.objects.clone(), walkers: s.people.iter().map(|p| p.walker.clone()).collect(), cloth })
         });
-        let game = if let Some(t) = self.tag.as_ref() {
+        let game = if let Some(t) = self.t4.as_ref() {
+            M::T4(Box::new(t.fight.clone()))
+        } else if let Some(t) = self.tag.as_ref() {
             M::Tag(Box::new(t.game.clone()), Box::new(t.hud.clone()))
         } else if let Some(b) = self.bowl.as_ref() {
             M::Bowl(Box::new(b.scene.clone()), b.steps)
@@ -1814,6 +1820,12 @@ impl App {
     fn replay_restore(&mut self, snap: replay_view::Snapshot) {
         use replay_view::Match as M;
         match snap.game {
+            M::T4(g) => {
+                if let Some(r) = self.t4.as_mut() {
+                    r.frame = g.played();
+                    r.fight = *g;
+                }
+            }
             M::Tag(g, hud) => {
                 if let Some(t) = self.tag.as_mut() {
                     (t.game, t.hud) = (*g, *hud);
@@ -1857,6 +1869,9 @@ impl App {
 
     /// The steps the replay has played.
     fn replay_played(&self) -> usize {
+        if let Some(t) = self.t4.as_ref() {
+            return t.fight.played();
+        }
         match (self.tag.as_ref(), self.fight.as_ref()) {
             (Some(t), _) => t.game.played(),
             (None, Some(f)) => f.bout.played(),
@@ -1866,6 +1881,9 @@ impl App {
 
     /// The replay's match is at its end (where it was recorded to).
     fn replay_finished(&self) -> bool {
+        if let Some(t) = self.t4.as_ref() {
+            return t.fight.finished();
+        }
         match (self.tag.as_ref(), self.fight.as_ref()) {
             (Some(t), _) => t.game.finished() && t.game.phase_frame >= TAG_SAVED_AFTER,
             (None, Some(f)) => f.bout.finished(),
@@ -1875,6 +1893,9 @@ impl App {
 
     /// The state hash a replay is checked by: the bout's, the tag brawl's, Tekken Bowl's.
     fn match_hash(&self) -> u64 {
+        if let Some(t) = self.t4.as_ref() {
+            return netplay::NetGame::checksum(&t.fight);
+        }
         match (self.tag.as_ref(), self.fight.as_ref(), self.bowl.as_ref()) {
             (Some(t), _, _) => t.game.state_hash(),
             (None, Some(f), _) => f.bout.game.state_hash(),
@@ -1885,6 +1906,9 @@ impl App {
 
     /// The round on: the bout's, the tag brawl's.
     fn match_round(&self) -> u32 {
+        if let Some(t) = self.t4.as_ref() {
+            return t.fight.round;
+        }
         match (self.tag.as_ref(), self.fight.as_ref()) {
             (Some(t), _) => t.game.round,
             (None, Some(f)) => f.bout.round,
@@ -1915,6 +1939,11 @@ impl App {
         // step after the arena's)
         if self.replay_played() > 0 {
             let _ = self.step_arena(false);
+        }
+        if let Some(t) = self.t4.as_mut() {
+            t.fight.playback_step();
+            t.frame = t.fight.played();
+            return;
         }
         if self.bowl.is_some() {
             return self.bowl_step(Pad::default());
@@ -2702,7 +2731,8 @@ impl App {
             (None, None) => "demo: not recording".into(),
         };
         // Tekken Tag's (or Tekken 4's) BGM / SE VOLUME and SPEAKER OUT on OpenKumite's levels
-        let volumes = self.t4front.as_ref().map(|f| f.volumes()).or_else(|| self.roster.ttt.as_deref().and_then(|d| ttt::volumes(d, &ttt::progress())));
+        let volumes =
+            self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front)).map(|f| f.volumes()).or_else(|| self.roster.ttt.as_deref().and_then(|d| ttt::volumes(d, &ttt::progress())));
         if let (Some((bgm, se, mono)), Some(audio)) = (volumes, self.audio.as_mut()) {
             (audio.music_volume, audio.sfx_volume, audio.mono) = (0.55 * bgm, 0.9 * se, mono);
             // (paused: the music to half and back over 120 frames, 0x36E0F0)
@@ -2965,6 +2995,10 @@ impl App {
             self.step_embu();
             return;
         }
+        if self.t4.is_some() && (self.t4_online.is_some() || self.replay_view.is_some()) {
+            self.step_t4_session();
+            return;
+        }
         // Tekken 4's front end (no fight): its pads from the scripts, else the players'
         if self.t4front.is_some() && self.t4.as_ref().is_none_or(|r| r.fight.show_loser) {
             let pads = self.pads();
@@ -2996,6 +3030,10 @@ impl App {
                 f.step([p1, p2], cpu);
                 f.take()
             });
+            if self.t4front.as_ref().is_some_and(|f| f.online || f.replays) {
+                self.t4_menu();
+                return;
+            }
             if let Some(setup) = self.t4front.as_mut().and_then(|f| f.brawl.take()) {
                 if let Err(e) = self.start_t4_brawl(setup) {
                     log::error!("Tekken 4 TAG BRAWL: {e:#}");
@@ -3796,7 +3834,7 @@ impl App {
                     let side = |k: usize| bench.map_or_else(|| names[k].clone(), |b| format!("{} & {}", names[k], name(b[k])));
                     (tape, format!("{online}{mode} · {} vs {}", side(0), side(1)), result)
                 }
-                replay::Match::Tag { .. } | replay::Match::Bowl { .. } => return,
+                replay::Match::T4(_) | replay::Match::Tag { .. } | replay::Match::Bowl { .. } => return,
             }
         } else if let Some(b) = self.bowl.as_ref() {
             let names: Vec<String> = b.records.iter().map(|&m| self.roster.model_name(m)).collect();
@@ -3834,7 +3872,12 @@ impl App {
     /// it.
     fn play_replay(&mut self, entry: replay::Entry) {
         // (checked here, whatever asked: the list, `--replay`, a video)
-        let why = if !entry.file.plays_on(&self.assets.fingerprint()) {
+        if self.room.is_some() {
+            return;
+        }
+        let t4 = matches!(entry.file.game, replay::Match::T4(_));
+        let data = if t4 { self.t4_online.as_ref().map_or_else(|| t4net::fingerprint(&self.assets.root).unwrap_or_default(), |o| o.data.clone()) } else { self.assets.fingerprint() };
+        let why = if !entry.file.plays_on(&data) || (t4 && data.is_empty()) || (!t4 && self.t4_online.is_some()) {
             Some("it was recorded on other game data or another version")
         } else if !entry.file.sane(&self.roster) {
             Some("the file is damaged")
@@ -3858,6 +3901,16 @@ impl App {
         (self.debug.paused, self.debug.speed, self.debug.free_cam) = (false, 1.0, None);
         self.replay_joins.clear();
         match game {
+            replay::Match::T4(t) => {
+                if let Err(e) = self.init_t4_online().and_then(|()| self.load_t4_session(*t)) {
+                    self.replay_next = None;
+                    self.clear_t4_session();
+                    self.return_t4_menu();
+                    self.debug.say(format!("Tekken 4 replay: {e:#}"));
+                } else {
+                    self.begin_replay();
+                }
+            }
             replay::Match::Fight { setup, ladder, ttt, .. } => {
                 self.ttt_run = ttt;
                 self.load_fight(setup, ladder);
@@ -3893,7 +3946,10 @@ impl App {
         // (after a system dialog: the key that closed it, and its release, stay out of the game)
         match action {
             Some(A::Play(e)) => self.play_replay(*e),
-            Some(A::Close) => self.replays = None,
+            Some(A::Close) => {
+                self.replays = None;
+                self.return_t4_menu();
+            }
             Some(A::Export(e)) => {
                 let saved = replay::to_bytes(&e.file).and_then(|b| files::save(&replay::file_name(&e.file), &files::REPLAY, &b));
                 self.keys_after = Some(Instant::now() + Duration::from_millis(400));
@@ -3971,8 +4027,14 @@ impl App {
                 Err(e) => said.push(format!("{name}: {e:#}")),
             }
         }
-        if self.replays.is_none() && self.replay_view.is_none() && (self.screen.is_some() || self.fight.is_none()) {
-            self.replays = Some(replay_view::Browser::new(self.assets.fingerprint(), None));
+        if self.room.is_none() && self.t4.is_none() && self.replays.is_none() && self.replay_view.is_none() && (self.screen.is_some() || self.fight.is_none()) {
+            if self.t4front.is_some() {
+                if let Err(e) = self.init_t4_online() {
+                    self.debug.say(format!("Tekken 4 replay: {e:#}"));
+                    return;
+                }
+            }
+            self.replays = Some(replay_view::Browser::new(self.match_data(), None));
         }
         if let Some(b) = self.replays.as_mut() {
             b.reload(last.as_deref(), said.join(" · "));
@@ -3998,7 +4060,11 @@ impl App {
             a.music(None);
         }
         self.screen = Some(if self.roster.ttt.is_some() { Screen::Ttt(Box::new(ttt::Front::menu_on(&self.roster, ttt::REPLAYS))) } else { Screen::menu(menu::difficulty()) });
-        self.replays = Some(replay_view::Browser::new(self.assets.fingerprint(), Some(&v.id)));
+        if self.t4_online.is_some() {
+            self.clear_t4_session();
+            self.screen = None;
+        }
+        self.replays = Some(replay_view::Browser::new(self.match_data(), Some(&v.id)));
     }
 
     /// Seek the replay to `step`: from the copy before it, run on to it (the sounds and effects of the steps
@@ -4108,7 +4174,7 @@ impl App {
         let Some(room) = self.room.as_mut() else { return };
         let mut events = room.poll();
         // the setup's clock: nobody keeps the others waiting (the host's running out finishes the setup everywhere)
-        let on_setup = matches!(self.screen, Some(Screen::Grid(_) | Screen::Tag(_) | Screen::Ttt(_))) && self.fight.is_none() && self.tag.is_none();
+        let on_setup = matches!(self.screen, Some(Screen::Grid(_) | Screen::Tag(_) | Screen::Ttt(_) | Screen::T4Select(_))) && self.fight.is_none() && self.tag.is_none();
         if !on_setup {
             self.setup_clock = None;
         } else {
@@ -4143,6 +4209,7 @@ impl App {
                             }
                             None
                         }
+                        Some(Screen::T4Select(s)) => Some(s.key(player, key)),
                         // the two-player select: player k is side k
                         Some(Screen::Grid(g)) if player < 2 => Some(g.key(player, key, &self.roster)),
                         Some(Screen::Tag(t)) => Some(t.key(player, key, &self.roster)),
@@ -4162,11 +4229,19 @@ impl App {
                         }
                         Some(Screen::Tag(t)) => Some(t.finish(&self.roster)),
                         Some(Screen::Ttt(f)) => f.finish(&self.roster),
+                        Some(Screen::T4Select(s)) => Some(s.finish()),
                         _ => None,
                     };
                     queue.extend(self.host_start(outcome));
                 }
-                room::RoomEvent::Start { setup, seed, session } if setup.valid(&self.roster) => self.start_room_match(setup, seed, session),
+                room::RoomEvent::Start { setup, seed, session }
+                    if match &setup {
+                        room::MatchSetup::T4(t) => self.t4_online.is_some() && t.fits(self.online_mode, room.players()) && matches!(self.screen, Some(Screen::T4Select(_))),
+                        _ => self.t4_online.is_none() && setup.valid(&self.roster),
+                    } =>
+                {
+                    self.start_room_match(setup, seed, session)
+                }
                 room::RoomEvent::Start { .. } => {
                     self.leave_online("THE HOST'S MATCH IS NOT VALID");
                     return;
@@ -4183,7 +4258,9 @@ impl App {
                         if n.players != players {
                             self.online_room(Some("A PLAYER LEFT".into()));
                         }
-                    } else if !matches!(self.screen, Some(Screen::Room(_))) && room.members.len() > 1 && self.online_mode.is_some_and(|m| !m.fits(players)) {
+                    } else if matches!(self.screen, Some(Screen::T4Select(_)))
+                        || (!matches!(self.screen, Some(Screen::Room(_))) && room.members.len() > 1 && self.online_mode.is_some_and(|m| !m.fits(players)))
+                    {
                         self.online_room(Some("A PLAYER LEFT".into()));
                     }
                 }
@@ -4216,6 +4293,7 @@ impl App {
 
     /// Online: the room's screen (after leaving a setup, or a match cut short: `note` why); the host lets players in.
     fn online_room(&mut self, note: Option<String>) {
+        self.clear_t4_session();
         self.net = None;
         self.waiting = None;
         self.fight = None;
@@ -4236,7 +4314,7 @@ impl App {
         if room.host() {
             room.back();
         }
-        let mut rs = room::RoomScreen { note, modes: room::OnlineMode::list(self.roster.ttt.as_deref()), ..Default::default() };
+        let mut rs = room::RoomScreen { note, modes: if self.t4_online.is_some() { room::OnlineMode::T4.to_vec() } else { room::OnlineMode::list(self.roster.ttt.as_deref()) }, ..Default::default() };
         rs.update(room);
         self.screen = Some(Screen::Room(Box::new(rs)));
     }
@@ -4263,11 +4341,17 @@ impl App {
         let seed = room.seed;
         let record = room.record;
         self.screen = Some(mode.screen(&self.roster, seed, record));
+        self.setup_clock = None;
+        if let Some(Screen::T4Select(s)) = self.screen.as_mut() {
+            s.seats(room.players());
+            s.local = room.mine();
+        }
     }
 
     /// Online: a setup screen's match, started by the host (its events, for every computer alike).
     fn host_start(&mut self, outcome: Option<Outcome>) -> Vec<room::RoomEvent> {
         let setup = match outcome {
+            Some(Outcome::StartT4(t)) => room::MatchSetup::T4(t),
             Some(Outcome::Fight(f, _)) => room::MatchSetup::Fight(f),
             Some(Outcome::StartTag(t)) => room::MatchSetup::Tag(t),
             Some(Outcome::TttFight(r)) => room::MatchSetup::Ttt(r),
@@ -4300,6 +4384,11 @@ impl App {
         // (a seat or slot given to a player the room no longer has, or never had: the CPU's, alike everywhere)
         let here = |p: Option<usize>| p.filter(|&p| p < players);
         match setup {
+            room::MatchSetup::T4(t) => {
+                if let Err(e) = self.load_t4_session(t4net::Series::new(*t, seed)) {
+                    return self.load_failed("Tekken 4", &e);
+                }
+            }
             room::MatchSetup::Fight(mut setup) => {
                 if let Some(d) = setup.partners.as_mut() {
                     d.seats = d.seats.map(here);
@@ -4402,6 +4491,7 @@ impl App {
 
     /// Online: leave the room (BACK on its screen, or the room ended): ONLINE's screen with `why`.
     fn leave_online(&mut self, why: &str) {
+        self.clear_t4_session();
         self.net_linger = None;
         if let Some(mut r) = self.room.take() {
             r.leave();
@@ -4451,7 +4541,7 @@ impl App {
 
     /// Into the room over `link`: its screen (ONLINE's comes back when the room ends).
     fn enter_room(&mut self, mut link: netlink::Link) {
-        link.assets = self.assets.fingerprint();
+        link.assets = self.match_data();
         if let Some(Screen::Online(o)) = self.screen.take() {
             let mut o = o;
             o.waiting = None;
@@ -5201,7 +5291,7 @@ impl App {
 
     fn outcome(&mut self, o: Outcome) {
         match o {
-            Outcome::None | Outcome::Quit | Outcome::Exit | Outcome::TagBrawl | Outcome::TttOnline => {}
+            Outcome::None | Outcome::Quit | Outcome::Exit | Outcome::TagBrawl | Outcome::TttOnline | Outcome::StartT4(_) => {}
             // online: both picked on the VS select; player 1 decides the match and sends it
             // online: the host's select decides (its match goes to every computer); the others wait for it
             Outcome::Fight(setup, _) if self.room.is_some() => {
@@ -5545,7 +5635,7 @@ impl App {
             let effects = [atlas(e.data.as_ref().map(|d| &d.picture)), atlas(e.attacks[0].as_ref().map(|a| &a.picture)), atlas(e.attacks[1].as_ref().map(|a| &a.picture))];
             let practice_hud = (fight.practice && fight.drill.is_none()).then(|| t4front::PracticeHud::load(&self.assets.root));
             self.t4 = Some(T4Run {
-                fight,
+                fight: fight.into(),
                 models,
                 hud,
                 plates,
@@ -5615,9 +5705,12 @@ impl App {
         }
         log::info!("Tekken 4 TEKKEN FORCE: stage {arena}");
         // (the stage's song from its start, 0x1DFBB8 -> 0x19A4D0: the stage table's, Force's stages 12..15)
-        let song = self.t4front.as_ref().and_then(|f| f.song(&format!("force_{}", arena.saturating_sub(11))));
+        let song = self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front)).and_then(|f| f.song(&format!("force_{}", arena.saturating_sub(11))));
         if let Some(a) = self.audio.as_mut() {
             a.music(song.as_ref());
+        }
+        if self.t4_online.is_some() {
+            return Ok(());
         }
         // (`--ai 1`: 1P's the CPU's; `--force-players N`: 2P..NP in from the start, `--ai` seats theirs)
         if ai {
@@ -5722,10 +5815,10 @@ impl App {
             }
         }
         if run.won > 120 {
+            run.fight.show_loser = true;
             let Some(f) = run.fight.force.as_ref() else { return };
             let health = f.players.iter().map(|&a| f.melee.actors[a].health).max().unwrap_or(0);
             let over = (f.over == Some(true), f.score, (f.timer, health, run.fight.max_health, f.taken));
-            run.fight.show_loser = true;
             match self.t4front.as_mut() {
                 Some(front) => {
                     if over.0 {
@@ -7125,6 +7218,19 @@ impl App {
         // online: any of this side's controllers moves its own cursor on the VS select
         // online: this computer's players' keys go through the room (BACK on its screen leaves it)
         if let Some(room) = self.room.as_mut() {
+            if self.t4.is_some() && self.net.is_some() {
+                if key == Key::Start {
+                    self.net_start[player] = true;
+                }
+                if key == Key::Back {
+                    if room.host() {
+                        self.online_room(Some("MATCH ENDED".into()));
+                    } else {
+                        self.leave_online("");
+                    }
+                }
+                return true;
+            }
             if matches!(self.screen, Some(Screen::Room(_))) && key == Key::Back {
                 self.leave_online("");
                 return true;
@@ -7135,6 +7241,10 @@ impl App {
                 self.room_events(out);
                 return true;
             }
+        }
+        if self.t4_online.is_some() && key == Key::Back && matches!(&self.screen, Some(Screen::Online(o)) if o.waiting.is_none()) {
+            self.return_t4_menu();
+            return true;
         }
         if let Some(screen) = &mut self.screen {
             match screen.key(player, key, &self.roster, &mut self.seed) {
@@ -8049,7 +8159,7 @@ impl App {
                         let t = f.hud_target()?;
                         let foe = f.melee.actors.get(t).filter(|a| a.health > 0)?;
                         let (name, full) = match t {
-                            1 => (self.t4front.as_ref()?.fighter_name(run.choice.as_ref()?.fighters[1])?.to_string(), run.fight.max_health),
+                            1 => (self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front))?.fighter_name(run.choice.as_ref()?.fighters[1])?.to_string(), run.fight.max_health),
                             t => f.enemies.get(t.checked_sub(2)?)?.as_ref().map(|e| (e.event.name.clone(), i32::from(e.event.at(0x10))))?,
                         };
                         let side = if run.fight.on_left(0) { 1.0 } else { -1.0 };
@@ -8289,7 +8399,7 @@ impl App {
         }
         // Tekken 4's hits, guards and the moves' sparks ([`kumite_game::t4fx`])
         // (TAG BRAWL: the mates' too, with their attack sheets)
-        let halves = self.t4.as_ref().map(|t| std::iter::once((&t.fight, &t.effects)).chain(t.fight.brawl.as_ref().map(|b| (&b.mates, &t.mate_effects)))).into_iter().flatten();
+        let halves = self.t4.as_ref().map(|t| std::iter::once((&*t.fight, &t.effects)).chain(t.fight.brawl.as_ref().map(|b| (&b.mates, &t.mate_effects)))).into_iter().flatten();
         for (f, textures, data, sprites) in halves.filter_map(|(f, x)| Some((f, x, f.effects.data.as_ref()?, f.effects.sprites(cam.eye, (cam.fov_y * 0.5).tan() / cam.y_stretch)))) {
             let e = &f.effects;
             for (sheet, texture) in textures.iter().enumerate() {
@@ -8384,7 +8494,7 @@ impl App {
                     self.art = Some(Art::load(&egui.ctx, &self.assets.root));
                 }
                 let (debug, hud, roster, catalog, frames) = (&mut self.debug, &self.hud, &self.roster, &self.catalog, self.frames);
-                let net_status = self.net.as_ref().filter(|_| self.fight.is_some() || self.tag.is_some()).map(|n| n.status.clone());
+                let net_status = self.net.as_ref().filter(|_| self.fight.is_some() || self.tag.is_some() || self.t4.is_some()).map(|n| n.status.clone());
                 // online on the VS select: who is who
                 // a fight's files still arriving (a browser): NOW LOADING and how much
                 let loading = self.waiting.is_some().then(kumite_fs::progress);
@@ -8446,7 +8556,7 @@ impl App {
                 let t4_hud = self.t4.as_ref().filter(|r| r.fight.force.as_ref().is_none_or(|f| !f.ending)).and_then(|r| {
                     let f = &r.fight;
                     // (TEAM BATTLE: a mark a member, lit for each battle won)
-                    let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
+                    let (wins, rounds) = self.t4front.as_ref().and_then(|f| f.team_marks()).or_else(|| self.t4_online.as_ref()?.team_marks()).unwrap_or((f.wins, f.rounds_to_win));
                     let mut h = hud::T4Hud {
                         health: [0, 1].map(|k| f.fight.p[k].health.max(0)),
                         max: f.max_health,
@@ -8518,7 +8628,7 @@ impl App {
                 let t4_p2_pad = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
                 // (a challenger's TEAM BATTLE: nothing on P2's side, PCSX2 t4eng28 k5)
                 let t4_challenging = self.t4front.as_ref().is_some_and(|f| f.challenging());
-                let t4_two = t4_challenging || self.t4front.as_ref().is_some_and(|f| f.two_players());
+                let t4_two = self.t4_online.is_some() || t4_challenging || self.t4front.as_ref().is_some_and(|f| f.two_players());
                 // TEAM BATTLE's and ARCADE's labels: the frame, whether P1 lost this battle, TEAM BATTLE's
                 let t4_team = self.t4.as_ref().and_then(|r| Some((r, r.choice.as_ref().map(|c| c.mode).filter(|m| matches!(m, t4front::Mode::Team | t4front::Mode::Arcade))?))).map(|(r, m)| {
                     use kumite_game::t4::Phase;
@@ -8564,6 +8674,7 @@ impl App {
                 if let Some(f) = self.t4front.as_mut() {
                     f.wide = wide_hud;
                 }
+                let t4_state = self.t4.as_ref().map(|t| &t.fight);
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
@@ -8594,7 +8705,9 @@ impl App {
                             match &h.force {
                                 Some(fh) => {
                                     hud::t4_force(&painter, &hud_v, art, t4_root, doc, h, fh);
-                                    if let (Some(f), Some((name, at, _, end))) = (self.t4front.as_ref(), self.scene.as_ref().and_then(|s| s.force_name.as_ref())) {
+                                    if let (Some(f), Some((name, at, _, end))) =
+                                        (self.t4front.as_ref().or_else(|| self.t4_online.as_ref().map(|o| &o.front)), self.scene.as_ref().and_then(|s| s.force_name.as_ref()))
+                                    {
                                         f.draw_force_name(&painter, &v, art, name, *at, *end);
                                     }
                                 }
@@ -8903,7 +9016,7 @@ impl App {
                         let (at, inputs): (usize, Vec<(String, &kumite_sim::input::InputState)>) = match (tag, fight) {
                             (Some(t), _) => (t.game.played(), t.game.melee.actors.iter().enumerate().map(|(i, a)| (format!("{}P", i + 1), &a.input)).collect()),
                             (None, Some(f)) => (f.bout.played(), f.bout.game.fight.fighters.iter().take(2).enumerate().map(|(i, a)| (format!("P{}", i + 1), &a.input)).collect()),
-                            _ => (bowl.map_or(0, |b| b.steps), Vec::new()),
+                            _ => t4_state.map_or_else(|| (bowl.map_or(0, |b| b.steps), Vec::new()), |f| (f.played(), f.history())),
                         };
                         v.ui(ctx, at, &inputs, paused, speed, debug.free_cam.is_some());
                     }
@@ -8950,19 +9063,14 @@ impl App {
                     if let Some(t) = &net_status {
                         let view = art::Screen::fit(ctx.content_rect());
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("net_status")));
-                        // small, over the timer (its digits start at y 22)
+                        // T4's clock touches the top edge in a duel and the bottom edge in Force.
+                        let y = if t4_state.is_some_and(|f| f.force.is_none()) { 454.0 } else { 7.0 };
                         let scale = 0.75;
-                        net_art.text_scaled(
-                            &painter,
-                            &view,
-                            0,
-                            if t.starts_with("PING") { 6 } else { 1 },
-                            crate::art::CENTRE - net_art.text_w(0, t) * scale / 2.0,
-                            7.0,
-                            scale,
-                            t,
-                            egui::Color32::WHITE,
-                        );
+                        if t4_state.is_some() && !t.is_empty() {
+                            let w = net_art.text_w(0, t) * scale + 10.;
+                            Art::shade(&painter, &view, [art::CENTRE - w / 2., y - 3., w, 20.], [egui::Color32::from_black_alpha(165); 4]);
+                        }
+                        net_art.text_scaled(&painter, &view, 0, if t.starts_with("PING") { 6 } else { 1 }, crate::art::CENTRE - net_art.text_w(0, t) * scale / 2.0, y, scale, t, egui::Color32::WHITE);
                     }
                     debug.toasts(ctx);
                     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -10161,7 +10269,7 @@ impl App {
         }
         self.renderer = Some(renderer);
         // Tekken 4 the main game: its front end
-        if save::main_game().as_deref() == Some("t4") {
+        if save::main_game().as_deref() == Some("t4") && self.t4_online.is_none() && self.pending_replay.is_none() {
             if let Err(e) = self.start_t4_front() {
                 log::error!("Tekken 4: {e:#}");
                 self.debug.say(format!("Tekken 4: {e:#}"));
@@ -11165,6 +11273,7 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
         }
         // Tekken 4's fight (Tekken 4 the main game; --stage a Tekken 4 arena, --p1 / --p2 scripts), N frames in; its
         // front end with `t4front`
+        Some("t4" | "t4front") if app.room.is_some() => {}
         Some(s @ ("t4" | "t4front")) => {
             app.renderer = Some(r);
             if s == "t4" {
@@ -11420,7 +11529,7 @@ fn screenshot(app: &mut App, path: &str, frames: u64, ui: bool, screen: Option<&
             app.load(&r, Some(setup), ladder)?;
         }
         // --arcade: its VS screen, then the fight; --mode: started at the first step
-        None if matches!(app.screen, Some(Screen::Versus { .. })) || app.pending_launch.is_some() || app.room.is_some() => {}
+        None if matches!(app.screen, Some(Screen::Versus { .. })) || app.pending_launch.is_some() || app.pending_replay.is_some() || app.room.is_some() => {}
         _ => app.load(&r, None, Vec::new())?,
     }
     app.renderer = Some(r);
@@ -12059,6 +12168,7 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<Box<App
         embu: None,
         t4: None,
         t4front: None,
+        t4_online: None,
         t4_flyby: None,
         t4_last_stage: ttt::T4_ARENA,
         ttt_ending: None,
@@ -12259,6 +12369,9 @@ fn new_app(root: std::path::PathBuf, args: Vec<String>) -> Result<Option<Box<App
         let name = onlinemenu::default_name();
         // (`--locals 2`: two players at this computer; `--host-room`: this one creates the room)
         let locals: u8 = arg("--locals").and_then(|n| n.parse().ok()).unwrap_or(1).clamp(1, 2);
+        if (arg("--online").is_some() || flag("--host") || arg("--join").is_some()) && (save::main_game().as_deref() == Some("t4") || matches!(arg("--screen").as_deref(), Some("t4" | "t4front"))) {
+            app.init_t4_online()?;
+        }
         if let Some(room) = arg("--online") {
             let link = online::room_link(&app.signal, &room.to_uppercase(), &name, locals, flag("--host-room"));
             app.enter_room(link);

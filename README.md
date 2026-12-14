@@ -117,7 +117,8 @@ on its title.
 Tekken 4 uses its own move data, menus, arenas, walls and uneven floors. Choose STORY BATTLE, ARCADE,
 TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable **Game options → Extra fighters**
 to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
-Online play and the title and character select movies are still missing. Fights can differ from the PS2 game.
+For [online play](#online-play), press Right on TEAM BATTLE and choose **ONLINE**. The title and character
+select movies are still missing. Fights can differ from the PS2 game.
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on
 another controller to join during play. OpenKumite supports up to four players in local co-op.
@@ -384,6 +385,26 @@ openkumite --online ROOM [--signal ws://HOST:PORT] [--name NICK] [--locals 1|2] 
 
 Without `--signal`, a local `matchbox_server` on port 3536 is used.
 
+**Tekken 4** has its own rooms. Choose **ONLINE** beside **TEAM BATTLE** on Mode Select.
+Create or join a room using the same signalling server and room code. Each device can bring one
+or two players. The room checks the engine build and Tekken 4 game data before seating players.
+
+| Mode | Players | Setup |
+| --- | --- | --- |
+| VS Battle | 2 | Pick one fighter each. First to two rounds wins. |
+| Team Battle | 2 | The host chooses two to eight fighters per team. Winners carry health into the next pairing. |
+| Tekken Force | 2–4 | Choose one fighter per player before starting. The same group plays all four stages together. |
+
+The host selects the mode. In VS and Team Battle, 1P can change the arena with Up or Down
+before locking in. Use Left and Right to choose from the 19 Tekken 4 fighters and an attack
+button to pick a costume. Back undoes a pick or returns to the room. The timer fills empty slots.
+Online matches use shared default rules and leave local unlocks and options unchanged.
+
+For direct UDP on a LAN, choose **Tekken 4** as the main game on each device. On native builds
+run `openkumite --host 7000` on the host and `openkumite --join HOST_IP:7000` on the other devices.
+Add `--locals 2` to share a device. Browser players use WebRTC rooms.
+If a player disconnects, start a fresh match after they rejoin the room.
+
 Tekken Tag Tournament has the same rooms: ONLINE on its main menu, after TAG BRAWL. Its room plays VS BATTLE (tag
 pairs, picked on its own select, on a random arena of its own) and TAG BRAWL's three modes. Online, the select is the
 same on every computer: everyone is unlocked, the options are the defaults, and the arcade pack's arenas are left out
@@ -397,6 +418,10 @@ Records, unlocks and settings are kept as JSON in the system's application data 
 `$XDG_DATA_HOME/openkumite`), or in local storage in a browser. `OPENKUMITE_SAVE_DIR` overrides the folder.
 
 ## Replays
+
+In Tekken 4, press Right on **SURVIVAL** to open **REPLAYS**. Each device saves the completed
+online VS match, each Team Battle pairing and each Force stage separately. You can watch a later
+stage directly. The file includes the starting score, team health and inputs corrected by rollback.
 
 Every match is recorded and saved as a replay when it ends: Arcade, VS, Team Battle, Time Attack, Survival, Ball and
 its 2 ON 2, the extra levels, the tag brawl (Tag Arcade too), each Force stage (players joining on the way too), online

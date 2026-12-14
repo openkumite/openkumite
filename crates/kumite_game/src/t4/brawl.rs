@@ -22,6 +22,7 @@ const MAX_BACK: f32 = 4000.0;
 /// The view widened at most this much (tan of its half) where the arena keeps the eye nearer than the four need.
 const WIDEST: f32 = 1.6;
 
+#[derive(Clone)]
 pub struct Brawl {
     /// Actors 1 and 3 as a fight of their own (its sides 0 and 1).
     pub mates: T4Fight,

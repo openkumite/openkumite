@@ -197,6 +197,7 @@ mod extra;
 pub use extra::{Extra, TTT, TTT_SCALE};
 pub mod force;
 
+#[derive(Clone)]
 pub struct T4Fight {
     pub characters: [Arc<Character>; 2],
     pub lists: [Arc<MoveList>; 2],
@@ -206,7 +207,7 @@ pub struct T4Fight {
     cross: bool,
     pub fight: Fight,
     /// Each side's clip of each motion word.
-    clips: [HashMap<u32, usize>; 2],
+    clips: Arc<[HashMap<u32, usize>; 2]>,
     /// Each side's node of each file bone, and each node's parent (the helper bones' solver, [`crate::t4rig`]).
     bones: [Vec<usize>; 2],
     parents: [Vec<Option<usize>>; 2],
@@ -241,9 +242,9 @@ pub struct T4Fight {
     /// The pack's root, the fight UI (`t4/ui/hud.json`'s `banners`), the global SE by id (`t4/sound/se.json`: path,
     /// volume) and each side's round data.
     root: PathBuf,
-    ui: Value,
-    se: HashMap<u16, (String, f32)>,
-    data: [RoundData; 2],
+    ui: Arc<Value>,
+    se: Arc<HashMap<u16, (String, f32)>>,
+    data: [Arc<RoundData>; 2],
     /// This step's sounds, the banners up.
     pub sounds: Vec<Sound>,
     pub banners: Vec<Banner>,
@@ -251,7 +252,7 @@ pub struct T4Fight {
     heard: [(u32, u32); 2],
     voice_wait: [u32; 2],
     /// The fight's last frames (the replay's) and the replay's camera.
-    history: VecDeque<Fight>,
+    history: VecDeque<Arc<Fight>>,
     replay_cam: kumite_sim::t4::ReplayCamera,
     /// The round result's camera ([`kumite_sim::t4::ResultCamera`]), the fight area (0x1A7430) and SURVIVAL's run
     /// (its win picks scene state 8, 0x1E05A8).
@@ -393,6 +394,66 @@ impl Mark {
 }
 
 impl T4Fight {
+    /// Gameplay checksum for rollback and replay verification. Use explicit
+    /// 32-bit words on both native and wasm. Never hash renderer or audio state.
+    pub fn net_hash(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |x: u32| h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
+        let side = |w: Option<usize>| w.map_or(2, |k| k as u32);
+        let phase = match self.phase {
+            Phase::Intro(k, t) => [0, k as u32, t, 0],
+            Phase::Start(t) => [1, 0, t, 0],
+            Phase::Fight => [2, 0, 0, 0],
+            Phase::Over(w, k, t) => [3, side(w), t, k as u32],
+            Phase::Replay(w, t) => [4, side(w), t, 0],
+            Phase::Result(w, t) => [5, side(w), t, 0],
+            Phase::Won(w) => [6, w as u32, 0, 0],
+        };
+        phase.into_iter().chain(self.wins).chain([self.round, self.clock, self.seed, self.ended[0] as u32, self.ended[1] as u32]).for_each(&mut add);
+        let (sim, actors) = match self.force.as_deref() {
+            None => (&self.fight, &self.fight.p[..]),
+            Some(f) => {
+                [f.frames, f.timer, f.score, f.kills, f.chain, f.chain_left, u32::from(f.boss), f.over.map_or(2, u32::from)].into_iter().chain(f.taken).for_each(&mut add);
+                for &flag in &f.flags {
+                    add(u32::from(flag));
+                }
+                for i in f.players.iter().chain(&f.melee.target) {
+                    add(*i as u32);
+                }
+                for &(a, b) in &f.melee.links {
+                    add(a as u32);
+                    add(b as u32);
+                }
+                for e in &f.enemies {
+                    add(u32::from(e.is_some()));
+                    if let Some(e) = e {
+                        add(u32::from(e.placed));
+                        add(u32::from(e.dead));
+                        [e.age, e.score, e.since, e.counter].map(u32::from).into_iter().for_each(&mut add);
+                    }
+                }
+                for d in &f.doors {
+                    add(u32::from(d.state));
+                    add(d.turn.to_bits());
+                    d.shift.map(f32::to_bits).into_iter().for_each(&mut add);
+                }
+                for i in &f.items {
+                    [i.kind, i.left, i.amount].map(u32::from).into_iter().for_each(&mut add);
+                    i.at.map(f32::to_bits).into_iter().for_each(&mut add);
+                }
+                (&f.melee.fight, &f.melee.actors[..])
+            }
+        };
+        add(sim.rand.seed);
+        add(sim.rand.g2);
+        sim.breaks.hidden().for_each(&mut add);
+        for p in actors {
+            [p.mv, p.frame, p.health as u32, u32::from(p.facing), u32::from(p.yaw), u32::from(p.right), u32::from(p.borrowed)].into_iter().for_each(&mut add);
+            p.hips.into_iter().chain(p.root).map(f32::to_bits).for_each(&mut add);
+        }
+        h
+    }
+
     /// Characters `ids` (the pack's fighters' numbers) as picked with `buttons` (1-4, [`costume`]: P1 first) from the
     /// game root `root`.
     /// Fighter `id`'s model and list in the costume `button` picks (another than `other`, the other side's when the
@@ -440,7 +501,7 @@ impl T4Fight {
         // (without them the fight plays silent, bannerless)
         let data =
             |id: usize| kumite_sim::data::load::<RoundData>(&root.join(format!("t4/fighters/{id:02}.json"))).map_err(|e| log::warn!("Tekken 4 fighter {id}'s rounds: {e:#}")).unwrap_or_default();
-        f.data = [data(ids[0]), data(ids[1])];
+        f.data = ids.map(|id| Arc::new(data(id)));
         f.costume = [a.2 as u8, b.2 as u8];
         let physics = [(0, a.2), (1, b.2)].map(|(k, c)| {
             let d = &f.data[k];
@@ -452,8 +513,8 @@ impl T4Fight {
             let shapes: Vec<(u32, u32)> = p.shapes.iter().map(|s| (s.kind, s.id)).collect();
             p.cloth.as_ref().and_then(|c| Cloth::new(c, &shapes).or_else(|| (log::warn!("Tekken 4 fighter {}'s cloth names particles it lacks", ids[k]), None).1))
         });
-        f.ui = kumite_sim::data::load::<Value>(&root.join("t4/ui/hud.json")).map(|h| h["banners"].clone()).map_err(|e| log::warn!("Tekken 4's fight UI: {e:#}")).unwrap_or_default();
-        f.se = kumite_sim::data::load(&root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default();
+        f.ui = Arc::new(kumite_sim::data::load::<Value>(&root.join("t4/ui/hud.json")).map(|h| h["banners"].clone()).map_err(|e| log::warn!("Tekken 4's fight UI: {e:#}")).unwrap_or_default());
+        f.se = Arc::new(kumite_sim::data::load(&root.join("t4/sound/se.json")).map_err(|e| log::warn!("Tekken 4's SE: {e:#}")).unwrap_or_default());
         // (without it the CPU plays with no parameters: never by chance)
         f.cpu_data = Arc::new(kumite_sim::t4::cpu::Data::load(&root.join("t4/cpu.json")).map_err(|e| log::warn!("Tekken 4's CPU: {e:#}")).unwrap_or_default());
         let events: kumite_sim::t4::CameraEvents = kumite_sim::data::load(&root.join("t4/camera.json")).map_err(|e| log::warn!("Tekken 4's event cameras: {e:#}")).unwrap_or_default();
@@ -482,7 +543,7 @@ impl T4Fight {
             lent,
             cross,
             fight: Fight::default(),
-            clips,
+            clips: Arc::new(clips),
             bones,
             parents,
             floor,
@@ -505,8 +566,8 @@ impl T4Fight {
             ended: [0; 2],
             rise: 0,
             root: PathBuf::new(),
-            ui: Value::Null,
-            se: HashMap::new(),
+            ui: Arc::default(),
+            se: Arc::default(),
             data: Default::default(),
             sounds: Vec::new(),
             banners: Vec::new(),
@@ -1195,7 +1256,7 @@ impl T4Fight {
                 if self.history.len() == REPLAY_FRAMES {
                     self.history.pop_front();
                 }
-                self.history.push_back(self.fight.clone());
+                self.history.push_back(Arc::new(self.fight.clone()));
                 self.keep_extras(true);
             }
         }
@@ -1363,7 +1424,7 @@ impl T4Fight {
     /// The fight as it shows: the replay's past frame, else now.
     fn shown(&self) -> &Fight {
         match self.phase {
-            Phase::Replay(_, n) => self.history.get(n as usize / 2).unwrap_or(&self.fight),
+            Phase::Replay(_, n) => self.history.get(n as usize / 2).map(Arc::as_ref).unwrap_or(&self.fight),
             _ => &self.fight,
         }
     }
