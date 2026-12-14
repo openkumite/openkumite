@@ -402,6 +402,8 @@ In **Tag Brawl**, CPU fighters fill any empty slots. In 2 on 2, use Left or Righ
 to choose teams. With two players, choose 2P as your partner to play together against the CPU
 or keep the default to face each other. Each player picks their own fighter. After picking a
 fighter, 1P can choose each CPU fighter or press Start to accept the remaining defaults.
+If two players pick the same fighter, the second gets a free costume. **FULL** means all
+of that fighter’s costumes are in use. Choose another fighter with Left or Right.
 
 The host selects the mode. In VS, Team Battle and Tag Brawl, 1P can change the arena with Up or Down
 before locking in. Use Left and Right to choose from the 19 Tekken 4 fighters and an attack

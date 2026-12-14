@@ -3876,7 +3876,8 @@ impl App {
             return;
         }
         let t4 = matches!(entry.file.game, replay::Match::T4(_));
-        let data = if t4 { self.t4_online.as_ref().map_or_else(|| t4net::fingerprint(&self.assets.root).unwrap_or_default(), |o| o.data.clone()) } else { self.assets.fingerprint() };
+        let data =
+            if t4 { self.t4_online.as_ref().map_or_else(|| t4net::room_data(&self.assets.root).map(|(data, _)| data).unwrap_or_default(), |o| o.data.clone()) } else { self.assets.fingerprint() };
         let why = if !entry.file.plays_on(&data) || (t4 && data.is_empty()) || (!t4 && self.t4_online.is_some()) {
             Some("it was recorded on other game data or another version")
         } else if !entry.file.sane(&self.roster) {
@@ -4343,6 +4344,9 @@ impl App {
         self.screen = Some(mode.screen(&self.roster, seed, record));
         self.setup_clock = None;
         if let Some(Screen::T4Select(s)) = self.screen.as_mut() {
+            if let Some(o) = &self.t4_online {
+                s.costumes = o.costumes;
+            }
             s.seats(room.players());
             s.local = room.mine();
         }

@@ -24,6 +24,8 @@ const ARENAS: [(usize, &str); 12] = [
     (16, "Hon-Maru"),
 ];
 type Pick = (usize, u8);
+/// Model index selected by each attack button, including buttons that alias the same outfit.
+type Costumes = [[usize; 4]; NAMES.len()];
 
 /// Picks and network pads stay in room order, followed by any CPU picks.
 /// The melee groups actors by team. Only the host's choice of partner is
@@ -106,6 +108,7 @@ pub struct Select {
     choosing_rules: bool,
     lineup: Option<Lineup>,
     pub local: std::ops::Range<usize>,
+    pub(super) costumes: Costumes,
     cursor: [usize; 4],
     picks: Vec<Vec<Pick>>,
 }
@@ -114,6 +117,7 @@ impl Select {
         let lineup = Lineup::new(mode, 2);
         Self {
             local: 0..0,
+            costumes: Default::default(),
             mode,
             arena: seed as usize % ARENAS.len(),
             size: if mode == Mode::T4Team { 2 } else { 1 },
@@ -137,6 +141,30 @@ impl Select {
                 break;
             }
         }
+    }
+    // Both pairs are visible together in a brawl. Resolve mirrors across all
+    // four seats before splitting them into the two fights that load the models.
+    fn available(&self, id: usize, button: u8) -> Option<u8> {
+        if self.lineup.is_none() {
+            return Some(button);
+        }
+        let model = |b: u8| self.costumes[id][usize::from(b - 1)];
+        std::iter::once(button).chain(1..=4).find(|&b| !self.picks.iter().flatten().any(|&(other, pick)| id == other && model(pick) == model(b)))
+    }
+    fn lock(&mut self, p: usize, button: u8, automatic: bool) -> bool {
+        for _ in 0..NAMES.len() {
+            let id = self.cursor[p];
+            if let Some(b) = self.available(id, button) {
+                self.picks[p].push((id, b));
+                self.advance(p, 1);
+                return true;
+            }
+            if !automatic {
+                break;
+            }
+            self.advance(p, 1);
+        }
+        false
     }
     fn next_cpu(&self) -> Option<usize> {
         let humans = self.lineup?.humans;
@@ -207,12 +235,13 @@ impl Select {
             }
             Key::Start | Key::Button(_) => {
                 let button = if let Key::Button(k) = key { k.min(3) as u8 + 1 } else { 1 };
-                self.picks[p].push((self.cursor[p], button));
-                self.advance(p, 1);
+                if !self.lock(p, button, false) {
+                    return Outcome::None;
+                }
                 if host && self.lineup.is_some() && key == Key::Start {
                     for i in humans..4 {
                         if self.picks[i].is_empty() {
-                            self.picks[i].push((self.cursor[i], 1));
+                            self.lock(i, 1, true);
                         }
                     }
                 }
@@ -227,8 +256,9 @@ impl Select {
     pub fn finish(&mut self) -> Outcome {
         for p in 0..self.picks.len() {
             while self.picks[p].len() < self.size {
-                self.picks[p].push((self.cursor[p], 1));
-                self.advance(p, 1);
+                if !self.lock(p, 1, true) {
+                    return Outcome::Quit;
+                }
             }
         }
         let arena = if self.mode == Mode::T4Force { 12 } else { ARENAS[self.arena].0 };
@@ -264,7 +294,13 @@ impl Select {
             let y = if force || self.lineup.is_some() { 164. + p as f32 * 56. } else { 182. + p as f32 * 104. };
             let ready = picks.len() == self.size;
             let at = picks.len().min(self.size - 1);
-            let label = if ready { format!("{}    /    READY", NAMES[picks[at].0]) } else { format!("<    {}    >", NAMES[self.cursor[p]]) };
+            let label = if ready {
+                format!("{}    /    READY", NAMES[picks[at].0])
+            } else if self.available(self.cursor[p], 1).is_none() {
+                format!("<  {}   /   FULL  >", NAMES[self.cursor[p]])
+            } else {
+                format!("<    {}    >", NAMES[self.cursor[p]])
+            };
             let pos = if self.size > 1 { format!("   {} / {}", at + 1, self.size) } else { String::new() };
             let choosing_cpu = self.next_cpu() == Some(p) && !self.picks[0].is_empty();
             let mine = self.local.contains(&p) || (choosing_cpu && self.local.contains(&0));
@@ -537,6 +573,7 @@ impl Series {
 pub struct Online {
     pub front: t4front::Front,
     pub data: String,
+    pub(super) costumes: Costumes,
     series: Option<Series>,
 }
 impl Online {
@@ -558,12 +595,13 @@ fn fighter_fields(bytes: &[u8]) -> Result<std::collections::BTreeMap<&str, &serd
 /// T4 is an asset layer. Its base Tag pack's manifest doesn't identify it.
 /// Include the disc, converter format and simulation files, excluding movies,
 /// paths and local settings. Read each file separately to bound peak memory.
-pub(super) fn fingerprint(root: &Path) -> Result<String> {
+pub(super) fn room_data(root: &Path) -> Result<(String, Costumes)> {
+    let mut costumes = Costumes::default();
     let m = ttt::t4_manifest(root);
     let disc = m["source"]["disc"].as_str().context("missing Tekken 4 disc ID")?;
     let format = m["format"].as_u64().context("missing Tekken 4 format")?;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mut feed = |file: &str| -> Result<()> {
+    let mut feed = |file: &str, fighter: Option<usize>| -> Result<()> {
         let path = root.join("t4").join(file);
         let bytes = kumite_fs::read(&path).with_context(|| format!("reading {file}"))?;
         let mut add = |part: &[u8]| {
@@ -572,8 +610,12 @@ pub(super) fn fingerprint(root: &Path) -> Result<String> {
             }
         };
         add(file.as_bytes());
-        if file.starts_with("fighters/") {
+        if let Some(id) = fighter {
             for (key, value) in fighter_fields(&bytes)? {
+                if key == "costumes" {
+                    let list = kumite_sim::t4::MoveList { costumes: serde_json::from_str(value.get())?, ..Default::default() };
+                    costumes[id] = [1, 2, 3, 4].map(|b| kumite_game::t4::costume(&list, id, b, None));
+                }
                 add(key.as_bytes());
                 add(value.get().as_bytes());
             }
@@ -583,26 +625,26 @@ pub(super) fn fingerprint(root: &Path) -> Result<String> {
         Ok(())
     };
     for f in ["cpu.json", "camera.json", "ui/hud.json"] {
-        feed(f)?;
+        feed(f, None)?;
     }
     for i in 0..NAMES.len() {
-        feed(&format!("fighters/{i:02}.json"))?;
+        feed(&format!("fighters/{i:02}.json"), Some(i))?;
     }
     for i in 0..5 {
-        feed(&format!("force/soldier_{i}.json"))?;
+        feed(&format!("force/soldier_{i}.json"), None)?;
     }
     for (id, _) in t4front::FORCE_STAGES {
-        feed(&format!("force/stage_{id:02}.json"))?;
+        feed(&format!("force/stage_{id:02}.json"), None)?;
     }
-    Ok(format!("t4-{format}-{disc}-{hash:016x}"))
+    Ok((format!("t4-{format}-{disc}-{hash:016x}"), costumes))
 }
 
 impl App {
     pub(super) fn init_t4_online(&mut self) -> Result<()> {
         if self.t4_online.is_none() {
-            let data = fingerprint(&self.assets.root)?;
+            let (data, costumes) = room_data(&self.assets.root)?;
             let front = self.t4front.take().or_else(|| t4front::Front::load(&self.assets.root, self.records.t4.as_ref())).context("Tekken 4 front end missing")?;
-            self.t4_online = Some(Box::new(Online { front, data, series: None }));
+            self.t4_online = Some(Box::new(Online { front, data, costumes, series: None }));
         }
         Ok(())
     }
@@ -873,6 +915,35 @@ mod tests {
         let mut vs = setup(Mode::T4Vs, 2);
         vs.lineup = Lineup::new(Mode::T4TagFree, 2);
         assert!(!vs.valid());
+    }
+
+    #[test]
+    fn brawl_avoids_duplicate_models_for_players_cpus_and_timeouts() {
+        let mut s = Select::new(Mode::T4TagFree, 0);
+        s.costumes[2] = [0, 0, 1, 1];
+        s.cursor = [2; 4];
+        s.key(1, Key::Button(1));
+        s.key(0, Key::Button(0));
+        assert_eq!(s.picks[1], [(2, 2)]);
+        assert_eq!(s.picks[0], [(2, 3)]);
+        s.key(0, Key::Button(0));
+        assert!(s.picks[2].is_empty());
+        s.key(1, Key::Back);
+        s.key(0, Key::Start);
+        let Outcome::StartT4(t) = s.finish() else { panic!() };
+        assert_eq!(t.picks, vec![vec![(2, 3)], vec![(4, 1)], vec![(2, 1)], vec![(3, 1)]]);
+
+        let mut s = Select::new(Mode::T4TagTeams, 0);
+        s.seats(4);
+        s.costumes[15] = [2, 0, 3, 1];
+        s.cursor = [15; 4];
+        let Outcome::StartT4(t) = s.finish() else { panic!() };
+        assert_eq!(t.picks, vec![vec![(15, 1)], vec![(15, 2)], vec![(15, 3)], vec![(15, 4)]]);
+        if let Some(root) = root() {
+            let (_, costumes) = room_data(&root).unwrap();
+            assert_eq!(costumes[2], [0, 0, 1, 1]);
+            assert_eq!(costumes[15], [2, 0, 3, 1]);
+        }
     }
 
     #[test]
