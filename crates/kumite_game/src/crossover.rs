@@ -706,6 +706,9 @@ impl Match {
                 self.virtua.crossover_step(&self.setup, pads.1, &self.views[0], self.screen_right);
             }
         }
+        // A VF4 stage may resample the poses several times while resolving
+        // walls. Keep the last completed frame for the relative sweep.
+        let previous = if active && !was_paired { std::mem::take(&mut self.views[0].hurt) } else { Vec::new() };
         self.constrain(before);
         self.stage_boundaries(before);
         self.step_ringout_drop();
@@ -727,6 +730,7 @@ impl Match {
                 }
             }
             if !was_paired {
+                self.views[0].sweep_from(&previous);
                 self.hits = contacts([&self.views[0], &self.views[1]]);
                 // A trade marks both attacks connected before either reaction replaces a move.
                 for h in &self.hits {
@@ -786,8 +790,8 @@ impl Match {
                 }
                 if !self.hits.is_empty() {
                     self.constrain(before);
+                    self.refresh();
                 }
-                self.refresh();
                 self.try_grab();
             }
             self.clock = self.clock.saturating_sub(1);

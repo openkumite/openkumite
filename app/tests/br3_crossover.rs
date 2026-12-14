@@ -133,3 +133,24 @@ fn yoshimitsu_cpu_responds_to_spacing_and_guard() -> Result<()> {
     assert_eq!(crouching["cpu_decisions"][0]["throws"], 0);
     Ok(())
 }
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn advancing_punch_waits_for_the_arm_and_respects_distance() -> Result<()> {
+    let run = |positions, frames| capture("reach", "br3:ALI", &["--stage", "doa2:stage36", "--no-intros", "--frames", frames, "--positions", positions, "--p2", "n*6,l+p,n*90"]);
+    // Alice's advancing punch extends after frame 36. Yoshimitsu stands
+    // still and automatically guards the mid when it actually reaches him.
+    let close = "-0.42,0,0.42,0";
+    let early = run(close, "136")?;
+    assert_eq!(early["motions"][1], "br3_146");
+    assert_eq!(early["blocks"][1], 0);
+    assert_eq!(early["hits"][1], 0);
+    let contact = run(close, "152")?;
+    assert_eq!(contact["blocks"][1], 1);
+    assert_eq!(contact["hits"][1], 0);
+    let far = run("-2.25,0,2.25,0", "190")?;
+    assert_eq!(far["attacks_observed"][1], serde_json::json!(["br3_146"]));
+    assert_eq!(far["blocks"][1], 0);
+    assert_eq!(far["hits"][1], 0);
+    Ok(())
+}

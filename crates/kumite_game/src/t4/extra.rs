@@ -176,7 +176,8 @@ impl T4Fight {
             x.game.crossover_step(pad, &seen[1 - k]);
         }
         // (the T4 sides read the others over their own floor: a T4 fighter's heights are its floor's)
-        let mut seen = [0, 1].map(|k| if self.is_extra(k) { self.view(k) } else { seen[k].clone() });
+        let previous = seen;
+        let mut seen = [0, 1].map(|k| if self.is_extra(k) { self.view(k) } else { previous[k].clone() });
         let local = self.local(&seen);
         let native = [0, 1].map(|k| !self.is_extra(k));
         let mut fight = std::mem::take(&mut self.fight);
@@ -199,7 +200,10 @@ impl T4Fight {
             }
         }
         // the blows across: each side's own reactions, its own damage share of the other's full health
-        let seen = [0, 1].map(|k| self.view(k));
+        let mut seen = [0, 1].map(|k| self.view(k));
+        for (view, old) in seen.iter_mut().zip(&previous) {
+            view.sweep_from(&old.hurt);
+        }
         let hits = contacts([&seen[0], &seen[1]]);
         let mut dealt = [None; 2];
         let mut struck = [None; 2];

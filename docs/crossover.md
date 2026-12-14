@@ -67,10 +67,11 @@ Choose any of the 14 BR3 fighters by name or three-letter pack code. For example
 A P2 script uses `p` for punch, `k` for kick, `g` for guard and `p+k` for transformation.
 
 The BR3 adapter samples the converted human and beast animations at 60 Hz. Its six basic attacks
-use the moving wrists and ankles for contact, with the active frames measured from each clip.
-The renderer blends between poses as a fighter crouches, stands or starts a strike. Contact timing
-still follows the source clips. The slow-motion replay plays contact effects at half speed and hides
-the final health bars and clock.
+cover the attacking forearm or shin through to the hand or foot. The adapter estimates each
+strike’s active frames from forward reach and motion across the full clip for that form. This
+includes late spinning kicks and punches that lead with the elbow. Body and attack volumes
+follow the same blended joints you see as the fighter crouches, stands or starts a strike.
+The slow-motion replay plays contact effects at half speed and hides the final health bars and clock.
 Crossover sets damage, stun and Beast timing. Tekken can throw a BR3 opponent and the pose
 uses that fighter's own skeleton. BR3 throws, full command strings, character voice scripts
 and Beast Drives remain outside this mode. Launch Bloody Roar 3 from the main menu for its
@@ -147,6 +148,10 @@ Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, `doa2:stage36` or `vf4
 openkumite --assets ROOT --mode crossover --player ttt:jin \
   --opponent vf4:JAK --stage vf4:aquarium --ai 1,2
 ```
+
+Crossover tests both fighters’ moving volumes throughout each frame. The earliest valid
+contact sets the impact point for the hit spark. Guard height, stance, invulnerability and
+the attack’s active frames still determine whether a strike can land.
 
 VF4 arenas share the standalone renderer's geometry, stage and fighter lighting,
 fog, shadows and animated textures, with their own music. Both fighters sweep

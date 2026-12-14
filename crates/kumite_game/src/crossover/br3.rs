@@ -37,17 +37,26 @@ impl Strike {
             163 => ([17, 20], Level::Low, 710, false),
             _ => return None,
         };
-        // Measure extension relative to the hips so the lunge can't move the active
-        // window into recovery. Each fighter and each form has its own timing.
+        // Examine the entire clip. Some spinning attacks extend after
+        // frame 36, and a folded knee or elbow can lead its foot or hand.
+        // Score forward extension relative to the pelvis, favouring a
+        // limb driving forward over a similar pose held during recovery.
         let mut best = f32::NEG_INFINITY;
         let mut strike = Self { limb: limbs[0], peak: 0, level, damage, heavy };
-        for (frame, pose) in poses.iter().enumerate().skip(3).take(33) {
+        for (frame, pose) in poses.iter().enumerate().skip(3) {
             for limb in limbs {
-                let reach = pose.slots[limb].z - pose.slots[1].z;
-                if reach > best {
-                    best = reach;
-                    strike.limb = limb;
-                    strike.peak = frame as u32;
+                for joint in [limb, limb - 1] {
+                    let p = pose.slots[joint];
+                    let delta = p - pose.slots[1];
+                    let drive = (p.z - poses[frame - 3].slots[joint].z).max(0.);
+                    // A planted front foot cannot be the peak of a high kick.
+                    let low = if id == 160 { (0.8 - p.y).max(0.) } else { 0. };
+                    let score = delta.z - delta.x.abs() / 8. + drive / 4. - low;
+                    if score > best {
+                        best = score;
+                        strike.limb = limb;
+                        strike.peak = frame as u32;
+                    }
                 }
             }
         }
@@ -55,8 +64,7 @@ impl Strike {
     }
 }
 
-/// The previous clip and sample travel with the replay snapshot. Presentation
-/// can then blend the cut without changing contact volumes or delaying inputs.
+/// The same previous sample and blend drive the skin, contacts and replay.
 #[derive(Clone, Copy)]
 struct Transition {
     motion: u16,
@@ -140,9 +148,23 @@ impl Fighter {
         Mat4::from_translation(self.state.position) * Mat4::from_rotation_y(f.x.atan2(f.z)) * Mat4::from_translation(-root)
     }
 
+    fn blend(&self) -> Option<(&Pose, Mat4, f32)> {
+        let t = self.state.transition?;
+        let poses = &self.forms[usize::from(self.shown_beast())][&t.motion].poses;
+        let prior = &poses[(t.frame as usize).min(poses.len() - 1)];
+        let u = (self.state.frame + 1) as f32 / f32::from(t.ticks);
+        Some((prior, self.place(prior), u * u * (3.0 - 2.0 * u)))
+    }
+
     fn joints(&self) -> [Vec3; 21] {
         let world = self.placement();
-        self.pose().slots.map(|p| world.transform_point3(p))
+        let mut joints = self.pose().slots.map(|p| world.transform_point3(p));
+        if let Some((from, prior, weight)) = self.blend() {
+            for (joint, previous) in joints.iter_mut().zip(from.slots) {
+                *joint = prior.transform_point3(previous).lerp(*joint, weight);
+            }
+        }
+        joints
     }
 
     fn bones(&self) -> &[Bone] {
@@ -182,12 +204,7 @@ impl Fighter {
             return pose.iter().zip(self.bones()).map(|(m, b)| *m * b.inverse_bind).collect();
         }
         let world = self.placement();
-        if let Some(t) = self.state.transition {
-            let frames = &self.forms[usize::from(self.shown_beast())][&t.motion].poses;
-            let from = &frames[(t.frame as usize).min(frames.len() - 1)];
-            let prior = self.place(from);
-            let u = (self.state.frame + 1) as f32 / f32::from(t.ticks);
-            let weight = u * u * (3.0 - 2.0 * u);
+        if let Some((from, prior, weight)) = self.blend() {
             // Interpolate at each joint pivot, not the skin matrix origin.
             // Keep the incoming root and facing so a moving fighter can't
             // slide back toward the previous position during the blend.
@@ -257,6 +274,27 @@ impl Fighter {
         let s = &self.state;
         let joints = self.joints();
         let sphere = |i: usize, radius| Sweep { from: s.previous[i], to: joints[i], radius };
+        // The BR3 rig has widely spaced knees, wrists and ankles. Join the
+        // pivots with overlapping samples so a point strike cannot pass
+        // through the middle of a shin, forearm or upper arm. Keep these
+        // separate from the two torso volumes used for body separation.
+        let mut hurt = Vec::with_capacity(56);
+        for (a, b, ra, rb) in [
+            (1, 4, 0.19, 0.18),
+            (4, 5, 0.18, 0.19),
+            (5, 6, 0.19, 0.16),
+            (8, 12, 0.12, 0.12),
+            (8, 9, 0.12, 0.095),
+            (9, 10, 0.095, 0.095),
+            (12, 13, 0.12, 0.095),
+            (13, 14, 0.095, 0.095),
+            (15, 16, 0.13, 0.115),
+            (16, 17, 0.115, 0.10),
+            (18, 19, 0.13, 0.115),
+            (19, 20, 0.115, 0.10),
+        ] {
+            hurt.extend(sphere(a, ra).along(sphere(b, rb)));
+        }
         let mut v = View {
             position: s.position,
             forward: s.forward,
@@ -266,20 +304,8 @@ impl Fighter {
             crouch: matches!(s.motion, 16 | 36 | 147 | 163),
             down: matches!(s.motion, 40 | 108),
             invulnerable: self.changing() || (s.motion == 110 && s.frame < 10),
-            attacking: self.clip().strike.is_some(),
-            hurt: [1, 4, 5, 6, 8, 12, 15, 16, 17, 18, 19, 20]
-                .into_iter()
-                .map(|i| {
-                    sphere(
-                        i,
-                        match i {
-                            1 | 4 | 5 => 0.20,
-                            6 => 0.16,
-                            _ => 0.13,
-                        },
-                    )
-                })
-                .collect(),
+            attacking: self.clip().strike.is_some_and(|a| !s.connected && s.frame <= a.peak + 2),
+            hurt,
             ..Default::default()
         };
         if let Some(a) = self.clip().strike.filter(|a| !s.connected && s.frame <= a.peak + 2) {
@@ -304,7 +330,11 @@ impl Fighter {
             };
             let until = a.peak.saturating_sub(2 + s.frame);
             if until == 0 {
-                attack.volumes.push(sphere(a.limb, if a.limb >= 17 { 0.19 } else { 0.155 }));
+                // A folding kick or punch can connect along the shin or
+                // forearm before the ankle or wrist reaches the target.
+                let base = sphere(a.limb - 1, 0.095);
+                let tip = sphere(a.limb, if a.limb >= 17 { 0.16 } else { 0.13 });
+                attack.volumes.extend(tip.along(base));
                 v.attack = Some(attack);
             } else {
                 v.windup = Some((attack, until));
@@ -417,6 +447,9 @@ impl Fighter {
             self.state.change = Some(0);
             self.stance();
             self.state.transition = None;
+            // The two rigs can have very different proportions. Switching
+            // models is not a sweep through the intervening space.
+            self.state.previous = self.joints();
         }
         if pressed && !self.state.beast && self.state.meter == FULL {
             self.state.beast = true;
@@ -503,7 +536,10 @@ mod tests {
             b.step(crouch, &other, Vec3::X);
             heights.push(b.skin(None)[0].w_axis.y);
             assert!(b.view().crouch);
-            assert_eq!(b.view().head.unwrap().y, 0.5);
+            let view = b.view();
+            assert_eq!(view.head.unwrap().y, *heights.last().unwrap());
+            assert_eq!(view.hurt[0].to.y, *heights.last().unwrap());
+            assert_eq!(view.hurt[0].from.y, heights[heights.len() - 2]);
         }
         assert!(heights.windows(2).all(|w| w[0] > w[1]));
         assert_eq!(heights[5], 0.5);
@@ -538,6 +574,51 @@ mod tests {
         }
         assert_eq!(hits, 1);
         assert!(b.free());
+    }
+
+    #[test]
+    fn late_punch_and_leading_knee_win_over_a_planted_foot() {
+        let mut poses: Vec<_> = (0..48).map(|_| Pose { slots: [Vec3::Y; 21], skin: vec![] }).collect();
+        poses[3].slots[20] = Vec3::new(0., 0.05, 0.8);
+        poses[40].slots[14].z = 0.72;
+        poses[41].slots[16] = Vec3::new(0., 1.05, 0.57);
+        let punch = Strike::measure(146, &poses).unwrap();
+        let kick = Strike::measure(160, &poses).unwrap();
+        assert_eq!((punch.limb, punch.peak), (14, 40));
+        assert_eq!((kick.limb, kick.peak), (17, 41));
+    }
+
+    #[test]
+    fn coverage_follows_the_whole_arm_without_extending_past_the_hand() {
+        let b = Fighter::load([vec![], vec![]], |_, _| {
+            let mut slots = [Vec3::Y; 21];
+            slots[13].z = 0.3;
+            slots[14].z = 0.6;
+            Ok(vec![Pose { slots, skin: vec![] }])
+        })
+        .unwrap();
+        let body = b.view();
+        let touches = |reach: f32| {
+            let point = Vec3::Y + body.forward * reach;
+            body.hurt.iter().any(|h| h.to.distance(point) <= h.radius)
+        };
+        for i in 0..=60 {
+            assert!(touches(i as f32 / 100.));
+        }
+        assert!(!touches(0.75));
+    }
+
+    #[test]
+    fn recovery_has_no_live_strike_or_counter_bonus() {
+        let mut b = fighter();
+        b.start(144, 18);
+        b.state.frame = 7;
+        assert!(b.view().attacking && b.view().attack.is_some());
+        b.state.frame = 10;
+        assert!(!b.view().attacking && b.view().attack.is_none());
+        b.state.frame = 7;
+        b.connected();
+        assert!(!b.view().attacking && b.view().attack.is_none());
     }
 
     #[test]

@@ -439,6 +439,8 @@ CPU Yoshimitsu uses 14 Tekken Tag commands. He can close in for throws, punish a
 and use different attacks against a crouch or standing guard.
 
 All 14 BR3 fighters have three costumes and six basic strikes in crossover.
+Hit detection follows the blended pose from elbow to hand and knee to foot.
+The game estimates each strike’s timing from the full human or Beast animation.
 For example, `--opponent br3:BAK:2` selects Bakuryu's second costume. For the full BR3 move lists,
 throws and Beast Drives, launch **Bloody Roar 3** from **Main game**.
 

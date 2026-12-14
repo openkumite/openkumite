@@ -652,7 +652,14 @@ impl Sparring {
                 let direction = if k == 0 {
                     4
                 } else if d.turn_input % 8 < 2 {
-                    6
+                    // VF4 reads forward in the body's current facing. A
+                    // rear-facing fighter taps away from the opponent to
+                    // enter the native turn, otherwise it back-dashes.
+                    if game.br3.is_none() && game.doa2.is_none() && game.virtua.f[0].back_turned {
+                        4
+                    } else {
+                        6
+                    }
                 } else {
                     5
                 };
