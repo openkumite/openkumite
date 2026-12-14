@@ -27,6 +27,10 @@ type Pick = (usize, u8);
 /// Model index selected by each attack button, including buttons that alias the same outfit.
 type Costumes = [[usize; 4]; NAMES.len()];
 
+fn outfit(costumes: &Costumes, (id, button): Pick) -> (usize, usize) {
+    (id, costumes[id][usize::from(button - 1)])
+}
+
 /// Picks and network pads stay in room order, followed by any CPU picks.
 /// The melee groups actors by team. Only the host's choice of partner is
 /// needed to reconstruct that order, including for replays.
@@ -93,7 +97,14 @@ impl Setup {
             && self.mode.fits(self.players())
             && if self.mode == Mode::T4Team { (2..=8).contains(&n) } else { n == 1 }
             && if self.mode == Mode::T4Force { self.arena == 12 } else { ARENAS.iter().any(|a| a.0 == self.arena) }
-            && self.picks.iter().all(|t| t.len() == n && t.iter().enumerate().all(|(k, &(id, b))| id < NAMES.len() && (1..=4).contains(&b) && !t[..k].iter().any(|p| p.0 == id)))
+            && self.picks.iter().all(|t| t.len() == n && t.iter().enumerate().all(|(k, &(id, b))| id < NAMES.len() && (1..=4).contains(&b) && !t[..k].contains(&(id, b))))
+    }
+
+    /// Check the submitted lineup against the installed pack as well as its
+    /// shape. Two different buttons can request exactly the same fighter model.
+    pub(super) fn distinct(&self, costumes: &Costumes) -> bool {
+        let mut used = std::collections::HashSet::new();
+        self.valid() && self.picks.iter().flatten().all(|&pick| used.insert(outfit(costumes, pick)))
     }
 
     pub fn fits(&self, mode: Option<Mode>, players: usize) -> bool {
@@ -135,26 +146,25 @@ impl Select {
         }
     }
     fn advance(&mut self, p: usize, delta: usize) {
-        for _ in 0..NAMES.len() {
-            self.cursor[p] = (self.cursor[p] + delta) % NAMES.len();
-            if !self.picks[p].iter().any(|x| x.0 == self.cursor[p]) {
-                break;
-            }
-        }
+        self.cursor[p] = (self.cursor[p] + delta) % NAMES.len();
     }
-    // Both pairs are visible together in a brawl. Resolve mirrors across all
-    // four seats before splitting them into the two fights that load the models.
-    fn available(&self, id: usize, button: u8) -> Option<u8> {
-        if self.lineup.is_none() {
-            return Some(button);
-        }
-        let model = |b: u8| self.costumes[id][usize::from(b - 1)];
-        std::iter::once(button).chain(1..=4).find(|&b| !self.picks.iter().flatten().any(|&(other, pick)| id == other && model(pick) == model(b)))
+    fn free(&self, id: usize, button: u8) -> bool {
+        let wanted = outfit(&self.costumes, (id, button));
+        !self.picks.iter().flatten().any(|&pick| outfit(&self.costumes, pick) == wanted)
     }
-    fn lock(&mut self, p: usize, button: u8, automatic: bool) -> bool {
+    fn free_buttons(&self, id: usize) -> impl Iterator<Item = u8> + '_ {
+        (1..=4).filter(move |&b| self.free(id, b))
+    }
+    // Attack buttons request an exact outfit. Start may use any free one.
+    // Only unattended picks can move on to another fighter.
+    fn lock(&mut self, p: usize, button: Option<u8>, automatic: bool) -> bool {
         for _ in 0..NAMES.len() {
             let id = self.cursor[p];
-            if let Some(b) = self.available(id, button) {
+            let pick = match button {
+                Some(b) => self.free(id, b).then_some(b),
+                None => self.free_buttons(id).next(),
+            };
+            if let Some(b) = pick {
                 self.picks[p].push((id, b));
                 self.advance(p, 1);
                 return true;
@@ -234,14 +244,14 @@ impl Select {
                 self.arena = (self.arena + if key == Key::Up { 1 } else { ARENAS.len() - 1 }) % ARENAS.len();
             }
             Key::Start | Key::Button(_) => {
-                let button = if let Key::Button(k) = key { k.min(3) as u8 + 1 } else { 1 };
-                if !self.lock(p, button, false) {
+                let button = if let Key::Button(k) = key { Some(k.min(3) as u8 + 1) } else { None };
+                if !self.lock(p, button, p >= humans && key == Key::Start) {
                     return Outcome::None;
                 }
                 if host && self.lineup.is_some() && key == Key::Start {
                     for i in humans..4 {
                         if self.picks[i].is_empty() {
-                            self.lock(i, 1, true);
+                            self.lock(i, None, true);
                         }
                     }
                 }
@@ -256,7 +266,7 @@ impl Select {
     pub fn finish(&mut self) -> Outcome {
         for p in 0..self.picks.len() {
             while self.picks[p].len() < self.size {
-                if !self.lock(p, 1, true) {
+                if !self.lock(p, None, true) {
                     return Outcome::Quit;
                 }
             }
@@ -294,12 +304,17 @@ impl Select {
             let y = if force || self.lineup.is_some() { 164. + p as f32 * 56. } else { 182. + p as f32 * 104. };
             let ready = picks.len() == self.size;
             let at = picks.len().min(self.size - 1);
-            let label = if ready {
-                format!("{}    /    READY", NAMES[picks[at].0])
-            } else if self.available(self.cursor[p], 1).is_none() {
-                format!("<  {}   /   FULL  >", NAMES[self.cursor[p]])
+            let id = self.cursor[p];
+            let label = if ready { format!("{}    /    READY", NAMES[picks[at].0]) } else { format!("<    {}    >", NAMES[id]) };
+            let (detail, colour) = if ready {
+                (format!("COSTUME {}", outfit(&self.costumes, picks[at]).1 + 1), ice)
             } else {
-                format!("<    {}    >", NAMES[self.cursor[p]])
+                let buttons = self.free_buttons(id).map(|b| b.to_string()).collect::<Vec<_>>();
+                match buttons.len() {
+                    0 => ("FULL   /   Choose another fighter".to_owned(), gold),
+                    4 => ("Attack   1   2   3   4".to_owned(), ice),
+                    _ => (format!("Free buttons   {}", buttons.join("   ")), gold),
+                }
             };
             let pos = if self.size > 1 { format!("   {} / {}", at + 1, self.size) } else { String::new() };
             let choosing_cpu = self.next_cpu() == Some(p) && !self.picks[0].is_empty();
@@ -315,8 +330,8 @@ impl Select {
                 painter.text(v.pos(39., y), Align2::CENTER_CENTER, team, FontId::proportional(16. * v.rect.height() / 480.), colour);
             }
             centre(
-                y,
-                if self.lineup.is_some() { 16. } else { 18. },
+                y - 8.,
+                16.,
                 &format!(
                     "{seat}{}{}     {label}",
                     if choosing_cpu {
@@ -330,16 +345,18 @@ impl Select {
                 ),
                 if ready { gold } else { Color32::WHITE },
             );
+            centre(y + 10., 14., &detail, colour);
             if self.size > 1 {
                 for (k, line) in picks.chunks(4).enumerate() {
-                    centre(y + 34. + k as f32 * 17., 14., &line.iter().map(|x| NAMES[x.0]).collect::<Vec<_>>().join("   /   "), ice);
+                    let names = line.iter().map(|&pick| format!("{} #{}", NAMES[pick.0], outfit(&self.costumes, pick).1 + 1)).collect::<Vec<_>>();
+                    centre(y + 34. + k as f32 * 17., 13., &names.join("    "), ice);
                 }
             }
         }
         if self.lineup.is_some_and(|l| l.humans < 4) {
             centre(374., 14., "1P picks CPU fighters or uses Start for defaults", gold);
         }
-        centre(396., 15., "Left and right to choose     Attack to lock costume", ice);
+        centre(396., 15., "Left / Right to choose     Attack to lock     Start for a free costume", ice);
         if !force {
             centre(419., 15., "1P changes arena with up and down", ice);
         }
@@ -680,6 +697,7 @@ impl App {
     pub(super) fn load_t4_session(&mut self, series: Series) -> Result<()> {
         anyhow::ensure!(series.valid(), "invalid Tekken 4 setup");
         let o = self.t4_online.as_mut().context("no Tekken 4 room")?;
+        anyhow::ensure!(series.setup.distinct(&o.costumes), "costume already in use");
         let choice = series.choice(&mut o.front);
         let file = ttt::t4_file(choice.stage).context("unknown Tekken 4 arena")?;
         anyhow::ensure!(kumite_fs::exists(&self.assets.root.join(file)), "Tekken 4 arena missing");
@@ -828,6 +846,7 @@ mod tests {
     #[test]
     fn all_seats_choose_costumes_and_can_undo() {
         let mut s = Select::new(Mode::T4Force, 0);
+        s.costumes[3] = [0, 0, 1, 1];
         s.seats(4);
         for p in 0..3 {
             s.key(p, Key::Button(p));
@@ -838,6 +857,21 @@ mod tests {
         let Outcome::StartT4(t) = s.key(3, Key::Button(3)) else { panic!() };
         assert!(t.valid());
         assert_eq!(t.picks, [vec![(0, 1)], vec![(1, 2)], vec![(3, 2)], vec![(3, 4)]]);
+    }
+
+    #[test]
+    fn team_can_return_to_a_fighter_for_an_unused_costume() {
+        let mut s = Select::new(Mode::T4Team, 0);
+        s.costumes[0] = [0, 0, 1, 1];
+        s.key(0, Key::Start);
+        s.key(0, Key::Button(0));
+        s.key(0, Key::Left);
+        s.key(0, Key::Button(1));
+        assert_eq!(s.picks[0], [(0, 1)]);
+        s.key(0, Key::Button(2));
+        assert_eq!(s.picks[0], [(0, 1), (0, 3)]);
+        let Outcome::StartT4(team) = s.finish() else { panic!() };
+        assert!(team.distinct(&s.costumes));
     }
 
     #[test]
@@ -918,6 +952,33 @@ mod tests {
     }
 
     #[test]
+    fn identical_costumes_are_blocked_even_when_the_buttons_differ() {
+        for mode in Mode::T4 {
+            let mut s = Select::new(mode, 0);
+            s.seats(2);
+            s.costumes[2] = [0, 0, 1, 1];
+            if s.choosing_rules {
+                s.key(0, Key::Start);
+            }
+            s.cursor = [2; 4];
+            s.key(0, Key::Button(0));
+            for b in [0, 1] {
+                s.key(1, Key::Button(b));
+                assert!(s.picks[1].is_empty());
+                assert_eq!(s.cursor[1], 2);
+            }
+            s.key(0, Key::Back);
+            s.key(1, Key::Button(1));
+            assert_eq!(s.picks[1], [(2, 2)]);
+            let Outcome::StartT4(mut t) = s.finish() else { panic!() };
+            assert!(t.distinct(&s.costumes));
+            assert_eq!(t.picks[0][0], (2, 3));
+            t.picks[0][0] = (2, 1);
+            assert!(!t.distinct(&s.costumes));
+        }
+    }
+
+    #[test]
     fn brawl_avoids_duplicate_models_for_players_cpus_and_timeouts() {
         let mut s = Select::new(Mode::T4TagFree, 0);
         s.costumes[2] = [0, 0, 1, 1];
@@ -925,12 +986,16 @@ mod tests {
         s.key(1, Key::Button(1));
         s.key(0, Key::Button(0));
         assert_eq!(s.picks[1], [(2, 2)]);
+        assert!(s.picks[0].is_empty());
+        assert_eq!(s.free_buttons(2).collect::<Vec<_>>(), [3, 4]);
+        s.key(0, Key::Button(2));
         assert_eq!(s.picks[0], [(2, 3)]);
         s.key(0, Key::Button(0));
         assert!(s.picks[2].is_empty());
         s.key(1, Key::Back);
         s.key(0, Key::Start);
         let Outcome::StartT4(t) = s.finish() else { panic!() };
+        assert!(t.distinct(&s.costumes));
         assert_eq!(t.picks, vec![vec![(2, 3)], vec![(4, 1)], vec![(2, 1)], vec![(3, 1)]]);
 
         let mut s = Select::new(Mode::T4TagTeams, 0);

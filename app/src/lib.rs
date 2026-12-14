@@ -4237,7 +4237,9 @@ impl App {
                 }
                 room::RoomEvent::Start { setup, seed, session }
                     if match &setup {
-                        room::MatchSetup::T4(t) => self.t4_online.is_some() && t.fits(self.online_mode, room.players()) && matches!(self.screen, Some(Screen::T4Select(_))),
+                        room::MatchSetup::T4(t) => {
+                            matches!(self.screen, Some(Screen::T4Select(_))) && t.fits(self.online_mode, room.players()) && self.t4_online.as_ref().is_some_and(|o| t.distinct(&o.costumes))
+                        }
                         _ => self.t4_online.is_none() && setup.valid(&self.roster),
                     } =>
                 {

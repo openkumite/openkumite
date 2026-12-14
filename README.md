@@ -118,7 +118,15 @@ Tekken 4 uses its own move data, menus, arenas, walls and uneven floors. Choose 
 TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable **Game options → Extra fighters**
 to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
 For local **Tag Brawl**, press Right on VS BATTLE. For [online play](#online-play), including
-both Tag Brawl modes, press Right on TEAM BATTLE and choose **ONLINE**. The title and character
+both Tag Brawl modes, press Right on TEAM BATTLE and choose **ONLINE**.
+
+Each fighter’s costume can be selected once per lineup in all Tekken 4 modes. If two buttons
+select the same outfit, locking one also reserves the other. A duplicate stays unconfirmed.
+Choose a different outfit or fighter, or undo the earlier pick to release its outfit.
+In local VS, Practice and Training, try right kick for the alternate outfit. Team Battle
+keeps each member’s costume between fights.
+
+The title and character
 select movies are still missing. Fights can differ from the PS2 game.
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on
@@ -402,8 +410,12 @@ In **Tag Brawl**, CPU fighters fill any empty slots. In 2 on 2, use Left or Righ
 to choose teams. With two players, choose 2P as your partner to play together against the CPU
 or keep the default to face each other. Each player picks their own fighter. After picking a
 fighter, 1P can choose each CPU fighter or press Start to accept the remaining defaults.
-If two players pick the same fighter, the second gets a free costume. **FULL** means all
-of that fighter’s costumes are in use. Choose another fighter with Left or Right.
+
+Each costume can be used once per online match, including CPU slots. The picker shows
+which attack buttons are free. Two buttons can select the same outfit. Pressing one for a
+taken outfit leaves your pick open. Use another button or press Start for a free outfit.
+**FULL** means all costumes are taken. Choose another fighter with Left or Right.
+Back releases a locked costume.
 
 The host selects the mode. In VS, Team Battle and Tag Brawl, 1P can change the arena with Up or Down
 before locking in. Use Left and Right to choose from the 19 Tekken 4 fighters and an attack
