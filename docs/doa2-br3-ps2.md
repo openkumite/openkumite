@@ -14,6 +14,8 @@ sets the installed game as the main game and starts it. You can change it again 
 * **Bloody Roar 3** runs on desktop, web and Android. European data uses 50 ticks per second.
   US data uses 60. The disc determines the timing without a settings change. Install one region
   at a time. A six-second PAL interval uses 300 ticks.
+  On Android, **Import a .zip** reads the disc volume ID before choosing a Bloody Roar converter.
+  The converter then verifies the boot executable. A cancelled file selection leaves the picker available.
 
 ## Dead or Alive 2 Hardcore
 

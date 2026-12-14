@@ -95,6 +95,9 @@ the tracks together in the file picker. The conversions stay on the device. None
   the game and model viewer. European discs run at 50 Hz and US discs at 60 Hz. This also sets the timing
   of movies and exported videos. Both regions share a pack slot. Installing another region replaces the pack.
 
+On Android, **Import a .zip** recognizes all three Bloody Roar discs from their volume IDs even when
+another game is selected. Keep one disc per archive.
+
 After installing Bloody Roar 3 or Dead or Alive 2 Hardcore, use its named **Play** button to switch
 the main game and launch it. See [PS2 comparisons and remaining differences](docs/doa2-br3-ps2.md).
 
@@ -288,17 +291,19 @@ its own renderer once opened.
 `sh packaging/android/build.sh` builds `target/android/openkumite.apk` for arm64 phones and tablets (needs
 `ANDROID_HOME`, `ANDROID_NDK_HOME`, cargo-ndk and a JDK).
 
-The APK holds no game data. To play:
+The APK converts games on the device. To install a disc from your phone, SD card or USB drive, follow these steps.
 
-1. Copy the folder kumite_converter wrote (or a `.zip` of it) onto the phone: over USB into Downloads, an SD card,
-   a USB drive or a cloud drive.
-2. Install the APK and open it. The first screen is **Game data**: tap **Choose folder** (or **Choose .zip**) and pick it
-   in Android's file picker.
-3. The app checks it is a conversion and copies it into its own storage (about 3 GB, with a progress bar), then starts.
+1. Put the disc image in its own folder, for example `Downloads/Bloody Roar 2/`. Keep the CUE
+   and all BIN tracks together.
+2. Open **Game data → Main game**, select your game and tap **Choose folder**. In the Android
+   file picker, select the disc’s folder and grant access. For a Bloody Roar game, you can also
+   return to the main **Game data** screen and use **Import a .zip** to select the complete archive.
+3. Allow space for both the temporary copy and the converted pack. The app removes the temporary
+   files after conversion. Once the required packs are ready, tap **Play**.
 
-The **Game data** button on the title and main menu replaces or removes it later. Uninstalling the app deletes the
-copy, so a reinstall asks again. It plays with the on-screen pad (stick on the left, buttons on the right) or a gamepad.
-For developers, `adb push <assets> /sdcard/Android/data/io.github.openkumite/files/` puts the data in place directly.
+Use **Game data** to replace or remove a pack. Uninstalling the app deletes its local copy.
+Play with the on-screen controls or a gamepad. For development, `adb push <assets> /sdcard/Android/data/io.github.openkumite/files/`
+copies a prepared asset root directly into place.
 
 ## Browser build
 
