@@ -266,7 +266,7 @@ pub(crate) fn release(f: &mut Br1Fighter, res: &Br1Res, state: i16) {
 /// Main-game attacker `a`'s test on imported fighter `d`'s face: `hit::can_hit`, the
 /// direction bits onto `d`'s face (F68), the multiplier, the sphere test against its core's hurt spheres `hurt` at
 /// `d`'s nodes.
-pub(crate) fn probe_on_core(fs: &mut [Fighter], a: usize, d: usize, nodes: &[Vec<[i32; 3]>], hurt: &[Sphere]) -> Option<Probe> {
+pub(crate) fn probe_on_core(fs: &mut [Fighter], a: usize, d: usize, nodes: &[Vec<[i32; 3]>], hurt: &[Sphere], body_contact: bool) -> Option<Probe> {
     if !h2::can_hit(&fs[a], &fs[d]) {
         return None;
     }
@@ -275,7 +275,7 @@ pub(crate) fn probe_on_core(fs: &mut [Fighter], a: usize, d: usize, nodes: &[Vec
     let (fa, fd) = pair_mut(fs, a, d);
     let mult = h2::multiplier(fa, fd);
     let dmg = (fa.o_da as i32 * mult) >> 7;
-    let (kind, pos) = h2::sphere_test(fa, fd, &nodes[a], &nodes[d], hurt);
+    let (kind, pos) = h2::sphere_test_by(fa, fd, &nodes[a], &nodes[d], hurt, body_contact);
     Some(Probe { kind, dmg, mult, pos })
 }
 
@@ -283,7 +283,7 @@ pub(crate) fn probe_on_core(fs: &mut [Fighter], a: usize, d: usize, nodes: &[Vec
 /// the attacker's F.54 0x14 whatever its result), the direction bits, the multiplier, the sphere test against the
 /// view's hurt spheres `hurt`; the damage in the main game's units (× 200 / 187) for the trade. Returns the probe
 /// (no main-game contact point), the direction bits and the imported game's contact point.
-pub(crate) fn probe_core(fs: &mut [Br1Fighter; 2], me: usize, hurt: &[Sphere]) -> Option<(Probe, u32, [i16; 3])> {
+pub(crate) fn probe_core(fs: &mut [Br1Fighter; 2], me: usize, hurt: &[Sphere], body_contact: bool) -> Option<(Probe, u32, [i16; 3])> {
     if !hit::can_hit(fs, me) {
         return None;
     }
@@ -291,7 +291,7 @@ pub(crate) fn probe_core(fs: &mut [Br1Fighter; 2], me: usize, hurt: &[Sphere]) -
     let mult = hit::multiplier(fs, me, dir);
     let p = fs[me].f.attack_damage as i32 * mult;
     let dmg = (if p < 0 { p + 0x7F } else { p }) >> 7;
-    let (kind, pos) = hit::sphere_test(fs, me, hurt, G98);
+    let (kind, pos) = hit::sphere_test_by(fs, me, hurt, G98, body_contact);
     Some((Probe { kind, dmg: bridge::scale_damage(dmg as i16, bridge::BR1_HP) as i32, mult, pos: [0; 3] }, dir, pos))
 }
 

@@ -33,7 +33,7 @@ pub(crate) fn probe(fs: &mut [Fighter], a: usize, d: usize, data: &Loaded, nodes
     let mult = hit::multiplier(fa, fd);
     let dmg = (fa.o_da as i32 * mult) >> 7;
     let hurt = data.fighters[d].ani.spheres(2 + fd.beast() as usize);
-    let (kind, pos) = hit::sphere_test(fa, fd, &nodes[a], &nodes[d], &hurt);
+    let (kind, pos) = hit::sphere_test_by(fa, fd, &nodes[a], &nodes[d], &hurt, data.gates().body_contact);
     Some(Probe { kind, dmg, mult, pos })
 }
 

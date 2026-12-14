@@ -698,6 +698,12 @@ pub fn after_hits(fs: &mut [Br1Fighter; 2], res: [&Br1Res; 2], hips: Ring, w: &m
 
 /// `after_hits` with the walls' margin `radius` (`walls_by`; the team battle T7).
 pub fn after_hits_by(fs: &mut [Br1Fighter; 2], res: [&Br1Res; 2], hips: Ring, w: &mut Walls, radius: bool) {
+    after_contacts(fs, res, hips, w, radius, false);
+}
+
+// Team battles already used radius margins before v28. The correction
+// shared by both partners is a separate change for those replays.
+pub(crate) fn after_contacts(fs: &mut [Br1Fighter; 2], res: [&Br1Res; 2], hips: Ring, w: &mut Walls, radius: bool, body_contact: bool) {
     // the hit flags F.54 0x20000000 / 0x40000000 end with their causes
     for f in fs.iter_mut() {
         if f.f.f50 & 0x4_8000 == 0 && f.f.f54 & 0x400_0000 == 0 {
@@ -729,7 +735,7 @@ pub fn after_hits_by(fs: &mut [Br1Fighter; 2], res: [&Br1Res; 2], hips: Ring, w:
     };
     if held {
         if s0 | s1 != 0 {
-            let o = [o0[0].wrapping_add(o1[0]), o0[1].wrapping_add(o1[1])];
+            let o = [0, 1].map(|i| crate::fight::physics::paired_push(i32::from(o0[i]), i32::from(o1[i]), body_contact) as i16);
             mv(&mut fs[0], res[0], o);
             mv(&mut fs[1], res[1], o);
         }

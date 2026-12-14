@@ -334,7 +334,7 @@ impl Fight {
         if let Some(w) = self.walls.clone() {
             let f = &mut self.fighters[0];
             let now = f.root();
-            if w.blocked(now) && !w.blocked(before) {
+            if w.crosses_wall(before, now) {
                 f.position += Vec3::new(before.x - now.x, 0.0, before.z - now.z);
             }
         }

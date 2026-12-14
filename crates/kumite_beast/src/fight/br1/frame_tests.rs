@@ -407,6 +407,21 @@ fn auto_turn_steps_toward_the_opponent() {
 }
 
 #[test]
+fn a_body_sphere_stops_at_its_radius_in_a_new_match() {
+    let mut r = res(None);
+    let mut body = r.anm.spheres[0][0];
+    body.radius = 60;
+    r.anm.spheres[0] = vec![body, body];
+    let mut f = fighters()[0].clone();
+    f.f.body_spheres = 2;
+    f.forms[0].md[body.node as usize].wt = [1472 - 40, 0, 0];
+    let ring = Ring::of(&r.tables, RING_HIPS, 0);
+    let mut walls = Walls::default();
+    assert_eq!(physics::walls_by(&mut f, &r, 1, ring, &mut walls, false).0, 0);
+    assert_eq!(physics::walls_by(&mut f, &r, 1, ring, &mut walls, true), (1, [-20, 0]));
+}
+
+#[test]
 fn walls_push_back_inside() {
     let mut r = res(None);
     // two body spheres (the walls test from the second)

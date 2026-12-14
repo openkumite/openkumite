@@ -519,7 +519,9 @@ impl TeamFight {
                 throw(a, b) || throw(b, a)
             };
             if pair && (walls[k].0 != 0 || walls[t].0 != 0) {
-                let (dx, dz) = (walls[k].1 + walls[t].1, walls[k].2 + walls[t].2);
+                let updated = data.gates().body_contact;
+                let dx = physics::paired_push(walls[k].1, walls[t].1, updated);
+                let dz = physics::paired_push(walls[k].2, walls[t].2, updated);
                 self.shift_one(data, k, dx, dz);
                 self.shift_one(data, t, dx, dz);
                 done[t] = true;
@@ -565,7 +567,7 @@ impl TeamFight {
 
     /// The walls' push of fighter `k` (`physics::shift`; an imported core's too, `Match::shift_one`).
     fn shift_one(&mut self, data: &Loaded, k: usize, dx: i32, dz: i32) {
-        physics::shift(&mut self.fighters[k], dx, dz);
+        physics::shift_by(&mut self.fighters[k], dx, dz, data.gates().body_contact);
         if self.br1_body(k)
             && let (Some(b), Some(res)) = (self.br1.as_deref_mut(), data.br1_res(k))
         {

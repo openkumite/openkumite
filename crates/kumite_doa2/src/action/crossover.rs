@@ -293,7 +293,9 @@ impl Cross {
             let touch = holding
                 && (0..15).any(|i| {
                     let slot = if s.sc.e440 == -1 { usize::from(crate::skeleton::PAIRS[i]) } else { i };
-                    s.sc.hp19[slot][0] == 1 && foreign.iter().any(|b| crate::skeleton::touch_sphere(s.sk.hits[i], [b.to.x, b.to.y, b.to.z, 0.0], s.sk.hit_radius[i] + b.radius))
+                    s.sc.hp19[slot][0] == 1
+                        && s.sk.hit_radius[i] >= 0.0
+                        && foreign.iter().any(|b| crate::skeleton::touch_sphere(s.sk.hits[i], [b.to.x, b.to.y, b.to.z, 0.0], s.sk.hit_radius[i] + b.radius))
                 });
             if s.b3e == 1 || touch {
                 (s.b3e, s.sc.e438) = (u8::from(touch), 0);
@@ -466,14 +468,15 @@ impl Cross {
         let s = &self.f.sides[p];
         let mut v = Vec::new();
         for j in 0..16 {
+            let centre = |point| Vec3::from_slice(&crate::skeleton::body_point(s, j, point)[..3]);
             let pair = if s.sc.e440 == -1 { usize::from(*crate::skeleton::PAIRS.get(j).unwrap_or(&(j as u8))) } else { j };
             match s.sc.hp20.get(pair).map(|k| k[0]) {
-                Some(1) => {
-                    let c = Vec3::from_slice(&s.sk.spheres[j][..3]);
+                Some(1) if s.sk.radius[j] >= 0.0 => {
+                    let c = centre(s.sk.spheres[j]);
                     v.push(self.sweep(p, j, c, s.sk.radius[j]));
                 }
-                Some(3) => {
-                    let [a, b] = s.sk.capsules[j].map(|pos| self.sweep(p, j, Vec3::from_slice(&pos[..3]), s.sk.cap_radius[j]));
+                Some(3) if s.sk.cap_radius[j] >= 0.0 => {
+                    let [a, b] = s.sk.capsules[j].map(|pos| self.sweep(p, j, centre(pos), s.sk.cap_radius[j]));
                     v.extend(a.along(b));
                 }
                 _ => {}
@@ -515,7 +518,7 @@ impl Cross {
                 // the counter blows' 1.25 (0x2CDBD0)
                 counter_percent: 125,
                 unblockable: false,
-                volumes: (0..15).filter(|&i| s.sc.hp19[pair(i)][0] == 1).map(|i| self.sweep(p, i, Vec3::from_slice(&s.sk.hits[i][..3]), s.sk.hit_radius[i])).collect(),
+                volumes: (0..15).filter(|&i| s.sc.hp19[pair(i)][0] == 1 && s.sk.hit_radius[i] >= 0.0).map(|i| self.sweep(p, i, Vec3::from_slice(&s.sk.hits[i][..3]), s.sk.hit_radius[i])).collect(),
             }
         });
         let way = s.b1c as i32;

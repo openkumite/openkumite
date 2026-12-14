@@ -156,7 +156,7 @@ impl TeamFight {
     /// (T7) An imported throw's posed main-game victim `v` moved by (dx, dz) (Q3DM6's chamfers): its face
     /// and the proxy it is posed from.
     pub(super) fn shift_posed(&mut self, data: &Loaded, v: usize, dx: i32, dz: i32) {
-        crate::fight::physics::shift(&mut self.fighters[v], dx, dz);
+        crate::fight::physics::shift_by(&mut self.fighters[v], dx, dz, data.gates().body_contact);
         let Some(b) = self.br1.as_deref_mut() else { return };
         let (Some(t), Some(res)) = (b.throws.thrower_of(v), data.br1_ghost[v].as_deref()) else { return };
         if let Some(CrossThrow { ghost: Ghost::Br1(g), .. }) = b.throws.of_mut(t) {
@@ -565,9 +565,9 @@ impl TeamFight {
         // a throw's strikes (the pair's hits, the proxy's hurt spheres its own)
         let mut rr = b.rand;
         let mut ctx = duel::br1::ctx(res2, &mut rr, data, (round, need), &b.walls, &mut out, Some(rings));
-        hit::hits(&mut pair, &mut ctx, G98);
+        hit::hits_by(&mut pair, &mut ctx, G98, data.gates().body_contact);
         b.rand = rr;
-        physics::after_hits_by(&mut pair, res2, rings[0], &mut b.walls, radius);
+        physics::after_contacts(&mut pair, res2, rings[0], &mut b.walls, radius, data.gates().body_contact);
         bridge::pose_face(&mut self.fighters[o], &pair[1 - me]);
         bridge::publish(&pair[me], &mut self.fighters[k]);
         let [p0, p1] = pair;
@@ -655,7 +655,7 @@ impl TeamFight {
     /// direction bits on `d`'s face, the multiplier, the sphere test against `d`'s core's hurt spheres at its nodes.
     pub(super) fn probe_on_br1(&mut self, data: &Loaded, a: usize, d: usize, nodes: &[Vec<[i32; 3]>]) -> Option<hits::Probe> {
         let (res, cur) = (data.br1_res(d)?, self.br1.as_deref()?.fs[d].cur as usize & 1);
-        duel::br1::probe_on_core(&mut self.fighters, a, d, nodes, &res.anm.spheres[2 + cur])
+        duel::br1::probe_on_core(&mut self.fighters, a, d, nodes, &res.anm.spheres[2 + cur], data.gates().body_contact)
     }
 
     /// Imported attacker `a`'s test on `d` (`Match::hits_mixed`; its view: `d`'s core, or the main-game body's
@@ -677,7 +677,7 @@ impl TeamFight {
                 // F.9: the view's hit sphere count (its ANI's table)
                 fs[1 - me].f.hit_spheres = n;
             }
-            duel::br1::probe_core(fs, me, &hurt)
+            duel::br1::probe_core(fs, me, &hurt, data.gates().body_contact)
         });
         // the attacker's F.54 0x14 (can_hit clears it whatever its result) on its face, so that the absorb after the
         // combo flags keeps it
@@ -838,7 +838,7 @@ impl TeamFight {
                             physics::push_out(&mut b.fs[v], res, dx, dz);
                             bridge::publish(&b.fs[v], &mut self.fighters[v]);
                             if let Some(CrossThrow { ghost: Ghost::Br2(p), .. }) = b.throws.of_mut(t) {
-                                crate::fight::physics::shift(p, dx, dz);
+                                crate::fight::physics::shift_by(p, dx, dz, data.gates().body_contact);
                             }
                         }
                     }

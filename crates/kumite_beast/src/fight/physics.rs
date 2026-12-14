@@ -934,8 +934,24 @@ pub fn inside(f: &Fighter, bodies: &[crate::formats::act_ani::Sphere], stage: &c
     (px + cx, pz + cz)
 }
 
+/// Both members of a throw move as a unit. If they penetrate the
+/// same wall, the larger displacement already clears both bodies.
+pub(crate) fn paired_push(a: i32, b: i32, body_contact: bool) -> i32 {
+    if body_contact && a.signum() == b.signum() { if a.unsigned_abs() > b.unsigned_abs() { a } else { b } } else { a + b }
+}
+
 /// For the wall push: move the model and the base position.
 pub fn shift(f: &mut Fighter, dx: i32, dz: i32) {
+    shift_by(f, dx, dz, true);
+}
+
+pub(crate) fn shift_by(f: &mut Fighter, dx: i32, dz: i32, body_contact: bool) {
+    if body_contact {
+        for joint in [&mut f.head, &mut f.chest, &mut f.hips] {
+            joint[0] += dx;
+            joint[2] += dz;
+        }
+    }
     f.pos[0] = f.pos[0].wrapping_add(dx as i16);
     f.pos[2] = f.pos[2].wrapping_add(dz as i16);
     f.m_t[0] += dx;
@@ -953,6 +969,20 @@ pub fn shift(f: &mut Fighter, dx: i32, dz: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn throw_clears_one_wall_once_and_keeps_body_anchors_together() {
+        let (old, new) = (super::paired_push(-10, -15, false), super::paired_push(-10, -15, true));
+        assert_eq!((old, new), (-25, -15));
+        assert_eq!(super::paired_push(8, 3, true), 8);
+        assert_eq!(super::paired_push(0, 8, true), 8);
+        let mut f = super::Fighter::new(0, 0);
+        f.parts = vec![[1, 2, 3]; 5];
+        (f.head, f.chest, f.hips) = (f.parts[2], f.parts[3], f.parts[4]);
+        super::shift(&mut f, new, 5);
+        assert_eq!([f.head, f.chest, f.hips], [[-14, 2, 8]; 3]);
+        assert_eq!(f.parts[2..5], [f.head, f.chest, f.hips]);
+    }
+
     /// (T7) A body sphere over Q3DM6's north-east chamfer is pushed back along its normal, half the depth (times √2
     /// for the radius) per axis, all in the frame; inside, or the first sphere, no push; Q3DM17 has no chamfers.
     #[test]

@@ -46,8 +46,29 @@ fn dist(a: [i32; 3], b: [i32; 3]) -> i32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as i32
 }
 
+/// A point inside both overlapping spheres, biased toward the smaller
+/// sphere. Keep contact effects in integer world units for replays.
+pub(crate) fn contact_point(a: [i32; 3], ra: i32, b: [i32; 3], rb: i32) -> [i32; 3] {
+    let total = i64::from(ra) + i64::from(rb);
+    if total <= 0 {
+        return a;
+    }
+    std::array::from_fn(|i| ((i64::from(a[i]) * i64::from(rb) + i64::from(b[i]) * i64::from(ra)) / total) as i32)
+}
+
 /// Returns (kind, hit position): 0 = miss, 1 = sphere hit, 4 = proximity (radius-1 entries).
 pub fn sphere_test(att: &Fighter, def: &Fighter, att_nodes: &[[i32; 3]], def_nodes: &[[i32; 3]], hurt: &[Sphere]) -> (i32, [i32; 3]) {
+    sphere_test_by(att, def, att_nodes, def_nodes, hurt, true)
+}
+
+pub(crate) fn sphere_test_by(
+    att: &Fighter,
+    def: &Fighter,
+    att_nodes: &[[i32; 3]],
+    def_nodes: &[[i32; 3]],
+    hurt: &[Sphere],
+    body_contact: bool,
+) -> (i32, [i32; 3]) {
     let d58 = def.flags[F58];
     let lying = d58 & 0x4_0000 != 0 || (d58 & 0x3_0000 != 0 && d58 & 0x800_0000 == 0 && def.flags[F5C] & 0x8000_0080 != 0x80);
     if lying && att.flags[F64] & 0x1000 == 0 {
@@ -64,7 +85,7 @@ pub fn sphere_test(att: &Fighter, def: &Fighter, att_nodes: &[[i32; 3]], def_nod
         for s in hurt {
             let Some(&p) = def_nodes.get(s.node as usize) else { continue };
             if dist(c, p) < h.radius as i32 + s.radius as i32 {
-                return (1, c);
+                return (1, if body_contact { contact_point(c, h.radius.into(), p, s.radius.into()) } else { c });
             }
         }
     }
@@ -647,5 +668,22 @@ pub fn launch(att: &Fighter, def: &mut Fighter, kind: u8, t: &crate::fight::phys
             def.o_90 = mass_scale(t.cos(a), def.o_24);
             def.o_98 = mass_scale(-t.sin(a), def.o_24);
         }
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::*;
+    #[test]
+    fn spark_is_in_the_intersection_and_tangency_still_misses() {
+        let mut a = Fighter::new(0, 0);
+        let b = Fighter::new(1, 1);
+        a.hit_spheres.push(HitSphere { node: 0, radius: 10 });
+        let hurt = [Sphere { node: 0, group: 0, radius: 30 }];
+        let test = |x, updated| sphere_test_by(&a, &b, &[[0; 3]], &[[x, 0, 0]], &hurt, updated);
+        assert_eq!(test(36, false), (1, [0; 3]));
+        assert_eq!(test(36, true), (1, [9, 0, 0]));
+        assert_eq!(test(-36, true), (1, [-9, 0, 0]));
+        assert_eq!(test(40, true).0, 0);
     }
 }

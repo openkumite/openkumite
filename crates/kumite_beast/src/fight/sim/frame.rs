@@ -408,8 +408,11 @@ impl Match {
         }
         let throw = |a: &Fighter, b: &Fighter| a.flags[F58] & 0x4000_0000 != 0 && b.flags[F58] & 0x10_0000 != 0;
         if (throw(&self.fighters[0], &self.fighters[1]) || throw(&self.fighters[1], &self.fighters[0])) && (t_a || t_b) {
+            let updated = data.gates().body_contact;
+            let dx = physics::paired_push(ax, bx, updated);
+            let dz = physics::paired_push(az, bz, updated);
             for f in self.fighters.iter_mut() {
-                physics::shift(f, ax + bx, az + bz);
+                physics::shift_by(f, dx, dz, updated);
             }
         } else {
             if t_a {

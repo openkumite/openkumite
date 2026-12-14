@@ -233,8 +233,8 @@ impl Match {
             frame::after_script(&mut b.fs, me, &mut ctx, ko);
         }
         frame::pair_move(&mut b.fs, res);
-        hit::hits(&mut b.fs, &mut ctx, G98);
-        physics::after_hits(&mut b.fs, res, rings[0], &mut b.walls);
+        hit::hits_by(&mut b.fs, &mut ctx, G98, data.gates().body_contact);
+        physics::after_contacts(&mut b.fs, res, rings[0], &mut b.walls, data.gates().body_contact, data.gates().body_contact);
         for i in 0..2 {
             bridge::publish(&b.fs[i], &mut self.fighters[i]);
             self.fighters[i].pad_record = rec[i];
@@ -492,9 +492,9 @@ impl Match {
         // a throw's strikes (the pair's hits, the proxy's hurt spheres its own)
         let mut rr = b.rand;
         let mut ctx = duel::br1::ctx(res2, &mut rr, data, (self.round.index, self.round.need), &b.walls, &mut out, Some(rings));
-        hit::hits(&mut b.fs, &mut ctx, G98);
+        hit::hits_by(&mut b.fs, &mut ctx, G98, data.gates().body_contact);
         b.rand = rr;
-        physics::after_hits(&mut b.fs, res2, rings[0], &mut b.walls);
+        physics::after_contacts(&mut b.fs, res2, rings[0], &mut b.walls, data.gates().body_contact, data.gates().body_contact);
         bridge::pose_face(&mut self.fighters[o], &b.fs[o]);
         bridge::publish(&b.fs[k], &mut self.fighters[k]);
         let state = b.fs[o].s.state_cur;
@@ -638,7 +638,7 @@ impl Match {
             let d = 1 - a;
             if a == o {
                 let cur = self.br1.as_deref().expect("the imported side").fs[k].cur as usize & 1;
-                if let Some(p) = duel::br1::probe_on_core(&mut self.fighters, a, d, nodes, &res.anm.spheres[2 + cur]) {
+                if let Some(p) = duel::br1::probe_on_core(&mut self.fighters, a, d, nodes, &res.anm.spheres[2 + cur], data.gates().body_contact) {
                     cand[a] = Some((p.kind, p.dmg, p.pos, p.mult, 0, [0; 3]));
                 }
             } else {
@@ -647,7 +647,7 @@ impl Match {
                 b.fs[o] = bridge::shadow(&self.fighters[o]);
                 // F.9: the view's hit sphere count (its ANI's table)
                 b.fs[o].f.hit_spheres = hurt.len() as u8;
-                let probe = duel::br1::probe_core(&mut b.fs, a, &hurt);
+                let probe = duel::br1::probe_core(&mut b.fs, a, &hurt, data.gates().body_contact);
                 // the attacker's F.54 0x14 (can_hit clears it whatever its result) on its face, so that the absorb
                 // after the combo flags keeps it; F.54 only (a whole publish would drop a main-game attacker's
                 // direction and counter bits just written on the face's F68)
@@ -732,14 +732,14 @@ impl Match {
         let (Some(b), Some(res)) = (self.br1.as_deref_mut(), data.br1_res(i)) else { return (0, 0, 0) };
         // the push-apart's distance and height on the face first (the publish below would drop them)
         bridge::absorb(&mut b.fs[i], &self.fighters[i]);
-        let (t, o) = physics::walls(&mut b.fs[i], res, opp, hips, &mut b.walls);
+        let (t, o) = physics::walls_by(&mut b.fs[i], res, opp, hips, &mut b.walls, data.gates().body_contact);
         bridge::publish(&b.fs[i], &mut self.fighters[i]);
         (t, o[0] as i32, o[1] as i32)
     }
 
     /// The walls' push of fighter `i`: the main game's model and base shift, an imported fighter's on its core.
     pub(super) fn shift_one(&mut self, data: &Loaded, i: usize, dx: i32, dz: i32) {
-        crate::fight::physics::shift(&mut self.fighters[i], dx, dz);
+        crate::fight::physics::shift_by(&mut self.fighters[i], dx, dz, data.gates().body_contact);
         if self.br1_body(i)
             && let (Some(b), Some(res)) = (self.br1.as_deref_mut(), data.br1_res(i))
         {

@@ -661,14 +661,16 @@ impl Machine {
                             hits += 1;
                         }
                     } else if f & 8 != 0 {
+                        // The next query can miss without writing an
+                        // output. Never carry a previous penetration into it.
+                        self.ram.w32(s + 0x1c, 0);
                         if self.f_1283a4(s, a2, s + 0x10) != 0 {
                             hits += 1;
+                            for o in [0x10, 0x14, 0x18] {
+                                let v = self.ram.rf32(s + o);
+                                self.ram.wf32(s + o, -v);
+                            }
                         }
-                        let mut v = self.ram.rv4(s + 0x10);
-                        v[0] *= -1.0;
-                        v[1] *= -1.0;
-                        v[2] *= -1.0;
-                        self.ram.wv4(s + 0x10, v);
                     } else if f & 0x10 != 0 {
                         self.ram.w32(s + 0x1c, 0);
                         if self.f_1276cc(a2, s, s + 0x10) != 0 {
@@ -718,7 +720,9 @@ impl Machine {
                 let f = self.ram.r32(s);
                 if a2 != s && f & 3 == 0 && f & 4 != 0 {
                     self.ram.w32(s + 0x1c, 0);
-                    if self.f_1276cc(a2, s, s + 0x10) != 0 {
+                    // The helper always takes the sphere first. The
+                    // querying box receives the face bits in both orders.
+                    if self.f_1276cc(s, a2, s + 0x10) != 0 {
                         for o in [0x10, 0x14, 0x18] {
                             let v = self.ram.rf32(s + o);
                             self.ram.wf32(s + o, -v);
@@ -1437,5 +1441,65 @@ impl Machine {
         if a1 != 0 {
             self.ram.w16(lv, self.ram.r16(lv) | 0x100);
         }
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::*;
+    use crate::fight::br3::GameFiles;
+
+    struct NoFiles;
+    impl GameFiles for NoFiles {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    const GROUP: u32 = 0x1000;
+    const SHAPE: u32 = 0x2000;
+    const BALL: u32 = 0x3000;
+    const TRANSFORM: u32 = 0x4000;
+
+    fn pair(kind: u32, x: f32) -> Machine {
+        let mut m = Machine::with_ram(Default::default(), Box::new(NoFiles));
+        m.ram.w32(GROUP + 0x34, 1);
+        m.ram.w32(GROUP + 0x3c, SHAPE);
+        m.ram.w32(SHAPE, kind);
+        m.ram.w32(SHAPE + 4, TRANSFORM);
+        m.ram.w32(BALL, 4);
+        m.ram.w32(BALL + 4, TRANSFORM);
+        for i in 0..4 {
+            m.ram.wf32(TRANSFORM + 20 * i, 1.);
+        }
+        m.ram.wv4(BALL + 0x20, [x, 0., 0., 0.5]);
+        m
+    }
+
+    #[test]
+    fn missed_capsule_does_not_reuse_previous_depth() {
+        let mut m = pair(8, 0.25);
+        m.ram.wv4(SHAPE + 0x20, [0., -1., 0., 0.25]);
+        m.ram.wv4(SHAPE + 0x30, [0., 1., 0., 1.]);
+        assert_eq!(m.f_1272b0(GROUP, 0, BALL), 1);
+        assert_eq!(m.ram.rf32(SHAPE + 0x1c), 0.5);
+        m.ram.wv4(BALL + 0x20, [2., 3., 0., 0.5]);
+        assert_eq!(m.f_1272b0(GROUP, 0, BALL), 0);
+        assert_eq!(m.ram.rf32(SHAPE + 0x1c), 0.);
+    }
+
+    #[test]
+    fn box_and_sphere_agree_in_either_order() {
+        let mut m = pair(0x3f_0010, 1.25);
+        m.ram.wv4(SHAPE + 0x20, [-1., -1., -1., 0.]);
+        m.ram.wv4(SHAPE + 0x30, [1., 1., 1., 0.]);
+        assert_eq!(m.f_1272b0(GROUP, 0, BALL), 1);
+        let push = m.ram.rv4(SHAPE + 0x10);
+        m.ram.w32(GROUP + 0x3c, BALL);
+        assert_eq!(m.f_1272b0(GROUP, 0, SHAPE), 1);
+        assert_eq!(m.ram.rv4(BALL + 0x10), [-push[0], -push[1], -push[2], push[3]]);
+        m.ram.wf32(BALL + 0x20, 2.);
+        assert_eq!(m.f_1272b0(GROUP, 0, SHAPE), 0);
+        assert_eq!(m.ram.rf32(BALL + 0x1c), 0.);
     }
 }

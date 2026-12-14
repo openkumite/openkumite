@@ -78,6 +78,12 @@ fn run(data: &Loaded, state: i16, walk: u64) -> Option<Hit> {
 /// recorded contacts show).
 #[test]
 fn moves_inside_br2_rules() {
+    for version in [crate::fight::version::v::BR1_FIGHTERS, crate::fight::version::v::BODY_CONTACT] {
+        check_moves(version);
+    }
+}
+
+fn check_moves(version: u32) {
     let mut checked = 0;
     let mut bad = Vec::new();
     let mut loaded: Vec<(String, String, Loaded)> = Vec::new();
@@ -88,7 +94,7 @@ fn moves_inside_br2_rules() {
         let br1_dummy = if code == "FOX" { "MIT" } else { "FOX" };
         for dummy in [br1_dummy, "YUG"] {
             if !loaded.iter().any(|(a, b, _)| a == code && b == dummy) {
-                let Some(d) = data(code, dummy) else {
+                let Some(d) = data_on(code, dummy, "ST0", version) else {
                     eprintln!("skipped: no okb_export / okb_export/br1");
                     return;
                 };
@@ -114,7 +120,7 @@ fn moves_inside_br2_rules() {
         }
     }
     assert!(bad.is_empty(), "{} of {checked} moves differ:\n{}", bad.len(), bad.join("\n"));
-    eprintln!("{checked} moves as their sheets");
+    eprintln!("{checked} moves as their sheets in v{version}");
 }
 
 /// The damage scale of the hit exchange: × 200 / the defender's imported max HP, truncated, the sign kept.

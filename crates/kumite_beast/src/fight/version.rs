@@ -109,7 +109,10 @@
 /// link's rest frame is aimed at its descriptor's direction, its swing is limited there (±p5, not twice that, and not
 /// around the animated direction), the direction is not pushed by it every frame, and a link follows its parent link's
 /// stepped rotation; every session before v27 keeps the earlier model.
-pub const SIM_VERSION: u32 = 27;
+/// v28: use the actual body radius at a BR1 ring wall, correct a held
+/// pair once per wall, move the cached joints with the body, and use
+/// the current skeleton and both radii for hit contacts.
+pub const SIM_VERSION: u32 = 28;
 
 /// The first simulation version of each rule (the changelog on `SIM_VERSION`), named for the rule. Two rules of one
 /// version are two constants.
@@ -206,6 +209,7 @@ pub mod v {
     pub const TEAM_ARCADE: u32 = 26;
     /// the spring chains' rest frame and swing limits as the game's chain step (`fight::anim::spring::step`).
     pub const SPRING_REST: u32 = 27;
+    pub const BODY_CONTACT: u32 = 28;
 }
 
 /// The rules of one simulation version (`Gates::of`): a flag per rule of `v` (the same name, lower case), methods for
@@ -254,6 +258,7 @@ pub struct Gates {
     pub chamfers: bool,
     pub team_arcade: bool,
     pub spring_rest: bool,
+    pub body_contact: bool,
 }
 
 impl Gates {
@@ -301,6 +306,7 @@ impl Gates {
             chamfers: ver >= v::CHAMFERS,
             team_arcade: ver >= v::TEAM_ARCADE,
             spring_rest: ver >= v::SPRING_REST,
+            body_contact: ver >= v::BODY_CONTACT,
         }
     }
 
@@ -352,9 +358,10 @@ v24: team_config sudden_death_draw
 v25: team_walls draw_game br1_launch br1_wall_radius thrown_lock posed_inside chamfers
 v26: team_arcade
 v27: spring_rest
+v28: body_contact
 ";
 
-    fn flags(g: Gates) -> [(&'static str, bool); 40] {
+    fn flags(g: Gates) -> [(&'static str, bool); 41] {
         [
             ("replay_row", g.replay_row),
             ("portable_math", g.portable_math),
@@ -396,6 +403,7 @@ v27: spring_rest
             ("chamfers", g.chamfers),
             ("team_arcade", g.team_arcade),
             ("spring_rest", g.spring_rest),
+            ("body_contact", g.body_contact),
         ]
     }
 

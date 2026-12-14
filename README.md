@@ -395,6 +395,20 @@ to its end, it is checked again. Online, each computer saves its own replay; the
 may hold the other player's predicted inputs (the result is the same on both). `--replay ID|latest` plays one from the
 command line.
 
+## Collision in the main games
+
+Each game uses its own collision rules and move data.
+
+- **Tekken 3 and Tekken Tag Tournament** check every crossed cell on stages with a wall grid.
+  Impact effects start where the strike enters the first eligible body volume.
+- **Tekken 4** uses wider integer arithmetic for long strikes so the middle of a sweep can connect.
+- **Virtua Fighter 4 Evolution** checks for overlap even when both fighters move at the same speed and direction.
+- **Dead or Alive 2 Hardcore** accounts for the wall correction when testing the pelvis and drops missing hit shapes.
+- **Bloody Roar and Bloody Roar 2** use the body radius at the wall and move both partners in a throw together.
+  Contact effects use both fighters’ sphere sizes. New matches use simulation version 28.
+  Earlier replays use the rules recorded with them.
+- **Bloody Roar 3** clears the previous capsule contact after a miss and checks boxes against spheres in either order.
+
 ## Experimental crossover
 
 Play offline on desktop with a Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,

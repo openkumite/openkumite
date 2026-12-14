@@ -114,6 +114,10 @@ fn pair_test(ra: i32, rb: i32, pa: [i32; 3], pb: [i32; 3]) -> Option<[i16; 3]> {
 /// The attacker's hit spheres (F.14) against the defender's hurt spheres (its form's table 2 / 3): kind
 /// 1 with the contact point, 4 for a proximity entry (radius 1, |F.6E| < 0x300: the defender's node 0), 0 none.
 pub fn sphere_test(fs: &[Br1Fighter; 2], att: usize, hurt: &[Sphere], opt: u8) -> (i32, [i16; 3]) {
+    sphere_test_by(fs, att, hurt, opt, true)
+}
+
+pub(crate) fn sphere_test_by(fs: &[Br1Fighter; 2], att: usize, hurt: &[Sphere], opt: u8, body_contact: bool) -> (i32, [i16; 3]) {
     let (a, d) = (&fs[att], &fs[1 - att]);
     let lying = d.f.f50 & 0x3_0000 != 0 && d.f.f54 & 0x8000_0080 != 0x80;
     let low_ok = a.f.f5c & 0x1000 != 0;
@@ -121,7 +125,9 @@ pub fn sphere_test(fs: &[Br1Fighter; 2], att: usize, hurt: &[Sphere], opt: u8) -
     if opt == 0 && d.f.f50 & 0x200_0000 != 0 {
         n -= 2;
     }
-    let node = |f: &Br1Fighter, k: i32| f.form().md.get(k as usize).map_or([0; 3], |m| m.wt);
+    // An absent joint on an imported or transformed skeleton is not a
+    // hurt sphere at the centre of the stage. Keep the old replay path.
+    let node = |f: &Br1Fighter, k: u8| f.form().md.get(k as i8 as usize).map(|m| m.wt).or_else(|| (!body_contact).then_some([0; 3]));
     for e in a.spheres.iter() {
         if e.flag == -1 {
             break;
@@ -129,16 +135,20 @@ pub fn sphere_test(fs: &[Br1Fighter; 2], att: usize, hurt: &[Sphere], opt: u8) -
         if e.flag == -2 || lying && !low_ok {
             continue;
         }
-        let pa = node(a, e.node as i8 as i32);
+        let Some(pa) = node(a, e.node) else { continue };
         if e.radius as i16 == 1 {
             if d.f.f54 & 0x4_0080 != 0 || (a.f.opp_dist as i32).abs() >= 0x300 {
                 continue;
             }
-            return (4, node(d, 0).map(|v| v as i16));
+            let Some(root) = node(d, 0) else { continue };
+            return (4, root.map(|v| v as i16));
         }
         for h in hurt.iter().take(n.max(0) as usize) {
-            if let Some(p) = pair_test(e.radius as i16 as i32, h.radius as i32, pa, node(d, h.node as i8 as i32)) {
-                return (1, p);
+            let Some(pb) = node(d, h.node) else { continue };
+            let (ra, rb) = (e.radius as i16 as i32, i32::from(h.radius));
+            if let Some(p) = pair_test(ra, rb, pa, pb) {
+                let contact = if body_contact { crate::fight::hit::contact_point(pa, ra, pb, rb).map(|v| v as i16) } else { p };
+                return (1, contact);
             }
         }
     }
@@ -533,6 +543,10 @@ pub fn apply(fs: &mut [Br1Fighter; 2], att: usize, dir: u32, mult: i32, pos: [i1
 /// Both attacks tested (can hit, direction, multiplier, the damage, the spheres), the smaller
 /// damage of a trade dropped, then P1's hit applied, then P2's.
 pub fn hits(fs: &mut [Br1Fighter; 2], ctx: &mut Ctx, opt: u8) {
+    hits_by(fs, ctx, opt, false);
+}
+
+pub(crate) fn hits_by(fs: &mut [Br1Fighter; 2], ctx: &mut Ctx, opt: u8, body_contact: bool) {
     let mut cand = [None, None];
     for att in 0..2 {
         if !can_hit(fs, att) {
@@ -544,7 +558,7 @@ pub fn hits(fs: &mut [Br1Fighter; 2], ctx: &mut Ctx, opt: u8) {
         let dmg = (if p < 0 { p + 0x7F } else { p }) >> 7;
         let d = &fs[1 - att];
         let hurt = &ctx.res[1 - att].anm.spheres[2 + (d.cur as usize & 1)];
-        let (kind, pos) = sphere_test(fs, att, hurt, opt);
+        let (kind, pos) = sphere_test_by(fs, att, hurt, opt, body_contact);
         cand[att] = Some((kind, dir, mult, dmg, pos));
     }
     if let [Some(a), Some(b)] = &mut cand
@@ -563,5 +577,25 @@ pub fn hits(fs: &mut [Br1Fighter; 2], ctx: &mut Ctx, opt: u8) {
         {
             apply(fs, att, dir, mult, pos, kind, ctx, opt);
         }
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::*;
+    #[test]
+    fn missing_nodes_do_not_hit_at_stage_centre() {
+        let mut fs = [Br1Fighter::default(), Br1Fighter::default()];
+        fs[0].spheres[0].radius = 10;
+        fs[0].spheres[1].flag = -1;
+        fs[1].f.hit_spheres = 1;
+        let hurt = [Sphere { node: 0, group: 0, radius: 30 }];
+        assert_eq!(sphere_test_by(&fs, 0, &hurt, 1, false).0, 1);
+        assert_eq!(sphere_test_by(&fs, 0, &hurt, 1, true).0, 0);
+        fs[0].forms[0].md.push(Default::default());
+        assert_eq!(sphere_test_by(&fs, 0, &hurt, 1, true).0, 0);
+        fs[1].forms[0].md.push(Default::default());
+        fs[1].forms[0].md[0].wt[0] = 36;
+        assert_eq!(sphere_test_by(&fs, 0, &hurt, 1, true), (1, [9, 0, 0]));
     }
 }
