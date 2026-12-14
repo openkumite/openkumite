@@ -312,6 +312,7 @@ pub struct Force {
     rise: Vec<u16>,
     /// The drawn camera ([`Follow`]).
     follow: Follow,
+    group: Option<GroupView>,
     /// FOV sampled with this frame's eye and target, before advancing the key.
     entrance_fov: Option<f32>,
     /// The CAST's lines of the stage (0x263938, 180 frames after each fell): its name and the move that felled it.
@@ -320,6 +321,15 @@ pub struct Force {
     pub boss_by: Option<String>,
     /// 1P's move and the COMMAND LIST name it took (+0x140, 0x1B26B0), while in it.
     said: Option<(u32, String)>,
+}
+
+/// Co-op only. Keep the last simulation step's framing so the render rate
+/// cannot change how quickly the camera moves or zooms.
+#[derive(Clone, Copy)]
+struct GroupView {
+    eye: Vec3,
+    aim: Vec3,
+    fov: f32,
 }
 
 /// TEKKEN FORCE's drawn camera (stages and ending): the camera manager 0x2CB280 in mode 2 (0x21EFC0 -> 0x21C938, its slot +0x270) with
@@ -615,6 +625,7 @@ impl T4Fight {
             ending: false,
             rise: vec![],
             follow: Follow::default(),
+            group: None,
             entrance_fov: None,
             cast: vec![],
             boss_by: None,
@@ -792,8 +803,12 @@ impl T4Fight {
             f.look = [root[0], 0.0, root[1]];
             f.yaw = (f.look[0] - p[0]).datan2(f.look[2] - p[1]);
             f.timer = TIME_CAP;
-            self.force_camera(&mut f);
+            // The first draw may precede the first step. Reset the old view before
+            // sampling the boss room so the eye and aim never both sit at zero.
+            f.group = None;
             f.follow = Follow::default();
+            self.force_camera(&mut f);
+            self.show_force(&mut f);
             // (the camera started there, as the stage's start)
             let l = self.lists[0].clone();
             let under = eye_floor(self.floor.as_deref(), &f.melee.fight);
@@ -1623,6 +1638,7 @@ impl T4Fight {
             let me = [me[0], me[1] + self.force_hips(&a[lead])[1] - a[lead].hips[1], me[2]];
             f.follow.step(me, foe, !f.boss && foe == 1, body, |q| fl.as_deref().map_or(g, |fl| fl.eye(Vec3::new(q[0], 0.0, q[2]), p[1] + g)));
         }
+        f.group = (f.players.len() > 1 && !f.ending).then(|| self.group_view(f));
         // (mode 8 over the fight camera while its keys last; the slot's mode 0 goes on from where it ends)
         // (PCSX2: 199 frames of a 200-key camera, then mode 0)
         let keys = |k: &Self, c: usize| k.data[1].cameras["cameras"][c]["keys"].as_array().map_or(0, Vec::len);
@@ -1669,65 +1685,106 @@ impl T4Fight {
         }
     }
 
-    /// TEKKEN FORCE's camera: the fight camera's (m) over the floor under the lead.
-    /// shortcut: the eye is held inside the stage's walls (OpenKumite's own: the fight camera framing a group, or a
-    /// fight along a corridor, stood behind them and showed the wall's back): the fight camera's eye, else one as far
-    /// behind the lead along the yaw, whichever the walls leave further off, the distance lost partly given back in height;
-    /// upgrade with 0x25CC18's 0x189D18 test
+    /// A foreground body can fill the entire picture as the scripted camera
+    /// travels through it. Cull the whole model close to the lens so a slice
+    /// through a skinned mesh cannot leave disconnected pieces on screen.
+    pub fn force_obstructs_view(&self, i: usize) -> bool {
+        let Some(f) = &self.force else { return false };
+        if (f.entrance_fov.is_some() && i == 1) || (f.entrance_fov.is_none() && f.players.contains(&i)) {
+            return false;
+        }
+        let Some(actor) = f.melee.actors.get(i) else { return false };
+        let eye = f.group.filter(|_| f.entrance_fov.is_none()).map_or_else(|| Vec3::from(f.follow.eye), |g| g.eye);
+        flat2(eye.x - actor.hips[0], eye.z - actor.hips[2]) < 950.0 * 950.0 && (eye.y - self.force_hips(actor)[1]).abs() < 1300.0
+    }
+
+    /// Scripted entrances take priority over both gameplay cameras.
     pub(super) fn force_view(&self, f: &Force) -> (Vec3, Vec3, Option<f32>) {
-        // (the game's drawn camera; co-op, OpenKumite's own, the fight camera's on all the players below)
         // (the entrance's key written into the camera this frame, its own fov)
         if let Some(fov) = f.entrance_fov {
             return (Vec3::from(f.follow.eye) / crate::UNITS, Vec3::from(f.follow.at) / crate::UNITS, Some(fov));
         }
-        if f.players.len() < 2 {
-            let half = |deg: f32| (deg.to_radians() / 2.0).tan();
-            let fov = 2.0 * (224.0 / 640.4927 * half(FOLLOW_FOV) / half(kumite_sim::t4::FIGHT_FOV)).atan();
-            return (Vec3::from(f.follow.eye) / crate::UNITS, Vec3::from(f.follow.at) / crate::UNITS, Some(fov));
+        if let Some(g) = f.group {
+            return (g.eye / crate::UNITS, g.aim / crate::UNITS, Some(g.fov));
         }
-        let (place, at) = f.melee.fight.camera();
-        let (side, aim) = (Vec3::from(place) + Vec3::Y * f.ground, Vec3::from(at) + Vec3::Y * f.ground);
-        let dist = side.distance(aim);
-        // (each wall the aim is before and the eye behind: the eye 200 mm before where the line crosses its quad)
-        let held = |mut eye: Vec3| {
+        let half = |deg: f32| (deg.to_radians() / 2.0).tan();
+        let fov = 2.0 * (224.0 / 640.4927 * half(FOLLOW_FOV) / half(kumite_sim::t4::FIGHT_FOV)).atan();
+        (Vec3::from(f.follow.eye) / crate::UNITS, Vec3::from(f.follow.at) / crate::UNITS, Some(fov))
+    }
+
+    /// OpenKumite co-op. Follow the route from slightly above and to one side.
+    /// Switching to the lead's current enemy at a wall can reverse the view in one frame.
+    fn group_view(&self, f: &Force) -> GroupView {
+        let mut points = [Vec3::ZERO; 4];
+        let mut n = 0;
+        for &i in f.players.iter().take(points.len()) {
+            let player = &f.melee.actors[i];
+            if player.health > 0 {
+                points[n] = Vec3::from(self.force_hips(player));
+                n += 1;
+            }
+        }
+        if n == 0 {
+            points[0] = Vec3::from(self.force_hips(&f.melee.actors[f.lead()]));
+            n = 1;
+        }
+        let team = &points[..n];
+        let center = team.iter().copied().sum::<Vec3>() / n as f32;
+        let aim = f.group.map_or(center, |g| g.aim.lerp(center, 0.15));
+        let radius = team.iter().map(|p| p.distance(aim)).fold(0.0f32, f32::max);
+        let (sin, cos) = (f.yaw + 0.36).dsin_cos();
+        let dist = (2900.0 + radius).clamp(4250.0, 8000.0);
+        let want = aim - Vec3::new(sin, 0.0, cos) * dist;
+        // Slide along each wall with 200 mm clearance. Ease in at a pillar's
+        // edge before it crosses the sight line, then recheck the interpolated eye.
+        let held = |mut eye: Vec3, margin: f32| {
             for (q, n) in self.walls.iter() {
                 let (n, p0) = (Vec3::from(*n), Vec3::from(q[0]));
                 let (da, de) = ((aim - p0).dot(n), (eye - p0).dot(n));
-                if da <= 0.0 || de >= 0.0 {
+                if da <= 0.0 || de >= 200.0 || de >= da {
                     continue;
                 }
-                let hit = aim + (eye - aim) * (da / (da - de));
+                let hit = aim.lerp(eye, (da / (da - de)).min(1.0));
                 let (lo, hi) = q.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), c| (lo.min(Vec3::from(*c)), hi.max(Vec3::from(*c))));
-                if hit.cmpge(lo - 1.0).all() && hit.cmple(hi + 1.0).all() {
-                    eye = hit + n * 200.0;
+                let gap = hit.distance(hit.clamp(lo, hi));
+                if gap < margin {
+                    let stop = eye + n * (200.0 - de).min(da - de);
+                    let k = gap / margin;
+                    eye = stop.lerp(eye, k * k);
                 }
             }
             eye
         };
-        let mut eye = held(side);
-        if eye.distance(aim) < dist - 1.0 {
-            // (behind the lead from its foe, else along the yaw)
-            let lead = Vec3::from(f.melee.actors[f.lead()].hips);
-            let foe = f.melee.target.get(f.lead()).and_then(|&t| f.melee.actors.get(t)).filter(|a| a.health > 0).map(|a| Vec3::from(a.hips));
-            let to = foe.map(|o| (o - lead) * Vec3::new(1.0, 0.0, 1.0)).filter(|d| d.length() > 1.0).map_or(Vec3::new(f.yaw.sin(), 0.0, f.yaw.cos()), Vec3::normalize);
-            let back = aim - to * dist + Vec3::Y * (side[1] - aim[1]);
-            let behind = held(back);
-            if behind.distance(aim) > eye.distance(aim) {
-                eye = behind;
-            }
-        }
-        let mut eye = eye + Vec3::Y * (dist - eye.distance(aim)) * 0.4;
+        let clear = held(want, 900.0);
+        let mut eye = f.group.map_or(clear, |g| held(g.eye.with_y(aim.y).lerp(clear, 0.08), 200.0));
+        let height = aim.y + 1850.0 + (4250.0 - eye.distance(aim)).max(0.0) * 0.35;
+        eye.y = f.group.map_or(height, |g| g.eye.y + (height - g.eye.y) * 0.12);
         // (OpenKumite's own: a body at the eye (co-op's players, a soldier the eye was held behind) has it over its head:
         // 1.6 m over the hips within 600 mm across, none from 1200 mm)
-        for a in (0..f.melee.actors.len()).filter(|&a| f.melee.actors[a].hips[0] < PARKED - 1000.0 && f.enemies.get(a.wrapping_sub(2)).is_none_or(Option::is_some)) {
-            let b = self.force_hips(&f.melee.actors[a]);
-            let d = flat2(b[0] - eye.x, b[2] - eye.z).sqrt();
-            let over = b[1] + 1600.0 * (1.0 - ((d - 600.0) / 600.0).clamp(0.0, 1.0));
-            if d < 1200.0 && eye.y < over {
-                eye.y = over;
+        for a in (0..f.melee.actors.len()).filter(|&a| f.melee.actors[a].hips[0] < PARKED - 1000.0 && (a != 1 || f.boss) && f.enemies.get(a.wrapping_sub(2)).is_none_or(Option::is_some)) {
+            let b = &f.melee.actors[a];
+            let d = flat2(b.hips[0] - eye.x, b.hips[2] - eye.z);
+            if d < 1200.0 * 1200.0 {
+                let over = self.force_hips(b)[1] + 1600.0 * (1.0 - ((d.sqrt() - 600.0) / 600.0).clamp(0.0, 1.0));
+                eye.y = eye.y.max(over);
             }
         }
-        (eye / crate::UNITS, aim / crate::UNITS, None)
+        // Fit the team inside the 4:3 safe area. Widen quickly for a new arrival,
+        // then ease back to avoid pumping the zoom with each attack.
+        let forward = (aim - eye).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward);
+        let mut half = 224.0f32 / 640.4927;
+        for &p in team {
+            let delta = p - eye;
+            let depth = delta.dot(forward).max(1.0);
+            let width = (delta.dot(right).abs() + 420.0) * 0.75;
+            let height = delta.dot(up).abs() + 1000.0;
+            half = half.max(width.max(height) / depth);
+        }
+        let want = (2.0 * half.atan()).min(75.0f32.to_radians());
+        let fov = f.group.map_or(want, |g| g.fov + (want - g.fov) * if want > g.fov { 0.25 } else { 0.035 });
+        GroupView { eye, aim, fov }
     }
 }
 
@@ -2032,6 +2089,8 @@ mod tests {
         let (stage, kinds) = Force::load(&root, 12).unwrap();
         f.force(stage, kinds);
         f.force_boss();
+        let (eye, aim, _) = f.camera();
+        assert!(eye.distance(aim) > 1.0 && eye.y > 7.0, "invalid initial boss view {eye} to {aim}");
         // (the boss held: the bound is for the camera over fighters on their feet, a juggle's fall outruns its aim)
         if let Some(g) = f.force.as_mut() {
             g.melee.cpu[1] = None;
@@ -2073,6 +2132,7 @@ mod tests {
         let mut off = vec![];
         // (the log's frame counter 0x35871C: the frames it missed (the stills) stepped too)
         let mut last = rows[0][74].as_i64().unwrap() - 1;
+        let mut crossed = false;
         for r in &rows {
             for _ in last..r[74].as_i64().unwrap() {
                 f.step_force(&[Pad::default()]);
@@ -2082,9 +2142,12 @@ mod tests {
             let (eye, at, fov) = f.force_view(g);
             assert!(g.entrance_fov.is_some() && fov == g.entrance_fov);
             assert_eq!(g.hud_target(), None);
+            assert!(!f.force_obstructs_view(1));
+            crossed |= f.force_obstructs_view(0);
             let v = |i: usize| Vec3::new(r[i].as_f64().unwrap() as f32, r[i + 1].as_f64().unwrap() as f32, r[i + 2].as_f64().unwrap() as f32);
             off.push((eye * crate::UNITS).distance(v(50)).max((at * crate::UNITS).distance(v(54))));
         }
+        assert!(crossed, "the camera passed through the player without hiding the model");
         assert!(!off.is_empty(), "no boss entrance frames");
         let most = off.iter().copied().fold(0.0, f32::max);
         eprintln!("entrance: {} frames, maximum error {most:.3} mm", off.len());
@@ -2098,6 +2161,57 @@ mod tests {
         assert_eq!(f.force.as_ref().unwrap().hud_target(), Some(1));
     }
 
+    fn camera_team(root: &Path, stage_id: usize, ids: [usize; 2], partners: [usize; 3]) -> T4Fight {
+        let arena = kumite_assets::Stage::load(&root.join(format!("t4/force/stage_{stage_id}.glb"))).unwrap();
+        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
+        let mut f = T4Fight::load(root, ids, [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
+        f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
+        let (stage, kinds) = Force::load(root, stage_id).unwrap();
+        f.force(stage, kinds);
+        f.force_seat(0);
+        for id in partners {
+            let (c, l, _) = T4Fight::load_fighter(root, id, 1, None).unwrap();
+            f.force_join(c, l, true);
+        }
+        f
+    }
+
+    /// Four CPU players, thirty seconds per stage. Check the actual draw view
+    /// at 4:3 through turns, pillars and the dojo's close rear wall.
+    #[test]
+    fn coop_camera_keeps_the_team_in_frame() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else {
+            eprintln!("skipped: OK_T4_PACK unset");
+            return;
+        };
+        let root = Path::new(&p).join("assets");
+        for stage in 12..=15 {
+            let mut f = camera_team(&root, stage, [14, 13], [0, 3, 6]);
+            let mut previous = None;
+            for frame in 0..1800 {
+                f.step_force(&[Pad::default(); 4]);
+                let g = f.force.as_ref().unwrap();
+                let (eye, aim, fov) = f.camera();
+                if let Some(last) = previous {
+                    assert!(eye.distance(last) < 0.5, "stage {stage} frame {frame} camera jumped from {last} to {eye}");
+                }
+                previous = Some(eye);
+                let forward = (aim - eye).normalize();
+                let right = forward.cross(Vec3::Y).normalize();
+                let up = right.cross(forward);
+                let half = (fov.unwrap() * 0.5).tan();
+                for &i in &g.players {
+                    let player = &g.melee.actors[i];
+                    if player.health > 0 {
+                        let d = Vec3::from(f.force_hips(player)) / crate::UNITS - eye;
+                        let h = d.dot(forward) * half;
+                        assert!(d.dot(right).abs() < h * 4.0 / 3.0 && d.dot(up).abs() < h, "stage {stage} frame {frame} player {i} out of view");
+                    }
+                }
+            }
+        }
+    }
+
     /// `OK_T4_PACK=… cargo test --release eye_out_of_bodies`: four CPU players on stage 1 (the test video's 1:42): the
     /// eye is never inside a body: none drawn has its hips within 600 mm of the eye across and the eye under its head
     /// (hips + 800 mm).
@@ -2108,17 +2222,7 @@ mod tests {
             return;
         };
         let root = Path::new(&p).join("assets");
-        let arena = kumite_assets::Stage::load(&root.join("t4/force/stage_12.glb")).unwrap();
-        let floor = kumite_sim::Floor { triangles: arena.floor.iter().map(|t| t.map(|v| v * crate::UNITS)).collect(), ..Default::default() };
-        let mut f = T4Fight::load(&root, [0, 1], [1, 1], Some(Arc::new(floor)), Arc::default()).unwrap();
-        f.set_walls(arena.t4_quads.iter().map(|q| (std::array::from_fn(|k| [q[3 * k], q[3 * k + 1], q[3 * k + 2]]), [q[12], q[13], q[14]])).collect());
-        let (stage, kinds) = Force::load(&root, 12).unwrap();
-        f.force(stage, kinds);
-        f.force_seat(0);
-        for id in [3, 6, 9] {
-            let (c, l, _) = T4Fight::load_fighter(&root, id, 1, None).unwrap();
-            f.force_join(c, l, true);
-        }
+        let mut f = camera_team(&root, 12, [0, 1], [3, 6, 9]);
         let mut inside = vec![];
         for frame in 0..60 * 60 {
             f.step_force(&[Pad::default(); 4]);

@@ -563,7 +563,7 @@ impl T4Run {
         let more = self.force_models.iter().map(|slot| slot.as_ref().map(|(_, model)| model));
         main.chain(more).enumerate().filter_map(|(i, model)| {
             let (fight, side) = self.fight.body(i)?;
-            fight.visible(side).then_some((fight, side, model?))
+            (fight.visible(side) && !self.fight.force_obstructs_view(i)).then_some((fight, side, model?))
         })
     }
 }
@@ -1092,6 +1092,16 @@ enum MovingKind {
     Fade { vertices: Vec<StaticVertex>, fade: kumite_assets::Fade, part: u8, shown: Option<f32>, eased: (Option<(f32, u64)>, Option<(f32, u64)>) },
 }
 
+/// The wider co-op view can still see the wall behind the camera at the
+/// picture's edge. Keep its inside face when looking into the room. A wall
+/// between the camera and the room must still fade as the game requests.
+fn coop_wall_fade(mut fade: kumite_assets::Fade, eye: glam::Vec3, forward: glam::Vec3) -> kumite_assets::Fade {
+    if fade.flags & 0x100 != 0 && (eye - fade.centre).dot(fade.axis) > 0.0 && forward.dot(fade.axis) > 0.0 {
+        fade.flags &= !0x100;
+    }
+    fade
+}
+
 impl Scene {
     fn update_ghosts(&mut self, feet: &[glam::Vec3]) {
         for g in &mut self.ghosts {
@@ -1108,6 +1118,10 @@ impl Scene {
     /// shortcut: by the game's steps since the stage was loaded (held through a pause), not the fight's frames: they
     /// do not follow a replay's seeking; upgrade: the fight's frame counter.
     fn animate(&mut self, r: &Renderer) {
+        self.animate_for_view(r, false);
+    }
+
+    fn animate_for_view(&mut self, r: &Renderer, force_coop: bool) {
         let frame = self.frame;
         // (the flying debris: each node's pieces drawn by their matrices on its copies in turn, the unused copies hidden)
         for (id, copies) in &mut self.debris {
@@ -1256,6 +1270,7 @@ impl Scene {
                     let at = |p: [f32; 3]| (door.transform_point3(glam::Vec3::from(p) * 1000.0) / 1000.0).to_array();
                     // (0x181D6C: +0x74 eased 0.1 a step toward the factor, unless the distance fade gave it)
                     // shortcut: a camera cut (0x2C73E0 + 0x1E0) does not take it at once; upgrade with the cameras' cuts
+                    let fade = if force_coop { coop_wall_fade(*fade, self.eye, to) } else { *fade };
                     let (target, instant) = fade.at(self.eye, to, self.view_proj, &self.fighters);
                     let (base, now) = eased;
                     if let Some(n) = now.filter(|n| n.1 != frame) {
@@ -5609,7 +5624,8 @@ impl App {
             run.fight.force_seat(0);
         }
         // (`--boss`: the stage's boss at once; `--tally`: the stage cleared at once, for its STAGE n CLEAR)
-        if std::env::args().any(|a| a == "--boss") {
+        let shortcut = std::env::args().any(|a| a == "--boss");
+        if shortcut {
             run.fight.force_boss();
         }
         // (`--boss-health N`: the boss's health +0x6BC set to N, as a PCSX2 state patched for a side-by-side run)
@@ -5630,6 +5646,11 @@ impl App {
         let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
         for p in 1..more.min(4) {
             self.join_t4_force(p);
+        }
+        // The direct boss shortcut skips the stage script that would already
+        // have stepped the entrance. Start its first move before the first draw.
+        if let Some(run) = self.t4.as_mut().filter(|run| shortcut && run.fight.force.as_ref().is_some_and(|f| f.boss && f.over.is_none())) {
+            run.fight.step_force(&[Pad::default(); 4]);
         }
         Ok(())
     }
@@ -7579,7 +7600,10 @@ impl App {
         // Force's blob shadows, shown when the camera allows
         let mut blobs = Vec::new();
         // ---- the 3D fight (or nothing behind the menus)
-        if let Some(s) = self.scene.as_mut() {
+        // Force's door positions and room visibility need this draw's camera,
+        // especially on the first frame after jumping straight to a boss.
+        let force_stage = self.t4.as_ref().is_some_and(|run| run.fight.force.is_some());
+        if let Some(s) = self.scene.as_mut().filter(|_| !force_stage) {
             s.animate(r);
         }
         // Tekken Bowl: the ball and the pins where they are (gone: folded away under the floor)
@@ -7892,6 +7916,11 @@ impl App {
                 let (e, t, fov) = run.fight.camera();
                 let fov_y = fov.unwrap_or(2.0 * (224.0f32 / 640.4927).atan());
                 let mut cam = Camera::new(e, t, fov_y);
+                // The solo camera can travel through a crowd. Co-op already
+                // lifts the eye and can be only 20 cm from the dojo wall.
+                if run.fight.force.as_ref().is_some_and(|f| f.players.len() == 1) {
+                    cam.clip = Some((0.65, 400.0));
+                }
                 stage_view(&mut cam, scene, run.fight.hips(), false);
                 // ... nor of its people stand before the fighters (its eye may stand among the crowd)
                 let forward = (cam.target - cam.eye).normalize_or_zero();
@@ -8113,6 +8142,10 @@ impl App {
                 (None, Some(run)) => (run.fight.hips().into_iter().enumerate()).filter(|&(k, _)| run.fight.visible(k) || run.fight.force.is_some()).map(|(_, p)| p - s.arena).collect(),
                 _ => vec![],
             };
+            if force_stage {
+                let coop = self.t4.as_ref().and_then(|run| run.fight.force.as_ref()).is_some_and(|f| f.players.len() > 1);
+                s.animate_for_view(r, coop);
+            }
             // (our ghosts look from the feet: `ghosted` lifts them)
             let feet: Vec<_> = s.fighters.iter().map(|h| glam::Vec3::new(h.x, h.y - 1.0, h.z)).collect();
             s.update_ghosts(&feet);
@@ -12384,6 +12417,21 @@ mod tests {
     /// #353, Gun Jack's flight looking up: an extra stage's drum is moved down the screen by tan(pitch) as the
     /// original's screen-space rows (not turned with the camera, which bends and tilts them); an arcade sky goes down
     /// past its `max_y`.
+    #[test]
+    fn force_coop_keeps_the_dojo_wall_at_the_edge_of_the_view() {
+        use glam::{Mat4, Vec3};
+        let wall = kumite_assets::Fade { flags: 0x302, axis: -Vec3::Z, centre: Vec3::new(-7.5, 2.52, 12.48), a: -0.42261824, b: -0.5, near: 32.0, far: 37.0, ..Default::default() };
+        let eye = Vec3::new(-4.89, 2.65, 12.29);
+        let forward = Vec3::new(-2.5, -2.25, -1.84);
+        let amount = |f: kumite_assets::Fade| f.at(eye, forward, Mat4::IDENTITY, &[]).0;
+        assert_eq!(amount(wall), 0.0);
+        let inside = coop_wall_fade(wall, eye, forward);
+        assert_eq!(amount(inside), 1.0);
+        assert_eq!(inside.flags, 0x202);
+        assert_eq!(coop_wall_fade(wall, eye + Vec3::Z, forward), wall);
+        assert_eq!(coop_wall_fade(wall, eye, -forward), wall);
+    }
+
     #[test]
     fn the_backdrops_follow_a_camera_looking_up() {
         use super::{drum_place, sky_row, Camera};

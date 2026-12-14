@@ -56,3 +56,14 @@ The scripted entrance uses a separate check of the 3D distance for the eye
 and look-at point. The larger distance stayed within 1.088 mm over 185 sampled
 frames against a 5 mm limit. These measurements cover the recorded sequences
 only. They do not measure pixel differences or the full combat simulation.
+
+## Local co-op
+
+Co-op uses a separate camera that follows the route and widens as players
+spread out. It slides along walls and rises in tight spaces. Boss entrances
+still use the scripted view. The test `coop_camera_keeps_the_team_in_frame`
+runs four CPU players for 1,800 frames on each of the four stages. At each
+step it projects the hips of every living player into a 4∶3 frame and checks
+that the camera moves less than half a meter between frames. This catches
+abrupt changes of direction near pillars and walls. Players can still briefly
+obscure each other.
