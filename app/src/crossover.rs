@@ -803,6 +803,8 @@ impl Runtime {
         } else if let Some(scene) = scene.as_ref().filter(|s| game.t4.is_none() && !s.ground.is_empty()) {
             place = kumite_game::feet::plant(&game.tekken.bodies[0], &mut pose, place, scene.ground.as_chunks::<3>().0, game.tekken.shown_floor(0));
         }
+        let character = game.t4.as_ref().map_or(&game.tekken.bodies[0].character, |t| &*t.characters[0]);
+        let skin = character.skin_matrices(&pose, place);
         if let Some(arena) = &self.doa_stage {
             if celebrating.is_none() {
                 // A Tag hit reaction also uses an override, but only a
@@ -812,10 +814,18 @@ impl Runtime {
                 cage::frame_duel(&mut cam, r.aspect(), pair, height, partner);
             }
             if game.br3.is_some() && intro.is_none() && celebrating != Some(1) && game.pose_override[1].is_none() {
-                let points = pose.iter().map(|m| place.transform_point3(m.w_axis.truncate()));
-                cage::frame_tekken(&mut cam, points, celebrating == Some(0));
+                if celebrating == Some(0) {
+                    // Costumes can extend well above the head joint, particularly
+                    // Paul's hair. Frame the same mesh we submit to the renderer.
+                    let points =
+                        character.vertices.iter().map(|v| v.joints.iter().zip(v.weights).filter(|(_, w)| *w > 0.).map(|(&j, w)| skin[usize::from(j)].transform_point3(v.pos.into()) * w).sum());
+                    cage::frame_tekken(&mut cam, points, true);
+                } else {
+                    let points = pose.iter().map(|m| place.transform_point3(m.w_axis.truncate()));
+                    cage::frame_tekken(&mut cam, points, false);
+                }
             }
-            arena.camera(&mut cam, pair);
+            arena.camera(&mut cam, pair, celebrating.map_or(mid, |i| pair[i]) + Vec3::Y);
         }
         self.eye = cam.eye;
         if let Some(scene) = scene.as_deref_mut() {
@@ -826,8 +836,7 @@ impl Runtime {
             scene.place_people(r, Vec3::ZERO, None, None);
             scene.animate(r);
         }
-        let character = game.t4.as_ref().map_or(&game.tekken.bodies[0].character, |t| &*t.characters[0]);
-        r.update_bones(&self.ttt, &character.skin_matrices(&pose, place));
+        r.update_bones(&self.ttt, &skin);
         let mut models = vec![];
         if celebrating != Some(1) {
             models.push(&self.ttt);

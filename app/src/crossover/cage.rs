@@ -63,12 +63,12 @@ pub(super) fn frame_duel(cam: &mut Camera, aspect: f32, pair: [Vec3; 2], height:
 /// The Tag root stays close to the ground through some somersaults.
 /// Use the actual joints, also during replay, and allow extra space at
 /// the bottom for the winner banner when the fighter kneels.
-pub(super) fn frame_tekken(cam: &mut Camera, joints: impl Iterator<Item = Vec3>, winner: bool) {
+pub(super) fn frame_tekken(cam: &mut Camera, points: impl Iterator<Item = Vec3>, winner: bool) {
     let view = cam.view();
     let half = (cam.fov_y * 0.5).tan();
     let (upper, lower) = if winner { (0.88, 0.51) } else { (0.66, 0.88) };
     let (mut top, mut bottom) = (0f32, 0f32);
-    for p in joints {
+    for p in points {
         let v = view.transform_point3(p);
         top = top.max(v.y + 0.14 + upper * v.z * half);
         bottom = bottom.max(-v.y + 0.09 + lower * v.z * half);
@@ -78,6 +78,16 @@ pub(super) fn frame_tekken(cam: &mut Camera, joints: impl Iterator<Item = Vec3>,
     let offset = view.row(1).truncate() * (top - upper * extra) + view.row(2).truncate() * (extra / half);
     cam.eye += offset;
     cam.target += offset;
+}
+
+// Some native shots set the target just one metre from the eye. When
+// clearing a slope, pivot about the fighter's depth to preserve framing.
+fn clear_deck(cam: &mut Camera, focus: Vec3, min_y: f32) {
+    if cam.eye.y < min_y {
+        let axis = (cam.target - cam.eye).normalize();
+        cam.target = cam.eye + axis * (focus - cam.eye).dot(axis).max(1.);
+        cam.eye.y = min_y;
+    }
 }
 
 impl Arena {
@@ -145,7 +155,7 @@ impl Arena {
         serde_json::json!({ "spin": f.s38.spin, "rings": f.water.rings.len(), "splashes": f.water.order.len() })
     }
 
-    pub(super) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2]) {
+    pub(super) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2], focus: Vec3) {
         let l = light::stage(&self.lights, &self.fight);
         let mut light = doa2front::fighter_light(&l);
         if self.fight.e2e0 == 38 {
@@ -157,7 +167,7 @@ impl Arena {
         doa2front::set_fog(cam, &self.lights, &self.fight);
         let floor = |p: Vec3| self.ground.height(p.x, p.z);
         if self.storm.is_some() {
-            cam.eye.y = cam.eye.y.max(floor(cam.eye) + 0.35);
+            clear_deck(cam, focus, floor(cam.eye) + 0.35);
         }
         cam.background = Some([0, 0, 0]);
         cam.gamma = true;
@@ -200,6 +210,21 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raised_deck_preserves_the_winner_shot() {
+        let eye = Vec3::new(0., 2.92, -4.);
+        let focus = Vec3::Y * 3.79;
+        let mut cam = Camera::new(eye, eye + (focus - eye).normalize(), 32f32.to_radians());
+        let hair = Vec3::Y * 4.96;
+        let feet = Vec3::Y * 2.79;
+        frame_tekken(&mut cam, [hair, feet].into_iter(), true);
+        clear_deck(&mut cam, focus, 3.25);
+        let vp = cam.projection(16. / 9.) * cam.view();
+        assert!(cam.eye.y >= 3.25);
+        assert!(vp.project_point3(hair).y < 0.9);
+        assert!(vp.project_point3(feet).y > -0.55);
+    }
 
     #[test]
     fn aerial_attack_and_crouched_winner_clear_the_hud() {
