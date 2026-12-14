@@ -11,11 +11,22 @@ impl Match {
         self.start_intro(0);
     }
 
+    // Stage 36 has one flat floor. A custom spawn against a fence is a
+    // fight position, not a safe anchor for a travelling solo motion.
+    pub(super) fn solo_origin(&self) -> Vec3 {
+        let mid = self.spawn[0].midpoint(self.spawn[1]);
+        if self.doa2_cage.is_some() {
+            Vec3::Y * mid.y
+        } else {
+            mid
+        }
+    }
+
     fn start_intro(&mut self, seat: usize) {
         self.phase = Phase::Intro;
         self.phase_frame = 0;
         self.intro_seat = seat;
-        let position = (self.spawn[0] + self.spawn[1]) * 0.5;
+        let position = self.solo_origin();
         self.intro_frames = if let (1, Some(b)) = (seat, &mut self.br3) {
             b.entrance(position, self.screen_right.cross(Vec3::Y))
         } else if let (1, Some(d)) = (seat, &mut self.doa2) {

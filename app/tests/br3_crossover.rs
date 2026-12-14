@@ -124,6 +124,12 @@ fn yoshimitsu_vs_bakuryu() -> Result<()> {
 #[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
 fn bakuryu_in_the_doa2_cage() -> Result<()> {
     let run = |args: &[&str]| capture("cage", "br3:bakuryu", args);
+    let entrance = run(&["--frames", "120", "--p2", "p+k,n*50"])?;
+    assert_eq!(entrance["phase"], "Intro");
+    assert_eq!(entrance["motions"][1], "br3_240");
+    assert_eq!(entrance["br3"]["motion_frame"], 30);
+    assert_eq!(entrance["preparation_frames"], 0);
+    assert_eq!(entrance["br3"]["energy"], 7680);
     let hit = run(&["--no-intros", "--frames", "186", "--p1", "f*90", "--p2", "p+k,n*9,l*10,k,n*30"])?;
     assert_eq!(hit["stage"], "DOA2 Stage 36");
     assert_eq!(hit["motions"][1], "br3_beast_160");
@@ -135,6 +141,8 @@ fn bakuryu_in_the_doa2_cage() -> Result<()> {
     let duel = run(&["--ai", "1,2", "--rounds", "1", "--frames", "5350"])?;
     assert_eq!(duel["phase"], "Over");
     assert_eq!(duel["ring_outs"], serde_json::json!([0, 0]));
+    assert_eq!(duel["motions"][1], "br3_242");
+    assert_eq!(duel["br3"]["motion_frame"], 301);
     assert_eq!(duel["br3"]["native_cpu"], true);
     assert!(duel["cpu_decisions"][0]["tag_inputs"].as_u64().is_some_and(|n| n > 0));
     assert!(duel["cpu_decisions"][1]["guards"].as_u64().is_some_and(|n| n > 0));

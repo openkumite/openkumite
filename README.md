@@ -461,7 +461,12 @@ and U, I, O and P for Tekken buttons 1 through 4.
 
 To record a 360p exhibition, replace `--ai 1` in the example with
 `--ai 1,2 --rounds 1 --frames 5700 --size 640x360 --video fight.mp4`.
-The recording ends after the winner shot and includes the slow-motion replay.
+The recording includes both entrances, the slow-motion replay and the winner’s full pose.
+For Paul against Yugo on the same stage, use `--player ttt:paul --opponent br3:yugo`.
+
+All 14 BR3 fighters use entrance and victory animations from the converted disc.
+Round wins and match wins use different poses. When Yugo wins the match in Beast form,
+he returns to human form during his spin. Use `--no-intros` to skip the entrances.
 
 Bakuryu starts ready to transform. The lower-right gauge shows the **second** charge in
 yellow, so an empty strip with **BEAST CHANGE!!** is ready. Watch for the animated Beast

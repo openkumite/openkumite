@@ -518,6 +518,19 @@ impl Runtime {
         if g.phase == CrossPhase::Replay {
             return;
         }
+        if matches!(g.phase, CrossPhase::Intro | CrossPhase::Result) {
+            if let (Some(b), Some(sounds)) = (g.br3.as_ref().filter(|b| b.presenting()), self.br3.as_ref().and_then(|body| body.sounds.as_ref())) {
+                if let Some(line) = b.voice().and_then(|entry| sounds.voices.get(&entry)).filter(|line| !line.is_empty()) {
+                    audio.pcm(line);
+                    self.voice_count[1] += 1;
+                    self.sound_count += 1;
+                }
+                if b.change_frame() == Some(0) {
+                    audio.pcm(&sounds.release);
+                    self.sound_count += 1;
+                }
+            }
+        }
         if phase == CrossPhase::Fight && g.phase == CrossPhase::Fight {
             if let (Some(previous), Some(b), Some(sounds)) = (gauge, &g.br3, self.br3.as_ref().and_then(|body| body.sounds.as_ref())) {
                 use kumite_game::crossover::br3::{FULL, READY};
@@ -716,7 +729,7 @@ impl Runtime {
                 let u = (game.phase_frame as f32 / 90.).clamp(0., 1.);
                 let t = u * u * (3. - 2. * u);
                 let (x, z) = (1.18 - t).sin_cos();
-                let base = game.spawn[0].midpoint(game.spawn[1]);
+                let base = Vec3::Y * game.spawn[0].y;
                 cam.target = base + Vec3::Y * (0.96 + 0.56 * (1. - u * 3.).max(0.));
                 cam.eye = cam.target + Vec3::new(x, 0., z) * (5.5 - 2.15 * t) + Vec3::Y * 0.18;
             } else if winner == 0 {
@@ -731,19 +744,15 @@ impl Runtime {
                 cam.eye = eye;
                 cam.target = target;
                 cam.fov_y = fov;
-            } else if game.br3.is_some() || game.doa2.is_some() {
+            } else if let (Some(f), Some(body)) = (&game.br3, &self.br3) {
+                body.shots.frame(&mut cam, f, pair[1], game.views[1].forward, r.aspect());
+            } else if game.doa2.is_some() {
                 // a DOA2 entrance: a front view of the fighter as her motion turns her (the game's own camera is not
                 // crossed), head to feet
                 let at = pair[1] + Vec3::Y * 0.9;
                 let front = self.doa2.as_ref().zip(game.doa2.as_ref()).and_then(|(b, x)| b.facing(x)).unwrap_or(game.views[1].forward);
                 cam.eye = at + front * 3.3 + Vec3::Y * 0.2 + front.cross(Vec3::Y) * 0.5;
                 cam.target = at;
-                if intro.is_none() && game.br3.is_some() {
-                    // Keep the winner above the banner and move in gently.
-                    let t = (game.phase_frame as f32 / 180.).min(1.);
-                    cam.target.y -= 0.30;
-                    cam.eye = cam.target + front * (4.40 - 0.35 * t) + Vec3::Y * 0.32 + front.cross(Vec3::Y) * 0.45;
-                }
             } else {
                 let f = &game.virtua.f[0];
                 if let Some((eye, target, roll, fov)) = game.setup.info(0, &f.mot.name).and_then(|m| {
@@ -849,7 +858,7 @@ impl Runtime {
                 }
             }
         }
-        if paired.is_none() && matches!(game.phase, CrossPhase::Fight | CrossPhase::Ko | CrossPhase::Replay) {
+        if paired.is_none() && (matches!(game.phase, CrossPhase::Fight | CrossPhase::Ko | CrossPhase::Replay) || game.result_focus() == Some(1)) {
             if let (Some(body), Some(f)) = (&self.br3, &game.br3) {
                 body.change.draw(f, game.views[1].position, &mut cam, &mut sheets);
             }
@@ -877,7 +886,7 @@ impl Runtime {
         let mut report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":decisions,"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),if let Some(b)=&g.br3 {format!("br3_{}{:03}",if b.beast(){"beast_"}else{""},b.motion())} else {g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))}]});
         if let Some(b) = &g.br3 {
             report["br3"] = serde_json::json!({
-                "native_cpu": self.br3_cpu.is_some(), "energy": b.energy(), "ready": b.can_transform(),
+                "native_cpu": self.br3_cpu.is_some(), "motion_frame": b.motion_frame(), "energy": b.energy(), "ready": b.can_transform(),
                 "beast": b.beast(), "hyper": b.hyper(), "spent": b.spent()
             });
         }

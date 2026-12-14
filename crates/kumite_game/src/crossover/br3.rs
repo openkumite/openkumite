@@ -1,9 +1,11 @@
 //! BR3 exhibition rules. Use the converted 60 Hz poses for both rendering and collision.
 //! The crossover owns the clock, contact resolution, arena and health scale.
+mod presentation;
 use super::{Buttons, Contact, Phase, Result, Vec3, View};
 use anyhow::ensure;
 use glam::Mat4;
 use kumite_sim::crossover::{Attack, Level, Sweep};
+use presentation::Presentation;
 use std::collections::BTreeMap;
 
 /// Slots in the BR3 skeleton are stable across costumes. The glTF joint indices are not.
@@ -113,6 +115,7 @@ pub struct Bone {
 }
 
 pub struct Fighter {
+    presentation: Presentation,
     bones: [Vec<Bone>; 2],
     forms: [BTreeMap<u16, Clip>; 2],
     pub(super) state: State,
@@ -120,16 +123,17 @@ pub struct Fighter {
 
 impl Fighter {
     /// The app supplies poses so the simulation has no graphics or Beast runtime dependency.
-    pub fn load(bones: [Vec<Bone>; 2], mut sample: impl FnMut(bool, u16) -> Result<Vec<Pose>>) -> Result<Self> {
+    pub fn load(code: &str, bones: [Vec<Bone>; 2], mut sample: impl FnMut(bool, u16) -> Result<Vec<Pose>>) -> Result<Self> {
+        let presentation = Presentation::new(code)?;
         let mut forms = [BTreeMap::new(), BTreeMap::new()];
         for (i, form) in forms.iter_mut().enumerate() {
-            for id in [0, 1, 2, 16, 26, 28, 32, 36, 40, 64, 65, 108, 110, 144, 146, 147, 160, 162, 163, 432] {
+            for id in [0, 1, 2, 16, 26, 28, 32, 36, 40, 64, 65, 108, 110, 144, 146, 147, 160, 162, 163].into_iter().chain(presentation.clips(i == 1)) {
                 let poses = sample(i == 1, id)?;
                 ensure!(!poses.is_empty(), "BR3 motion {id} has no frames");
                 form.insert(id, Clip { strike: Strike::measure(id, &poses), poses });
             }
         }
-        let mut fighter = Self { bones, forms, state: State::default() };
+        let mut fighter = Self { presentation, bones, forms, state: State::default() };
         fighter.reset(Vec3::ZERO, Vec3::NEG_X);
         Ok(fighter)
     }
@@ -165,7 +169,10 @@ impl Fighter {
 
     fn place(&self, pose: &Pose) -> Mat4 {
         let f = self.state.forward;
-        let root = pose.slots[1].with_y(0.);
+        // Combat supplies world movement. Entrances and victories travel
+        // from the first hip sample, including flips, turns and landings.
+        let origin = if self.presenting() { &self.clip().poses[0] } else { pose };
+        let root = origin.slots[1].with_y(0.);
         Mat4::from_translation(self.state.position) * Mat4::from_rotation_y(f.x.atan2(f.z)) * Mat4::from_translation(-root)
     }
 
@@ -455,10 +462,21 @@ impl Fighter {
         v
     }
 
+    fn is_scene(id: u16) -> bool {
+        matches!(id, 240..=245 | 252 | 253)
+    }
+
+    pub fn presenting(&self) -> bool {
+        Self::is_scene(self.state.motion)
+    }
+
     fn start(&mut self, id: u16, lock: u32) {
         let s = &mut self.state;
-        s.transition =
-            (s.motion != id && id != 432 && s.motion != 432).then_some(Transition { motion: s.motion, frame: s.frame, ticks: if matches!(id, 32 | 36 | 40 | 64 | 65 | 108) { 3 } else { 5 } });
+        s.transition = (s.motion != id && !Self::is_scene(id) && !Self::is_scene(s.motion)).then_some(Transition {
+            motion: s.motion,
+            frame: s.frame,
+            ticks: if matches!(id, 32 | 36 | 40 | 64 | 65 | 108) { 3 } else { 5 },
+        });
         self.state.motion = id;
         self.state.frame = 0;
         self.state.lock = lock;
@@ -477,14 +495,11 @@ impl Fighter {
 
     pub(super) fn pose_step(&mut self) {
         self.state.previous = self.joints();
-        self.advance_pose(true);
-    }
-
-    pub(super) fn entrance(&mut self, position: Vec3, forward: Vec3) -> u32 {
-        self.state.position = position;
-        self.state.forward = forward;
-        self.start(432, 0);
-        self.clip().poses.len() as u32
+        if self.presenting() {
+            self.scene_step();
+        } else {
+            self.advance_pose(true);
+        }
     }
 
     pub(super) fn stance(&mut self) {
@@ -621,7 +636,7 @@ mod tests {
 
     // Two mirrored synthetic skeletons, with extension on frame 7. No converted data in the test.
     fn fighter() -> Fighter {
-        Fighter::load([vec![], vec![]], |beast, _| {
+        Fighter::load("YUG", [vec![], vec![]], |beast, _| {
             Ok((0..18)
                 .map(|i| {
                     let mut slots = [Vec3::Y; 21];
@@ -639,9 +654,77 @@ mod tests {
         View { position, forward: Vec3::X, health: 10000, hurt: vec![Sweep { from: p, to: p, radius: 0.2 }], ..Default::default() }
     }
 
+    fn performer(code: &str) -> Fighter {
+        Fighter::load(code, [vec![], vec![]], |_, _| Ok((0..160).map(|i| Pose { slots: [Vec3::new(0., 1., i as f32 / 100.); 21], skin: vec![] }).collect())).unwrap()
+    }
+
+    #[test]
+    fn entrance_travels_from_the_first_sample_and_holds_the_landing() {
+        let mut b = performer("BUS");
+        let floor = Vec3::new(3., 1.07, -2.);
+        assert_eq!(b.entrance(floor, Vec3::X), 160);
+        assert_eq!(b.motion(), 241);
+        for _ in 0..170 {
+            b.pose_step();
+        }
+        assert!(b.joints()[1].abs_diff_eq(floor + Vec3::Y + Vec3::X * 1.59, 0.0001));
+        b.reset(floor, floor + Vec3::X);
+        b.pose_step();
+        assert!(!b.presenting());
+        assert_eq!(b.joints()[1], floor + Vec3::Y);
+    }
+
+    #[test]
+    fn yugo_continues_the_winning_spin_on_the_human_rig_at_tick_46() {
+        let mut b = performer("YUG");
+        b.entrance(Vec3::ZERO, Vec3::Z);
+        assert_eq!(b.voice(), Some(23));
+        b.reset(Vec3::ZERO, Vec3::Z);
+        b.state.beast = true;
+        b.state.change = Some(10);
+        b.victory(Vec3::ZERO, Vec3::Z, true);
+        for t in 0..160 {
+            assert_eq!(b.motion(), 245);
+            assert_eq!(b.motion_frame(), t);
+            assert_eq!(b.shown_beast(), t < 46);
+            assert_eq!(b.change_frame() == Some(0), t == 46);
+            assert_eq!(b.voice(), (t == 137).then_some(15));
+            assert_eq!(b.energy(), READY);
+            assert!(!b.changing());
+            assert!((b.joints()[1].z - t as f32 / 100.).abs() < 0.0001);
+            b.pose_step();
+        }
+    }
+
+    #[test]
+    fn every_round_pose_preserves_form_and_charge_for_the_next_round() {
+        for code in ["ALI", "BAK", "BUS", "GAD", "JEN", "LON", "MAR", "RON", "SHU", "STU", "ULI", "YUG", "MBA", "URA"] {
+            let mut b = performer(code);
+            for beast in [false, true] {
+                b.state.beast = beast;
+                b.state.gauge = 4567;
+                b.victory(Vec3::ZERO, Vec3::Z, false);
+                assert_eq!(b.motion(), if beast { 253 } else { 252 });
+                for _ in 0..160 {
+                    b.pose_step();
+                }
+                b.next_round(Vec3::ZERO, Vec3::Z);
+                assert_eq!(b.beast(), beast);
+                assert_eq!(b.energy(), 4567);
+                assert_eq!(b.motion(), 0);
+                b.victory(Vec3::ZERO, Vec3::Z, true);
+                assert!(if beast { matches!(b.motion(), 244 | 245) } else { matches!(b.motion(), 242 | 243) });
+                for _ in 0..160 {
+                    b.pose_step();
+                }
+                assert_eq!(b.beast(), beast && matches!(code, "BAK" | "BUS" | "LON" | "MAR" | "STU" | "MBA" | "URA"));
+            }
+        }
+    }
+
     #[test]
     fn crouch_blends_visually_and_restores_the_same_replay_sample() {
-        let mut b = Fighter::load([vec![Bone::default()], vec![Bone::default()]], |_, id| {
+        let mut b = Fighter::load("YUG", [vec![Bone::default()], vec![Bone::default()]], |_, id| {
             let h = if id == 16 { 0.5 } else { 1.0 };
             Ok((0..16).map(|_| Pose { slots: [Vec3::Y * h; 21], skin: vec![Mat4::from_translation(Vec3::Y * h)] }).collect())
         })
@@ -707,7 +790,7 @@ mod tests {
 
     #[test]
     fn coverage_follows_the_whole_arm_without_extending_past_the_hand() {
-        let b = Fighter::load([vec![], vec![]], |_, _| {
+        let b = Fighter::load("YUG", [vec![], vec![]], |_, _| {
             let mut slots = [Vec3::Y; 21];
             slots[13].z = 0.3;
             slots[14].z = 0.6;

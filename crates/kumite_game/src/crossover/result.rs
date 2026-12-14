@@ -110,9 +110,9 @@ impl Match {
         self.result_camera = None;
         self.loser_camera = None;
         let Some(w) = self.winner else { return };
+        let origin = self.solo_origin();
         let frames = if let (1, Some(b)) = (w, &mut self.br3) {
-            b.stance();
-            180
+            b.victory(origin, self.screen_right.cross(Vec3::Y), self.wins[1] >= self.rounds)
         } else if let (1, Some(d)) = (w, &mut self.doa2) {
             d.victory(self.wins[1] as usize).clamp(180, 600)
         } else if w == 1 {
@@ -130,7 +130,12 @@ impl Match {
         } else if let Some(r) = &self.tekken.rounds {
             let pick = self.wins.iter().sum::<u32>() as usize % 4;
             let alias = r.win_pose(pick, self.tekken.bodies[0].model_record, self.frame);
-            self.tekken.fight.fighters[0].play_alias(alias);
+            // Tag sets the solo winner's heading from the stage light before
+            // starting the camera, independent of the defeated opponent.
+            self.tekken.pose_places(0, false, [alias; 2]);
+            if self.doa2_cage.is_some() {
+                self.tekken.fight.fighters[0].position = origin.with_y(0.) * crate::UNITS;
+            }
             let cam = EndCam::winner(self.tekken.camera.data(), &self.tekken.subject(0), self.wins[0] % 2 == 1, 0, &mut |_| 0);
             self.tekken.camera_mode = crate::CameraMode::End { cam, who: 0 };
             self.tekken.step_camera_only();
@@ -206,6 +211,10 @@ impl Match {
         }
         if self.timeout_loser_frames > 0 && self.phase_frame == self.timeout_loser_frames {
             self.start_winner_pose();
+            // The incoming BR3 clip and its sound cues start at tick zero.
+            if self.winner == Some(1) && self.br3.is_some() {
+                return;
+            }
         }
         if let Some(focus) = self.result_focus() {
             self.step_result_pose(focus);

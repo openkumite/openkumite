@@ -87,7 +87,8 @@ posture and form through the BR3 runtime. The adapter translates the script’s
 relative directions and buttons to the available moves. A long-range attack can
 become an approach when the matching lunge is unavailable. The CPU waits during
 the cut-in. Scripted inputs take priority. The JSON report includes `br3.energy`,
-`br3.ready`, `br3.beast`, `br3.hyper`, `br3.spent` and `br3.native_cpu`.
+`br3.ready`, `br3.beast`, `br3.hyper`, `br3.spent`, `br3.native_cpu` and the current
+animation tick in `br3.motion_frame`.
 
 Against a BR3 guest, Tekken Tag keeps its crossover opening tactics and uses
 `gamedata/ai.json` to choose follow-up inputs during attacks. Its CPU sees the
@@ -102,9 +103,26 @@ includes late spinning kicks and punches that lead with the elbow. Body and atta
 follow the same blended joints you see as the fighter crouches, stands or starts a strike.
 The slow-motion replay plays contact effects at half speed and hides the final health bars and clock.
 Crossover sets damage and stun. Beast strikes retain their 25% damage bonus. Tekken can throw a BR3 opponent and the pose
-uses that fighter's own skeleton. BR3 throws, full command strings, character voice scripts
+uses that fighter's own skeleton. BR3 throws, full command strings, in-fight voice scripts
 and Beast Drives remain outside this mode. Launch Bloody Roar 3 from the main menu for its
 original game rules.
+
+## Paul against Yugo
+
+Record a one-round CPU exhibition with both entrances and the victory after the replay.
+
+```sh
+openkumite --assets ROOT --mode crossover --player ttt:paul --opponent br3:yugo \
+  --stage doa2:stage36 --ai 1,2 --rounds 1 --size 640x360 --frames 5700 --video fight.mp4
+```
+
+The BR3 guest plays one set of entrance, round-win and match-win sequences per fighter.
+Each uses the converted animation and the character’s sound bank at the ticks traced in
+BR3. The crossover camera tracks the moving model and leaves room for the winner banner.
+For example, Bakuryu flips on entry. Yugo’s Beast match victory switches to his human
+model at tick 46 and continues the spin. A round win keeps the current form and energy
+until the next round’s usual reset. Use `--rounds 2` for first to two and increase the
+recording limit to cover the extra rounds.
 
 ## Paul against Akira
 
@@ -451,8 +469,8 @@ Time-up results skip the KO replay. A decisive time-up shows the losing fighter'
 
 When `--ai` is enabled for a seat, its `--p1`/`--p2` script is a finite input prefix; AI resumes after it ends. Without AI, scripts keep their final input held. This permits repeatable native-command openings followed by autonomous exhibitions.
 
-Before the first round, each fighter plays its native entrance alone, with its
-source game's moving camera and voice cues. The VF4 director uses the three
+Before the first round, each fighter plays its entrance alone.
+BR3 and DOA2 use crossover cameras for these shots. The VF4 director uses the three
 motion/camera alternatives exported from `SLUS_206.16` at `0x5703a0`; T4 uses its
 converted `intro` move chains and camera tracks, and TTT its round-start alias
 and team camera. The round clock, input scripts and exhibition AI wait for the
