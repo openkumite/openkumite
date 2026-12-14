@@ -1492,12 +1492,28 @@ mod window {
     struct FightPads {
         held: [Buttons; 2],
         taps: [Buttons; 2],
+        // Keep the physical buttons separate. A fresh Triangle can punch
+        // even if Cross is still held from character selection.
+        menu_held: [Vec<B>; 2],
     }
 
     impl FightPads {
+        fn start_fight(&mut self) {
+            self.held = Default::default();
+            self.taps = Default::default();
+        }
+
         fn update(&mut self, side: usize, d: kumite_sim::input::Pad, held: &[B], playing: bool, presses: &mut Vec<(usize, B)>) {
             let old = self.held[side];
-            let now = Buttons { left: d.left, right: d.right, up: d.up, down: d.down, ..vf4_buttons(|b| held.contains(&b)) };
+            let blocked = &mut self.menu_held[side];
+            if playing {
+                // Native input can deliver release and re-press in one poll.
+                blocked.retain(|&b| held.contains(&b) && !presses.contains(&(side, b)));
+            } else {
+                blocked.clear();
+                blocked.extend_from_slice(held);
+            }
+            let now = Buttons { left: d.left, right: d.right, up: d.up, down: d.down, ..vf4_buttons(|b| held.contains(&b) && !blocked.contains(&b)) };
             self.held[side] = now;
             if playing {
                 let tap = |b| presses.contains(&(side, b));
@@ -1834,7 +1850,7 @@ mod window {
             }
             self.scene = Some(scene);
             self.versus = self.fight_args.iter().any(|a| a == "--vs");
-            self.pads = Default::default();
+            self.pads.start_fight();
             self.held.clear();
             self.menu_active = false;
             (self.clock, self.steps) = (web_time::Instant::now(), 0);
@@ -2687,6 +2703,31 @@ mod window {
             assert_eq!(pads.take(keys, true), [keys[0], Buttons { g: true, right: true, ..Default::default() }]);
             pads.update(1, Default::default(), &[], true, &mut vec![]);
             assert_eq!(pads.take(keys, true), keys);
+        }
+
+        #[test]
+        fn selecting_a_character_does_not_complete_the_first_punch_exercise() {
+            let mut pads = FightPads::default();
+            let keys = [Buttons::default(); 2];
+            for side in 0..2 {
+                pads.update(side, Default::default(), &[B::South], false, &mut vec![(side, B::South)]);
+            }
+            pads.start_fight();
+            for side in 0..2 {
+                pads.update(side, Default::default(), &[B::South], true, &mut vec![]);
+            }
+            assert_eq!(pads.take(keys, true), keys);
+            // A different physical punch should work immediately, as should
+            // the same button after release (even within one native poll).
+            pads.update(0, Default::default(), &[B::South, B::North], true, &mut vec![(0, B::North)]);
+            pads.update(1, Default::default(), &[B::South], true, &mut vec![(1, B::South)]);
+            assert_eq!(pads.take(keys, true), [Buttons { p: true, ..Default::default() }; 2]);
+            pads.update(0, Default::default(), &[B::South], true, &mut vec![]);
+            pads.update(1, Default::default(), &[], true, &mut vec![]);
+            assert_eq!(pads.take(keys, true), keys);
+            pads.update(0, Default::default(), &[], true, &mut vec![]);
+            pads.update(0, Default::default(), &[B::South], true, &mut vec![(0, B::South)]);
+            assert!(pads.take(keys, false)[0].p);
         }
 
         #[test]

@@ -43,6 +43,8 @@ captures. The older entries below describe earlier builds.
   to confirm and Triangle/Square to cancel (`0x2591c8` and `0x259654`).
   The selector accepts attack and guard buttons (`0x23d1f4`). The
   [control table](../README.md#assets) lists PlayStation and Xbox equivalents.
+  A held confirm button no longer counts as the first punch in Command
+  Training. A fresh press of a different button still works immediately.
 - **Versus.** The selector starts at 5,940 ticks (`0x23d804`). Either profile
   menu pauses the shared timer. Each controller manages its own choice,
   including separate records when both players choose Dural. The unlocked
@@ -85,7 +87,7 @@ cargo test --release -p openkumite --lib vf4
 cargo run --release -p kumite_vf4 --example command_audit -- "$OK_VF4_ASSETS" /tmp/vf4-audit.json
 ```
 
-The pack-backed run passed 216 VF4 tests and 16 frontend tests. All 1,850
+The pack-backed run passed 216 VF4 tests and 17 frontend tests. All 1,850
 demonstrations triggered their expected move IDs. Recognition alone cannot
 verify each hit, timing window or animation. The checked-in fixtures in
 `crates/kumite_vf4/tests/` cover specific original sequences.
