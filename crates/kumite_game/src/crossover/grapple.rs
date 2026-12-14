@@ -118,6 +118,27 @@ impl Match {
                 self.refresh();
             }
         }
+        // A throw bypasses normal separation and ground sampling. Follow
+        // the deck after any wall correction, retaining the lift animation.
+        if let Some(g) = &self.doa2_ground {
+            let floor = self.views.each_ref().map(|v| g.height(v.position.x, v.position.z));
+            if attacker == 0 {
+                if let Some(t) = &mut self.t4 {
+                    t.crossover_set_floor(floor[0]);
+                } else {
+                    for (f, y) in self.tekken.fight.fighters.iter_mut().zip(floor) {
+                        f.floor = y * crate::UNITS;
+                    }
+                }
+            } else if let Some(d) = &mut self.doa2 {
+                d.pair_shift(Vec3::Y * (floor[1] - d.ground().height(0., 0.)));
+                d.set_floor(floor[1]);
+            } else {
+                self.virtua.crossover_pair_shift(Vec3::Y * (floor[1] - self.setup.stage.floor_y));
+                self.setup.stage.floor_y = floor[1];
+            }
+            self.refresh();
+        }
         if self.vf4_walls && !self.enclosed && self.phase == Phase::Fight {
             if let Some(loser) = (0..2).find(|&i| self.setup.stage.crossover_ringout(&self.views[i].hurt)) {
                 self.grapple_pose();

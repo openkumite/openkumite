@@ -195,7 +195,7 @@ impl Fighter {
         joints
     }
 
-    fn bones(&self) -> &[Bone] {
+    pub(super) fn bones(&self) -> &[Bone] {
         &self.bones[usize::from(self.shown_beast())]
     }
 

@@ -432,7 +432,7 @@ Each game uses its own collision rules and move data.
 Play offline on desktop with a Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,
 Dead or Alive 2 or Bloody Roar 3 opponent.
 
-**Play as Bakuryu against CPU Yoshimitsu in the octagonal cage on DOA2 Stage 36.**
+**Play as Bakuryu against CPU Yoshimitsu on the DOA2 night rig.**
 Use [Game data](#assets) to convert Tekken Tag Tournament, Virtua Fighter 4 Evolution,
 Dead or Alive 2 Hardcore and Bloody Roar 3 into the same asset folder. Crossover requires the VF4 pack
 even on other games' stages. The HUD and announcer use Tekken 3 data from the Tag pack's extras or a separate
@@ -442,8 +442,12 @@ the repository root.
 ```sh
 cargo run --release --bin openkumite -- \
   --assets "/path/to/assets" --mode crossover \
-  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage36 --ai 1
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage44 --ai 1
 ```
+
+Stage 44 has spinning machinery, lightning and a shallow pool that ripples and splashes as fighters move.
+The deck slopes up to a 54-panel railing. Use `--stage doa2:stage38` to fight there at sunset
+or `--stage doa2:stage36` for the octagonal cage. BR3 matches default to the night rig when available.
 
 | Bakuryu (player 2) | Keyboard |
 |---|---|

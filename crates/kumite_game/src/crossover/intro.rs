@@ -11,12 +11,12 @@ impl Match {
         self.start_intro(0);
     }
 
-    // Stage 36 has one flat floor. A custom spawn against a fence is a
-    // fight position, not a safe anchor for a travelling solo motion.
-    pub(super) fn solo_origin(&self) -> Vec3 {
+    // Anchor travelling solo motions at the centre of enclosed DOA2
+    // arenas, clear of custom spawns on sloped decking or against a fence.
+    pub fn solo_origin(&self) -> Vec3 {
         let mid = self.spawn[0].midpoint(self.spawn[1]);
         if self.doa2_cage.is_some() {
-            Vec3::Y * mid.y
+            Vec3::Y * self.doa2_ground.as_ref().map_or(mid.y, |g| g.height(0., 0.))
         } else {
             mid
         }
@@ -39,6 +39,7 @@ impl Match {
         } else {
             let f = &mut self.tekken.fight.fighters[0];
             f.position = position.with_y(0.0) * crate::UNITS;
+            f.floor = position.y * crate::UNITS;
             let alias = f.moveset.fixed.round_start[0];
             f.play_alias(alias);
             // Starting a move normally turns toward the fight opponent. The

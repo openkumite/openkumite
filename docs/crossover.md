@@ -26,17 +26,26 @@ VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refr
 
 Convert your BR3 disc through **Game data** in OpenKumite. The US and European editions use the same
 pack directory. Keep the DOA2 Hardcore, TTT, VF4 and HUD data in the same asset root.
-This example gives the CPU Yoshimitsu and puts you on the right as Bakuryu in the DOA2 cage.
-Stage 36 uses the converted floor, all eight wall segments, animated gate, lights and music.
-The camera allows room for both forms of the BR3 fighter and follows the throw partner through lifts and landings.
-The walls contain movement, knockback and throws. They stay intact for the entire match.
-Stage 36 is the only DOA2 arena available in crossover. With a BR3 opponent, omitting
-`--stage` selects it when installed and falls back to `ttt:yoshimitsu-a` otherwise.
+You control Bakuryu on the right. The CPU controls Yoshimitsu. Choose a DOA2 arena with `--stage`.
+
+| Stage | Arena | What changes during the fight |
+|---|---|---|
+| `doa2:stage44` | Night rig | Machinery turns around the deck and lightning illuminates the fighters. |
+| `doa2:stage38` | Sunset rig | The same machinery and storm run under a warm sky. |
+| `doa2:stage36` | Octagonal cage | The gate closes and fence panels move out of the camera’s way. |
+
+The rigs use the converted height grid and 54 wall segments. The deck rises from a shallow pool to the railing.
+Feet leave ripples and limbs breaking the surface throw up spray. The water follows the displayed pose through
+transformations, throws and replays. It has no damage effect. All three arenas keep their walls intact and
+contain knockback and throws. The camera follows the throw partner through lifts and landings.
+
+With a BR3 opponent, omitting `--stage` selects the night rig if the pack includes its storm data,
+then the cage if available, then `ttt:yoshimitsu-a`.
 
 ```sh
 cargo run --release -p openkumite -- \
   --assets ROOT --mode crossover \
-  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage36 --ai 1
+  --player ttt:yoshimitsu --opponent br3:bakuryu --stage doa2:stage44 --ai 1
 ```
 
 | Bakuryu on player 2 | Keyboard |
@@ -113,7 +122,7 @@ Record a one-round CPU exhibition with both entrances and the victory after the 
 
 ```sh
 openkumite --assets ROOT --mode crossover --player ttt:paul --opponent br3:yugo \
-  --stage doa2:stage36 --ai 1,2 --rounds 1 --size 640x360 --frames 5700 --video fight.mp4
+  --stage doa2:stage44 --ai 1,2 --rounds 1 --size 640x360 --frames 5700 --video fight.mp4
 ```
 
 The BR3 guest plays one set of entrance, round-win and match-win sequences per fighter.
@@ -189,7 +198,7 @@ Escape exits. Losing window focus pauses and releases held keys.
 The route is CLI-only and offline. It does not change the selected main game or
 write progression records. The first seat takes TTT or T4 and the second takes VF4, DOA2 or BR3.
 Use `ttt:NAME[:COSTUME]` for Tag, `t4:NAME` for the first T4 costume and `vf4:CODE` for VF4.
-Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, `doa2:stage36` or `vf4:NAME/CODE`.
+Arena names or IDs use `t4:NAME`, `t4:ID`, `ttt:NAME/ID`, `doa2:stage36`, `doa2:stage38`, `doa2:stage44` or `vf4:NAME/CODE`.
 
 ```
 openkumite --assets ROOT --mode crossover --player ttt:jin \
@@ -318,12 +327,12 @@ normalizes damage against each game's full health, applies high/mid/low guard
 rules and counter damage (a lying fighter is reached only by VF4's down attacks and by
 the Tekken blows whose own hit mask has the lying bit 4, as T4's 0x1A5C08 and TTT's
 0x800442A4 test it: most lows and many mids), and owns the clock, score, body separation and T4 wall
-and floor constraints, VF4 collision planes or the DOA2 cage walls. The match
+and floor constraints, VF4 collision planes or the DOA2 arena walls. The match
 uses native body push spheres to separate overlapping poses, in addition to a
 minimum root distance. Attacking VF4 spheres are excluded from body push, and
 standing fighters give space to a grounded fighter getting up. The camera
 tracks the fighters together and removes foreground scenery from their sightlines
-on enclosed stages. T4 arenas and the DOA2 cage have no ring-outs.
+on enclosed stages. T4 arenas and the three DOA2 arenas have no ring-outs.
 
 Reaction selection across the two games is experimental: an external hit maps to
 a native reaction family. Tekken reactions use their native pushback curves, turned off straight away
@@ -457,7 +466,7 @@ Scripted pads override the AI for that seat. P1 accepts the existing Tekken
 `--p1` syntax. P2 accepts `--p2 'n*60,p,n*29,k,n*90'`: `l/r/u/d/g/p/k`, `+`
 for simultaneous buttons, and `*N` to repeat. The final scripted pad remains held;
 end with `n` to release it. `--positions x1,z1,x2,z2` overrides spawns in metres
-and rejects positions outside the T4 walk grid, VF4 walls or DOA2 cage.
+and rejects positions outside the T4 walk grid, VF4 walls or DOA2 boundary.
 
 The owned-pack integration test is opt-in:
 

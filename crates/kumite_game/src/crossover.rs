@@ -96,6 +96,7 @@ pub struct Match {
     pub floor: Option<Arc<Floor>>,
     pub walls: Option<Arc<Walls>>,
     pub doa2_cage: Option<kumite_doa2::ground::Cage>,
+    pub doa2_ground: Option<Arc<kumite_doa2::ground::Ground>>,
     pub vf4_walls: bool,
     enclosed: bool,
     /// Loser of a ring-out, independent of remaining health.
@@ -187,6 +188,7 @@ impl Match {
             floor: None,
             walls: None,
             doa2_cage: None,
+            doa2_ground: None,
             vf4_walls,
             enclosed,
             ring_out: None,
@@ -400,9 +402,16 @@ impl Match {
             }
             let old = if k == 0 { self.tekken_position() } else { self.other_position() };
             self.shift(k, now[k] - old);
-            let floor = self.floor.as_ref().map_or(self.spawn[k].y, |f| f.under(now[k] * 1000.0, self.spawn[k].y * 1000.0) / 1000.0);
+            let floor = if let Some(ground) = &self.doa2_ground {
+                ground.height(now[k].x, now[k].z)
+            } else {
+                self.floor.as_ref().map_or(self.spawn[k].y, |f| f.under(now[k] * 1000.0, self.spawn[k].y * 1000.0) / 1000.0)
+            };
             if k == 0 {
                 self.tekken.fight.fighters[0].floor = floor * 1000.0;
+                if let (Some(_), Some(t)) = (&self.doa2_ground, &mut self.t4) {
+                    t.crossover_set_floor(floor);
+                }
             } else if let Some(b) = &mut self.br3 {
                 b.state.position.y = floor;
             } else if let Some(d) = &mut self.doa2 {

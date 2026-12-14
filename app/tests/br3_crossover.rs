@@ -122,8 +122,29 @@ fn yoshimitsu_vs_bakuryu() -> Result<()> {
 
 #[test]
 #[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn storm_rigs_follow_the_deck_and_splash_on_contact() -> Result<()> {
+    let wade = capture("water", "br3:yugo", &["--no-intros", "--size", "640x360", "--frames", "159", "--p1", "f*90", "--p2", "p+k,n*9,l*10,k,n*30"])?;
+    assert_eq!(wade["stage"], "DOA2 Stage 44");
+    assert_eq!(wade["br3"]["beast"], true);
+    for key in ["spin", "rings", "splashes"] {
+        assert!(wade["doa2_stage"][key].as_u64().is_some_and(|n| n > 0), "{key}");
+    }
+    let grab = capture("deck", "br3:yugo", &["--stage", "doa2:stage38", "--no-intros", "--size", "640x360", "--positions", "8.62,0,9.46,0", "--frames", "215", "--p1", "n*3,1+3*3,n*220"])?;
+    assert_eq!(grab["stage"], "DOA2 Stage 38");
+    assert_eq!(grab["throws"][0], 1);
+    assert!(grab["walls"][0].as_u64().is_some_and(|n| n > 0));
+    for i in 0..2 {
+        assert!(grab["positions"][i][1].as_f64().is_some_and(|y| (3.38..3.42).contains(&y)));
+    }
+    assert_eq!(grab["doa2_stage"]["rings"], 0);
+    assert_eq!(grab["doa2_stage"]["splashes"], 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
 fn bakuryu_in_the_doa2_cage() -> Result<()> {
-    let run = |args: &[&str]| capture("cage", "br3:bakuryu", args);
+    let run = |args: &[&str]| capture("cage", "br3:bakuryu", &[&["--stage", "doa2:stage36"], args].concat());
     let entrance = run(&["--frames", "120", "--p2", "p+k,n*50"])?;
     assert_eq!(entrance["phase"], "Intro");
     assert_eq!(entrance["motions"][1], "br3_240");
@@ -134,7 +155,7 @@ fn bakuryu_in_the_doa2_cage() -> Result<()> {
     assert_eq!(hit["stage"], "DOA2 Stage 36");
     assert_eq!(hit["motions"][1], "br3_beast_160");
     assert_eq!(hit["hits"][1], 1);
-    let grab = run(&["--stage", "doa2:stage36", "--no-intros", "--positions", "5.46,0,6.30,0", "--frames", "143", "--p1", "n*3,1+3*3,n*220"])?;
+    let grab = run(&["--no-intros", "--positions", "5.46,0,6.30,0", "--frames", "143", "--p1", "n*3,1+3*3,n*220"])?;
     assert_eq!(grab["throws"][0], 1);
     assert!(grab["walls"][1].as_u64().is_some_and(|n| n > 0));
     assert!(grab["positions"][1][0].as_f64().is_some_and(|x| x <= 6.374));

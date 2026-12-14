@@ -151,6 +151,8 @@ impl Runtime {
         let requested = arg(args, "--stage").unwrap_or_else(|| {
             if br3_choice.is_none() {
                 "t4:statue".into()
+            } else if cage::night_rig_available(&doa_root) {
+                "doa2:stage44".into()
             } else if doa_root.join("models/stage/stage36.glb").is_file() {
                 "doa2:stage36".into()
             } else {
@@ -212,11 +214,16 @@ impl Runtime {
         renderer.set_settings(kumite_render::RenderSettings { smooth_textures: true, ..Default::default() });
         let mut doa_stage = None;
         let (mut game, scene, vf_stage, mut track, title) = if let Some(name) = requested.strip_prefix("doa2:") {
-            ensure!(matches!(name, "stage36" | "36"), "the supported DOA2 crossover stage is doa2:stage36");
+            let number = match name {
+                "36" | "stage36" => 36,
+                "38" | "stage38" => 38,
+                "44" | "stage44" => 44,
+                _ => bail!("DOA2 crossover stages are doa2:stage36, doa2:stage38 and doa2:stage44"),
+            };
             let mut game = Match::load(&app.assets, model, &vf4_root, &vf_name)?;
-            doa_stage = Some(cage::Arena::load(&renderer, &doa_root, &mut game)?);
+            doa_stage = Some(cage::Arena::load(&renderer, &doa_root, &mut game, number)?);
             let track = doa2play::Sounds::load(&doa_root).and_then(|s| s.music(0));
-            (game, None, None, track, "DOA2 Stage 36".to_string())
+            (game, None, None, track, format!("DOA2 Stage {number}"))
         } else if let Some(name) = requested.strip_prefix("vf4:") {
             let record = manifest["stages"]
                 .as_array()
@@ -246,7 +253,7 @@ impl Runtime {
             let track = app.sound.as_ref().and_then(|s| s.arena_music(id)).cloned();
             (game, Some(scene), None, track, stage["name"].as_str().unwrap_or(stage_name).to_string())
         } else {
-            let stage_name = requested.strip_prefix("t4:").context("crossover stage must be ttt:NAME, t4:NAME, vf4:NAME/CODE or doa2:stage36")?;
+            let stage_name = requested.strip_prefix("t4:").context("crossover stage must be ttt:NAME, t4:NAME, vf4:NAME/CODE or doa2:stage36/38/44")?;
             let arenas = ttt::t4_arenas(&ttt_root);
             let (stage, title) = arenas
                 .iter()
@@ -277,6 +284,10 @@ impl Runtime {
             game.spawn = [Vec3::new(p[0], game.spawn[0].y, p[1]), Vec3::new(p[2], game.spawn[1].y, p[3])];
         }
         for p in &mut game.spawn {
+            if let Some(g) = &game.doa2_ground {
+                p.y = g.height(p.x, p.z);
+                ensure!(p.y.is_finite(), "invalid DOA2 ground");
+            }
             if let Some(f) = &game.floor {
                 p.y = f.under(*p * 1000.0, 0.0) / 1000.0;
             }
@@ -285,7 +296,7 @@ impl Runtime {
             }
             ensure!(game.walls.as_ref().is_none_or(|w| !w.blocked(*p * 1000.0)), "spawn lies outside the T4 walk grid: {p:?}");
         }
-        ensure!(game.spawn.iter().all(|&p| p.distance_squared(game.cage_position(p)) < 1e-8), "spawn lies outside the DOA2 cage");
+        ensure!(game.spawn.iter().all(|&p| p.distance_squared(game.cage_position(p)) < 1e-8), "spawn lies outside the DOA2 boundary");
         let br3 = if let Some(choice) = br3_choice {
             let (body, fighter) = br3::Body::load(&renderer, &root.join("packs/br3"), choice, doa_stage.is_some(), !args.iter().any(|a| a == "--mute"))?;
             names[1].clone_from(&body.name);
@@ -502,7 +513,9 @@ impl Runtime {
         }
         if let Some(stage) = &mut self.vf_stage {
             stage.step(&self.game.setup, &self.game.virtua);
-        } else if self.doa_stage.is_none() {
+        } else if let Some(stage) = &mut self.doa_stage {
+            stage.step(&self.game);
+        } else {
             self.app.step_arena(false);
         }
     }
@@ -729,7 +742,7 @@ impl Runtime {
                 let u = (game.phase_frame as f32 / 90.).clamp(0., 1.);
                 let t = u * u * (3. - 2. * u);
                 let (x, z) = (1.18 - t).sin_cos();
-                let base = Vec3::Y * game.spawn[0].y;
+                let base = game.solo_origin();
                 cam.target = base + Vec3::Y * (0.96 + 0.56 * (1. - u * 3.).max(0.));
                 cam.eye = cam.target + Vec3::new(x, 0., z) * (5.5 - 2.15 * t) + Vec3::Y * 0.18;
             } else if winner == 0 {
@@ -774,7 +787,7 @@ impl Runtime {
         if let Some(winner) = celebrating {
             // The source director assumes its own floor. Raised foreign arenas
             // must not put a Tekken winner shot below the platform.
-            let floor = game.spawn[winner].y;
+            let floor = game.doa2_ground.as_ref().map_or(game.spawn[winner].y, |g| g.height(pair[winner].x, pair[winner].z));
             if cam.eye.y < floor + 0.25 {
                 cam.eye.y = floor + 0.6;
                 cam.target = pair[winner] + Vec3::Y;
@@ -884,6 +897,9 @@ impl Runtime {
             decisions[1] = cpu.decisions;
         }
         let mut report = serde_json::json!({"rules":"crossover-v1","t4_body_scale":g.t4.as_ref().map(|t|t.crossover_scale()),"cpu_decisions":decisions,"fighters":self.names,"stage":self.stage_name,"frame":g.frame,"phase":format!("{:?}",g.phase),"health":g.views.each_ref().map(|v|v.health),"wins":g.wins,"hits":g.hit_count,"attacks_observed":g.attacks_seen,"air_frames":g.air_frames,"down_frames":g.down_frames,"blocks":g.blocked_count,"walls":g.wall_contacts,"sounds":self.sound_count,"voice_events":self.voice_count,"ring_outs":g.ring_outs,"throws":g.throws,"effect_frames":self.effect_frames,"grapple_camera_frames":self.grapple_camera_frames,"preparation_frames":self.preparation_frames,"hud":"tekken3","camera_eye":self.eye.to_array(),"positions":g.views.each_ref().map(|v|v.position.to_array()),"motions":[g.t4.as_ref().map_or_else(||g.tekken.fight.fighters[0].animation(&g.tekken.fight.data).0.to_string(),|t|format!("t4_{:04x}",t.lists[0].motion_of(t.fight.p[0].mv))),if let Some(b)=&g.br3 {format!("br3_{}{:03}",if b.beast(){"beast_"}else{""},b.motion())} else {g.doa2.as_ref().map_or_else(||g.virtua.f[0].mot.name.clone(),|d|format!("doa2_{:03x}",d.f.sides[0].action))}]});
+        if let Some(stage) = &self.doa_stage {
+            report["doa2_stage"] = stage.report();
+        }
         if let Some(b) = &g.br3 {
             report["br3"] = serde_json::json!({
                 "native_cpu": self.br3_cpu.is_some(), "motion_frame": b.motion_frame(), "energy": b.energy(), "ready": b.can_transform(),

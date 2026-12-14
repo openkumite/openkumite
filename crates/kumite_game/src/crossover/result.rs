@@ -135,6 +135,7 @@ impl Match {
             self.tekken.pose_places(0, false, [alias; 2]);
             if self.doa2_cage.is_some() {
                 self.tekken.fight.fighters[0].position = origin.with_y(0.) * crate::UNITS;
+                self.tekken.fight.fighters[0].floor = origin.y * crate::UNITS;
             }
             let cam = EndCam::winner(self.tekken.camera.data(), &self.tekken.subject(0), self.wins[0] % 2 == 1, 0, &mut |_| 0);
             self.tekken.camera_mode = crate::CameraMode::End { cam, who: 0 };

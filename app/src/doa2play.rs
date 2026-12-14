@@ -489,14 +489,7 @@ impl Bout {
             }
             38 | 44 => {
                 let g = &self.grounds[usize::from(self.f.e313).min(self.grounds.len() - 1)];
-                let mut draws: Vec<_> = kumite_doa2::stage::thirty_eight(&self.storm, &self.f, &self.bolts, g).into_iter().map(|(c, m)| (c, m, 1.0)).collect();
-                draws.extend(kumite_doa2::stage::water(&self.f));
-                if self.f.e2e0 == 44 {
-                    draws = draws.into_iter().filter_map(|(c, m, a)| Some((kumite_doa2::stage::forty_four(c)?, m, a))).collect();
-                }
-                let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
-                let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
-                self.scenery.place_faded(r, &draws, &tints);
+                self.scenery.place_rig(r, &self.storm, &self.f, &self.bolts, g);
             }
             _ => {}
         }
