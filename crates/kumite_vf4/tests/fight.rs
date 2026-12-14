@@ -506,6 +506,32 @@ fn leaping_throw_entries_and_paired_playback_match_original_motion_counters() {
 }
 
 #[test]
+fn wolf_response_walk_uses_the_distance_before_switching_exercises() {
+    use kumite_vf4::command::{Commands, Page, Training};
+    let Some(s) = setup(["WOL", "DUR"], "TRA1") else { return };
+    let root = std::env::var_os("OK_VF4_ASSETS").unwrap();
+    let mut training = Training::new(Commands::load(std::path::Path::new(&root), 9).unwrap(), 9);
+    training.exercise = training.commands.entries.iter().position(|e| e.id == 77).unwrap();
+    training.page = Page::List;
+    training.input(kumite_vf4::training::Input::Confirm);
+    let mut fight = Fight::training(&s);
+    // US Evolution saves for Wolf 77..80. Each has response preset 30.
+    // Dural walks in from the standard start only on the first exercise.
+    for (id, ticks, motion, counter) in [(77, 21, 6412, 18), (78, 22, 6393, 23), (79, 22, 6393, 23), (80, 22, 6393, 23)] {
+        if id != 77 {
+            training.input(kumite_vf4::training::Input::Horizontal(1));
+        }
+        assert_eq!(training.current().id, id);
+        for _ in 0..ticks {
+            let pads = training.before(&s, &mut fight, Buttons::default());
+            fight.step(&s, pads);
+        }
+        let f = &fight.f[1];
+        assert_eq!((s.info(1, &f.mot.name).unwrap().id, f.mot.f as u32), (motion, counter), "Wolf {id}");
+    }
+}
+
+#[test]
 fn akira_deflection_followups_accept_pre_contact_input_at_original_attack_timing() {
     use kumite_vf4::command::{Commands, Page, Training};
     let Some(s) = setup(["AKI", "DUR"], "TRA1") else { return };
@@ -535,6 +561,18 @@ fn akira_deflection_followups_accept_pre_contact_input_at_original_attack_timing
             for _ in 0..200 {
                 let pads = training.before(&s, &mut fight, Buttons::default());
                 fight.step(&s, pads);
+                // SLUS-20616 saves during the countdown, before the fixture
+                // starts. F+0x8c/94 are the horizontal motion centres.
+                if let Some((counter, x, z)) = match (id, cycle, fight.frame) {
+                    (71, false, 13) => Some((10, 0.49717, -0.04225)),
+                    (106, true, 14) => Some((11, 0.45874, -0.04426)),
+                    _ => None,
+                } {
+                    let victim = &fight.f[1];
+                    assert_eq!((s.info(1, &victim.mot.name).unwrap().id, victim.mot.f as u32), (6412, counter));
+                    let hip = s.hips(1, victim);
+                    assert!((hip.x - x).hypot(hip.z - z) < 0.004, "Akira {id} approach at {hip:?}");
+                }
                 let f = &fight.f[0];
                 let motion = s.info(0, &f.mot.name).unwrap().id;
                 if u64::from(motion) == rows[0][1].as_u64().unwrap() {
@@ -545,9 +583,9 @@ fn akira_deflection_followups_accept_pre_contact_input_at_original_attack_timing
                 let frame = fight.frame - start;
                 let Some(row) = rows.get(frame as usize) else { break };
                 assert_eq!([motion as u64, f.mot.f as u64], [row[1].as_u64().unwrap(), row[2].as_u64().unwrap()], "Akira {id} at {frame}");
-                // Exercise 71's initial approach remains different. Check the
-                // jab, deflection, launch, fall and landing from the first punch.
-                if cycle || (id == 71 && frame >= 31) || (id == 106 && frame >= 42) {
+                // The PS2 sample for 106 enters via R2. Also cover direct
+                // list entry from the first paired frame of the follow-up.
+                if id == 71 || cycle || frame >= 42 {
                     let victim = fight.displayed(1);
                     assert_eq!([s.info(1, &victim.mot.name).unwrap().id as u64, victim.mot.f.round() as u64], [row[3].as_u64().unwrap(), row[4].as_u64().unwrap()], "Akira {id} opponent at {frame}");
                 }

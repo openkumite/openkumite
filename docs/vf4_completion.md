@@ -51,14 +51,21 @@ captures. The older entries below describe earlier builds.
   (`0x328958` and `0x328a04`) delays the first player input by one tick.
   Automatic repeats use the usual countdown. With that entry path, Akira 106
   matches both motion IDs and counters across all 103 captured frames.
+  `entCmdTrnNoActCheck` (`0x2d34c4` through `0x2d35f8`) checks whether the
+  previous gap exceeded 1.5 m before placing the fighters. In a response
+  exercise the held part of `CM_F_F` can continue through the countdown.
+  The Wolf 77–80 saves show Dural walking only on entry from the wider gap.
+  On Akira 71 and 106, Dural's horizontal hip positions during the approach
+  are within 3 mm of the two saved PS2 samples. The tests allow 4 mm.
 - **Contact and landing.** Damage and control locks take effect on contact.
   The pose used for that collision stays visible through the tick. The
   Vanessa 164 check now compares both fighters against the same captured
   frame throughout the grab, including hip positions. Goh 68 includes the
   kick on the contact tick. In-ring knockdowns use eligible body spheres
-  and the authored hip threshold for landing. For Akira 71 the defender now
-  matches from the jab at frame 31 through the landing. The first 31 frames
-  of the defender's approach still differ. The attacker matches all 129.
+  and the authored hip threshold for landing. In Akira 71 both fighters'
+  motion IDs and counters match all 129 recorded frames, including the
+  opening walk and landing. The opponent's fractional counters are rounded
+  to the nearest tick for both Akira sequences.
 
 ### Reproduce the checks
 
@@ -72,7 +79,7 @@ cargo test --release -p openkumite --lib vf4
 cargo run --release -p kumite_vf4 --example command_audit -- "$OK_VF4_ASSETS" /tmp/vf4-audit.json
 ```
 
-The pack-backed run passed 214 VF4 tests and 16 frontend tests. All 1,850
+The pack-backed run passed 215 VF4 tests and 16 frontend tests. All 1,850
 demonstrations triggered their expected move IDs. Recognition alone cannot
 verify each hit, timing window or animation. The checked-in fixtures in
 `crates/kumite_vf4/tests/` cover specific original sequences.

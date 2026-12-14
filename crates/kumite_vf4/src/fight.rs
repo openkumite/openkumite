@@ -952,7 +952,10 @@ impl Fight {
         let rebase_hips = !self.f[i].air && flags(&self.f[i].mot.name).is_some_and(|flags| flags & 0x10 == 0);
         let hip_correction = if rebase_hips { (s.hips(i, &self.f[i]) - self.f[i].pos) * Vec3::new(1.0, 0.0, 1.0) } else { Vec3::ZERO };
         let root = m.root(0.0, mirror);
-        let walk_root = state == Some(State::Walk) && flags(name).is_some_and(|flags| flags & 8 == 0) && flags(&self.f[i].mot.name).is_some_and(|flags| flags & 0x10 != 0);
+        // A walk entered from neutral rebases on its own first sample.
+        // A running transition must keep the accumulated dash displacement.
+        let walk_root =
+            state == Some(State::Walk) && self.f[i].state != State::Stand && flags(name).is_some_and(|flags| flags & 8 == 0) && flags(&self.f[i].mot.name).is_some_and(|flags| flags & 0x10 != 0);
         let root0 = match (flags(name), flags(&self.f[i].mot.name)) {
             _ if walk_root => self.f[i].mot.root_prev,
             (Some(new), Some(old)) if new & 8 != 0 && old & 0x10 != 0 => self.f[i].mot.root_prev,

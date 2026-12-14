@@ -224,6 +224,20 @@ impl Layout {
         Ok(data)
     }
 
+    /// entCmdTrnNoActCheck (0x2d34c4..0x2d35f8) can leave the forward
+    /// task running while the response attack counts down. Only the held
+    /// tail of CM_F_F (0x4a9670) survives the position reset. Replaying
+    /// both forward edges would start a dash instead of a walk.
+    fn response_walk(&self, opponent: u16, gap: f32) -> Option<(u32, Step)> {
+        if !(30..53).contains(&(opponent & 0x1fff)) || gap <= 1.5 {
+            return None;
+        }
+        let (hold, lead) = self.ground_approach.as_ref()?.steps.split_last()?;
+        // The reset tick itself consumes one frame of the lead-in.
+        let wait = lead.iter().map(|s| s.frames).sum::<u32>().saturating_sub(1);
+        Some((wait, hold.clone()))
+    }
+
     /// cmtrResetRobPosition (0x327370), in the original priority order.
     fn pair(&self, player: u16, opponent: u16, character: usize) -> Option<[Placement; 2]> {
         let (p, o) = (player & 0x1fff, opponent & 0x1fff);
@@ -549,6 +563,7 @@ pub struct Training {
     saved_drinks: Option<[u8; 2]>,
     dummy_exercise: usize,
     dummy_wait: u32,
+    response_walk: Option<(u32, Step)>,
     dummy_step: usize,
     dummy_left: u32,
     dummy_started: bool,
@@ -599,6 +614,7 @@ impl Training {
             saved_drinks: None,
             dummy_exercise: usize::MAX,
             dummy_wait: 61,
+            response_walk: None,
             dummy_step: 0,
             dummy_left: 0,
             dummy_started: false,
@@ -732,8 +748,10 @@ impl Training {
             } else if let Some(saved) = self.saved_drinks.take() {
                 drinks = saved;
             }
-            *fight = crate::fight::Fight::training(setup);
             let (player, opponent) = ((self.current().u16 >> 16) as u16, self.current().u20 as u16);
+            // Sample the old gap before the preset moves the fighters.
+            self.response_walk = if self.page == Page::Demo { self.commands.layout.as_ref().and_then(|layout| layout.response_walk(opponent, fight.dist())) } else { None };
+            *fight = crate::fight::Fight::training(setup);
             if let Some(pair) = self.commands.layout.as_ref().and_then(|l| l.pair(player, opponent, self.character)) {
                 let positions = pair.map(|p| glam::Vec3::from(p.position));
                 let yaws = pair.map(|p| -f32::from(p.yaw) / 65536.0 * std::f32::consts::TAU);
@@ -947,6 +965,7 @@ impl Training {
             || matches!(fight.f[1].state, State::Hitstun | State::Thrown | State::Falling | State::Down)
         {
             self.dummy_wait = 61;
+            self.response_walk = None;
             self.dummy_step = 0;
             self.dummy_left = 0;
             self.dummy_started = false;
@@ -994,8 +1013,17 @@ impl Training {
         }
         if self.dummy_wait > 0 {
             self.dummy_wait -= 1;
+            if let Some((wait, hold)) = &mut self.response_walk {
+                if *wait > 0 {
+                    *wait -= 1;
+                } else if hold.frames > 0 {
+                    hold.frames -= 1;
+                    return Self::dummy_buttons(setup, fight, hold.pad);
+                }
+            }
             return Buttons::default();
         }
+        self.response_walk = None;
         let step = &steps[self.dummy_step];
         let pad = step.pad;
         self.dummy_left += 1;
