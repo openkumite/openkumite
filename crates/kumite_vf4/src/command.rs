@@ -662,6 +662,10 @@ impl Training {
             (Page::Demo, Input::Horizontal(d)) => {
                 self.exercise = (self.exercise as i32 + d).rem_euclid(self.commands.entries.len() as i32) as usize;
                 self.restart_demo();
+                // cmtrCpudemoDisp returns after changing exercises (0x328a04).
+                // The dummy starts its new cycle, but the player's countdown
+                // first runs on the next tick. Automatic repeats use the normal delay.
+                self.demo_wait = self.demo_wait.saturating_add(1);
             }
             (Page::Demo, Input::Start | Input::Back | Input::Confirm) => {
                 self.page = Page::List;

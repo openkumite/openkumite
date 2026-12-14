@@ -32,6 +32,63 @@ below the limit. At 00:15 Dubai time the host reported about 31/32 GiB used,
 including 29 GiB wired, despite all emulator/engine/converter processes having
 exited. Heavy validation must wait for host memory to recover.
 
+## December 14, 2026 — PS2 controls and contact timing
+
+The reference is the US Evolution disc (SLUS-20616), its executable and PCSX2
+captures. The older entries below describe earlier builds.
+
+- **Controllers.** The default mapping from `loGetKeyMapOnce` (`0x193b20`)
+  and both saved PS2 key maps gives punch on Cross and Triangle. The four
+  shoulders supply P+G, P+K, P+K+G and K+G. The main menu uses Cross/Circle
+  to confirm and Triangle/Square to cancel (`0x2591c8` and `0x259654`).
+  The selector accepts attack and guard buttons (`0x23d1f4`). The
+  [control table](../README.md#assets) lists PlayStation and Xbox equivalents.
+- **Versus.** The selector starts at 5,940 ticks (`0x23d804`). Either profile
+  menu pauses the shared timer. Each controller manages its own choice,
+  including separate records when both players choose Dural. The unlocked
+  Dural slot remains an OpenKumite option. The timer fits above her portrait.
+- **Command Training.** Changing exercises with L2/R2 in `cmtrCpudemoDisp`
+  (`0x328958` and `0x328a04`) delays the first player input by one tick.
+  Automatic repeats use the usual countdown. With that entry path, Akira 106
+  matches both motion IDs and counters across all 103 captured frames.
+- **Contact and landing.** Damage and control locks take effect on contact.
+  The pose used for that collision stays visible through the tick. The
+  Vanessa 164 check now compares both fighters against the same captured
+  frame throughout the grab, including hip positions. Goh 68 includes the
+  kick on the contact tick. In-ring knockdowns use eligible body spheres
+  and the authored hip threshold for landing. For Akira 71 the defender now
+  matches from the jab at frame 31 through the landing. The first 31 frames
+  of the defender's approach still differ. The attacker matches all 129.
+
+### Reproduce the checks
+
+Use an installed VF4 pack made from the US disc. The real-data tests skip
+their comparisons when `OK_VF4_ASSETS` is unset.
+
+```sh
+export OK_VF4_ASSETS="/path/to/game-data/packs/vf4/assets"
+cargo test --release -p kumite_vf4
+cargo test --release -p openkumite --lib vf4
+cargo run --release -p kumite_vf4 --example command_audit -- "$OK_VF4_ASSETS" /tmp/vf4-audit.json
+```
+
+The pack-backed run passed 214 VF4 tests and 16 frontend tests. All 1,850
+demonstrations triggered their expected move IDs. Recognition alone cannot
+verify each hit, timing window or animation. The checked-in fixtures in
+`crates/kumite_vf4/tests/` cover specific original sequences.
+
+Chrome with simulated Gamepad API devices reached Versus, opened the P2
+profile menu, replaced P1 without moving P2, and paused and resumed a fight.
+An Android API 35 arm64 emulator accepted gamepad key events in menus,
+Command Training and Free Training. Guard released correctly when the app
+resumed after the key was lifted in the background. Physical controllers
+and phones still need separate checks.
+
+Desktop requests 4× multisampling where available. Comparing Akira and Brad
+on TRA1 against the PS2 Free Training capture still shows differences in
+lighting and stage details. Quest, replay behavior and other training modes
+remain incomplete.
+
 ## Baseline
 
 - Engine: `f6118065`, workspace 0.7.5.

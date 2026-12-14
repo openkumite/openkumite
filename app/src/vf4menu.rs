@@ -1326,12 +1326,18 @@ impl Front {
         };
         (0..15).for_each(|i| cell(self, i));
         self.set_frame(ctx, set, Some(4), 3, [0.0, 0.0]);
+        // Dural is selectable here. Her portrait starts at y=300, covering
+        // the bottom of the retail clock. Fit both digits (or infinity)
+        // inside the visible part of the dial, centred on x=36.
+        let mut timer = |frame, x: f32| {
+            self.set_frame_style(ctx, set, (Some(9), frame), [x - 256.0, 272.0 - 224.0], [0.8; 2], Color32::WHITE);
+        };
         if let Some(frames) = s.remaining_frames() {
             let seconds = frames / 60;
-            self.set_frame(ctx, set, Some(9), (seconds / 10) as usize, [12.0 - 256.0, 279.24 - 224.0]);
-            self.set_frame(ctx, set, Some(9), (seconds % 10) as usize, [29.0 - 256.0, 279.24 - 224.0]);
+            timer((seconds / 10) as usize, 16.4);
+            timer((seconds % 10) as usize, 30.0);
         } else {
-            self.set_frame(ctx, set, Some(9), 10, [12.0 - 256.0, 279.24 - 224.0]);
+            timer(10, 16.8);
         }
         self.set_frame(ctx, set, Some(4), 2, [0.0, 0.0]);
         // (Dural's cell, under the timer's circle on the PS2 where it stays locked: over it here)
@@ -1354,7 +1360,7 @@ impl Front {
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         let hint = if cfg!(target_os = "android") {
-            "D-PAD: SELECT     P: OK     G: BACK"
+            "D-PAD: SELECT     P: OK     BACK: CANCEL"
         } else if s.action == 6 {
             "1P: ARROWS + K     2P: F H T G + X     MENU: BACKSPACE / V"
         } else {
@@ -1439,7 +1445,15 @@ impl Selection {
         Self { action, slots: [0, 14], side: 0, ready: [false; 2], menus: [None; 2], started: web_time::Instant::now(), paused: std::time::Duration::ZERO, menu_started: None }
     }
 
-    pub fn open_menu(&mut self, side: usize) {
+    pub fn select_button(&mut self, side: usize) {
+        if self.ready[side] {
+            self.ready[side] = false;
+        } else {
+            self.open_menu(side);
+        }
+    }
+
+    fn open_menu(&mut self, side: usize) {
         if let Some(menu) = self.menus.get_mut(side) {
             *menu = Some(0);
             self.menu_started.get_or_insert_with(web_time::Instant::now);
@@ -1458,9 +1472,35 @@ impl Selection {
     }
 
     pub fn remaining_frames(&self) -> Option<u32> {
-        let elapsed = self.menu_started.unwrap_or_else(web_time::Instant::now).duration_since(self.started).saturating_sub(self.paused);
-        (self.action <= 4 || self.action == 6).then(|| 5999u32.saturating_sub((elapsed.as_secs_f64() * 60.0) as u32))
+        self.remaining_at(web_time::Instant::now())
     }
+
+    fn remaining_at(&self, now: web_time::Instant) -> Option<u32> {
+        // SLUS-20616 0x23d804 initializes 0x1734 ticks. CmnSel_TimerDisp
+        // uses integer division by 60. Both profile menus share one clock.
+        let elapsed = self.menu_started.unwrap_or(now).saturating_duration_since(self.started).saturating_sub(self.paused);
+        (self.action <= 4 || self.action == 6).then(|| 5940u32.saturating_sub((elapsed.as_secs_f64() * 60.0) as u32))
+    }
+}
+
+#[test]
+fn selection_clock_matches_ps2_and_freezes_for_either_profile_menu() {
+    use std::time::Duration;
+    for action in [0, 6] {
+        let mut selection = Selection::new(action);
+        let start = selection.started;
+        assert_eq!(selection.remaining_at(start), Some(5940));
+        assert_eq!(selection.remaining_at(start + Duration::from_secs(98)), Some(60));
+        assert_eq!(selection.remaining_at(start + Duration::from_secs(99)), Some(0));
+        selection.open_menu(0);
+        selection.open_menu(1);
+        let frozen = selection.remaining_frames();
+        selection.close_menu(0);
+        assert_eq!(selection.remaining_at(start + Duration::from_secs(101)), frozen);
+        selection.close_menu(1);
+        assert_eq!(selection.remaining_at(start + selection.paused + Duration::from_secs(99)), Some(0));
+    }
+    assert_eq!(Selection::new(8).remaining_frames(), None);
 }
 
 type Cel = (String, [f32; 4], [f32; 4]);
