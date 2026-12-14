@@ -568,6 +568,8 @@ fn akira_deflection_followups_accept_pre_contact_input_at_original_attack_timing
                     (106, true, 14) => Some((11, 0.45874, -0.04426)),
                     _ => None,
                 } {
+                    assert!(training.show_countdown_help());
+                    assert_eq!(training.opponent_countdown(), Some(3));
                     let victim = &fight.f[1];
                     assert_eq!((s.info(1, &victim.mot.name).unwrap().id, victim.mot.f as u32), (6412, counter));
                     let hip = s.hips(1, victim);

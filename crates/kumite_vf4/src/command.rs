@@ -651,6 +651,21 @@ impl Training {
     pub fn current(&self) -> &Exercise {
         &self.commands.entries[self.exercise]
     }
+    /// cmtrCpudemoDisp 0x328a10 tests byte 17 bit 0 of this entry.
+    pub fn show_countdown_help(&self) -> bool {
+        self.page == Page::Demo && self.current().u16 & 0x100 != 0
+    }
+
+    /// entCmdTrnAttackMode (0x2d22b8) and the down-attack task display
+    /// 3, 2, 1 over the opponent for twenty ticks each. The first wait
+    /// tick enters the task. The attack starts after the last count.
+    pub fn opponent_countdown(&self) -> Option<u8> {
+        if !matches!(self.page, Page::Demo | Page::Practice) || self.reset || self.dummy_exercise != self.exercise || self.dummy_step != 0 || self.dummy_left != 0 || self.dummy_wait >= 60 {
+            return None;
+        }
+        Some((self.dummy_wait / 20) as u8 + 1)
+    }
+
     pub fn paused(&self) -> bool {
         !matches!(self.page, Page::Practice | Page::Demo)
     }
@@ -1190,6 +1205,33 @@ mod tests {
             {"id":34,"name_key":"K","u12":0,"u16":0,"steps":[{"pad":4,"frames":3}]}],
             "menu_order":[32,33,34],"motion_pairs":[[100,32],[101,34]]}))
         .unwrap()
+    }
+
+    #[test]
+    fn countdown_uses_the_attack_clock_and_the_authored_help_flag() {
+        let mut data = commands();
+        data.entries[0].u16 |= 0x100;
+        let mut t = Training::new(data, 0);
+        t.page = Page::Demo;
+        t.reset = false;
+        t.exercise = 1;
+        assert!(!t.show_countdown_help());
+        t.exercise = 0;
+        t.dummy_exercise = t.exercise;
+        assert!(t.show_countdown_help());
+        for (ticks, expected) in [(61, None), (60, None), (59, Some(3)), (40, Some(3)), (39, Some(2)), (20, Some(2)), (19, Some(1)), (0, Some(1))] {
+            t.dummy_wait = ticks;
+            assert_eq!(t.opponent_countdown(), expected);
+        }
+        t.dummy_left = 1;
+        assert_eq!(t.opponent_countdown(), None);
+        t.dummy_left = 0;
+        t.dummy_step = 1;
+        assert_eq!(t.opponent_countdown(), None);
+        t.dummy_step = 0;
+        t.open();
+        assert_eq!(t.opponent_countdown(), None);
+        assert!(!t.show_countdown_help());
     }
 
     #[test]

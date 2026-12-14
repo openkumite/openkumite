@@ -703,7 +703,7 @@ impl Front {
 
     /// The native exercise window, move list and demonstrations. Text lookup
     /// follows CMTR's name order; the practice list follows its record order.
-    pub fn draw_command(&mut self, ctx: &egui::Context, training: &kumite_vf4::command::Training) {
+    pub fn draw_command(&mut self, ctx: &egui::Context, training: &kumite_vf4::command::Training, count_plate: Option<(u8, [f32; 2])>) {
         use kumite_vf4::command::{bank, Page};
         let font = format!("waza_str_{}", bank(training.character).unwrap_or("aki"));
         let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
@@ -748,14 +748,30 @@ impl Front {
         let touch = cfg!(target_os = "android");
         let help = match (training.page, touch) {
             (Page::Practice, true) => "START: MENU",
-            (Page::Demo, true) => "P / G / START: BACK",
+            (Page::Demo, true) => "LEFT / RIGHT: PREV / NEXT    P / G / START: BACK",
             (Page::List, true) => "P: DEMO   G: BACK   START: EXIT",
             (_, true) => "P: OK   G: BACK   START: EXIT",
             (Page::Practice, false) => "ENTER: MENU",
-            (Page::Demo, false) => "K / J / ENTER: BACK",
+            (Page::Demo, false) => "LEFT / L2: PREV    RIGHT / R2: NEXT    K / J / ENTER: BACK",
             (Page::List, false) => "K: DEMO   J: BACK   ENTER: EXIT",
             (_, false) => "K: OK   J: BACK   ENTER: EXIT",
         };
+        if let Some((count, [x, y])) = count_plate {
+            // lttsDispCountOnHead uses the same end caps and digit strip
+            // as the Free Training damage meter, with a shorter middle.
+            let atlas = "ui/scroll/_tra_free.png";
+            for (u, dx, width) in [(208.0, 2.0, 16.0), (224.0, 8.0, 34.0), (240.0, 32.0, 16.0)] {
+                self.image(ctx, atlas, [u, 0.0, u + 16.0, 24.0], [x + dx, y, x + dx + width, y + 24.0], 255);
+            }
+            let u = f32::from(count) * 16.0;
+            self.image(ctx, atlas, [u, 0.0, u + 16.0, 16.0], [x + 20.0, y + 5.0, x + 36.0, y + 21.0], 255);
+        }
+        if training.show_countdown_help() {
+            let bounds = [16.0, 332.0, 496.0, 412.0];
+            panel(bounds);
+            self.window(ctx, bounds);
+            self.font_line(ctx, "trn_command", 36, [32.0, 346.0], 0.0, Color32::WHITE);
+        }
         if training.page == Page::Demo {
             self.image(ctx, "ui/scroll/_tra_free.png", [0.0, 32.0, 112.0, 48.0], [200.0, 200.0, 312.0, 216.0], 255);
         }
@@ -1023,6 +1039,9 @@ impl Front {
         let Some(glyphs) = self.sets[&format!("text/{font}")]["glyphs"].as_array() else { return };
         let atlas = format!("ui/text/{font}.png");
         let mut sprites = Vec::new();
+        // The Command Training advice panel spans x=16..496 with 16 px
+        // interior margins. Free Training uses its own narrower text area.
+        let wrap_at = if font == "trn_command" { 480.0 } else { 474.0 };
         let mut line_widths = Vec::new();
         let (mut x, mut y) = (0.0, 0.0);
         let mut chars = text.chars();
@@ -1041,7 +1060,7 @@ impl Front {
                         }
                         let r: [f32; 4] = std::array::from_fn(|i| r[i].as_f64().unwrap_or(0.0) as f32);
                         let advance = self.command_icon_advance(key);
-                        if align == 0.0 && x + advance > 474.0 - origin[0] {
+                        if align == 0.0 && x + advance > wrap_at - origin[0] {
                             line_widths.push(x);
                             x = 0.0;
                             y += 22.0;
@@ -1069,10 +1088,13 @@ impl Front {
             let right = g["m"][1].as_f64().unwrap_or(0.0) as f32;
             let blank = left == 15.0 && right == 15.0;
             let advance = if blank { 6.0 } else { (21.0 - left - right).max(4.0) };
-            if align == 0.0 && x + advance > 474.0 - origin[0] {
+            if align == 0.0 && x + advance > wrap_at - origin[0] {
                 line_widths.push(x);
                 x = 0.0;
                 y += 22.0;
+                if blank {
+                    continue;
+                }
             }
             if !blank {
                 let (u, v) = ((i % 11 * 22) as f32, (i / 11 * 24) as f32);

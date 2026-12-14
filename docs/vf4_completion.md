@@ -57,6 +57,12 @@ captures. The older entries below describe earlier builds.
   The Wolf 77–80 saves show Dural walking only on entry from the wider gap.
   On Akira 71 and 106, Dural's horizontal hip positions during the approach
   are within 3 mm of the two saved PS2 samples. The tests allow 4 mm.
+- **Countdown.** The attack task displays 3, 2 and 1 for 20 ticks each.
+  The number follows the opponent's neck and disappears on attack.
+  The exercise flag at byte 17 selects the explanation from the installed
+  command text bank. The Akira 71 desktop capture at counters 14 and 10
+  shows the same countdown and help panel as the PS2 save. The controller
+  legend uses text and the metal finish on Dural still differs.
 - **Contact and landing.** Damage and control locks take effect on contact.
   The pose used for that collision stays visible through the tick. The
   Vanessa 164 check now compares both fighters against the same captured
@@ -79,7 +85,7 @@ cargo test --release -p openkumite --lib vf4
 cargo run --release -p kumite_vf4 --example command_audit -- "$OK_VF4_ASSETS" /tmp/vf4-audit.json
 ```
 
-The pack-backed run passed 215 VF4 tests and 16 frontend tests. All 1,850
+The pack-backed run passed 216 VF4 tests and 16 frontend tests. All 1,850
 demonstrations triggered their expected move IDs. Recognition alone cannot
 verify each hit, timing window or animation. The checked-in fixtures in
 `crates/kumite_vf4/tests/` cover specific original sequences.

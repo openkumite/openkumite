@@ -988,6 +988,7 @@ impl Scene {
         // Free Training's original settings show the stage without fighters
         // or their shadows. Keep their frozen gameplay state for resuming.
         let hide_fighters = self.training.as_ref().is_some_and(|t| t.active());
+        let mut count_plate = None;
         for i in 0..if hide_fighters { 0 } else { 2 } {
             let f = self.fight.displayed(i);
             let lighting = self.search_lights.as_ref().zip(self.camera.light).map(|(lights, mut base)| {
@@ -1001,6 +1002,23 @@ impl Scene {
             });
             let mut worlds = self.setup.pose(i, f);
             let data = &self.setup.fighters[i];
+            if i == 1 {
+                if let Some(count) = self.command.as_ref().and_then(|c| c.opponent_countdown()) {
+                    // lttsDispCountOnHead (0x31ffe0) projects the neck plus
+                    // half a metre into the 640 x 480 training viewport.
+                    if let Some(head) = data.joints.iter().position(|j| j.name == "j_kubi").and_then(|j| worlds.get(j)) {
+                        let point = head.w_axis.truncate() + Vec3::Y * 0.5;
+                        let clip = self.camera.projection(4.0 / 3.0) * self.camera.view() * point.extend(1.0);
+                        if clip.w > 0.0 {
+                            let x = 320.0 * (1.0 + clip.x / clip.w) - 64.0;
+                            // The gameplay matrix already includes the 16-line
+                            // vertical crop, so map Y into its 448 display lines.
+                            let y = 224.0 * (1.0 - clip.y / clip.w);
+                            count_plate = Some((count, [x.trunc(), y.trunc()]));
+                        }
+                    }
+                }
+            }
             if let Some(motion) = self.face_motion(i) {
                 if let Some(head) = data.joints.iter().position(|j| j.name == "j_kubi") {
                     let skin = worlds[head] * Mat4::from_cols_array(&data.joints[head].inv_bind);
@@ -1104,7 +1122,7 @@ impl Scene {
                     h.draw(ctx, fight);
                 }
                 if let (Some(command), Some(front)) = (command, command_front.as_mut()) {
-                    front.draw_command(ctx, command);
+                    front.draw_command(ctx, command, count_plate);
                     if matches!(command.page, kumite_vf4::command::Page::Practice | kumite_vf4::command::Page::Demo) {
                         h.draw_drinks(ctx, fight, true);
                     }
