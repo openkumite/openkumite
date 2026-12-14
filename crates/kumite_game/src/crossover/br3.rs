@@ -1,6 +1,6 @@
 //! BR3 exhibition rules. Use the converted 60 Hz poses for both rendering and collision.
 //! The crossover owns the clock, contact resolution, arena and health scale.
-use super::{Buttons, Contact, Result, Vec3, View};
+use super::{Buttons, Contact, Phase, Result, Vec3, View};
 use anyhow::ensure;
 use glam::Mat4;
 use kumite_sim::crossover::{Attack, Level, Sweep};
@@ -530,9 +530,11 @@ impl Fighter {
         }
     }
 
-    pub(super) fn step(&mut self, pad: Buttons, other: &View, right: Vec3) {
+    pub(super) fn step(&mut self, pad: Buttons, other: &View, right: Vec3, phase: Phase) {
         self.state.previous = self.joints();
-        if self.state.health > 0 {
+        // The KO tail still animates the bodies. The result and the
+        // next round's starting charge were settled on the last live hit.
+        if phase == Phase::Fight && self.state.health > 0 {
             self.tick_gauge();
         }
         self.state.change = self.state.change.map(|t| t + 1).filter(|&t| t < if self.beast() { 76 } else { 16 });
@@ -648,7 +650,7 @@ mod tests {
         let other = target();
         let mut heights = vec![1.0];
         for _ in 0..5 {
-            b.step(crouch, &other, Vec3::X);
+            b.step(crouch, &other, Vec3::X, Phase::Fight);
             heights.push(b.skin(None)[0].w_axis.y);
             assert!(b.view().crouch);
             let view = b.view();
@@ -658,12 +660,12 @@ mod tests {
         }
         assert!(heights.windows(2).all(|w| w[0] > w[1]));
         assert_eq!(heights[5], 0.5);
-        b.step(Buttons::default(), &other, Vec3::X);
+        b.step(Buttons::default(), &other, Vec3::X, Phase::Fight);
         let snapshot = b.state;
         let shown = b.skin(None);
         assert!(shown[0].w_axis.y > 0.5 && shown[0].w_axis.y < 1.);
         for _ in 0..20 {
-            b.step(Buttons::default(), &other, Vec3::X);
+            b.step(Buttons::default(), &other, Vec3::X, Phase::Fight);
         }
         assert_eq!(b.skin(None)[0].w_axis.y, 1.);
         b.state = snapshot;
@@ -674,11 +676,11 @@ mod tests {
     fn punch_tracks_the_moving_wrist_and_connects_once() {
         let mut b = fighter();
         let other = target();
-        b.step(Buttons { p: true, ..Default::default() }, &other, Vec3::X);
+        b.step(Buttons { p: true, ..Default::default() }, &other, Vec3::X, Phase::Fight);
         assert!(b.view().windup.is_some());
         let mut hits = 0;
         for _ in 0..19 {
-            b.step(Buttons::default(), &other, Vec3::X);
+            b.step(Buttons::default(), &other, Vec3::X, Phase::Fight);
             let hit = contacts([&other, &b.view()]);
             if let Some(h) = hit.first() {
                 assert_eq!(h.attack.limb, 14);
@@ -740,7 +742,7 @@ mod tests {
     fn normal_beast_stays_until_damage_breaks_the_gauge() {
         let mut b = fighter();
         let pad = Buttons { p: true, k: true, ..Default::default() };
-        b.step(pad, &target(), Vec3::X);
+        b.step(pad, &target(), Vec3::X, Phase::Fight);
         assert!(b.beast());
         assert_eq!(b.energy(), READY + 1);
         for t in 0..CHANGE_TICKS {
@@ -750,19 +752,19 @@ mod tests {
             assert_eq!(b.gauge_beast(), t >= 24);
             assert_eq!(b.energy(), READY + (t as i32 + 1).min(25));
             if t + 1 < CHANGE_TICKS {
-                b.step(pad, &target(), Vec3::X);
+                b.step(pad, &target(), Vec3::X, Phase::Fight);
             }
         }
         assert!(!b.changing());
         for _ in 0..2 * FULL {
-            b.step(pad, &target(), Vec3::X);
+            b.step(pad, &target(), Vec3::X, Phase::Fight);
         }
         assert!(b.beast());
         assert_eq!(b.energy(), READY + 25);
         b.take_damage(64 * HP_SCALE);
         assert_eq!(b.energy(), 25);
         b.take_damage(HP_SCALE);
-        b.step(pad, &target(), Vec3::X);
+        b.step(pad, &target(), Vec3::X, Phase::Fight);
         assert!(b.beast());
         assert_eq!(b.energy(), EXHAUSTED);
         let victim = View { down: true, ..b.view() };
@@ -770,11 +772,11 @@ mod tests {
         assert!(!b.beast());
         assert_eq!(b.energy(), 0);
         for _ in 0..READY {
-            b.step(pad, &target(), Vec3::X);
+            b.step(pad, &target(), Vec3::X, Phase::Fight);
         }
         assert!(b.can_transform());
-        b.step(Buttons::default(), &target(), Vec3::X);
-        b.step(pad, &target(), Vec3::X);
+        b.step(Buttons::default(), &target(), Vec3::X, Phase::Fight);
+        b.step(pad, &target(), Vec3::X, Phase::Fight);
         assert!(b.beast());
         b.reset(Vec3::ZERO, Vec3::X);
         assert!(!b.beast());
@@ -804,6 +806,27 @@ mod tests {
         assert!(b.beast());
         assert_eq!(b.energy(), READY - 1200);
         assert_eq!(b.state.health, 10000);
+    }
+
+    #[test]
+    fn ko_animation_cannot_heal_the_winner_or_change_the_next_charge() {
+        for (beast, hyper) in [(false, false), (true, false), (true, true)] {
+            let mut b = fighter();
+            b.state.health = 4500;
+            b.state.recoverable = 500;
+            b.state.beast = beast;
+            b.state.hyper = hyper;
+            b.start(144, 15);
+            let before = b.energy();
+            for _ in 0..90 {
+                b.step(Buttons::default(), &target(), Vec3::X, Phase::Ko);
+            }
+            assert!(b.free());
+            assert_eq!(b.view().health, 4500);
+            assert_eq!(b.energy(), before);
+            b.next_round(Vec3::ZERO, Vec3::X);
+            assert_eq!(b.energy(), if hyper { SPENT } else { before });
+        }
     }
 
     #[test]
@@ -845,16 +868,16 @@ mod tests {
         b.adjust(FULL);
         let pad = Buttons { p: true, k: true, g: true, ..Default::default() };
         for _ in 0..CHANGE_TICKS {
-            b.step(pad, &target(), Vec3::X);
+            b.step(pad, &target(), Vec3::X, Phase::Fight);
         }
         assert!(b.hyper());
         b.take_damage(600);
         assert_eq!(b.energy(), FULL);
         for n in 1..=FULL / 21 {
-            b.step(pad, &target(), Vec3::X);
+            b.step(pad, &target(), Vec3::X, Phase::Fight);
             assert_eq!(b.energy(), FULL - 21 * n);
         }
-        b.step(pad, &target(), Vec3::X);
+        b.step(pad, &target(), Vec3::X, Phase::Fight);
         assert!(!b.beast() && b.spent());
         b.next_round(Vec3::ZERO, Vec3::X);
         b.adjust(FULL);
@@ -868,7 +891,7 @@ mod tests {
     fn guard_respects_height_and_knockdown_recovers() {
         let mut b = fighter();
         let mut other = target();
-        b.step(Buttons { g: true, ..Default::default() }, &other, Vec3::X);
+        b.step(Buttons { g: true, ..Default::default() }, &other, Vec3::X, Phase::Fight);
         let mut attacker = fighter();
         attacker.start(146, 12);
         attacker.state.frame = 7;
@@ -882,14 +905,14 @@ mod tests {
         assert_eq!(b.energy(), before + 360 + 120);
         assert_eq!(b.view().health, 10000);
         for _ in 0..12 {
-            b.step(Buttons { down: true, g: true, ..Default::default() }, &other, Vec3::X);
+            b.step(Buttons { down: true, g: true, ..Default::default() }, &other, Vec3::X, Phase::Fight);
         }
         let hit = contacts([&other, &b.view()]).remove(0);
         assert!(!hit.blocked);
         b.hit(&hit, &other);
         assert!(b.view().down);
         for _ in 0..80 {
-            b.step(Buttons::default(), &other, Vec3::X);
+            b.step(Buttons::default(), &other, Vec3::X, Phase::Fight);
         }
         assert!(b.free() && !b.view().down && b.view().health < 10000);
     }

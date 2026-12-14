@@ -68,8 +68,8 @@ can heal. A light hit can empty the gauge without ending Beast form. A knockdown
 throw can then break it. The first charge refills in blue. Normal Beast form and
 remaining charge carry into the next round.
 
-At maximum energy, add Guard to the change input for Hyper Beast. Its gauge loses
-21 units per active tick after the cut-in. When it expires or the round ends, the
+At maximum energy, add Guard to the change input for Hyper Beast. The gauge disappears
+at the burst. Energy drops by 21 units per active tick after the cut-in. When it expires or the round ends, the
 fighter returns to human form and the gauge stays unavailable until a rematch.
 
 Space pauses, Enter starts

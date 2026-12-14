@@ -17,7 +17,9 @@ impl Gauge {
     }
 
     pub fn draw(&self, painter: &Painter, fighter: &Fighter) {
-        if fighter.spent() {
+        // 0x146ae8 hides the strip at the Hyper burst and leaves it
+        // hidden when the fighter returns with the spent gauge.
+        if fighter.spent() || (fighter.hyper() && fighter.gauge_beast()) {
             return;
         }
         let frame = fighter.gauge_frame();
@@ -36,7 +38,7 @@ impl Gauge {
         let energy = fighter.energy().max(0);
         let flash = frame & 2 != 0;
         let (fill, denominator, tint) = if fighter.gauge_beast() {
-            (energy, FULL, if fighter.hyper() || flash { Color32::WHITE } else { Color32::YELLOW })
+            (energy, FULL, if flash { Color32::WHITE } else { Color32::YELLOW })
         } else if energy >= READY {
             (energy - READY, READY, if energy == FULL && flash { Color32::WHITE } else { Color32::YELLOW })
         } else {

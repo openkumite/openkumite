@@ -684,7 +684,7 @@ impl Match {
             return;
         }
         if let Some(b) = self.br3.as_mut().filter(|b| self.phase == Phase::Fight && b.changing()) {
-            b.step(Buttons::default(), &self.views[0], self.screen_right);
+            b.step(Buttons::default(), &self.views[0], self.screen_right, self.phase);
             self.views[1] = b.view();
             self.record();
             return;
@@ -703,7 +703,7 @@ impl Match {
                 self.tekken.crossover_step(pads.0, &self.views[1]);
             }
             if let Some(b) = &mut self.br3 {
-                b.step(pads.1, &self.views[0], self.screen_right);
+                b.step(pads.1, &self.views[0], self.screen_right, self.phase);
             } else if let Some(d) = &mut self.doa2 {
                 d.step([pads.1.g, pads.1.p, pads.1.k], [pads.1.left, pads.1.right, pads.1.up, pads.1.down], &self.views[0], self.screen_right);
             } else {

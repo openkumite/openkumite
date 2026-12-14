@@ -78,6 +78,27 @@ fn beast_gauge_matches_native_tiers_and_flash_at_360p() -> Result<()> {
 }
 
 #[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn hyper_beast_reaches_full_charge_in_play_and_expires_once() -> Result<()> {
+    // Repeated advancing kicks meet Yoshimitsu's standing guard. Release the
+    // buttons before requesting Hyper so the input lands outside recovery.
+    let sample = |frames: &str| {
+        capture("hyper", "br3:BAK", &["--stage", "doa2:stage36", "--no-intros", "--size", "640x360", "--positions", "-0.5,0,0.5,0", "--frames", frames, "--p2", "l+k*2400,n*200,p+k+g,n"])
+    };
+    let full = sample("2700")?;
+    assert_eq!(full["br3"]["energy"], 15359);
+    assert_eq!(full["br3"]["ready"], true);
+    let active = sample("2750")?;
+    assert_eq!(active["br3"]["hyper"], true);
+    assert_eq!(active["br3"]["energy"], 15359 - 21);
+    let spent = sample("3481")?;
+    assert_eq!(spent["br3"]["spent"], true);
+    assert_eq!(spent["br3"]["beast"], false);
+    assert_eq!(spent["br3"]["ready"], false);
+    Ok(())
+}
+
+#[test]
 #[ignore = "needs TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
 fn yoshimitsu_vs_bakuryu() -> Result<()> {
     let run = |opponent, args: &[&str]| capture("tag", opponent, &[&["--stage", "ttt:yoshimitsu-a"], args].concat());

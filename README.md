@@ -469,7 +469,7 @@ button after the message fades. At full charge the strip flashes white.
 
 Normal Beast form lasts until a knockdown or throw breaks a depleted gauge. Taking hits
 costs energy. After reverting, build the blue charge by fighting and guarding. Hyper Beast
-uses a timed gauge and locks transformation for the rest of the match once spent.
+hides the gauge and runs on a timer. Once spent, it locks transformation for the rest of the match.
 
 In crossover, **H** starts the 49-frame Beast change. The BR3 pack supplies the animation, ring,
 floor burst, electricity and sound effects. The round clock pauses during the change.
