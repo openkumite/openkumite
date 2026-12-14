@@ -452,9 +452,9 @@ or `--stage doa2:stage36` for the octagonal cage. BR3 matches default to the nig
 The rig skies follow the two cloud layers measured in the original PS2 game (SLUS-20071).
 At 60 Hz they loop every 12 and 4 seconds at sunset and every 24 and 8 seconds at night.
 During a crossover KO replay, the rig machinery, sky, lightning and water rewind with the fighters.
-The cage board shows the matchup and scrolls a welcome message. It uses the engine font because
-the current DOA2 export omits the original letter meshes. The other board messages and breakable
-cage sides are still missing.
+The cage’s front board shows the matchup. All three boards scroll the same welcome message.
+They use the engine font because the current DOA2 export omits the original letter meshes.
+The other board messages and breakable cage sides are still missing.
 
 | Bakuryu (player 2) | Keyboard |
 |---|---|

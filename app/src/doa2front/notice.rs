@@ -7,6 +7,7 @@ use kumite_render::{Renderer, StaticMesh, StaticVertex};
 const HEADER: usize = 23;
 const NAME: usize = 16;
 const COUNT: usize = HEADER + 2 + 2 * NAME;
+const QUADS: usize = COUNT + 2 * HEADER;
 const GREETING: &[u8] = b"                       WELCOME TO THE D OCTAGON.   ";
 
 pub(super) struct Notice {
@@ -55,9 +56,12 @@ fn text(names: [&str; 2], tick: u32, header: Option<&str>) -> [u8; COUNT] {
 
 // The original letters are half a metre wide, one metre tall and spaced
 // 0.6 m apart. The lower row is 4.9 m up before the stage's 1 m lift.
-fn vertices(text: &[u8; COUNT], shift: bool) -> [StaticVertex; COUNT * 4] {
+fn vertices(text: &[u8; COUNT], shift: bool) -> [StaticVertex; QUADS * 4] {
     std::array::from_fn(|i| {
-        let (k, x, y) = (i / 4, (i % 2) as f32, (i / 2 % 2) as f32);
+        let (quad, x, y) = (i / 4, (i % 2) as f32, (i / 2 % 2) as f32);
+        // 0x358F1C / 0x359010: both single-row boards use the same 23
+        // cells as the upper row, turned +/- a quarter turn (0x35ABC8).
+        let k = if quad < COUNT { quad } else { (quad - COUNT) % HEADER };
         let (cx, top, width) = if k < HEADER {
             (k as f32 * 0.6 - 6.3 - if shift { 0.3 } else { 0. }, 7.5, 0.5)
         } else if k < HEADER + 2 {
@@ -71,7 +75,14 @@ fn vertices(text: &[u8; COUNT], shift: bool) -> [StaticVertex; COUNT * 4] {
             let left = if field == 0 { -6. } else { 1.2 };
             (left + ((k - start).min(count - 1) as f32 + 0.5) * 0.6 * scale, 6.4, 0.5 * scale)
         };
-        let pos = [cx + (x - 0.5) * width, top - y, -19.4];
+        let u = cx + (x - 0.5) * width;
+        let pos = if quad < COUNT {
+            [u, top - y, -19.4]
+        } else if quad < COUNT + HEADER {
+            [19.4, 6.6 - y, u]
+        } else {
+            [-19.4, 6.6 - y, -u]
+        };
         let glyph = f32::from(text[k].clamp(32, 126) - 32);
         StaticVertex { pos, uv: [(glyph + x) / 95., y], color: [1.; 4], cell: [0.; 4], normal: [0.; 4] }
     })
@@ -114,7 +125,7 @@ impl Notice {
                 b.text = text;
             }
         } else {
-            let indices: Vec<_> = (0..COUNT as u32).flat_map(|i| [0, 1, 2, 2, 1, 3].map(|j| 4 * i + j)).collect();
+            let indices: Vec<_> = (0..QUADS as u32).flat_map(|i| [0, 1, 2, 2, 1, 3].map(|j| 4 * i + j)).collect();
             let mesh = r.dynamic_mesh(&vertices(&text, shift), &indices, atlas(r)).blended(15);
             *board = Some(Self { mesh, text, shift });
         }
@@ -124,6 +135,22 @@ impl Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_side_boards_face_inward_and_follow_the_same_scroll() {
+        for tick in [78, 81] {
+            let v = vertices(&text(["KASUMI", "HAYABUSA"], tick, None), tick % 6 >= 3);
+            for i in 0..HEADER * 4 {
+                let (front, right, left) = (&v[i], &v[COUNT * 4 + i], &v[(COUNT + HEADER) * 4 + i]);
+                assert_eq!(front.uv, right.uv);
+                assert_eq!(front.uv, left.uv);
+                assert_eq!(front.pos[0], right.pos[2]);
+                assert_eq!(front.pos[0], -left.pos[2]);
+                assert_eq!(right.pos[0], 19.4);
+                assert_eq!(left.pos[0], -19.4);
+            }
+        }
+    }
 
     #[test]
     fn stage36_versus_board() {
