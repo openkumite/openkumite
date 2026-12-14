@@ -143,6 +143,23 @@ fn storm_rigs_follow_the_deck_and_splash_on_contact() -> Result<()> {
 
 #[test]
 #[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn knockout_replays_the_recorded_rig_at_half_speed() -> Result<()> {
+    let at = |frame| capture("replay_rig", "br3:bakuryu", &["--stage", "doa2:stage44", "--size", "640x360", "--rounds", "1", "--ai", "1,2", "--frames", frame]);
+    let live = at("1589")?;
+    assert_eq!(live["phase"], "Fight");
+    let rig = &live["doa2_stage"];
+    assert_eq!(rig["tick"], 1589);
+    assert!(rig["splashes"].as_u64().is_some_and(|n| n > 0));
+    for frame in ["1791", "1792"] {
+        let replay = at(frame)?;
+        assert_eq!(replay["phase"], "Replay");
+        assert_eq!(&replay["doa2_stage"], rig);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
 fn bakuryu_in_the_doa2_cage() -> Result<()> {
     let run = |args: &[&str]| capture("cage", "br3:bakuryu", &[&["--stage", "doa2:stage36"], args].concat());
     let entrance = run(&["--frames", "120", "--p2", "p+k,n*50"])?;

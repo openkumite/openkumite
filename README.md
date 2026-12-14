@@ -449,6 +449,13 @@ Stage 44 has spinning machinery, lightning and a shallow pool that ripples and s
 The deck slopes up to a 54-panel railing. Use `--stage doa2:stage38` to fight there at sunset
 or `--stage doa2:stage36` for the octagonal cage. BR3 matches default to the night rig when available.
 
+The rig skies follow the two cloud layers measured in the original PS2 game (SLUS-20071).
+At 60 Hz they loop every 12 and 4 seconds at sunset and every 24 and 8 seconds at night.
+During a crossover KO replay, the rig machinery, sky, lightning and water rewind with the fighters.
+The cage board shows the matchup and scrolls a welcome message. It uses the engine font because
+the current DOA2 export omits the original letter meshes. The other board messages and breakable
+cage sides are still missing.
+
 | Bakuryu (player 2) | Keyboard |
 |---|---|
 | Walk | Left or Right |

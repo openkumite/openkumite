@@ -590,8 +590,10 @@ impl Match {
         self.t4.as_ref().map_or_else(|| self.tekken.fight.fighters[0].root() / 1000.0, |t4| t4.crossover_position())
     }
 
+    pub const REPLAY_CAPACITY: usize = 300;
+
     fn record(&mut self) {
-        if self.replay.len() == 300 {
+        if self.replay.len() == Self::REPLAY_CAPACITY {
             self.replay.pop_front();
         }
         self.replay.push_back(ReplayFrame {
@@ -613,12 +615,24 @@ impl Match {
         self.begin_result();
     }
 
+    fn replay_index(&self) -> usize {
+        self.replay_start + self.phase_frame as usize / 2
+    }
+
+    /// Number of recorded fight ticks back from the last live frame.
+    /// The transition tick still displays the end of the knockout.
+    pub fn replay_age(&self) -> Option<usize> {
+        if self.phase != Phase::Replay || self.phase_frame == 0 {
+            return None;
+        }
+        self.replay.len().checked_sub(1 + self.replay_index())
+    }
+
     /// Presentation alone can replay contacts. Live damage, hit counts and
     /// audio use the simulation events exactly once.
     pub fn displayed_hits(&self) -> &[Contact] {
         if self.phase == Phase::Replay && self.phase_frame > 0 {
-            let index = self.replay_start + self.phase_frame as usize / 2;
-            return self.replay.get(index).map_or(&[], |f| f.hits.as_slice());
+            return self.replay.get(self.replay_index()).map_or(&[], |f| f.hits.as_slice());
         }
         &self.hits
     }
@@ -656,7 +670,7 @@ impl Match {
             return;
         }
         if self.phase == Phase::Replay {
-            let index = self.replay_start + self.phase_frame as usize / 2;
+            let index = self.replay_index();
             if index + 1 >= self.replay.len() {
                 self.start_result();
                 return;

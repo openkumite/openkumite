@@ -888,7 +888,7 @@ impl Runtime {
         let particles =
             kumite_render::Particles { texture: &self.effect_texture, alpha: &alpha, additive: &add, flat_alpha: &[], flat_add: &[], soft_alpha: &soft, soft_add: &[], sheets: &sheets, under: &[] };
         let (sky, statics) = if let Some(stage) = &mut self.doa_stage {
-            (vec![], stage.meshes(r, &cam, game.frame))
+            (vec![], stage.meshes(r, &cam, self.names.each_ref().map(String::as_str), game.replay_age()))
         } else if let Some(stage) = &mut self.vf_stage {
             (vec![], stage.meshes(r, &game.setup, &game.virtua))
         } else {
@@ -1059,6 +1059,9 @@ impl ApplicationHandler for Play {
                                     if let Some(r) = &mut self.run {
                                         r.pause(false);
                                         r.game.rematch();
+                                        if let Some(stage) = &mut r.doa_stage {
+                                            stage.restart();
+                                        }
                                         r.game.start_intros();
                                         r.input_frame = 0;
                                     }

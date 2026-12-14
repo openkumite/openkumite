@@ -199,6 +199,7 @@ pub struct Bout {
     intro: Option<kumite_doa2::stage::Intro>,
     /// the frames drawn (stage 14's flip-books: [6508D4])
     drawn: u32,
+    notice_tick: u32,
     /// stage 10's curtain lights 0x682FE0 (1 lit; kumite_doa2::stage::ten_lights)
     lit: [u8; 9],
     /// stage 37's gates' height (None: before the stage's load)
@@ -292,6 +293,7 @@ impl Bout {
             clock,
             intro: if number == 9 { kumite_doa2::stage::Intro::new(&data) } else { None },
             drawn: 0,
+            notice_tick: 0,
             lit: [1; 9],
             gate: None,
             door: None,
@@ -314,6 +316,9 @@ impl Bout {
         self.before = held;
         (self.clock, self.bolts) = (self.f.x30e8, self.f.s38.bolts);
         kumite_doa2::frame(&mut self.f, [&self.d[0], &self.d[1]], &self.c, &self.grounds, pads, Some(&mut self.hud));
+        if self.f.e2e0 == 36 && self.f.e452 == 0 {
+            self.notice_tick = self.notice_tick.wrapping_add(1);
+        }
         self.lights = self.c.light.as_ref().map(|t| [kumite_doa2::light::stage(t, &self.f), self.light.frame(t, &self.f)]);
         self.shade = self.c.light.as_ref().and_then(|t| kumite_doa2::shadow::light(&self.f, &kumite_doa2::light::records(t, &self.f)[1], &mut self.shadow_level));
         // (the ground the fight is on after the frame, as kumite_doa2::frame takes it)
@@ -485,6 +490,7 @@ impl Bout {
             36 => {
                 let (door, next) = kumite_doa2::stage::thirty_six_door(self.door.filter(|d| d.0 == self.f.e4ce).map(|d| d.1), &self.f);
                 self.door = Some((self.f.e4ce, next));
+                self.scenery.notice(r, self.names, self.notice_tick);
                 self.scenery.place_cage(r, &kumite_doa2::stage::ThirtySix { eye: cam.e480, to: cam.e490, yaw: cam.e46c, door });
             }
             38 | 44 => {
