@@ -15,7 +15,7 @@ pub(super) struct Arena {
 /// Keep the fighters inside the viewport on narrow screens and at opposite
 /// walls. During a lift the throw partner's actual pose can be metres above
 /// the root used by the source game's camera.
-pub(super) fn frame_duel(cam: &mut Camera, aspect: f32, pair: [Vec3; 2], partner: Option<&[glam::Mat4]>) {
+pub(super) fn frame_duel(cam: &mut Camera, aspect: f32, pair: [Vec3; 2], height: f32, partner: Option<&[glam::Mat4]>) {
     let view = cam.view();
     let mut half = (cam.fov_y * 0.5).tan();
     for p in pair {
@@ -23,13 +23,18 @@ pub(super) fn frame_duel(cam: &mut Camera, aspect: f32, pair: [Vec3; 2], partner
         half = half.max((v.x.abs() + 0.7) / (-v.z * aspect * 0.92).max(0.1));
     }
     cam.fov_y = 2.0 * half.atan();
+    let (mut top, mut bottom) = (0.0f32, 0.0f32);
     if let Some(pose) = partner {
-        let (mut top, mut bottom) = (0.0f32, 0.0f32);
         for m in pose {
             let v = view.transform_point3(m.w_axis.truncate());
             top = top.max(v.y + 0.18 + 0.60 * v.z * half);
             bottom = bottom.max(-v.y + 0.18 + 0.85 * v.z * half);
         }
+    } else if height > 0.0 {
+        let v = view.transform_point3(pair[1] + Vec3::Y * height);
+        top = (v.y + 0.6 * v.z * half).max(0.0);
+    }
+    if top > 0.0 || bottom > 0.0 {
         // Split the extra room between moving the view vertically and
         // pulling back. Leave space above the lift for the HUD and below
         // the landing for the partner's feet.
@@ -94,25 +99,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tall_beast_stays_below_health_bar() {
+        let mut cam = Camera::new(Vec3::new(0., 1.55, 4.2), Vec3::Y * 0.9, 40f32.to_radians());
+        let pair = [Vec3::NEG_X * 0.8, Vec3::X * 0.8];
+        frame_duel(&mut cam, 4. / 3., pair, 3., None);
+        let vp = cam.projection(4. / 3.) * cam.view();
+        assert!(vp.project_point3(pair[1] + Vec3::Y * 3.).y < 0.601);
+        assert!(vp.project_point3(pair[0]).y > -1.);
+    }
+
+    #[test]
     fn both_walls_and_lifted_partner_fit_below_the_hud() {
         let pair = [Vec3::NEG_X * 6.37, Vec3::X * 6.37];
         for aspect in [1.0, 4.0 / 3.0, 16.0 / 9.0] {
             let mut cam = Camera::new(Vec3::new(0., 1.55, 12.), Vec3::Y * 0.9, 40f32.to_radians());
-            frame_duel(&mut cam, aspect, pair, None);
+            frame_duel(&mut cam, aspect, pair, 0., None);
             let vp = cam.projection(aspect) * cam.view();
             for p in pair {
                 assert!(vp.project_point3(p).x.abs() < 0.92);
             }
             let mut cam = Camera::new(Vec3::new(0., 1., 4.), Vec3::Y, 40f32.to_radians());
             let lift = Vec3::Y * 3.4;
-            frame_duel(&mut cam, aspect, [Vec3::ZERO, Vec3::X * 0.5], Some(&[glam::Mat4::from_translation(lift)]));
+            frame_duel(&mut cam, aspect, [Vec3::ZERO, Vec3::X * 0.5], 0., Some(&[glam::Mat4::from_translation(lift)]));
             let vp = cam.projection(aspect) * cam.view();
             assert!(vp.project_point3(lift).y < 0.6);
             assert!(vp.project_point3(Vec3::ZERO).y > -1.0);
 
             let mut cam = Camera::new(Vec3::new(0., 1., 4.), Vec3::Y * 1.65, 40f32.to_radians());
             let landing = Vec3::Z;
-            frame_duel(&mut cam, aspect, [Vec3::ZERO, Vec3::X * 0.5], Some(&[glam::Mat4::from_translation(landing)]));
+            frame_duel(&mut cam, aspect, [Vec3::ZERO, Vec3::X * 0.5], 0., Some(&[glam::Mat4::from_translation(landing)]));
             let vp = cam.projection(aspect) * cam.view();
             assert!(vp.project_point3(landing).y > -0.85);
         }

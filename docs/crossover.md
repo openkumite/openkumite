@@ -28,6 +28,7 @@ Convert your BR3 disc through **Game data** in OpenKumite. The US and European e
 pack directory. Keep the DOA2 Hardcore, TTT, VF4 and HUD data in the same asset root.
 This example gives the CPU Yoshimitsu and puts you on the right as Bakuryu in the DOA2 cage.
 Stage 36 uses the converted floor, all eight wall segments, animated gate, lights and music.
+The camera allows room for both forms of the BR3 fighter and follows the throw partner through lifts and landings.
 The walls contain movement, knockback and throws. They stay intact for the entire match.
 Stage 36 is the only DOA2 arena available in crossover. With a BR3 opponent, omitting
 `--stage` selects it when installed and falls back to `ttt:yoshimitsu-a` otherwise.

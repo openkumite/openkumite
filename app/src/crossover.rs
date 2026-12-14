@@ -286,7 +286,7 @@ impl Runtime {
         }
         ensure!(game.spawn.iter().all(|&p| p.distance_squared(game.cage_position(p)) < 1e-8), "spawn lies outside the DOA2 cage");
         let br3 = if let Some(choice) = br3_choice {
-            let (body, fighter) = br3::Body::load(&renderer, &root.join("packs/br3"), choice)?;
+            let (body, fighter) = br3::Body::load(&renderer, &root.join("packs/br3"), choice, doa_stage.is_some())?;
             names[1].clone_from(&body.name);
             game.br3 = Some(fighter);
             Some(body)
@@ -436,6 +436,13 @@ impl Runtime {
             sound_count: 0,
             voice_count: [0; 2],
         })
+    }
+
+    fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+        if let Some(a) = &self.audio {
+            a.pause(paused);
+        }
     }
 
     fn step(&mut self, mut pads: (Pad, Buttons)) {
@@ -728,7 +735,8 @@ impl Runtime {
         if let Some(arena) = &self.doa_stage {
             if celebrating.is_none() {
                 let partner = game.grappling().and_then(|i| game.pose_override[1 - i].as_deref());
-                cage::frame_duel(&mut cam, r.aspect(), pair, partner);
+                let height = self.br3.as_ref().map_or(0., |b| b.height);
+                cage::frame_duel(&mut cam, r.aspect(), pair, height, partner);
             }
             arena.camera(&mut cam, pair);
         }
@@ -939,10 +947,7 @@ impl ApplicationHandler for Play {
             WindowEvent::Focused(false) => {
                 self.keys.clear();
                 if let Some(r) = &mut self.run {
-                    r.paused = true;
-                    if let Some(a) = &r.audio {
-                        a.pause(true);
-                    }
+                    r.pause(true);
                 }
             }
             WindowEvent::Resized(s) => {
@@ -959,14 +964,12 @@ impl ApplicationHandler for Play {
                                 KeyCode::Escape => el.exit(),
                                 KeyCode::Space => {
                                     if let Some(r) = &mut self.run {
-                                        r.paused = !r.paused;
-                                        if let Some(a) = &r.audio {
-                                            a.pause(r.paused);
-                                        }
+                                        r.pause(!r.paused);
                                     }
                                 }
                                 KeyCode::Enter => {
                                     if let Some(r) = &mut self.run {
+                                        r.pause(false);
                                         r.game.rematch();
                                         r.game.start_intros();
                                         r.input_frame = 0;

@@ -8,6 +8,7 @@ use kumite_game::crossover::br3::{Bone, Fighter, Pose};
 pub(super) struct Body {
     pub name: String,
     forms: [Vec<SkinnedModel>; 2],
+    pub(super) height: f32,
 }
 
 fn load_models(root: &Path, choice: &str) -> Result<(String, [Br3Model; 2])> {
@@ -72,6 +73,25 @@ fn samples(model: &Br3Model, joints: &[(usize, Mat4); 21], beast: bool, id: u16)
         .collect())
 }
 
+// Measure the upper silhouette once across both forms so long limbs,
+// wings and horns clear the HUD without pumping the camera on every kick.
+fn height(model: &Br3Model, poses: &[Pose]) -> f32 {
+    let mut top = 0.0f32;
+    for pose in poses.iter().step_by(4) {
+        for v in &model.vertices {
+            let p = glam::Vec3::from(v.pos).extend(1.);
+            let mut y = 0.0;
+            for (j, w) in v.joints.into_iter().zip(v.weights) {
+                if w > 0.0 {
+                    y += w * pose.skin[j as usize].row(1).dot(p);
+                }
+            }
+            top = top.max(y);
+        }
+    }
+    top
+}
+
 fn upload(r: &Renderer, model: &Br3Model) -> Result<Vec<SkinnedModel>> {
     let vertices: Vec<_> = model.vertices.iter().map(|v| SkinVertex { pos: v.pos, normal: v.normal, uv: v.uv, joints: v.joints.map(|j| j as u16), weights: v.weights, look: [0.; 4] }).collect();
     let textures: Vec<_> = model.images.iter().map(|i| r.texture_smooth_clamped(i.width, i.height, &i.rgba)).collect();
@@ -100,16 +120,21 @@ fn upload(r: &Renderer, model: &Br3Model) -> Result<Vec<SkinnedModel>> {
 }
 
 impl Body {
-    pub fn load(r: &Renderer, root: &Path, choice: &str) -> Result<(Self, Fighter)> {
+    pub fn load(r: &Renderer, root: &Path, choice: &str, cage: bool) -> Result<(Self, Fighter)> {
         let (name, models) = load_models(root, choice)?;
         let bones = models.each_ref().map(skeleton);
         let slots = [body_slots(&bones[0])?, body_slots(&bones[1])?];
+        let mut top = 0.0f32;
         let fighter = Fighter::load(bones, |beast, id| {
             let i = usize::from(beast);
-            samples(&models[i], &slots[i], beast, id)
+            let poses = samples(&models[i], &slots[i], beast, id)?;
+            if cage && matches!(id, 0 | 144 | 146 | 147 | 160 | 162 | 163) {
+                top = top.max(height(&models[i], &poses));
+            }
+            Ok(poses)
         })?;
         let forms = [upload(r, &models[0])?, upload(r, &models[1])?];
-        Ok((Self { name, forms }, fighter))
+        Ok((Self { name, forms, height: top }, fighter))
     }
 
     pub fn draw(&self, r: &Renderer, f: &Fighter, paired: Option<&[Mat4]>) -> Vec<&SkinnedModel> {

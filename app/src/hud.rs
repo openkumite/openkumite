@@ -447,11 +447,15 @@ impl Hud {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn crossover_draw(&self, ctx: &egui::Context, art: &Art, game: &kumite_game::crossover::Match, info: &HudInfo, paused: bool) {
         use kumite_game::crossover::Phase;
+        let v = View::fit_wide(ctx.content_rect());
+        let overlay = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
+        if paused {
+            art.text(&overlay, &v, 1, 0, 154., 220., "PAUSE", Color32::WHITE);
+        }
         if game.phase == Phase::Intro {
             return;
         }
         let d = &self.data;
-        let v = View::fit_wide(ctx.content_rect());
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("crossover_hud"))).with_clip_rect(v.clip());
         for i in 0..2 {
             draw_bar(d, &painter, &v, art, d.bar_xy[i], i, self.state.shown[i], self.state.trail[i]);
@@ -474,11 +478,10 @@ impl Hud {
         if !game.vf4_walls && game.doa2_cage.is_none() {
             crate::debug::mark_under(&painter);
         }
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
         if paused {
-            art.text(&painter, &v, 1, 0, 154.0, 220.0, "PAUSE", Color32::WHITE);
             return;
         }
+        let painter = overlay;
         match game.phase {
             Phase::Ready if game.phase_frame < 30 => {
                 if game.wins.iter().all(|&w| w + 1 >= game.rounds) {
