@@ -123,7 +123,9 @@ and Free Training. Keyboard controls are arrows to move, J for guard, K for punc
 START/pause. Gamepads work on desktop, Android and web. Use the stick or D-pad to move,
 Square/X to guard, Cross/A to punch, Circle/B to kick and Triangle/Y for punch + kick.
 Start pauses and Select goes back. A second controller plays player 2 in Versus.
-Android and the browser also have on-screen controls. `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
+Android and the browser also have on-screen controls. On Android, using a gamepad hides
+the touch buttons until the next tap. VF4 loads fighter and stage models in the background.
+`--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
 It remains **alpha**: Quest, other training activities, original replay behavior and full audiovisual parity
 are unfinished. Stage effects, facial gaze and some camera/lighting behavior still differ from the PS2 game.
 See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.

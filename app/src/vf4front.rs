@@ -395,13 +395,32 @@ pub(crate) struct Arena {
     shadow_vec: Vec3,
 }
 
-impl Arena {
-    pub(crate) fn load(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool) -> Result<Self> {
+fn read_model(path: &Path) -> Result<Model> {
+    Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?)
+}
+
+struct StageModel {
+    record: serde_json::Value,
+    model: Model,
+}
+
+impl StageModel {
+    fn read(root: &Path, code: &str) -> Result<Self> {
         let m = kumite_vf4::manifest(root)?;
-        let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
-        let stage_record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(stage_code)).context("no such stage")?;
-        let file = stage_record["file"].as_str().context("stage model missing")?;
-        let st = model(&root.join(file))?;
+        let record = m["stages"].as_array().into_iter().flatten().find(|s| s["code"].as_str() == Some(code)).context("no such stage")?;
+        let file = record["file"].as_str().context("stage model missing")?;
+        Ok(Self { record: record.clone(), model: read_model(&root.join(file))? })
+    }
+}
+
+impl Arena {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub(crate) fn load(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool) -> Result<Self> {
+        Self::upload(r, root, stage_code, setup, training, StageModel::read(root, stage_code)?)
+    }
+
+    fn upload(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool, stage_model: StageModel) -> Result<Self> {
+        let StageModel { record, model: st } = stage_model;
         let stage_data: serde_json::Value = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
         let stage_rules = stage_data["stages"].as_array().and_then(|stages| stages.iter().find(|stage| stage["code"].as_str() == Some(stage_code)));
         let mode = if training { "free_training" } else { "normal" };
@@ -426,7 +445,7 @@ impl Arena {
         let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let scenery_light = light.as_ref().and_then(|v| stage_light(v, stage_code, "STAGE_LIGHT"));
         let fences = stage_fences(r, root, stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
-        let stage_animations = stage_animations(r, root, stage_record, &stage_parts)?;
+        let stage_animations = stage_animations(r, root, &record, &stage_parts)?;
         let fence_group = stage_rules.and_then(|stage| stage["fence_groups"][mode].as_u64()).or_else(|| (stage_code == "NYC").then_some(0));
         let lighting = lighting::Lighting::load(r, root, stage_code, &stage_parts, scenery_light, fence_group)?;
         let mut stage: Vec<_> = stage_parts
@@ -559,32 +578,73 @@ impl Arena {
     }
 }
 
-impl Scene {
-    pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
+struct FighterModels {
+    main: Model,
+    faces: Vec<Model>,
+    talking: Option<(Model, Vec<usize>)>,
+}
+
+impl FighterModels {
+    fn read(f: &kumite_vf4::data::Fighter) -> Result<Self> {
+        let main = read_model(&f.model)?;
+        let mut faces = Vec::with_capacity(f.faces.len());
+        for path in &f.faces {
+            faces.push(path.as_deref().map(read_model).transpose()?.unwrap_or_default());
+        }
+        let talking = if let Some((path, rig)) = &f.talking_face {
+            let face = read_model(path)?;
+            let slots = face.joints.iter().map(|name| rig.slot(name).with_context(|| format!("unmapped facial joint {name}"))).collect::<Result<Vec<_>>>()?;
+            Some((face, slots))
+        } else {
+            None
+        };
+        Ok(Self { main, faces, talking })
+    }
+
+    fn upload(self, r: &Renderer, f: &kumite_vf4::data::Fighter) -> Body {
+        let mut b = body(r, &self.main, &f.joints, true);
+        b.faces = self.faces.iter().map(|face| body(r, face, &f.joints, false)).collect();
+        b.talking = self.talking.map(|(face, slots)| TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
+        b
+    }
+}
+
+// Keep pack reads and model decoding independent of the window and GPU.
+// Android runs these on a worker so the input queue can drain during a load.
+struct FightData {
+    setup: Setup,
+    models: [FighterModels; 2],
+    stage: StageModel,
+    stage_code: String,
+    command_demo: Option<u16>,
+    command_mode: bool,
+}
+
+impl FightData {
+    fn read(root: &Path, args: &[String]) -> Result<Self> {
         let p1 = arg(args, "--player").unwrap_or_else(|| "AKI".into()).to_uppercase();
         let command_demo = arg(args, "--command-demo").map(|id| id.parse::<u16>()).transpose().context("--command-demo needs a CMTR move number")?;
         let command_mode = args.iter().any(|a| a == "--command-training") || command_demo.is_some();
         let p2 = arg(args, "--opponent").unwrap_or_else(|| if command_mode { "DUR" } else { "LAU" }.into()).to_uppercase();
-        let stage = arg(args, "--stage").unwrap_or_else(|| if command_mode { "TRA1" } else { "ARE" }.into()).to_uppercase();
-        let stage_code = stage.clone();
-        let setup = kumite_vf4::setup(root, [&p1, &p2], &stage)?;
-        let model = |path: &Path| -> Result<Model> { Model::from_glb(&kumite_fs::read(path).with_context(|| format!("reading {}", path.display()))?) };
-        let bodies = [0, 1].map(|i| model(&setup.fighters[i].model).map(|m| body(r, &m, &setup.fighters[i].joints, true)));
-        let [a, b] = bodies;
-        let mut bodies = [a?, b?];
-        for (i, b) in bodies.iter_mut().enumerate() {
-            for path in &setup.fighters[i].faces {
-                let face = path.as_ref().map(|p| model(p)).transpose()?.unwrap_or_default();
-                b.faces.push(body(r, &face, &setup.fighters[i].joints, false));
-            }
-            if let Some((path, rig)) = &setup.fighters[i].talking_face {
-                let face = model(path)?;
-                let slots = face.joints.iter().map(|name| rig.slot(name).with_context(|| format!("unmapped facial joint {name}"))).collect::<Result<Vec<_>>>()?;
-                b.talking = Some(TalkingFace { body: Box::new(body(r, &face, &[], false)), slots });
-            }
-        }
+        let stage_code = arg(args, "--stage").unwrap_or_else(|| if command_mode { "TRA1" } else { "ARE" }.into()).to_uppercase();
+        let setup = kumite_vf4::setup(root, [&p1, &p2], &stage_code)?;
+        let models = [FighterModels::read(&setup.fighters[0])?, FighterModels::read(&setup.fighters[1])?];
+        let stage = StageModel::read(root, &stage_code)?;
+        Ok(Self { setup, models, stage, stage_code, command_demo, command_mode })
+    }
+}
+
+impl Scene {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load(r: &Renderer, root: &Path, args: &[String]) -> Result<Self> {
+        Self::from_data(r, root, args, FightData::read(root, args)?)
+    }
+
+    fn from_data(r: &Renderer, root: &Path, args: &[String], data: FightData) -> Result<Self> {
+        let FightData { setup, models: [a, b], stage, stage_code, command_demo, command_mode } = data;
+        let bodies = [a.upload(r, &setup.fighters[0]), b.upload(r, &setup.fighters[1])];
         let training = command_mode || args.iter().any(|a| a == "--training");
-        let Arena { stage, fences, stage_animations, lighting, water, camera, shadow_vec } = Arena::load(r, root, &stage_code, &setup, training)?;
+        let Arena { stage, fences, stage_animations, lighting, water, camera, shadow_vec } = Arena::upload(r, root, &stage_code, &setup, training, stage)?;
         let mut fight = if training { Fight::training(&setup) } else { Fight::new(&setup) };
         if let Some(seconds) = arg(args, "--round-time") {
             fight.set_round_seconds(seconds.parse()?)?;
@@ -1371,7 +1431,15 @@ mod window {
         }
     }
 
+    #[cfg(target_os = "android")]
+    struct PendingFight {
+        worker: std::thread::JoinHandle<Result<FightData>>,
+        training: Option<kumite_vf4::training::Training>,
+    }
+
     pub(crate) struct Play {
+        #[cfg(target_os = "android")]
+        loading: Option<PendingFight>,
         root: std::path::PathBuf,
         args: Vec<String>,
         pub(crate) window: Option<Arc<Window>>,
@@ -1611,10 +1679,7 @@ mod window {
                     } else {
                         args.extend(["--stage".into(), code]);
                     }
-                    self.start_fight(&args)?;
-                    if let Some(s) = self.scene.as_mut() {
-                        s.training = settings;
-                    }
+                    self.load_fight(&args, settings)?;
                 }
                 None => {}
             }
@@ -1626,19 +1691,41 @@ mod window {
         }
 
         fn start_fight(&mut self, args: &[String]) -> Result<()> {
+            self.load_fight(args, None)
+        }
+
+        fn load_fight(&mut self, args: &[String], training: Option<kumite_vf4::training::Training>) -> Result<()> {
             self.pause = Default::default();
             self.vs_session.rematch();
             // Drop the previous fight before loading another pair/stage, so
             // character selection cannot retain two sets of GPU/CPU assets.
             self.scene = None;
+            self.fight_args = args.to_vec();
+            #[cfg(target_os = "android")]
+            {
+                let root = self.root.clone();
+                let args = self.fight_args.clone();
+                let worker = std::thread::Builder::new().name("vf4-load".into()).spawn(move || FightData::read(&root, &args))?;
+                self.loading = Some(PendingFight { worker, training });
+                self.touch.clear();
+                Ok(())
+            }
+            #[cfg(not(target_os = "android"))]
+            self.install_fight(FightData::read(&self.root, args)?, training)
+        }
+
+        fn install_fight(&mut self, data: FightData, training: Option<kumite_vf4::training::Training>) -> Result<()> {
             let r = self.renderer.as_ref().context("renderer not ready")?;
-            let scene = Scene::load(r, &self.root, args)?;
+            let mut scene = Scene::from_data(r, &self.root, &self.fight_args, data)?;
+            if training.is_some() {
+                scene.training = training;
+            }
             if let Some(a) = self.audio.as_mut() {
                 a.music(scene.music.as_ref());
             }
             self.scene = Some(scene);
-            self.fight_args = args.to_vec();
-            self.versus = args.iter().any(|a| a == "--vs");
+            self.versus = self.fight_args.iter().any(|a| a == "--vs");
+            self.pads = Default::default();
             self.held.clear();
             self.menu_active = false;
             (self.clock, self.steps) = (web_time::Instant::now(), 0);
@@ -1834,6 +1921,10 @@ mod window {
         }
 
         fn key(&mut self, el: &ActiveEventLoop, c: KeyCode, state: ElementState, repeat: bool) {
+            #[cfg(target_os = "android")]
+            if self.loading.is_some() {
+                return;
+            }
             if c == KeyCode::F10 && state == ElementState::Pressed && (self.title.is_some() || self.menu_active) {
                 self.game_data = true;
                 return;
@@ -2066,6 +2157,10 @@ mod window {
                     return;
                 }
                 if let WindowEvent::Touch(t) = &event {
+                    if self.loading.is_some() {
+                        return;
+                    }
+                    self.gamepads.touch.shown = true;
                     if let Some(w) = &self.window {
                         let size = w.inner_size();
                         let changes =
@@ -2127,6 +2222,20 @@ mod window {
                     }
                 }
                 WindowEvent::RedrawRequested if self.occluded => {}
+                #[cfg(target_os = "android")]
+                WindowEvent::RedrawRequested if self.loading.is_some() => {
+                    if let (Some((_, layer)), Some(r)) = (&mut self.menu, &mut self.renderer) {
+                        let mut frame = layer.run(self.window.as_deref(), r.size(), |ctx| {
+                            let screen = ctx.content_rect();
+                            let p = ctx.layer_painter(egui::LayerId::background());
+                            p.rect_filled(screen, 0.0, egui::Color32::from_rgb(10, 14, 24));
+                            p.text(screen.center(), egui::Align2::CENTER_CENTER, "Loading fight…", egui::FontId::proportional(screen.height() * 0.04), egui::Color32::WHITE);
+                        });
+                        if let Err(e) = r.render_with(&Camera::new(Vec3::ZERO, Vec3::Z, 1.0), &[], &[], &[], None, &[], Some(&mut frame)) {
+                            log::error!("{e:#}");
+                        }
+                    }
+                }
                 WindowEvent::RedrawRequested if self.title.is_some() => {
                     // mainsel_mode_mask: a 30-frame fade, then MainSel's own
                     // entrance and sound. Repeated input cannot restart it.
@@ -2142,7 +2251,9 @@ mod window {
                         let mut frame = egui.run(Some(w), size, |ctx| {
                             draw_title(ctx, pic, &self.root);
                             #[cfg(target_os = "android")]
-                            crate::vf4touch::Pad::draw(ctx, true);
+                            if self.gamepads.touch.shown {
+                                crate::vf4touch::Pad::draw(ctx, true);
+                            }
                             ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, egui::Color32::from_black_alpha((fade * 255.0) as u8));
                             #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                             {
@@ -2191,7 +2302,9 @@ mod window {
                         let mut frame = egui.run(Some(w), size, |ctx| {
                             menu.draw(ctx);
                             #[cfg(target_os = "android")]
-                            crate::vf4touch::Pad::draw(ctx, true);
+                            if self.gamepads.touch.shown {
+                                crate::vf4touch::Pad::draw(ctx, true);
+                            }
                             #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                             {
                                 self.game_data |= crate::datascreen::game_data_button(ctx);
@@ -2290,7 +2403,9 @@ mod window {
                         let training = s.training.clone();
                         if let Err(e) = s.draw_with(r, !result.showing_result && !training.as_ref().is_some_and(|t| t.active()), |ctx| {
                             #[cfg(target_os = "android")]
-                            crate::vf4touch::Pad::draw(ctx, false);
+                            if self.gamepads.touch.shown {
+                                crate::vf4touch::Pad::draw(ctx, false);
+                            }
                             if let Some((front, _)) = menu {
                                 if result.showing_result {
                                     front.draw_vs_result(ctx, result);
@@ -2310,6 +2425,34 @@ mod window {
         }
 
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            #[cfg(target_os = "android")]
+            if let Some(load) = &self.loading {
+                // Consume the selection button and other taps during the load.
+                // Retain actual button releases so guard cannot get stuck.
+                self.gamepads.poll(&self.controls);
+                self.gamepads.pads4(&self.controls);
+                if self.occluded || self.suspended {
+                    el.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
+                if !load.worker.is_finished() {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(33)));
+                    return;
+                }
+                let load = self.loading.take().unwrap();
+                let result = load.worker.join().unwrap_or_else(|_| Err(anyhow::anyhow!("VF4 loading thread stopped")));
+                if let Err(e) = result.and_then(|data| self.install_fight(data, load.training)) {
+                    log::error!("{e:#}");
+                    self.arcade = None;
+                    self.open_main_menu();
+                    if let Some((front, _)) = &mut self.menu {
+                        front.notice = Some(format!("Could not load the fight: {e}"));
+                    }
+                }
+            }
             #[cfg(target_arch = "wasm32")]
             {
                 if (self.title.is_some() || self.menu_active) && crate::gamedata::web::open_asked() {
@@ -2413,6 +2556,8 @@ mod window {
                 occluded: false,
                 #[cfg(target_os = "android")]
                 suspended: false,
+                #[cfg(target_os = "android")]
+                loading: None,
                 #[cfg(target_os = "android")]
                 touch: Default::default(),
                 renderer: None,
