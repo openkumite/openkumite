@@ -247,6 +247,9 @@ In Tekken 3 and Tekken Tag Tournament, press Start during the first entrance to 
 to the round call. Use `--no-intro` to skip entrances in local matches automatically.
 In Tag, OPTIONS → CONTROLLER SETUP works with the Tag pack alone. Hold a button or select
 one with Left/Right, then use Up/Down to change its action. You can also reassign TAG.
+The browser hides the keyboard hint when it would cover the game.
+With both packs installed, switch on OPTIONS → GAME OPTIONS → TEKKEN 4 ARENAS to use
+all twelve arenas in Tag. The renderer skips faded water tiles on Beach and inactive debris on Statue.
 
 ### Debug and testing
 

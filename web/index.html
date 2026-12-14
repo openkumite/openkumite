@@ -1070,6 +1070,23 @@
   __okfs.forget(WASM);
   // (not fetched ahead: by its versioned name, not the glue's own guess without the version)
   init({ module_or_path: wasm ?? WASM }).then(() => {
+    // The chosen resolution can leave too little room for a wrapped hint.
+    // Keep it measurable while hidden so resizing restores it automatically.
+    const foot = document.getElementById('foot');
+    const fitHint = new ResizeObserver(() => {
+      const canvas = document.querySelector('canvas');
+      const overlaps = canvas && canvas.getBoundingClientRect().bottom > foot.getBoundingClientRect().top;
+      foot.style.visibility = overlaps ? 'hidden' : '';
+    });
+    const watchCanvas = () => {
+      const canvas = document.querySelector('canvas');
+      if (canvas) fitHint.observe(canvas);
+    };
+    fitHint.observe(document.body);
+    fitHint.observe(foot);
+    new MutationObserver(watchCanvas).observe(document.body, { childList: true });
+    watchCanvas();
+
     // the canvas winit adds takes the keyboard once clicked
     const focus = () => { const c = document.querySelector('canvas'); if (c) { c.tabIndex = 0; c.focus(); } };
     document.addEventListener('click', focus);

@@ -783,16 +783,7 @@ impl Runtime {
             scene.eye = cam.eye;
             scene.view_proj = cam.projection(r.aspect()) * cam.view();
             scene.fighters = pair.map(|p| p + Vec3::Y).to_vec();
-            for ghost in &mut scene.ghosts {
-                let on = ghosted(ghost.bounds, &ghost.triangles, cam.eye, &pair);
-                if on != ghost.on {
-                    ghost.on = on;
-                    let (show, hide, vertices) = if on { (ghost.faint, ghost.opaque, &ghost.faded) } else { (ghost.opaque, ghost.faint, &ghost.vertices) };
-                    r.move_mesh(&mut scene.sky[show], vertices);
-                    let gone = vertices.iter().map(|v| StaticVertex { pos: [0.0; 3], ..*v }).collect::<Vec<_>>();
-                    r.move_mesh(&mut scene.sky[hide], &gone);
-                }
-            }
+            scene.update_ghosts(&pair);
             scene.place_people(r, Vec3::ZERO, None, None);
             scene.animate(r);
         }

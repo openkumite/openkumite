@@ -539,6 +539,7 @@ impl SkinnedModel {
 }
 
 pub struct StaticMesh {
+    hidden: bool,
     mirror_plane: Option<Vec4>,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -605,6 +606,12 @@ fn level(vertices: &[StaticVertex]) -> bool {
 }
 
 impl StaticMesh {
+    /// Skip an inactive sky mesh in every pass. Moving the mesh makes
+    /// it visible again, without a round trip through zeroed vertices.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
     /// A planar scene reflection for an authored glass receiver.
     pub fn reflecting(mut self, plane: Vec4) -> Self {
         let length = plane.truncate().length();
@@ -1979,6 +1986,7 @@ impl Renderer {
 
     fn make_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>, usage: wgpu::BufferUsages) -> StaticMesh {
         StaticMesh {
+            hidden: false,
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), usage),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
@@ -2017,6 +2025,7 @@ impl Renderer {
         let positions = vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
         let tris = indices.as_chunks::<3>().0.to_vec();
         StaticMesh {
+            hidden: false,
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST),
@@ -2037,23 +2046,34 @@ impl Renderer {
     /// A sorted mesh's vertices moved (as many as it was made with: a stage's turning part).
     pub fn move_mesh(&self, m: &mut StaticMesh, vertices: &[StaticVertex]) {
         let Some((positions, _)) = m.sorted.as_mut().filter(|s| s.0.len() == vertices.len()) else { return };
-        *positions = vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
+        m.hidden = false;
+        for (p, v) in positions.iter_mut().zip(vertices) {
+            *p = Vec3::from_array(v.pos);
+        }
         self.queue.write_buffer(&m.vbuf, 0, bytemuck::cast_slice(vertices));
     }
 
     /// A sorted mesh's triangles far to near under `view_proj` (stable: ties keep their order).
     fn sort_mesh(&self, m: &StaticMesh, view_proj: Mat4, cull: bool, eye: Vec3) {
         let Some((pos, tris)) = &m.sorted else { return };
+        // Tekken 4 preserves strip order. Test the eye against the face
+        // in world space, including triangles that cross the near plane.
+        if m.t4 {
+            let mut indices = Vec::with_capacity(m.count as usize);
+            for t in tris {
+                let [a, b, c] = t.map(|i| pos[i as usize]);
+                if !cull || (b - a).cross(c - a).dot(eye - a) >= 0.0 {
+                    indices.extend_from_slice(t);
+                }
+            }
+            indices.resize(m.count as usize, 0);
+            self.queue.write_buffer(&m.ibuf, 0, bytemuck::cast_slice(&indices));
+            return;
+        }
         let clip: Vec<glam::Vec4> = pos.iter().map(|p| view_proj * p.extend(1.0)).collect();
         // the original hardware's NCLIP: a panel seen from behind (reversed on screen) is not drawn, so from outside
         // the drum its near side does not cover the far one
         let facing = |t: &[u32; 3]| {
-            // (a Tekken 4 arena's: by the eye's side of the face, as the gallery's GPU culls; on the screen, a face
-            // reaching behind the eye would keep both its sides and add its passes twice)
-            if cull && m.t4 {
-                let [a, b, c] = t.map(|i| pos[i as usize]);
-                return (b - a).cross(c - a).dot(eye - a) >= 0.0;
-            }
             let [a, b, c] = t.map(|i| clip[i as usize]);
             if !cull || a.w <= 0.0 || b.w <= 0.0 || c.w <= 0.0 {
                 return true;
@@ -2062,9 +2082,7 @@ impl Renderer {
             (b - a).perp_dot(c - a) >= 0.0
         };
         let mut order: Vec<(f32, [u32; 3])> = tris.iter().filter(|t| facing(t)).map(|t| (t.iter().map(|&i| clip[i as usize].w).sum::<f32>(), *t)).collect();
-        if !m.t4 {
-            order.sort_by(|a, b| b.0.total_cmp(&a.0));
-        }
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut indices: Vec<u32> = order.into_iter().flat_map(|(_, t)| t).collect();
         // (culled ones: degenerate triangles in their places)
         indices.resize(m.count as usize, 0);
@@ -2111,8 +2129,16 @@ impl Renderer {
         let view = cam.view();
         let sky_view_proj = proj * Mat4::from_scale(Vec3::new(1.0, cam.sky_y_scale, 1.0)) * view * cam.sky;
         // the drum's panels in the order the game's ordering table draws them: far first
+        let active;
+        let sky = if sky.iter().any(|m| m.hidden) {
+            active = sky.iter().copied().filter(|m| !m.hidden).collect::<Vec<_>>();
+            active.as_slice()
+        } else {
+            sky
+        };
+        let sky_eye = cam.sky.inverse().transform_point3(cam.eye);
         for m in sky {
-            self.sort_mesh(m, sky_view_proj, cam.sky_cull, cam.sky.inverse().transform_point3(cam.eye));
+            self.sort_mesh(m, sky_view_proj, cam.sky_cull, sky_eye);
         }
         // Tekken Tag's shadows: their darkening, when there are some to draw
         let map_shadow = cam.shadow.filter(|s| s.toward.y > 0.01).and_then(|s| s.alpha);
@@ -2162,7 +2188,7 @@ impl Renderer {
             lights: cam.light.and_then(|l| l.more).map_or([[0.0; 4]; 4], |[(c1, l1), (c2, l2)]| {
                 [l1.normalize_or_zero().extend(0.0).to_array(), c1.extend(0.0).to_array(), l2.normalize_or_zero().extend(0.0).to_array(), c2.extend(0.0).to_array()]
             }),
-            sky_eye: cam.sky.inverse().transform_point3(cam.eye).extend(f32::from(u8::from(cam.sky_rows))).to_array(),
+            sky_eye: sky_eye.extend(f32::from(u8::from(cam.sky_rows))).to_array(),
             view_x: view.row(0).to_array(),
             view_y: view.row(1).to_array(),
             fog_colour: cam.fog.map_or([0.0; 4], |(c, _)| {
@@ -3043,6 +3069,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inactive_stage_copies_skip_draws_and_return_when_moved() {
+        let Ok(mut renderer) = Renderer::headless(32, 32) else { return };
+        let vertices = [[-2.0, -2.0], [2.0, -2.0], [0.0, 2.0]].map(|[x, y]| StaticVertex { pos: [x, y, -2.0], uv: [0.0; 2], color: [1.0; 4], cell: [0.0; 4], normal: [0.0; 4] });
+        let mut mesh = renderer.sorted_mesh(&vertices, &[0, 1, 2], renderer.texture(1, 1, &[255; 4])).t4(true);
+        let camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
+        let draw = |r: &mut Renderer, sky: &[&StaticMesh]| {
+            let stats = r.render_with(&camera, sky, &[], &[], None, &[], None).unwrap();
+            (stats.draw_calls, r.capture().unwrap().rgba)
+        };
+        let empty = draw(&mut renderer, &[]);
+        let shown = draw(&mut renderer, &[&mesh]);
+        assert!(shown.0 > empty.0 && shown.1 != empty.1);
+        mesh.set_hidden(true);
+        assert_eq!(draw(&mut renderer, &[&mesh]), empty);
+        mesh.set_hidden(false);
+        assert_eq!(draw(&mut renderer, &[&mesh]), shown);
+        mesh.set_hidden(true);
+        renderer.move_mesh(&mut mesh, &vertices);
+        assert_eq!(draw(&mut renderer, &[&mesh]), shown);
+    }
 
     #[test]
     fn gamma_lighting_survives_a_surface_without_alternate_views() {
