@@ -75,6 +75,8 @@ pub(super) struct State {
     lock: u32,
     connected: bool,
     transform_held: bool,
+    // Age of BR3's form effect, including the sparks after control returns.
+    change: Option<u32>,
     beast: bool,
     meter: u32,
     push: Vec3,
@@ -82,6 +84,7 @@ pub(super) struct State {
 }
 
 const FULL: u32 = 600;
+const CHANGE_TICKS: u32 = 49;
 
 /// Palette entry for paired moves authored on the opponent's rig.
 #[derive(Clone, Copy, Default)]
@@ -102,7 +105,7 @@ impl Fighter {
     pub fn load(bones: [Vec<Bone>; 2], mut sample: impl FnMut(bool, u16) -> Result<Vec<Pose>>) -> Result<Self> {
         let mut forms = [BTreeMap::new(), BTreeMap::new()];
         for (i, form) in forms.iter_mut().enumerate() {
-            for id in [0, 1, 2, 16, 28, 32, 36, 40, 64, 65, 108, 110, 144, 146, 147, 160, 162, 163, 432] {
+            for id in [0, 1, 2, 16, 26, 28, 32, 36, 40, 64, 65, 108, 110, 144, 146, 147, 160, 162, 163, 432] {
                 let poses = sample(i == 1, id)?;
                 ensure!(!poses.is_empty(), "BR3 motion {id} has no frames");
                 form.insert(id, Clip { strike: Strike::measure(id, &poses), poses });
@@ -119,7 +122,7 @@ impl Fighter {
     }
 
     fn clip(&self) -> &Clip {
-        &self.forms[usize::from(self.state.beast)][&self.state.motion]
+        &self.forms[usize::from(self.shown_beast())][&self.state.motion]
     }
 
     fn pose(&self) -> &Pose {
@@ -143,7 +146,7 @@ impl Fighter {
     }
 
     fn bones(&self) -> &[Bone] {
-        &self.bones[usize::from(self.beast())]
+        &self.bones[usize::from(self.shown_beast())]
     }
 
     pub(super) fn rig(&self) -> super::retarget::Rig {
@@ -180,7 +183,7 @@ impl Fighter {
         }
         let world = self.placement();
         if let Some(t) = self.state.transition {
-            let frames = &self.forms[usize::from(self.beast())][&t.motion].poses;
+            let frames = &self.forms[usize::from(self.shown_beast())][&t.motion].poses;
             let from = &frames[(t.frame as usize).min(frames.len() - 1)];
             let prior = self.place(from);
             let u = (self.state.frame + 1) as f32 / f32::from(t.ticks);
@@ -207,6 +210,28 @@ impl Fighter {
     pub fn beast(&self) -> bool {
         self.state.beast
     }
+    /// BR3 move 0xbe plays motion 26 on both rigs. The human model
+    /// alternates with the Beast every two frames after the burst.
+    pub fn shown_beast(&self) -> bool {
+        if self.state.motion == 26 {
+            let t = self.state.frame;
+            return t >= 24 && (t - 24) % 4 < 2;
+        }
+        self.beast()
+    }
+
+    pub fn change_frame(&self) -> Option<u32> {
+        self.state.change
+    }
+
+    pub fn changing(&self) -> bool {
+        self.state.motion == 26 && self.state.lock > 0
+    }
+
+    pub fn effect_joints(&self) -> [Vec3; 21] {
+        self.joints()
+    }
+
     pub fn meter(&self) -> f32 {
         self.state.meter as f32 / FULL as f32
     }
@@ -240,7 +265,7 @@ impl Fighter {
             guard: matches!(s.motion, 28 | 32 | 36) || (s.motion == 16 && s.lock == 0),
             crouch: matches!(s.motion, 16 | 36 | 147 | 163),
             down: matches!(s.motion, 40 | 108),
-            invulnerable: s.motion == 110 && s.frame < 10,
+            invulnerable: self.changing() || (s.motion == 110 && s.frame < 10),
             attacking: self.clip().strike.is_some(),
             hurt: [1, 4, 5, 6, 8, 12, 15, 16, 17, 18, 19, 20]
                 .into_iter()
@@ -355,6 +380,12 @@ impl Fighter {
 
     pub(super) fn step(&mut self, pad: Buttons, other: &View, right: Vec3) {
         self.state.previous = self.joints();
+        self.state.change = self.state.change.map(|t| t + 1).filter(|&t| t < if self.beast() { 76 } else { 16 });
+        if self.changing() {
+            self.advance_pose(false);
+            self.state.lock -= 1;
+            return;
+        }
         self.state.position += self.state.push;
         self.state.push *= 0.84;
         let transform = pad.p && pad.k;
@@ -383,13 +414,14 @@ impl Fighter {
         let back = if self.state.forward.dot(right) > 0. { pad.left } else { pad.right };
         if self.state.beast && self.state.meter == 0 {
             self.state.beast = false;
+            self.state.change = Some(0);
             self.stance();
             self.state.transition = None;
         }
         if pressed && !self.state.beast && self.state.meter == FULL {
             self.state.beast = true;
-            self.start(0, 8);
-            self.state.transition = None;
+            self.start(26, CHANGE_TICKS - 1);
+            self.state.change = Some(0);
             self.state.previous = self.joints();
             return;
         }
@@ -515,6 +547,16 @@ mod tests {
         b.step(pad, &target(), Vec3::X);
         assert!(b.beast());
         assert_eq!(b.meter(), 1.);
+        for t in 0..CHANGE_TICKS {
+            assert_eq!(b.change_frame(), Some(t));
+            assert_eq!(b.motion(), 26);
+            assert_eq!(b.shown_beast(), matches!(t, 24 | 25 | 28 | 29 | 32 | 33 | 36 | 37 | 40 | 41 | 44 | 45 | 48));
+            assert_eq!(b.meter(), 1.);
+            if t + 1 < CHANGE_TICKS {
+                b.step(pad, &target(), Vec3::X);
+            }
+        }
+        assert!(!b.changing());
         for _ in 0..2 * FULL {
             b.step(pad, &target(), Vec3::X);
         }

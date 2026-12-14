@@ -622,6 +622,11 @@ impl Match {
         }
     }
 
+    /// Only the BR3 change animation advances during its cut-in.
+    pub fn changing_form(&self) -> bool {
+        self.phase == Phase::Fight && self.br3.as_ref().is_some_and(br3::Fighter::changing)
+    }
+
     pub fn step(&mut self, pads: (Pad, Buttons)) {
         self.frame += 1;
         self.phase_frame += 1;
@@ -672,6 +677,12 @@ impl Match {
         }
         if self.phase == Phase::Result {
             self.step_result();
+            return;
+        }
+        if let Some(b) = self.br3.as_mut().filter(|b| self.phase == Phase::Fight && b.changing()) {
+            b.step(Buttons::default(), &self.views[0], self.screen_right);
+            self.views[1] = b.view();
+            self.record();
             return;
         }
         let active = self.phase == Phase::Fight;

@@ -451,6 +451,19 @@ impl Hud {
         let overlay = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("crossover_round")));
         if paused {
             art.text(&overlay, &v, 1, 0, 154., 220., "PAUSE", Color32::WHITE);
+        } else if game.br3.is_some() {
+            // BR3 screen fade 0x12c6c8, kind 1. The opening, replay and
+            // next-round cuts use 30, 10 and 15 ticks respectively.
+            let length = match game.phase {
+                Phase::Intro if game.intro_focus() == Some(0) => 30,
+                Phase::Replay => 10,
+                Phase::Ready if game.wins != [0, 0] => 15,
+                _ => 0,
+            };
+            if game.phase_frame < length {
+                let alpha = 255 * (length - game.phase_frame) / length;
+                overlay.rect_filled(ctx.content_rect(), 0., Color32::from_black_alpha(alpha as u8));
+            }
         }
         if game.phase == Phase::Intro {
             return;

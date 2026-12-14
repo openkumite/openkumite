@@ -46,6 +46,26 @@ pub(super) fn frame_duel(cam: &mut Camera, aspect: f32, pair: [Vec3; 2], height:
     }
 }
 
+/// The Tag root stays close to the ground through some somersaults.
+/// Use the actual joints, also during replay, and allow extra space at
+/// the bottom for the winner banner when the fighter kneels.
+pub(super) fn frame_tekken(cam: &mut Camera, joints: impl Iterator<Item = Vec3>, winner: bool) {
+    let view = cam.view();
+    let half = (cam.fov_y * 0.5).tan();
+    let (upper, lower) = if winner { (0.88, 0.51) } else { (0.66, 0.88) };
+    let (mut top, mut bottom) = (0f32, 0f32);
+    for p in joints {
+        let v = view.transform_point3(p);
+        top = top.max(v.y + 0.14 + upper * v.z * half);
+        bottom = bottom.max(-v.y + 0.09 + lower * v.z * half);
+    }
+    // At the new depth both projected limits must be satisfied at once.
+    let extra = (top + bottom) / (upper + lower);
+    let offset = view.row(1).truncate() * (top - upper * extra) + view.row(2).truncate() * (extra / half);
+    cam.eye += offset;
+    cam.target += offset;
+}
+
 impl Arena {
     pub(super) fn load(r: &Renderer, root: &Path, game: &mut Match) -> Result<Self> {
         let index: serde_json::Value =
@@ -97,6 +117,18 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aerial_attack_and_crouched_winner_clear_the_hud() {
+        for winner in [false, true] {
+            let mut cam = Camera::new(Vec3::new(0., 1.65, 3.2), Vec3::Y * 1.3, 40f32.to_radians());
+            let top = Vec3::Y * if winner { 1.1 } else { 3.4 };
+            frame_tekken(&mut cam, [Vec3::ZERO, top].into_iter(), winner);
+            let vp = cam.projection(16. / 9.) * cam.view();
+            assert!(vp.project_point3(top).y < if winner { 0.88 } else { 0.66 });
+            assert!(vp.project_point3(Vec3::ZERO).y > if winner { -0.51 } else { -0.88 });
+        }
+    }
 
     #[test]
     fn tall_beast_stays_below_health_bar() {

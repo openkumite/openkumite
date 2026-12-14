@@ -11,7 +11,7 @@ ROOT/packs/ttt/assets/
 ROOT/packs/vf4/assets/
 ROOT/packs/t4/assets/       (for T4)
 ROOT/packs/doa2/assets/     (for DOA2)
-ROOT/packs/br3/             (for BR3, with manifest.json and models/)
+ROOT/packs/br3/             (for BR3, with manifest.json, models/, game/ and audio/)
 ```
 
 The HUD uses converted Tekken 3 artwork: the TTT pack's `assets/t3/` extras,
@@ -48,6 +48,12 @@ cargo run --release -p openkumite -- \
 | Advancing punch or kick | Toward + K or L |
 | Crouching punch or low kick | Down + K or L |
 | Transform when the blue bar is full | H or K + L together |
+
+The 49-frame change plays BR3 motion 26. The ring contracts, a burst spreads over the floor,
+and the human and Beast models alternate every two frames before the Beast takes over.
+The electricity follows the fighter as control returns. The round clock, the opponent and
+scripted inputs wait during the cut-in. Replay uses the recorded effect frames without
+repeating the sound. The opening, KO replay and next round fade in over 30, 10 and 15 frames.
 
 Beast form increases damage by 25%. The orange bar drains over ten seconds of action.
 After returning to human form, the blue bar refills in ten seconds. Space pauses, Enter starts
@@ -90,10 +96,14 @@ attacking when caught back-facing. Native command acceptance, recovery, hitboxes
 throw pairing and damage remain authoritative. `--report` includes `cpu_decisions`
 for checking policy activity alongside actual hits, blocks, throws and motions.
 The seed is fixed for reproducible demonstrations; this is not frame-perfect defense.
-For Paul, Akira, Jin, Jacky, T4 Hwoarang, T4 Nina, Goh and Sarah it rotates through six command sequences per fighter, closes
-to striking range, leaves recovery intervals and sometimes guards. Directional
-inputs follow the opponent when the fighters exchange sides. A hit interruption
-clears the pending sequence. Other fighters use basic punch/kick/low inputs.
+Yoshimitsu uses a dedicated set of 14 commands in Tekken Tag crossover. He keeps
+`qcf+1` for distant opponents, tries `u+2` against deep crouches, and mixes throws and lows
+when a rival blocks his pressure. A hit opens a short window for follow-ups. He guards more
+often against Beast attacks. His decisions use observations delayed by ten frames and the
+same command parser as the player. Human and scripted seats do not accumulate CPU decisions.
+
+Directional inputs follow the opponent when the fighters exchange sides. A hit interruption
+clears the pending sequence. Fighters without a dedicated profile use basic punch, kick and low inputs.
 
 A T4 fighter under `--ai` is not driven by this exhibition: Tekken 4's own CPU (`kumite_sim::t4::cpu`, 0x1C3D90)
 plays it at VS BATTLE's level with the default GAME DIFFICULTY (mode 2, MEDIUM, ARCADE's last stage), picking its
@@ -106,6 +116,7 @@ drawn, heard or hit-tested.
 
 | Fighter | Exhibition commands |
 | --- | --- |
+| Yoshimitsu | `qcf+1`, `u+2`, `d/f+1`, `d/f+2`, `d/f+4`, `u/f+4`, `f+3`, `f+4`, `d/b+3`, `d+4`, `1+3`, `2+4`, `1`, `2` |
 | Paul | `qcf+2`, `d/f+2`, `d+4`, `qcb+4`, `u/f+4`, `1,2` |
 | Akira | `214P`, `46P`, `2K`, `K+G`, `43P`, `P,P` |
 | Jin | `f,n,d,d/f+2`, `d/f+1`, `d+4`, `b+2,1`, `u/f+4`, `1,2,3` |

@@ -430,6 +430,11 @@ To record a 360p exhibition, replace `--ai 1` in the example with
 `--ai 1,2 --rounds 1 --frames 5700 --size 640x360 --video fight.mp4`.
 The recording ends after the winner shot and includes the slow-motion replay.
 
+In crossover, **H** starts the 49-frame Beast change. The BR3 pack supplies the animation, ring,
+floor burst, electricity and sound effects. The round clock pauses during the change.
+CPU Yoshimitsu uses 14 Tekken Tag commands. He can close in for throws, punish a missed attack
+and use different attacks against a crouch or standing guard.
+
 All 14 BR3 fighters have three costumes and six basic strikes in crossover.
 For example, `--opponent br3:BAK:2` selects Bakuryu's second costume. For the full BR3 move lists,
 throws and Beast Drives, launch **Bloody Roar 3** from **Main game**.

@@ -40,7 +40,10 @@ fn yoshimitsu_vs_bakuryu() -> Result<()> {
     for i in 0..2 {
         assert!(duel["hits"][i].as_u64().is_some_and(|n| n > 0));
     }
-    let transformed = run("br3:BAK:2", &["--no-intros", "--frames", "122", "--p2", "p+k,n*50"])?;
+    let changing = run("br3:BAK:2", &["--no-intros", "--frames", "122", "--p2", "p+k,n*50"])?;
+    assert_eq!(changing["motions"][1], "br3_beast_026");
+    assert_eq!(changing["effect_frames"], 22);
+    let transformed = run("br3:BAK:2", &["--no-intros", "--frames", "170", "--p2", "p+k,n*50"])?;
     assert_eq!(transformed["motions"][1], "br3_beast_000");
     let grab = run("br3:BAK", &["--no-intros", "--positions", "-0.42,0,0.42,0", "--frames", "143", "--p1", "n*3,1+3*3,n*220"])?;
     assert_eq!(grab["throws"][0], 1);
@@ -51,7 +54,7 @@ fn yoshimitsu_vs_bakuryu() -> Result<()> {
 #[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
 fn bakuryu_in_the_doa2_cage() -> Result<()> {
     let run = |args: &[&str]| capture("cage", "br3:bakuryu", args);
-    let hit = run(&["--no-intros", "--frames", "138", "--ai", "1", "--p2", "p+k,n*9,l*10,k,n*30"])?;
+    let hit = run(&["--no-intros", "--frames", "186", "--p1", "f*90", "--p2", "p+k,n*9,l*10,k,n*30"])?;
     assert_eq!(hit["stage"], "DOA2 Stage 36");
     assert_eq!(hit["motions"][1], "br3_beast_160");
     assert_eq!(hit["hits"][1], 1);
@@ -66,5 +69,23 @@ fn bakuryu_in_the_doa2_cage() -> Result<()> {
         assert!(duel["hits"][i].as_u64().is_some_and(|n| n > 0));
         assert!(duel["positions"][i][1].as_f64().is_some_and(|y| (y - 1.07).abs() < 0.001));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs DOA2 Hardcore, TTT, VF4, T3 HUD and BR3 exports plus a GPU"]
+fn yoshimitsu_cpu_responds_to_spacing_and_guard() -> Result<()> {
+    let run = |args: &[&str]| capture("tactics", "br3:bakuryu", &[&["--stage", "doa2:stage36", "--no-intros", "--ai", "1"], args].concat());
+    for positions in ["-1.6,0,1.6,0", "1.6,0,-1.6,0"] {
+        let far = run(&["--positions", positions, "--frames", "320"])?;
+        assert!(far["attacks_observed"][0].as_array().is_some_and(|a| a.iter().any(|m| m == "motion_2350")));
+        assert!(far["hits"][0].as_u64().is_some_and(|n| n > 0));
+    }
+    let blocking = run(&["--p2", "g", "--frames", "800"])?;
+    assert!(blocking["throws"][0].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(blocking["cpu_decisions"][1]["attacks"], 0);
+    let crouching = run(&["--p2", "d+g", "--frames", "430"])?;
+    assert!(crouching["hits"][0].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(crouching["cpu_decisions"][0]["throws"], 0);
     Ok(())
 }
