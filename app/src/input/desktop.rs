@@ -162,11 +162,11 @@ impl Gamepads {
                 .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: (small.clamp(0.0, 1.0) * 65535.0) as u16 }, scheduling: play, ..Default::default() })
                 .gamepads(&[id])
                 .finish(g);
-            if let Ok(e) = effect {
-                if e.play().is_ok() {
-                    r.effect = Some(e);
-                    r.sent = Some(web_time::Instant::now());
-                }
+            if let Ok(e) = effect
+                && e.play().is_ok()
+            {
+                r.effect = Some(e);
+                r.sent = Some(web_time::Instant::now());
             }
         }
     }
