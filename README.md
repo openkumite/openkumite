@@ -135,6 +135,8 @@ A knockout replay follows the final hit at half speed. Press Start to skip the r
 Online, these inputs apply to the whole room.
 
 Tekken 4 uses the stage floor and walls for foot placement, throws and camera framing.
+Fighters keep looking at their opponent during attacks, knockdowns and recovery. The replay
+shows the same head movement. In Tag Brawl and Tekken Force, fighters follow their current target.
 Fights and camera cuts can still differ from the PS2 game. See [Tekken 4 regression checks](docs/t4-force.md#arena-and-fight-checks).
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on

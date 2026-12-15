@@ -361,6 +361,7 @@ impl T4Fight {
 
     /// The four as the melee has them into the two fights that draw them (their frame count, the main one the objects).
     fn show_brawl(&mut self, b: &mut Brawl) {
+        self.track_melee(&mut b.melee, |_| true);
         let m = &b.melee;
         let a = &m.actors;
         self.fight = m.fight.clone();
@@ -945,6 +946,30 @@ mod tests {
         let level = Some(Level { mode: 2, difficulty: 2, stage: 0 });
         f.brawl(mates, teams, [level; 4]);
         f
+    }
+
+    #[test]
+    fn head_follows_the_selected_opponent_across_render_pairs() {
+        let Some(p) = std::env::var_os("OK_T4_PACK") else { return };
+        let mut f = on_arena(&Path::new(&p).join("assets"), 3, [[5, 6], [7, 8]], vec![0, 1, 2, 3]);
+        let mut skip = [Pad::default(); 4];
+        skip[3].start = true;
+        f.step_brawl(skip);
+        let mut b = f.brawl.take().unwrap();
+        b.melee.target[0] = 3;
+        b.melee.actors[3].crossover_down(&b.mates.lists[1]);
+        let mut expected = b.melee.actors[0].clone();
+        for opponent in [3, 2] {
+            if opponent == 2 {
+                b.melee.links.push((0, 2));
+            }
+            let mut target = b.melee.actors[opponent].bone(4);
+            f.show_brawl(&mut b);
+            target[1] += if opponent == 3 { b.mates.floor_y(1) } else { f.floor_y(1) };
+            target[1] -= f.floor_y(0);
+            expected.track_head(Some(target));
+            assert_eq!(f.fight.p[0].facing_mats(f.list(0)), expected.facing_mats(f.list(0)));
+        }
     }
 
     #[test]

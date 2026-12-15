@@ -884,6 +884,22 @@ impl T4Fight {
         (pose, place)
     }
 
+    /// A draw pair can contain two allies. Follow the actual opponent or throw partner
+    /// before splitting the melee into render pairs and recording its replay.
+    fn track_melee(&self, m: &mut kumite_sim::t4::melee::Melee, visible: impl Fn(usize) -> bool) {
+        let floor = |f: &kumite_sim::t4::Fighter| self.floor.as_ref().map_or(0.0, |fl| f.floor_at(fl, Vec3::from(f.hips)));
+        for i in 0..m.actors.len() {
+            let j = m.facing(i);
+            let live = m.actors[i].health > 0 && visible(i) && !matches!(self.phase, Phase::Result(..) | Phase::Won(_));
+            let target = m.actors.get(j).filter(|_| live && j != i && visible(j)).map(|o| {
+                let mut h = o.bone(4);
+                h[1] += floor(o) - floor(&m.actors[i]);
+                h
+            });
+            m.actors[i].track_head(target);
+        }
+    }
+
     /// Side `k`'s node pose and placement this frame, its attachments as the model holds them.
     fn rigid_pose(&self, k: usize) -> (Vec<Mat4>, Mat4) {
         let f = &self.shown().p[k];
@@ -910,7 +926,7 @@ impl T4Fight {
         let to_model = place.inverse() * Mat4::from_scale(Vec3::splat(1.0 / crate::UNITS)) * Mat4::from_translation(Vec3::Y * y);
         let old = pose.clone();
         let mut ruled = vec![false; pose.len()];
-        for (&n, m) in self.bones[k].iter().zip(f.drawn_mats(self.list(k)).iter().skip(1)) {
+        for (&n, m) in self.bones[k].iter().zip(f.facing_mats(self.list(k)).iter().skip(1)) {
             if let (Some(p), Some(r)) = (pose.get_mut(n), ruled.get_mut(n)) {
                 (*p, *r) = (to_model * Mat4::from_cols_array_2d(m), true);
             }
@@ -1023,6 +1039,9 @@ impl T4Fight {
         local.position.y -= self.crossover_floor / crate::UNITS;
         local.head = local.head.map(|h| h / self.crossover_scale - Vec3::Y * (self.crossover_floor / crate::UNITS));
         self.fight.crossover_step(&self.lists[0], &self.lists[1], pad, &local, axis);
+        // Rigs without a head marker still report whether their fighter is down.
+        let target = local.head.unwrap_or_else(|| local.position + Vec3::Y * if local.down { 0.2 } else { 1.65 });
+        self.fight.p[0].track_head(matches!(self.phase, Phase::Fight).then(|| (target * crate::UNITS).to_array()));
         // (the CPU's stand-in is silent: the foreign fighter's sounds are its own game's)
         self.heard[1] = (self.fight.p[1].mv, self.fight.p[1].frame);
         self.move_sounds();
@@ -1049,6 +1068,7 @@ impl T4Fight {
         let bits = [0, 1].map(|i| pad_bits(if self.fight.p[i].crossover_recovered(self.list(i)) { Pad::default() } else { pads[i] }, i == 0));
         self.fight.step_lent([&self.lists[0], &self.lists[1]], [&self.lent[0], &self.lent[1]], bits);
         self.move_sounds();
+        self.track_pair();
         // Slot one's motion belongs to the throw; its voice belongs to the
         // foreign fighter, which the shared match resolves separately.
         self.sounds.retain(|s| s.voice != Some(42));
@@ -1302,6 +1322,7 @@ impl T4Fight {
                 }
             }
             self.hit_sounds(hits);
+            self.track_pair();
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
                 self.record_frame();
                 self.keep_extras(true);
@@ -2980,8 +3001,81 @@ mod tests {
         assert!(!f.fight.p[1].borrowed && f.fight.p[1].mv == f.lists[1].stance(), "Paul back in his own stance: {}", f.fight.p[1].mv);
     }
 
-    /// `OK_T4_PACK`: the drawn bones are the rules' (PCSX2 Hon-Maru, t4eng22): with the opponent 155 degrees behind,
-    /// the look-at turns Kazuya's head (game bone 4) off his stance's motion, and the drawn head turns with it.
+    fn head_direction(f: &T4Fight, k: usize) -> (Vec3, Vec3) {
+        let head = |i| {
+            let (pose, place) = f.pose(i);
+            place * pose[f.bones[i][3]]
+        };
+        let (a, b) = (head(k), head(1 - k));
+        (a.x_axis.truncate().normalize(), (b.w_axis - a.w_axis).truncate().normalize())
+    }
+
+    #[test]
+    fn head_follows_an_opponent_through_a_knockout_and_replay() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [16, 0], [1, 1], None, Arc::default()).unwrap();
+        f.fight = Fight::new([&f.lists[0], &f.lists[1]], [0.0; 2], 0x4000, 900.0, true);
+        f.fight.p[1].health = 1;
+        f.phase = Phase::Fight;
+        let mut low = 0;
+        let mut replay = 0;
+        for t in 0..360 {
+            f.step([Pad { buttons: u8::from(t > 10 && t < 13), ..Default::default() }, Pad { left: t < 20, ..Default::default() }]);
+            if matches!(f.phase, Phase::Result(..) | Phase::Won(_)) {
+                break;
+            }
+            let (face, target) = head_direction(&f, 0);
+            let p = &f.shown().p[1];
+            if p.health <= 0 && p.bone(4)[1] < 350.0 && target.y < -0.25 {
+                assert!(face.y < -0.12 && face.dot(target) > 0.85, "{t} {:?} face {face:?}, target {target:?}", f.phase);
+                assert_eq!(p.facing_mats(f.list(1)), p.drawn_mats(f.list(1)), "a KO'd fighter keeps the authored fall");
+                if matches!(f.phase, Phase::Replay(..)) {
+                    replay += 1;
+                } else {
+                    low += 1;
+                }
+            }
+        }
+        assert!(low > 10 && replay > 0, "grounded samples live {low}, replay {replay}");
+    }
+
+    #[test]
+    fn head_tracks_both_ways_while_attacking_and_getting_back_up() {
+        let Some(root) = pack() else { return };
+        let mut f = T4Fight::load(&root, [14, 0], [1, 1], None, Arc::default()).unwrap();
+        for k in 0..2 {
+            f.practice(None);
+            let o = 1 - k;
+            for t in 0..100 {
+                if (10..65).contains(&t) {
+                    f.fight.p[o].crossover_down(&f.lists[o]);
+                }
+                if t == 65 {
+                    let stance = f.lists[o].stance();
+                    f.fight.p[o].play(&f.lists[o], stance);
+                }
+                let mut pads = [Pad::default(); 2];
+                if t == 30 {
+                    pads[k].buttons = 1;
+                }
+                f.step(pads);
+                let (face, target) = head_direction(&f, k);
+                if t == 35 {
+                    assert_ne!(f.fight.p[k].mv, f.lists[k].stance(), "the observer is mid-jab");
+                }
+                assert!(face.is_finite() && target.is_finite());
+                if (22..64).contains(&t) {
+                    assert!(target.y < -0.2 && face.y < -0.12 && face.dot(target) > 0.90, "{k} {t} face {face:?}, target {target:?}");
+                }
+                if t == 99 {
+                    assert!(face.y.abs() < 0.2 && face.dot(target) > 0.97);
+                }
+            }
+        }
+    }
+
+    /// `OK_T4_PACK`: with the opponent 155 degrees behind (PCSX2 Hon-Maru, t4eng22),
+    /// the rules keep their own turn and the face aims at the other fighter.
     #[test]
     fn the_drawn_head_looks_at_the_opponent_behind() {
         let Some(root) = pack() else { return };
@@ -2998,8 +3092,10 @@ mod tests {
         let world = |m: Mat4| Mat4::from_scale(Vec3::splat(crate::UNITS)) * place * m;
         let (drawn, rules) = (world(pose[n]), Mat4::from_cols_array_2d(&p.mats()[4]));
         let clip = world(f.node_pose(0, f.lists[0].motion_of(p.mv), p.frame - 1)[n]);
-        eprintln!("head: drawn {drawn:?} rules {rules:?} motion {clip:?}");
-        assert!((drawn.w_axis - rules.w_axis).length() < 1.0 && (drawn.x_axis - rules.x_axis).length() < 1e-3, "the drawn head is the rules'");
+        let collision = Mat4::from_cols_array_2d(&p.drawn_mats(f.list(0))[4]);
+        assert!((collision.w_axis - rules.w_axis).length() < 1.0 && (collision.x_axis - rules.x_axis).length() < 1e-3);
+        let target = (Vec3::from(f.fight.p[1].bone(4)) - drawn.w_axis.truncate()).normalize();
+        assert!(drawn.x_axis.truncate().dot(target) > 0.98, "face {drawn:?}, target {target:?}");
         assert!((clip.x_axis - rules.x_axis).length() > 0.3, "the look-at turns the head off the motion's");
     }
 

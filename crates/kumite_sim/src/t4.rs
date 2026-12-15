@@ -605,6 +605,8 @@ struct Look {
     /// The neck's (game bone 3) and the head's (4) yaw, pitch and side (gp-0x5028 / -0x5020 / -0x5018, gp-0x5040 /
     /// -0x5038 / -0x5030).
     head: [(f32, f32, u8); 2],
+    /// Continuous neck and face aim for display only, saved with the fighter for replays.
+    gaze: Option<[[f32; 2]; 2]>,
     /// How far the head looks, 0-6 (gp-0x5048).
     weight: i32,
     /// Game bone 2's y row: its yaw less +0x7E's integer (gp-0x4FE0: the PS2 subtracts it unconverted) and its pitch
@@ -1246,6 +1248,16 @@ impl Fighter {
     /// 0x1873B8's end plus the aim, 0x186D78 bending thigh and shin, upper and lower arm; the hand's and foot's turn kept).
     /// (the springs and the floor are in [`Self::mats`] already: [`Self::on_floor`])
     pub fn drawn_mats(&self, l: &MoveList) -> Vec<M> {
+        self.posed_mats(l, false)
+    }
+
+    /// The visible head follows the opponent even when the move's turn flag is clear.
+    /// Keep the collision pose, limb aim and wall probes on their original matrices.
+    pub fn facing_mats(&self, l: &MoveList) -> Vec<M> {
+        self.posed_mats(l, true)
+    }
+
+    fn posed_mats(&self, l: &MoveList, display: bool) -> Vec<M> {
         let mut parent = vec![None];
         parent.extend(l.skeleton.iter().enumerate().take(self.mats.len().saturating_sub(1)).map(|(i, b)| Some(b.0.filter(|&p| p < i).map_or(0, |p| p + 1))));
         let world = self.mats.clone();
@@ -1277,7 +1289,70 @@ impl Fighter {
                 bones.update(k);
             }
         }
+        if let Some(angles) = self.look.gaze.filter(|_| display && self.health > 0) {
+            for (g, [yaw, pitch]) in [3, 4].into_iter().zip(angles) {
+                let mut m = head_turn(g, yaw, pitch);
+                m[3] = bones.local(g)[3];
+                bones.set_local(g, m);
+            }
+            // Carry the face, jaw and attached bones with the new pose. Leave unrelated
+            // branches untouched, including the limb solutions above.
+            for k in 3..bones.world.len() {
+                let mut a = k;
+                while a > 4 {
+                    let Some(p) = bones.parent[a] else { break };
+                    a = p;
+                }
+                if matches!(a, 3 | 4) {
+                    bones.update(k);
+                }
+            }
+        }
         bones.world
+    }
+
+    /// Track the current opponent's head (mm relative to this fighter's floor).
+    /// This runs once per game step, before recording, never during drawing. The target
+    /// can be on the ground or knocked out. Only the observer needs to be conscious.
+    pub fn track_head(&mut self, target: Option<[f32; 3]>) {
+        let old = self.look.gaze.take();
+        let Some(target) = target.filter(|t| self.health > 0 && t.iter().all(|x| x.is_finite())) else { return };
+        let [_, _, chest, neck, face, ..] = self.mats.as_slice() else { return };
+        let mut parent = *chest;
+        let mut angles = [[0.0; 2]; 2];
+        // The neck shares the turn. Aim the face from the displaced head pivot,
+        // so an opponent lying close to the feet still gets the right pitch.
+        for (i, pivot) in [neck[3], apply(&inverse(neck), face[3])].into_iter().enumerate() {
+            let at = if i == 0 { pivot } else { apply(&parent, pivot) };
+            let d = [target[0] - at[0], target[1] - at[1], target[2] - at[2], 0.0];
+            if dot3(d, d) < 1.0 {
+                self.look.gaze = old;
+                return;
+            }
+            let [x, y, z] = [0, 1, 2].map(|j| dot3(d, parent[j]));
+            let horizontal = (y * y + z * z).sqrt();
+            let previous = old.map(|a| a[i]);
+            // Keep the side through the rear seam and the straight-down singularity.
+            let last = previous.map_or(0.0, |a| a[0]);
+            let mut yaw = if horizontal < 1.0 { last } else { z.datan2(y) };
+            if yaw.abs() > 160f32.to_radians() && last.abs() > 0.01 {
+                yaw = yaw.abs().copysign(last);
+            }
+            let pitch = (-x).datan2(horizontal);
+            let share = if i == 0 { 0.5 } else { 1.0 };
+            let clamp = |a: f32, low: f32, high: f32| (a * share).clamp(low.to_radians(), high.to_radians());
+            let desired = [clamp(yaw, -40.0, 40.0), clamp(pitch, -32.5, 35.0)];
+            let turn = previous.map_or(desired, |p| {
+                let limit = 8f32.to_radians();
+                [0, 1].map(|axis| p[axis] + ((desired[axis] - p[axis]) * 0.4).clamp(-limit, limit))
+            });
+            angles[i] = turn;
+            if i == 0 {
+                parent = mul4(chest, &head_turn(3, turn[0], turn[1]));
+                parent[3] = at;
+            }
+        }
+        self.look.gaze = Some(angles);
     }
 
     /// The floor's height under `p` (x, z) on `fl`: TEKKEN FORCE's the highest polygon there (0x189D18); VS and TAG
@@ -1876,9 +1951,7 @@ impl Fighter {
                 }
                 // (0x18B260 / 0x18B320) the bone's local turn toward rows (cp, sp cy, sp sy), (-sp, cp cy, cp sy),
                 // (0, -sy, cy) by weight / 6; the head's rows in the order 1, 2, 0
-                let ((sy, cy), (sp, cp)) = (yaw.dsin_cos(), pitch.dsin_cos());
-                let r = [[cp, sp * cy, sp * sy, 0.0], [-sp, cp * cy, cp * sy, 0.0], [0.0, -sy, cy, 0.0], [0.0; 4]];
-                let r = if g == 3 { r } else { [r[1], r[2], r[0], r[3]] };
+                let r = head_turn(g, yaw, pitch);
                 bones.set_local(g, slerp_turn(&bones.local(g), &r, lk.weight as f32 / 6.0));
                 for b in 0..bones.world.len() {
                     bones.update(b);
@@ -5970,6 +6043,17 @@ struct Bones {
     base: M,
 }
 
+/// The neck faces along its Y axis, the head along X (0x18B260 / 0x18B320).
+fn head_turn(g: usize, yaw: f32, pitch: f32) -> M {
+    let ((sy, cy), (sp, cp)) = (yaw.dsin_cos(), pitch.dsin_cos());
+    let r = [[cp, sp * cy, sp * sy, 0.0], [-sp, cp * cy, cp * sy, 0.0], [0.0, -sy, cy, 0.0], [0.0; 4]];
+    if g == 3 {
+        r
+    } else {
+        [r[1], r[2], r[0], r[3]]
+    }
+}
+
 impl Bones {
     fn update(&mut self, k: usize) {
         let p = self.parent.get(k).copied().flatten().and_then(|p| self.world.get(p)).copied().unwrap_or(self.base);
@@ -6477,6 +6561,32 @@ fn hits(seg: [i32; 6], c: [i32; 3], r: i32) -> bool {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests: a failure stops them
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_and_rear_targets_keep_the_head_stable_without_moving_hitboxes() {
+        // A simple chain with the chest's X axis up and Y forward, plus a jaw and an arm.
+        let mut l = MoveList::default();
+        for p in [None, Some(0), Some(1), Some(2), Some(3), Some(1)] {
+            l.skeleton.push((p, [0.0; 3], Default::default()));
+        }
+        let mut f = Fighter { health: HEALTH, mats: vec![UNIT; 7], ..Default::default() };
+        f.mats[5][3][1] = 100.0;
+        let original = f.drawn_mats(&l);
+        f.track_head(Some([-1500.0, 0.0, 0.0]));
+        let pose = f.facing_mats(&l);
+        assert!(pose[4][0][0] < -0.9);
+        assert_ne!(pose[5], original[5]);
+        assert_eq!(pose[6], original[6]);
+        f.track_head(None);
+        for z in [1.0, -1.0, 0.0, 1.0] {
+            f.track_head(Some([0.0, -1000.0, z]));
+            assert!(f.facing_mats(&l)[4][0][2] > 0.9);
+            assert_eq!(f.drawn_mats(&l), original);
+        }
+        f.health = 0;
+        f.track_head(Some([-1500.0, 0.0, 0.0]));
+        assert_eq!(f.facing_mats(&l), original);
+    }
 
     #[test]
     fn camera_director_tracks_walls_impacts_and_separation() {
