@@ -9,7 +9,6 @@ use kumite_game::tekken;
 use kumite_game::tekken::bout::{Announcement, Bout, Phase};
 use serde_json::Value;
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod beast;
 pub mod tag;
 
@@ -383,7 +382,6 @@ impl HudData {
 
 pub struct Hud {
     pub data: HudData,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub beast: Option<beast::Gauge>,
     /// Tekken Tag with Tekken 3's HUD in its extras (`Art::t3`): its layout for Tekken 3's modes, the names in its
     /// font on its plates.
@@ -430,18 +428,10 @@ struct BallHud {
 
 impl Hud {
     pub fn new(data: HudData) -> Self {
-        Self {
-            data,
-            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-            beast: None,
-            t3: None,
-            state: HudState::default(),
-            view_proj: None,
-        }
+        Self { data, beast: None, t3: None, state: HudState::default(), view_proj: None }
     }
 
     /// Original Tekken 3 artwork and bar animation driven by a mixed match.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn crossover_step(&mut self, game: &kumite_game::crossover::Match) {
         use kumite_game::crossover::Phase;
         self.state.frame += 1;
@@ -456,7 +446,6 @@ impl Hud {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn crossover_draw(&self, ctx: &egui::Context, art: &Art, game: &kumite_game::crossover::Match, info: &HudInfo, paused: bool) {
         use kumite_game::crossover::Phase;
         let v = View::fit_wide(ctx.content_rect());

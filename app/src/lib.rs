@@ -97,12 +97,9 @@ mod video_mac;
 use anyhow::{Context, Result};
 use art::Art;
 use debug::{Action, Catalog, Debug, EguiLayer};
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use games::crossover;
-#[cfg(not(target_arch = "wasm32"))]
 use games::dead_or_alive::{doa2front, doa2hud, doa2play};
 use games::tekken::{forcerun, t4front, t4net, tagrun, ttt};
-#[cfg(not(target_arch = "wasm32"))]
 use games::virtua_fighter::vf4front;
 #[cfg(target_os = "android")]
 use games::virtua_fighter::vf4touch;

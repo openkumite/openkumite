@@ -7,6 +7,7 @@ pub(super) enum Overlay {
 }
 
 impl Overlay {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn name(&self) -> &'static str {
         match self {
             Self::Classic(_) => "tekken3",
@@ -18,7 +19,7 @@ impl Overlay {
         let media = if let Some(p) = arg(args, "--hud-assets") {
             Some(PathBuf::from(p))
         } else {
-            [root.join("packs/ttt/assets/t3"), root.join("packs/t3/assets"), root.join("t3"), root.to_owned()].into_iter().find(|p| p.join("gamedata/screens.json").is_file())
+            [root.join("packs/ttt/assets/t3"), root.join("packs/t3/assets"), root.join("t3"), root.to_owned()].into_iter().find(|p| kumite_fs::exists(&p.join("gamedata/screens.json")))
         };
         let Some(media) = media else { return Ok((Self::Standard(gauge), None)) };
         let announcer = tekken::sound::SoundData::load(&kumite_assets::Assets { root: media.clone() }).context("Tekken 3 announcer audio missing from HUD assets")?;
