@@ -17,6 +17,7 @@ use std::{path::Path, sync::Arc};
 
 pub mod br3;
 mod camera;
+pub mod psx;
 pub use camera::ActionCamera;
 mod grapple;
 mod intro;
@@ -359,6 +360,7 @@ impl Match {
                 self.ko_move_frames = self.winner.map_or(0, |w| match &self.fighters[w] {
                     Fighter::Tekken(_, g) => g.fight.fighters[0].frame,
                     Fighter::Virtua(v) => v.fight.f[0].mot.f as u32,
+                    Fighter::Psx(b) => b.frame(),
                     Fighter::BloodyRoar(b) => b.frame(),
                     _ => 0,
                 });

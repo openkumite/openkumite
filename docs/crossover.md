@@ -2,7 +2,7 @@
 
 Play a mixed match on desktop. Pick fighters from two different games in either order.
 Both slots accept Tekken 3, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 Evolution,
-Dead or Alive 2 Hardcore and Bloody Roar 3. Share a keyboard or assign either side to the CPU.
+Dead or Alive 2 Hardcore, Bloody Roar, Bloody Roar 2 and Bloody Roar 3. Share a keyboard or assign either side to the CPU.
 
 Open [Game data](../README.md#assets) in OpenKumite, or run `openkumite --game-data`.
 Convert your chosen games and arena into the same asset root. For example, a DOA2 fighter
@@ -22,6 +22,8 @@ ROOT/packs/ttt/assets/
 ROOT/packs/vf4/assets/
 ROOT/packs/t4/assets/
 ROOT/packs/doa2/assets/
+ROOT/packs/br1/             (also needs BR2)
+ROOT/packs/br2/             (with engine/tables.okt)
 ROOT/packs/br3/             (with manifest.json, models/, game/ and audio/)
 ```
 
@@ -34,6 +36,24 @@ T4 voice fixes require converter pack format 13 (or the
 converter’s `refresh_voices` example for an existing pack). VF4 entrance cameras require
 VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refresh
 `assets/gameplay/cameras.json`).
+
+## PlayStation Bloody Roar
+
+Choose the four imported fighters with `br1:fox`, `br1:mit`, `br1:gre` and `br1:uri`,
+or a BR2 character such as `br2:yugo`. Add a one-based costume number if needed.
+BR1 uses the existing BR1 import inside the BR2 controller and requires both conversions.
+A BR2 selection only needs BR2. Pick a supported arena separately.
+
+```sh
+openkumite --assets ROOT --mode crossover --player br1:fox --opponent br2:yugo:2 --stage doa2:stage36 --ai 2
+```
+
+Both use guard, punch, kick and Beast in that order (U I O P or J K L H).
+The gauge at each player's lower corner marks the transformation threshold at halfway.
+The controllers run their own input, CPU, forms, animation and hit spheres. The match
+handles displacement, collisions, health, ring-outs and replay. Incoming strikes
+map into native hit reactions. PS1-initiated paired throws, dedicated PS1 arenas
+and the original PS1 sound banks are outside this mode.
 
 ## Bakuryu against Yoshimitsu
 

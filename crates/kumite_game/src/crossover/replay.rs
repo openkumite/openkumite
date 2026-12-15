@@ -18,6 +18,7 @@ pub(super) enum Presentation {
     Virtua(Box<vf4::fight::Fighter>),
     Doa(Box<Doa2Shown>),
     BloodyRoar(Box<br3::State>),
+    Psx(Box<psx::Display>),
 }
 
 impl Presentation {
@@ -27,6 +28,7 @@ impl Presentation {
             Fighter::Tekken4(t) => Self::Tekken4(Box::new(t.crossover_snapshot())),
             Fighter::Virtua(v) => Self::Virtua(Box::new(v.fight.f[0].clone())),
             Fighter::Doa(d, _) => Self::Doa(Box::new(doa2_shown(&d.f))),
+            Fighter::Psx(b) => Self::Psx(Box::new(b.snapshot())),
             Fighter::BloodyRoar(b) => Self::BloodyRoar(Box::new(b.state.clone())),
         }
     }
@@ -43,6 +45,7 @@ impl Presentation {
                 }
             }
             (Self::Doa(a), Fighter::Doa(d, _)) => doa2_show(&mut d.f, **a),
+            (Self::Psx(a), Fighter::Psx(b)) => b.show(a, position),
             (Self::BloodyRoar(a), Fighter::BloodyRoar(b)) => {
                 b.state.clone_from(a);
                 b.state.position = position;
@@ -105,7 +108,11 @@ impl Match {
                 if let Fighter::Tekken(_, g) = f {
                     g.display = None;
                 } else {
-                    let position = if let Presentation::BloodyRoar(b) = &s { b.position } else { Vec3::ZERO };
+                    let position = match &s {
+                        Presentation::BloodyRoar(b) => b.position,
+                        Presentation::Psx(b) => b.place.position,
+                        _ => Vec3::ZERO,
+                    };
                     s.show(f, None, position);
                 }
             }

@@ -4,6 +4,7 @@ use kumite_game::tekken;
 mod br3;
 mod cage;
 mod load;
+mod psx;
 mod selector;
 pub(crate) use selector::menu;
 mod overlay;
@@ -116,6 +117,7 @@ enum Body {
     Virtua(Box<vf4front::SoloBody>),
     Doa(Box<Doa2Body>),
     Beast(Box<br3::Body>),
+    Psx(Box<psx::Body>),
 }
 
 struct Runtime {
@@ -179,6 +181,7 @@ impl Runtime {
                 Fighter::Tekken4(t) => t.fight.cpu_control = cpu && active,
                 Fighter::Doa(d, _) => d.f.sides[0].b0 = u8::from(!cpu || !active),
                 Fighter::BloodyRoar(b) => b.set_cpu(cpu),
+                Fighter::Psx(b) => b.set_cpu(cpu),
                 _ => assisted[i] = cpu,
             }
         }
@@ -573,6 +576,7 @@ impl Runtime {
             let paired = game.pose_override[i].as_deref();
             match (body, f) {
                 (Body::Doa(b), Fighter::Doa(d, _)) => models.extend(b.draw(r, d, paired, cam.light.as_ref())),
+                (Body::Psx(b), Fighter::Psx(f)) => models.extend(b.draw(r, f, paired)),
                 (Body::Beast(b), Fighter::BloodyRoar(f)) => models.extend(b.draw(r, f, paired)),
                 (Body::Virtua(b), Fighter::Virtua(v)) => models.extend(b.draw(r, &v.setup, &v.fight, paired)?),
                 (Body::Tekken(model), f) => {

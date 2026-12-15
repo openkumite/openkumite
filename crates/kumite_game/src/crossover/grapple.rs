@@ -37,7 +37,7 @@ impl Fighter {
             Self::Tekken4(t) => t.crossover_grab(),
             Self::Virtua(v) => v.fight.crossover_grab(&v.setup),
             Self::Doa(d, _) => d.grab(other),
-            Self::BloodyRoar(_) => None,
+            Self::Psx(_) | Self::BloodyRoar(_) => None,
         }
     }
     pub(super) fn release(&mut self, v: &View) {
@@ -46,6 +46,7 @@ impl Fighter {
             Self::Tekken4(t) => t.crossover_release(v.position, v.forward, v.health, v.down),
             Self::Virtua(g) => g.fight.crossover_release(&g.setup, v.position, v.forward, v.health, v.down),
             Self::Doa(d, _) => d.release(v.position, v.forward, v.health, v.down),
+            Self::Psx(b) => b.partner(v),
             Self::BloodyRoar(b) => b.release(v),
         }
     }
@@ -70,6 +71,7 @@ impl Fighter {
                 d.health = v.health;
                 d.shift(v.position - d.position());
             }
+            Self::Psx(b) => b.partner(v),
             Self::BloodyRoar(b) => b.partner(v),
         }
     }
@@ -80,6 +82,7 @@ impl Fighter {
             Self::Tekken4(t) => Rig::character(&t.characters[role], Some(t.crossover_scale())),
             Self::Virtua(v) => Rig::vf4(&v.setup.fighters[role].joints),
             Self::Doa(_, ch) => Rig::doa2(ch),
+            Self::Psx(b) => Rig::psx(b.model()),
             Self::BloodyRoar(b) => b.rig(),
         })
     }
@@ -89,6 +92,7 @@ impl Fighter {
             Self::Tekken4(t) => t.crossover_pose(role),
             Self::Virtua(v) => return v.setup.pose(role, &v.fight.f[role]),
             Self::Doa(d, ch) => return doa2_pose(d, role, Some(ch)),
+            Self::Psx(b) => return b.world_pose(),
             Self::BloodyRoar(b) => return b.world_pose(),
         };
         pose.into_iter().map(|m| place * m).collect()
@@ -159,7 +163,7 @@ impl Match {
                             f.position += push * tekken::UNITS;
                         }
                     }
-                    Fighter::BloodyRoar(_) => {}
+                    Fighter::Psx(_) | Fighter::BloodyRoar(_) => {}
                 }
                 self.shift(1 - attacker, push);
                 self.refresh();
@@ -185,7 +189,7 @@ impl Match {
                         f.floor = y * tekken::UNITS;
                     }
                 }
-                Fighter::BloodyRoar(_) => {}
+                Fighter::Psx(_) | Fighter::BloodyRoar(_) => {}
             }
             self.refresh();
         }
@@ -238,7 +242,7 @@ impl Match {
                     }
                     true
                 }
-                Fighter::BloodyRoar(_) => continue,
+                Fighter::Psx(_) | Fighter::BloodyRoar(_) => continue,
             };
             self.begin_pair(i, g.name, connected);
             break;
@@ -271,7 +275,7 @@ impl Match {
             Fighter::Virtua(v) => v.fight.crossover_view_at(&v.setup, 1),
             Fighter::Tekken(_, g) => g.fight.crossover_view_at(&g.spheres()[1], 1),
             Fighter::Tekken4(t) => t.crossover_partner_view(),
-            Fighter::BloodyRoar(_) => return,
+            Fighter::Psx(_) | Fighter::BloodyRoar(_) => return,
         };
         // The paired controller is the only hit pass while these roles are bound.
         for v in &mut self.views {
@@ -316,7 +320,7 @@ impl Match {
                 t.crossover_pair_step(dual);
                 (t.fight.fighters.iter().any(|f| f.locked || f.thrown), t.fight.crossover_pair_recovered())
             }
-            Fighter::BloodyRoar(_) => return,
+            Fighter::Psx(_) | Fighter::BloodyRoar(_) => return,
         };
         if connected && !pair.connected {
             self.throws[pair.attacker] += 1;
@@ -335,7 +339,7 @@ impl Match {
                 Fighter::Virtua(_) => amount * vf4::fight::MAX_HP / 10000,
                 Fighter::Tekken4(_) => amount * kumite_sim::t4::HEALTH / 10000,
                 Fighter::Tekken(_, g) => (i64::from(amount) * i64::from(g.fight.fighters[0].max_health) / 10000 / i64::from(kumite_sim::ONE)) as i32,
-                Fighter::BloodyRoar(_) => 0,
+                Fighter::Psx(_) | Fighter::BloodyRoar(_) => 0,
             };
             self.hit_count[attacker] += 1;
             self.hits.push(Contact {

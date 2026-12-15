@@ -104,7 +104,10 @@ impl Loader<'_> {
                 let body = Doa2Body { ch, bodies, faces, cloths, chains, chains_on: false, sounds };
                 Ok((controller, Body::Doa(Box::new(body)), display.into()))
             }
-            _ => bail!("missing crossover adapter for {:?}", choice.title),
+            Title::Br1 | Title::Br2 => {
+                let (body, controller, name) = psx::Body::load(renderer, root, title, name)?;
+                Ok((Fighter::Psx(Box::new(controller)), Body::Psx(Box::new(body)), name))
+            }
         }
     }
 }

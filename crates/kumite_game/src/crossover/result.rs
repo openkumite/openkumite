@@ -55,6 +55,7 @@ impl Match {
             if let Some(w) = self.winner {
                 let loser = 1 - w;
                 self.timeout_loser_frames = match &mut self.fighters[loser] {
+                    Fighter::Psx(_) => 90,
                     Fighter::BloodyRoar(b) => {
                         b.stance();
                         180
@@ -101,6 +102,7 @@ impl Match {
         let [left, right] = &mut self.fighters;
         let (own, other) = if w == 0 { (left, right) } else { (right, left) };
         let frames = match own {
+            Fighter::Psx(b) => b.pose(origin, self.screen_right.cross(Vec3::Y), true),
             Fighter::BloodyRoar(b) => b.victory(origin, self.screen_right.cross(Vec3::Y), self.wins[w] >= self.rounds),
             Fighter::Doa(d, _) => d.victory(self.wins[w] as usize).clamp(180, 600),
             Fighter::Virtua(v) => v.fight.crossover_victory(&v.setup, self.wins[w] as usize).clamp(180, 600),
@@ -155,7 +157,7 @@ impl Match {
                 (n.iter().position(|n| n.name == "bone_012"), n.iter().position(|n| n.name == "bone_001"))
             }
             Fighter::Tekken(_, t) => (Some(t.bodies[0].root), Some(t.bodies[0].chest)),
-            Fighter::BloodyRoar(_) => (None, None),
+            Fighter::Psx(_) | Fighter::BloodyRoar(_) => (None, None),
         };
         let point = |slot: Option<usize>, height| slot.and_then(|s| pose.get(s)).map_or(self.views[seat].position + Vec3::Y * height, |m| m.w_axis.truncate());
         let floor = Vec3::Y * self.spawn[seat].y;
@@ -183,6 +185,7 @@ impl Match {
     fn step_result_pose(&mut self, seat: usize) {
         let other = &self.views[1 - seat];
         match &mut self.fighters[seat] {
+            Fighter::Psx(b) => b.step(Pad::default(), other, self.screen_right, Phase::Result),
             Fighter::BloodyRoar(b) => b.pose_step(),
             Fighter::Doa(d, _) => d.pose_step(other),
             Fighter::Virtua(v) => {

@@ -342,7 +342,7 @@ fn kasumi_can_strike_and_throw_from_the_first_seat() -> Result<()> {
 #[test]
 #[ignore = "requires original converted packs and a GPU"]
 fn every_mixed_match_accepts_both_orders() -> Result<()> {
-    let roster = ["ttt:yoshimitsu", "t4:hwoarang", "vf4:JDK", "doa2:kasumi", "br3:jenny", "t3:paul"];
+    let roster = ["ttt:yoshimitsu", "t4:hwoarang", "vf4:JDK", "doa2:kasumi", "br3:jenny", "t3:paul", "br1:fox", "br2:yugo"];
     for first in roster {
         for second in roster {
             if first == second {

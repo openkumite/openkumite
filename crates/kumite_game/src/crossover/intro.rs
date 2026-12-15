@@ -29,6 +29,7 @@ impl Match {
         let position = self.solo_origin();
         let forward = if seat == 0 { self.screen_right } else { -self.screen_right };
         self.intro_frames = match &mut self.fighters[seat] {
+            Fighter::Psx(b) => b.pose(position, forward, false),
             Fighter::BloodyRoar(b) => b.entrance(position, self.screen_right.cross(Vec3::Y)),
             Fighter::Doa(d, _) => d.intro(position, -self.screen_right.cross(Vec3::Y)).clamp(1, 900),
             Fighter::Virtua(v) => v.fight.crossover_intro(&v.setup, position, 0).clamp(1, 900),
@@ -71,6 +72,7 @@ impl Match {
         for (i, f) in self.fighters.iter_mut().enumerate() {
             let other = &self.views[1 - i];
             match f {
+                Fighter::Psx(b) => b.step(Pad::default(), other, self.screen_right, Phase::Ready),
                 Fighter::BloodyRoar(b) => b.pose_step(),
                 Fighter::Doa(d, _) => d.pose_step(other),
                 Fighter::Virtua(v) => v.fight.crossover_pose_step(&v.setup),
@@ -101,6 +103,7 @@ impl Match {
         let mut target = self.views[1 - seat].clone();
         target.position = self.views[seat].position + Vec3::Z * 2.;
         match &mut self.fighters[seat] {
+            Fighter::Psx(b) => b.step(Pad::default(), &target, self.screen_right, Phase::Intro),
             Fighter::BloodyRoar(b) => b.pose_step(),
             Fighter::Doa(d, _) => d.pose_step(&target),
             Fighter::Virtua(v) => v.fight.crossover_pose_step(&v.setup),

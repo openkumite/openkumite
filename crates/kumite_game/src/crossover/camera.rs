@@ -59,7 +59,7 @@ impl Match {
         };
         let floor = self.spawn[pair.attacker].y;
         let mut shot = match &self.fighters[pair.attacker] {
-            Fighter::Doa(..) | Fighter::BloodyRoar(_) => return,
+            Fighter::Doa(..) | Fighter::Psx(_) | Fighter::BloodyRoar(_) => return,
             Fighter::Tekken4(t) => {
                 let (eye, target, fov) = t.crossover_camera();
                 ActionCamera { eye, target, fov: fov.unwrap_or(40f32.to_radians()), roll: 0., weight: 1. }
