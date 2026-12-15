@@ -8,43 +8,7 @@ use super::{Abilities, Command, JobView, Outcome, PartView, Pending, Status};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 
-/// The games (natively `kumite_packs::Part`; the browser's game has no converters in it: their names only).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Part {
-    #[default]
-    T3,
-    T2,
-    Cs,
-    Arcade,
-    Ttt,
-    T4,
-    Vf4,
-    Doa2,
-    Br1,
-    Br2,
-    Br3,
-}
-
-impl Part {
-    pub const ALL: [Part; 11] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2, Part::Br1, Part::Br2, Part::Br3];
-
-    /// Its short name (the page's, the packs').
-    pub fn kind(self) -> &'static str {
-        match self {
-            Part::T3 => "t3",
-            Part::T2 => "t2",
-            Part::Cs => "cs",
-            Part::Arcade => "t3arcade",
-            Part::Ttt => "ttt",
-            Part::T4 => "t4",
-            Part::Vf4 => "vf4",
-            Part::Br1 => "br1",
-            Part::Br2 => "br2",
-            Part::Br3 => "br3",
-            Part::Doa2 => "doa2",
-        }
-    }
-}
+use kumite_catalog::Part;
 
 /// Browser support for copying logs, dropping files and importing a converted folder.
 const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop: true, import: Some("USE A CONVERTED FOLDER") };
@@ -69,13 +33,9 @@ fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
     f.apply(&o, &a).map_err(|e| log::error!("okData.{name}: {e:?}")).ok()
 }
 
-fn part_of(s: &str) -> Option<Part> {
-    Part::ALL.into_iter().find(|p| p.kind() == s)
-}
-
 fn kind_of(v: &Value) -> Kind {
     match v["kind"].as_str().unwrap_or_default() {
-        "convert" => Kind::Convert(part_of(v["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3)),
+        "convert" => Kind::Convert(Part::from_kind(v["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3)),
         "remove" => Kind::Remove,
         _ => Kind::Install,
     }
@@ -152,7 +112,7 @@ impl WebHost {
         let pending = v["pending"].as_object().map(|_| {
             let p = &v["pending"];
             Pending {
-                part: part_of(p["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3),
+                part: Part::from_kind(p["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3),
                 image: p["image"].as_str().unwrap_or_default().to_string(),
                 needed: p["needed"].as_u64().unwrap_or(0),
                 free: p["free"].as_u64().unwrap_or(0),
@@ -161,12 +121,12 @@ impl WebHost {
         Status {
             parts,
             playable: v["playable"].as_bool().unwrap_or(false),
-            main: v["main"].as_str().and_then(part_of).unwrap_or(Part::T3),
+            main: v["main"].as_str().and_then(Part::from_kind).unwrap_or(Part::T3),
             loading: v["loading"].as_bool().unwrap_or(false),
             job,
             outcome,
             pending,
-            picking: v["picking"].as_str().and_then(part_of),
+            picking: v["picking"].as_str().and_then(Part::from_kind),
             copy: None,
             dropped: v["dropped"].as_bool().unwrap_or(false),
             hovering: v["hovering"].as_bool().unwrap_or(false),

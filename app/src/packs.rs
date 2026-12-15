@@ -28,7 +28,8 @@
 //! then the arcade pack's and the Tekken 4 pack's `assets/` ([`ttt_layers`]).
 
 use anyhow::{bail, Context, Result};
-pub use kumite_packs::{Game, Part};
+pub use kumite_catalog::{Game, Part};
+use kumite_packs::Pack;
 use ok_converter_common::disc::Disc;
 use ok_converter_common::io::{Ctx, DiscFile, StdFs, Vfs};
 use serde_json::Value;
@@ -60,16 +61,7 @@ pub fn game_root(root: &Path, game: Game) -> PathBuf {
 
 /// The main game, as the player chose it (the save's `openkumite_game`; none: Tekken 3).
 pub fn game() -> Game {
-    match crate::save::main_game().as_deref() {
-        Some(k) if k == Part::Ttt.kind() => Game::Ttt,
-        Some(k) if k == Part::T4.kind() => Game::T4,
-        Some(k) if k == Part::Vf4.kind() => Game::Vf4,
-        Some(k) if k == Part::Doa2.kind() => Game::Doa2,
-        Some("br1") => Game::Br1,
-        Some("br2") => Game::Br2,
-        Some("br3") => Game::Br3,
-        _ => Game::T3,
-    }
+    Game::saved(crate::save::main_game().as_deref())
 }
 
 /// What the game data's parts are now.

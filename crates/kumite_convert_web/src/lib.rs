@@ -13,7 +13,7 @@
 //! the arcade stages' pack and index, 11–16 Tekken Tag Tournament, Tekken 4 and VF4, 17–22 Bloody Roar 1–3.
 
 use anyhow::{anyhow, bail, Context, Result};
-use kumite_packs::Part;
+use kumite_packs::{Pack, Part};
 use ok_converter_common::disc::{main_image, Disc, Folder};
 use ok_converter_common::io::{list_paths, path_exists, Ctx, DiscFile, Entry, PackVfs, ReadSeek, Store, Sub, Vfs};
 use serde_json::{json, Value};
@@ -171,7 +171,7 @@ fn pack(part: Option<Part>) -> Result<PackVfs> {
 }
 
 fn part(name: &str) -> Result<Part> {
-    Part::ALL.into_iter().find(|p| p.kind() == name).with_context(|| format!("no part {name}"))
+    Part::from_kind(name).with_context(|| format!("no part {name}"))
 }
 
 #[wasm_bindgen(start)]

@@ -16,13 +16,11 @@ pub mod progress;
 pub mod web;
 
 use crate::controls::{Controls, PadButton};
-#[cfg(not(target_arch = "wasm32"))]
-pub use crate::packs::Part;
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke};
+use kumite_catalog::Game;
+pub use kumite_catalog::Part;
 use progress::{clock, Kind, Progress};
 use std::path::PathBuf;
-#[cfg(target_arch = "wasm32")]
-pub use web::Part;
 use web_time::Instant;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
@@ -219,20 +217,11 @@ pub fn stage_note(p: Part) -> String {
 }
 
 pub fn part_title(p: Part) -> String {
-    let t = match p {
-        Part::T3 => "TEKKEN 3",
-        Part::T2 => "TEKKEN 2",
-        Part::Cs => "COUNTER-STRIKE",
-        Part::Arcade => "TEKKEN 3 ARCADE",
-        Part::Ttt => "TEKKEN TAG TOURNAMENT",
-        Part::T4 => "TEKKEN 4",
-        Part::Vf4 => "VIRTUA FIGHTER 4 EVOLUTION",
-        Part::Br1 => "BLOODY ROAR",
-        Part::Br2 => "BLOODY ROAR 2",
-        Part::Br3 => "BLOODY ROAR 3",
-        Part::Doa2 => "DEAD OR ALIVE 2 HARDCORE",
-    };
-    release_stage(p).map_or(t.into(), |s| format!("{t} ({s})"))
+    let title = p.name().to_ascii_uppercase();
+    match release_stage(p) {
+        Some(stage) => format!("{title} ({stage})"),
+        None => title,
+    }
 }
 
 fn part_about(p: Part) -> &'static str {
@@ -849,8 +838,9 @@ impl Screen {
                 v
             }
             Page::MainGame => {
-                let mut rows: Vec<_> = [Part::T3, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2, Part::Br1, Part::Br2, Part::Br3]
+                let mut rows: Vec<_> = Game::ALL
                     .into_iter()
+                    .map(Game::part)
                     .filter(|&p| p != Part::Doa2 || DOA2_HERE || status.parts[part_index(p)].converted)
                     .map(|p| Row {
                         text: part_title(p),

@@ -6,6 +6,7 @@
 use crate::gamedata::progress::Kind;
 use crate::gamedata::{Abilities, JobView, Outcome, PartView, Pending, Status};
 use crate::packs::{self, Job, Part, State};
+use kumite_packs::Pack;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
