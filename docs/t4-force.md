@@ -82,3 +82,31 @@ step it projects the hips of every living player into a 4∶3 frame and checks
 that the camera moves less than half a meter between frames. This catches
 abrupt changes of direction near pillars and walls. Players can still briefly
 obscure each other.
+
+## Arena and fight checks
+
+Use your converted packs for these tests. Set `OK_T4_ROOT` to the game data directory
+containing `packs/t4` and `packs/ttt`. The build can skip tests when data is absent.
+The two arena tests need a GPU and run Tekken Tag Tournament fighters on Tekken 4 stages.
+
+```sh
+export OK_T4_PACK="$OK_T4_ROOT/packs/t4"
+export OK_TTT_ASSETS="$OK_T4_ROOT/packs/ttt/assets"
+cargo test --release -p openkumite --test t4_walls --test t4_feet -- --nocapture
+cargo test --release -p kumite_game --lib -- t4::brawl:: t4::extra:: t4::tests::
+cargo test --release -p openkumite --lib -- t4net::tests:: movie::tests::tekken4
+```
+
+On Laboratory, walk from the central platform onto the sloped outer ring. Check the
+soles against the visible surface during a turn, a throw and the knockout replay.
+In a four-player free-for-all, check that the camera keeps the remaining fighters
+in view on different elevations. Let a knockout replay play through, then try
+skipping one from the fourth controller.
+
+If you have the PAL PCSX2 CPU traces, set `OK_T4_CPU_TRACES` to the directory of
+version 3 JSON recordings. This check evaluates move requirements in the simulation
+and compares the CPU state, selected move and controller input on each recorded call.
+
+```sh
+OK_T4_CPU_EVAL=1 cargo test --release -p kumite_sim --lib the_cpu_decides_as_pcsx2 -- --nocapture
+```

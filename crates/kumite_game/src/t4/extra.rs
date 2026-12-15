@@ -378,8 +378,8 @@ impl T4Fight {
     /// stand-ins following it; a T4 thrower's fight, its partner the stand-in); the thrown side is put at its partner's
     /// place and health, drawn in its partner's pose, and released as its partner is when both have recovered (20
     /// frames without a hold: a whiff).
-    /// shortcut: a TTT thrower's pair keeps out of no wall until its release; upgrade with the crossover's
-    /// grapple_boundaries
+    /// Keep both roles in the same wall-constrained coordinate space,
+    /// including the final pose passed to the native release code.
     fn step_pair(&mut self, pads: [Pad; 2], axis: Vec3) -> [Option<(u32, bool)>; 2] {
         let Some(mut pair) = self.paired.pair.take() else { return [None; 2] };
         pair.frames += 1;
@@ -392,7 +392,38 @@ impl T4Fight {
         let (connected, recovered, partner, pose) = match self.extra[a].as_mut() {
             Some(x) => {
                 let g = &mut x.game;
+                let previous = [a, v].map(|k| self.fight.p[k].hips);
                 g.crossover_pair_step([pads[a], pads[v]]);
+                let pivot = g.fight.fighters[0].root();
+                let roots = g.fight.fighters.each_ref().map(|f| (pivot + (f.root() - pivot) * TTT_SCALE).to_array());
+                let [dx, dz] = self.fight.p[v].pair_correction(previous, roots);
+                let shift = Vec3::new(dx, 0.0, dz);
+                for f in &mut g.fight.fighters {
+                    f.shift_on_stage(shift);
+                }
+                // Grid cells exclude the roots. Keep the limbs of the two
+                // scaled poses clear too, moving the grip as one unit.
+                if let Some(w) = g.fight.walls.clone().filter(|w| !w.segments.is_empty()) {
+                    let pivot = g.fight.fighters[0].root();
+                    let nodes: Vec<_> = [0, 1]
+                        .into_iter()
+                        .flat_map(|i| {
+                            let (pose, place) = g.drawn_pose(i, true);
+                            pose.into_iter().map(move |m| {
+                                let point = place.transform_point3(m.w_axis.truncate()) * crate::UNITS;
+                                pivot + (point - pivot) * TTT_SCALE
+                            })
+                        })
+                        .collect();
+                    g.fight.fighters[0].t4_keep_out(&w, &nodes, &[]);
+                    let d = g.fight.fighters[0].root() - pivot;
+                    g.fight.fighters[1].shift_on_stage(d);
+                }
+                if let Some(floor) = &g.fight.floor {
+                    for f in &mut g.fight.fighters {
+                        f.floor = floor.under(f.root(), f.floor);
+                    }
+                }
                 let connected = g.fight.fighters.iter().any(|f| f.locked || f.thrown);
                 let recovered = g.fight.crossover_pair_recovered();
                 // (at TTT_SCALE about the thrower's feet, as it is drawn)

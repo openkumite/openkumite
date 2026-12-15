@@ -218,6 +218,7 @@ pub struct T4Fight {
     crossover_floor: f32,
     crossover_scale: f32,
     pub ground: Arc<Vec<Vec3>>,
+    ground_index: crate::feet::GroundIndex,
     soles: [crate::feet::Soles; 2],
     /// The fight area's middle (mm, x / z) and P1's facing there, its spots ([`T4Fight::set_area`]).
     centre: [f32; 2],
@@ -413,6 +414,13 @@ impl T4Fight {
         let (sim, actors) = if let Some(b) = self.brawl.as_deref() {
             let m = &b.melee;
             add(0x42524157);
+            add(u32::from(b.intro_mates));
+            if let Phase::Intro(k, _) = self.phase {
+                let p = if b.intro_mates { &b.mates.fight.p[k] } else { &self.fight.p[k] };
+                add(p.mv);
+                add(p.frame);
+            }
+            b.finisher.unwrap_or([4; 2]).map(|a| a as u32).into_iter().for_each(&mut add);
             add(b.wins.len() as u32);
             b.wins.iter().copied().for_each(&mut add);
             for a in 0..m.actors.len() {
@@ -464,7 +472,7 @@ impl T4Fight {
         add(sim.rand.g2);
         sim.breaks.hidden().for_each(&mut add);
         for p in actors {
-            [p.mv, p.frame, p.health as u32, u32::from(p.facing), u32::from(p.yaw), u32::from(p.right), u32::from(p.borrowed)].into_iter().for_each(&mut add);
+            [p.mv, p.frame, p.health as u32, u32::from(p.facing), u32::from(p.yaw), u32::from(p.right), u32::from(p.borrowed), u32::from(p.hit_lock), p.input_phase].into_iter().for_each(&mut add);
             p.hips.into_iter().chain(p.root).map(f32::to_bits).for_each(&mut add);
         }
         h
@@ -490,7 +498,7 @@ impl T4Fight {
         // (the normals a thousand times: the placement's 1 / 1000 for the nodes' mm scales them too, and the
         // lights take them as they come, unit as VU1's)
         ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
-        list.skeleton = skeleton(&ch);
+        list.skeleton = ch.t4_skeleton();
         Ok((Arc::new(ch), Arc::new(list), k))
     }
 
@@ -567,6 +575,7 @@ impl T4Fight {
             crossover_floor: 0.0,
             crossover_scale: 1.0,
             ground,
+            ground_index: Default::default(),
             soles: Default::default(),
             centre: [0.0; 2],
             facing: 0x4000,
@@ -922,7 +931,7 @@ impl T4Fight {
         let place = if self.ground.is_empty() || f.force {
             place
         } else {
-            crate::feet::plant_cached(ch, &[], LEGS, PELVIS, &mut pose, place, self.ground.as_chunks::<3>().0, y / crate::UNITS, Some(&self.soles[k]))
+            crate::feet::plant_cached(ch, &[], LEGS, PELVIS, &mut pose, place, self.ground_index.surface(&self.ground), y / crate::UNITS, Some(&self.soles[k]))
         };
         crate::t4rig::apply_helpers(&mut pose, &self.bones[k], &self.parents[k]);
         // the fingers by the hands' poses (file bones 54-68 the left, 69-83 the right mirrored per joint: 0x184028)
@@ -1191,6 +1200,24 @@ impl T4Fight {
         (self.lists[0].motions.get(&self.lists[0].motion_of(self.fight.p[0].mv)).map_or(180, |m| m.frames).min(600), paired)
     }
 
+    fn record_frame(&mut self) {
+        if self.history.len() == REPLAY_FRAMES {
+            self.history.pop_front();
+        }
+        self.history.push_back(Arc::new(self.fight.clone()));
+    }
+
+    fn replay_banner(&mut self) {
+        self.banners.push(Banner { text: "REPLAY".into(), palette: 18, kind: 2, x: Some(466.0), y: 392.0, s0: 1.0, hold: (2 * self.history.len() as u32).saturating_sub(2 * FADE), age: FADE });
+    }
+
+    fn replay_view(&self, ground: f32) -> (Vec3, Vec3, Option<f32>) {
+        let (place, at) = self.replay_cam.view();
+        let half = |deg: f32| (deg.to_radians() / 2.0).tan();
+        let fov = 2.0 * (224.0 / 640.4927 * half(kumite_sim::t4::REPLAY_FOV) / half(50.0)).atan();
+        (Vec3::from(place) / crate::UNITS + Vec3::Y * ground, Vec3::from(at) / crate::UNITS + Vec3::Y * ground, Some(fov))
+    }
+
     pub fn step(&mut self, pads: [Pad; 2]) {
         self.sounds.clear();
         // (the names drawn last frame, one less: 0x1AAD98)
@@ -1237,6 +1264,13 @@ impl T4Fight {
             }
             let mut fight = std::mem::take(&mut self.fight);
             fight.cpu_control = control;
+            for f in &mut fight.p {
+                f.input_phase = match self.phase {
+                    Phase::Fight => 2,
+                    Phase::Start(_) => 1,
+                    _ => 0,
+                };
+            }
             fight.eye_floor(eye_floor(self.floor.as_deref(), &fight));
             let hits;
             if self.extra.iter().any(Option::is_some) {
@@ -1269,10 +1303,7 @@ impl T4Fight {
             }
             self.hit_sounds(hits);
             if matches!(self.phase, Phase::Fight | Phase::Over(..)) {
-                if self.history.len() == REPLAY_FRAMES {
-                    self.history.pop_front();
-                }
-                self.history.push_back(Arc::new(self.fight.clone()));
+                self.record_frame();
                 self.keep_extras(true);
             }
         }
@@ -1451,7 +1482,7 @@ impl T4Fight {
         if self.hidden.get(k).copied().unwrap_or(true) {
             return false;
         }
-        if self.brawl.is_some() || self.force.is_some() {
+        if (self.brawl.is_some() && !matches!(self.phase, Phase::Intro(..))) || self.force.is_some() {
             return true;
         }
         match self.phase {
@@ -1476,7 +1507,7 @@ impl T4Fight {
 
     /// Is the fight HUD up (not over the replay or the winner's pose)?
     pub fn hud_shown(&self) -> bool {
-        !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_))
+        !matches!(self.phase, Phase::Replay(..) | Phase::Result(..) | Phase::Won(_)) && !(self.brawl.is_some() && matches!(self.phase, Phase::Intro(..)))
     }
 
     /// The sounds of the frame each side's move came to (once a frame): its own files, its voice lines or the
@@ -1779,7 +1810,7 @@ impl T4Fight {
                 match n + 1 >= t("replay") {
                     // (a time up has none)
                     true if ko != 1 && !self.history.is_empty() => {
-                        self.banners.push(Banner { text: "REPLAY".into(), palette: 18, kind: 2, x: Some(466.0), y: 392.0, s0: 1.0, hold: 2 * self.history.len() as u32 - 2 * FADE, age: FADE });
+                        self.replay_banner();
                         self.replay_cam = kumite_sim::t4::ReplayCamera::new(&self.fight, [&*self.lists[0], &*self.lists[1]], w, self.stage);
                         Phase::Replay(w, 0)
                     }
@@ -1883,6 +1914,10 @@ impl T4Fight {
         if let Some(b) = &self.brawl {
             return self.brawl_camera(b);
         }
+        self.duel_camera()
+    }
+
+    fn duel_camera(&self) -> (Vec3, Vec3, Option<f32>) {
         if let Some(f) = &self.force {
             return self.force_view(f);
         }
@@ -1914,18 +1949,15 @@ impl T4Fight {
             Phase::Won(k) if self.show_loser => with(self.front(1 - k, 255)),
             Phase::Won(k) => with(self.front(k, 255)),
             // (the replay's own camera, its field of view 37 degrees across the 4:3 picture to the fight's 50)
-            Phase::Replay(..) => {
-                let (place, at) = self.replay_cam.view();
-                let half = |deg: f32| (deg.to_radians() / 2.0).tan();
-                let fov = 2.0 * (224.0 / 640.4927 * half(kumite_sim::t4::REPLAY_FOV) / half(50.0)).atan();
-                (Vec3::from(place) / crate::UNITS + Vec3::Y * ground, Vec3::from(at) / crate::UNITS + Vec3::Y * ground, Some(fov))
-            }
+            Phase::Replay(..) => self.replay_view(ground),
             // (an event camera's own field of view against the fight's 50 degrees across)
             _ => {
                 let fov = self.shown().view().2;
                 let half = |deg: f32| (deg.to_radians() / 2.0).tan();
                 let fov = (fov != kumite_sim::t4::FIGHT_FOV).then(|| 2.0 * (224.0 / 640.4927 * half(fov) / half(kumite_sim::t4::FIGHT_FOV)).atan());
-                (aim + (eye - aim).normalize_or_zero() * dist, aim, fov)
+                let eye = aim + (eye - aim).normalize_or_zero() * dist;
+                let eye = if self.shown().needs_camera_clearance() { self.clear_eye(eye, aim) } else { eye };
+                (eye, aim, fov)
             }
         }
     }
@@ -1989,17 +2021,6 @@ impl T4Fight {
         let (a, b) = (eye(1.3), eye(-1.3));
         (if a.distance(other) >= b.distance(other) { a } else { b }, aim)
     }
-}
-
-/// A model's file bones (nodes `bone_NNN`): the file bone each hangs on, its place there (mm) and its bind turn (rows).
-fn skeleton(ch: &Character) -> Vec<(Option<usize>, [f32; 3], kumite_sim::t4::M3)> {
-    let bones: Vec<usize> = (0..).map_while(|f| ch.nodes.iter().position(|n| n.name == format!("bone_{f:03}"))).collect();
-    let file = |n: usize| bones.iter().position(|&b| b == n);
-    let rows = |q: Quat| {
-        let m = glam::Mat3::from_quat(q);
-        [0, 1, 2].map(|i| [m.x_axis[i], m.y_axis[i], m.z_axis[i]])
-    };
-    bones.iter().filter_map(|&n| ch.nodes.get(n)).map(|n| (n.parent.and_then(file), n.translation.to_array(), rows(n.rotation))).collect()
 }
 
 #[cfg(test)]

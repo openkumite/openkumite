@@ -126,8 +126,13 @@ Choose a different outfit or fighter, or undo the earlier pick to release its ou
 In local VS, Practice and Training, try right kick for the alternate outfit. Team Battle
 keeps each member’s costume between fights.
 
-The title and character
-select movies are still missing. Fights can differ from the PS2 game.
+The title and 3D character select screens loop their background movies from the converted disc.
+Tag Brawl opens with all four fighter intros. Press Start or an attack button to skip them.
+A knockout replay follows the final hit at half speed. Press Start to skip the replay.
+Online, these inputs apply to the whole room.
+
+Tekken 4 uses the stage floor and walls for foot placement, throws and camera framing.
+Fights and camera cuts can still differ from the PS2 game. See [Tekken 4 regression checks](docs/t4-force.md#arena-and-fight-checks).
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on
 another controller to join during play. OpenKumite supports up to four players in local co-op.

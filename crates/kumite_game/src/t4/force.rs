@@ -468,7 +468,7 @@ impl Force {
             let mut list = MoveList::load(&root.join(format!("t4/force/soldier_{k}.json"))).with_context(|| format!("Tekken 4's soldier {k}"))?;
             let mut ch = ch;
             ch.vertices.iter_mut().for_each(|v| v.normal = v.normal.map(|n| n * crate::UNITS));
-            list.skeleton = skeleton(&ch);
+            list.skeleton = ch.t4_skeleton();
             // (the soldiers' character, +0x40, is 20 [V PCSX2 s1_start: slots 12..14], past the CPU's hook table 0x30D8D0
             // (no +0xB0 hook, no 0x1D2CE0 draw) and its per-character flags)
             list.character = 20;

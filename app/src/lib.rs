@@ -7792,7 +7792,7 @@ impl App {
                     let (mut pose, mut place) = game.pose(i);
                     fight.sway(i, &mut pose, place);
                     if !scene.ground.is_empty() {
-                        place = kumite_game::feet::plant(&game.bodies[i], &mut pose, place, scene.ground.as_chunks::<3>().0, game.shown_floor(i));
+                        place = game.plant_feet(i, &mut pose, place);
                     }
                     if !game.visible[i] || ranking.is_some() {
                         // not drawn (the win pose shows the winner only, the loser shot the loser)
@@ -10194,7 +10194,7 @@ fn log_in_wall(app: &App, step: u64) {
         let (mut pose, place) = g.pose(i);
         fight.secondary.borrow_mut()[i].apply(&g.bodies[i].character, g.shown_clip(i), g.fight.frame, &mut pose);
         fight.sway(i, &mut pose, place);
-        let place = if g.ground.is_empty() { place } else { kumite_game::feet::plant(&g.bodies[i], &mut pose, place, g.ground.as_chunks::<3>().0, g.shown_floor(i)) };
+        let place = if g.ground.is_empty() { place } else { g.plant_feet(i, &mut pose, place) };
         let root = g.fight.fighters[i].root() / kumite_game::UNITS;
         // (a node inside a person of the arena's crowd as drawn: within the ring its skin makes at the node's height)
         let nodes: Vec<glam::Vec3> = pose.iter().map(|m| (place * *m).w_axis.truncate()).collect();

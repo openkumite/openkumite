@@ -5,9 +5,8 @@
 //!
 //! A fresh save (no `t4` in it) opens with SET GAME DIFFICULTY (0x27D8B0) and the roster of a new memory card.
 //!
-//! shortcut: the title (the opening movie and its logo loop), the select's
-//! background movie (an IPU stream: the frame's smoke stands in), its entrance animations and the stage's area are left
-//! out; the select's tints and timings are by eye on PCSX2 (t4eng7's VS session). Upgrade from scene 6's code.
+//! The title and 3D select loop movies 235 and 246 from the pack. The select's tints and timings
+//! are estimated from the PCSX2 VS session.
 
 use crate::art::{self, Art};
 use crate::controls::{Command, Controls, PadButton};
