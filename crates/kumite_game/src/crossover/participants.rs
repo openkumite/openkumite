@@ -206,9 +206,9 @@ impl Match {
     /// Replacing a fighter must keep an independently selected VF4 arena alive.
     /// Signatures for paired actions and the previous replay expire at a round reset.
     pub fn replace(&mut self, seat: usize, fighter: Fighter) {
-        self.water[seat] = Default::default();
+        self.state.water[seat] = Default::default();
         if let Fighter::Virtua(v) = std::mem::replace(&mut self.fighters[seat], fighter)
-            && self.vf4_walls
+            && self.state.vf4_walls
         {
             self.arena_vf = Some(v);
         }
@@ -236,18 +236,18 @@ impl Match {
         self.fighters[seat].shift(delta);
     }
     pub(super) fn refresh(&mut self) {
-        self.views = self.fighters.each_ref().map(Fighter::view);
+        self.state.views = self.fighters.each_ref().map(Fighter::view);
         self.pair_view();
     }
     pub(super) fn resolve(&mut self) {
-        for h in &mut self.hits {
+        for h in &mut self.state.hits {
             self.fighters[h.attacker].confirm(h);
         }
-        for h in &self.hits {
+        for h in &self.state.hits {
             if let Fighter::Tekken4(g) = &mut self.fighters[h.attacker] {
                 g.crossover_hit(1, h);
             }
-            self.fighters[1 - h.attacker].receive(h, &self.views[h.attacker]);
+            self.fighters[1 - h.attacker].receive(h, &self.state.views[h.attacker]);
         }
     }
 }

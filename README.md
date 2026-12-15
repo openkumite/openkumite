@@ -20,7 +20,7 @@ Conversion is built in. The repository contains no game data.
 | Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) |
 | Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203) |
 
-You can also [play Kasumi vs. Jenny or Bakuryu vs. Yoshimitsu](#experimental-crossover) offline on desktop.
+You can also [play Kasumi vs. Jenny or Bakuryu vs. Yoshimitsu](#experimental-crossover) on desktop. [Direct two-player netplay](docs/crossover.md#two-player-netplay) is experimental.
 
 Tekken 3 also supports optional fighters from Tekken 2 (PlayStation, USA v1.1), Counter-Strike
 levels from Half-Life and arcade stages from MAME’s `tekken3.zip`.
@@ -534,7 +534,7 @@ Bloody Roar, Bloody Roar 2 and Bloody Roar 3. The four imported Bloody Roar figh
 
 Use [Game data](#assets) to convert the fighters’ games and the arena pack into one asset folder.
 Choose **Cross-fight** on that screen, pick both fighters, their costumes, player or CPU
-control and an arena, then choose **Fight**. Escape takes you back to the picker.
+control and an arena, then choose **Fight**. Escape takes you back to the picker. For [two-player rollback](docs/crossover.md#two-player-netplay), start both peers from the command line.
 
 Kasumi versus Jenny on a DOA2 arena needs only DOA2 and BR3. The standard HUD works without Tekken 3.
 If available, the Tekken 3 pack supplies the classic HUD and announcer.
