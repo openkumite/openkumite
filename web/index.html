@@ -645,7 +645,7 @@
     }
     if (mountedGame === 'vf4') {
       const vf4 = await pack('vf4');
-      if (!vf4?.files.has('assets/manifest.json')) return null;
+      if (!vf4?.files.has('manifest.json')) return null;
       const files = new Map([...vf4.files].filter(([p]) => p.startsWith('assets/')).map(([p, b]) => [p.slice(7), b]));
       files.set('manifest.json', vf4.files.get('manifest.json'));
       return { files, size: vf4.size };

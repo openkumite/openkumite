@@ -3090,6 +3090,7 @@ dependencies = [
  "anyhow",
  "glam",
  "gltf",
+ "kumite_catalog",
  "kumite_fs",
  "serde",
  "serde_json",

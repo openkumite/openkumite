@@ -1,6 +1,10 @@
 //! The same stable IDs travel through saves, the launcher, pack directories and the web worker.
 //! Keep file I/O and converter-specific formats in kumite_packs.
 
+/// Minimum layout accepted by the Tekken asset loader. Tag uses its inner assets manifest
+/// for this check. The outer pack format tracks converter changes independently.
+pub const MIN_TEKKEN_ASSET_FORMAT: u64 = 8;
+
 /// The game data's parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Part {

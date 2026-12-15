@@ -476,7 +476,9 @@ mod tests {
         assert!(!State::of(&root, Game::Vf4).ready(), "a manifest without runtime assets cannot launch");
         std::fs::create_dir_all(game_root(&root, Game::Vf4)).unwrap();
         assert!(!State::of(&root, Game::Vf4).ready(), "an empty assets directory is incomplete");
-        std::fs::write(game_root(&root, Game::Vf4).join("manifest.json"), r#"{"format":6}"#).unwrap();
+        let gameplay = game_root(&root, Game::Vf4).join("gameplay");
+        std::fs::create_dir(&gameplay).unwrap();
+        std::fs::write(gameplay.join("reactions.json"), "{}").unwrap();
         let state = State::of(&root, Game::Vf4);
         assert!(state.ready());
         assert!(state.manifests.t3.is_none() && state.manifests.ttt.is_none());

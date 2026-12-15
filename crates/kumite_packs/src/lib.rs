@@ -130,8 +130,12 @@ pub fn pack_state(part: Part, pack: &dyn Vfs, manifest: Option<&Value>) -> PackS
     let Some(m) = manifest else {
         return if pack.exists("manifest.json") { PackState::Incomplete } else { PackState::Missing };
     };
+    let readable = |manifest: &Value| manifest["format"].as_u64().is_some_and(|format| format >= kumite_catalog::MIN_TEKKEN_ASSET_FORMAT);
     let complete = match part {
-        Part::Ttt | Part::Vf4 => pack.exists("assets/manifest.json"),
+        Part::T3 => readable(m),
+        Part::Ttt => pack.read("assets/manifest.json").ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).as_ref().is_some_and(readable),
+        // VF4 reads its outer pack manifest when a legacy install has no inner copy.
+        Part::Vf4 => pack.exists("assets/gameplay/reactions.json"),
         // Older arenas-only T4 packs still work as a Tag overlay.
         Part::T4 => m["fighters"].as_array().is_some_and(|fighters| !fighters.is_empty()),
         Part::Br1 | Part::Br2 => pack.exists("engine/tables.okt"),
@@ -143,7 +147,7 @@ pub fn pack_state(part: Part, pack: &dyn Vfs, manifest: Option<&Value>) -> PackS
             };
             pack.exists(boot) && pack.exists("game/image00/ISSHIKI/TITLE/TITLE.SEQ")
         }
-        Part::T3 | Part::T2 | Part::Cs | Part::Arcade | Part::Doa2 => true,
+        Part::T2 | Part::Cs | Part::Arcade | Part::Doa2 => true,
     };
     if complete {
         PackState::Available

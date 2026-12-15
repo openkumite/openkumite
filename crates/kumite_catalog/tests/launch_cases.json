@@ -2,13 +2,13 @@
   {
     "name": "Tag assets alone cannot start Tekken 4",
     "game": "t4", "install": "t4",
-    "packs": {"ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"fingerprint": "tag"}}}
+    "packs": {"ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"format": 8, "fingerprint": "tag"}}}
   },
   {
     "name": "An arenas-only pack needs fighters for Tekken 4",
     "game": "t4", "repair": "t4",
     "packs": {
-      "ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"fingerprint": "tag"}},
+      "ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"format": 8, "fingerprint": "tag"}},
       "t4": {"manifest.json": {"pack": "t4", "format": 6, "fighters": []}}
     }
   },
@@ -16,7 +16,7 @@
     "name": "Tag assets and Tekken 4 fighters pass the dependency check",
     "game": "t4", "play": true,
     "packs": {
-      "ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"fingerprint": "tag"}},
+      "ttt": {"manifest.json": {"pack": "ttt", "format": 8}, "assets/manifest.json": {"format": 8, "fingerprint": "tag"}},
       "t4": {"manifest.json": {"pack": "t4", "format": 6, "fighters": ["sample"]}}
     }
   },
@@ -52,6 +52,24 @@
     "name": "A US program cannot boot European Bloody Roar 3",
     "game": "br3", "repair": "br3",
     "packs": {"br3": {"manifest.json": {"game": "Bloody Roar 3 (Europe) SLES-50203", "format": 2}, "game/SLUS_202.12": "sample", "game/image00/ISSHIKI/TITLE/TITLE.SEQ": "sample"}}
+  },
+  {
+    "name": "A Tag assets manifest without a format cannot launch",
+    "game": "ttt", "repair": "ttt",
+    "packs": {"ttt": {"manifest.json": {"pack": "ttt", "format": 89}, "assets/manifest.json": {"fingerprint": "tag"}}}
+  },
+  {
+    "name": "A newer outer pack cannot upgrade an obsolete Tag assets layout",
+    "game": "t4", "repair": "ttt",
+    "packs": {
+      "ttt": {"manifest.json": {"pack": "ttt", "format": 89}, "assets/manifest.json": {"format": 7}},
+      "t4": {"manifest.json": {"pack": "t4", "format": 6, "fighters": ["sample"]}}
+    }
+  },
+  {
+    "name": "Obsolete Tekken 3 data needs reconversion",
+    "game": "t3", "repair": "t3",
+    "packs": {"t3": {"manifest.json": {"format": 7}}}
   },
   {
     "name": "Virtua Fighter 4 needs its own assets",
