@@ -130,7 +130,7 @@ pub(super) fn installed(root: &Path, title: Title) -> bool {
     }
 }
 impl Runtime {
-    pub(super) fn load(root: &Path, args: &[String], mut renderer: Renderer) -> Result<Self> {
+    pub(super) fn load(root: &Path, args: &[String], mut renderer: Renderer, window: Option<&Window>) -> Result<Self> {
         ensure!(arg(args, "--rules").is_none_or(|s| s == "crossover-v1"), "only --rules crossover-v1 is supported");
         ensure!(!args.iter().any(|s| ["--host", "--join"].contains(&s.as_str())), "use --online CODE or --net-local PORT --net-peer ADDRESS:PORT --net-player 0|1");
         let player = arg(args, "--player").unwrap_or_else(|| "ttt:paul".into());
@@ -304,7 +304,7 @@ impl Runtime {
             game.start_intros();
         }
 
-        let ui = debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), None);
+        let ui = debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), window);
         let (overlay, announcer) = overlay::Overlay::load(&ui.ctx, root, args, &names, br3)?;
         if let Some(music) = arg(args, "--music") {
             ensure!(music == "t3:jin", "currently supported music override: t3:jin");

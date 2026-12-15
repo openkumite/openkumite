@@ -142,7 +142,7 @@ fn fingerprint(root: &Path, lineup: &Lineup, game: &Match) -> Result<u64> {
         if kumite_fs::exists(&path) {
             let manifest: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&path)?)?;
             let fingerprint = if part == kumite_catalog::Part::Doa2 { serde_json::Value::from(doa2_fingerprint(&pack.join("assets"), lineup)?) } else { manifest["fingerprint"].clone() };
-            for value in [&manifest["format"], &manifest["source"]["disc"], &manifest["content_id"], &fingerprint] {
+            for value in [&manifest["format"], &manifest["game"], &manifest["source"]["disc"], &manifest["content_id"], &fingerprint] {
                 key.push('|');
                 key.push_str(&value.to_string());
             }

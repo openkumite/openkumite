@@ -10,7 +10,7 @@ Conversion is built in. The repository contains no game data.
 ## Games
 
 All eight games and **Cross-fight** are available on Windows, macOS, Linux, Android and the web.
-On Android, choose your disc image in **Game data**. The browser build needs WebGPU, local
+On Android, choose your disc image in **Game data**. The browser build needs WebGPU or WebGL 2, local
 storage and enough space for the converted files. Each device keeps its own copy.
 
 | Game | Stage | Your copy |

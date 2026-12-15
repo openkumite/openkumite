@@ -491,7 +491,7 @@ impl Runtime {
         }
     }
 
-    fn draw(&mut self, #[cfg(target_os = "android")] controls: Option<&crate::gamepad::Gamepads>) -> Result<()> {
+    fn draw(&mut self, window: Option<&Window>, #[cfg(target_os = "android")] controls: Option<&crate::gamepad::Gamepads>) -> Result<()> {
         if let Some(seat) = self.game.grappling().filter(|_| self.game.action_camera.is_some() && self.game.phase == CrossPhase::Fight) {
             self.grapple_camera_frames[seat] += 1;
         }
@@ -663,7 +663,7 @@ impl Runtime {
             models.extend(scene.people.iter().filter(|p| p.walker.now().is_some() && !p.hidden.get()).filter_map(|p| p.body().map(|b| &b.2)));
         }
         let size = r.size();
-        let mut ui = self.ui.run(None, size, |ctx| {
+        let mut ui = self.ui.run(window, size, |ctx| {
             self.overlay.draw(ctx, game, &self.names, self.paused);
             #[cfg(target_os = "android")]
             if let Some(pads) = controls {
@@ -802,13 +802,13 @@ pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
     let (w, h) = (w.parse::<u32>()?, h.parse::<u32>()?);
     ensure!((160..=7680).contains(&w) && (120..=4320).contains(&h), "invalid render size");
     if let Some(path) = arg(&args, "--video") {
-        let mut run = Runtime::load(&root, &args, Renderer::headless(w, h)?)?;
+        let mut run = Runtime::load(&root, &args, Renderer::headless(w, h)?, None)?;
         let mut writer = video::Writer::new(Path::new(&path), w, h)?;
         // `--frames` at most: the recording ends with the match (no still tail after its result)
         let (most, mut frames) = (number(&args, "--frames", 1800)?, 0);
         while frames < most && run.game.phase != CrossPhase::Over {
             run.capture_step()?;
-            run.draw()?;
+            run.draw(None)?;
             writer.frame(run.renderer.capture()?.rgba)?;
             frames += 1;
         }
@@ -821,11 +821,11 @@ pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     if let Some(shot) = arg(&args, "--shot") {
-        let mut run = Runtime::load(&root, &args, Renderer::headless(w, h)?)?;
+        let mut run = Runtime::load(&root, &args, Renderer::headless(w, h)?, None)?;
         for _ in 0..number(&args, "--frames", 300)? {
             run.capture_step()?;
         }
-        run.draw()?;
+        run.draw(None)?;
         write_png(Path::new(&shot), &run.renderer.capture()?)?;
         run.report(&args)?;
         return Ok(());
@@ -882,7 +882,7 @@ impl Play {
     pub(crate) fn launch(root: PathBuf, args: Vec<String>, window: Arc<Window>, renderer: Renderer) -> Result<Self> {
         #[cfg(not(target_arch = "wasm32"))]
         let size = renderer.size().into();
-        let run = Runtime::load(&root, &args, renderer)?;
+        let run = Runtime::load(&root, &args, renderer, Some(&window))?;
         window.set_title(&format!("OpenKumite · {} vs {} · {}", run.names[0], run.names[1], run.stage_name));
         Ok(Self {
             embedded: true,
@@ -953,7 +953,7 @@ impl ApplicationHandler for Play {
         let start = (|| -> Result<_> {
             let w = Arc::new(el.create_window(Window::default_attributes().with_title("OpenKumite · Crossover").with_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1)))?);
             let r = Renderer::new(w.clone(), self.size.0, self.size.1)?;
-            let run = Runtime::load(&self.root, &self.args, r)?;
+            let run = Runtime::load(&self.root, &self.args, r, Some(&w))?;
             w.set_title(&format!("OpenKumite · {} vs {} · {}", run.names[0], run.names[1], run.stage_name));
             Ok((w, run))
         })();
@@ -1079,6 +1079,7 @@ impl ApplicationHandler for Play {
                     self.lag -= 1.0 / 60.0;
                 }
                 if let Err(e) = run.draw(
+                    self.window.as_deref(),
                     #[cfg(target_os = "android")]
                     Some(&self.pads),
                 ) {

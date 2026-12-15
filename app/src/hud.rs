@@ -12,6 +12,23 @@ use serde_json::Value;
 pub mod beast;
 pub mod tag;
 
+// Keep life bars clear of the virtual pad's Start and Select controls.
+// In a browser the pad can first appear mid-fight, after the first tap.
+pub(crate) fn touch_controls() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &"__oktouch".into()).unwrap_or(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    cfg!(target_os = "android")
+}
+
+pub(crate) fn play_area(ctx: &egui::Context) -> egui::Rect {
+    let mut rect = ctx.content_rect();
+    if touch_controls() {
+        rect.min.y += 28_f32.min(rect.height() * 0.08);
+    }
+    rect
+}
+
 /// Who plays and how the fight is shown.
 #[derive(Clone, Debug, Default)]
 pub struct HudInfo {

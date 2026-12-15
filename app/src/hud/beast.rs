@@ -26,7 +26,17 @@ impl Gauge {
         let area = painter.clip_rect();
         // Keep the original proportions on both 4:3 and wide screens.
         let scale = (area.width() / 640.).min(area.height() / 360.);
-        let origin = if seat == 0 { area.left_bottom() + vec2(60., -38.) * scale } else { area.right_bottom() - vec2(196., 38.) * scale };
+        // Cross-fight has at most one Beast strip. Leave the two lower
+        // corners for the touch pad and the last line for connection status.
+        let touch = super::touch_controls();
+        let scale = if touch { scale * 0.83 } else { scale };
+        let origin = if touch {
+            area.center_bottom() + vec2(-55., -62.) * scale
+        } else if seat == 0 {
+            area.left_bottom() + vec2(60., -38.) * scale
+        } else {
+            area.right_bottom() - vec2(196., 38.) * scale
+        };
         let sprite = |x, y, [u, v, w, h]: [f32; 4], flip, color| {
             let dst = Rect::from_min_size(origin + vec2(x, y) * scale, vec2(w, h) * scale);
             let (left, right) = if flip { (u + w, u) } else { (u, u + w) };
