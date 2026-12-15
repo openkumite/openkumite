@@ -196,7 +196,9 @@ fn bakuryu_in_the_doa2_cage() -> Result<()> {
     assert_eq!(grab["throws"][0], 1);
     assert!(grab["walls"][1].as_u64().is_some_and(|n| n > 0));
     assert!(grab["positions"][1][0].as_f64().is_some_and(|x| x <= 6.374));
-    let duel = run(&["--ai", "1,2", "--rounds", "1", "--frames", "5350"])?;
+    // Force the opening change, then hand the pad back to the native
+    // CPU. Its unscripted opening may end the round entirely in human form.
+    let duel = run(&["--ai", "1,2", "--rounds", "1", "--frames", "5350", "--p2", "p+k,n*70"])?;
     assert_eq!(duel["phase"], "Over");
     assert_eq!(duel["ring_outs"], serde_json::json!([0, 0]));
     // The actual winner depends on the native CPU and regional tick rate.
