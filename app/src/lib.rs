@@ -8524,10 +8524,11 @@ impl App {
         }
         #[cfg(target_os = "android")]
         let mut touch = self.gamepads.as_ref().map(|g| g.touch.clone()).filter(|t| t.shown || t.edit.is_some());
-        // (Tekken Tag Tournament's title and main menu too: the way back to the MAIN GAME row)
+        // Tekken 4 keeps its menu separately from the shared screen. A fight, room or replay can cover it.
         let at_title = match &self.screen {
             Some(Screen::Title { .. } | Screen::Menu(_)) => true,
             Some(Screen::Ttt(f)) => matches!(f.page, ttt::Page::Title | ttt::Page::Menu { .. }),
+            None if self.t4.is_none() && self.room.is_none() && self.replays.is_none() && self.replay_view.is_none() => self.t4front.as_ref().is_some_and(t4front::Front::at_title),
             _ => false,
         };
         // desktops and browsers: the Game data button on the title and the main menu
