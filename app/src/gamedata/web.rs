@@ -5,16 +5,16 @@
 
 use super::progress::Kind;
 use super::{Abilities, Command, JobView, Outcome, PartView, Pending, Status};
+use kumite_catalog::{Game, Inventory, PackState, Part};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
-
-use kumite_catalog::Part;
 
 /// Browser support for copying logs, dropping files and importing a converted folder.
 const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop: true, import: Some("USE A CONVERTED FOLDER") };
 
 pub struct WebHost {
     last: Value,
+    inventory: Inventory,
 }
 
 fn bridge() -> Option<js_sys::Object> {
@@ -64,7 +64,7 @@ impl Default for WebHost {
 impl WebHost {
     pub fn new() -> Self {
         call("active", &[JsValue::TRUE]);
-        Self { last: Value::Null }
+        Self { last: Value::Null, inventory: Inventory::default() }
     }
 
     /// The page's state, as the screen shows it.
@@ -78,10 +78,19 @@ impl WebHost {
         if v.is_null() {
             return Status { loading: true, can: CAN, ..Default::default() };
         }
+        self.inventory.installed = v["installed"].as_bool().unwrap_or(false);
+        self.inventory.ttt_installed = v["ttt_installed"].as_bool().unwrap_or(false);
         let parts = Part::ALL.map(|p| {
             let x = &v["parts"][p.kind()];
+            let state = if x["incomplete"] == true {
+                PackState::Incomplete
+            } else if x["converted"] == true {
+                PackState::Available
+            } else {
+                PackState::Missing
+            };
+            self.inventory.set(p, state);
             PartView {
-                converted: x["converted"].as_bool().unwrap_or(false),
                 size: x["size"].as_u64().unwrap_or(0),
                 note: super::missing_note(&x["manifest"]),
                 outdated: x["outdated"].as_bool().unwrap_or(false),
@@ -120,8 +129,8 @@ impl WebHost {
         });
         Status {
             parts,
-            playable: v["playable"].as_bool().unwrap_or(false),
-            main: v["main"].as_str().and_then(Part::from_kind).unwrap_or(Part::T3),
+            inventory: self.inventory,
+            main: Game::saved(v["main"].as_str()).part(),
             loading: v["loading"].as_bool().unwrap_or(false),
             job,
             outcome,
@@ -136,11 +145,11 @@ impl WebHost {
     }
 
     pub fn busy(&self) -> bool {
-        self.last["job"].is_object()
+        self.last["job"].is_object() || self.last["loading"] == true
     }
 
     pub fn playable(&self) -> bool {
-        self.last["playable"].as_bool().unwrap_or(false)
+        !self.last.is_null() && self.inventory.resolve(Game::saved(self.last["main"].as_str())).playable()
     }
 
     /// Play starts the page again (the game data changed here, or there was none as it started).
@@ -171,8 +180,7 @@ impl WebHost {
             Command::MainGame(p) if !self.busy() => {
                 crate::save::set_main_game(p.kind());
                 // Stay on the requested disc's setup page. Play reloads with the new mounts after conversion.
-                let missing = |part: Part| !self.last["parts"][part.kind()]["converted"].as_bool().unwrap_or(false);
-                if !missing(p) && (p != Part::Br1 || !missing(Part::Br2)) {
+                if Game::from_part(p).is_some_and(|game| self.inventory.resolve(game).playable()) {
                     Self::reload();
                 }
             }

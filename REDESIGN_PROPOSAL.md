@@ -2,6 +2,8 @@
 
 **Architecture and code review · 15 December 2026 · [Reviewed source b0ed520](https://github.com/openkumite/openkumite/tree/b0ed5209d294e5b8f35c74d14cb04837836ce5de)**
 
+**Implementation status** · The [launcher guide](README.md#changing-launch-requirements) covers the first implementation of the catalog and shared pack checks. The review below describes the linked baseline. Its line numbers refer to that revision.
+
 ## Decision
 
 Build **one application that launches eight games through a common plan**. Let a player pick a game, see exactly what is missing, choose **Automatic**, **Performance** or **Quality**, and play. Keep each game's simulation, timing, input semantics and authored presentation behind a small interface. A graphics change must leave the result of a recorded fight unchanged.

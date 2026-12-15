@@ -11,6 +11,7 @@
 //! ([`Game::Doa2`]).
 
 use anyhow::{Context, Result};
+use kumite_catalog::PackState;
 use ok_converter_common::io::{Ctx, Layered, Sub, Vfs};
 use serde_json::{json, Value};
 
@@ -120,6 +121,34 @@ fn optional_of(part: Part, path: &str) -> Option<&'static str> {
         Part::Ttt => path.strip_prefix("assets/").and_then(ok_tekken_tag_converter::pack::optional),
         Part::T4 => path.strip_prefix("assets/").and_then(ok_tekken4_converter::pack::optional),
         Part::Cs | Part::Arcade | Part::Vf4 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3 => None,
+    }
+}
+
+/// Check the minimum files needed to mount a recognized pack. Callers can reject a manifest
+/// after additional runtime validation (for example, Beast's native full file-size check).
+pub fn pack_state(part: Part, pack: &dyn Vfs, manifest: Option<&Value>) -> PackState {
+    let Some(m) = manifest else {
+        return if pack.exists("manifest.json") { PackState::Incomplete } else { PackState::Missing };
+    };
+    let complete = match part {
+        Part::Ttt | Part::Vf4 => pack.exists("assets/manifest.json"),
+        // Older arenas-only T4 packs still work as a Tag overlay.
+        Part::T4 => m["fighters"].as_array().is_some_and(|fighters| !fighters.is_empty()),
+        Part::Br1 | Part::Br2 => pack.exists("engine/tables.okt"),
+        Part::Br3 => {
+            let boot = match m["game"].as_str() {
+                Some("Bloody Roar 3 (Europe) SLES-50203") => "game/SLES_502.03",
+                Some("Bloody Roar 3 (USA) SLUS-20212") => "game/SLUS_202.12",
+                _ => return PackState::Incomplete,
+            };
+            pack.exists(boot) && pack.exists("game/image00/ISSHIKI/TITLE/TITLE.SEQ")
+        }
+        Part::T3 | Part::T2 | Part::Cs | Part::Arcade | Part::Doa2 => true,
+    };
+    if complete {
+        PackState::Available
+    } else {
+        PackState::Incomplete
     }
 }
 

@@ -116,3 +116,6 @@ impl Game {
         }
     }
 }
+
+mod resolve;
+pub use resolve::{Decision, Inventory, PackState};
