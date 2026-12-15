@@ -119,6 +119,9 @@ TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable 
 to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
 For local **Tag Brawl**, press Right on VS BATTLE. For [online play](#online-play), including
 both Tag Brawl modes, press Right on TEAM BATTLE and choose **ONLINE**.
+In local Tag Brawl, press Right Shift or numpad Enter to join as player two on the keyboard.
+Press Space or Enter as player one to start the match. Right Shift and numpad Enter also
+let player two join a local Tekken Force run. These are the default keyboard bindings.
 
 Each fighter’s costume can be selected once per lineup in all Tekken 4 modes. If two buttons
 select the same outfit, locking one also reserves the other. A duplicate stays unconfirmed.

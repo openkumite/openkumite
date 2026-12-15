@@ -418,6 +418,18 @@ struct T4Run {
     force_models: Vec<Option<(Arc<kumite_assets::Character>, SkinnedModel)>>,
     /// TEKKEN FORCE: each player's START held the frame before (2P..4P's joins).
     force_start: [bool; 4],
+    force_seats: [usize; 4],
+}
+
+/// A controller can join only once. Keep the occupied prefix in join order, and the
+/// unused pads in the tail so a new stage can restore the same order.
+fn t4_force_join_order(mut seats: [usize; 4], players: usize, pad: usize) -> Option<[usize; 4]> {
+    let at = seats.iter().position(|&i| i == pad)?;
+    if at < players {
+        return None;
+    }
+    seats.swap(players, at);
+    Some(seats)
 }
 
 /// TEKKEN FORCE's player `p` (0 1P) the CPU's (`--force --ai 1,2,…`, the players numbered from 1).
@@ -2542,9 +2554,19 @@ impl App {
         self.keys.contains(&KeyCode::Backspace) || self.gamepads.as_ref().and_then(|g| g.held()[0].clone()).is_some_and(|h| h.contains(&controls::PadButton::Select))
     }
 
-    /// The keyboard's pads (KEY CONFIG's layouts): one player alone has both, two players one each.
-    fn keyboard_pads(&self, two_players: bool) -> [Pad; 2] {
-        self.records.controls.keyboard_pads(two_players, |k| self.keys.contains(&k) || self.tapped.contains(&k))
+    /// Tekken 4's local screens poll START. The other games and online sessions receive it
+    /// separately as a menu event or a latched input on the next synchronized frame.
+    fn player_pads(&mut self, split: bool, local_t4: bool) -> [Pad; 4] {
+        let down = |k| self.keys.contains(&k) || self.tapped.contains(&k);
+        let controls = &self.records.controls;
+        let kb = if local_t4 { controls.t4_keyboard_pads(split, down) } else { controls.keyboard_pads(split, down) };
+        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(controls));
+        std::array::from_fn(|i| {
+            let k = kb.get(i).copied().unwrap_or_default();
+            let mut pad = gp[i].map_or(k, |p| controls::merge(k, p));
+            pad.start &= local_t4;
+            pad
+        })
     }
 
     /// The players' pads: keyboard (VS uses the two-player layouts) merged with their gamepads (players 3 and 4:
@@ -2555,12 +2577,7 @@ impl App {
         let two_here = self.room.as_ref().is_some_and(|r| r.mine().len() > 1);
         let two_bowl = self.bowl.as_ref().is_some_and(|b| b.scene.bowl.players.len() > 1);
         let versus = coop || two_here || two_bowl || self.arcade_keys().1 || self.fight.as_ref().and_then(|f| f.setup.as_ref()).is_some_and(|s| s.mode == Mode::Versus);
-        let kb = self.keyboard_pads(versus);
-        let pads = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
-        std::array::from_fn(|i| {
-            let k = kb.get(i).copied().unwrap_or_default();
-            pads[i].map_or(k, |p| controls::merge(k, p))
-        })
+        self.player_pads(versus, false)
     }
 
     /// A Tekken Tag fight's arena weather and people as its game runs them, into the scene that draws them.
@@ -3001,12 +3018,13 @@ impl App {
         }
         // Tekken 4's front end (no fight): its pads from the scripts, else the players'
         if self.t4front.is_some() && self.t4.as_ref().is_none_or(|r| r.fight.show_loser) {
-            let pads = self.pads();
+            let p2_joined = self.t4front.as_ref().is_some_and(t4front::Front::brawl_p2);
+            let pads = self.player_pads(p2_joined, true);
             self.tapped.clear();
-            let human = self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
+            let human = p2_joined || self.gamepads.as_ref().is_some_and(|g| g.held()[1].is_some());
             let p1 = if self.script.is_empty() { pads[0] } else { self.script.remove(0) };
             let p2 = if self.p2_script.is_empty() {
-                if human {
+                if human || pads[1].start {
                     pads[1]
                 } else {
                     Pad::default()
@@ -3116,7 +3134,8 @@ impl App {
             return;
         }
         if self.t4.is_some() {
-            let pads = self.pads();
+            let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
+            let pads = self.player_pads(two, true);
             self.tapped.clear();
             // (the scripts run on through the fights as through the front end: a pad a step)
             let sp1 = (!self.script.is_empty()).then(|| self.script.remove(0));
@@ -3260,7 +3279,6 @@ impl App {
                     return;
                 }
             }
-            let two = self.t4front.as_ref().is_some_and(|f| f.two_players());
             if let Some(run) = self.t4.as_mut() {
                 run.start_held = pads[0].start;
                 if run.fight.match_won() {
@@ -5659,6 +5677,7 @@ impl App {
                 mate_plates: [None; 2],
                 force_models: Vec::new(),
                 force_start: [false; 4],
+                force_seats: self.t4front.as_ref().and_then(|f| f.force.as_ref()).map_or([0, 1, 2, 3], |r| r.seats),
             });
             // the arena's music from the intros on
             let track = ttt::t4_music(&self.assets.root, stage).map(|f| kumite_game::sound::Track::plain(&self.assets.root.join(f), true));
@@ -5749,8 +5768,9 @@ impl App {
         }
         // (and the run's players from its earlier stages)
         let more = std::env::args().skip_while(|a| a != "--force-players").nth(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(players);
-        for p in 1..more.min(4) {
-            self.join_t4_force(p);
+        let seats = run.force_seats;
+        for pad in seats.into_iter().take(more.min(4)).skip(1) {
+            self.join_t4_force(pad);
         }
         // The direct boss shortcut skips the stage script that would already
         // have stepped the entrance. Start its first move before the first draw.
@@ -5760,17 +5780,21 @@ impl App {
         Ok(())
     }
 
-    /// TEKKEN FORCE (OpenKumite's own co-op, as Tekken 3's): player `p` (1..3) joins as another fighter (1P's + 3p + 1,
-    /// Tekken 3's pick), the CPU's when its AI seat is set.
-    fn join_t4_force(&mut self, p: usize) {
-        let cpu = t4_force_ai(p);
+    /// Load the next fighter for a new controller. Commit the seat only once the fighter loads.
+    fn join_t4_force(&mut self, pad: usize) {
         let Some(run) = self.t4.as_mut() else { return };
+        let Some(force) = run.fight.force.as_ref().filter(|f| f.over.is_none()) else { return };
+        let p = force.players.len();
+        let Some(seats) = t4_force_join_order(run.force_seats, p, pad) else { return };
+        let cpu = t4_force_ai(p);
         let id = (run.choice.as_ref().map_or(0, |c| c.fighters[0]) + 3 * p + 1) % 18;
         match kumite_game::t4::T4Fight::load_fighter(&self.assets.root, id, 1, None) {
             Ok((c, l, _)) => {
                 run.fight.force_join(c, l, cpu);
+                run.force_seats = seats;
                 if let Some(r) = self.t4front.as_mut().and_then(|f| f.force.as_mut()) {
                     r.players = r.players.max(p + 1);
+                    r.seats = seats;
                 }
                 menu::sfx::play(menu::sfx::start());
                 log::info!("Tekken 4 TEKKEN FORCE: {}P joins as fighter {id}", p + 1);
@@ -5783,16 +5807,18 @@ impl App {
     /// stage is over (2 s on, PCSX2 t4force1: the K.O.), the front end's STAGE n CLEAR or CONTINUE? over it.
     fn step_t4_force(&mut self) {
         // (each player's pad: the keyboard split once 2P is in, the gamepads by player, as TAG BRAWL's)
-        let players = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).map_or(1, |f| f.players.len());
-        let kb = self.keyboard_pads(players > 1);
-        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
-        let mut pads: [Pad; 4] = std::array::from_fn(|p| {
-            let k = kb.get(p).copied().unwrap_or_default();
-            gp[p].map_or(k, |g| controls::merge(k, g))
-        });
+        let Some(run) = self.t4.as_ref() else { return };
+        let players = run.fight.force.as_ref().map_or(1, |f| f.players.len());
+        let seats = run.force_seats;
+        let mut pads = self.player_pads(seats[..players].contains(&1), true);
         // (the scripts: `--p1` .. `--p4`, a pad a step, each written as the player on the left: mirrored for one on the
         // screen's right, so "f" walks on toward its foe whichever side the camera shows it)
-        let right: [bool; 4] = std::array::from_fn(|p| self.t4.as_ref().and_then(|r| r.fight.force.as_ref()).and_then(|f| f.melee.actors.get(*f.players.get(p)?)).is_some_and(|a| a.right));
+        let mut right = [false; 4];
+        if let Some(force) = self.t4.as_ref().and_then(|r| r.fight.force.as_ref()) {
+            for (&pad, &actor) in seats.iter().zip(&force.players) {
+                right[pad] = force.melee.actors[actor].right;
+            }
+        }
         for ((pad, s), right) in pads.iter_mut().zip([&mut self.script, &mut self.p2_script, &mut self.p3_script, &mut self.p4_script]).zip(right) {
             if !s.is_empty() {
                 *pad = s.remove(0);
@@ -5804,15 +5830,14 @@ impl App {
         self.tapped.clear();
         // 2P..4P's START: the next player joins
         let held = self.t4.as_ref().map_or([false; 4], |r| r.force_start);
-        let join = (1..4).any(|p| pads[p].start && !held[p]) && players < 4;
-        if let Some(run) = self.t4.as_mut() {
-            run.force_start = pads.map(|p| p.start);
-        }
-        if join && self.t4.as_ref().is_some_and(|r| r.fight.force.as_ref().is_some_and(|f| f.over.is_none())) {
-            self.join_t4_force(players);
+        for pad in 1..4 {
+            if pads[pad].start && !held[pad] {
+                self.join_t4_force(pad);
+            }
         }
         let Some(run) = self.t4.as_mut() else { return };
-        run.fight.step_force(&pads);
+        run.force_start = pads.map(|p| p.start);
+        run.fight.step_force(&run.force_seats.map(|i| pads[i]));
         run.frame += 1;
         if let Some(f) = run.fight.force.as_ref() {
             if f.over.is_some() {
@@ -5865,12 +5890,7 @@ impl App {
     fn step_t4_brawl(&mut self) {
         let Some(setup) = self.t4.as_ref().and_then(|r| r.brawl.clone()) else { return };
         let two = setup.slots.iter().any(|s| s.player == Some(1));
-        let kb = self.keyboard_pads(two);
-        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
-        let mut by_player: [Pad; 4] = std::array::from_fn(|p| {
-            let k = kb.get(p).copied().unwrap_or_default();
-            gp[p].map_or(k, |g| controls::merge(k, g))
-        });
+        let mut by_player = self.player_pads(two, true);
         self.scripted(&mut by_player);
         self.tapped.clear();
         // anyone's START: Tekken 4's fight pause over the frozen brawl (TRAINING's rows: CANCEL, COMMAND LIST, CONTROLLER
@@ -5918,6 +5938,10 @@ impl App {
                 }
             }
             return;
+        }
+        // Holding START after confirming the lineup or closing the pause must not skip the intro or replay.
+        for pad in &mut by_player {
+            pad.start &= pressed;
         }
         run.fight.step_brawl(setup.pads(by_player));
         run.frame += 1;
@@ -6995,13 +7019,9 @@ impl App {
         let players: Vec<usize> = t.setup.slots.iter().filter_map(|s| s.player).collect();
         // (online: this computer's two players split the keyboard)
         let two_here = self.room.as_ref().is_some_and(|r| r.mine().len() > 1);
-        let kb = self.keyboard_pads(players.contains(&1) || two_here);
-        let gp = self.gamepads.as_mut().map_or([None; 4], |g| g.pads4(&self.records.controls));
-        let mut by_player: [Pad; 4] = std::array::from_fn(|p| {
-            let k = kb.get(p).copied().unwrap_or_default();
-            gp[p].map_or(k, |g| controls::merge(k, g))
-        });
-        if t.phase_is_fight() {
+        let fighting = t.phase_is_fight();
+        let mut by_player = self.player_pads(players.contains(&1) || two_here, false);
+        if fighting {
             self.scripted(&mut by_player);
         }
         self.tapped.clear();
@@ -12464,6 +12484,21 @@ fn run(data: std::path::PathBuf, root: std::path::PathBuf, args: Vec<String>) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t4_force_keeps_out_of_order_controllers_on_their_own_seats() {
+        use super::t4_force_join_order;
+        let seats = t4_force_join_order([0, 1, 2, 3], 1, 3).unwrap();
+        assert_eq!(&seats[..2], &[0, 3]);
+        assert!(t4_force_join_order(seats, 2, 3).is_none());
+        let seats = t4_force_join_order(seats, 2, 1).unwrap();
+        let seats = t4_force_join_order(seats, 3, 2).unwrap();
+        assert_eq!(seats, [0, 3, 1, 2]);
+        assert!((0..4).all(|pad| t4_force_join_order(seats, 4, pad).is_none()));
+        for (player, pad) in seats.into_iter().enumerate().skip(1) {
+            assert_eq!(t4_force_join_order(seats, player, pad), Some(seats));
+        }
+    }
+
     /// Tekken Tag Tournament's Paul's command texts read as Tekken 4's Paul's (its rows' `icons`).
     #[test]
     fn a_ttt_command_reads_as_t4s() {

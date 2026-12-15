@@ -664,6 +664,8 @@ pub struct ForceRun {
     /// Each stage's boss's costume, drawn at the run's start ([`FORCE_MASKS`]).
     costumes: [usize; 4],
     pub players: usize,
+    /// Physical pad order carried to the next local stage, including out-of-order joins.
+    pub seats: [usize; 4],
     cast: Vec<(String, Option<String>, Vec<(String, Option<String>)>)>,
 }
 /// MODE SELECT's TIME ATTACK and THEATER in [`ITEMS`].
@@ -2103,6 +2105,11 @@ impl Front {
         self.select_music();
     }
 
+    /// Keep both keyboard layouts available to P1 until P2 takes a slot with START.
+    pub fn brawl_p2(&self) -> bool {
+        matches!(&self.screen, Screen::Brawl(t) if t.slots.iter().any(|s| s.player == Some(1)))
+    }
+
     /// TAG BRAWL's screens a step (true: one is up): its modes' list (1P's), then the setup's keys by player, 1P's and
     /// 2P's from `pads`, 3P's and 4P's from [`Front::more`] (a press each: the directions, START, buttons 1, 2 and 4 a
     /// pick, button 3 back as the menus' cross).
@@ -2349,7 +2356,7 @@ impl Front {
             }
             costumes[k] = c;
         }
-        let r = ForceRun { player, fighter, button, stage, totals: vec![0; stage], score: 0, boss, costumes, players: 1, cast: vec![] };
+        let r = ForceRun { player, fighter, button, stage, totals: vec![0; stage], score: 0, boss, costumes, players: 1, seats: [0, 1, 2, 3], cast: vec![] };
         let c = self.force_choice(&r);
         self.force = Some(r);
         c
@@ -6386,12 +6393,18 @@ mod tests {
         rest(&mut f, 20);
         press(&mut f, Pad { buttons: 1, ..Pad::default() });
         assert!(matches!(f.screen, Screen::Brawl(_)));
+        assert!(!f.brawl_p2());
+        let keys = |k, split| crate::controls::Controls::default().t4_keyboard_pads(split, |code| code == k);
+        f.step(keys(winit::keyboard::KeyCode::ShiftRight, f.brawl_p2()), true);
+        assert!(f.brawl_p2());
+        rest(&mut f, 1);
         f.more = [Pad { start: true, ..Pad::default() }, Pad::default()];
         rest(&mut f, 1);
         f.more = [Pad::default(); 2];
-        press(&mut f, Pad { start: true, ..Pad::default() });
+        f.step(keys(winit::keyboard::KeyCode::Space, f.brawl_p2()), false);
         let setup = f.brawl.take().expect("the match");
-        assert_eq!(setup.slots.iter().filter_map(|s| s.player).collect::<Vec<_>>(), vec![0, 2]);
+        // P2 gets the opposing team's first seat, P3 joins P1.
+        assert_eq!(setup.slots.map(|s| s.player), [Some(0), Some(2), Some(1), None]);
         let (choice, ids, _) = f.brawl_match(&setup).expect("the four's fighters");
         assert_eq!(choice.fighters, [ids[0], ids[2]]);
     }
