@@ -25,7 +25,7 @@ log = "0.4"
 env_logger = "0.11"
 glam = { version = "0.34", features = ["bytemuck", "libm", "scalar-math"] }
 bytemuck = { version = "1", features = ["derive"] }
-wgpu = { version = "30", features = ["webgl"] }
+wgpu = { version = "31", features = ["webgl"] }
 winit = { version = "0.30", features = ["serde"] }
 pollster = "1"
 png = "0.18"
