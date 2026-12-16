@@ -220,7 +220,9 @@ displayed pose and hit events so it can play them at half speed without running 
 When a strike starts a linked Beast Drive, BR3 directs both roles until the opponent
 lands. Cross-fight maps the second motion onto the opponent’s skeleton and counts the
 scripted hits at the disc’s own rate. Bakuryu can circle Yoshimitsu while Yoshimitsu
-reacts in place. If a hit ends the round, the replay waits for the landing. The first
+reacts in place. For Tekken Tag opponents the hold follows the hip sockets, and the
+costume’s extra joints follow the arms and legs through the spin, landing and replay.
+If a hit ends the round, the replay waits for the landing. The first
 confirmed strike still uses the normal contact rules, so a miss cannot start the pair.
 
 Cross-fight keeps its own camera and effects. For BR3-initiated throws, the original

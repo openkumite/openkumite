@@ -432,7 +432,14 @@ impl Match {
     pub(super) fn grapple_pose(&mut self) {
         if let Some(pair) = &self.state.pair {
             if let Some((source, target)) = &pair.rigs {
-                self.state.pose_override[1 - pair.attacker] = Some(target.map(source, &self.fighters[pair.attacker].pose(1)));
+                let attacker = &self.fighters[pair.attacker];
+                let victim = 1 - pair.attacker;
+                let pose = attacker.pose(1);
+                self.state.pose_override[victim] = Some(if matches!(attacker, Fighter::BloodyRoar(_)) && matches!(self.fighters[victim], Fighter::Tekken(Title::Ttt, _)) {
+                    target.map_drive(source, &pose)
+                } else {
+                    target.map(source, &pose)
+                });
             }
         } else if let Some(mut fade) = self.state.pose_fade.take() {
             fade.frame += 1;
@@ -442,6 +449,10 @@ impl Match {
                 pose.iter()
                     .zip(&fade.pose)
                     .map(|(to, from)| {
+                        // Hidden costume parts have zero scale and no rotation to interpolate.
+                        if from.x_axis == glam::Vec4::ZERO || to.x_axis == glam::Vec4::ZERO {
+                            return *to;
+                        }
                         let (scale, a, p) = from.to_scale_rotation_translation();
                         let (_, b, q) = to.to_scale_rotation_translation();
                         glam::Mat4::from_scale_rotation_translation(scale, a.slerp(b, weight), p.lerp(q, weight))
@@ -454,14 +465,21 @@ impl Match {
                 self.state.pose_override[fade.seat] = None;
             }
         }
-        // Retargeting moves the major joints. T4's skin also weights helper
-        // bones beside those joints; bind-local helpers leave forearm/wrist
-        // vertices following the upper arm during an elbow bend. Re-solve
-        // them for both the foreign pose and its fade back to native control.
+        // Resolve weighted helper bones both during the hold and on release.
         for (f, pose) in self.fighters.iter().zip(&mut self.state.pose_override) {
-            if let (Fighter::Tekken4(t), Some(pose)) = (f, pose) {
-                t.crossover_helpers(pose);
+            if let Some(pose) = pose {
+                f.finish_paired_skin(pose);
             }
+        }
+    }
+}
+
+impl Fighter {
+    pub(super) fn finish_paired_skin(&self, pose: &mut [glam::Mat4]) {
+        match self {
+            Self::Tekken(_, g) => tekken::finish_skin(&g.bodies[0], pose),
+            Self::Tekken4(t) => t.crossover_helpers(pose),
+            _ => {}
         }
     }
 }
