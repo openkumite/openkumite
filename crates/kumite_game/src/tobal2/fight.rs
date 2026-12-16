@@ -10,7 +10,10 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use kumite_sim::input::Pad;
-use ok_tobal2_converter::attacks::Attacks;
+use ok_tobal2_converter::{
+    attacks::Attacks,
+    reaction::{self, Reactions},
+};
 use std::{collections::BTreeMap, path::Path};
 
 /// All 106 original recordings store 0x100 in both health fields.
@@ -86,7 +89,30 @@ impl Pose {
         self
     }
 }
+#[derive(Clone, Copy, Default)]
+struct Impact {
+    rows: [u8; 2],
+    angle: u16,
+}
+impl Impact {
+    fn read(script: &[u8]) -> Self {
+        if let [4, height, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, _, counter, ..] = script {
+            // Zero on a body blow delegates to a contextual response.
+            // Use a standing recoil until airborne responses are decoded.
+            let row = |id: u8| if id == 0 && *height == 1 { 14 } else { id };
+            Self { rows: [row(*ordinary), row(*counter)], angle: u16::from_le_bytes([*lo, *hi]) }
+        } else {
+            Self::default()
+        }
+    }
+    fn quadrant(self, from: Vec2, to: Vec2) -> u8 {
+        let offset = ((-to).angle_to(from) * 4096. / std::f32::consts::TAU).round() as i32;
+        (((i32::from(self.angle) + offset + 512) >> 10) & 3) as u8
+    }
+}
+
 struct Motion {
+    impact: Impact,
     cast: Option<(usize, i32)>,
     frames: Vec<Pose>,
     links: Links,
@@ -120,7 +146,7 @@ impl Motion {
             [0x1c, damage, release, ..] if *damage != 0 => Some((usize::from(*release).clamp(1, frames.len()), i32::from(*damage))),
             _ => None,
         };
-        Ok(Self { cast, frames, links: play.links()?, height, damage })
+        Ok(Self { impact: Impact::read(play.action().script), cast, frames, links: play.links()?, height, damage })
     }
 }
 
@@ -131,7 +157,7 @@ struct Library {
     idle: u16,
 }
 impl Library {
-    fn load(root: &Path, id: u16, tables: &[u8], skeleton: Option<&Dimensions>) -> Result<Self> {
+    fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: Option<&Dimensions>) -> Result<Self> {
         let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
         let (commands, dir, tracks) = (part(id, 0)?, part(id, 1)?, part(id, 2)?);
         let attacks = Attacks::read(&commands)?;
@@ -147,8 +173,6 @@ impl Library {
             }
         }
         let mut clips = BTreeMap::new();
-        let (shared_dir, shared_tracks) = (part(4, 1)?, part(4, 2)?);
-        let shared = Moves::read(&shared_dir, &shared_tracks, tables)?;
         let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
         let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
         let directional = Directional::read(&commands);
@@ -161,7 +185,7 @@ impl Library {
             if clips.contains_key(&key) {
                 continue;
             }
-            let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(&shared) };
+            let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
             let clip = Motion::read(source, key, skeleton).with_context(|| format!("bank {id} action {key:#x}"))?;
             for slot in [0, 1, 2, 3, 4, 60, 61, 62, 63, 70, 71, 72] {
                 if let Some(next) = clip.links.target(slot).filter(|k| bank.ids().contains(k)) {
@@ -174,7 +198,7 @@ impl Library {
             clips.insert(key, clip);
         }
         for key in [4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265] {
-            clips.insert(key, Motion::read(&shared, key, skeleton)?);
+            clips.insert(key, Motion::read(shared, key, skeleton)?);
         }
         Ok(Self { idle, attacks: rows, directional, clips })
     }
@@ -467,6 +491,7 @@ pub struct Fight {
     pub wins: [u8; 2],
     pub sets: u8,
     pub capture_hp: Option<i32>,
+    reactions: Option<Reactions>,
 
     pub ended: u16,
     pub winner: Option<usize>,
@@ -482,19 +507,45 @@ impl Fight {
     pub fn matchup(root: &Path, picks: [Pick; 2]) -> Result<Self> {
         let entries = catalog(root)?;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
+        let shared_dir = kumite_fs::read(&root.join("parts/0004_001.bin"))?;
+        let shared_tracks = kumite_fs::read(&root.join("parts/0004_002.bin"))?;
+        let shared = Moves::read(&shared_dir, &shared_tracks, &tables)?;
         let fighter = |i: usize| -> Result<Fighter> {
             let pick = picks[i];
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
             let contacts = if pick.slot >= QUEST_START { Some(Contacts::read(root, model)?) } else { None };
-            let library = Library::load(root, entry.bank, &tables, contacts.as_ref().map(|h| &h.dimensions)).with_context(|| entry.name.clone())?;
+            let library = Library::load(root, entry.bank, &tables, &shared, contacts.as_ref().map(|h| &h.dimensions)).with_context(|| entry.name.clone())?;
             let mut f = Fighter::new(library, i, pick);
             f.name = entry.name.clone();
             f.model = model;
             f.contacts = contacts;
             Ok(f)
         };
-        Ok(Self::new([fighter(0)?, fighter(1)?]))
+        let mut f = Self::new([fighter(0)?, fighter(1)?]);
+        let path = root.join(reaction::FILE);
+        if tables.len() == ok_tobal2_converter::action::TABLE_SIZE && kumite_fs::exists(&path) {
+            let table = Reactions::read(&kumite_fs::read(&path)?)?;
+            // Only decode the responses the other fighter can actually call.
+            for side in 0..2 {
+                let rows = f.players[1 - side].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).collect::<std::collections::BTreeSet<_>>();
+                let defender = &mut f.players[side];
+                let skeleton = defender.contacts.as_ref().map(|h| &h.dimensions);
+                for row in rows {
+                    for low in [false, true] {
+                        for quadrant in 0..4 {
+                            if let Some(id) = table.action(row, low, quadrant)
+                                && let std::collections::btree_map::Entry::Vacant(entry) = defender.library.clips.entry(id)
+                            {
+                                entry.insert(Motion::read(&shared, id, skeleton)?);
+                            }
+                        }
+                    }
+                }
+            }
+            f.reactions = Some(table);
+        }
+        Ok(f)
     }
     fn new(players: [Fighter; 2]) -> Self {
         Self {
@@ -506,6 +557,7 @@ impl Fight {
             wins: [0; 2],
             sets: 2,
             capture_hp: None,
+            reactions: None,
             ended: 0,
             winner: None,
             flash: None,
@@ -601,6 +653,7 @@ impl Fight {
         self.players[0].pos -= normal * push;
         self.players[1].pos += normal * push;
         let mut contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
+        let mut melee = contacts.map(|h| h.is_some());
         for (i, missile) in self.projectiles.iter_mut().enumerate() {
             let actor = &self.players[i];
             if actor.state == State::Strike
@@ -616,31 +669,50 @@ impl Fight {
                 if p.stone && matches!(hit, Some((_, _, false))) && self.players[1 - i].hp <= p.damage {
                     self.capture_hp = Some(self.players[1 - i].hp);
                 }
+                if hit.is_some() {
+                    melee[i] = false;
+                }
                 contacts[i] = hit.or(contacts[i]);
                 if p.life == 0 {
                     *missile = None;
                 }
             }
         }
-        for (i, hit) in contacts.into_iter().enumerate() {
-            if let Some((damage, point, guard)) = hit {
+        // Resolve outgoing links before applying reactions. This also
+        // keeps a simultaneous counter from depending on player order.
+        let mut reactions = [None; 2];
+        for (i, hit) in contacts.iter().enumerate() {
+            if let Some((_, _, guard)) = *hit
+                && melee[i]
+            {
+                let a = &self.players[i];
+                let defender = &self.players[1 - i];
+                let motion = &a.library.clips[&a.id];
+                let impact = motion.impact;
+                let row = impact.rows[usize::from(startup[1 - i])];
+                let quadrant = impact.quadrant(a.face, defender.face);
+                reactions[i] = self.reactions.as_ref().and_then(|t| t.action(row, defender.low, quadrant));
+                let next = motion.links.target(if guard { 3 } else { 4 }).filter(|k| a.library.clips.contains_key(k));
                 let a = &mut self.players[i];
                 a.connected = true;
-                let motion = &a.library.clips[&a.id];
-                let strike = a.state == State::Strike && motion.damage > 0;
-                if strike && let Some(next) = motion.links.target(if guard { 3 } else { 4 }).filter(|k| a.library.clips.contains_key(k)) {
+                if let Some(next) = next {
                     a.queued = Some((next, a.frame));
                 }
-                let forward = a.face;
+            }
+        }
+        for (i, hit) in contacts.into_iter().enumerate() {
+            if let Some((damage, point, guard)) = hit {
+                let forward = self.players[i].face;
                 let p = &mut self.players[1 - i];
                 self.flash = Some((point, guard, 10));
                 p.pos += forward * if guard { 110. } else { 270. };
                 if !guard {
-                    let damage = if strike && startup[1 - i] { damage + damage / 2 } else { damage };
+                    let damage = if melee[i] && startup[1 - i] { damage + damage / 2 } else { damage };
                     self.damage[i] = damage;
                     p.hp = (p.hp - damage).max(0);
-                    p.begin(58, State::Hit);
-                    p.stun = 14;
+                    let id = reactions[i].unwrap_or(58);
+                    p.begin(id, State::Hit);
+                    p.stun = if id == 58 { 14 } else { p.library.clips[&id].frames.len().min(255) as u8 };
                     self.hits[i] = self.hits[i].saturating_add(1);
                 }
             }
@@ -685,7 +757,7 @@ mod tests {
             for id in [1, 4, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265, 100] {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
                 let pose = Pose { points, angles: [Vec3::ZERO; 14], phase };
-                clips.insert(id, Motion { cast: None, frames: vec![pose; 4], links: Links::read(&[], 4)?, damage: 12, height: 0 });
+                clips.insert(id, Motion { impact: Impact::default(), cast: None, frames: vec![pose; 4], links: Links::read(&[], 4)?, damage: 12, height: 0 });
             }
             let mut f = Fighter::new(Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2] }, side, DEFAULT_MATCH[side]);
             f.pos *= 0.45;
@@ -705,6 +777,31 @@ mod tests {
             }
             assert_eq!(f.hits, [u16::from(!blocked), 0]);
             assert_eq!(f.players[1].hp, if blocked { HEALTH } else { HEALTH - 12 });
+        }
+        Ok(())
+    }
+    #[test]
+    fn counter_damage_is_rounded_down_and_a_landed_hit_advances() -> Result<()> {
+        let mut f = battle()?;
+        f.players[0].library.clips.get_mut(&100).unwrap().damage = 15;
+        f.players[1].begin(100, State::Strike);
+        f.players[1].pose.phase = Phase::Startup;
+        f.players[1].library.clips.get_mut(&100).unwrap().frames[0].phase = Phase::Startup;
+        f.step([Pad { buttons: 2, ..Default::default() }, Pad::default()]);
+        assert_eq!(f.players[1].hp, HEALTH - 22);
+        f.step([Pad::default(); 2]);
+        assert_eq!((f.players[0].frame, f.ticks), (2, 2));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn disc_reactions_depend_on_strike_and_angle() -> Result<()> {
+        let f = exported()?;
+        let table = f.reactions.as_ref().context("refresh your Tobal 2 export")?;
+        for (id, reaction) in [(1027, 195), (1112, 126), (1033, 134), (1096, 419), (1031, 36), (1037, 418)] {
+            let impact = f.players[0].library.clips[&id].impact;
+            assert_eq!(table.action(impact.rows[0], false, impact.quadrant(Vec2::X, Vec2::NEG_X)), Some(reaction));
+            assert!(f.players[1].library.clips.contains_key(&reaction));
         }
         Ok(())
     }

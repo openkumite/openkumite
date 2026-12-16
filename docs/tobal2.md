@@ -171,6 +171,12 @@ This is a local play prototype. The [fight](../crates/kumite_game/src/tobal2/fig
 samples the clips at 60 ticks per second. It uses the opening attack tables,
 phase markers, script damage fields and a subset of the timed links. Contact
 tests use the animated hand and foot targets against body and leg capsules.
+The grounded hit response uses the attack script and facing to choose a
+motion from the shared reaction table. A hit during startup normally deals
+one and a half times the listed damage, rounded down. A hit can branch to
+a different follow-up from a blocked attack. Earlier packs without
+`parts/reactions.bin` use a generic recoil until you convert the disc again.
+
 A knockout, ring out or timeout ends a competitive round. Monster attacks also use the animated mesh and travelling spells.
 
 The [rig](../crates/kumite_game/src/tobal2/rig.rs) estimates bend planes and
@@ -220,8 +226,8 @@ The archive test compares flags, frame count, starting phase, effective
 markers, the associated two-byte table entry and script offsets for all
 11,928 actions against the disc loader. A second digest covers phase
 transitions over all 23,223 frames of the two initial banks. It uses the
-original routine with no interrupting state changes. Hit stop, cancels,
-controller input, damage and full fights remain unverified.
+original routine with no interrupting state changes. Controlled walks, neutral attacks and directional attacks have separate
+tests. Cancels, aerial reactions, contact timing and full fights still differ.
 
 ## Stage positions and follow-up attacks
 
