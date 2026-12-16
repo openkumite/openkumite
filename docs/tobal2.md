@@ -56,8 +56,10 @@ During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the 
 
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
-block low. Press toward the opponent with high or low for a different
-opening attack. Some attacks accept a follow-up during the move.
+block low. Guard plus high or low selects another opener. Quest uses
+Guard plus low for a stone. Tap a direction once or twice and press an
+attack for a directional move. The single tap window lasts ten ticks
+including the initial press. Some attacks accept a follow-up during the move.
 
 On desktop you can also open a current full gallery export or a match pack
 directly. Add `--vs` to open two-player selection. The screenshot commands
@@ -175,7 +177,7 @@ The [rig](../crates/kumite_game/src/tobal2/rig.rs) estimates bend planes and
 secondary joints. The render path uses a depth buffer. Polygon ordering,
 lighting, shadows, camera tracking and effect timing can still differ from
 the PS1 game. Collision volumes, hit reactions, guard, CPU decisions,
-damage trails and synthesized impact sounds are provisional.
+damage trails, ring-out timing and synthesized impact sounds are provisional.
 Original sound events, throws, complete move scripts, netplay and
 Cross-fight are missing. Quest encounters still use arena 632.
 Options still lacks the original memory card, movie, screen and control menus.
