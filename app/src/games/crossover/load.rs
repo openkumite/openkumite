@@ -424,6 +424,7 @@ impl Runtime {
             replay_start: None,
             audio,
             paused: false,
+            skip: false,
             sound_state: Default::default(),
             announcer,
             vf_root: vf4_root,
@@ -669,5 +670,51 @@ fn uranus_vs_dural_on_castle_has_music_and_audible_contacts() -> Result<()> {
     let music = effects.iter().zip(&mix).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
     println!("Uranus vs Dural: {sounded}/{contacts} contact frames with sound, peaks {} (effects) and {music} (music)", peak(&effects));
     ensure!(peak(&effects) > 0.01 && music > 0.01, "silent effects or music");
+    Ok(())
+}
+
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+#[test]
+#[ignore = "needs local BR3 and VF4 packs and a GPU"]
+fn skip_one_scene_without_resetting_a_live_match() -> Result<()> {
+    let root = PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?);
+    let args = ["--player", "br3:URA:1", "--opponent", "vf4:DUR:1", "--stage", "vf4:CAS", "--rounds", "2", "--ai", "1,2", "--mute"].map(String::from);
+    let mut r = Runtime::load(&root, &args, Renderer::headless(320, 180)?, None)?;
+    let pads = [Pad::default(); MAX];
+    for i in 0..2 {
+        assert_eq!(r.game.intro_focus(), Some(i));
+        assert!(r.request_skip());
+        r.step_all(pads)?;
+    }
+    assert!(r.game.phase == CrossPhase::Ready);
+    assert!(!r.request_skip());
+    let (mut active, mut results) = (0, 0);
+    for _ in 0..14000 {
+        match r.game.phase {
+            CrossPhase::Over => break,
+            CrossPhase::Fight => {
+                let tick = r.input_frame;
+                assert!(!r.request_skip());
+                assert_eq!(r.input_frame, tick);
+                active += 1;
+            }
+            CrossPhase::Replay => {
+                assert!(r.request_skip());
+                r.step_all(pads)?;
+                assert!(r.game.phase == CrossPhase::Result);
+                continue;
+            }
+            CrossPhase::Result => {
+                assert!(r.request_skip());
+                results += 1;
+            }
+            CrossPhase::Intro => bail!("match restarted"),
+            _ => {}
+        }
+        r.step_all(pads)?;
+    }
+    assert!(r.game.phase == CrossPhase::Over && r.game.wins.contains(&2));
+    assert!(!r.request_skip());
+    assert!(active > 0 && results >= 2);
     Ok(())
 }

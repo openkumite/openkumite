@@ -289,8 +289,15 @@ impl Match {
         self.state.frame += 1;
         self.state.phase_frame += 1;
         self.state.hits.clear();
+        // START is a one-frame edge carried by the existing rollback input.
+        // Ignore it during preparation, gameplay, knockouts and match over.
+        let skip = pads.iter().any(|p| p.start);
         if self.state.phase == Phase::Intro {
-            self.step_intro();
+            if skip {
+                self.finish_intro();
+            } else {
+                self.step_intro();
+            }
             return;
         }
         if self.state.phase == Phase::Ready {
@@ -303,7 +310,7 @@ impl Match {
         }
         if self.state.phase == Phase::Replay {
             let index = self.replay_index();
-            if index + 1 >= self.state.replay.len() {
+            if skip || index + 1 >= self.state.replay.len() {
                 self.begin_result();
                 return;
             }
@@ -311,7 +318,7 @@ impl Match {
             return;
         }
         if self.state.phase == Phase::Result {
-            self.step_result();
+            self.step_result(skip);
             return;
         }
         let active = self.state.phase == Phase::Fight;

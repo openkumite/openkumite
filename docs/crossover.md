@@ -26,6 +26,11 @@ Each player can browse a different game, roster page and outfit at the same time
 | Ready or confirm | A | F | Enter | N | 0 |
 | Unlock or back | B | G | Backspace | M | Decimal |
 
+Use the D-pad or left stick to browse. On a touchscreen, swipe left or right
+inside your panel to move to the next or previous fighter. Swipe up or down
+to move by row. Each finger stays with the panel where it started. Swiping
+also browses arenas. Tap **Ready** or **Fight** to confirm.
+
 Tap a control label or use the number keys 1–4 to switch a seat between human and CPU.
 With one controller, click the right stick to assign a free seat to the CPU. Lock in your fighter
 and choose for the CPU. **Start** opens the menu for an active player. **F1** opens it on a
@@ -44,6 +49,8 @@ The camera orbits the highlighted arena. Turn **VFX** off for a stationary view.
 Press **A**, tap **Fight** or tap the highlighted tile again to start immediately.
 The final result returns everyone to fighter select with the same lineup unlocked.
 **Escape** during a fight also returns to the picker.
+Use **Start** or **Enter** to skip one entrance, KO replay or result scene.
+During combat **Start** pauses local play and **Enter** leaves the fight running.
 
 Three and four players can fight in a free-for-all. **2 vs 2** pairs P1 with P3 and P2
 with P4. Each fighter targets a nearby opponent. Team members cannot damage each other.
@@ -227,8 +234,7 @@ At maximum energy, add Guard to the change input for Hyper Beast. The gauge disa
 at the burst. Energy drops by 21 units per BR3 tick after the change. When it expires or the round ends, the
 fighter returns to human form and the gauge stays unavailable until a rematch.
 
-Space pauses, Enter starts
-a rematch and Escape exits. Omit `--ai 1` to play locally against a second person or use
+Space pauses. Enter skips the current entrance, replay or result scene. Escape exits. Omit `--ai 1` to play locally against a second person or use
 `--ai 2` to control Yoshimitsu. For an exhibition, use `--ai 1,2`.
 
 Choose any of the 14 BR3 fighters by name or three-letter pack code. For example,
@@ -394,7 +400,7 @@ whiffs, so a requested special that failed to come out is not counted.
 | Guard, punch, kick | U I O | J K L |
 | Beast change or Beast attack | P or I + O | H or K + L |
 
-Space pauses, Enter restarts the match and Escape exits. Losing window focus pauses and releases held keys.
+Space pauses. Enter skips one entrance, replay or result scene. It has no effect during combat. Escape exits. Losing window focus pauses and releases held keys.
 Both `--p1` and `--p2` use the selected fighter’s command notation. A match leaves the selected main game
 and progression records unchanged. Use `t3:NAME[:COSTUME]`, `ttt:NAME[:COSTUME]`, `t4:NAME[:BUTTON]`
 or `vf4:CODE`. For example, swap `--player br3:jenny --opponent vf4:JDK` to reverse their positions.

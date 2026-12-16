@@ -475,10 +475,12 @@ impl Menu {
         let portrait = r.height() > r.width();
         let bar = if portrait { 0.065 } else { 0.087 };
         let body = rect(r, 0., bar, 1., 1. - 2. * bar);
+        self.picker.lanes.clear();
         self.header(&mut c, rect(r, 0., 0., 1., bar));
         self.footer(&mut c, rect(r, 0., 1. - bar, 1., bar));
         if self.picker.phase == Phase::Arena {
             let h = if portrait { 0.58 } else { 0.54 };
+            self.picker.lanes.push((body, 0));
             self.venue(&mut c, rect(body, 0., 0., 1., h));
             self.stages(&mut c, rect(body, 0., h, 1., 1. - h))
         } else {
@@ -504,6 +506,9 @@ impl Menu {
                     c.fill(slot, INK);
                     c.button(rect(slot, 0.14, 0.395, 0.72, 0.19), "+   JOIN AS P4", 0, Op::Count(4), PANEL);
                     continue;
+                }
+                if !self.picker.ready[i] {
+                    self.picker.lanes.push((slot, i));
                 }
                 self.hero(&mut c, rect(slot, 0., 0., 1., height), i);
                 self.lane(&mut c, rect(slot, 0., height, 1., 1. - height), i);
@@ -554,6 +559,9 @@ impl Menu {
             let toast = rect(r, 0.1, 0.88, 0.80, 0.075);
             c.fill(toast, Color32::from_black_alpha(232));
             c.text(toast.shrink(5.), text, GOLD, -18. * c.unit, Align2::CENTER_CENTER);
+        }
+        if self.picker.settings.is_some() {
+            self.picker.lanes.clear();
         }
         self.picker.cells = c.cells;
     }

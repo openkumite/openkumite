@@ -160,6 +160,7 @@ struct Runtime {
     replay_start: Option<u64>,
     audio: Option<audio::Audio>,
     paused: bool,
+    skip: bool,
     sound_state: tekken::sound::SoundState,
     announcer: Option<tekken::sound::SoundData>,
     vf_root: PathBuf,
@@ -185,10 +186,16 @@ impl Runtime {
             self.game.start_intros()
         }
     }
+    fn request_skip(&mut self) -> bool {
+        let scene = !self.paused && matches!(self.game.phase, CrossPhase::Intro | CrossPhase::Replay | CrossPhase::Result);
+        self.skip |= scene;
+        scene
+    }
     fn pause(&mut self, paused: bool) {
         if self.net.is_some() {
             return;
         }
+        self.skip = false;
         self.paused = paused;
         if let Some(a) = &mut self.audio {
             #[cfg(not(target_arch = "wasm32"))]
@@ -219,6 +226,10 @@ impl Runtime {
             if let Some(p) = self.scripts[i].get(frame).or_else(|| if self.ai[i] { None } else { self.scripts[i].last() }) {
                 *pad = *p;
             }
+        }
+        if std::mem::take(&mut self.skip) {
+            let seat = self.net.as_ref().map_or(0, network::Network::local);
+            pads[seat].start = true;
         }
         let before: [Option<(String, f32)>; MAX] = std::array::from_fn(|i| {
             if i >= 2 + self.guests.len() {
@@ -1164,17 +1175,9 @@ impl ApplicationHandler for Play {
                                         r.pause(!r.paused);
                                     }
                                 }
-                                KeyCode::Enter => {
-                                    if let Some(r) = &mut self.run
-                                        && r.net.is_none()
-                                    {
-                                        r.pause(false);
-                                        r.restart();
-                                        if let Some(stage) = &mut r.doa_stage {
-                                            stage.restart();
-                                        }
-
-                                        r.input_frame = 0;
+                                KeyCode::Enter | KeyCode::NumpadEnter => {
+                                    if let Some(r) = &mut self.run {
+                                        r.request_skip();
                                     }
                                 }
                                 _ => {}
@@ -1284,6 +1287,7 @@ impl ApplicationHandler for Play {
             }
             if key == Some(crate::menu::Key::Start)
                 && let Some(r) = self.run.as_mut()
+                && !r.request_skip()
                 && r.net.is_none()
             {
                 if r.game.phase == CrossPhase::Over {

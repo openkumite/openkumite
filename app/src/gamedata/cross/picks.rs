@@ -34,6 +34,12 @@ pub(super) enum Op {
     Setup(usize),
     Toggle(feedback::Toggle),
 }
+struct Press {
+    start: Pos2,
+    tap: Option<(usize, Op)>,
+    swipe: Option<usize>,
+    moved: bool,
+}
 #[derive(Default)]
 pub(super) struct Picker {
     pub root: Option<PathBuf>,
@@ -51,7 +57,8 @@ pub(super) struct Picker {
     pub message: Option<(String, Instant)>,
     pub art: art::Art,
     pub fx: feedback::Feedback,
-    pressed: HashMap<Option<u64>, (usize, Op)>,
+    pub lanes: Vec<(Rect, usize)>,
+    pressed: HashMap<Option<u64>, Press>,
     repeat: [Option<(Op, Instant)>; MAX],
     history: [HashMap<usize, usize>; MAX],
     seed: usize,
@@ -61,6 +68,7 @@ impl Picker {
         self.fx.stop();
         self.art = Default::default();
         self.cells.clear();
+        self.lanes.clear();
         self.inputs.clear();
         self.pressed.clear();
         self.repeat.fill(None);
@@ -108,16 +116,38 @@ impl Menu {
             WindowEvent::Touch(t) => (Some(t.id), Some(pos2(t.location.x as f32, t.location.y as f32) * scale), t.phase),
             _ => return false,
         };
-        let hit = p.and_then(|at| self.picker.cells.iter().rev().find(|(r, _, _)| r.contains(at)).map(|&(_, i, op)| (i, op)));
+        self.gesture(id, p, action);
+        true
+    }
+    fn gesture(&mut self, id: Option<u64>, p: Option<Pos2>, action: TouchPhase) {
+        const DEAD_ZONE: f32 = 24.;
+        let Some(at) = p else {
+            self.picker.pressed.remove(&id);
+            return;
+        };
+        let hit = self.picker.cells.iter().rev().find(|(r, _, _)| r.contains(at)).map(|&(_, i, op)| (i, op));
         match action {
             TouchPhase::Started => {
-                if let Some(h) = hit {
-                    self.picker.pressed.insert(id, h);
+                let swipe = self.picker.lanes.iter().find(|(r, _)| r.contains(at)).map(|&(_, i)| i);
+                self.picker.pressed.insert(id, Press { start: at, tap: hit, swipe, moved: false });
+            }
+            TouchPhase::Moved => {
+                if let Some(press) = self.picker.pressed.get_mut(&id) {
+                    press.moved |= press.start.distance(at) >= DEAD_ZONE;
                 }
             }
             TouchPhase::Ended => {
-                if let Some(h) = self.picker.pressed.remove(&id)
-                    && Some(h) == hit
+                let Some(press) = self.picker.pressed.remove(&id) else { return };
+                let delta = press.start - at;
+                if delta.length() >= DEAD_ZONE {
+                    // Keep the finger's original seat even across panel boundaries.
+                    if let Some(i) = press.swipe {
+                        let op = if delta.x.abs() >= delta.y.abs() { Op::Move(delta.x.signum() as isize, 0) } else { Op::Move(0, delta.y.signum() as isize) };
+                        self.picker.inputs.push((i, op));
+                    }
+                } else if !press.moved
+                    && press.tap == hit
+                    && let Some(h) = hit
                 {
                     self.picker.inputs.push(h)
                 }
@@ -125,9 +155,7 @@ impl Menu {
             TouchPhase::Cancelled => {
                 self.picker.pressed.remove(&id);
             }
-            _ => {}
         }
-        true
     }
     pub(in crate::gamedata) fn key_press(&mut self, key: &PhysicalKey, repeat: bool) -> bool {
         use KeyCode::*;
@@ -544,8 +572,12 @@ impl Screen {
         self.drops.clear();
         self.pressed = None;
         let layout = paint::Layout::new(ctx.content_rect(), self.cross.count());
+        let before = (self.cross.picker.phase, self.cross.count(), self.cross.picker.settings);
         if let Some(action) = self.cross.interact(&layout) {
             self.select_cross(action, status)
+        }
+        if before != (self.cross.picker.phase, self.cross.count(), self.cross.picker.settings) || !self.visual_cross() {
+            self.cross.picker.pressed.clear();
         }
         if self.visual_cross() {
             self.cross.paint(ctx, self.pointer, status.message.as_deref())
@@ -566,6 +598,35 @@ mod tests {
     fn frame(m: &mut Menu, inputs: &[(usize, Op)]) -> Option<Action> {
         m.picker.inputs.extend(inputs.iter().copied());
         m.dispatch(3, 6, 5)
+    }
+    #[test]
+    fn simultaneous_swipes_keep_their_starting_seat_and_never_confirm() {
+        use TouchPhase::*;
+        let mut m = menu();
+        m.set_count(4);
+        let panel = |x, y| Rect::from_min_size(pos2(x, y), vec2(160., 220.));
+        m.picker.lanes = vec![(panel(0., 0.), 0), (panel(160., 0.), 1), (panel(0., 220.), 2), (panel(160., 220.), 3)];
+        m.picker.cells.push((panel(160., 220.), 3, Op::Confirm));
+        let mut touch = |id, x, y, state| m.gesture(Some(id), Some(pos2(x, y)), state);
+        touch(1, 180., 30., Started);
+        touch(2, 180., 320., Started);
+        touch(1, 120., 30., Ended);
+        touch(2, 180., 245., Ended);
+        assert_eq!(m.picker.inputs, [(1, Op::Move(1, 0)), (3, Op::Move(0, 1))]);
+        m.dispatch(3, 6, 5);
+        assert_eq!(m.seats.map(|s| s.fighter), [0, 1, 0, 3]);
+        assert_eq!(m.picker.ready, [false; MAX]);
+        let mut touch = |x, state| m.gesture(Some(5), Some(pos2(x, 320.)), state);
+        touch(210., Started);
+        touch(260., Moved);
+        touch(210., Ended);
+        touch(210., Started);
+        touch(210., Cancelled);
+        touch(210., Ended);
+        assert!(m.picker.inputs.is_empty());
+        m.gesture(Some(6), Some(pos2(210., 320.)), Started);
+        m.gesture(Some(6), Some(pos2(212., 320.)), Ended);
+        assert_eq!(m.picker.inputs, [(3, Op::Confirm)]);
     }
     #[test]
     fn independent_cursors_and_one_transition_per_frame() {
