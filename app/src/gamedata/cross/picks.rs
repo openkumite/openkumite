@@ -8,7 +8,6 @@ pub(super) enum Phase {
     #[default]
     Fighters,
     Arena,
-    Versus,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Op {
@@ -393,7 +392,7 @@ impl Menu {
                 rows.push(("TEXT MENU".into(), Op::List))
             }
         }
-        if self.picker.phase == Phase::Versus && self.count() == 2 {
+        if self.picker.phase == Phase::Arena && self.count() == 2 {
             rows.push(("ONLINE".into(), Op::Online))
         }
         rows.extend(self.picker.fx.settings());
@@ -401,14 +400,9 @@ impl Menu {
         rows
     }
     fn back(&mut self) {
-        self.picker.phase = match self.picker.phase {
-            Phase::Versus => Phase::Arena,
-            _ => {
-                self.picker.ready.fill(false);
-                self.picker.titles.fill(None);
-                Phase::Fighters
-            }
-        }
+        self.picker.phase = Phase::Fighters;
+        self.picker.ready.fill(false);
+        self.picker.titles.fill(None);
     }
     pub(super) fn dispatch(&mut self, cols: usize, per: usize, stage_cols: usize) -> Option<Action> {
         use Op::*;
@@ -463,16 +457,16 @@ impl Menu {
                 self.back();
                 return None;
             }
-            if self.picker.phase == Phase::Arena {
-                if let Some((_, op)) = inputs.iter().find(|(_, op)| !matches!(op, Confirm)) {
-                    self.arena(*op, stage_cols)
-                } else {
-                    self.picker.phase = Phase::Versus
-                }
-            } else if inputs.iter().any(|&(_, op)| op == Online) && self.count() == 2 {
+            if self.count() == 2 && inputs.iter().any(|&(_, op)| op == Online) {
                 return Some(Action::Online);
-            } else if inputs.iter().any(|&(_, op)| op == Confirm) {
+            }
+            // Confirm the arena already on screen, even if another player
+            // still has their stick held. Back always cancels the selection.
+            if inputs.iter().any(|&(_, op)| op == Confirm || op == Pick(self.stage)) {
                 return Some(Action::Start);
+            }
+            if let Some((_, op)) = inputs.first() {
+                self.arena(*op, stage_cols);
             }
             return None;
         }
@@ -589,9 +583,7 @@ mod tests {
         assert_eq!(m.picker.phase, Phase::Arena);
         frame(&mut m, &[(2, Move(1, 0))]);
         assert_eq!(m.stage, 1);
-        frame(&mut m, &[(0, Confirm), (3, Confirm)]);
-        assert_eq!(m.picker.phase, Phase::Versus);
-        assert_eq!(frame(&mut m, &[(2, Confirm)]), Some(Action::Start));
+        assert_eq!(frame(&mut m, &[(0, Confirm), (3, Confirm)]), Some(Action::Start));
         assert_eq!(m.args(None).join(" "), "openkumite --mode crossover --player t4:1:1 --opponent br3:6:1 --stage t4:205 --player3 doa2:0:2 --player4 vf4:0:1");
     }
     #[test]
@@ -639,12 +631,8 @@ mod tests {
     fn launch_plays_once_and_does_not_carry_inputs_into_the_fight() {
         let mut m = menu();
         let layout = paint::Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.)), 2);
-        m.picker.phase = Phase::Versus;
-        m.picker.inputs.push((1, Op::Confirm));
-        assert_eq!(m.interact(&layout), None);
-        assert!(m.picker.fx.launching.is_some());
-        m.picker.inputs.push((0, Op::Back));
-        m.picker.fx.launching = Some(Instant::now() - std::time::Duration::from_secs(1));
+        m.picker.phase = Phase::Arena;
+        m.picker.inputs.extend([(0, Op::Move(1, 0)), (1, Op::Confirm)]);
         assert_eq!(m.interact(&layout), Some(Action::Start));
         assert!(m.picker.inputs.is_empty());
         assert_eq!(m.interact(&layout), None);
@@ -663,7 +651,6 @@ mod tests {
         assert_eq!(m.picker.ready, [false; MAX]);
         frame(&mut m, &[(1, Game(1)), (0, Confirm), (1, Confirm)]);
         assert_eq!(m.picker.phase, Phase::Arena);
-        frame(&mut m, &[(0, Confirm)]);
         assert_eq!(frame(&mut m, &[(0, Online)]), Some(Action::Online));
         assert!(!m.args(Some(true)).iter().any(|s| matches!(s.as_str(), "--player3" | "--player4" | "--ai" | "--teams")));
     }
@@ -705,7 +692,7 @@ mod tests {
             ("wide", 844, 390, 4, ""),
             ("triple", 1280, 720, 3, ""),
             ("settings", 1440, 900, 4, ""),
-            ("review", 1440, 900, 4, "vf4:NOH"),
+            ("dural", 1280, 720, 2, "vf4:DUR"),
             ("shrine", 1440, 900, 4, "vf4:NOH"),
             ("rig", 1280, 720, 4, "doa2:stage44"),
             ("tag", 1280, 720, 4, "ttt:1"),
@@ -722,19 +709,23 @@ mod tests {
             m.picker.pads.fill(true);
             m.picker.settings = (name == "settings").then_some(5);
             if !stage.is_empty() {
-                m.picker.phase = if name == "review" { Phase::Versus } else { Phase::Arena };
+                m.picker.phase = Phase::Arena;
                 m.stage = m.stages.iter().position(|s| s.1 == stage).unwrap()
             }
             crate::gamedata::install_fonts(&egui.ctx);
             for k in 0..3 {
+                let mut commands = Vec::new();
                 let mut frame = egui.run(None, r.size(), |ctx| {
-                    screen.frame(ctx, &status);
+                    commands = screen.frame(ctx, &status);
                 });
-                screen.render(&mut r, &mut frame)?;
+                screen.render(&mut r, &mut frame, &commands)?;
                 drop(frame);
-                if k == 0 && matches!(name, "rig" | "tag") {
+                if k == 0 && !stage.is_empty() {
                     std::thread::sleep(std::time::Duration::from_millis(160))
                 }
+            }
+            if !stage.is_empty() {
+                assert!(screen.cross.picker.art.preview.as_ref().is_some_and(|p| p.ready(stage)), "missing preview {stage}");
             }
             crate::write_png(&dir.join(format!("{name}.png")), &r.capture()?)?;
         }

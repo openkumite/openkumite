@@ -343,26 +343,13 @@ impl Menu {
     fn venue(&mut self, c: &mut Canvas, r: Rect) {
         let (name, key) = &self.stages[self.stage];
         let image = self.picker.root.as_ref().and_then(|root| self.picker.art.load(c.p.ctx(), root, key, None));
-        if let Some(tex) = image {
+        if let Some(tex) = image
+            && !self.picker.art.preview.as_ref().is_some_and(|p| p.ready(key))
+        {
             c.image(&tex, r, false, false)
         }
-        c.shade(r, Color32::from_black_alpha(28), Color32::from_black_alpha(174));
-        let review = self.picker.phase == Phase::Versus;
+        c.shade(r, Color32::TRANSPARENT, Color32::from_black_alpha(102));
         let (prefix, name) = name.split_once(" · ").unwrap_or(("", name));
-        if review {
-            let caption = if self.count() == 4 && self.picker.teams {
-                "2 VS 2"
-            } else if self.count() > 2 {
-                "FREE FOR ALL"
-            } else {
-                "DUEL"
-            };
-            c.text(rect(r, 0., 0.12, 1., 0.15), &format!("{caption}    /    {prefix}"), GOLD, -16. * c.unit, Align2::CENTER_CENTER);
-            c.title(rect(r, 0.06, 0.26, 0.88, 0.45), &name.to_uppercase(), LIGHT);
-            c.title(rect(r, 0., 0.74, 1., 0.13), "CHANGE ARENA", LIGHT);
-            c.hit(r, 0, Op::Back);
-            return;
-        }
         let width = if r.aspect_ratio() < 1.4 { 0.88 } else { 0.64 };
         for i in 0..self.count() {
             let seat = self.seats[i];
@@ -426,8 +413,8 @@ impl Menu {
             c.text(rect(r, 0.2, 0., 0.094, 1.), "CROSS-FIGHT", DIM, -14. * c.unit, Align2::LEFT_CENTER)
         }
         let steps = rect(r, if thin { 0.115 } else { 0.315 }, 0., if thin { 0.455 } else { 0.342 }, 1.);
-        for (i, (phase, k)) in [(Phase::Fighters, "FIGHTERS"), (Phase::Arena, "ARENA"), (Phase::Versus, "VERSUS")].iter().enumerate() {
-            let b = grid(steps, i, 3, 1);
+        for (i, (phase, k)) in [(Phase::Fighters, "FIGHTERS"), (Phase::Arena, "ARENA")].iter().enumerate() {
+            let b = grid(steps, i, 2, 1);
             let active = self.picker.phase == *phase;
             let label = if thin { k.to_string() } else { format!("0{}  {k}", i + 1) };
             c.text(b, &label, if active { GOLD } else { DIM }, -15. * c.unit, Align2::CENTER_CENTER);
@@ -436,9 +423,6 @@ impl Menu {
             }
             if !picking && *phase == Phase::Fighters {
                 c.hit(b, 0, Op::Exit)
-            }
-            if self.picker.phase == Phase::Versus && *phase == Phase::Arena {
-                c.hit(b, 0, Op::Back)
             }
         }
         if picking {
@@ -471,8 +455,7 @@ impl Menu {
                 },
                 tag,
             ),
-            Phase::Arena => ("LB  RB   Game      LT  RT   Page      Y   Random", "REVIEW  >"),
-            Phase::Versus => ("A   Fight      B   Change arena", "FIGHT  >"),
+            Phase::Arena => ("LB  RB   Game      LT  RT   Page      Y   Random", "A    FIGHT  >"),
         };
         if self.picker.phase == Phase::Fighters {
             c.text(rect(r, 0.036, 0., 0.66, 1.), text, DIM, -16. * c.unit, Align2::LEFT_CENTER);
@@ -480,11 +463,8 @@ impl Menu {
         } else {
             c.button(rect(r, 0.03, 0.17, 0.14, 0.66), "<  BACK", 0, Op::Back, PANEL);
             c.text(rect(r, 0.198, 0., 0.348, 1.), text, DIM, -16. * c.unit, Align2::LEFT_CENTER);
-            if self.picker.phase == Phase::Arena {
-                c.button(rect(r, 0.572, 0.17, 0.14, 0.66), "RANDOM", 0, Op::Random, PANEL);
-            } else if self.count() == 2 {
-                c.button(rect(r, 0.572, 0.17, 0.14, 0.66), "ONLINE", 0, Op::Online, PANEL);
-            }
+            let (label, op) = if self.count() == 2 { ("ONLINE", Op::Online) } else { ("RANDOM", Op::Random) };
+            c.button(rect(r, 0.572, 0.17, 0.14, 0.66), label, 0, op, PANEL);
             c.button(rect(r, 0.74, 0.17, 0.23, 0.66), right, 0, Op::Confirm, GOLD);
         }
     }
@@ -502,15 +482,9 @@ impl Menu {
             self.venue(&mut c, rect(body, 0., 0., 1., h));
             self.stages(&mut c, rect(body, 0., h, 1., 1. - h))
         } else {
-            let review = self.picker.phase == Phase::Versus;
-            let area = if review { rect(body, 0., 0., 1., 0.68) } else { body };
-            if review {
-                self.venue(&mut c, rect(body, 0., 0.68, 1., 0.32))
-            }
+            let area = body;
             let split = c.layout.split;
-            let height = if review {
-                1.
-            } else if n == 2 {
+            let height = if n == 2 {
                 if portrait {
                     0.51
                 } else {
@@ -522,25 +496,22 @@ impl Menu {
                 0.54
             };
             let per = if split { 2 } else { n };
-            for j in 0..if split { 4 } else { n } {
-                let i = if review && n == 4 && self.picker.teams { [0, 2, 1, 3][j] } else { j };
+            for i in 0..if split { 4 } else { n } {
                 let w = 1. / per as f32;
                 let h = if split { 0.5 } else { 1. };
-                let slot = rect(area, (j % per) as f32 * w, (j / per) as f32 * h, w, h);
+                let slot = rect(area, (i % per) as f32 * w, (i / per) as f32 * h, w, h);
                 if i >= n {
                     c.fill(slot, INK);
                     c.button(rect(slot, 0.14, 0.395, 0.72, 0.19), "+   JOIN AS P4", 0, Op::Count(4), PANEL);
                     continue;
                 }
                 self.hero(&mut c, rect(slot, 0., 0., 1., height), i);
-                if !review {
-                    self.lane(&mut c, rect(slot, 0., height, 1., 1. - height), i)
-                }
+                self.lane(&mut c, rect(slot, 0., height, 1., 1. - height), i);
                 c.border(slot, EDGE, 1.);
             }
             if n == 2 {
                 c.title(rect(area, 0.434, 0.27 * height, 0.132, 0.24 * height), "VS", GOLD);
-                if !review && !self.picker.ready.contains(&true) {
+                if !self.picker.ready.contains(&true) {
                     c.button(rect(area, 0.458, 0.57 * height, 0.084, 0.115 * height), "SWAP", 0, Op::Swap, INK)
                 }
             }
@@ -559,15 +530,6 @@ impl Menu {
                 let alpha = (1. - t.elapsed().as_secs_f32() * 4.).max(0.);
                 if alpha > 0. {
                     c.border(body, color(1).gamma_multiply(alpha), 4. * c.unit);
-                }
-            }
-            if let Some(t) = fx.launching {
-                let progress = (t.elapsed().as_secs_f32() / 0.30).min(1.);
-                let h = 0.5 * progress * progress;
-                for y in [0., 1. - h] {
-                    let band = rect(r, 0., y, 1., h);
-                    c.fill(band, INK);
-                    c.fill(rect(band, 0., if y == 0. { 0.97 } else { 0. }, 1., 0.03), GOLD);
                 }
             }
         }

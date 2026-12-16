@@ -87,7 +87,6 @@ pub(super) struct Feedback {
     pub still: bool,
     pub pulse: [Option<Instant>; MAX],
     pub transition: Option<Instant>,
-    pub launching: Option<Instant>,
     pub rejected: Option<Instant>,
     suspended: bool,
 }
@@ -97,7 +96,6 @@ impl Feedback {
             a.music(None);
         }
         self.opened = false;
-        self.launching = None;
         self.transition = None;
         self.pulse.fill(None);
         self.rejected = None;
@@ -128,14 +126,9 @@ impl Feedback {
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
         if let Some(a) = &mut self.audio {
-            #[cfg(target_arch = "wasm32")]
             a.resume();
-            // Fade under the start impact before the renderer changes hands.
-            if let Some(t) = self.launching {
-                a.music_volume = 0.31 * (1. - t.elapsed().as_secs_f32() / 0.28).max(0.);
-                a.duck(false);
-            }
         }
     }
     fn play(&mut self, cue: Cue, i: usize) {
@@ -169,14 +162,6 @@ impl Menu {
         if let Some(root) = &self.picker.root {
             self.picker.fx.start(root);
         }
-        if let Some(since) = self.picker.fx.launching {
-            self.picker.inputs.clear();
-            if since.elapsed().as_millis() >= 320 {
-                self.picker.fx.stop();
-                return Some(Action::Start);
-            }
-            return None;
-        }
         if self.picker.inputs.is_empty() {
             return None;
         }
@@ -189,13 +174,17 @@ impl Menu {
         let fx = &mut p.fx;
         let now = Instant::now();
         if action == Some(Action::Start) {
-            fx.launching = Some(now);
+            // The one-shot may play during loading. Never stall launch for it.
             fx.play(Cue::Launch, 0);
-            return None;
+            if let Some(a) = &mut fx.audio {
+                a.music(None);
+            }
+            fx.opened = false;
+            return action;
         }
         if phase != p.phase {
             fx.transition = Some(now);
-            fx.play(if p.phase == Phase::Fighters || phase == Phase::Versus { Cue::Back } else { Cue::Next }, 0);
+            fx.play(if p.phase == Phase::Fighters { Cue::Back } else { Cue::Next }, 0);
         } else if settings != p.settings || count != n || teams != p.teams {
             fx.play(if settings.is_some() && p.settings.is_some() { Cue::Move } else { Cue::Change }, 0);
         } else if stage != self.stage || filter != p.filter {

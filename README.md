@@ -557,14 +557,16 @@ Use [Game data](#assets) to convert the fighters’ games and the arena pack int
 Choose **Cross-fight** on the Game data screen. Two to four local players can browse fighters
 and outfits at the same time. Press **Start** on an extra controller during fighter select to join.
 Choose fighters from at least two games, with a different outfit for each copy of the same fighter.
-Press **A** to get ready. Once everyone is ready, pick the arena and confirm **Fight**.
+Press **A** to get ready. Once everyone is ready, browse the arenas in 3D.
+Press **A** on an arena to fight immediately. After the final result, the picker reopens with
+everyone’s last fighter selected and unlocked.
 
 With three or four fighters, play a free-for-all. Four players can also choose **2 vs 2**
 (P1 and P3 against P2 and P4). Each player has a separate life bar and keeps their controller
 throughout the match. **Menu** has independent switches for selection music, sound effects
 and visual effects. On desktop, `openkumite --cross-fight-menu` opens the picker directly.
 See [controls and local match rules](docs/crossover.md#local-play).
-For [two-player rollback](docs/crossover.md#two-player-netplay), select **Online** on the versus
+For [two-player rollback](docs/crossover.md#two-player-netplay), select **Online** on the arena
 screen on both devices. Enter the same Matchbox server and room code, then host as P1 or join as P2.
 
 All eight games can initiate and receive standing throws. During a throw or hold,

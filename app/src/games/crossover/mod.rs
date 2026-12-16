@@ -1201,6 +1201,12 @@ impl ApplicationHandler for Play {
                         return;
                     }
                     self.lag -= 1.0 / 60.0;
+                    // Over follows the final KO, replay and result. Hand the
+                    // next frame to the picker before drawing a rematch prompt.
+                    if self.embedded && run.game.phase == CrossPhase::Over {
+                        self.back = true;
+                        return;
+                    }
                 }
                 if let Err(e) = run.draw(
                     self.window.as_deref(),

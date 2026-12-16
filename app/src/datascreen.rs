@@ -368,7 +368,7 @@ impl Data {
                 }
             }
         });
-        if let Err(e) = screen.render(r, &mut frame) {
+        if let Err(e) = screen.render(r, &mut frame, &commands) {
             log::error!("render: {e:#}");
         }
         drop(frame);

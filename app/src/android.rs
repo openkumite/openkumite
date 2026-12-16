@@ -441,7 +441,7 @@ impl Data {
         let screen = &mut self.screen;
         let mut commands = Vec::new();
         let mut frame = egui.run(self.window.as_deref(), r.size(), |ctx| commands = screen.frame(ctx, &status));
-        if let Err(e) = screen.render(r, &mut frame) {
+        if let Err(e) = screen.render(r, &mut frame, &commands) {
             log::error!("render: {e:#}");
         }
         drop(frame);

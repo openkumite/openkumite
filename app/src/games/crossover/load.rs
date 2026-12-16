@@ -6,6 +6,10 @@ pub(super) fn load_scene(renderer: &Renderer, base: &Path, id: usize) -> Scene {
     SceneSource { assets: &kumite_assets::Assets { root: base.to_owned() }, tag: true, arcade_stages: false, stage_lights: &stage_lights(&gd), scene_lights: &scene_lights(&gd) }
         .stage_scene(renderer, id)
 }
+pub(super) fn t4_spawn(root: &Path, stage: usize) -> Result<Option<[Vec3; 2]>> {
+    let entry = ttt::t4_entry(root, stage).context("missing arena metadata")?;
+    Ok(ttt::t4_area(root, stage, entry["start"].as_u64().unwrap_or(0) as usize).map(|p| [Vec3::new(p[0], 0., p[1]) / 1000., Vec3::new(p[2], 0., p[3]) / 1000.]))
+}
 struct Loader<'a> {
     root: &'a Path,
     renderer: &'a Renderer,
@@ -262,10 +266,7 @@ impl Runtime {
                     .context("no such Tekken 4 arena in the converted pack")?;
                 let scene = load_scene(&renderer, &t4_root, stage);
                 ensure!(!scene.sky.is_empty() || !scene.statics.is_empty(), "Tekken 4 arena did not load");
-                let entry = ttt::t4_entry(&t4_root, stage).context("missing arena metadata")?;
-                if let Some(p) = ttt::t4_area(&t4_root, stage, entry["start"].as_u64().unwrap_or(0) as usize) {
-                    spawn = Some([Vec3::new(p[0], 0.0, p[1]) / 1000.0, Vec3::new(p[2], 0.0, p[3]) / 1000.0]);
-                }
+                spawn = t4_spawn(&t4_root, stage)?;
                 let track = ttt::t4_music(&t4_root, stage).map(|p| tekken::sound::Track::plain(&t4_root.join(p), true));
 
                 (Some(scene), track, title)

@@ -276,6 +276,7 @@ impl Screen {
     /// No live window, input state or game data jobs belong to this menu.
     pub(crate) fn take_cross(&mut self) -> Menu {
         self.cross.picker.clear_session();
+        self.cross.online = false;
         if self.cross.show_picker() {
             self.cross.picker.phase = Phase::Fighters;
             self.cross.picker.ready.fill(false);
@@ -361,15 +362,19 @@ pub(crate) fn color(i: usize) -> Color32 {
 }
 
 impl Screen {
-    pub(crate) fn render(&mut self, r: &mut kumite_render::Renderer, ui: &mut dyn kumite_render::Overlay) -> anyhow::Result<()> {
+    pub(crate) fn render(&mut self, r: &mut kumite_render::Renderer, ui: &mut dyn kumite_render::Overlay, commands: &[Command]) -> anyhow::Result<()> {
+        // Hand the renderer straight to the fight. The highlight may have
+        // just settled, so avoid loading the same arena twice on this frame.
+        if commands.iter().any(|c| matches!(c, Command::PlayCross(_))) {
+            self.cross.picker.art.preview = None;
+            return Ok(());
+        }
         if self.visual_cross()
             && self.cross.picker.phase != Phase::Fighters
-            && let Some(root) = &self.cross.picker.root
+            && let Some(root) = self.cross.picker.root.as_deref()
         {
             let id = &self.cross.stages[self.cross.stage].1;
-            if id.starts_with("ttt:") || id.starts_with("doa2:") {
-                return crate::crossover::Preview::show(&mut self.cross.picker.art.preview, r, ui, root, id, self.cross.picker.phase == Phase::Versus);
-            }
+            return crate::crossover::Preview::show(&mut self.cross.picker.art.preview, r, ui, root, id, self.cross.picker.fx.still);
         }
         self.cross.picker.art.preview = None;
         let cam = kumite_render::Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 1.);

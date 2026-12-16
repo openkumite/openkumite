@@ -33,14 +33,17 @@ keyboard. The two-player **Text menu** retains the list picker and its swap shor
 
 Use **Menu** to switch **Music**, **SFX** and **VFX** on or off independently for this
 selection session. Music comes from an installed arena pack. Each player has a distinct
-confirmation note and a highlight in their panel. The menu fades out when the match starts.
+confirmation note and a highlight in their panel. The menu music stops as soon as you confirm the arena.
 The switches leave the fight audio and effects unchanged.
 
 In a duel, the first ready player reserves their game. In larger groups, multiple players may
 pick the same fighter in different outfits. Each costume is available once per fighter,
 including CPU picks. Simultaneous requests for the same outfit leave both players free to
-choose again. After everyone is ready, any player can choose an arena, review the lineup
-and start the match. **Escape** during a fight returns to the picker.
+choose again. After everyone is ready, browse the arenas with the D-pad or tap a tile.
+The camera orbits the highlighted arena. Turn **VFX** off for a stationary view.
+Press **A**, tap **Fight** or tap the highlighted tile again to start immediately.
+The final result returns everyone to fighter select with the same lineup unlocked.
+**Escape** during a fight also returns to the picker.
 
 Three and four players can fight in a free-for-all. **2 vs 2** pairs P1 with P3 and P2
 with P4. Each fighter targets a nearby opponent. Team members cannot damage each other.
@@ -94,7 +97,7 @@ VF4 converter pack format 10 (or its `export_cameras ELF OUTPUT` example to refr
 ### WebRTC rooms
 
 1. On each device, select the same fighters in the same order, outfits and arena in **Game data → Cross-fight**. Both devices need the same build and matching game data.
-2. On the two-player versus screen choose **Online** and enter the same room code of 1 to 16 letters or digits. Use the on-screen keys or a keyboard. **Done** keeps your entry.
+2. On the two-player arena screen choose **Online** and enter the same room code of 1 to 16 letters or digits. Use the on-screen keys or a keyboard. **Done** keeps your entry.
 3. Set **Server** to a Matchbox signalling endpoint reachable by both players. The default `ws://127.0.0.1:3536` works for two clients on one computer running `matchbox_server`. For separate devices, use a shared address. A page served over HTTPS needs `wss://`.
 4. Choose **Host as P1** on one side and **Join as P2** on the other. Each side plays one fighter. Online play overrides the local CPU selections for this match.
 
