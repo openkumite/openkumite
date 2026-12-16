@@ -729,7 +729,7 @@ the coordinates of all 23 bone offsets per skeleton from the executable
 (table at 0x52ED40). Costumes, footwear and posture change the silhouette.
 The original skeleton sets each fighter's proportions.
 
-Run the full picker through the live loader with all eight converted packs
+Run the full picker through the live loader with all nine converted packs
 and a graphics device using the following command.
 
 ```
@@ -822,7 +822,7 @@ supported. Mapping the Evolution field lets forward taps select the converted
 
 ### Throws, cameras and foot placement
 
-All eight games can start and receive standing throws. Once a throw connects,
+All nine games can receive standing throws. Eight can initiate them, with Tobal 2 still pending. Once a throw connects,
 one controller advances both roles on its own clock and supplies the damage
 events. The other fighter follows the partner's motion on their own skeleton.
 The adapter matches the hip sockets and limb directions while preserving bone
@@ -927,7 +927,7 @@ CPU match outcomes rather than counting only requested commands.
    [the shared loader](../app/src/games/crossover/load.rs). Load meshes and sounds before
    simulating. Add a representative fighter to the two integration matrices below.
 
-With all eight conversions and a GPU, set `OPENKUMITE_ASSETS` to the root above.
+With all nine conversions and a GPU, set `OPENKUMITE_ASSETS` to the root above.
 The mixed-match suite also reads `OK_CROSSOVER_ROOT`. Run these at the repository root.
 
 ```sh

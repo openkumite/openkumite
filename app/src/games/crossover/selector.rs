@@ -8,9 +8,12 @@ fn read(path: &Path) -> Value {
     kumite_fs::read(path).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default()
 }
 pub(crate) fn menu(root: &Path) -> Menu {
+    roster_menu(root, crate::save::unlock_all_characters())
+}
+
+fn roster_menu(root: &Path, all: bool) -> Menu {
     let mut games = Vec::new();
     let mut stages = Vec::new();
-    let all = crate::save::unlock_all_characters();
     let (tag_stage, t4_earned) = if all { (0, 0) } else { crate::save::Records::cross_tekken_unlocks() };
     for title in kumite_game::crossover::registry::titles() {
         let dir = assets(root, title);
@@ -30,7 +33,7 @@ pub(crate) fn menu(root: &Path) -> Menu {
                 let Ok(roster) = kumite_game::tobal2::fight::catalog(&dir) else { continue };
                 let progress = crate::save::Records::load_tobal2().tobal2.unwrap_or_default();
                 for (slot, ch) in roster.iter().enumerate() {
-                    if crate::save::unlock_all_characters() || progress.available(slot) {
+                    if all || progress.available(slot) {
                         let last = if ch.models[0] == ch.models[1] { 1 } else { 2 };
                         add(&ch.name, (1..=last).map(|n| format!("{id}:{slot}:{n}")).collect());
                     }
@@ -81,9 +84,6 @@ pub(crate) fn menu(root: &Path) -> Menu {
             Title::Vf4 => {
                 for f in manifest["fighters"].as_array().into_iter().flatten() {
                     if let Some(code) = f["dir"].as_str() {
-                        if !all && title == Title::Br2 && matches!(code, "GAD" | "RON") {
-                            continue;
-                        }
                         add(f["name"].as_str().unwrap_or(code), (1..=f["costumes"].as_array().map_or(0, Vec::len)).map(|n| format!("vf4:{code}:{n}")).collect());
                     }
                 }
@@ -130,6 +130,9 @@ pub(crate) fn menu(root: &Path) -> Menu {
                 let list = if title == Title::Br1 { "fighters" } else { "characters" };
                 for f in manifest[list].as_array().into_iter().flatten() {
                     if let Some(code) = f["code"].as_str() {
+                        if !all && title == Title::Br2 && matches!(code, "GAD" | "RON") {
+                            continue;
+                        }
                         add(f["name"].as_str().unwrap_or(code), (1..=f["costumes"].as_array().map_or(0, Vec::len)).map(|n| format!("{id}:{code}:{n}")).collect());
                     }
                 }
@@ -149,7 +152,12 @@ pub(crate) fn menu(root: &Path) -> Menu {
 #[ignore = "needs converted packs in OPENKUMITE_ASSETS"]
 fn crossover_picker_installed_packs() {
     let root = PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").unwrap());
-    let menu = menu(&root);
+    let menu = roster_menu(&root, true);
+    let limited = roster_menu(&root, false);
+    for (game, code) in [(Title::Br2, "GAD"), (Title::Br2, "RON"), (Title::Br3, "URA"), (Title::Br3, "MBA")] {
+        let contains = |m: &Menu| m.games.iter().filter(|g| g.game == game).flat_map(|g| &g.fighters).any(|f| f.choices[0].split(':').nth(1) == Some(code));
+        assert!(contains(&menu) && !contains(&limited), "{game:?} {code}");
+    }
     for r in &menu.games {
         println!("{:?} {} fighters {} costumes", r.game, r.fighters.len(), r.fighters.iter().map(|f| f.choices.len()).sum::<usize>());
         for id in r.fighters.iter().flat_map(|f| &f.choices) {

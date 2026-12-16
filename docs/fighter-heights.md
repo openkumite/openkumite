@@ -514,7 +514,7 @@ supply a height for Christie. Kuma’s figure does not apply to Panda.
 
 1. Verify the profile and form. Add the relevant source even when it omits
    height. Record conflicting editions separately and retain the original units.
-2. Run the full picker check with all eight converted packs and a GPU.
+2. Run the full picker check with all nine converted packs and a GPU.
    It prints both profile columns next to each measured range and reports a
    missing row or a change over 1 mm at either endpoint. An asset-free test
    checks the table structure, source references and coverage of all games.

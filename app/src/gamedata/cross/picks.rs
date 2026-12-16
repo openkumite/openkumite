@@ -716,12 +716,12 @@ mod tests {
         assert!(!m.args(Some(true)).iter().any(|s| matches!(s.as_str(), "--player3" | "--player4" | "--ai" | "--teams")));
     }
     #[test]
-    #[ignore = "requires all eight local converted game packs"]
+    #[ignore = "requires all local converted game packs"]
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn roster_art() {
         let root = PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").unwrap());
         let menu = crate::crossover::menu(&root);
-        assert_eq!(menu.games.len(), 8);
+        assert_eq!(menu.games.len(), kumite_game::crossover::registry::titles().count());
         let mut art = art::Art::default();
         let ctx = egui::Context::default();
         let mut missing = vec![];
@@ -758,6 +758,11 @@ mod tests {
             ("rig", 1280, 720, 4, "doa2:stage44"),
             ("tag", 1280, 720, 4, "ttt:1"),
             ("beach", 1280, 720, 4, "t4:205"),
+            ("mixed", 1920, 1080, 4, ""),
+            ("options", 1920, 1080, 4, ""),
+            ("tobal", 1920, 1080, 4, "tobal2:632"),
+            ("castle", 1920, 1080, 4, "vf4:CAS"),
+            ("sunset", 1920, 1080, 4, "doa2:stage38"),
         ] {
             if r.size() != [w, h] {
                 r = kumite_render::Renderer::headless(w, h)?;
@@ -768,7 +773,15 @@ mod tests {
             m.picker.phase = Phase::Fighters;
             m.set_count(n);
             m.picker.pads.fill(true);
-            m.picker.settings = (name == "settings").then_some(5);
+            m.picker.settings = matches!(name, "settings" | "options").then_some(5);
+            if name == "mixed" {
+                for (i, (id, label)) in [("t4", "Jin Kazama"), ("doa2", "KASUMI"), ("br3", "Bakuryu"), ("tobal2", "EPON")].into_iter().enumerate() {
+                    let game = m.games.iter().position(|g| g.game.part().kind() == id).unwrap();
+                    let fighter = m.games[game].fighters.iter().position(|f| f.label == label).unwrap();
+                    m.seats[i] = Seat { game, fighter, ..Default::default() };
+                }
+            }
+            m.picker.ready.fill(!stage.is_empty());
             if !stage.is_empty() {
                 m.picker.phase = Phase::Arena;
                 m.stage = m.stages.iter().position(|s| s.1 == stage).unwrap()
