@@ -19,6 +19,7 @@ const STEP: f32 = 0.6;
 pub(crate) type Soles = [std::sync::OnceLock<Vec<Vec3>>; 2];
 
 type Face = [Vec3; 3];
+const JOINTS: [[&str; 3]; 2] = [["thigh_A", "shin_A", "foot_A"], ["thigh_B", "shin_B", "foot_B"]];
 
 /// The same immutable arena is sampled by both fighters, the replay and rollback snapshots.
 /// Index it once. Preserve the pack's face order in each cell for equal-height overlaps.
@@ -95,7 +96,6 @@ pub fn plant(body: &Body, pose: &mut [Mat4], place: Mat4, ground: &[[Vec3; 3]], 
 }
 
 pub(crate) fn plant_body(body: &Body, pose: &mut [Mat4], place: Mat4, ground: Surface<'_>, floor: f32) -> Mat4 {
-    const JOINTS: [[&str; 3]; 2] = [["thigh_A", "shin_A", "foot_A"], ["thigh_B", "shin_B", "foot_B"]];
     plant_cached(&body.character, &body.twins, JOINTS, "pelvis", pose, place, ground, floor, Some(&body.soles))
 }
 
@@ -185,31 +185,35 @@ pub(crate) fn plant_cached(
         if lift.abs() < 1e-4 && w == 0.0 {
             continue;
         }
-        let was = turn_of(pose[foot]);
-        let (h, k, a) = (pose[thigh].w_axis.truncate(), pose[shin].w_axis.truncate(), pose[foot].w_axis.truncate());
-        let target = a + inv.transform_vector3(Vec3::Y * lift);
-        let (ta, tb) = ((k - h).length(), (a - k).length());
-        let reach = (target - h).length().clamp((ta - tb).abs() + 1e-4, ta + tb - 1e-4);
-        // (the knee bent to the reach, the way that leaves the ankle nearer it; then the thigh turned at it)
-        let axis = (k - h).cross(a - h).normalize_or_zero();
-        if axis != Vec3::ZERO {
-            let angle = |x: Vec3, y: Vec3| x.normalize_or_zero().dot(y.normalize_or_zero()).clamp(-1.0, 1.0).acos();
-            let want = ((ta * ta + tb * tb - reach * reach) / (2.0 * ta * tb)).clamp(-1.0, 1.0).acos();
-            let turn = want - angle(h - k, a - k);
-            let miss = |q: &Quat| ((k + *q * (a - k) - h).length() - reach).abs();
-            let bend = [turn, -turn].map(|t| Quat::from_axis_angle(axis, t)).into_iter().min_by(|p, q| miss(p).total_cmp(&miss(q)));
-            if let Some(q) = bend {
-                turn_about(ch, twins, pose, shin, k, q);
-            }
-        }
-        let a = pose[foot].w_axis.truncate();
-        turn_about(ch, twins, pose, thigh, h, Quat::from_rotation_arc((a - h).normalize_or_zero(), (target - h).normalize_or_zero()));
-        // (the foot as the motion turned it, then tilted)
-        let (up, n) = (inv.transform_vector3(Vec3::Y).normalize_or_zero(), inv.transform_vector3(tilt * Vec3::Y).normalize_or_zero());
-        let back = was * turn_of(pose[foot]).inverse();
-        turn_about(ch, twins, pose, foot, pose[foot].w_axis.truncate(), Quat::from_rotation_arc(up, n) * back);
+        solve_leg(ch, twins, pose, [thigh, shin, foot], inv, lift, tilt);
     }
     place
+}
+
+fn solve_leg(ch: &Character, twins: &[(usize, usize)], pose: &mut [Mat4], [thigh, shin, foot]: [usize; 3], inv: Mat4, lift: f32, tilt: Quat) {
+    let was = turn_of(pose[foot]);
+    let (h, k, a) = (pose[thigh].w_axis.truncate(), pose[shin].w_axis.truncate(), pose[foot].w_axis.truncate());
+    let target = a + inv.transform_vector3(Vec3::Y * lift);
+    let (ta, tb) = ((k - h).length(), (a - k).length());
+    let reach = (target - h).length().clamp((ta - tb).abs() + 1e-4, ta + tb - 1e-4);
+    // (the knee bent to the reach, the way that leaves the ankle nearer it; then the thigh turned at it)
+    let axis = (k - h).cross(a - h).normalize_or_zero();
+    if axis != Vec3::ZERO {
+        let angle = |x: Vec3, y: Vec3| x.normalize_or_zero().dot(y.normalize_or_zero()).clamp(-1.0, 1.0).acos();
+        let want = ((ta * ta + tb * tb - reach * reach) / (2.0 * ta * tb)).clamp(-1.0, 1.0).acos();
+        let turn = want - angle(h - k, a - k);
+        let miss = |q: &Quat| ((k + *q * (a - k) - h).length() - reach).abs();
+        let bend = [turn, -turn].map(|t| Quat::from_axis_angle(axis, t)).into_iter().min_by(|p, q| miss(p).total_cmp(&miss(q)));
+        if let Some(q) = bend {
+            turn_about(ch, twins, pose, shin, k, q);
+        }
+    }
+    let a = pose[foot].w_axis.truncate();
+    turn_about(ch, twins, pose, thigh, h, Quat::from_rotation_arc((a - h).normalize_or_zero(), (target - h).normalize_or_zero()));
+    // (the foot as the motion turned it, then tilted)
+    let (up, n) = (inv.transform_vector3(Vec3::Y).normalize_or_zero(), inv.transform_vector3(tilt * Vec3::Y).normalize_or_zero());
+    let back = was * turn_of(pose[foot]).inverse();
+    turn_about(ch, twins, pose, foot, pose[foot].w_axis.truncate(), Quat::from_rotation_arc(up, n) * back);
 }
 
 /// A foot's sole: its skin's lowest vertices in the bind pose (within 1.5 cm), in the foot's own space: each kept on
@@ -333,7 +337,7 @@ fn wall_clearance(points: &[Vec3], root: glam::Vec2, walls: &[[f32; 6]]) -> glam
     shift.clamp_length_max(0.25)
 }
 
-pub(crate) fn clear_skin(body: &Body, pose: &[Mat4], place: Mat4, surface: Surface<'_>, floor: f32, root: Vec3, walls: &[[f32; 6]]) -> Mat4 {
+pub(crate) fn clear_skin(body: &Body, pose: &mut [Mat4], place: Mat4, surface: Surface<'_>, floor: f32, root: Vec3, walls: &[[f32; 6]]) -> Mat4 {
     use glam::Vec2;
     let ch = &body.character;
     let centre = Vec2::new(root.x, root.z);
@@ -367,7 +371,22 @@ pub(crate) fn clear_skin(body: &Body, pose: &[Mat4], place: Mat4, surface: Surfa
             }
         }
     }
-    Mat4::from_translation(Vec3::new(shift.x, lift.min(0.25), shift.y)) * place
+    let lift = lift.min(0.25);
+    if lift > 1e-4 {
+        // The first IK pass has already placed and tilted the feet. When the
+        // head or arms need more clearance, keep the low ankles at those
+        // targets. Fade out as a leg rises into the air during a launch.
+        let inv = place.inverse();
+        for leg in JOINTS {
+            let [Some(thigh), Some(shin), Some(foot)] = leg.map(|name| ch.nodes.iter().position(|n| n.name == name)) else { continue };
+            let height = place.transform_point3(pose[foot].w_axis.truncate()).y - floor;
+            let weight = ((0.55 - height) / 0.15).clamp(0., 1.);
+            if weight > 0. {
+                solve_leg(ch, &body.twins, pose, [thigh, shin, foot], inv, -weight * lift, Quat::IDENTITY);
+            }
+        }
+    }
+    Mat4::from_translation(Vec3::new(shift.x, lift, shift.y)) * place
 }
 
 #[cfg(test)]
