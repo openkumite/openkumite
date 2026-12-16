@@ -606,7 +606,10 @@ impl Arena {
         cam.fog = self.camera.fog;
         // The mixed match can face the foreground scaffolding from outside the
         // native camera paths. Keep geometry above the floor out of its view.
-        cam.cutaway = Some((pair.map(|p| p.with_y(floor)), 0.35));
+        // The raised banks are part of the floor. A cut at the bare stone
+        // height punches holes into the snow between the camera and fighters.
+        let surface = self.snow.as_ref().map_or(floor, snow::Snow::surface_top);
+        cam.cutaway = Some((pair.map(|p| p.with_y(surface)), 0.35));
         cam.cutaway_all = true;
         cam.shadow = Some(kumite_render::Shadow { toward: -self.shadow_vec.normalize_or(Vec3::NEG_Y), floor, colour: Vec3::ZERO, alpha: Some(0.2), around: Some(pair.map(|p| p.with_y(floor))) });
     }

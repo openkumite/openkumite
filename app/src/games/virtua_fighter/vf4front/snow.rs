@@ -6,6 +6,7 @@ use super::*;
 // The Castle ring extends six metres each way from the arena origin.
 const HALF: f32 = 6.;
 const THICKNESS: f32 = 0.088;
+const BANK: f32 = 0.056;
 const CLEARANCE: f32 = 0.012;
 const FRESH: [f32; 4] = [0.78, 0.87, 0.905, 1.];
 const SIDE: usize = 129;
@@ -59,7 +60,7 @@ impl Cover {
                 let depth = (2.05 - r * 2.8).clamp(0., 1.);
                 let rim = (1. - (r - 0.77).abs() * 4.4).max(0.);
                 let surface = self.floor + THICKNESS;
-                let y = surface - depth * (THICKNESS - CLEARANCE) + (0.027 + 0.029 * grain) * rim;
+                let y = surface - depth * (THICKNESS - CLEARANCE) + (BANK - 0.029 * grain) * rim;
                 // A raised lip of powder may never refill an existing track.
                 if (y < surface && v.pos[1] > y) || (v.pos[1] >= surface && v.pos[1] < y) {
                     fresh |= depth > 0.6 && v.pos[1] >= surface;
@@ -227,6 +228,9 @@ impl Snow {
         let falling = r.dynamic_mesh(&vertices, &(0..vertices.len() as u32).collect::<Vec<_>>(), r.texture_smooth_clamped(spark.width, spark.height, &spark.rgba)).blended(1);
         Ok(Some(Self { cover, sheet, flakes, vertices, falling, frame: 0, contacts: Default::default(), powder: Powder::load(r, &model) }))
     }
+    pub fn surface_top(&self) -> f32 {
+        self.cover.floor + THICKNESS + BANK
+    }
     pub fn advance(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         if let Some(powder) = &mut self.powder {
@@ -343,6 +347,12 @@ mod tests {
         }
         assert_eq!(snow.meshes().count(), 2);
         assert!(Snow::load(&renderer, &assets, "ARE", 0.)?.is_none());
+        let (arena, floor) = Arena::preview(&renderer, &assets, "CAS")?;
+        let mut camera = Camera::new(Vec3::Z, Vec3::ZERO, 1.);
+        arena.camera(&mut camera, [Vec3::ZERO; 2], floor);
+        let (pair, _) = camera.cutaway.context("foreground cutaway")?;
+        assert!(pair.iter().all(|p| snow.cover.points.iter().all(|v| v.pos[1] <= p.y)));
+        assert_eq!(camera.shadow.context("shadow")?.floor, floor);
         Ok(())
     }
     #[test]
