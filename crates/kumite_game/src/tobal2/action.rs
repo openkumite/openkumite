@@ -168,6 +168,8 @@ mod tests {
         let ids = super::super::exported_banks(&root)?;
         let mut records = Sha256::new();
         let mut phases = Sha256::new();
+        let mut targets = Sha256::new();
+        let mut frame_index = 0;
         let mut buffer = [0; motion::MAX_CHANNELS];
         for id in ids {
             let directory = read(root.join(format!("parts/{id:04}_001.bin")))?;
@@ -186,12 +188,23 @@ mod tests {
                 records.update(u16::try_from(end)?.to_le_bytes());
                 if matches!(id, 616 | 618) {
                     for t in 1..=play.frames() {
-                        phases.update([play.frame(t, &mut buffer)?.phase as u8]);
+                        use super::super::placement::Anchor;
+                        let frame = play.frame(t, &mut buffer)?;
+                        phases.update([frame.phase as u8]);
+                        let yaw = ((frame_index * 571) & 4095) as i16;
+                        for anchor in [Anchor::Origin, Anchor::Root] {
+                            for v in frame.pose.stage_targets([2845, -279, -4118], yaw, anchor).flatten() {
+                                targets.update(v.to_le_bytes());
+                            }
+                        }
+                        frame_index += 1;
                     }
                 }
             }
         }
         assert_eq!(format!("{:x}", records.finalize()), "192ee2e7f00c53adec6cdbc9c2ad337a6196de1a18d8b82b59c208fa4a5687ba");
+        assert_eq!(frame_index, 23_223);
+        assert_eq!(format!("{:x}", targets.finalize()), "c07dc372a9d7f722bc94b70efac17b25908779da0d69990f3a9fe949764916ea");
         assert_eq!(format!("{:x}", phases.finalize()), "800175dba35f01c6a9fec614077dc4a5de125765d146bba489b7579e00bc82e4");
         Ok(())
     }

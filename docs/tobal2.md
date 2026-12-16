@@ -42,7 +42,26 @@ markers, the associated two-byte table entry and script offsets for all
 11,928 actions against the disc loader. A second digest covers phase
 transitions over all 23,223 frames of the two initial banks. It uses the
 original routine with no interrupting state changes. Hit stop, cancels,
-move selection, damage and full fights remain unverified.
+controller input, damage and full fights remain unverified.
+
+## Stage positions and follow-up attacks
+
+[Placement](../crates/kumite_game/src/tobal2/placement.rs) turns the
+local targets into stage positions. The PS1 table mirrors each quarter
+turn, repeating the sample at either side of the boundary. Each signed
+product is shifted before addition. Anchoring the root subtracts its
+rotated position after that rounding step. The checks cover all 4,096
+facings and both anchor modes over 23,223 frames. They use the same
+stage origin and advance the heading by 571 units per frame.
+
+[Links](../crates/kumite_game/src/tobal2/links.rs) reads the static part
+of an action script on entry. Once an input slot has been matched, an
+unconditional follow-up may start immediately, be buffered for a later
+frame or expire. The comparison starts with a fresh slot table for each
+action and tests each timed link on every frame of that action. The PS1
+routine accepted 1,474 immediately, buffered 3,222 and rejected 6,425.
+This tests the timing decision in isolation. It excludes conditional
+cancels, timed events and the mapping from a controller to a slot.
 
 ## Reproduce the checks
 
