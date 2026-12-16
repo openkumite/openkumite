@@ -62,6 +62,20 @@ impl Guest {
         let base = Mat4::from_scale_rotation_translation(Vec3::splat(UNIT), glam::Quat::IDENTITY, Vec3::Y * self.y);
         crate::tobal2::rig::solve(&self.actor, &self.dimensions).into_iter().map(|m| base * Mat4::from(m)).collect()
     }
+    /// Several Quest rigs (including drones) have no head or ankles.
+    /// Their deformed vertex extent is the reliable camera and scale reference.
+    pub fn creature_extent(&self) -> Option<(Vec3, Vec3)> {
+        let contacts = self.actor.contacts.as_ref()?;
+        let bones = self.matrices();
+        let mut low = Vec3::splat(f32::INFINITY);
+        let mut high = -low;
+        for &(i, local) in &contacts.points {
+            let v = bones[i].transform_point3(local);
+            low = low.min(v);
+            high = high.max(v);
+        }
+        Some((low, high))
+    }
     pub fn step(&mut self, mut pad: Pad, other: &View, axis: Vec3, phase: Round) {
         self.tick = self.tick.wrapping_add(1);
         self.previous = self.points();

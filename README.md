@@ -557,7 +557,7 @@ Bloody Roar, Bloody Roar 2 and Bloody Roar 3. The four imported Bloody Roar figh
 Cross-fight converts both PS1 games at 256 native units per metre for models,
 movement and hit detection. Existing conversions work without reimporting.
 The [fighter height reference](docs/fighter-heights.md) compares published
-profiles with measured poses across the first eight Cross-fight games and marks gaps in the sources.
+profiles with measured poses across all nine Cross-fight games and marks gaps in the sources.
 
 Use [Game data](#assets) to convert the fighters’ games and the arena pack into one asset folder.
 **Game data → Unlock All Characters** defaults to **On** for every game.

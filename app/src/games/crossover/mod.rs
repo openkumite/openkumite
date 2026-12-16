@@ -722,6 +722,10 @@ impl Runtime {
                 // Allow for hair, horns and ears above the head joint.
                 joints[1].y += 0.12;
                 let top = match &self.bodies[i] {
+                    Body::Tobal(_) if game.pose_override[i].is_none() => match &game.fighters[i] {
+                        Fighter::Tobal(g) => g.creature_extent().map(|(_, high)| pair[i].with_y(high.y)),
+                        _ => None,
+                    },
                     Body::Beast(b) if b.height > 0. && game.pose_override[i].is_none() => Some(pair[i] + Vec3::Y * b.height),
                     _ => None,
                 };
