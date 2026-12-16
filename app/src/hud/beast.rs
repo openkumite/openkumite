@@ -49,7 +49,7 @@ fn texture(ctx: &egui::Context, path: &Path, size: [usize; 2]) -> Result<Texture
     if size == [256, 256] {
         // The PS2 modulates the silver life strip with 128 as unity. Preserve
         // the bright gold highlights when drawing through egui (255 as unity).
-        for pixel in im.rgba[86 * 256 * 4..99 * 256 * 4].chunks_exact_mut(4) {
+        for pixel in im.rgba[86 * 256 * 4..99 * 256 * 4].as_chunks_mut::<4>().0 {
             for channel in &mut pixel[..3] {
                 *channel = channel.saturating_mul(2);
             }
