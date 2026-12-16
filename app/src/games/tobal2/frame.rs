@@ -368,7 +368,7 @@ mod tests {
         let title = scene.menu(&art, &menu, &f, 0).to_vec();
         // Portraits and the right half of the logo occupy overlapping VRAM.
         // A return to the title must still show the red edge of the 2.
-        let red = title[50 * W..260 * W].chunks_exact(W).flat_map(|row| &row[280..420]).filter(|p| p[0] > 100 && p[1] < 30 && p[2] < 30).count();
+        let red = title[50 * W..260 * W].as_chunks::<W>().0.iter().flat_map(|row| &row[280..420]).filter(|p| p[0] > 100 && p[1] < 30 && p[2] < 30).count();
         assert!(red > 1000);
         menu.input(0, Key::Down);
         menu.input(0, Key::Start);
