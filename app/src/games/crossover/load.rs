@@ -574,6 +574,14 @@ fn all_guest_legs_follow_a_ramp_without_changing_contacts() -> Result<()> {
     let ramp = Arc::new(vec![Vec3::new(-4., -0.4, -4.), Vec3::new(4., 0.4, -4.), Vec3::new(0., 0., 4.)]);
     for (a, b) in [("t3:paul", "ttt:jin"), ("t4:hwoarang", "vf4:JDK"), ("doa2:kasumi", "br3:jenny"), ("br1:fox", "br2:yugo")] {
         let mut game = Match::new([load(a)?, load(b)?], None, false);
+        if a == "t3:paul" {
+            game.spawn = [Vec3::X * 1.26, Vec3::X * 2.74];
+            game.reset_round();
+            game.step_pads([Pad::default(); 2]);
+            ensure!(game.views[0].forward.x > 0.9 && game.views[1].forward.x < -0.9, "off-centre round start facing");
+            game.spawn = [Vec3::NEG_X * 0.8, Vec3::X * 0.8];
+            game.reset_round();
+        }
         game.phase = CrossPhase::Fight;
         for _ in 0..20 {
             game.step_pads([Pad::default(); 2]);
