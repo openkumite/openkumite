@@ -85,6 +85,7 @@ impl Fighter {
             Self::Virtua(v) => Rig::vf4(&v.setup.fighters[role].joints),
             Self::Doa(_, ch) => Rig::doa2(ch),
             Self::Psx(b) => Rig::psx(b.model(), b.title),
+            Self::BloodyRoar(b) if role == 1 => return b.drive_rig(),
             Self::BloodyRoar(b) => b.rig(),
         })
     }
@@ -95,6 +96,7 @@ impl Fighter {
             Self::Virtua(v) => return v.setup.pose(role, &v.fight.f[role]),
             Self::Doa(d, ch) => return doa2_pose(d, role, Some(ch)),
             Self::Psx(b) => return b.world_pose(),
+            Self::BloodyRoar(b) if role == 1 => return b.drive_pose(),
             Self::BloodyRoar(b) => return b.world_pose(),
         };
         pose.into_iter().map(|m| place * m).collect()
@@ -130,6 +132,21 @@ impl Match {
         for seat in 0..2 {
             let view = &self.state.views[seat];
             let mut push = self.cage_position(view.position) - view.position;
+            if seat == attacker
+                && self.state.doa2_cage.is_some()
+                && let Fighter::BloodyRoar(b) = &self.fighters[seat]
+            {
+                // The root can stay in the middle of a spin while the pelvis
+                // moves metres outside it. Keep the whole path inside the rig.
+                let reach = (b.effect_joints()[1] - view.position).with_y(0.).length();
+                if reach > 0.35 {
+                    for i in 0..16 {
+                        let (x, z) = (i as f32 * std::f32::consts::TAU / 16.).sin_cos();
+                        let edge = view.position + push + Vec3::new(x, 0., z) * (reach + 0.25);
+                        push += self.cage_position(edge) - edge;
+                    }
+                }
+            }
             if self.state.vf4_walls {
                 if self.state.enclosed {
                     if let Some(v) = self.vf() {
@@ -172,7 +189,8 @@ impl Match {
                             f.position += push * tekken::UNITS;
                         }
                     }
-                    Fighter::Psx(_) | Fighter::BloodyRoar(_) => {}
+                    Fighter::BloodyRoar(b) => b.state.position += push,
+                    Fighter::Psx(_) => {}
                 }
                 self.shift(1 - attacker, push);
                 self.refresh();
@@ -198,7 +216,8 @@ impl Match {
                         f.floor = y * tekken::UNITS;
                     }
                 }
-                Fighter::Psx(_) | Fighter::BloodyRoar(_) => {}
+                Fighter::BloodyRoar(b) => b.state.position.y = height,
+                Fighter::Psx(_) => {}
             }
             self.refresh();
         }
@@ -215,6 +234,14 @@ impl Match {
 
     pub fn grappling(&self) -> Option<usize> {
         self.state.pair.as_ref().map(|p| p.attacker)
+    }
+
+    // A confirmed BR3 strike can enter a paired action several ticks later.
+    // Claim the partner before the normal separation and second contact pass.
+    pub(super) fn begin_drive(&mut self) -> bool {
+        let Some((i, b)) = self.beast().filter(|(_, b)| b.driving()) else { return false };
+        self.begin_pair(i, format!("br3_drive_{}", b.motion()), true);
+        true
     }
 
     pub(super) fn try_grab(&mut self) {
@@ -284,7 +311,11 @@ impl Match {
             Fighter::Virtua(v) => v.fight.crossover_view_at(&v.setup, 1),
             Fighter::Tekken(_, g) => g.fight.crossover_view_at(&g.spheres()[1], 1),
             Fighter::Tekken4(t) => t.crossover_partner_view(),
-            Fighter::Psx(_) | Fighter::BloodyRoar(_) => return,
+            Fighter::BloodyRoar(b) => match b.drive_view() {
+                Some(v) => v,
+                None => return,
+            },
+            Fighter::Psx(_) => return,
         };
         // The paired controller is the only hit pass while these roles are bound.
         for v in &mut self.state.views {
@@ -329,7 +360,11 @@ impl Match {
                 t.crossover_pair_step(dual);
                 (t.fight.fighters.iter().any(|f| f.locked || f.thrown), t.fight.crossover_pair_recovered())
             }
-            Fighter::Psx(_) | Fighter::BloodyRoar(_) => return,
+            Fighter::BloodyRoar(b) => {
+                b.step(actions(pads[i]), &self.state.views[1 - i], self.state.screen_right, self.state.phase);
+                (true, !b.driving())
+            }
+            Fighter::Psx(_) => return,
         };
         if connected && !pair.connected {
             self.state.throws[pair.attacker] += 1;
@@ -348,14 +383,15 @@ impl Match {
                 Fighter::Virtua(_) => amount * vf4::fight::MAX_HP / 10000,
                 Fighter::Tekken4(_) => amount * kumite_sim::t4::HEALTH / 10000,
                 Fighter::Tekken(_, g) => (i64::from(amount) * i64::from(g.fight.fighters[0].max_health) / 10000 / i64::from(kumite_sim::ONE)) as i32,
-                Fighter::Psx(_) | Fighter::BloodyRoar(_) => 0,
+                Fighter::BloodyRoar(_) => amount / br3::HP_SCALE,
+                Fighter::Psx(_) => 0,
             };
             self.state.hit_count[attacker] += 1;
             self.state.hits.push(Contact {
                 attacker,
                 blocked: false,
                 counter: false,
-                point: victim.position + Vec3::Y * 0.4,
+                point: victim.head.filter(|_| matches!(self.fighters[attacker], Fighter::BloodyRoar(_))).map_or(victim.position + Vec3::Y * 0.4, |p| p - Vec3::Y * 0.2),
                 attack: Attack {
                     name: self.state.pair.as_ref().map_or_else(String::new, |p| p.name.clone()),
                     level: Level::Mid,
