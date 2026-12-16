@@ -777,6 +777,12 @@ impl Run {
         tag(self.mode).then_some([*partner(0)?, *partner(1)?])
     }
 
+    /// Resolve the actual reserve pair for this match, including CPU teams
+    /// and solo bosses. Loading and browser prefetch must use the same models.
+    pub fn bench_models(&self, roster: &Roster) -> Option<[usize; 2]> {
+        self.bench().map(|bench| bench.map(|(c, k)| roster.characters.get(c).and_then(|ch| ch.costumes.get(k).or(ch.costumes.first())).copied().unwrap_or(0)))
+    }
+
     /// The tag arcade's final (0x3AE210, settings +0x1A 1, fight 8): the CPU's Unknown fights the tag battle alone.
     pub fn solo(&self) -> [bool; 2] {
         let last = matches!(self.mode, ARCADE | TIME_ATTACK) && self.fight + 1 == self.ladder.len();
@@ -6223,6 +6229,8 @@ mod tests {
         let mut rival = run.clone();
         rival.fight = 6;
         assert_eq!(rival.bench().map(|b| (b[0], r.characters[b[1].0].id)), Some(((1, 0), 3)));
+        let (cpu, costume) = rival.ladder[6].0[1];
+        assert_eq!(rival.bench_models(&r), Some([11, r.characters[cpu].costumes[costume]]));
         // (the boss alone: her own partner, PCSX2's team 0x440940 Unknown twice, +0x402 on her)
         assert_eq!((last.bench().map(|b| b[1]), last.solo(), run.solo()), (Some(last.ladder[7].0[0]), [false, true], [false; 2]));
         // a lost fight: CONTINUE?; a won one: the next fight; the eighth won: the clear, the unlock

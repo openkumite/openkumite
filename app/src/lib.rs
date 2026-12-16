@@ -1442,10 +1442,9 @@ impl App {
         let ttt = self.ttt_run.clone().filter(|_| setup.is_some());
         let mut ttt_rounds = None;
         if let (Some(run), Some(d)) = (&ttt, self.roster.ttt.as_ref()) {
-            let model = |(c, k): (usize, usize)| self.roster.characters.get(c).and_then(|ch| ch.costumes.get(k).or(ch.costumes.first())).copied().unwrap_or(0);
-            if let Some(b) = run.bench() {
+            if let Some([a, b]) = run.bench_models(&self.roster) {
                 (game.tag_carry, game.solo) = (run.carry, run.solo());
-                game.start_tag([tekken::Actor::load(&self.assets, model(b[0]))?, tekken::Actor::load(&self.assets, model(b[1]))?]);
+                game.start_tag([tekken::Actor::load(&self.assets, a)?, tekken::Actor::load(&self.assets, b)?]);
             }
             let (r, clock) = run.rules(&d.round_frames);
             game.round_frames = clock.unwrap_or(u32::MAX / 2);
@@ -6973,6 +6972,9 @@ impl App {
         for &(c, costume) in setup.partners.iter().flat_map(|d| d.partners.iter()).filter(|p| p.0 < self.roster.characters.len()) {
             let ch = &self.roster.characters[c];
             records.push(ch.costumes[costume.min(ch.costumes.len() - 1)]);
+        }
+        if let Some(pair) = self.ttt_run.as_ref().and_then(|run| run.bench_models(&self.roster)) {
+            records.extend(pair);
         }
         let mut files: Vec<std::path::PathBuf> = records.iter().flat_map(|&r| tekken::model_files(&self.assets, r)).collect();
         // the HUD's name plates
