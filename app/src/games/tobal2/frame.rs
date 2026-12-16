@@ -281,6 +281,15 @@ pub(super) fn menu_background(root: &Path, id: usize) -> Result<Vec<Pixel>> {
     Ok(out.pixels)
 }
 
+/// Static arena card. The highlighted stage has an independent live camera.
+pub(crate) fn arena_card(root: &Path, id: usize) -> Result<image::RgbaImage> {
+    let mut stage = Stage::load(root, id)?;
+    let mut out = Frame::new();
+    stage.draw(&mut out, &Camera { center: Vec2::ZERO, right: Vec2::X, distance: 1072. });
+    let pic = image::RgbaImage::from_raw(W as u32, H as u32, out.pixels.into_flattened()).context("stage card dimensions")?;
+    Ok(image::imageops::resize(&pic, 256, 192, image::imageops::FilterType::Triangle))
+}
+
 /// Cacheable picker portrait from the selected model. Bosses and Quest
 /// creatures have no starter portrait on the disc.
 pub(crate) fn portrait(root: &Path, slot: usize, alternate: bool) -> Result<image::RgbaImage> {
@@ -292,10 +301,10 @@ pub(crate) fn portrait(root: &Path, slot: usize, alternate: bool) -> Result<imag
     out.pixels.fill([0; 4]);
     let lights = Lights { directions: Mat3::from_cols(Vec3::X, Vec3::Y, Vec3::Z), colors: Mat3::from_cols(Vec3::splat(0.11), Vec3::splat(0.55), Vec3::splat(0.44)), ambient: Vec3::splat(0.63) };
     let head = actor.target(3);
-    let scale = 330. / head.y.max(700.);
+    let scale = if slot < 10 { 780. } else { 330. } / head.y.max(700.);
     body.draw_pose(&mut out, &actor, &lights, |p| Vec3::new(256. + (p.x - head.x) * scale, 148. - (p.y - head.y) * scale, 8000. - p.z));
     let pic = image::RgbaImage::from_raw(W as u32, H as u32, out.pixels.into_flattened()).context("portrait dimensions")?;
-    Ok(image::imageops::resize(&pic, 144, 135, image::imageops::FilterType::Triangle))
+    Ok(image::imageops::resize(&pic, 256, 240, image::imageops::FilterType::Triangle))
 }
 
 pub(super) struct MatchScene {

@@ -373,7 +373,7 @@ impl Menu {
         self.picker.ready = next;
     }
     pub(super) fn filtered(&self) -> Vec<usize> {
-        let k = ["", "t4:", "ttt:", "vf4:", "doa2:"][self.picker.filter];
+        let k = ARENA_TABS[self.picker.filter].1;
         (0..self.stages.len()).filter(|&i| self.stages[i].1.starts_with(k)).collect()
     }
     fn arena(&mut self, op: Op, cols: usize) {
@@ -393,9 +393,9 @@ impl Menu {
                     Op::Game(d) => d,
                     _ => 1,
                 };
-                self.picker.filter = if let Op::Filter(k) = op { k } else { shift(self.picker.filter, d, 5) };
+                self.picker.filter = if let Op::Filter(k) = op { k } else { shift(self.picker.filter, d, ARENA_TABS.len()) };
                 while self.filtered().is_empty() {
-                    self.picker.filter = shift(self.picker.filter, d, 5)
+                    self.picker.filter = shift(self.picker.filter, d, ARENA_TABS.len())
                 }
                 let list = self.filtered();
                 if list.contains(&self.stage) {
@@ -600,6 +600,21 @@ mod tests {
         m.dispatch(3, 6, 5)
     }
     #[test]
+    fn cycle_and_tap_tobal_arenas_without_other_packs() {
+        let mut m = menu();
+        m.stages = vec![("TOBAL 2 · 632".into(), "tobal2:632".into()), ("TOBAL 2 · 633".into(), "tobal2:633".into())];
+        m.arena(Op::Game(1), 5);
+        let tab = m.picker.filter;
+        assert_eq!(ARENA_TABS[tab].1, "tobal2:");
+        m.arena(Op::Game(1), 5);
+        assert_eq!(m.picker.filter, 0);
+        m.stages.push(("Beach".into(), "t4:205".into()));
+        m.stage = 2;
+        m.arena(Op::Filter(tab), 5);
+        assert_eq!(m.filtered(), [0, 1]);
+        assert_eq!(m.stage, 0);
+    }
+    #[test]
     fn simultaneous_swipes_keep_their_starting_seat_and_never_confirm() {
         use TouchPhase::*;
         let mut m = menu();
@@ -733,6 +748,9 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{missing:?}");
+        for (_, key) in menu.stages.iter().filter(|(_, key)| key.starts_with("tobal2:")) {
+            assert!(art.load(&ctx, &root, key, None).is_some(), "{key}");
+        }
     }
     #[test]
     #[ignore = "requires local converted packs and a GPU"]
@@ -763,6 +781,9 @@ mod tests {
             ("tobal", 1920, 1080, 4, "tobal2:632"),
             ("castle", 1920, 1080, 4, "vf4:CAS"),
             ("sunset", 1920, 1080, 4, "doa2:stage38"),
+            ("garden", 1920, 1080, 4, "vf4:GDN"),
+            ("temple", 1920, 1080, 4, "vf4:NOH"),
+            ("waves", 1920, 1080, 4, "t4:205"),
         ] {
             if r.size() != [w, h] {
                 r = kumite_render::Renderer::headless(w, h)?;
@@ -773,7 +794,11 @@ mod tests {
             m.picker.phase = Phase::Fighters;
             m.set_count(n);
             m.picker.pads.fill(true);
-            m.picker.settings = matches!(name, "settings" | "options").then_some(5);
+            m.picker.settings = match name {
+                "settings" => Some(5),
+                "options" => Some(3),
+                _ => None,
+            };
             if name == "mixed" {
                 for (i, (id, label)) in [("t4", "Jin Kazama"), ("doa2", "KASUMI"), ("br3", "Bakuryu"), ("tobal2", "EPON")].into_iter().enumerate() {
                     let game = m.games.iter().position(|g| g.game.part().kind() == id).unwrap();

@@ -152,6 +152,8 @@ impl Art {
         }
         let image = if let Some((i, _)) = slot {
             self.fighter(root, key, i, alt)
+        } else if let Some(id) = key.strip_prefix("tobal2:") {
+            crate::games::tobal2::frame::arena_card(&root.join("packs/tobal2"), id.parse().ok()?).ok()
         } else if let Some(code) = key.strip_prefix("vf4:") {
             let file = if let Some(old) = code.strip_suffix("_OLD") {
                 format!("old_{}", if old == "GDN" { "han".into() } else { old.to_lowercase() })
