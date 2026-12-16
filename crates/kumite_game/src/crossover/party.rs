@@ -84,7 +84,7 @@ impl Party {
             &self.guests[i - 2].fighter
         }
     }
-    fn actor<'a>(&'a mut self, game: &'a mut Match, i: usize) -> &'a mut Fighter {
+    pub fn fighter_mut<'a>(&'a mut self, game: &'a mut Match, i: usize) -> &'a mut Fighter {
         if i < 2 {
             &mut game.fighters[i]
         } else {
@@ -145,7 +145,7 @@ impl Party {
             let j = if i == 2 && self.count() == 3 { 0 } else { i ^ 1 };
             self.targets[i] = j;
             let first = self.wins == [0; MAX];
-            self.actor(game, i).reset(spawn[i], spawn[j], first);
+            self.fighter_mut(game, i).reset(spawn[i], spawn[j], first);
             let v = self.fighter(game, i).view();
             self.put(game, i, v);
         }
@@ -199,7 +199,7 @@ impl Party {
             let Some(j) = self.target(game, i) else { continue };
             self.targets[i] = j;
             let auto = ai[i] && phase == Phase::Fight && self.health(game, i) > 0;
-            let assist = self.actor(game, i).set_cpu(auto, phase == Phase::Fight);
+            let assist = self.fighter_mut(game, i).set_cpu(auto, phase == Phase::Fight);
             if assist {
                 let mut brain = std::mem::take(&mut self.drivers[i]);
                 pads[i] = self.together(game, [i, j], |g| brain.pads(g, [true, false])[0]);
@@ -240,7 +240,7 @@ impl Party {
             let (p, _) = game.bound_position(before[i], old + delta[i]);
             let floor = game.ground_height(p, i % 2);
             let terrain = game.doa2_ground.is_some();
-            let f = self.actor(game, i);
+            let f = self.fighter_mut(game, i);
             f.shift(p - old);
             f.floor(floor, terrain);
             let mut v = f.view();
@@ -250,7 +250,7 @@ impl Party {
                     let body: Vec<_> = v.hurt.iter().map(|b| kumite_sim::crossover::Sweep { from: b.to - offset, ..*b }).collect();
                     let (push, _) = arena.fight.crossover_external_walls(&arena.setup, &body, false);
                     if push.length_squared() > 1e-8 {
-                        self.actor(game, i).shift(push);
+                        self.fighter_mut(game, i).shift(push);
                         v = self.fighter(game, i).view()
                     }
                 }
@@ -281,7 +281,7 @@ impl Party {
             }
         }
         for (a, _, h) in &mut pending {
-            self.actor(game, *a).confirm(h)
+            self.fighter_mut(game, *a).confirm(h)
         }
         for (a, b, h) in &pending {
             self.together(game, [*a, *b], |g| {
@@ -411,7 +411,7 @@ impl Party {
                     continue;
                 }
             }
-            if let Fighter::Tekken4(g) = self.actor(game, i) {
+            if let Fighter::Tekken4(g) = self.fighter_mut(game, i) {
                 g.crossover_visual_step()
             }
         }

@@ -315,10 +315,29 @@ impl Runtime {
         if let Some(c) = &mut audio.capture {
             c.step = self.game.frame.saturating_sub(1);
         }
-        let g = &self.game;
-        if g.phase == CrossPhase::Replay {
+        if self.game.phase == CrossPhase::Replay {
             return;
         }
+        // Drain once per simulated frame. A held pose or a skipped PAL tick
+        // must never retrigger the last cry or swing.
+        for i in 0..2 + self.guests.len() {
+            let actor = if let Some(p) = &mut self.party { p.fighter_mut(&mut self.game, i) } else { &mut self.game.fighters[i] };
+            let model = if i < 2 { &self.bodies[i] } else { &self.guests[i - 2].0 };
+            let (Fighter::BloodyRoar(b), Body::Beast(body)) = (actor, model) else { continue };
+            let Some(sounds) = &body.sounds else { continue };
+            for (voice, id) in b.take_move_sounds() {
+                if phase != CrossPhase::Fight {
+                    continue;
+                }
+                let pcm = if voice { sounds.voices.get(&id) } else { sounds.effects.get(id as usize) };
+                if let Some(samples) = pcm.filter(|s| !s.is_empty()) {
+                    audio.pcm(samples);
+                    self.voice_count[i] += u64::from(voice);
+                    self.sound_count += 1;
+                }
+            }
+        }
+        let g = &self.game;
         let actor = |i: usize| self.party.as_ref().map_or_else(|| &g.fighters[i], |p| p.fighter(g, i));
         let model = |i: usize| if i < 2 { &self.bodies[i] } else { &self.guests[i - 2].0 };
         let n = self.guests.len() + 2;
@@ -384,33 +403,42 @@ impl Runtime {
                     _ => {}
                 }
             }
-            if !g.fighters.iter().any(Fighter::tekken_buttons)
-                && self.party.is_none()
-                && let Some(data) = &self.announcer
-            {
-                for (h, c) in events.iter().zip(g.displayed_hits()) {
-                    if let Some(sound) = data.crossover_impact(h, c.attack.kick.unwrap_or(false), self.sound_state.arena) {
-                        audio.sound(&sound);
-                        self.sound_count += 1;
-                    }
-                }
-            }
-        }
-        let mut wanted = vec![];
-        if let Some(p) = &self.party
-            && let Some(data) = self.announcer.as_ref().or(self.tag_sound.as_ref())
-        {
-            for (h, (a, b, c)) in Self::hit_events(g, Some(p)).iter().zip(&p.hits) {
-                if [*a, *b].iter().any(|&i| actor(i).title() == Title::Ttt) {
+            // Tag and Tekken 4's duel controller already handle both sides.
+            // A mixed BR3 pair can resolve hits directly from GAME10 even
+            // with no Tekken HUD or Tag sound pack installed.
+            for (index, h) in events.iter().enumerate() {
+                if [h.attacker, h.victim].iter().any(|&seat| actor(seat).title() == Title::Ttt || (self.party.is_none() && actor(seat).title() == Title::T4)) {
                     continue;
                 }
-                if let Some(sound) = data.crossover_impact(h, c.attack.kick.unwrap_or(false), self.sound_state.arena) {
+                let c = self.party.as_ref().map_or_else(|| &g.displayed_hits()[index], |p| &p.hits[index].2);
+                let impact = [h.attacker, h.victim].into_iter().find_map(|i| {
+                    let Body::Beast(body) = model(i) else { return None };
+                    use kumite_sim::crossover::Level;
+                    // BR3's motion opcode 0x17, ordinary and heavy hit classes.
+                    let level = match c.attack.level {
+                        Level::Low | Level::Ground => 0,
+                        Level::High => 2,
+                        _ => 1,
+                    };
+                    let effect = if h.blocked {
+                        3
+                    } else if h.counter || c.attack.knockdown {
+                        11 + level
+                    } else {
+                        level
+                    };
+                    body.sounds.as_ref()?.effects.get(effect).filter(|pcm| !pcm.is_empty())
+                });
+                if let Some(samples) = impact {
+                    audio.pcm(samples);
+                    self.sound_count += 1;
+                } else if let Some(sound) = self.tag_sound.as_ref().or(self.announcer.as_ref()).and_then(|data| data.crossover_impact(h, c.attack.kick.unwrap_or(false), self.sound_state.arena)) {
                     audio.sound(&sound);
                     self.sound_count += 1;
                 }
             }
         }
-
+        let mut wanted = vec![];
         if phase != CrossPhase::Result
             && g.phase == CrossPhase::Result
             && g.winner.is_none()

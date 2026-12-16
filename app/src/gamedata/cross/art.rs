@@ -84,6 +84,12 @@ fn virtua(dir: &Path, code: &str, alt: bool) -> Option<RgbaImage> {
     }
     Some(canvas)
 }
+// VERSUS.TI packs faces in the game's character order. The converted
+// manifest can be sorted differently, so match the selected fighter code.
+fn br3_face(code: &str) -> Option<usize> {
+    const FACES: [&str; 14] = ["YUG", "ALI", "LON", "MAR", "SHU", "BUS", "JEN", "BAK", "ULI", "GAD", "MBA", "RON", "STU", "URA"];
+    FACES.iter().position(|&c| c == code).map(|i| i + 7)
+}
 impl Art {
     fn fighter(&mut self, root: &Path, key: &str, index: usize, alt: bool) -> Option<RgbaImage> {
         let mut fields = key.split(':');
@@ -119,7 +125,7 @@ impl Art {
             }
             "br2" => tim(&kumite_fs::read(&base.join(format!("engine/cmn/SB{index:02X}.DAT"))).ok()?),
             "br3" => {
-                let n = *[8, 14, 12, 16, 13, 9, 10, 17, 11, 20, 19, 15, 18, 7].get(index)?;
+                let n = br3_face(code)?;
                 if self.versus.is_none() {
                     self.versus = Some(kumite_fs::read(&base.join("game/image00/ISSHIKI/VERSUS.TI")).ok()?)
                 }
@@ -156,5 +162,16 @@ impl Art {
         let texture = image.map(|img| ctx.load_texture(&id, ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), TextureOptions::LINEAR));
         self.cache.insert(id, texture.clone());
         texture
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn br3_faces_follow_fighter_codes() {
+        for (code, slot) in [("URA", 20), ("SHU", 11), ("RON", 18), ("MBA", 17)] {
+            assert_eq!(super::br3_face(code), Some(slot));
+        }
+        assert_eq!(super::br3_face("???"), None);
     }
 }

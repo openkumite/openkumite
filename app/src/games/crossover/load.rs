@@ -640,3 +640,34 @@ fn group_knockouts_survive_native_recovery_until_rematch() -> Result<()> {
     assert!((0..MAX).all(|i| party.health(&run.game, i) > 0));
     Ok(())
 }
+
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+#[test]
+#[ignore = "needs local BR3 and VF4 packs and a GPU"]
+fn uranus_vs_dural_on_castle_has_music_and_audible_contacts() -> Result<()> {
+    let root = PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?);
+    let args = ["--player", "br3:URA:1", "--opponent", "vf4:DUR:1", "--stage", "vf4:CAS", "--ai", "1,2", "--shot", "capture"].map(String::from);
+    let mut run = Runtime::load(&root, &args, Renderer::headless(320, 180)?, None)?;
+    assert_eq!(run.names[0], "URANUS");
+    let mut contacts = 0;
+    let mut sounded = 0;
+    for _ in 0..1400 {
+        let before = run.sound_count;
+        run.step_all([Pad::default(); MAX])?;
+        if run.game.phase == CrossPhase::Fight && !run.game.displayed_hits().is_empty() {
+            contacts += 1;
+            sounded += usize::from(run.sound_count > before);
+        }
+    }
+    ensure!(run.voice_count[0] > 0, "no BR3 fighter voice");
+    ensure!(contacts > 0 && sounded == contacts, "{sounded} of {contacts} contact frames produced audio");
+    let audio = run.audio.as_ref().context("missing audio")?;
+    let events = &audio.capture.as_ref().context("missing audio capture")?.events;
+    let peak = |samples: &[f32]| samples.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+    let effects = video::mix(events, 1400, 0.);
+    let mix = video::mix(events, 1400, audio.music_volume);
+    let music = effects.iter().zip(&mix).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+    println!("Uranus vs Dural: {sounded}/{contacts} contact frames with sound, peaks {} (effects) and {music} (music)", peak(&effects));
+    ensure!(peak(&effects) > 0.01 && music > 0.01, "silent effects or music");
+    Ok(())
+}
