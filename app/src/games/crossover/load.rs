@@ -155,7 +155,7 @@ impl Runtime {
         let group = picks.len() > 2;
         let teams = args.iter().any(|s| s == "--teams");
         ensure!(!teams || picks.len() == 4, "--teams needs four players");
-        ensure!(!group || !args.iter().any(|s| matches!(s.as_str(), "--online" | "--net-local" | "--net-peer" | "--net-player" | "--host-room")), "online Cross-fight requires two fighters");
+        ensure!(!group || !args.iter().any(|s| s.starts_with("--net-") || matches!(s.as_str(), "--online" | "--signal" | "--host-room")), "online Cross-fight requires two fighters");
         let br3 = picks.iter().any(|p| p.title == Title::Br3);
         let doa_root = assets(root, Title::Doa2);
         let ttt_root = assets(root, Title::Ttt);
@@ -330,11 +330,15 @@ impl Runtime {
         }
         game.spawn = positions;
         ensure!(game.spawn.iter().all(|&p| p.distance_squared(game.cage_position(p)) < 1e-8), "spawn lies outside the DOA2 boundary");
-        game.reset_round();
-        let party = if group { Some(Box::new(Party::new(&mut game, extra_fighters, if teams { Rules::Teams } else { Rules::Free })?)) } else { None };
-        if !group && !args.iter().any(|a| a == "--no-intros") {
-            game.start_intros();
-        }
+        let party = if group {
+            Some(Box::new(Party::new(&mut game, extra_fighters, if teams { Rules::Teams } else { Rules::Free })?))
+        } else {
+            game.reset_round();
+            if !args.iter().any(|a| a == "--no-intros") {
+                game.start_intros();
+            }
+            None
+        };
 
         let ui = debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), window);
         let (overlay, announcer) = overlay::Overlay::load(&ui.ctx, root, args, &names, br3)?;

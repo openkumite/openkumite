@@ -255,9 +255,8 @@ impl Party {
                     self.out[i] = true;
                 }
             }
-            if self.fighter(game, i).tekken_buttons() {
-                v.sweep_from(&self.view(game, i).hurt)
-            }
+            // Just as in a duel, a moving target can cross an attack between ticks.
+            v.sweep_from(&self.view(game, i).hurt);
             self.put(game, i, v);
         }
     }
