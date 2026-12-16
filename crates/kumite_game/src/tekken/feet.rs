@@ -280,6 +280,13 @@ mod tests {
     }
 }
 
+/// Some arenas contain very large faces that exceed the grid's budget.
+/// Keep only triangles overlapping the pose, in pack order. Include triangles
+/// spanning the box even when all three corners are outside.
+fn overlapping_faces(faces: &[Face], lo: Vec3, hi: Vec3) -> Vec<Face> {
+    faces.iter().copied().filter(|&[a, b, c]| a.max(b).max(c).cmpge(lo).all() && a.min(b).min(c).cmple(hi).all()).collect()
+}
+
 /// Drawn skin can extend beyond the joints used for deterministic wall pushes.
 /// Resolve the remaining visual overlap on the displayed pose, including replays.
 /// The body cache excludes unweighted scenery, cosmetic chains and hidden attachment nodes.
@@ -359,16 +366,24 @@ pub(crate) fn clear_skin(body: &Body, pose: &mut [Mat4], place: Mat4, surface: S
         })
         .collect();
     let shift = if at_wall { wall_clearance(&points, centre, walls) } else { Vec2::ZERO };
+    // The leg solver already handles soles and steps. Probe the shifted
+    // upper body only, with one broad phase per pose on unindexed terrain.
+    let offset = Vec3::new(shift.x, 0., shift.y);
+    let ceiling = floor + STEP;
+    let probes = points.iter().zip(vertices).filter_map(|(&p, &(_, upper))| (upper && p.y < ceiling).then_some(p + offset));
+    let nearby = (surface.grid.is_none() && !surface.faces.is_empty()).then(|| {
+        let (lo, hi) = probes.clone().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        if lo.y > ceiling {
+            return Vec::new();
+        }
+        let pad = Vec3::splat(0.001);
+        overlapping_faces(surface.faces, lo - pad, hi.with_y(ceiling) + pad)
+    });
     let mut lift = 0.0f32;
-    for (&p, &(_, upper)) in points.iter().zip(vertices) {
-        // The leg solver already handles the soles and step height. Protect the
-        // head, trunk and arms during falls without lifting for overhead scenery.
-        if upper && p.y < floor + STEP {
-            let p = p + Vec3::new(shift.x, 0.0, shift.y);
-            let faces = surface.grid.map_or(surface.faces, |g| g.faces(p));
-            if let Some(y) = kumite_assets::ground_at(faces, p.x, p.z, floor + STEP) {
-                lift = lift.max(y - p.y);
-            }
+    for p in probes {
+        let faces = surface.grid.map_or_else(|| nearby.as_deref().unwrap_or_default(), |g| g.faces(p));
+        if let Some(y) = kumite_assets::ground_at(faces, p.x, p.z, ceiling) {
+            lift = lift.max(y - p.y);
         }
     }
     let lift = lift.min(0.25);
@@ -393,6 +408,20 @@ pub(crate) fn clear_skin(body: &Body, pose: &mut [Mat4], place: Mat4, surface: S
 mod contact_tests {
     use super::*;
     use glam::Vec2;
+
+    #[test]
+    fn unindexed_ground_keeps_overlapping_faces_and_skips_distant_ones() {
+        let floor = [Vec3::new(-30., 0., -30.), Vec3::new(30., 0., -30.), Vec3::new(0., 0., 30.)];
+        let step = floor.map(|v| v + Vec3::Y * 0.3);
+        let mut terrain = vec![floor.map(|v| v + Vec3::X * 40.); 3000];
+        terrain.extend([floor, floor.map(|v| v - Vec3::Y), step, floor.map(|v| v + Vec3::Y)]);
+        let nearby = overlapping_faces(&terrain, -Vec3::splat(0.5), Vec3::splat(0.5));
+        assert_eq!(nearby, [floor, step]);
+        for y in [0.1, 0.5] {
+            let sample = |faces: &[Face]| kumite_assets::ground_at(faces, 0., 0., y);
+            assert_eq!(sample(&nearby), sample(&terrain));
+        }
+    }
 
     #[test]
     fn skin_stays_on_the_free_side_of_both_corner_faces() {
