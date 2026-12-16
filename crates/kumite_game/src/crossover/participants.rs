@@ -54,6 +54,13 @@ impl Fighter {
         g.bodies[1] = g.bodies[0].clone();
         Ok(Self::Tekken(title, Box::new(g)))
     }
+    pub(super) fn form_index(&self) -> usize {
+        match self {
+            Self::BloodyRoar(b) => usize::from(b.shown_beast()),
+            Self::Psx(b) => b.form(),
+            _ => 0,
+        }
+    }
     pub fn title(&self) -> Title {
         match self {
             Self::Tekken(id, _) => *id,
