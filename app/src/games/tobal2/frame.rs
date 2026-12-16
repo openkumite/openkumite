@@ -174,7 +174,7 @@ impl Camera {
         let right = (b - a).try_normalize().unwrap_or(Vec2::X);
         let distance = 768. + ((a - b).length() - 2048.).max(0.) * 0.38;
         // Keep unusually tall or airborne opponents inside the frame.
-        let height = f.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(0., f32::max);
+        let height = f.players.iter().filter(|p| p.pick.slot >= 10).map(|p| p.target(3).y.max(p.target(0).y)).fold(0., f32::max);
         Self { center: (a + b) * 0.5, right, distance: distance.max((height + 480.) * 0.39) }
     }
     fn project(&self, p: Vec3, h: f32, v: f32, height: f32) -> Vec3 {
@@ -346,6 +346,10 @@ impl MatchScene {
         out.clear_depth();
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw(out, &cam, p, &self.stage.lights);
+        }
+        for spell in f.projectiles.iter().flatten() {
+            let pos = cam.actor(spell.pos);
+            out.spark(&self.hud, [pos.x as i32 - 22, pos.y as i32 - 22], 44, [95, 160, 255]);
         }
         if let Some((point, blocked, life)) = f.flash {
             let pos = cam.actor(point);

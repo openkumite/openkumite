@@ -81,6 +81,7 @@ impl Pose {
     }
 }
 struct Motion {
+    cast: Option<(usize, i32)>,
     frames: Vec<Pose>,
     links: Links,
     damage: i32,
@@ -107,7 +108,13 @@ impl Motion {
             [4, h, d, ..] => (*h, i32::from(*d)),
             _ => (1, 0),
         };
-        Ok(Self { frames, links: play.links()?, height, damage })
+        // 0x1c is a cast. There is no active melee phase. Use the command
+        // time and damage independently of ordinary 0x04 hit windows.
+        let cast = match play.action().script {
+            [0x1c, damage, release, ..] if *damage != 0 => Some((usize::from(*release).clamp(1, frames.len()), i32::from(*damage))),
+            _ => None,
+        };
+        Ok(Self { cast, frames, links: play.links()?, height, damage })
     }
 }
 
@@ -371,7 +378,34 @@ impl Fighter {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Projectile {
+    pub pos: Vec3,
+    velocity: Vec3,
+    damage: i32,
+    life: u8,
+}
+impl Projectile {
+    fn cast(caster: &Fighter, damage: i32) -> Self {
+        let dir = Vec3::new(caster.face.x, 0., caster.face.y);
+        let pos = caster.target(0) + dir * 300.;
+        Self { pos, velocity: dir * 128., damage, life: 92 }
+    }
+    fn step(&mut self, opponent: &Fighter) -> Option<(i32, Vec3, bool)> {
+        self.pos += self.velocity;
+        self.life = self.life.saturating_sub(1);
+        let center = opponent.target(0);
+        let gap = self.pos - center;
+        if opponent.state != State::Down && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
+            self.life = 0;
+            return Some((self.damage, self.pos, opponent.state == State::Guard));
+        }
+        None
+    }
+}
+
 pub struct Fight {
+    pub projectiles: [Option<Projectile>; 2],
     pub players: [Fighter; 2],
     pub ticks: u32,
     pub ended: u16,
@@ -403,7 +437,7 @@ impl Fight {
         Ok(Self::new([fighter(0)?, fighter(1)?]))
     }
     fn new(players: [Fighter; 2]) -> Self {
-        Self { players, ticks: 0, ended: 0, winner: None, flash: None, ring_out: false, freeze: 0, hits: [0, 0] }
+        Self { players, projectiles: [None; 2], ticks: 0, ended: 0, winner: None, flash: None, ring_out: false, freeze: 0, hits: [0, 0] }
     }
     pub fn cpu(&self, i: usize) -> Pad {
         let a = &self.players[i];
@@ -474,7 +508,23 @@ impl Fight {
         let push = (self.players[0].radius() + self.players[1].radius() - d.length()).max(0.) * 0.5;
         self.players[0].pos -= normal * push;
         self.players[1].pos += normal * push;
-        let contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
+        let mut contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
+        for (i, missile) in self.projectiles.iter_mut().enumerate() {
+            let actor = &self.players[i];
+            if actor.state == State::Strike
+                && !actor.connected
+                && let Some((at, damage)) = actor.library.clips[&actor.id].cast
+                && actor.frame == at
+            {
+                *missile = Some(Projectile::cast(actor, damage));
+            }
+            if let Some(p) = missile {
+                contacts[i] = p.step(&self.players[1 - i]).or(contacts[i]);
+                if p.life == 0 {
+                    *missile = None;
+                }
+            }
+        }
         for (i, hit) in contacts.into_iter().enumerate() {
             if let Some((damage, point, guard)) = hit {
                 self.players[i].connected = true;
@@ -526,7 +576,7 @@ mod tests {
             for id in [1, 4, 8, 9, 11, 12, 58, 61, 100] {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
                 let pose = Pose { points, angles: [Vec3::ZERO; 14], phase };
-                clips.insert(id, Motion { frames: vec![pose; 4], links: Links::read(&[], 4)?, damage: 12, height: 0 });
+                clips.insert(id, Motion { cast: None, frames: vec![pose; 4], links: Links::read(&[], 4)?, damage: 12, height: 0 });
             }
             let mut f = Fighter::new(Library { clips, idle: 1, attacks: [[100; 5]; 2] }, side, DEFAULT_MATCH[side]);
             f.pos *= 0.45;
