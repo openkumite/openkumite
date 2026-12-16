@@ -24,6 +24,7 @@ pub use camera::ActionCamera;
 mod grapple;
 mod intro;
 mod participants;
+pub mod party;
 pub mod registry;
 mod rollback;
 pub use rollback::Checkpoint;
@@ -215,7 +216,7 @@ impl Match {
         m
     }
 
-    pub fn reset_round(&mut self) {
+    fn reset_arena(&mut self) {
         self.state.result_pair = None;
         self.state.result_contact = None;
         self.state.replay.clear();
@@ -248,6 +249,9 @@ impl Match {
         if let Some(v) = &mut self.arena_vf {
             v.fight = Fight::new(&v.setup);
         }
+    }
+    pub fn reset_round(&mut self) {
+        self.reset_arena();
         for (i, f) in self.fighters.iter_mut().enumerate() {
             f.reset(self.state.spawn[i], self.state.spawn[1 - i], self.state.wins == [0, 0]);
         }
