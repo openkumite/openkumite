@@ -86,7 +86,7 @@ impl Play {
         let stereo = std::array::from_fn(|side| {
             std::array::from_fn(|i| {
                 let mut samples = impacts[i].to_vec();
-                for pair in samples.chunks_exact_mut(2) {
+                for pair in samples.as_chunks_mut::<2>().0 {
                     pair[1 - side] *= 0.58;
                 }
                 Arc::from(samples)
