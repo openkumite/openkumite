@@ -10,6 +10,8 @@ fn read(path: &Path) -> Value {
 pub(crate) fn menu(root: &Path) -> Menu {
     let mut games = Vec::new();
     let mut stages = Vec::new();
+    let all = crate::save::unlock_all_characters();
+    let (tag_stage, t4_earned) = if all { (0, 0) } else { crate::save::Records::cross_tekken_unlocks() };
     for title in kumite_game::crossover::registry::titles() {
         let dir = assets(root, title);
         if !load::installed(root, title) {
@@ -24,13 +26,28 @@ pub(crate) fn menu(root: &Path) -> Menu {
             }
         };
         match title {
-            Title::Tobal2 => continue,
+            Title::Tobal2 => {
+                let Ok(roster) = kumite_game::tobal2::fight::catalog(&dir) else { continue };
+                let progress = crate::save::Records::load_tobal2().tobal2.unwrap_or_default();
+                for (slot, ch) in roster.iter().enumerate() {
+                    if crate::save::unlock_all_characters() || progress.available(slot) {
+                        let last = if ch.models[0] == ch.models[1] { 1 } else { 2 };
+                        add(&ch.name, (1..=last).map(|n| format!("{id}:{slot}:{n}")).collect());
+                    }
+                }
+                for n in kumite_game::tobal2::quest::STAGES {
+                    if kumite_fs::exists(&dir.join(format!("raw/{n:04}.bin"))) {
+                        stages.push((format!("TOBAL 2 · {n}"), format!("{id}:{n}")));
+                    }
+                }
+            }
             Title::T3 | Title::Ttt => {
                 if !kumite_fs::exists(&dir.join("gamedata/roster.json")) {
                     continue;
                 }
-                for c in Roster::load(&dir.join("gamedata")).characters {
-                    if c.prefix.is_empty() {
+                let roster = Roster::load(&dir.join("gamedata"));
+                for c in &roster.characters {
+                    if c.prefix.is_empty() && (all || roster.ttt.as_ref().is_none_or(|t| t.selectable(tag_stage, c.id))) {
                         add(&c.name, (1..=c.costumes.len()).map(|n| format!("{id}:{}:{n}", c.id)).collect());
                     }
                 }
@@ -46,6 +63,9 @@ pub(crate) fn menu(root: &Path) -> Menu {
             Title::T4 => {
                 for f in manifest["fighters"].as_array().into_iter().flatten() {
                     if let (Some(name), Some(index)) = (f["name"].as_str(), f["id"].as_u64()) {
+                        if !all && !crate::t4front::cross_selectable(name, t4_earned) {
+                            continue;
+                        }
                         let Ok(bytes) = kumite_fs::read(&dir.join(format!("t4/fighters/{index:02}.json"))) else { continue };
                         let Ok(fields) = serde_json::from_slice::<std::collections::BTreeMap<&str, &serde_json::value::RawValue>>(&bytes) else { continue };
                         let Some(costumes) = fields.get("costumes").and_then(|v| serde_json::from_str(v.get()).ok()) else { continue };
@@ -61,6 +81,9 @@ pub(crate) fn menu(root: &Path) -> Menu {
             Title::Vf4 => {
                 for f in manifest["fighters"].as_array().into_iter().flatten() {
                     if let Some(code) = f["dir"].as_str() {
+                        if !all && title == Title::Br2 && matches!(code, "GAD" | "RON") {
+                            continue;
+                        }
                         add(f["name"].as_str().unwrap_or(code), (1..=f["costumes"].as_array().map_or(0, Vec::len)).map(|n| format!("vf4:{code}:{n}")).collect());
                     }
                 }
@@ -93,6 +116,9 @@ pub(crate) fn menu(root: &Path) -> Menu {
             Title::Br3 => {
                 for f in manifest["fighters"].as_array().into_iter().flatten() {
                     if let Some(code) = f["code"].as_str() {
+                        if !all && matches!(code, "MBA" | "URA") {
+                            continue;
+                        }
                         add(f["name"].as_str().unwrap_or(code), (1..=3).map(|n| format!("br3:{code}:{n}")).collect());
                     }
                 }
@@ -132,7 +158,7 @@ fn crossover_picker_installed_packs() {
     }
     println!("{} arenas", menu.stages.len());
     assert_eq!(menu.games.len(), kumite_game::crossover::registry::titles().count());
-    for game in [Title::T4, Title::Ttt, Title::Vf4, Title::Doa2] {
+    for game in [Title::T4, Title::Ttt, Title::Vf4, Title::Doa2, Title::Tobal2] {
         assert!(menu.stages.iter().any(|s| Choice::parse(&s.1).unwrap().title == game), "{game:?}");
     }
 }

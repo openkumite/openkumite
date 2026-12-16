@@ -2,11 +2,30 @@
 
 Play a mixed match on desktop, Android or the web. Pick fighters from at least two games.
 All player slots accept Tekken 3, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 Evolution,
-Dead or Alive 2 Hardcore, Bloody Roar, Bloody Roar 2 and Bloody Roar 3. Use a keyboard, controllers or touch controls. Either side can also be CPU controlled.
+Dead or Alive 2 Hardcore, Bloody Roar, Bloody Roar 2, Bloody Roar 3 and Tobal 2. Use a keyboard, controllers or touch controls. Either side can also be CPU controlled.
 
 Open [Game data](../README.md#assets) in OpenKumite, or run `openkumite --game-data`.
 Convert your chosen games and arena into the same asset root. For example, a DOA2 fighter
 against a BR3 fighter on the DOA2 rig only needs the DOA2 and BR3 packs. Tekken 4 arenas load directly from the Tekken 4 pack.
+
+## Tobal 2
+
+Install a current [Tobal 2 pack](tobal2.md). The picker reads all available
+fighters and costumes from its catalog. The 15 battle arenas use their
+original geometry, palette pages and panoramas. Use a zero-based catalog
+slot or name, followed by the one-based outfit. The arena uses the disc
+record number. For example, this runs Chuji against Paul on arena 632.
+
+```sh
+openkumite --assets ROOT --mode crossover --player tobal2:0:1 --opponent t4:Paul:1 --stage tobal2:632
+```
+
+The Tobal controller uses its native move windows and converts poses to
+metres. The four Cross-fight buttons map to guard, middle, low and high.
+Foreign throws can drive its skeleton. Tobal-initiated grapples, original
+sound events and exact PS1 lighting are still missing. Local party matches
+and two-player rollback use the shared Cross-fight rules. For online
+four-player Tobal games, use [Multiplayer](tobal2.md#multiplayer).
 
 ## Local play
 
