@@ -66,6 +66,39 @@ struct Canvas {
     unit: f32,
 }
 impl Canvas {
+    // Clip the sweep to this seat, even when several pads lock together.
+    fn sweep(&self, r: Rect, at: f32, tint: Color32) {
+        if !(0.0..1.).contains(&at) {
+            return;
+        }
+        let p = self.p.with_clip_rect(r);
+        let x = r.left() + r.width() * (1.48 * at - 0.24);
+        let skew = r.width() * 0.115;
+        let edge = [pos2(x - skew, r.bottom()), pos2(x + skew, r.top())];
+        for (width, alpha) in [(0.14, 0.075), (0.042, 0.14), (0.004, 0.55)] {
+            p.line_segment(edge, Stroke::new((r.width() * width).max(1.), tint.gamma_multiply(alpha)));
+        }
+    }
+    fn sparks(&self, r: Rect, seat: usize, locked: bool, when: Option<Instant>) {
+        let p = self.p.with_clip_rect(r);
+        let tint = color(seat);
+        let clock = self.p.ctx().input(|i| i.time % 120.) as f32;
+        let active = when.map(|t| t.elapsed().as_secs_f32() / if locked { 0.36 } else { 0.18 }).filter(|&t| t < 1.);
+        if let Some(t) = active {
+            self.sweep(r, t, tint);
+            self.border(r, tint.gamma_multiply(1. - t), self.unit * 5.);
+        }
+        for k in 0..18 {
+            let z = (k + seat * 19) as f32;
+            let u = (clock * (0.17 + (z * 0.59).fract() * 0.13) + z * 0.38).fract();
+            let x = (z * 0.618 + u * 0.16).fract();
+            let at = pos2(r.left() + r.width() * x, r.bottom() - r.height() * u);
+            let light = (std::f32::consts::PI * u).sin() * if locked { 0.76 } else { 0.44 };
+            let size = self.unit * (1. + (z * 0.65).fract() * 1.9);
+            p.circle_filled(at, size * 2.3, tint.gamma_multiply(light * 0.18));
+            p.line_segment([at, at + vec2(size, -size * 1.7)], Stroke::new(size, tint.gamma_multiply(light)));
+        }
+    }
     fn fill(&self, r: Rect, col: Color32) {
         self.p.rect_filled(r, 0., col);
     }
@@ -151,6 +184,9 @@ impl Menu {
             c.image(&tex, image, flip, wide || title == Game::Doa2);
         }
         c.shade(rect(r, 0., 0.42, 1., 0.58), Color32::TRANSPARENT, Color32::from_black_alpha(if wide { 120 } else { 225 }));
+        if !self.picker.fx.still {
+            c.sparks(r, i, self.picker.ready[i], self.picker.fx.pulse[i]);
+        }
         let panel = if wide { rect(r, if right { 0.48 } else { 0.064 }, 0.17, 0.456, 0.66) } else { rect(r, 0.052, 0.045, 0.896, 0.91) };
         let a = if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
         let strip = rect(panel, 0., 0., 1., if wide { 0.13 } else { 0.105 });
@@ -275,7 +311,8 @@ impl Menu {
                 let tag = format!("P{}", i + 1);
                 c.title(chip, if unavailable { "FULL" } else { &tag }, INK);
             }
-            c.border(cell, if sel { accent } else { EDGE }, if sel { 2.6 * c.unit } else { 1. });
+            let glow = if sel && !self.picker.fx.still { 0.9 + 0.9 * (c.p.ctx().input(|i| i.time % 120.) as f32 * 4.).sin() } else { 0. };
+            c.border(cell, if sel { accent } else { EDGE }, if sel { (2.6 + glow) * c.unit } else { 1. });
             if !ready {
                 c.hit(cell, i, op)
             }
@@ -505,6 +542,32 @@ impl Menu {
                 c.title(rect(area, 0.434, 0.27 * height, 0.132, 0.24 * height), "VS", GOLD);
                 if !review && !self.picker.ready.contains(&true) {
                     c.button(rect(area, 0.458, 0.57 * height, 0.084, 0.115 * height), "SWAP", 0, Op::Swap, INK)
+                }
+            }
+        }
+        let fx = &self.picker.fx;
+        if !fx.still {
+            if let Some(t) = fx.transition {
+                let progress = t.elapsed().as_secs_f32() / 0.42;
+                if self.picker.phase == Phase::Arena {
+                    c.sweep(rect(body, 0., 0., 1., if portrait { 0.58 } else { 0.54 }), progress, GOLD);
+                } else {
+                    c.sweep(body, progress, GOLD)
+                }
+            }
+            if let Some(t) = fx.rejected {
+                let alpha = (1. - t.elapsed().as_secs_f32() * 4.).max(0.);
+                if alpha > 0. {
+                    c.border(body, color(1).gamma_multiply(alpha), 4. * c.unit);
+                }
+            }
+            if let Some(t) = fx.launching {
+                let progress = (t.elapsed().as_secs_f32() / 0.30).min(1.);
+                let h = 0.5 * progress * progress;
+                for y in [0., 1. - h] {
+                    let band = rect(r, 0., y, 1., h);
+                    c.fill(band, INK);
+                    c.fill(rect(band, 0., if y == 0. { 0.97 } else { 0. }, 1., 0.03), GOLD);
                 }
             }
         }

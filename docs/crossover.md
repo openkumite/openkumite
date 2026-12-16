@@ -10,7 +10,8 @@ against a BR3 fighter on the DOA2 rig only needs the DOA2 and BR3 packs. Tekken 
 
 ## Local play
 
-Choose **Cross-fight** on the Game data screen. Select **2P**, **3P** or **4P**, or press
+Choose **Cross-fight** on the Game data screen or launch the picker directly on desktop
+with `openkumite --cross-fight-menu`. Select **2P**, **3P** or **4P**, or press
 **Start** on an extra controller during fighter selection. The first two seats start as humans.
 Each player can browse a different game, roster page and outfit at the same time.
 
@@ -29,6 +30,11 @@ Tap a control label or use the number keys 1–4 to switch a seat between human 
 With one controller, click the right stick to assign a free seat to the CPU. Lock in your fighter
 and choose for the CPU. **Start** opens the menu for an active player. **F1** opens it on a
 keyboard. The two-player **Text menu** retains the list picker and its swap shortcut.
+
+Use **Menu** to switch **Music**, **SFX** and **VFX** on or off independently for this
+selection session. Music comes from an installed arena pack. Each player has a distinct
+confirmation note and a highlight in their panel. The menu fades out when the match starts.
+The switches leave the fight audio and effects unchanged.
 
 In a duel, the first ready player reserves their game. In larger groups, multiple players may
 pick the same fighter in different outfits. Each costume is available once per fighter,

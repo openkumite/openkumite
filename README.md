@@ -561,7 +561,9 @@ Press **A** to get ready. Once everyone is ready, pick the arena and confirm **F
 
 With three or four fighters, play a free-for-all. Four players can also choose **2 vs 2**
 (P1 and P3 against P2 and P4). Each player has a separate life bar and keeps their controller
-throughout the match. See [controls and local match rules](docs/crossover.md#local-play).
+throughout the match. **Menu** has independent switches for selection music, sound effects
+and visual effects. On desktop, `openkumite --cross-fight-menu` opens the picker directly.
+See [controls and local match rules](docs/crossover.md#local-play).
 For [two-player rollback](docs/crossover.md#two-player-netplay), select **Online** on the versus
 screen on both devices. Enter the same Matchbox server and room code, then host as P1 or join as P2.
 

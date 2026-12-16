@@ -55,10 +55,10 @@ impl Fighter {
         Ok(Self::Tekken(title, Box::new(g)))
     }
     /// True if this adapter needs the shared sparring driver.
-    pub fn set_cpu(&mut self, enabled: bool) -> bool {
+    pub fn set_cpu(&mut self, enabled: bool, fighting: bool) -> bool {
         match self {
-            Self::Tekken4(t) => t.fight.cpu_control = enabled,
-            Self::Doa(d, _) => d.f.sides[0].b0 = u8::from(!enabled),
+            Self::Tekken4(t) => t.fight.cpu_control = enabled && fighting,
+            Self::Doa(d, _) => d.f.sides[0].b0 = u8::from(!enabled || !fighting),
             Self::BloodyRoar(b) => b.set_cpu(enabled),
             Self::Psx(b) => b.set_cpu(enabled),
             _ => return enabled,

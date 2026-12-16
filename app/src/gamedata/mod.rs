@@ -438,6 +438,9 @@ impl Screen {
 
     /// A window event (in the window's pixels); true when the screen took it.
     pub fn event(&mut self, event: &WindowEvent) -> bool {
+        if let WindowEvent::Focused(active) = event {
+            self.suspend_cross(!active);
+        }
         // On Android controller identity travels with the key event. Route
         // those keys before interpreting a d-pad as keyboard arrows.
         #[cfg(target_os = "android")]

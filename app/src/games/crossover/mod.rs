@@ -207,7 +207,7 @@ impl Runtime {
 
         let auto: [bool; MAX] = std::array::from_fn(|i| self.ai[i] && self.scripts[i].get(frame).is_none());
         if self.party.is_none() {
-            let assisted = std::array::from_fn(|i| self.game.fighters[i].set_cpu(auto[i] && active));
+            let assisted = std::array::from_fn(|i| self.game.fighters[i].set_cpu(auto[i], active));
             let automated = self.sparring.pads(&self.game, assisted);
             for i in 0..2 {
                 if self.ai[i] {
@@ -793,6 +793,7 @@ impl Runtime {
         if let Some(p) = &self.party {
             for (i, body) in self.bodies.iter().chain(self.guests.iter().map(|g| &g.0)).enumerate() {
                 if let (Body::Beast(b), Fighter::BloodyRoar(f)) = (body, p.fighter(game, i))
+                    && !p.out[i]
                     && p.pose(game, i).is_none()
                 {
                     b.change.draw(f, p.view(game, i).position, &mut cam, &mut sheets)

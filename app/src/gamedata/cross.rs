@@ -2,6 +2,7 @@
 //! A page of ten entries keeps large rosters reachable on small windows.
 use super::*;
 mod art;
+mod feedback;
 mod paint;
 mod picks;
 use picks::{Op, Phase, Picker, MAX};
@@ -268,6 +269,9 @@ impl Menu {
     }
 }
 impl Screen {
+    pub(crate) fn suspend_cross(&mut self, inactive: bool) {
+        self.cross.picker.fx.suspend(inactive);
+    }
     /// Keep a successful launch's choices across the renderer handoff.
     /// No live window, input state or game data jobs belong to this menu.
     pub(crate) fn take_cross(&mut self) -> Menu {

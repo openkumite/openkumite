@@ -608,3 +608,34 @@ fn all_guest_legs_follow_a_ramp_without_changing_contacts() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "needs local T3, BR1, BR2, DOA2, Tag packs and a GPU"]
+fn group_knockouts_survive_native_recovery_until_rematch() -> Result<()> {
+    let root = PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?);
+    let args = ["--player", "t3:0:1", "--opponent", "br1:MIT:1", "--player3", "br2:YUG:1", "--player4", "doa2:kasumi:00", "--stage", "ttt:1", "--ai", "1,2,3,4", "--rounds", "1"].map(String::from);
+    let mut run = Runtime::load(&root, &args, Renderer::headless(320, 180)?, None)?;
+    let mut defeated = [false; MAX];
+    for _ in 0..4200 {
+        run.step_all([Pad::default(); MAX])?;
+        let party = run.party.as_ref().context("missing party")?;
+        for (i, ko) in defeated.iter_mut().enumerate() {
+            let hp = party.health(&run.game, i);
+            ensure!(!*ko || hp == 0, "defeated seat {} regained life", i + 1);
+            *ko = hp == 0;
+        }
+        if run.game.phase == CrossPhase::Over {
+            break;
+        }
+    }
+    assert!(run.game.phase == CrossPhase::Over);
+    assert!(defeated.contains(&true));
+    assert_eq!(run.party.as_ref().context("missing party")?.out, defeated);
+    run.restart();
+    let party = run.party.as_ref().context("missing party")?;
+    assert_eq!(party.out, [false; MAX]);
+    assert_eq!(party.wins, [0; MAX]);
+    assert!((0..MAX).all(|i| party.health(&run.game, i) > 0));
+    Ok(())
+}

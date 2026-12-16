@@ -54,7 +54,10 @@ impl Root {
 
     /// The Game data screen first.
     pub fn data(root: PathBuf, args: Vec<String>) -> Self {
-        let d = Data::new(&root, None, None);
+        let mut d = Data::new(&root, None, None);
+        if args.iter().any(|a| a == "--cross-fight-menu") {
+            d.screen.open_cross(crate::crossover::menu(&root), &Status::default());
+        }
         Self { root, args, now: Now::Data(Box::new(d)) }
     }
 

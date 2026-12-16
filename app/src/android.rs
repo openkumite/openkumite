@@ -233,6 +233,7 @@ impl ApplicationHandler for Root {
             Now::Cross(app, _) => app.suspended(event_loop),
             Now::Data(d) => {
                 d.suspended = true;
+                d.screen.suspend_cross(true);
                 if let Some(pads) = &mut d.screen.gamepads {
                     pads.release_all();
                 }
@@ -318,6 +319,7 @@ impl Data {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.screen.suspend_cross(false);
         if let (Some(w), Some(r)) = (self.window.clone(), self.renderer.as_mut()) {
             if std::mem::take(&mut self.suspended) {
                 let size = w.inner_size();

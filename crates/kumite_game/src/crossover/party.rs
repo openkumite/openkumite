@@ -51,6 +51,7 @@ pub struct Party {
     pub wins: [u32; MAX],
     pub winner: Option<usize>,
     pub out: [bool; MAX],
+    knockout: [u8; MAX],
     pub targets: [usize; MAX],
     pub hits: Vec<(usize, usize, Contact)>,
 }
@@ -66,6 +67,7 @@ impl Party {
             wins: [0; MAX],
             winner: None,
             out: [false; MAX],
+            knockout: [0; MAX],
             targets: [0; MAX],
             hits: vec![],
         };
@@ -111,7 +113,7 @@ impl Party {
         }
     }
     pub fn health(&self, game: &Match, i: usize) -> i32 {
-        if self.out[i] {
+        if self.out[i] || self.knockout[i] != 0 {
             0
         } else {
             self.view(game, i).health.clamp(0, 10000)
@@ -126,6 +128,7 @@ impl Party {
         self.links.clear();
         self.winner = None;
         self.out.fill(false);
+        self.knockout.fill(0);
         self.drivers = Default::default();
         game.wins = [0; 2];
         game.reset_arena();
@@ -196,7 +199,7 @@ impl Party {
             let Some(j) = self.target(game, i) else { continue };
             self.targets[i] = j;
             let auto = ai[i] && phase == Phase::Fight && self.health(game, i) > 0;
-            let assist = self.actor(game, i).set_cpu(auto);
+            let assist = self.actor(game, i).set_cpu(auto, phase == Phase::Fight);
             if assist {
                 let mut brain = std::mem::take(&mut self.drivers[i]);
                 pads[i] = self.together(game, [i, j], |g| brain.pads(g, [true, false])[0]);
@@ -264,11 +267,11 @@ impl Party {
         // Sample every collision before any damage is applied so trades survive.
         let mut pending = vec![];
         for i in 0..self.count() {
-            if self.out[i] || busy[i] {
+            if self.health(game, i) == 0 || busy[i] {
                 continue;
             }
             for (j, &locked) in busy.iter().enumerate().take(self.count()).skip(i + 1) {
-                if locked || self.out[j] || self.rules.side(i) == self.rules.side(j) {
+                if locked || self.health(game, j) == 0 || self.rules.side(i) == self.rules.side(j) {
                     continue;
                 }
                 for h in contacts([self.view(game, i), self.view(game, j)]) {
@@ -392,7 +395,22 @@ impl Party {
                 game.phase_frame = 0;
             }
         }
-        for i in 0..self.count() {
+        // Native controllers can recover into a standing loop when their
+        // own duel has no result sequence. Keep the impact visible briefly,
+        // finishing paired moves first, then retire the actor until reset.
+        for (i, &linked) in busy.iter().enumerate().take(self.count()) {
+            if self.out[i] {
+                continue;
+            }
+            if self.health(game, i) == 0 {
+                if !linked || self.knockout[i] == 0 {
+                    self.knockout[i] += 1;
+                }
+                if self.knockout[i] >= 35 {
+                    self.out[i] = true;
+                    continue;
+                }
+            }
             if let Fighter::Tekken4(g) = self.actor(game, i) {
                 g.crossover_visual_step()
             }

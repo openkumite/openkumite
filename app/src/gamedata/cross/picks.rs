@@ -33,6 +33,7 @@ pub(super) enum Op {
     Exit,
     Filter(usize),
     Setup(usize),
+    Toggle(feedback::Toggle),
 }
 #[derive(Default)]
 pub(super) struct Picker {
@@ -50,6 +51,7 @@ pub(super) struct Picker {
     pub inputs: Vec<(usize, Op)>,
     pub message: Option<(String, Instant)>,
     pub art: art::Art,
+    pub fx: feedback::Feedback,
     pressed: HashMap<Option<u64>, (usize, Op)>,
     repeat: [Option<(Op, Instant)>; MAX],
     history: [HashMap<usize, usize>; MAX],
@@ -57,6 +59,7 @@ pub(super) struct Picker {
 }
 impl Picker {
     pub fn clear_session(&mut self) {
+        self.fx.stop();
         self.art = Default::default();
         self.cells.clear();
         self.inputs.clear();
@@ -393,6 +396,7 @@ impl Menu {
         if self.picker.phase == Phase::Versus && self.count() == 2 {
             rows.push(("ONLINE".into(), Op::Online))
         }
+        rows.extend(self.picker.fx.settings());
         rows.push(("GAME DATA".into(), Op::Exit));
         rows
     }
@@ -406,7 +410,7 @@ impl Menu {
             }
         }
     }
-    fn dispatch(&mut self, cols: usize, per: usize, stage_cols: usize) -> Option<Action> {
+    pub(super) fn dispatch(&mut self, cols: usize, per: usize, stage_cols: usize) -> Option<Action> {
         use Op::*;
         let mut inputs = std::mem::take(&mut self.picker.inputs);
         if inputs.is_empty() {
@@ -428,6 +432,10 @@ impl Menu {
                     return None;
                 }
                 _ => return None,
+            }
+            if let Toggle(t) = op {
+                self.picker.fx.toggle(t, self.picker.root.as_deref());
+                return None;
             }
             self.picker.settings = None;
             match op {
@@ -542,7 +550,7 @@ impl Screen {
         self.drops.clear();
         self.pressed = None;
         let layout = paint::Layout::new(ctx.content_rect(), self.cross.count());
-        if let Some(action) = self.cross.dispatch(layout.cols, layout.per(), layout.stage_cols) {
+        if let Some(action) = self.cross.interact(&layout) {
             self.select_cross(action, status)
         }
         if self.visual_cross() {
@@ -628,6 +636,20 @@ mod tests {
         assert_eq!(returned.args(None), args);
     }
     #[test]
+    fn launch_plays_once_and_does_not_carry_inputs_into_the_fight() {
+        let mut m = menu();
+        let layout = paint::Layout::new(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.)), 2);
+        m.picker.phase = Phase::Versus;
+        m.picker.inputs.push((1, Op::Confirm));
+        assert_eq!(m.interact(&layout), None);
+        assert!(m.picker.fx.launching.is_some());
+        m.picker.inputs.push((0, Op::Back));
+        m.picker.fx.launching = Some(Instant::now() - std::time::Duration::from_secs(1));
+        assert_eq!(m.interact(&layout), Some(Action::Start));
+        assert!(m.picker.inputs.is_empty());
+        assert_eq!(m.interact(&layout), None);
+    }
+    #[test]
     fn four_to_two_drops_inactive_seats_and_keeps_the_room_pair_only() {
         use Op::*;
         let mut m = menu();
@@ -682,6 +704,7 @@ mod tests {
             ("small", 390, 844, 4, ""),
             ("wide", 844, 390, 4, ""),
             ("triple", 1280, 720, 3, ""),
+            ("settings", 1440, 900, 4, ""),
             ("review", 1440, 900, 4, "vf4:NOH"),
             ("shrine", 1440, 900, 4, "vf4:NOH"),
             ("rig", 1280, 720, 4, "doa2:stage44"),
@@ -697,6 +720,7 @@ mod tests {
             m.picker.phase = Phase::Fighters;
             m.set_count(n);
             m.picker.pads.fill(true);
+            m.picker.settings = (name == "settings").then_some(5);
             if !stage.is_empty() {
                 m.picker.phase = if name == "review" { Phase::Versus } else { Phase::Arena };
                 m.stage = m.stages.iter().position(|s| s.1 == stage).unwrap()
