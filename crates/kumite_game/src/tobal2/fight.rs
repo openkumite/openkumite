@@ -14,7 +14,29 @@ use std::{collections::BTreeMap, path::Path};
 
 pub const HEALTH: i32 = 100;
 pub const EDGE: f32 = 6144.;
-pub use ok_tobal2_converter::roster::STARTERS;
+use ok_tobal2_converter::geometry::{Dimensions, Geometry};
+pub use ok_tobal2_converter::roster::{Character, CATALOG_FILE, PLAYABLE, QUEST_START, STARTERS};
+pub fn catalog(root: &Path) -> Result<Vec<Character>> {
+    let path = root.join(CATALOG_FILE);
+    if !kumite_fs::exists(&path) {
+        return Ok(STARTERS.iter().map(|s| Character { name: s.name.to_owned(), models: s.models, bank: s.bank }).collect());
+    }
+    ok_tobal2_converter::roster::parse(&kumite_fs::read(&path)?)
+}
+struct Contacts {
+    dimensions: Dimensions,
+    points: Vec<(usize, Vec3)>,
+}
+impl Contacts {
+    fn read(root: &Path, model: usize) -> Result<Self> {
+        let data = kumite_fs::read(&root.join(format!("parts/{model:04}_000.bin")))?;
+        let (dimensions, mesh) = Geometry::fighter(&data).context("Invalid battle model")?;
+        ensure!(mesh.vertices.iter().all(|v| v.bone < 65), "Invalid joint");
+        let points = mesh.vertices.into_iter().map(|v| (v.bone, Vec3::from_array(v.position.map(|n| n as f32)))).collect();
+        Ok(Self { dimensions, points })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pick {
     pub slot: usize,
@@ -23,12 +45,6 @@ pub struct Pick {
 impl Pick {
     pub const fn first(slot: usize) -> Self {
         Self { slot, alternate: false }
-    }
-    pub fn model(self) -> usize {
-        STARTERS[self.slot].models[usize::from(self.alternate)]
-    }
-    pub fn name(self) -> &'static str {
-        STARTERS[self.slot].name
     }
 }
 pub const DEFAULT_MATCH: [Pick; 2] = [Pick::first(0), Pick::first(1)];
@@ -71,20 +87,21 @@ struct Motion {
     height: u8,
 }
 impl Motion {
-    fn read(bank: &Moves<'_>, id: u16) -> Result<Self> {
+    fn read(bank: &Moves<'_>, id: u16, skeleton: Option<&Dimensions>) -> Result<Self> {
         let play = bank.select(id)?;
         ensure!(play.frames() > 0, "Empty Tobal 2 motion");
         let mut frames = Vec::with_capacity(play.frames() as usize);
         let mut buf = [0; MAX_CHANNELS];
         for n in 1..=play.frames() {
             let frame = play.frame(n, &mut buf)?;
-            ensure!(frame.pose.positions.len() == 6 && frame.pose.angles.len() >= 14, "Unsupported pose {id:#x}");
+            ensure!(matches!(frame.pose.positions.len(), 1 | 6) && frame.pose.angles.len() >= 14, "Unsupported pose {id:#x}");
             let v = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
-            frames.push(Pose {
-                points: std::array::from_fn(|i| v(frame.pose.positions[i])),
-                angles: std::array::from_fn(|i| v(frame.pose.angles[i]) * (std::f32::consts::TAU / 4096.)),
-                phase: frame.phase,
-            });
+            let points = if frame.pose.positions.len() == 1 {
+                super::rig::chain_targets(v(frame.pose.positions[0]), frame.pose.angles, skeleton.context("missing skeleton for joint rotations")?)
+            } else {
+                std::array::from_fn(|i| v(frame.pose.positions[i]))
+            };
+            frames.push(Pose { points, angles: std::array::from_fn(|i| v(frame.pose.angles[i]) * (std::f32::consts::TAU / 4096.)), phase: frame.phase });
         }
         let (height, damage) = match play.action().script {
             [4, h, d, ..] => (*h, i32::from(*d)),
@@ -100,7 +117,7 @@ struct Library {
     idle: u16,
 }
 impl Library {
-    fn load(root: &Path, id: u16, tables: &[u8]) -> Result<Self> {
+    fn load(root: &Path, id: u16, tables: &[u8], skeleton: Option<&Dimensions>) -> Result<Self> {
         let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
         let (commands, dir, tracks) = (part(id, 0)?, part(id, 1)?, part(id, 2)?);
         let attacks = Attacks::read(&commands)?;
@@ -118,12 +135,14 @@ impl Library {
         let mut clips = BTreeMap::new();
         let (shared_dir, shared_tracks) = (part(4, 1)?, part(4, 2)?);
         let shared = Moves::read(&shared_dir, &shared_tracks, tables)?;
+        let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
+        let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
         while let Some(key) = pending.pop() {
             if clips.contains_key(&key) {
                 continue;
             }
-            let source = if bank.ids().contains(&key) { &bank } else { &shared };
-            let clip = Motion::read(source, key).with_context(|| format!("bank {id} action {key:#x}"))?;
+            let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(&shared) };
+            let clip = Motion::read(source, key, skeleton).with_context(|| format!("bank {id} action {key:#x}"))?;
             for slot in 0..3 {
                 if let Some(next) = clip.links.target(slot).filter(|k| bank.ids().contains(k)) {
                     let p = bank.select(next)?;
@@ -135,7 +154,7 @@ impl Library {
             clips.insert(key, clip);
         }
         for key in [4, 6, 7, 8, 9, 11, 12, 58, 61] {
-            clips.insert(key, Motion::read(&shared, key)?);
+            clips.insert(key, Motion::read(&shared, key, skeleton)?);
         }
         Ok(Self { idle, attacks: rows, clips })
     }
@@ -153,6 +172,9 @@ pub enum State {
 pub struct Fighter {
     pub pos: Vec2,
     pub pick: Pick,
+    pub model: usize,
+    pub name: String,
+    contacts: Option<Contacts>,
     pub face: Vec2,
     pub pose: Pose,
     pub hp: i32,
@@ -175,6 +197,9 @@ impl Fighter {
         pose.center();
         Self {
             pos: START[i],
+            model: 0,
+            name: String::new(),
+            contacts: None,
             pick,
             face: -START[i].normalize(),
             pose,
@@ -208,8 +233,19 @@ impl Fighter {
         self.connected = false;
         self.queued = None;
     }
+    fn radius(&self) -> f32 {
+        if self.contacts.is_none() {
+            return 395.;
+        }
+        // Base spacing on the neutral root so attacks and crouches never
+        // change separation mid-move. Low creatures can get closer.
+        (self.library.clips[&self.library.idle].frames[0].points[0].y * 0.39).clamp(240., 395.)
+    }
+    fn scale(&self) -> f32 {
+        SCALE.get(self.pick.slot).copied().unwrap_or(1.)
+    }
     pub fn target(&self, n: usize) -> Vec3 {
-        let p = self.pose.points[n] * SCALE[self.pick.slot];
+        let p = self.pose.points[n] * self.scale();
         let v = self.pos + self.face.perp() * p.x - self.face * p.z;
         Vec3::new(v.x, p.y, v.y)
     }
@@ -312,8 +348,12 @@ impl Fighter {
         let root = enemy.target(0);
         let neck = enemy.target(3);
         let capsules = [(root, neck + Vec3::Y * 260., 345.), (enemy.target(1), root, 270.), (enemy.target(2), root, 270.)];
-        for index in [4, 5, 1, 2] {
-            let tip = self.target(index);
+        // Some Quest attacks use a snout, wing or mechanical implement.
+        // Query the posed surface only on active frames. Use the same
+        // transforms as the renderer, including the current orientation.
+        let joints = self.contacts.as_ref().map(|h| super::rig::solve(self, &h.dimensions));
+        let surface = self.contacts.iter().zip(joints.iter()).flat_map(|(h, j)| h.points.iter().map(move |&(bone, local)| j[bone].transform_point3(local)));
+        for tip in [4, 5, 1, 2].map(|index| self.target(index)).into_iter().chain(surface) {
             let horizontal = Vec2::new(tip.x, tip.z) - self.pos;
             if horizontal.dot(self.face) < 290. {
                 continue;
@@ -346,12 +386,19 @@ impl Fight {
         Self::matchup(root, DEFAULT_MATCH)
     }
     pub fn matchup(root: &Path, picks: [Pick; 2]) -> Result<Self> {
+        let entries = catalog(root)?;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
         let fighter = |i: usize| -> Result<Fighter> {
             let pick = picks[i];
-            let entry = STARTERS.get(pick.slot).context("Invalid fighter slot")?;
-            let library = Library::load(root, entry.bank, &tables).with_context(|| entry.name)?;
-            Ok(Fighter::new(library, i, pick))
+            let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
+            let model = entry.models[usize::from(pick.alternate)];
+            let contacts = if pick.slot >= QUEST_START { Some(Contacts::read(root, model)?) } else { None };
+            let library = Library::load(root, entry.bank, &tables, contacts.as_ref().map(|h| &h.dimensions)).with_context(|| entry.name.clone())?;
+            let mut f = Fighter::new(library, i, pick);
+            f.name = entry.name.clone();
+            f.model = model;
+            f.contacts = contacts;
+            Ok(f)
         };
         Ok(Self::new([fighter(0)?, fighter(1)?]))
     }
@@ -387,7 +434,7 @@ impl Fight {
         } else if b.state == State::Strike && b.frame < 16 && roll < 39 {
             pad.buttons = 8;
             pad.down = b.library.clips[&b.id].height == 2;
-        } else if gap > 1120. * SCALE[a.pick.slot].min(1.) {
+        } else if gap > if a.contacts.is_some() { a.radius() + b.radius() + 64. } else { 1120. * a.scale().min(1.) } {
             toward(&mut pad);
         } else if self.ticks.is_multiple_of(6) {
             pad.buttons = match roll {
@@ -424,7 +471,7 @@ impl Fight {
         }
         let d = self.players[1].pos - self.players[0].pos;
         let normal = d.try_normalize().unwrap_or(Vec2::X);
-        let push = (790. - d.length()).max(0.) * 0.5;
+        let push = (self.players[0].radius() + self.players[1].radius() - d.length()).max(0.) * 0.5;
         self.players[0].pos -= normal * push;
         self.players[1].pos += normal * push;
         let contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
@@ -604,15 +651,15 @@ mod roster_tests {
     use super::*;
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
-    fn each_starter_can_finish_a_cpu_match_on_either_side() -> Result<()> {
+    fn every_installed_fighter_can_land_hits_from_either_side() -> Result<()> {
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
-        for (slot, entry) in STARTERS.iter().enumerate() {
+        for (slot, entry) in catalog(root)?.iter().enumerate() {
             for side in 0..2 {
                 let mut picks = [Pick::default(); 2];
                 picks[side] = Pick::first(slot);
                 let mut f = Fight::matchup(root, picks)?;
-                assert_eq!(f.players[side].pick.name(), entry.name);
+                assert_eq!(f.players[side].name, entry.name);
                 for _ in 0..3600 {
                     let mut input = [Pad::default(); 2];
                     input[side] = f.cpu(side);
@@ -621,7 +668,9 @@ mod roster_tests {
                         break;
                     }
                 }
-                assert_eq!(f.winner, Some(side), "{} side {side}", entry.name);
+                if slot < STARTERS.len() {
+                    assert_eq!(f.winner, Some(side), "{} side {side}", entry.name);
+                }
                 assert!(f.hits[side] > 0 && f.ended != 0, "{} side {side}", entry.name);
             }
         }
