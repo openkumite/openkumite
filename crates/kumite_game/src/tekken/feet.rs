@@ -275,3 +275,112 @@ mod tests {
         assert!(cache.surface(&replacement).grid.is_none());
     }
 }
+
+/// Drawn skin can extend beyond the joints used for deterministic wall pushes.
+/// Resolve the remaining visual overlap on the displayed pose, including replays.
+/// The body cache excludes unweighted scenery, cosmetic chains and hidden attachment nodes.
+#[derive(Clone, Default)]
+pub(crate) struct Contacts(OnceLock<Vec<(usize, bool)>>);
+
+impl Contacts {
+    fn vertices(&self, ch: &Character) -> &[(usize, bool)] {
+        self.0.get_or_init(|| {
+            let parts: Vec<_> = ch
+                .joints
+                .iter()
+                .map(|&j| {
+                    let name = ch.nodes[j].name.split('.').next()?;
+                    super::BONE_SLOTS.iter().position(|&slot| slot == name).filter(|&k| k != 0).map(|k| k <= 11)
+                })
+                .collect();
+            ch.vertices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| {
+                    let (&joint, _) = v.joints.iter().zip(v.weights).find(|&(_, w)| w > 0.5)?;
+                    Some((i, (*parts.get(joint as usize)?)?))
+                })
+                .collect()
+        })
+    }
+}
+
+fn wall_clearance(points: &[Vec3], root: glam::Vec2, walls: &[[f32; 6]]) -> glam::Vec2 {
+    use glam::Vec2;
+    let mut shift = Vec2::ZERO;
+    // Resolve adjoining faces in turn. Only the front of a finite segment is solid.
+    for _ in 0..3 {
+        let prior = shift;
+        for &[x, z, bx, bz, nx, nz] in walls {
+            let (a, ab, n) = (Vec2::new(x, z), Vec2::new(bx - x, bz - z), Vec2::new(nx, nz));
+            let len = ab.length_squared();
+            if len < 1e-9 || !(0.0..=2.5).contains(&(root - a).dot(n)) {
+                continue;
+            }
+            let mut depth = 0.0f32;
+            for p in points {
+                let q = Vec2::new(p.x, p.z) + shift - a;
+                if (0.0..=len).contains(&q.dot(ab)) {
+                    depth = depth.max(-q.dot(n));
+                }
+            }
+            shift += n * depth;
+        }
+        if (shift - prior).length_squared() < 1e-10 {
+            break;
+        }
+    }
+    shift.clamp_length_max(0.25)
+}
+
+pub(crate) fn clear_skin(body: &Body, pose: &[Mat4], place: Mat4, surface: Surface<'_>, floor: f32, root: Vec3, walls: &[[f32; 6]]) -> Mat4 {
+    use glam::Vec2;
+    let ch = &body.character;
+    let centre = Vec2::new(root.x, root.z);
+    let at_wall = walls.iter().any(|&[x, z, bx, bz, nx, nz]| {
+        let (q, ab) = (centre - Vec2::new(x, z), Vec2::new(bx - x, bz - z));
+        q.dot(Vec2::new(nx, nz)) >= 0.0 && (q - ab * (q.dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0)).length_squared() < 2.5 * 2.5
+    });
+    // Skip skinning in ordinary upright play away from walls.
+    if !at_wall && [body.chest, body.torso].iter().all(|&n| (place * pose[n]).w_axis.y > floor + 0.85) {
+        return place;
+    }
+    let skin = ch.skin_matrices(pose, place);
+    let vertices = body.contacts.vertices(ch);
+    let points: Vec<Vec3> = vertices
+        .iter()
+        .map(|&(i, _)| {
+            let v = &ch.vertices[i];
+            v.joints.iter().zip(v.weights).filter(|&(_, w)| w > 0.0).filter_map(|(&j, w)| skin.get(j as usize).map(|m| m.transform_point3(v.pos.into()) * w)).sum()
+        })
+        .collect();
+    let shift = if at_wall { wall_clearance(&points, centre, walls) } else { Vec2::ZERO };
+    let mut lift = 0.0f32;
+    for (&p, &(_, upper)) in points.iter().zip(vertices) {
+        // The leg solver already handles the soles and step height. Protect the
+        // head, trunk and arms during falls without lifting for overhead scenery.
+        if upper && p.y < floor + STEP {
+            let p = p + Vec3::new(shift.x, 0.0, shift.y);
+            let faces = surface.grid.map_or(surface.faces, |g| g.faces(p));
+            if let Some(y) = kumite_assets::ground_at(faces, p.x, p.z, floor + STEP) {
+                lift = lift.max(y - p.y);
+            }
+        }
+    }
+    Mat4::from_translation(Vec3::new(shift.x, lift.min(0.25), shift.y)) * place
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    use glam::Vec2;
+
+    #[test]
+    fn skin_stays_on_the_free_side_of_both_corner_faces() {
+        let walls = [[0., 0., 0., 2., 1., 0.], [0., 0., 2., 0., 0., 1.]];
+        let points = [Vec3::new(-0.036, 0., 0.1), Vec3::new(0.2, 0., -0.027)];
+        assert_eq!(wall_clearance(&points, Vec2::ONE, &walls), Vec2::new(0.036, 0.027));
+        assert_eq!(wall_clearance(&points, -Vec2::ONE, &walls), Vec2::ZERO);
+        assert_eq!(wall_clearance(&[Vec3::new(-0.05, 0., 2.1)], Vec2::ONE, &walls), Vec2::ZERO);
+    }
+}
