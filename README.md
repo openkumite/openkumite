@@ -716,7 +716,7 @@ anything that comes from outside: the game must never crash on bad files or netw
 ### Working on a game family
 
 [Tobal 2](docs/tobal2.md) is in development. Its native Rust motion sampler
-has been checked against the PS1 disc. Chuji and Epon in one arena are
+and action timing have been checked against the PS1 disc. Chuji and Epon in one arena are
 the first playable target. There is no launcher entry yet.
 
 Start with [`Game::family`](crates/kumite_catalog/src/lib.rs) to see which titles share a front end.

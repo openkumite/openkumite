@@ -1,8 +1,8 @@
 # Tobal 2 native port
 
 The first playable target is Chuji and Epon in one arena on desktop, browser
-and Android. The engine currently evaluates motion channels from a converted
-disc. There is no playable launcher entry yet.
+and Android. The engine currently evaluates motion channels and action phases from a
+converted disc. There is no playable launcher entry yet.
 
 ## Motion playback
 
@@ -22,17 +22,39 @@ sampling and sequential playback have the same result.
 The active component count comes from the layout flags. Temporary storage
 allows 73 components. The final partial byte of a descriptor is padding.
 
+## One clock for action and pose
+
+The [action player](../crates/kumite_game/src/tobal2/action.rs) opens the
+second and third blocks of the same bank along with the exported shared
+tables. It selects a clip by the disc action ID. Frame 1 samples motion
+tick 0. Sampling another valid frame requires no warm-up. The positions,
+angles and auxiliary values borrow the caller's buffer.
+
+The three phase markers bound startup, active and recovery periods.
+The frame at a boundary belongs to the next period. A marker of 255 keeps
+its sentinel value, while finite values are capped at the frame count.
+An all-zero record has no phases. Empty intervals are allowed. The phase
+alone cannot establish a hit. The attack script, fighter state and
+collision volumes still matter.
+
+The archive test compares flags, frame count, starting phase, effective
+markers, the associated two-byte table entry and script offsets for all
+11,928 actions against the disc loader. A second digest covers phase
+transitions over all 23,223 frames of the two initial banks. It uses the
+original routine with no interrupting state changes. Hit stop, cancels,
+move selection, damage and full fights remain unverified.
+
 ## Reproduce the checks
 
-Use your own SLPM-86033 disc. An existing archive export with unpacked
-`parts/` works, including one created before clip counts appeared in the
-manifest. To make a new export, run the following in the converter repository.
+Use your own SLPM-86033 disc. An existing archive export with unpacked `parts/` works for
+motion tests. The action test needs the shared `parts/actions.bin` table
+from converter PR #4 or later. To make a new export, run the following in the converter repository.
 
 ```sh
 cargo run --locked --release -- /path/to/disc.cue /path/to/export --archive-only
 ```
 
-Run the two local checks and the synthetic unit tests from OpenKumite.
+Run the local reference checks and the synthetic unit tests from OpenKumite.
 
 ```sh
 OK_TOBAL2_EXPORT=/path/to/export cargo test --locked --release -p kumite_game --lib tobal2 -- --include-ignored
@@ -51,6 +73,6 @@ Only digests and counts are stored in this repository.
 | All 262 banks, including three empty records | 11,928 | 834,609 | 55,197,482 |
 
 These checks end before the skeleton transforms. The next comparisons need
-to cover joint placement, movement from controller inputs, attack startup
-and recovery, contact frames and damage. The first two fighters and arena
-must be checked in the native hosts before expanding the roster.
+to cover joint placement, movement from controller inputs, contacts and
+damage. We will check the first two fighters and arena in each host
+before expanding the roster.
