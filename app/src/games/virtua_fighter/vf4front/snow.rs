@@ -142,7 +142,7 @@ impl Powder {
         let mut out = self.vertices.iter_mut();
         for &(start, p, base) in &self.active {
             let age = frame.wrapping_sub(start) as usize;
-            for (dest, v) in out.by_ref().zip(&self.frames[base + age]) {
+            for (v, dest) in self.frames[base + age].iter().zip(out.by_ref()) {
                 *dest = *v;
                 dest.pos = (p + Vec3::from(v.pos) * if base == 0 { 0.70 } else { 1. }).to_array();
             }
@@ -331,6 +331,17 @@ mod tests {
         assert_eq!(snow.flakes.len(), 1100);
         snow.update(&renderer, scene.camera.eye);
         assert!(!snow.cover.dirty);
+        // Two different simultaneous sprays must stay on triangle boundaries.
+        let powder = snow.powder.as_mut().context("powder")?;
+        powder.active = vec![(snow.frame, Vec3::Y * 4., 0), (snow.frame, Vec3::Y * 4., 32)];
+        powder.update(&renderer, snow.frame);
+        let end = powder.frames[0].len() + powder.frames[32].len();
+        assert!(powder.vertices[..end].iter().all(|v| v.pos[1] > 3.));
+        assert!(powder.vertices[end..].iter().all(|v| v.pos == [0.; 3]));
+        for _ in 0..32 {
+            snow.advance();
+        }
+        assert_eq!(snow.meshes().count(), 2);
         assert!(Snow::load(&renderer, &assets, "ARE", 0.)?.is_none());
         Ok(())
     }
