@@ -83,27 +83,38 @@ impl Feet {
             }
             let gap = p.y - y;
             let clearance = if resting { 0.115 } else { 0.022 };
-            // Fade the correction out as the foot leaves the ground.
-            let weight = 1. - ((gap - clearance) / 0.045).clamp(0., 1.);
-            (weight > 0.).then_some(((0.002 - gap) * weight).clamp(-0.16, 0.24))
+            // A downhill step increases the distance to the terrain even
+            // when the animation is still planted. Only fade on actual lift.
+            let animated = gap.min(p.y - floor);
+            let weight = 1. - ((animated - clearance) / 0.045).clamp(0., 1.);
+            (weight > 0.).then_some((((0.002 - gap) * weight).clamp(-0.32, 0.32), y, weight))
         });
-        let base = targets.into_iter().flatten().reduce(f32::min).unwrap_or(0.);
+        let base = targets.into_iter().flatten().map(|v| v.0).reduce(f32::min).unwrap_or(0.);
         for matrix in pose.iter_mut() {
             matrix.w_axis.y += base;
         }
         for (leg, target) in self.0.iter().zip(targets) {
-            if let Some(dy) = target
+            if let Some((dy, height, weight)) = target
                 && (dy - base).abs() > 0.0001
             {
                 // A shoe may span both ankle and shin helpers. Re-evaluate
                 // its skinned low point after bending the knee.
                 let Some(start) = leg.sole(model, pose) else { continue };
-                let goal = start.y + dy - base;
+                let mut goal = start.y + dy - base;
                 let mut lift = dy - base;
-                for _ in 0..3 {
+                let mut support = height;
+                for _ in 0..4 {
                     leg.lift(pose, lift, forward);
                     let Some(actual) = leg.sole(model, pose) else { break };
-                    lift = goal - actual.y;
+                    // The new lowest vertex may be on the other side of a seam.
+                    // Keep the higher support under the shoe to avoid alternating
+                    // between heel and toe on successive iterations.
+                    let y = sample(Vec3::new(actual.x, floor, actual.z)).filter(|y| (y - floor).abs() <= 0.4).unwrap_or(height);
+                    if y > support {
+                        goal += (y - support) * weight;
+                        support = y;
+                    }
+                    lift = (goal - actual.y).clamp(-0.12, 0.12);
                     if lift.abs() < 0.001 {
                         break;
                     }
@@ -182,6 +193,15 @@ mod tests {
                 let body = model::read(data, &texture::textures(data)?)?;
                 let rig = Feet::new(&body);
                 count += 1;
+                if i == 0 && n == 0 {
+                    // Reproduce the downhill side of stage 214. A shoe can be
+                    // 121 mm above its local contact while still planted.
+                    let mut pose = style.idle.sample(12).matrices(&body, Mat4::from_translation(Vec3::Y * (0.071 + style.rest_lift)))?;
+                    rig.plant(&body, &mut pose, 0.071, Vec3::Z, true, |_| Some(-0.05));
+                    for sole in rig.soles(&body, &pose) {
+                        assert!((sole.unwrap().y + 0.05).abs() < 0.004);
+                    }
+                }
                 for (motion, clip) in [&style.idle, &style.guard, &style.forward, &style.strikes[2].clip].into_iter().enumerate() {
                     for tick in (0..clip.ticks.min(96)).step_by(3) {
                         let frame = clip.sample(tick);
