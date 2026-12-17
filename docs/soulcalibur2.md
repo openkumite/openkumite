@@ -29,6 +29,12 @@ The stage preview and fight use the shared renderer’s PS2 color mode where sup
 
 The renderer shades each visible pixel using the animated normals, the arena lights and the camera direction. A fighter crossing a painted pool of light picks up the local brightness from five samples of the floor mesh. Missing light records use a neutral fallback. Gloss maps retain their colors at a distance even on matte areas.
 
+The skeletal reader applies the original rest orientation to facial joints before posing the head. This keeps the eyelids, cheeks and jaw aligned with the eyes and mouth. The port still lacks the full PS2 facial animation and pre-fight cinematics.
+
+Costume rendering uses the original texture binding to distinguish gloss from coverage. This keeps low-gloss clothing and armor solid while preserving gaps between hair strands and around decals. When multiple images share the same graphics memory addresses, the page and local image number distinguish them. Extended material commands set the highlight strength and width. Skin uses softer highlights and a warmer transition into shadow. The engine estimates which materials are skin from their light coefficients because the commands do not name them.
+
+The short pleated skirts on Sophitia and Cassandra start flat in the model data. Their panels now hang from the waist and lift over a moving thigh. The drape is an approximation and can still clip in extreme poses.
+
 Each frame the GPU projects the posed bodies and weapons along the main light. It keeps the highest and lowest surfaces along each ray. This allows shadows to land on the actual steps and platforms, darkens contact at the feet and lets a weapon cast a shadow on its owner or the opponent. Transparent areas of cutouts let light through. This pass is opt-in for games that animate their meshes in world space.
 
 Eurydice Shrine also uses a softened planar reflection on the two marble tile materials. This is a visual enhancement. The reflection plane, shading, distant haze and lamp selection are estimates. Other arenas keep their baked surfaces and use the same new light and shadow pass.
@@ -65,7 +71,7 @@ For the private tests set `OK_SC2` to an exported pack and `OK_SC2_DISC` to the 
 
 ```sh
 cargo test --release -p kumite_game --lib soulcalibur2 -- --ignored --nocapture
-cargo test --release -p openkumite --lib soulcalibur2_disc_to_playable_session -- --ignored --nocapture
+cargo test --release -p openkumite --lib soulcalibur2 -- --ignored --nocapture
 ```
 
 The ordinary launch tests use synthetic pack inventories and require no disc.
