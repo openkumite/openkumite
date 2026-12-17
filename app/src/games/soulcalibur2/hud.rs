@@ -208,6 +208,40 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
     let label = |x, y, sz, m: &str, col| text(&p, at(x, y), sz * s, m, col);
     let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
     if let Some(fight) = &game.fight {
+        if let Some(cut) = game.cut {
+            use super::Shot;
+            let progress = cut.tick as f32 / cut.duration(fight) as f32;
+            let title = match cut.shot {
+                Shot::Arena if game.mode == Mode::Arcade && game.series.cleared == 6 => "DESTINED BATTLE",
+                Shot::Arena if game.mode == Mode::Arcade && game.series.cleared == 7 => "FINAL BATTLE",
+                Shot::Arena => game.mode.label(),
+                Shot::Entrance(i) => &game.names[game.picks[i]],
+                Shot::Victory(i) => &format!("{}    WINS", game.names[game.picks[i]]),
+            };
+            p.rect_filled(rect(640., 665., 1280., 110.), 0., C::from_black_alpha(146));
+            label(640., 659., 40., title, GOLD);
+            let hold = cut.holding(fight);
+            if let Shot::Victory(i) = cut.shot {
+                let score = match game.mode {
+                    Mode::TimeAttack => clock(game.series.elapsed),
+                    Mode::Survival => format!("{}  WINS", game.series.cleared),
+                    Mode::Team | Mode::VersusTeam => format!("TEAM {} WINS", i + 1),
+                    _ => String::new(),
+                };
+                label(170., 654., 22., &score, C::WHITE);
+                if game.new_record {
+                    label(170., 684., 18., "NEW RECORD", GOLD);
+                }
+            }
+            label(1115., 674., 18., if hold { "START   CONTINUE" } else { "START   SKIP" }, C::WHITE);
+            let edge = if matches!(cut.shot, Shot::Victory(_)) { progress } else { progress.min(1. - progress) };
+            let fade = (1. - (edge * 16.).clamp(0., 1.)) * 150.;
+            p.rect_filled(screen, 0., C::from_black_alpha(fade as u8));
+            if game.paused {
+                label(640., 340., 56., "PAUSE", GOLD);
+            }
+            return Ok(());
+        }
         if fight.training {
             practice(&p, screen, fight, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
         } else {
@@ -301,25 +335,43 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 && let Some((time, _)) = game.records.time_attack.get(game.picks[0])
                 && *time != u32::MAX
             {
-                label(640., 105., 19., &format!("BEST    {}", clock(*time)), C::WHITE);
+                label(1030., 367., 23., &format!("BEST    {}", clock(*time)), GOLD);
             }
-            for (i, name) in game.names.iter().enumerate() {
-                let x = 255. + (i % 6) as f32 * 154.;
-                let y = 190. + (i / 6) as f32 * 116.;
-                let frame = rect(x, y, 148., 111.);
+            for (cell, &i) in super::roster::GRID.iter().enumerate() {
+                let x = 470.5 + (cell % 4) as f32 * 113.;
+                let y = 136. + (cell / 4) as f32 * 81.;
+                let frame = rect(x, y, 108., 78.);
                 p.rect_filled(frame, 2., EDGE);
                 p.rect_filled(frame.shrink(2. * s), 1., INK);
+                if !super::roster::available(i, game.unlock_all) {
+                    label(x, y, 26., "?", EDGE);
+                    continue;
+                }
                 let (img, crop) = game.art.face(&game.root, ctx, i)?;
                 p.image(img, frame.shrink(3. * s), crop, C::WHITE);
-                p.rect_filled(rect(x, y + 40., 144., 26.), 1., C::from_black_alpha(210));
-                label(x, y + 40., 16., name, C::WHITE);
                 for (seat, &color) in TEAM.iter().enumerate() {
                     if game.picks[seat] == i && (seat == 0 || !game.mode.single()) {
-                        let dx = if seat == 0 { -48. } else { 48. };
+                        let dx = if seat == 0 { -35. } else { 35. };
                         p.rect_stroke(frame.shrink(seat as f32 * 4. * s), 1., egui::Stroke::new(4. * s, color), egui::StrokeKind::Inside);
-                        label(x + dx, y - 34., 20., if seat == 0 { "1P" } else { "2P" }, color);
+                        p.rect_filled(rect(x + dx, y - 24., 32., 22.), 1., INK);
+                        label(x + dx, y - 24., 17., if seat == 0 { "1P" } else { "2P" }, color);
                     }
                 }
+            }
+            for (i, &slot) in game.picks.iter().enumerate() {
+                let x = if i == 0 { 232. } else { 1048. };
+                if i == 1 && game.mode.single() {
+                    label(x, 318., 32., game.mode.label(), GOLD);
+                    continue;
+                }
+                let (img, crop) = game.art.face(&game.root, ctx, slot)?;
+                let panel = rect(x, 304., 284., 214.);
+                p.rect_filled(panel.expand(3. * s), 2., TEAM[i]);
+                p.rect_filled(panel, 2., INK);
+                p.image(img, panel, crop, C::WHITE);
+                label(x, 449., 30., &game.names[slot], GOLD);
+                let status = if game.ready[i] { "READY".to_owned() } else { format!("COSTUME   {}", game.outfits[i] + 1) };
+                label(x, 486., 19., &status, C::WHITE);
             }
             if game.mode.team() {
                 let both = game.mode.versus();
@@ -347,19 +399,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 }
                 label(640., 697., 17., "Start   Add fighter       ·       Back   Undo       ·       First attack   Change costume", C::WHITE);
             } else {
-                for (i, &slot) in game.picks.iter().enumerate() {
-                    if i == 1 && game.mode.single() {
-                        continue;
-                    }
-                    let x = if game.mode.single() {
-                        640.
-                    } else if i == 0 {
-                        341.
-                    } else {
-                        939.
-                    };
-                    label(x, 632., 27., &format!("{}   ·   {}   {}", game.names[slot], game.outfits[i] + 1, if game.ready[i] { "READY" } else { "" }), TEAM[i]);
-                }
+                label(640., 629., 25., game.mode.label(), GOLD);
                 label(640., 681., 19., "Square / first attack   Change costume      ·      Start   Confirm", C::WHITE);
             }
         }
