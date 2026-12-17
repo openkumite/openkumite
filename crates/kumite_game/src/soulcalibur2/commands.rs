@@ -80,7 +80,7 @@ impl Input {
         }
         let motion = if let Some(special) = self.special.take().filter(|_| dir != 5 && self.arc_age <= 5) {
             special
-        } else if low && dir <= 3 {
+        } else if low && (dir <= 3 || (buttons & 7).count_ones() >= 2) {
             Motion::Crouching
         } else if low && dir == 5 {
             Motion::Rising
@@ -301,6 +301,39 @@ mod tests {
         }
     }
     #[test]
+    fn a_crouching_chord_can_change_direction() {
+        for (up, right) in [(false, false), (true, false), (false, true)] {
+            let mut input = Input::default();
+            input.read(Pad { down: true, buttons: GUARD, ..Default::default() }, 1.);
+            let key = input.read(Pad { buttons: 3, up, right, ..Default::default() }, 1.).unwrap();
+            assert_eq!(key.motion, Motion::Crouching);
+        }
+    }
+    fn play_command(key: Key, facing: f32) -> Option<Key> {
+        let dir = key.direction;
+        let mut pad = Pad { buttons: key.buttons, down: dir <= 3, up: dir >= 7, left: matches!(dir, 1 | 4 | 7), right: matches!(dir, 3 | 6 | 9), ..Default::default() };
+        if facing < 0. {
+            std::mem::swap(&mut pad.left, &mut pad.right);
+        }
+        let mut input = Input::default();
+        match key.motion {
+            Motion::Standing => {}
+            Motion::Running => {
+                input.read(Pad { buttons: 0, ..pad }, facing);
+                input.read(Pad::default(), facing);
+            }
+            Motion::Crouching | Motion::Rising => {
+                input.read(Pad { down: true, buttons: GUARD, ..Default::default() }, facing);
+            }
+            Motion::QuarterForward | Motion::QuarterBack => {
+                input.read(Pad { down: true, ..Default::default() }, facing);
+                input.read(Pad { down: true, buttons: 0, ..pad }, facing);
+            }
+        }
+        input.read(pad, facing)
+    }
+
+    #[test]
     fn truncated_or_ambiguous_programs_do_not_choose_an_attack() {
         assert!(Scripts::new(&[0; 96], &[]).bindings().is_err());
         let call = [0x8b, 0, 23, 0x25, 7, 1, 8];
@@ -346,6 +379,11 @@ mod tests {
             let index = style.commands.resolve(Key { buttons: 1, direction, motion: Motion::Running }).context("missing run")?;
             assert_eq!(style.strikes[index].row, row);
         }
+        // Double-tap then press a chord, sampled from US Practice.
+        for (direction, buttons, row) in [(6, 3, 310), (4, 3, 418), (8, 6, 344), (2, 6, 343), (9, 3, 310)] {
+            let index = style.commands.resolve(Key { buttons, direction, motion: Motion::Running }).context("missing 8-way run chord")?;
+            assert_eq!(style.strikes[index].row, row);
+        }
         for (first, next, expected) in [(1, 1, 300), (2, 2, 301), (4, 2, 317)] {
             f.reset();
             let mut observed = false;
@@ -376,6 +414,9 @@ mod tests {
             let linked: usize = style.strikes.iter().map(|h| h.links.len()).sum();
             eprintln!("style {i}: {count} commands, {linked} links, {} attacks", style.strikes.len());
             for (key, index) in &style.commands.0 {
+                for facing in [-1., 1.] {
+                    assert_eq!(play_command(*key, facing), Some(*key), "style {i}, facing {facing}");
+                }
                 assert_eq!(style.commands.resolve(*key), Some(*index));
                 assert!(*index < style.strikes.len());
             }

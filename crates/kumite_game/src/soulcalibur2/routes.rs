@@ -231,20 +231,42 @@ fn branches(code: &[u8]) -> impl Iterator<Item = Branch> + '_ {
     })
 }
 
-fn nested(code: &[u8], mut pos: usize, end: usize, dir: u8, depth: usize) -> Option<usize> {
+fn run_direction(op: u8, value: usize) -> Option<u8> {
+    Some(match (op, value) {
+        (0x2b, 5) | (0x2c, 0x1b) => 9,
+        (0x2b, 2) | (0x2c, 0x18) => 3,
+        (0x2b, 7) | (0x2c, 0x19) => 7,
+        (0x2b, 4) | (0x2c, 0x16) => 1,
+        (0x2c, 6 | 0x1a) => 8,
+        (0x2c, 3 | 0x17) => 2,
+        (0x2c, 1 | 0x54) => 4,
+        (0x2c, 0 | 0x53) => 6,
+        _ => return None,
+    })
+}
+
+fn nested(code: &[u8], mut pos: usize, end: usize, dir: u8, depth: usize, motion: Motion) -> Option<usize> {
     if depth > 2 {
         return None;
     }
     for _ in 0..10 {
         let block = code.get(pos..end)?;
         match block {
-            [0x8b, 0, 0x24 | 3, 0x8b, _, _, 0xa5, 1, 2, 0x28, _, _, ..] => {
+            [0x8b, 0, op @ (0x24 | 3 | 0x2b | 0x2c), 0x8b, _, _, 0xa5, 1, 2, 0x28, _, _, ..] => {
                 let stop = half(block, 10);
                 if stop <= pos + 12 || stop > end {
                     return None;
                 }
-                if matches_dir(half(block, 4) as u16, dir) {
-                    return nested(code, pos + 12, stop, dir, depth + 1);
+                let value = half(block, 4);
+                // 8-way run chords have a separate set of motion tests.
+                // The same block also appears in the standing program.
+                let matches = match op {
+                    3 | 0x24 => matches_dir(value as u16, dir),
+                    _ if motion == Motion::Running => run_direction(*op, value)? == dir,
+                    _ => return None,
+                };
+                if matches {
+                    return nested(code, pos + 12, stop, dir, depth + 1, motion);
                 }
                 pos = stop;
             }
@@ -268,15 +290,15 @@ pub(super) fn selectors(code: &[u8], motion: Motion) -> Vec<(Key, usize)> {
             start += 9;
         }
         let Some(block) = code.get(start..end) else { continue };
-        if !matches!(block, [0x8b, 0, 0x24 | 3, ..]) {
+        if !matches!(block, [0x8b, 0, 0x24 | 3 | 0x2b | 0x2c, ..]) {
             continue;
         }
         for direction in 1..=9 {
             let key = Key { motion, direction, buttons: *buttons };
-            if out.iter().any(|&(k, _)| k == key) {
+            if (motion == Motion::Running && direction == 5) || out.iter().any(|&(k, _)| k == key) {
                 continue;
             }
-            if let Some(row) = nested(code, start, end, direction, 0) {
+            if let Some(row) = nested(code, start, end, direction, 0, motion) {
                 out.push((key, row));
             }
         }
@@ -292,6 +314,9 @@ pub(super) fn selectors(code: &[u8], motion: Motion) -> Vec<(Key, usize)> {
                 continue;
             }
             if l.direction == 0 && !matches!(mode, Motion::QuarterForward | Motion::QuarterBack) && direction != 5 {
+                continue;
+            }
+            if mode == Motion::Running && direction == 5 {
                 continue;
             }
             let key = Key { motion: mode, direction, buttons: l.button };
