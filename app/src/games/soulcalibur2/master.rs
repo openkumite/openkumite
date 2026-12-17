@@ -114,6 +114,7 @@ impl Game {
             c.message = "MISSION FAILED     ·     RETRY".into();
         }
         self.leave();
+        self.name = self.announcer.mission(won);
         self.screen = Screen::Master;
         false
     }

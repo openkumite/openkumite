@@ -43,6 +43,7 @@ Movement follows OpenKumite’s controller bindings. The first three buttons are
 | Up, up-forward or up-back + G, then A, B or K | Jump straight, forward or backward. Try attacking early and again on a later jump after eight ticks. |
 | A+G or B+G | Grab an opponent in reach. Their facing determines a front, side or rear throw. Tap the matching A or B to escape a front or side grab. |
 | Forward, forward + B+G with Taki | Attempt her running command throw. |
+| Down, down-forward, forward + A+G or B+G with Kilik | Start a crouch dash into a command throw. Talim also has a throw on the B+G sequence. |
 | Forward or back when down | Roll in that direction and stand. G or up starts a normal recovery. |
 
 For Mitsurugi, try A twice, B twice or K followed by B. Release the button between taps. Forward + A+B followed by A and back + A+B followed by A lead to different attacks. Try down + B+K followed by A, then delay A to change the follow-up. Neutral A+B has a second active window. G can cancel a basic slash during startup.
@@ -75,7 +76,7 @@ This is an early implementation. It has no verified PS2 gameplay parity. The com
 
 Press Start to pause Practice. Left and Right cycle the dummy through P2 control, standing guard, crouching guard, CPU and guard after a hit. Up and Down page through commands. The first attack resets the drill. Press Start again to continue. The list shows actions recognized by the current decoder.
 
-A decisive local knockout or ring-out in Arcade, Versus, Watch or Weapon Master replays the last 84 ticks at half speed. Start skips the replay. Team and timed modes keep their normal pace. The live score, timer and controller state remain frozen while the replay camera moves.
+A decisive local knockout or ring-out in Arcade, Versus, Watch or Weapon Master replays the last 84 ticks at half speed. Start skips the replay. Team and timed modes keep their normal pace. The live score, timer and controller state remain frozen while the replay camera moves. The US announcer bank supplies round numbers, fight starts, knockouts, ring-outs, time limits and mission results. Playback timing is reconstructed.
 
 ## Weapon Master
 

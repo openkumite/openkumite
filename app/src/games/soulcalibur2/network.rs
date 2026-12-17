@@ -29,18 +29,8 @@ pub(super) fn load(args: &[String], game: &Game) -> Result<Option<Versus>> {
 pub(super) fn fingerprint(game: &Game) -> Result<u64> {
     ensure!(game.mode == Mode::Versus && game.cinema.is_none(), "Soulcalibur II networking requires --vs");
     let stage = STAGES[game.stage];
-    let mut hash = 0xcbf29ce484222325_u64;
-    let mut add = |data: &[u8]| {
-        for &v in data {
-            hash = (hash ^ u64::from(v)).wrapping_mul(0x100000001b3);
-        }
-    };
-    add(format!("sc2-v1-{}|{:?}|{:?}|{}", env!("CARGO_PKG_VERSION"), game.picks, game.outfits, stage).as_bytes());
-    add(&data::record(&game.root, 3, if stage == 398 { 370 } else { stage })?);
-    add(&data::record(&game.root, 4, 0)?);
     let mut styles = std::collections::BTreeSet::new();
     for (i, id) in game.picks.into_iter().enumerate() {
-        add(&data::record(&game.root, 4, fighter_slot(id))?);
         if matches!(id, 18 | 19) {
             let seed = stage + 3 * i + game.picks[1 - i] % 18;
             styles.extend([0, 7, 13].map(|delta| (seed + delta) % 18));
@@ -48,10 +38,33 @@ pub(super) fn fingerprint(game: &Game) -> Result<u64> {
             styles.insert(id);
         }
     }
+    let key = format!("sc2-v1-{}|{:?}|{:?}|{}", env!("CARGO_PKG_VERSION"), game.picks, game.outfits, stage);
+    assets_hash(&game.root, &key, Some(stage), &game.picks, styles)
+}
+
+// The pack manifest alone cannot distinguish different revisions of a style's
+// commands, hit shapes and motion bank. Use the same inputs for guest fighters.
+pub(in crate::games) fn assets_hash(root: &std::path::Path, key: &str, stage: Option<usize>, fighters: &[usize], styles: std::collections::BTreeSet<usize>) -> Result<u64> {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut add = |data: &[u8]| {
+        for &v in data {
+            hash = (hash ^ u64::from(v)).wrapping_mul(0x100000001b3);
+        }
+    };
+    add(key.as_bytes());
+    if let Some(stage) = stage {
+        add(&data::record(root, 3, if stage == 398 { 370 } else { stage })?);
+    }
+    if !fighters.is_empty() {
+        add(&data::record(root, 4, 0)?);
+    }
+    for &id in fighters {
+        add(&data::record(root, 4, fighter_slot(id))?);
+    }
     for id in styles {
-        add(&data::record(&game.root, 1, FIGHTER_IDS[id] as usize)?);
+        add(&data::record(root, 1, FIGHTER_IDS[id] as usize)?);
         for offset in [16, 28] {
-            add(&data::record(&game.root, 4, fighter_slot(id) + offset)?);
+            add(&data::record(root, 4, fighter_slot(id) + offset)?);
         }
     }
     Ok(hash)

@@ -51,6 +51,20 @@ fn fingerprint(root: &Path, lineup: &Lineup, game: &Match) -> Result<u64> {
         }
     }
     for part in lineup.packs() {
+        if part == kumite_catalog::Part::Sc2 {
+            let mut fighters = Vec::new();
+            let mut styles = std::collections::BTreeSet::new();
+            for f in &game.fighters {
+                if let Fighter::Soul(guest) = f {
+                    fighters.push(guest.actor.slot);
+                    styles.insert(guest.actor.style.owner);
+                }
+            }
+            let stage = (lineup.stage.title == Title::Sc2).then(|| lineup.stage.name.parse()).transpose()?;
+            let pack = load::assets(root, Title::Sc2);
+            let digest = sc2::network::assets_hash(&pack, "cross-sc2-v1", stage, &fighters, styles)?;
+            key.push_str(&format!("|sc2={digest:016x}"));
+        }
         if part == kumite_catalog::Part::Br3 {
             // Older guests keep stale guard and impact flags after recovery.
             key.push_str("|br3-contact=2");

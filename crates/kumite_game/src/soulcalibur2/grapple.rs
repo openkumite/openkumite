@@ -633,6 +633,27 @@ mod tests {
 
     #[test]
     #[ignore = "uses an exported US disc in OK_SC2"]
+    fn quarter_circle_reaches_start_from_live_inputs() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for (slot, buttons, row) in [(7, 9, 189), (7, 10, 188), (14, 10, 177)] {
+            let mut f = Fight::on_stage(&root, [slot, 2], 20)?;
+            f.training = true;
+            f.practice_distance(0.95)?;
+            for tick in 0..48 {
+                let input = Pad { down: tick < 2, right: (1..=2).contains(&tick), buttons: if tick == 2 { buttons } else { 0 }, ..Default::default() };
+                f.step([input, Pad::default()]);
+                if f.pair.is_some() {
+                    break;
+                }
+            }
+            let list = &f.actors[0].style.throws;
+            assert_eq!(f.pair.as_ref().map(|p| list[p.kind].row), Some(row), "slot {slot} buttons {buttons}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses an exported US disc in OK_SC2"]
     fn chain_windows_advance_both_clips_and_expire() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         for (slot, row, expected) in [(5, 175, 176), (7, 188, 190), (7, 189, 191), (14, 177, 178)] {
@@ -646,14 +667,14 @@ mod tests {
             let mut missed = f.clone();
             for tick in 1..=c.switch {
                 let mut pad = Pad::default();
-                if let Some(&d) = c.dirs.get(tick.saturating_sub(c.from + 1)) {
-                    if tick > c.from {
-                        pad.left = matches!(d, 1 | 4);
-                        pad.right = matches!(d, 3 | 6);
-                        pad.down = d <= 3;
-                        if tick == c.from + c.dirs.len() {
-                            pad.buttons = c.buttons;
-                        }
+                if tick > c.from
+                    && let Some(&d) = c.dirs.get(tick - c.from - 1)
+                {
+                    pad.left = matches!(d, 1 | 4);
+                    pad.right = matches!(d, 3 | 6);
+                    pad.down = d <= 3;
+                    if tick == c.from + c.dirs.len() {
+                        pad.buttons = c.buttons;
                     }
                 }
                 f.step([pad, Pad::default()]);

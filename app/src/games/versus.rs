@@ -102,6 +102,13 @@ impl<G: Rollback> Network<G> {
     pub fn step(&mut self, game: &mut G, pads: [Pad; 2]) -> Result<bool> {
         self.step_recorded(game, pads, |_, _| {})
     }
+    /// Predicted steps may roll back. Wait this many frames before announcing a result.
+    pub fn pending(&self) -> usize {
+        match &self.state {
+            State::Playing(s) => (s.frame() - s.committed()).max(0) as usize,
+            State::Waiting { .. } => 0,
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn committed(&self) -> i32 {
         match &self.state {

@@ -30,6 +30,74 @@ fn sample(bank: &[u8], set: usize, index: usize) -> Option<Clip> {
     Some(frames.collect())
 }
 
+/// The last set of the common bank is the US match announcer. Keep the
+/// playback cursor out of rollback snapshots and fire only on display ticks.
+#[derive(Default)]
+pub(super) struct Announcer {
+    samples: std::collections::BTreeMap<usize, Clip>,
+    round: u8,
+    result: bool,
+}
+impl Announcer {
+    pub fn load(root: &Path) -> Self {
+        let data = record(root, 2, 1).unwrap_or_default();
+        let Some(&bank) = sections(&data).first() else { return Self::default() };
+        let samples = (0..=15).chain(17..=23).chain([26, 49, 50]).filter_map(|id| sample(bank, 3, id).map(|pcm| (id, pcm))).collect();
+        Self { samples, ..Default::default() }
+    }
+    pub fn reset(&mut self) {
+        self.round = 0;
+        self.result = false;
+    }
+    pub fn call(&mut self, f: &Fight, pending: usize) -> Option<Clip> {
+        if f.training {
+            return None;
+        }
+        let opening = self.round != f.round;
+        if opening {
+            self.round = f.round;
+            self.result = false;
+        }
+        if let Some(winner) = f.result {
+            if self.result || f.finished < pending {
+                return None;
+            }
+            self.result = true;
+            let id = if winner == 2 {
+                if f.actors.iter().all(|a| a.life == 0) {
+                    17
+                } else {
+                    26
+                }
+            } else if f.ring_out.contains(&true) {
+                19
+            } else if f.time >= kumite_game::soulcalibur2::LIMIT {
+                18
+            } else {
+                15
+            };
+            return self.samples.get(&id).cloned();
+        }
+        if !opening {
+            return None;
+        }
+        if f.target_wins == 1 {
+            return self.samples.get(&14).cloned();
+        }
+        let final_round = f.wins.iter().all(|&n| n + 1 == f.target_wins);
+        let ids = if final_round { vec![12, 14] } else { vec![0, 1 + usize::from(f.round).min(10), 14] };
+        let mut line = Vec::new();
+        for id in ids {
+            let pcm = self.samples.get(&id)?;
+            line.extend_from_slice(pcm);
+        }
+        Some(line.into())
+    }
+    pub fn mission(&self, clear: bool) -> Option<Clip> {
+        self.samples.get(&if clear { 49 } else { 50 }).cloned()
+    }
+}
+
 pub(super) fn effect_index(hit: &kumite_game::soulcalibur2::Impact, time: usize) -> usize {
     if hit.deflected {
         7
@@ -318,7 +386,22 @@ mod tests {
         assert_eq!(style.entrances[0].voice, Some(4));
         let ticks: Vec<_> = (0..150).filter(|&i| bank.sequence(4, 0, i).is_some()).collect();
         assert_eq!(ticks, [15, 100]);
-        let f = Fight::on_stage(&root, [0, 2], 20).unwrap();
+        let mut f = Fight::on_stage(&root, [0, 2], 20).unwrap();
+        let mut ann = Announcer::load(&root);
+        assert!(ann.call(&f, 0).is_some() && ann.call(&f, 0).is_none());
+        f.result = Some(0);
+        f.ring_out[1] = true;
+        assert!(ann.call(&f, 2).is_none());
+        f.result = None; // The predicted finish was rolled back.
+        assert!(ann.call(&f, 0).is_none());
+        f.result = Some(0);
+        f.finished = 2;
+        let ring = ann.call(&f, 2).unwrap();
+        assert!(Arc::ptr_eq(&ring, &ann.samples[&19]) && ann.call(&f, 0).is_none());
+        f.reset();
+        f.round += 1;
+        assert!(ann.call(&f, 0).is_some());
+        assert!(ann.mission(true).is_some() && ann.mission(false).is_some());
         let banks = [Bank::read(&root, 0), Bank::default()];
         let level = |tick| Bank::speech(&banks, Cut { shot: super::super::Shot::Entrance(0), tick, take: 0 }, &f);
         assert_eq!(level(0), 0.);

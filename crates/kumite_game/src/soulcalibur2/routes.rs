@@ -342,6 +342,9 @@ pub(super) fn links(code: &[u8], stance: bool) -> impl Iterator<Item = Link> + '
             }
             Trigger::Press if b.timed || (stance && (b.terms == 1 || l.direction != 0)) => Some(l),
             Trigger::Hold | Trigger::Release | Trigger::ReleasedAll if b.timed => Some(l),
+            // A stance can finish at a single fixed tick and start its
+            // reach from frame zero (both of Kilik's crouch-dash throws).
+            Trigger::Clock if stance && b.timed && l.from == l.until && l.from == l.switch && l.switch > 0 && l.enter == 0 => Some(l),
             Trigger::Clock if b.timed && (l.carry || (l.enter > 0 && l.enter == l.switch && l.from == l.enter)) => Some(l),
             _ => None,
         }
@@ -383,6 +386,18 @@ mod tests {
             assert!(!link.matches(0, None, held, 5, 0));
         }
         assert!(link.matches(0, None, 0, 5, 0));
+    }
+
+    #[test]
+    fn a_single_tick_stance_switch_can_restart_motion() {
+        let time = [0x8b, 0, 8, 0x89, 0, 7, 0xa5, 1, 2, 0x28, 0, 25];
+        let jump = [0x8b, 1, 234, 0x89, 0, 0, 0x89, 0, 7, 0x25, 7, 3, 8];
+        let mut code = [&time[..], &jump].concat();
+        let l = links(&code, true).next().unwrap();
+        assert_eq!((l.from, l.until, l.switch, l.enter, l.row), (7, 7, 7, 0, 490));
+        assert!(links(&code, false).next().is_none());
+        code[20] = 8;
+        assert!(links(&code, true).next().is_none());
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod hair;
 mod hud;
 mod light;
 mod master;
-mod network;
+pub(super) mod network;
 mod performance;
 mod portrait;
 mod practice;
@@ -79,6 +79,7 @@ pub(crate) struct Game {
     team_size: usize,
     new_record: bool,
     records: crate::save::Records,
+    announcer: voices::Announcer,
     sounds: [Option<Arc<[f32]>>; 8],
     voices: [voices::Bank; 2],
     name: Option<Arc<[f32]>>,
@@ -186,6 +187,7 @@ impl Game {
             team_size,
             series: Series::default(),
             new_record: false,
+            announcer: Default::default(),
             sounds: Default::default(),
             voices: Default::default(),
             name: None,
@@ -270,6 +272,7 @@ impl Game {
         // Play the full entrance for fresh lineups, keeping rapid
         // replacement bouts and Survival streaks moving.
         self.cut = if self.skip_intro || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) { None } else { Cut::opening(self.mode, self.tick) };
+        self.announcer.reset();
         self.voices = self.picks.map(|slot| voices::Bank::read(&self.root, slot));
         self.replay = Default::default();
         self.fight = Some(fight);
@@ -663,6 +666,7 @@ impl Play {
     pub fn new(root: &Path, args: &[String]) -> Result<Self> {
         let mut game = Game::new(root, args)?;
         game.sounds = voices::effects(root);
+        game.announcer = voices::Announcer::load(root);
         Ok(Host::create(game, crate::save::Records::load(&[], &[]).controls))
     }
 }
@@ -829,6 +833,9 @@ impl Runtime for Play {
                     self.game.replay.capture(fight);
                 }
                 if let Some(a) = &mut self.audio {
+                    if let Some(pcm) = self.game.announcer.call(fight, self.game.net.as_ref().map_or(0, network::Versus::pending)) {
+                        a.pcm_voice(&pcm, Some(5));
+                    }
                     for (i, prev) in before.into_iter().enumerate() {
                         self.game.voices[i].battle(i, fight, prev, a);
                     }
