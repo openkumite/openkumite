@@ -1,5 +1,6 @@
 //! Soulcalibur II joins the same native shell as Tobal 2.
 mod hud;
+mod portrait;
 mod view;
 use super::native::{Host, Runtime};
 use crate::menu::Key;

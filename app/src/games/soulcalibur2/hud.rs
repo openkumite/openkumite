@@ -1,4 +1,4 @@
-use super::{data, Game, Screen, MODES, STAGES};
+use super::{data, portrait, Game, Screen, MODES, STAGES};
 use anyhow::{Context, Result};
 use egui::{pos2, vec2, Align2, Color32 as C, ColorImage, FontId, Painter, Rect, TextureHandle, TextureOptions};
 use kumite_game::soulcalibur2::{LIFE, LIMIT};
@@ -6,10 +6,27 @@ use ok_soulcalibur2_converter::{archive::sections, portrait_slot, texture};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
-pub struct Art(BTreeMap<usize, TextureHandle>);
+pub struct Art {
+    images: BTreeMap<usize, TextureHandle>,
+    rendered: BTreeMap<usize, TextureHandle>,
+}
 impl Art {
+    fn face(&mut self, root: &Path, ctx: &egui::Context, index: usize) -> Result<(egui::TextureId, Rect)> {
+        let uv = |bottom| Rect::from_min_max(pos2(0., 0.), pos2(1., bottom));
+        if let Some(slot) = portrait_slot(index) {
+            return Ok((self.image(root, ctx, slot)?, uv(0.75)));
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.rendered.entry(index) {
+            let bytes = data::record(root, 4, ok_soulcalibur2_converter::fighter_slot(index))?;
+            let pixels = portrait::portrait(&bytes)?;
+            let image = ColorImage::from_rgba_unmultiplied([portrait::W, portrait::H], &pixels);
+            entry.insert(ctx.load_texture(format!("sc2/model/{index}"), image, TextureOptions::LINEAR));
+        }
+        Ok((self.rendered[&index].id(), uv(1.)))
+    }
+
     fn image(&mut self, root: &Path, ctx: &egui::Context, slot: usize) -> Result<egui::TextureId> {
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry(slot) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.images.entry(slot) {
             let b = data::record(root, 2, slot)?;
             let data = sections(&b);
             let bank = texture::textures(data.first().context("interface data")?)?;
@@ -17,7 +34,7 @@ impl Art {
             let image = ColorImage::from_rgba_unmultiplied([t.w as usize, t.h as usize], &t.decode());
             entry.insert(ctx.load_texture(format!("sc2/{slot}"), image, TextureOptions::LINEAR));
         }
-        Ok(self.0[&slot].id())
+        Ok(self.images[&slot].id())
     }
 }
 const GOLD: C = C::from_rgb(255, 216, 134);
@@ -132,10 +149,8 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 let frame = rect(x, y, 148., 111.);
                 p.rect_filled(frame, 2., EDGE);
                 p.rect_filled(frame.shrink(2. * s), 1., INK);
-                if let Some(slot) = portrait_slot(i) {
-                    let img = game.art.image(&game.root, ctx, slot)?;
-                    p.image(img, frame.shrink(3. * s), Rect::from_min_max(pos2(0., 0.), pos2(1., 0.75)), C::WHITE);
-                }
+                let (img, crop) = game.art.face(&game.root, ctx, i)?;
+                p.image(img, frame.shrink(3. * s), crop, C::WHITE);
                 p.rect_filled(rect(x, y + 40., 144., 26.), 1., C::from_black_alpha(210));
                 label(x, y + 40., 16., name, C::WHITE);
                 for (seat, &color) in TEAM.iter().enumerate() {

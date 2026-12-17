@@ -19,7 +19,7 @@ Movement and buttons follow OpenKumite’s controller bindings. The first three 
 
 ## Scope
 
-The game reads 24 fighter entries, their costumes, original compressed motion records, attack timing and damage tables, floor and wall triangles, terrain meshes and ADX music. The arena picker includes 41 stage records, including alternate versions of the same locations. Some extra fighters have no portrait in the main portrait bank.
+The game reads 24 fighter entries, their costumes, original compressed motion records, attack timing and damage tables, floor and wall triangles, terrain meshes and ADX music. The arena picker includes 41 stage records, including alternate versions of the same locations. Four fighters lack an image in the main portrait bank. Their menu portraits are rendered from the corresponding disc models.
 
 This is an early implementation. It has no verified PS2 gameplay parity. The command bindings cover a subset of moves. CPU decisions, attack reach, wall and ring-out behavior, camera, hit effects, music selection and menus are provisional. Some weapon attachments, clothing, transparency, backgrounds and dynamic stage objects render incorrectly. Charade and Inferno rotate through borrowed disciplines with a provisional sequence. Unlock progression, Weapon Master, the complete PS2 mode list, network play and Cross-fight integration remain open.
 
