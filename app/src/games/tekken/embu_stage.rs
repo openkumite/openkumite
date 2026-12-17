@@ -102,9 +102,11 @@ mod tests {
             assert!(!Arc::ptr_eq(&effects.moves, scene.effects.as_ref().unwrap()));
             let levels = scene.floor_levels.context("missing stage detail levels")?;
             let mut script = EmbuScene::new(&t3, data.clone(), 0)?;
-            let mut hits = 0;
+            let mut hits = Vec::new();
+            let mut tick = 0;
             while !script.done {
                 script.step();
+                tick += 1;
                 let (eye, target) = script.camera();
                 let cam = crate::theater_camera(eye, target, 0.7, &scene);
                 let window = cam.floor_levels.context("all floor levels active together")?;
@@ -126,11 +128,13 @@ mod tests {
                         let sprites = dust.sprites();
                         assert_eq!(sprites.len(), dust.dust.unwrap().count);
                         assert!(sprites.iter().all(|s| s.size > 0.0 && s.color[3] > 0.0 && s.sheet == 0));
-                        hits += 1;
+                        hits.push(tick);
                     }
                 }
             }
-            assert_eq!(hits, 6);
+            // Motion 16 plays in two shots, samples 0..119 and 120..255.
+            // Only the latter reaches its ground impact at sample 222.
+            assert_eq!(hits, [838, 1437, 1920, 3097, 3323]);
         }
         Ok(())
     }
