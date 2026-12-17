@@ -1,6 +1,7 @@
 //! Submit the PS2 draw packets to the shared renderer. Skin on the CPU for
 //! now, since the costume rigs exceed the shader's joint palette.
 use super::effects::Effects;
+use super::hair::Hair;
 use super::light::{self, Lighting, Patch};
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
@@ -236,6 +237,7 @@ impl Skirt {
 }
 
 struct Player {
+    hair: Hair,
     skirt: Skirt,
     feet: Feet,
     body: Object,
@@ -247,7 +249,7 @@ impl Player {
     fn load(r: &Renderer, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
         let slot = fighter_slot(actor.slot) + outfit;
         let body = Object::actor(r, root, slot, false)?;
-        Ok(Self { skirt: Skirt::new(&body.model), feet: Feet::new(&body.model), body, weapon: None, weapon_style: None, root: root.to_owned() })
+        Ok(Self { hair: Hair::new(&body.model), skirt: Skirt::new(&body.model), feet: Feet::new(&body.model), body, weapon: None, weapon_style: None, root: root.to_owned() })
     }
     fn pose(&mut self, r: &Renderer, actor: &Actor, floor: &[Patch], fight: &Fight) -> Result<()> {
         let style = actor.style.owner;
@@ -266,6 +268,7 @@ impl Player {
         });
         world.w_axis.y += lift;
         self.skirt.pose(&mut matrices);
+        self.hair.pose(&mut matrices, (fight.round, fight.time), actor.elevation);
         let exposure = light::exposure(floor, actor.position + Vec3::Y * actor.elevation);
         self.body.place(r, &matrices, exposure)?;
         if let Some(weapon) = &mut self.weapon {

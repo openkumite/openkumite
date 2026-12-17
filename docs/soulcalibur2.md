@@ -33,6 +33,8 @@ The skeletal reader applies the original rest orientation to facial joints befor
 
 Costume rendering uses the original texture binding to distinguish gloss from coverage. This keeps low-gloss clothing and armor solid while preserving gaps between hair strands and around decals. When multiple images share the same graphics memory addresses, the page and local image number distinguish them. Extended material commands set the highlight strength and width. Skin uses softer highlights and a warmer transition into shadow. The engine estimates which materials are skin from their light coefficients because the commands do not name them.
 
+The renderer bends the original head-attached hair chains after posing the fighter. Tied hair follows gravity and head movement, while short fringes keep more of the authored style. The effect uses the round clock, so pause and hit stop leave the hair in place. Head, torso and shoulder collisions are approximate. Only costumes with identified swing joints have this motion.
+
 The short pleated skirts on Sophitia and Cassandra start flat in the model data. Their panels now hang from the waist and lift over a moving thigh. The drape is an approximation and can still clip in extreme poses.
 
 Each frame the GPU projects the posed bodies and weapons along the main light. It keeps the highest and lowest surfaces along each ray. This allows shadows to land on the actual steps and platforms, darkens contact at the feet and lets a weapon cast a shadow on its owner or the opponent. Transparent areas of cutouts let light through. This pass is opt-in for games that animate their meshes in world space.
@@ -67,7 +69,7 @@ The second capture reproduces the setup used for comparison with the US disc run
 
 To inspect a contact in a desktop capture, use `--practice --distance 1.43 --attack 2 --frames 13` with the fighters and arena above. The distance is in metres. Try `--attack 0` for the horizontal slash or `--attack 1` for the vertical slash. Add `--guard` for a blocking opponent. The close-range options apply to headless Practice.
 
-For the private tests set `OK_SC2` to an exported pack and `OK_SC2_DISC` to the source ISO. The installation test uses a temporary folder. It also checks that removing an action bank marks that copy incomplete. The private fighter tests sample actual costume soles over idle, guard, walking and attack clips on a 25 mm raised floor. They also check guard contacts, a simultaneous knockout and the Practice readout.
+For the private tests set `OK_SC2` to an exported pack and `OK_SC2_DISC` to the source ISO. The installation test uses a temporary folder. It also checks that removing an action bank marks that copy incomplete. The private face test checks that different bones reconstruct the same mesh point along shared facial seams. The private fighter tests sample actual costume soles over idle, guard, walking and attack clips on a 25 mm raised floor. They also check guard contacts, a simultaneous knockout and the Practice readout.
 
 ```sh
 cargo test --release -p kumite_game --lib soulcalibur2 -- --ignored --nocapture
