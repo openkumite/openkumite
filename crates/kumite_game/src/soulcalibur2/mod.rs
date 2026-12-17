@@ -1,5 +1,6 @@
 //! Standalone Soulcalibur II prototype. The first three strike bindings per
 //! style are provisional. Timings and model transforms come from the pack.
+mod arena;
 pub mod data;
 use anyhow::Result;
 use data::{Animation, Frame, Style};
@@ -23,10 +24,12 @@ pub enum Action {
 pub struct Actor {
     pub slot: usize,
     pub style: Style,
+    other_styles: std::collections::VecDeque<Style>,
     pub action: Action,
     pub frame: usize,
     pub life: i32,
     pub position: Vec3,
+    pub elevation: f32,
     pub yaw: f32,
     prev: Option<Frame>,
     landed: bool,
@@ -34,9 +37,24 @@ pub struct Actor {
     queue: Option<(usize, usize)>,
 }
 impl Actor {
-    pub fn new(root: &Path, slot: usize) -> Result<Self> {
-        let style = Style::load(root, slot)?;
-        Ok(Self { slot, style, action: Action::Idle, frame: 0, life: LIFE, position: Vec3::ZERO, yaw: 0., prev: None, landed: false, buttons: 0, queue: None })
+    fn new(root: &Path, slot: usize, seed: usize) -> Result<Self> {
+        // Neither mimic owns a standard attack bank. Cycle matching weapons
+        // and commands together. The original random selection is unresolved.
+        let mut other_styles = std::collections::VecDeque::new();
+        let style = if matches!(slot, 18 | 19) {
+            for advance in [7, 13] {
+                other_styles.push_back(Style::load(root, (seed + advance) % 18)?);
+            }
+            Style::load(root, seed % 18)?
+        } else {
+            Style::load(root, slot)?
+        };
+        Ok(Self { slot, style, other_styles, action: Action::Idle, frame: 0, life: LIFE, position: Vec3::ZERO, elevation: 0., yaw: 0., prev: None, landed: false, buttons: 0, queue: None })
+    }
+    fn advance_style(&mut self) {
+        if let Some(next) = self.other_styles.pop_front() {
+            self.other_styles.push_back(std::mem::replace(&mut self.style, next));
+        }
     }
     fn clip(&self) -> &Animation {
         match self.action {
@@ -154,12 +172,18 @@ pub struct Fight {
     pub round: u8,
     pub training: bool,
     pub finished: usize,
+    arena: arena::Arena,
+    pub ring_out: [bool; 2],
     seed: u32,
 }
 impl Fight {
     pub fn load(root: &Path, picks: [usize; 2]) -> Result<Self> {
+        Self::on_stage(root, picks, STAGES[0])
+    }
+    pub fn on_stage(root: &Path, picks: [usize; 2], stage: usize) -> Result<Self> {
+        anyhow::ensure!(STAGES.contains(&stage), "unknown arena record");
         let mut this = Self {
-            actors: [Actor::new(root, picks[0])?, Actor::new(root, picks[1])?],
+            actors: [Actor::new(root, picks[0], stage + picks[1] % 18)?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18)?],
             time: 0,
             freeze: 0,
             flash: None,
@@ -168,6 +192,8 @@ impl Fight {
             round: 1,
             training: false,
             finished: 0,
+            arena: arena::Arena::load(root, stage)?,
+            ring_out: [false; 2],
             seed: 0x534332,
         };
         this.reset();
@@ -179,8 +205,10 @@ impl Fight {
         self.result = None;
         self.freeze = 0;
         self.finished = 0;
+        self.ring_out = [false; 2];
         for (i, p) in self.actors.iter_mut().enumerate() {
             p.position = Vec3::X * if i == 0 { -1.25 } else { 1.25 };
+            p.elevation = self.arena.height(p.position).unwrap_or(0.);
             p.yaw = if i == 0 { 1. } else { -1. } * std::f32::consts::FRAC_PI_2;
             p.life = LIFE;
             p.action = Action::Idle;
@@ -220,6 +248,9 @@ impl Fight {
             self.finished += 1;
             if self.finished == 108 && !self.wins.contains(&2) {
                 self.round = self.round.saturating_add(1);
+                for p in &mut self.actors {
+                    p.advance_style();
+                }
                 self.reset()
             }
             return;
@@ -232,6 +263,7 @@ impl Fight {
             return;
         }
         self.time += 1;
+        let previous = self.actors.each_ref().map(|a| a.position);
         let direction = (self.actors[1].position - self.actors[0].position).try_normalize().unwrap_or(Vec3::X);
         for (i, p) in self.actors.iter_mut().enumerate() {
             p.step(input[i], if i == 0 { direction } else { -direction });
@@ -250,7 +282,7 @@ impl Fight {
                 let leg = hit.limb & 6 != 0;
                 let reach = if leg {
                     1.48
-                } else if p.slot == 23 {
+                } else if p.style.owner == 23 {
                     1.30
                 } else {
                     2.05
@@ -276,15 +308,20 @@ impl Fight {
             self.freeze = if guard { 3 } else { 5 };
             self.flash = Some((1 - i, guard, 10));
         }
-        for p in &mut self.actors {
-            if p.position.length() > 6.0 {
-                p.life = 0
+        for (i, p) in self.actors.iter_mut().enumerate() {
+            match self.arena.constrain(previous[i], &mut p.position) {
+                Some(height) => p.elevation = height,
+                None if self.training => {
+                    p.position = previous[i];
+                    p.life = LIFE;
+                }
+                None => {
+                    self.ring_out[i] = true;
+                    p.life = 0;
+                }
             }
             if self.training && (p.life <= 0 || (self.time.is_multiple_of(240) && p.action == Action::Idle)) {
                 p.life = LIFE;
-                if p.position.length() > 6.0 {
-                    p.position *= 0.5
-                }
             }
         }
         if !self.training && (self.time >= LIMIT || self.actors.iter().any(|p| p.life == 0)) {

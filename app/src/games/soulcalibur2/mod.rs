@@ -106,7 +106,7 @@ impl Game {
         Ok(())
     }
     fn start(&mut self, r: &Renderer) -> Result<()> {
-        let mut fight = Fight::load(&self.root, self.picks)?;
+        let mut fight = Fight::on_stage(&self.root, self.picks, STAGES[self.stage])?;
         fight.training = self.mode == 2;
         self.stage_model(r)?;
         let scene = view::Scene::load(&self.root, r, self.preview.take().context("missing stage")?, &fight)?;
@@ -403,7 +403,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     anyhow::ensure!(n <= 3_600_000, "frame limit");
     let mut game = Game::new(root, args)?;
     if !args.iter().any(|s| matches!(s.as_str(), "--select" | "--title" | "--stages")) {
-        let mut f = Fight::load(root, game.picks)?;
+        let mut f = Fight::on_stage(root, game.picks, STAGES[game.stage])?;
         if let Some(attack) = arg("--attack") {
             let i = attack.parse::<usize>()?;
             anyhow::ensure!(i < f.actors[0].style.strikes.len(), "unknown move");

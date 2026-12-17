@@ -28,11 +28,7 @@ impl Object {
         let data = sections.first().context("missing model")?;
         let images = texture::textures(data)?;
         let model = model::read(data, &images)?;
-        // The rigid stage draw stream is already in world space. One stage
-        // also has a skeleton for a separate object. Applying its first bone
-        // to every group rotated the entire arena by a quarter turn.
-        let bind = if group == 3 { vec![Mat4::IDENTITY; model.joints.len().max(1)] } else { model::world(&model.joints)? };
-        let points = model.pose(&bind)?;
+        let points = model.pose(&model::world(&model.joints)?)?;
         let mut batches = BTreeMap::new();
         for draw in &model.draws {
             if draw.material == 9 {
@@ -58,27 +54,20 @@ impl Object {
             for &i in &remap {
                 ids[i] = u32::MAX;
             }
-            let tex = if let Some(tex) = image.and_then(|id| images.iter().find(|t| t.index == id)) {
-                let mut rgba = tex.decode();
-                // Monochrome light / shadow masks belong to later compositing
-                // passes. They obscure the diffuse floor if drawn as geometry.
-                if group == 3 && material == 1 && rgba.chunks_exact(4).all(|px| px[..3] == [255; 3] || px[..3] == [0; 3]) {
-                    continue;
-                }
-                // On some body materials alpha carries gloss across the
-                // entire image. Preserve actual cutouts on mixed textures.
-                let specular = group == 4 && material == 3 && !rgba.iter().skip(3).step_by(4).any(|a| *a == 255);
-                if material == 7 || specular {
-                    for a in rgba.iter_mut().skip(3).step_by(4) {
-                        *a = 255
+            let tex = image.and_then(|id| images.iter().find(|t| t.index == id));
+            let mut pixels = tex.map(|t| t.decode());
+            match model::diffuse(group == 3, material, pixels.as_deref()) {
+                model::Surface::Omit => continue,
+                model::Surface::Opaque => {
+                    if let Some(rgba) = &mut pixels {
+                        for a in rgba.iter_mut().skip(3).step_by(4) {
+                            *a = 255;
+                        }
                     }
                 }
-                r.texture_smooth_tiled(tex.w, tex.h, &rgba)
-            } else if group == 3 && material == 3 {
-                continue;
-            } else {
-                r.texture(1, 1, &[255; 4])
-            };
+                model::Surface::Cutout => {}
+            }
+            let tex = if let (Some(t), Some(rgba)) = (tex, pixels) { r.texture_smooth_tiled(t.w, t.h, &rgba) } else { r.texture(1, 1, &[255; 4]) };
             let mesh = if group == 3 { r.static_mesh(&vertices, &indices, tex) } else { r.dynamic_mesh(&vertices, &indices, tex) };
             parts.push(Part { mesh, vertices, remap });
         }
@@ -105,17 +94,23 @@ impl Object {
 struct Player {
     body: Object,
     weapon: Option<Object>,
+    weapon_style: Option<usize>,
+    root: std::path::PathBuf,
 }
 impl Player {
     fn load(r: &Renderer, root: &Path, actor: &Actor) -> Result<Self> {
         let slot = fighter_slot(actor.slot);
         let body = Object::upload(r, root, 4, slot)?;
-        let weapon = if matches!(actor.slot, 18 | 19 | 23) { None } else { Some(Object::upload(r, root, 4, slot + 16)?) };
-        Ok(Self { body, weapon })
+        Ok(Self { body, weapon: None, weapon_style: None, root: root.to_owned() })
     }
     fn pose(&mut self, r: &Renderer, actor: &Actor) -> Result<()> {
+        let style = actor.style.owner;
+        if self.weapon_style != Some(style) {
+            self.weapon = if style == 23 { None } else { Some(Object::upload(r, &self.root, 4, fighter_slot(style) + 16)?) };
+            self.weapon_style = Some(style);
+        }
         let frame = actor.pose();
-        let world = Mat4::from_rotation_translation(Quat::from_rotation_y(actor.yaw), actor.position);
+        let world = Mat4::from_rotation_translation(Quat::from_rotation_y(actor.yaw), actor.position + Vec3::Y * actor.elevation);
         let matrices = frame.matrices(&self.body.model, world)?;
         self.body.place(r, &matrices)?;
         if let Some(weapon) = &mut self.weapon {
@@ -162,10 +157,10 @@ impl Scene {
         Ok(Self { stage: stage.stage, players: [Player::load(r, root, &fight.actors[0])?, Player::load(r, root, &fight.actors[1])?] })
     }
     pub fn draw(&mut self, r: &mut Renderer, fight: &Fight, layer: &mut dyn Overlay) -> Result<()> {
-        let [a, b] = fight.actors.each_ref().map(|p| p.position);
+        let [a, b] = fight.actors.each_ref().map(|p| p.position + Vec3::Y * p.elevation);
         let target = (a + b) * 0.5 + Vec3::Y * 0.96;
         let distance = (3.5 + 0.46 * (a.distance(b) - 2.5).max(0.)).max((a.distance(b) + 2.6) / (r.aspect() * 0.72));
-        let side = (b - a).normalize_or_zero().cross(Vec3::Y);
+        let side = (b - a).cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
         let mut cam = Camera::new(target + side * distance + Vec3::Y * 0.49, target, 0.66);
         cam.clip = Some((0.1, 10000.));
         for (p, actor) in self.players.iter_mut().zip(&fight.actors) {

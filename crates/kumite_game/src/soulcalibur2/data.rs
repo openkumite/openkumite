@@ -118,6 +118,7 @@ pub struct Attack {
     pub limb: u16,
 }
 pub struct Style {
+    pub owner: usize,
     pub idle: Animation,
     pub guard: Animation,
     pub crouch: Animation,
@@ -135,11 +136,8 @@ fn word(b: &[u8], a: usize) -> Result<usize> {
 
 impl Style {
     pub fn load(root: &Path, index: usize) -> Result<Self> {
-        // Charade and Inferno share other fighters' disciplines. Use Mitsurugi's
-        // for the prototype until the style switch and boss commands are mapped.
-        ensure!(index < FIGHTER_IDS.len(), "unknown fighter");
-        let style = if matches!(index, 18 | 19) { 0 } else { index };
-        let bytes = record(root, 4, fighter_slot(style) + 28)?;
+        ensure!(index < FIGHTER_IDS.len() && !matches!(index, 18 | 19), "missing discipline");
+        let bytes = record(root, 4, fighter_slot(index) + 28)?;
         let parts = sections(&bytes);
         let commands = parts.first().context("no action table")?;
         let bank = Bank::read(parts.get(1).context("no motion bank")?)?;
@@ -149,7 +147,7 @@ impl Style {
         let clip = |i: usize| Animation::load(&bank, half(moves, i * 96)?);
         let mut strikes = Vec::new();
         // The basic sequence starts at different rows across the PS2 roster.
-        let first = [191, 181, 183, 176, 192, 181, 198, 193, 178, 187, 282, 204, 181, 191, 199, 182, 185, 191, 191, 191, 177, 176, 189, 182][style];
+        let first = [191, 181, 183, 176, 192, 181, 198, 193, 178, 187, 282, 204, 181, 191, 199, 182, 185, 191, 191, 191, 177, 176, 189, 182][index];
         for row in first..moves.len() / 96 {
             let action = &moves[row * 96..][..96];
             let track = half(action, 0)?;
@@ -171,6 +169,6 @@ impl Style {
             }
         }
         ensure!(strikes.len() >= 6, "missing attack clips");
-        Ok(Self { idle: clip(0)?, guard: clip(5)?, crouch: clip(6)?, forward: clip(42)?, back: clip(43)?, impact: clip(11)?, strikes })
+        Ok(Self { owner: index, idle: clip(0)?, guard: clip(5)?, crouch: clip(6)?, forward: clip(42)?, back: clip(43)?, impact: clip(11)?, strikes })
     }
 }

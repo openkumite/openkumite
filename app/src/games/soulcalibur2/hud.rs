@@ -80,7 +80,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
         } else if let Some(winner) = fight.result {
             let msg = if winner == 2 {
                 "DRAW"
-            } else if fight.actors[1 - winner].position.length() > 6. {
+            } else if fight.ring_out[1 - winner] {
                 "RING OUT"
             } else if fight.time >= LIMIT {
                 "TIME UP"
