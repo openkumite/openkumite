@@ -118,8 +118,14 @@ mod tests {
                         dust.ground_at(*pos);
                         assert_eq!(dust.bursts[0].origin.y, 0.0);
                         assert_eq!(dust.bursts[0].paths.len(), dust.dust.unwrap().count);
-                        dust.tick();
-                        assert!(dust.sprites().iter().any(|s| s.size > 0.0 && s.color[3] > 0.0 && s.sheet == 0));
+                        // Tag staggers the 45 possible paths. Their first
+                        // visible samples range from ticks 1 through 11.
+                        for _ in 0..11 {
+                            dust.tick();
+                        }
+                        let sprites = dust.sprites();
+                        assert_eq!(sprites.len(), dust.dust.unwrap().count);
+                        assert!(sprites.iter().all(|s| s.size > 0.0 && s.color[3] > 0.0 && s.sheet == 0));
                         hits += 1;
                     }
                 }
