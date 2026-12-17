@@ -130,6 +130,11 @@ pub(super) struct ResponseState {
     wall: bool,
     pub chain: u8,
 }
+impl ResponseState {
+    pub(super) fn hash_fields(&self) -> impl std::hash::Hash {
+        (self.row, self.guard, self.drift.to_array().map(f32::to_bits), self.fall, self.height.to_bits(), self.velocity.to_bits(), self.floor, self.wall, self.chain)
+    }
+}
 pub(super) fn direction(facing: f32, away: Vec3) -> usize {
     let local = Quat::from_rotation_y(-facing) * -away;
     if local.z.abs() >= local.x.abs() {
@@ -275,6 +280,21 @@ impl Actor {
         }
         self.set(Action::Idle);
         false
+    }
+    pub(super) fn knockout(&mut self) {
+        // Let authored tumbles and airborne motion play first. A light
+        // finishing blow may otherwise return the loser to standing idle.
+        if self.action == Action::Down || self.airborne() || self.response.floor {
+            return;
+        }
+        if self.action == Action::Hurt && (self.response.fall || self.frame < 7) && self.response.row.is_some() {
+            return;
+        }
+        let prev = self.pose();
+        self.set(Action::Hurt);
+        self.frame = 0;
+        self.prev = Some(prev);
+        self.response = ResponseState { row: Some(LAND), fall: true, drift: self.response.drift, ..Default::default() };
     }
     pub(super) fn wall_contact(&mut self, correction: Vec3) {
         if self.action != Action::Hurt || self.response.wall || correction.length_squared() < 0.000001 {

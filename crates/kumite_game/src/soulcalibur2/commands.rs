@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use kumite_sim::input::Pad;
 
 pub(super) const GUARD: u8 = 8;
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Motion {
     #[default]
     Standing,
@@ -17,14 +17,14 @@ pub(super) enum Motion {
     Crouching,
     Rising,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     // Keypad relative to the opponent. 5 is neutral, 6 is forward.
     pub direction: u8,
     pub buttons: u8,
     pub motion: Motion,
 }
-#[derive(Default)]
+#[derive(Clone, Default, Hash)]
 pub(super) struct Input {
     buttons: u8,
     pub(super) direction: u8,

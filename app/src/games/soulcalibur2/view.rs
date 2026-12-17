@@ -299,12 +299,12 @@ impl Player {
             ground = moved;
             (frame, (240 + seat as u8, take.tick))
         } else {
-            (actor.pose(), (fight.round, fight.time))
+            (actor.pose(), (fight.round, fight.time + fight.finished))
         };
         let mut matrices = frame.matrices(&self.body.model, world)?;
         let forward = world.z_axis.truncate();
         let resting = cut.is_none() && matches!(actor.action, Action::Idle | Action::Guard | Action::Crouch);
-        let lift = if actor.airborne() || actor.downed() {
+        let lift = if actor.airborne() || actor.downed() || actor.fall_distance > 0. {
             0.
         } else {
             self.feet.plant(&self.body.model, &mut matrices, ground.y, forward, resting, |p| {
@@ -390,10 +390,17 @@ pub struct Scene {
     players: [Player; 2],
     pub effects: Effects,
     shot: Option<Shot>,
+    disappeared: [bool; 2],
 }
 impl Scene {
     pub fn load(root: &Path, r: &Renderer, stage: Preview, fight: &Fight, outfits: [usize; 2]) -> Result<Self> {
-        Ok(Self { arena: stage, shot: None, effects: Effects::load(root, r)?, players: [Player::load(r, root, &fight.actors[0], outfits[0])?, Player::load(r, root, &fight.actors[1], outfits[1])?] })
+        Ok(Self {
+            arena: stage,
+            disappeared: [false; 2],
+            shot: None,
+            effects: Effects::load(root, r)?,
+            players: [Player::load(r, root, &fight.actors[0], outfits[0])?, Player::load(r, root, &fight.actors[1], outfits[1])?],
+        })
     }
     fn performance(&mut self, r: &Renderer, fight: &Fight, cut: Cut) -> Result<Camera> {
         self.effects.begin();
@@ -424,8 +431,9 @@ impl Scene {
         self.arena.lighting(&mut camera, cut.tick);
         Ok(camera)
     }
-    pub fn prepare(&mut self, r: &Renderer, fight: &Fight, cut: Option<Cut>) -> Result<Camera> {
+    pub fn prepare(&mut self, r: &Renderer, fight: &Fight, cut: Option<Cut>, replay: Option<f32>) -> Result<Camera> {
         self.shot = cut.map(|c| c.shot);
+        self.disappeared = fight.actors.each_ref().map(|a| cut.is_none() && a.fall_distance > 4.5);
         if let Some(take) = cut {
             return self.performance(r, fight, take);
         }
@@ -459,12 +467,13 @@ impl Scene {
         // the camera backs away, and keep foreground walls out of the shot.
         let (distance, elevation, fov) = if shrine { (distance * 1.52, 0.50, 0.435) } else { (distance, 0.75, 0.66) };
         let distance = distance.max(half_height / (0.5_f32 * fov).tan() + 0.42);
-        let side = Quat::from_rotation_y(0.48 * arc) * side;
+        let angle = replay.map_or(0., |t| (t - 0.5) * 0.76);
+        let side = Quat::from_rotation_y(0.48 * arc + angle) * side;
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
         let mut cam = Camera::new(eye, target, fov);
         cam.gamma = true;
         cam.clip = Some(((distance - 4.0).max(0.1), 10000.));
-        self.arena.lighting(&mut cam, fight.time);
+        self.arena.lighting(&mut cam, fight.time + fight.finished);
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
         cam.shadow = Some(Shadow { toward: Vec3::new(slope.x, 1., slope.y), floor: ga.min(gb), colour: Vec3::ZERO, alpha: Some(0.54), around: Some([a, b]) });
@@ -491,6 +500,9 @@ impl Scene {
                 Some(Shot::Arena) => break,
                 Some(Shot::Entrance(n) | Shot::Victory(n)) if i != n => continue,
                 _ => {}
+            }
+            if self.disappeared[i] {
+                continue;
             }
             p.body.meshes(&mut meshes);
             if let Some(w) = &p.weapon {

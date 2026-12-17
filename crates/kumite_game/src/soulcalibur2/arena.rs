@@ -265,11 +265,11 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         let mut f = Fight::on_stage(&root, [0, 2], 20)?;
         let edge = 1.14;
-        f.arena.floor = vec![Floor::new([Vec3::new(-6., 0., 0.), Vec3::new(edge, 0., -4.), Vec3::new(edge, 0., 4.)]).unwrap()];
+        std::sync::Arc::get_mut(&mut f.arena).unwrap().floor = vec![Floor::new([Vec3::new(-6., 0., 0.), Vec3::new(edge, 0., -4.), Vec3::new(edge, 0., 4.)]).unwrap()];
         for (wall, training) in [(true, false), (false, true), (false, false)] {
-            f.arena.walls.clear();
+            std::sync::Arc::get_mut(&mut f.arena).unwrap().walls.clear();
             if wall {
-                f.arena.walls.push(Wall { start: Vec2::new(edge, -4.), end: Vec2::new(edge, 4.) });
+                std::sync::Arc::get_mut(&mut f.arena).unwrap().walls.push(Wall { start: Vec2::new(edge, -4.), end: Vec2::new(edge, 4.) });
             }
             f.reset();
             f.training = training;

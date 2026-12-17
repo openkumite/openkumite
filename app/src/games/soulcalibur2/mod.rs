@@ -5,8 +5,11 @@ mod effects;
 mod hair;
 mod hud;
 mod light;
+mod network;
 mod performance;
 mod portrait;
+mod practice;
+mod replay;
 mod roster;
 mod scenery;
 use performance::{Cut, Shot};
@@ -55,6 +58,9 @@ pub(crate) struct Game {
     ready: [bool; 2],
     stage: usize,
     fight: Option<Fight>,
+    net: Option<network::Versus>,
+    replay: replay::Replay,
+    training: practice::Training,
     scene: Option<view::Scene>,
     cut: Option<Cut>,
     preview: Option<view::Preview>,
@@ -155,6 +161,9 @@ impl Game {
             ready: [false; 2],
             stage,
             fight: None,
+            net: None,
+            replay: Default::default(),
+            training: Default::default(),
             scene: None,
             cut: None,
             preview: None,
@@ -179,6 +188,11 @@ impl Game {
         if game.screen == Screen::Roster {
             game.roster();
         }
+        game.net = network::load(args, &game)?;
+        if game.net.is_some() {
+            game.screen = Screen::Fight;
+            game.skip_intro = true;
+        }
         Ok(game)
     }
     fn stage_model(&mut self, r: &Renderer) -> Result<()> {
@@ -200,6 +214,9 @@ impl Game {
         }
         let mut fight = Fight::on_stage(&self.root, self.picks, STAGES[self.stage])?;
         fight.training = self.mode == Mode::Practice;
+        if fight.training {
+            self.training = practice::Training::new(&fight);
+        }
         fight.cpu_profile(self.cpu_level.checked_sub(1).unwrap_or(4 + self.series.cleared.min(5) as usize));
         if self.mode.one_round() {
             fight.target_wins = 1;
@@ -217,6 +234,7 @@ impl Game {
         // replacement bouts and Survival streaks moving.
         self.cut = if self.skip_intro || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) { None } else { Cut::opening(self.mode, self.tick) };
         self.voices = self.picks.map(|slot| voices::Bank::read(&self.root, slot));
+        self.replay = Default::default();
         self.fight = Some(fight);
         self.scene = Some(scene);
         self.screen = Screen::Fight;
@@ -227,6 +245,8 @@ impl Game {
         self.scene = None;
         self.cut = None;
         self.fight = None;
+        self.net = None;
+        self.replay = Default::default();
         self.voices = Default::default();
         self.paused = false;
         self.ready = [false; 2];
@@ -460,10 +480,22 @@ impl Game {
                 }
             }
             Screen::Fight => {
+                if self.net.is_some() {
+                    if key == Key::Back || (confirm && self.fight.as_ref().is_some_and(|f| f.match_over() && f.finished > 55)) {
+                        self.leave();
+                    }
+                    return false;
+                }
                 if key == Key::Back {
                     self.leave()
                 } else if self.paused && key == Key::Start {
                     self.paused = false;
+                } else if self.paused && self.mode == Mode::Practice {
+                    if let Some(f) = &mut self.fight {
+                        self.training.key(key, f);
+                    }
+                } else if confirm && self.replay.skip() {
+                    return false;
                 } else if let (Some(cut), Some(fight)) = (self.cut, &self.fight) {
                     if cut.holding(fight) {
                         if confirm {
@@ -511,9 +543,17 @@ impl Game {
         }
         let size = r.size();
         let mut painted = Ok(());
-        let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) { Some(scene.prepare(r, fight, self.cut)?) } else { None };
+        let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) {
+            let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
+            Some(scene.prepare(r, state, self.cut, progress)?)
+        } else {
+            None
+        };
         let mut overlay = layer.run(win, size, |ctx| {
             painted = hud::paint(self, ctx);
+            if let Some(net) = &self.net {
+                net.draw(ctx);
+            }
             #[cfg(target_os = "android")]
             super::mobile::draw(_pads, ctx, size);
         });
@@ -574,13 +614,13 @@ impl Runtime for Play {
     const TITLE: &'static str = "OpenKumite · Soulcalibur II";
     fn prepare(&mut self) {}
     fn blur(&mut self) {
-        if self.game.screen == Screen::Fight {
+        if self.game.screen == Screen::Fight && self.game.net.is_none() {
             self.game.paused = true
         }
     }
     fn pressed(&mut self, c: KeyCode, _event: KeyEvent) {
         if let Some((side, key)) = self.controls.menu_key(c)
-            && (self.game.screen != Screen::Fight || matches!(key, Key::Start | Key::Back) || self.game.fight.as_ref().is_some_and(|f| f.match_over()))
+            && (self.game.screen != Screen::Fight || self.game.paused || matches!(key, Key::Start | Key::Back) || self.game.fight.as_ref().is_some_and(|f| f.match_over()))
         {
             self.command(side, key);
             return;
@@ -674,6 +714,10 @@ impl Runtime for Play {
                 continue;
             }
             self.game.tick = self.game.tick.wrapping_add(1);
+            if !self.game.paused && self.game.replay.tick() {
+                self.tapped.clear();
+                continue;
+            }
             if let (Some(cut), Some(fight)) = (self.game.cut, &self.game.fight)
                 && !self.game.paused
             {
@@ -697,7 +741,26 @@ impl Runtime for Play {
                     self.game.series.elapsed = self.game.series.elapsed.saturating_add(1);
                 }
                 let before = fight.actors.each_ref().map(|p| (p.action, p.frame));
-                fight.step(input);
+                if fight.training {
+                    self.game.training.inputs(fight, &mut input);
+                }
+                if let Some(net) = &mut self.game.net {
+                    if net.peer {
+                        input[net.local()] = input[0];
+                    }
+                    if !net.step(fight, input)? {
+                        self.tapped.clear();
+                        continue;
+                    }
+                } else {
+                    fight.step(input);
+                }
+                if fight.training {
+                    self.game.training.after(fight);
+                }
+                if self.game.net.is_none() && !fight.training && !self.game.mode.timed() && !self.game.mode.team() {
+                    self.game.replay.capture(fight);
+                }
                 if let Some(a) = &mut self.audio {
                     for (i, prev) in before.into_iter().enumerate() {
                         self.game.voices[i].battle(i, fight, prev, a);
@@ -708,7 +771,8 @@ impl Runtime for Play {
                 if let Some(cue) = fight.impacts.iter().flatten().filter(|hit| hit.age == 0).map(|hit| if hit.guarded { 2 } else { 1 }).min() {
                     self.game.cue = Some(cue);
                 }
-                if fight.finished == 58
+                if self.game.net.is_none()
+                    && fight.finished == 58
                     && fight.match_over()
                     && let Some(winner) = fight.result.filter(|&i| i < 2)
                     && (!self.game.mode.team() || self.game.series.remaining(1 - winner) == 1)
@@ -775,7 +839,29 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
         if game.cut.is_some() {
             game.voices = game.picks.map(|slot| voices::Bank::read(root, slot));
         }
-        for frame in 0..n {
+        let mut frame = 0;
+        let mut last = web_time::Instant::now();
+        while frame < n {
+            if let Some(net) = &mut game.net {
+                let mut pads = [kumite_sim::input::Pad::default(); 2];
+                if args.iter().any(|a| a == "--net-demo") {
+                    pads[0].right = true;
+                    pads[1].left = true;
+                    pads[0].buttons = u8::from(frame % 26 == 0);
+                    pads[1].buttons = 2 * u8::from(frame % 41 == 0);
+                }
+                if net.step(&mut f, pads)? {
+                    frame += 1;
+                    last = web_time::Instant::now();
+                }
+                anyhow::ensure!(last.elapsed().as_secs() < 45, "waiting for the other Soulcalibur II player timed out");
+                if net.peer {
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                continue;
+            }
+            let tick = frame;
+            frame += 1;
             if let Some(cut) = game.cut {
                 if cut.holding(&f) {
                     break;
@@ -784,7 +870,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
                 continue;
             }
             let mut input = if game.mode == Mode::Watch { [f.cpu(0), f.cpu(1)] } else { Default::default() };
-            if frame == 0 && throw != 0 {
+            if tick == 0 && throw != 0 {
                 input[0].buttons = throw;
             }
             if guard {
@@ -801,6 +887,9 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
                 game.series.elapsed = game.series.elapsed.saturating_add(1);
             }
             f.step(input);
+        }
+        if let Some(net) = &game.net {
+            eprintln!("{}", net.report(&f));
         }
         eprintln!("Soulcalibur II · {n} frames · HP {} / {} · wins {:?}", f.actors[0].life, f.actors[1].life, f.wins);
         game.screen = Screen::Fight;

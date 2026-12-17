@@ -145,7 +145,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: 
     };
     text(p, at(inset - half, 14.), 17. * s, &desc, C::WHITE);
 }
-fn practice(p: &Painter, screen: Rect, fight: &Fight, marks: [Option<glam::Vec2>; 2]) {
+fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice::Training, marks: [Option<glam::Vec2>; 2]) {
     let s = (screen.width() / 640.).min(screen.height() / 448.);
     let half = (screen.width() * 0.5 / s).min(448.);
     let at = |x: f32, y: f32| pos2(screen.center().x + x * s, screen.top() + y * s);
@@ -168,7 +168,18 @@ fn practice(p: &Painter, screen: Rect, fight: &Fight, marks: [Option<glam::Vec2>
     label(left + 96., 74., 16., &fight.combo_damage.to_string(), C::WHITE);
     label(half - 193., 14., 18., "P R A C T I C E", C::WHITE);
     label(half - 292., 37., 17., "FREE STYLE", GOLD);
-    label(half - 292., 58., 17., "STAND NORMAL", C::WHITE);
+    label(half - 292., 58., 17., training.name(), C::WHITE);
+    if training.hits > 1 {
+        label(left + 6., 104., 18., &format!("{} HITS", training.hits), GOLD);
+    }
+    for (i, key) in training.history.iter().enumerate() {
+        label(left + 6., 128. + 19. * i as f32, 15., key, if i == 0 { GOLD } else { C::WHITE });
+    }
+    if let kumite_game::soulcalibur2::Action::Strike(id) = fight.actors[0].action {
+        let a = &fight.actors[0].style.strikes[id];
+        label(half - 292., 80., 15., &format!("FRAME {} / {}    ACTIVE {}–{}", fight.actors[0].frame, a.duration, a.start, a.end), cyan);
+    }
+
     for (hit, point) in fight.impacts.iter().zip(marks) {
         let (Some(hit), Some(point)) = (hit, point) else { continue };
         if hit.guarded {
@@ -213,6 +224,13 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
     let rect = |x, y, w, h| Rect::from_center_size(at(x, y), vec2(w, h) * s);
     let label = |x, y, sz, m: &str, col| text(&p, at(x, y), sz * s, m, col);
     let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+    if let Some((_, progress)) = game.replay.current() {
+        label(640., 58., 28., "REPLAY", GOLD);
+        p.rect_filled(rect(640., 656., 380., 3.), 0., EDGE);
+        p.rect_filled(rect(450. + 190. * progress, 656., 380. * progress, 3.), 0., GOLD);
+        label(640., 683., 18., if game.paused { "PAUSED" } else { "START    SKIP" }, C::WHITE);
+        return Ok(());
+    }
     if let Some(fight) = &game.fight {
         if let Some(cut) = game.cut {
             use super::Shot;
@@ -255,12 +273,33 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             return Ok(());
         }
         if fight.training {
-            practice(&p, screen, fight, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
+            practice(&p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
         } else {
             let art = game.art.battle(&game.root, ctx)?;
             battle(&p, screen, fight, art, &game.series);
         }
-        if game.paused {
+        if game.paused && fight.training {
+            let t = &game.training;
+            let rows = super::practice::ROWS;
+            p.rect_filled(rect(640., 360., 828., 590.), 6., C::from_black_alpha(229));
+            label(640., 111., 34., "COMMAND LIST", GOLD);
+            label(640., 157., 23., &format!("‹    OPPONENT     {}    ›", t.name()), C::WHITE);
+            for (x, heading) in [(430., "INPUT"), (650., "ACTIVE"), (807., "LENGTH"), (952., "DAMAGE")] {
+                label(x, 207., 20., heading, GOLD);
+            }
+            for (i, action) in t.moves.iter().skip(t.page * rows).take(rows).enumerate() {
+                let y = 246. + i as f32 * 36.;
+                if i % 2 == 0 {
+                    p.rect_filled(rect(640., y, 784., 34.), 0., EDGE);
+                }
+                label(430., y, 20., &action.input, C::WHITE);
+                label(650., y, 20., &format!("{}–{}", action.first, action.last), C::WHITE);
+                label(807., y, 20., &action.duration.to_string(), C::WHITE);
+                label(952., y, 20., &action.damage.to_string(), C::WHITE);
+            }
+            label(640., 578., 20., &format!("UP / DOWN     PAGE {} / {}", t.page + 1, t.moves.len().div_ceil(rows)), GOLD);
+            label(640., 619., 20., "A   RESET POSITION         START   RESUME         BACK   LEAVE", C::WHITE);
+        } else if game.paused {
             label(640., 340., 56., "PAUSE", GOLD)
         } else if let Some(winner) = fight.result {
             let msg = if winner == 2 {

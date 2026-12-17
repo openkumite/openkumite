@@ -163,6 +163,7 @@ impl Throw {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Pair {
     attacker: usize,
     kind: usize,
@@ -171,6 +172,11 @@ pub(super) struct Pair {
     origin: Vec3,
     tick: usize,
     total: i32,
+}
+impl Pair {
+    pub(super) fn hash_fields(&self) -> impl std::hash::Hash {
+        (self.attacker, self.kind, self.escape, self.yaw.to_bits(), self.origin.to_array().map(f32::to_bits), self.tick, self.total)
+    }
 }
 const BREAK_TICKS: usize = 7;
 impl Fight {
@@ -310,7 +316,7 @@ impl Fight {
             actor.frame = tick;
             actor.paired = Some(frame);
         }
-        if damage > 0 {
+        if damage > 0 && self.result.is_none() {
             pair.total += damage;
             let victim = &mut self.actors[1 - i];
             if self.training && i == 0 {
@@ -332,7 +338,7 @@ impl Fight {
         }
         // A lifted victim can pass over a ledge and return. Check for a
         // ring-out at landing or release, never in the middle of a lift.
-        if !self.training && self.arena.height(pos[1]).is_none() && (release || (pair.total > 0 && self.actors[1 - i].pose().pose.root.y < 0.38)) {
+        if self.result.is_none() && !self.training && self.arena.height(pos[1]).is_none() && (release || (pair.total > 0 && self.actors[1 - i].pose().pose.root.y < 0.38)) {
             self.ring_out[1 - i] = true;
             self.actors[1 - i].life = 0;
         }

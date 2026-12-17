@@ -4,7 +4,7 @@
 use super::commands::{Key, Motion};
 use std::ops::RangeInclusive;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Hash, Debug, PartialEq, Eq, Default)]
 pub(super) enum Trigger {
     #[default]
     Press,
@@ -15,7 +15,7 @@ pub(super) enum Trigger {
     Direction,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Hash, Debug, Default)]
 pub(super) struct Link {
     pub button: u8,
     pub from: usize,
