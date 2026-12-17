@@ -24,36 +24,37 @@ impl Rollback for Fight {
 
 pub(super) type Versus = Network<Fight>;
 pub(super) fn load(args: &[String], game: &Game) -> Result<Option<Versus>> {
-    Network::open(args, "sc2", || {
-        ensure!(game.mode == Mode::Versus && game.cinema.is_none(), "Soulcalibur II networking requires --vs");
-        let stage = STAGES[game.stage];
-        let mut hash = 0xcbf29ce484222325_u64;
-        let mut add = |data: &[u8]| {
-            for &v in data {
-                hash = (hash ^ u64::from(v)).wrapping_mul(0x100000001b3);
-            }
-        };
-        add(format!("sc2-v1-{}|{:?}|{:?}|{}", env!("CARGO_PKG_VERSION"), game.picks, game.outfits, stage).as_bytes());
-        add(&data::record(&game.root, 3, if stage == 398 { 370 } else { stage })?);
-        add(&data::record(&game.root, 4, 0)?);
-        let mut styles = std::collections::BTreeSet::new();
-        for (i, id) in game.picks.into_iter().enumerate() {
-            add(&data::record(&game.root, 4, fighter_slot(id))?);
-            if matches!(id, 18 | 19) {
-                let seed = stage + 3 * i + game.picks[1 - i] % 18;
-                styles.extend([0, 7, 13].map(|delta| (seed + delta) % 18));
-            } else {
-                styles.insert(id);
-            }
+    Network::open(args, "sc2", || fingerprint(game))
+}
+pub(super) fn fingerprint(game: &Game) -> Result<u64> {
+    ensure!(game.mode == Mode::Versus && game.cinema.is_none(), "Soulcalibur II networking requires --vs");
+    let stage = STAGES[game.stage];
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut add = |data: &[u8]| {
+        for &v in data {
+            hash = (hash ^ u64::from(v)).wrapping_mul(0x100000001b3);
         }
-        for id in styles {
-            add(&data::record(&game.root, 1, FIGHTER_IDS[id] as usize)?);
-            for offset in [16, 28] {
-                add(&data::record(&game.root, 4, fighter_slot(id) + offset)?);
-            }
+    };
+    add(format!("sc2-v1-{}|{:?}|{:?}|{}", env!("CARGO_PKG_VERSION"), game.picks, game.outfits, stage).as_bytes());
+    add(&data::record(&game.root, 3, if stage == 398 { 370 } else { stage })?);
+    add(&data::record(&game.root, 4, 0)?);
+    let mut styles = std::collections::BTreeSet::new();
+    for (i, id) in game.picks.into_iter().enumerate() {
+        add(&data::record(&game.root, 4, fighter_slot(id))?);
+        if matches!(id, 18 | 19) {
+            let seed = stage + 3 * i + game.picks[1 - i] % 18;
+            styles.extend([0, 7, 13].map(|delta| (seed + delta) % 18));
+        } else {
+            styles.insert(id);
         }
-        Ok(hash)
-    })
+    }
+    for id in styles {
+        add(&data::record(&game.root, 1, FIGHTER_IDS[id] as usize)?);
+        for offset in [16, 28] {
+            add(&data::record(&game.root, 4, fighter_slot(id) + offset)?);
+        }
+    }
+    Ok(hash)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

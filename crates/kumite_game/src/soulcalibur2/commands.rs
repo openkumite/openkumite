@@ -40,6 +40,9 @@ pub(super) struct Input {
 }
 
 impl Input {
+    pub(super) fn buttons(&self) -> u8 {
+        self.buttons
+    }
     pub fn read(&mut self, pad: Pad, facing: f32) -> Option<Key> {
         let buttons = pad.buttons & 15;
         let pressed = buttons & !self.buttons;

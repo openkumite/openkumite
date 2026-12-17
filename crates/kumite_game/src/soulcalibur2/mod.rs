@@ -6,14 +6,16 @@ mod cpu;
 mod finish;
 mod grapple;
 pub mod hands;
+pub mod master;
 pub mod practice;
 mod reaction;
 mod routes;
 use commands::{Input, GUARD};
 use data::Level;
-mod arena;
+pub mod arena;
 pub mod data;
 pub mod feet;
+pub mod guest;
 pub mod series;
 use anyhow::Result;
 use data::{Animation, Frame, Style};
@@ -98,7 +100,7 @@ impl Actor {
         Mat4::from_rotation_translation(Quat::from_rotation_y(self.yaw), self.position + Vec3::Y * (self.elevation + self.style.rest_lift - self.fall_distance))
     }
 
-    fn new(root: &Path, slot: usize, seed: usize) -> Result<Self> {
+    fn new(root: &Path, slot: usize, seed: usize, weapon: usize) -> Result<Self> {
         // Neither mimic owns a standard attack bank. Cycle matching weapons
         // and commands together. The original random selection is unresolved.
         let mut other_styles = std::collections::VecDeque::new();
@@ -108,7 +110,7 @@ impl Actor {
             }
             Style::for_body(root, seed % 18, slot)?
         } else {
-            Style::load(root, slot)?
+            Style::equipped(root, slot, slot, weapon)?
         };
         Ok(Self {
             slot,
@@ -215,8 +217,11 @@ impl Actor {
         None
     }
     fn step(&mut self, input: Pad, direction: Vec3, distance: u16) {
-        let key = self.input.read(input, direction.x);
-        let walking = (i32::from(input.right) - i32::from(input.left)) as f32 * direction.x.signum();
+        self.step_relative(input, direction, distance, direction.x);
+    }
+    fn step_relative(&mut self, input: Pad, direction: Vec3, distance: u16, screen: f32) {
+        let key = self.input.read(input, screen);
+        let walking = (i32::from(input.right) - i32::from(input.left)) as f32 * screen.signum();
         let sidestep = (i32::from(input.down) - i32::from(input.up)) as f32;
         let guard = input.buttons & 8 != 0;
         if self.queue.is_some_and(|q| q.age > 7) {
@@ -365,7 +370,7 @@ impl Actor {
                 self.frame = 0
             }
             if !guard && !matches!(next, Action::Strike(_)) {
-                self.position += Vec3::new(-direction.z, 0., direction.x) * direction.x.signum() * sidestep * 0.035;
+                self.position += Vec3::new(-direction.z, 0., direction.x) * screen.signum() * sidestep * 0.035;
             }
         }
         let motion = self.clip().displacement(self.frame);
@@ -427,6 +432,7 @@ pub struct Fight {
     pub target_wins: u8,
     pub round: u8,
     pub training: bool,
+    pub mission: Option<master::Challenge>,
     pub last_damage: i32,
     pub combo_damage: i32,
     pub finished: usize,
@@ -444,9 +450,12 @@ impl Fight {
         Self::on_stage(root, picks, STAGES[0])
     }
     pub fn on_stage(root: &Path, picks: [usize; 2], stage: usize) -> Result<Self> {
+        Self::equipped(root, picks, stage, [0, 0])
+    }
+    pub fn equipped(root: &Path, picks: [usize; 2], stage: usize, weapons: [usize; 2]) -> Result<Self> {
         anyhow::ensure!(STAGES.contains(&stage), "unknown arena record");
         let mut this = Self {
-            actors: [Actor::new(root, picks[0], stage + picks[1] % 18)?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18)?],
+            actors: [Actor::new(root, picks[0], stage + picks[1] % 18, weapons[0])?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18, weapons[1])?],
             time: 0,
             freeze: 0,
             impacts: [None, None],
@@ -455,6 +464,7 @@ impl Fight {
             target_wins: 2,
             round: 1,
             training: false,
+            mission: None,
             last_damage: 0,
             combo_damage: 0,
             finished: 0,
@@ -563,11 +573,20 @@ impl Fight {
             return;
         }
         self.time += 1;
+        let mut mission = self.mission.take();
+        let mut input = input;
+        if let Some(rule) = &mut mission {
+            rule.before(self, &mut input);
+        }
         if self.pair.is_some() {
             self.advance_pair(input);
         } else {
             self.exchange(input);
         }
+        if let Some(rule) = &mut mission {
+            rule.after(self);
+        }
+        self.mission = mission;
         self.finish_tick();
     }
     fn exchange(&mut self, input: [Pad; 2]) {

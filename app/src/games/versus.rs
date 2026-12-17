@@ -100,6 +100,16 @@ impl<G: Rollback> Network<G> {
     }
 
     pub fn step(&mut self, game: &mut G, pads: [Pad; 2]) -> Result<bool> {
+        self.step_recorded(game, pads, |_, _| {})
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn committed(&self) -> i32 {
+        match &self.state {
+            State::Playing(s) => s.committed(),
+            State::Waiting { .. } => 0,
+        }
+    }
+    pub fn step_recorded(&mut self, game: &mut G, pads: [Pad; 2], mut record: impl FnMut(i32, [Pad; 2])) -> Result<bool> {
         self.connect()?;
         let State::Playing(session) = &mut self.state else { return Ok(false) };
         let local = session.local[0];
@@ -108,7 +118,7 @@ impl<G: Rollback> Network<G> {
         ensure!(session.gone.is_none(), "peer disconnected, {status}");
         ensure!(!status.starts_with("DESYNC") && !status.starts_with("SYNC TEST FAILED"), "{status}. Check game versions, fighter packs, lineup, stage and rules");
         let seed = self.seed;
-        let (n, fresh) = driver::apply_with(
+        let (n, fresh) = driver::apply_indexed(
             session,
             game,
             requests,
@@ -117,7 +127,11 @@ impl<G: Rollback> Network<G> {
                 g.rewind(&state);
                 true
             },
-            &mut |g, input| g.step_pads([input[0], input[1]]),
+            &mut |g, input, frame| {
+                let pads = [input[0], input[1]];
+                record(frame, pads);
+                g.step_pads(pads)
+            },
         );
         self.rewinds += n.saturating_sub(usize::from(fresh)) as u64;
         Ok(fresh)
