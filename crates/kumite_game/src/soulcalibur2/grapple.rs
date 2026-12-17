@@ -11,6 +11,9 @@ use std::ops::RangeInclusive;
 pub(super) struct Throw {
     pub reach: Animation,
     pub(super) start: usize,
+    // Some attacks switch into a paired animation only after a clean
+    // short-range hit. They cannot be selected as a normal reach.
+    capture_range: Option<u16>,
     keys: Vec<Key>,
     escape: u8,
     mask: u32,
@@ -65,14 +68,14 @@ impl Throw {
     pub fn read(moves: &[u8], hits: &[u8], power: &[u8], scripts: &Scripts<'_>, selectors: &[(Key, usize)], load: impl Fn(usize) -> Result<Animation>) -> Result<Vec<Self>> {
         let half = |v: &[u8], at: usize| -> Result<usize> { Ok(u16::from_le_bytes(v.get(at..at + 2).context("throw table")?.try_into()?) as usize) };
         let actions = moves.as_chunks::<96>().0;
-        let reach = |row: usize| {
+        let contact = |row: usize| {
             let off = half(actions.get(row)?, 88).ok()? * 96;
-            let data = hits.get(off..off + 96)?;
-            (half(data, 50).ok()? & 0x80 != 0).then_some(data)
+            hits.get(off..off + 96)
         };
+        let reach = |row| contact(row).filter(|r| half(r, 50).is_ok_and(|m| m & 0x80 != 0));
         let first = (0..actions.len()).find(|&j| reach(j).is_some()).context("missing throw reach")?;
         let read = |start: usize, row: usize, keys: Vec<Key>, escape: u8| -> Result<Self> {
-            let contact = reach(start).context("missing grab hit record")?;
+            let contact = contact(start).context("missing grab hit record")?;
             let mask = u32::from_le_bytes(contact[..4].try_into()?);
             let active = half(contact, 54)?..=half(contact, 56)?;
             let id = half(&actions[row], 88)?.checked_sub(0x1000).context("throw power index")?;
@@ -83,7 +86,7 @@ impl Throw {
             let damage = amount_schedule(script, half(power, 2 * id)?)?;
             let reach = load(half(moves, start * 96)?)?;
             ensure!(!active.is_empty() && *active.end() < reach.ticks, "invalid grab window");
-            Ok(Self { start, reach, mask, active, pair, damage, keys, escape })
+            Ok(Self { start, reach, mask, active, pair, damage, keys, escape, capture_range: None })
         };
         let mut throws = Vec::new();
         // Record numbers 2 and 6 are the front pair. The flank and back
@@ -115,6 +118,39 @@ impl Throw {
             }
             let escape = if direct.map_or(id == 0x1006, |buttons| buttons & 2 != 0) { 2 } else { 1 };
             throws.push(read(start, row, keys, escape).with_context(|| format!("special {start} -> {row}"))?);
+        }
+        // Read only unambiguous hit-confirmed branches. A local action
+        // can also dispatch several catches depending on angle or input.
+        // Do not guess which of these conditional variants should run.
+        for start in 0..actions.len() {
+            let Some(hit) = contact(start) else { continue };
+            if half(hit, 58)? == 0 || half(hit, 50)? & 0x80 != 0 {
+                continue;
+            }
+            let code = scripts.get(start)?;
+            let mut calls = code.windows(6).enumerate().filter_map(|(at, w)| {
+                if w[0] != 0x8b || w[3..] != [0x25, 7, 1] {
+                    return None;
+                }
+                let n = usize::from(u16::from_be_bytes([w[1], w[2]]));
+                (0x1002..0x1100).contains(&half(actions.get(n)?, 88).ok()?).then_some((at, n))
+            });
+            let Some((at, row)) = calls.next() else { continue };
+            if calls.next().is_some() {
+                continue;
+            }
+            let conditions = &code[at.saturating_sub(280)..at];
+            if !conditions.windows(10).any(|w| w == [0x8b, 0, 0xb, 0x8b, 0, 0x22, 0xa5, 1, 2, 0x28]) {
+                continue;
+            }
+            let Some(limit) = conditions.windows(13).rev().find(|w| w[..7] == [0x8b, 0, 0x14, 0x8b, 0x7f, 0xff, 0x89] && w[9..] == [0xa5, 1, 3, 0x28]) else {
+                continue;
+            };
+            let range = u16::from_be_bytes([limit[7], limit[8]]);
+            ensure!((1..=10000).contains(&range), "invalid hit throw range");
+            let mut paired = read(start, row, Vec::new(), 0).with_context(|| format!("hit throw {start} -> {row}"))?;
+            paired.capture_range = Some(range);
+            throws.push(paired);
         }
         Ok(throws)
     }
@@ -181,6 +217,17 @@ impl Fight {
             self.break_hold();
             return;
         }
+        self.start_pair(i, kind, escape, 0);
+    }
+    pub(super) fn hit_throw(&self, i: usize, row: usize) -> Option<usize> {
+        let target = &self.actors[1 - i];
+        let to = target.position - self.actors[i].position;
+        if target.airborne() || target.downed() || super::reaction::direction(target.yaw, to) != 0 {
+            return None;
+        }
+        self.actors[i].style.throws.iter().position(|t| t.start == row && t.capture_range.is_some_and(|r| to.length() * 1000. <= f32::from(r)))
+    }
+    pub(super) fn start_pair(&mut self, i: usize, kind: usize, escape: u8, total: i32) {
         let yaw = self.actors[i].yaw + std::f32::consts::PI;
         let root = self.actors[i].style.throws[kind].pair[0].sample(0).pose.root;
         let origin = self.actors[i].position - Quat::from_rotation_y(yaw) * Vec3::new(root.x, 0., root.z);
@@ -190,8 +237,8 @@ impl Fight {
             actor.queue = None;
             actor.swing.clear();
         }
-        self.pair = Some(Pair { attacker: i, kind, escape, yaw, origin, tick: 0, total: 0 });
-        self.advance_pair(input);
+        self.pair = Some(Pair { attacker: i, kind, escape, yaw, origin, tick: 0, total });
+        self.advance_pair(Default::default());
     }
     fn break_hold(&mut self) {
         self.pair = None;
@@ -476,6 +523,48 @@ mod tests {
         }
         eprintln!("{count} paired throws");
         assert!(count > 110);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses an exported US disc in OK_SC2"]
+    fn mitsurugi_bk_requires_an_unblocked_close_hit() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut f = Fight::on_stage(&root, [0, 2], 20)?;
+        f.training = true;
+        for (distance, guard, catches) in [(1.77, false, true), (1.77, true, false), (4., false, false)] {
+            f.reset();
+            f.practice_distance(distance)?;
+            let mut paired = false;
+            let mut events = vec![];
+            for t in 0..220 {
+                f.step([Pad { buttons: if t == 0 { 6 } else { 0 }, ..Default::default() }, Pad { buttons: if guard { 8 } else { 0 }, ..Default::default() }]);
+                paired |= f.pair.is_some();
+                if let Some(hit) = &f.impacts[1]
+                    && hit.age == 0
+                    && !hit.guarded
+                {
+                    events.push(hit.damage);
+                }
+            }
+            assert_eq!(paired, catches);
+            if catches {
+                assert_eq!(events, [19, 8, 8, 9, 8, 9]);
+                assert_eq!(f.combo_damage, 61);
+            } else {
+                assert!(events.is_empty());
+            }
+        }
+        let mut f = Fight::on_stage(&root, [0, 0], 20)?;
+        f.training = true;
+        // Both lunges move forward. Start farther apart so the swords
+        // meet on their active ticks instead of passing one another.
+        f.practice_distance(2.7)?;
+        for t in 0..70 {
+            f.step([Pad { buttons: if t == 0 { 6 } else { 0 }, ..Default::default() }; 2]);
+            assert!(f.pair.is_none());
+        }
+        assert!(f.actors.iter().all(|p| p.life < LIFE));
         Ok(())
     }
 }

@@ -461,6 +461,11 @@ impl Scene {
                     bottom = bottom.min(bone.w_axis.y - 0.16);
                 }
             }
+            // Keep the moving head clear of the life bars and Practice
+            // labels. Ease in the margin above standing height so a low
+            // catch or the first tick of a launch does not cut to a wide shot.
+            let lift = (top - target.y - 1.08).max(0.);
+            top += (lift * 0.65).min((top - bottom) * 0.17);
             target.y = (top + bottom) * 0.5;
             half_height = (top - bottom) * 0.5;
         }

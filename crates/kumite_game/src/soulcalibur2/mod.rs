@@ -615,6 +615,8 @@ impl Fight {
                 ));
             }
         }
+        let mut capture = None;
+        let trade = contacts.iter().all(Option::is_some);
         for (i, contact) in contacts.into_iter().enumerate() {
             let Some((blow, counter, hit)) = contact else { continue };
             let (damage, guard) = (hit.damage, hit.guarded);
@@ -629,6 +631,13 @@ impl Fight {
                 self.impacts[1 - i] = Some(hit);
                 continue;
             }
+            if !trade
+                && !guard
+                && let Action::Strike(id) = self.actors[i].action
+                && let Some(kind) = self.hit_throw(i, self.actors[i].style.strikes[id].row)
+            {
+                capture = Some((i, kind, damage));
+            }
             let defender = &mut self.actors[1 - i];
 
             if !guard {
@@ -638,7 +647,9 @@ impl Fight {
                 }
                 defender.life = (defender.life - damage).max(0);
             }
-            defender.receive(blow, -hit.toward_attacker, guard, counter);
+            if capture.is_none() || defender.life == 0 {
+                defender.receive(blow, -hit.toward_attacker, guard, counter);
+            }
             self.freeze = self.freeze.max(if guard { 3 } else { 5 });
             self.impacts[1 - i] = Some(hit);
         }
@@ -658,7 +669,13 @@ impl Fight {
                 p.life = LIFE;
             }
         }
-        self.try_grab(input, &last);
+        if let Some((i, kind, damage)) = capture
+            && self.actors.iter().all(|p| p.life > 0)
+        {
+            self.start_pair(i, kind, 0, damage);
+        } else {
+            self.try_grab(input, &last);
+        }
     }
     fn finish_tick(&mut self) {
         if self.training && self.pair.is_none() {
