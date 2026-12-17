@@ -63,7 +63,10 @@ fn read_vec3(b: &[u8]) -> Result<Vec3> {
 }
 impl Arena {
     pub fn load(root: &Path, slot: usize) -> Result<Self> {
-        let bytes = data::record(root, 3, slot)?;
+        // 398 contains the same bridge deck as 370, but its own collision
+        // section describes a square platform, allowing walks into midair.
+        let collision = if slot == 398 { 370 } else { slot };
+        let bytes = data::record(root, 3, collision)?;
         let parts = sections(&bytes);
         Self::parse(parts.get(1).context("missing stage collision")?, slot)
     }
@@ -109,8 +112,7 @@ impl Arena {
         ensure!(!floor.is_empty(), "stage collision has no walkable faces");
         Ok(Self { floor, walls })
     }
-    /// The shrine opens with 3.5 m between fighters. Narrow platforms
-    /// such as record 370 end before that, so check both starting points.
+    /// Check both sides before using the shrine’s opening distance.
     pub fn start_x(&self) -> f32 {
         if [-1.75, 1.75].iter().all(|&x| self.height(Vec3::X * x).is_some()) {
             1.75
@@ -174,6 +176,10 @@ mod tests {
                 assert!(p.distance(next) < 0.001, "stage {id} obstacle at {x}");
             }
             assert!(arena.height(Vec3::X * 300.).is_none());
+            if matches!(id, 370 | 398) {
+                assert!(arena.height(Vec3::X * 5.).is_some(), "stage {id} bridge deck");
+                assert!(arena.height(Vec3::Z * 2.).is_none(), "stage {id} bridge edge");
+            }
             if id == 246 {
                 assert!(arena.height(Vec3::X * 7.).is_some());
                 assert!(arena.height(Vec3::new(7.8, 0., 7.8)).is_none());

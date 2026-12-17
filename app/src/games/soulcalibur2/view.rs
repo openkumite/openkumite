@@ -24,6 +24,22 @@ struct Object {
 }
 impl Object {
     fn upload(r: &Renderer, root: &Path, group: usize, slot: usize) -> Result<Self> {
+        let mut obj = Self::read(r, root, group, slot, false)?;
+        // 316 has only a platform. Its three tile meshes match 302.
+        // 398 shares its deck with 370 but lacks the distant corridors.
+        // Keep the variants' floors, rims and props in both cases.
+        let surroundings = match (group, slot) {
+            (3, 316) => Some(302),
+            (3, 398) => Some(370),
+            _ => None,
+        };
+        if let Some(source) = surroundings {
+            let background = Self::read(r, root, group, source, true)?;
+            obj.parts.extend(background.parts);
+        }
+        Ok(obj)
+    }
+    fn read(r: &Renderer, root: &Path, group: usize, slot: usize, background: bool) -> Result<Self> {
         let bytes = record(root, group, slot)?;
         let sections = sections(&bytes);
         let data = sections.first().context("missing model")?;
@@ -37,14 +53,30 @@ impl Object {
         }
         let mut batches = BTreeMap::new();
         for draw in &model.draws {
-            if draw.material == 9 {
+            // The platform and lava packets in the US hall model.
+            if draw.material == 9 || (background && slot == 302 && matches!(draw.texture, Some(33..=37 | 42 | 43))) {
                 continue;
             }
-            batches.entry((draw.texture, draw.material)).or_insert_with(Vec::new).extend_from_slice(&model.indices[draw.indices.clone()]);
+            let indices = &model.indices[draw.indices.clone()];
+            let batch = batches.entry((draw.texture, draw.material)).or_insert_with(Vec::new);
+            if background && slot == 370 {
+                // The variant's side walls stop at 12.5 m either way along
+                // the bridge. Keep only packets extending past those ends.
+                for face in indices.chunks_exact(3) {
+                    if face.iter().any(|&v| points[v as usize].0.x.abs() > 12.5) {
+                        batch.extend_from_slice(face);
+                    }
+                }
+            } else {
+                batch.extend_from_slice(indices);
+            }
         }
         let mut parts = Vec::new();
         let mut ids = vec![u32::MAX; points.len()];
         for ((image, material), mut indices) in batches {
+            if indices.is_empty() {
+                continue;
+            }
             let mut remap = Vec::new();
             let mut vertices = Vec::new();
             for i in &mut indices {

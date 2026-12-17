@@ -11,21 +11,22 @@ use std::path::Path;
 pub const LIFE: i32 = 200;
 pub const LIMIT: usize = 60 * 50;
 
-/// Face the altar in the shrine, with both fighters on the tiled area.
-/// The same rigid transform applies to rendering and collision.
+/// Keep the same rigid transform for rendering and collision. Start on
+/// the tiled area facing the altar, and along the length of the bridges.
 pub fn stage_position(stage: usize, point: Vec3) -> Vec3 {
+    let p = stage_direction(stage, point);
     if stage == 20 {
-        stage_direction(stage, point) + Vec3::new(-0.9, 0., 1.25)
+        p + Vec3::new(-0.9, 0., 1.25)
     } else {
-        point
+        p
     }
 }
 
 fn stage_direction(stage: usize, v: Vec3) -> Vec3 {
-    if stage == 20 {
-        Vec3::new(-v.x, v.y, -v.z)
-    } else {
-        v
+    match stage {
+        20 => Vec3::new(-v.x, v.y, -v.z),
+        370 | 398 => Vec3::new(v.z, v.y, -v.x),
+        _ => v,
     }
 }
 
