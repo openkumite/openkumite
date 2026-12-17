@@ -21,31 +21,60 @@ pub const CAST: [&str; 16] = [
 ];
 const ROLES: [usize; 22] = [0, 0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 12, 13, 14, 15, 15];
 
-/// Tekken 3's hand properties use 0x0e / 0x0f for both hands and
-/// +0x10 / +0x20 for A and B. VF4 samples run from fist (0) to open (7).
-fn hands(scene: &EmbuScene, mv: usize, frame: u32) -> [usize; 2] {
-    let mut shape = [0; 2];
-    let Some(m) = scene.data.moveset.as_ref().and_then(|ms| ms.moves.get(mv)) else { return shape };
-    for p in m.properties.iter().flatten().filter(|p| p.frame <= frame) {
-        let fingers = match p.op {
-            0x0e | 0x0f => &mut shape[..],
-            0x1e | 0x1f => &mut shape[1..],
-            0x2e | 0x2f => &mut shape[..1],
-            _ => continue,
-        };
-        let goal = if p.op & 1 == 0 { 7 } else { 0 };
-        let duration = p.arg.saturating_add(1).min(1 << 16);
-        let elapsed = (frame - p.frame + 1).min(duration);
-        for x in fingers {
-            *x = ((*x as u32 * (duration - elapsed) + goal * elapsed + duration / 2) / duration) as usize;
+// Retain the 0..0x200 blend across consecutive clips by the same actor.
+// Quantize only the displayed VF4 mesh, from closed (0) to open (7).
+#[derive(Clone, Copy, Default)]
+struct Hand {
+    open: u32,
+    goal: u32,
+    speed: u32,
+}
+
+impl Hand {
+    fn advance(&mut self) -> usize {
+        if self.open < self.goal {
+            self.open = (self.open + self.speed).min(self.goal);
+        } else {
+            self.open = self.open.saturating_sub(self.speed).max(self.goal);
         }
+        ((self.open * 7 + 0x100) / 0x200) as usize
     }
-    shape
+}
+
+#[derive(Default)]
+struct Hands {
+    sides: [Hand; 2],
+    last: Option<i32>,
+}
+
+impl Hands {
+    fn step(&mut self, tick: i32, ops: impl Iterator<Item = (u32, u32)>) -> [usize; 2] {
+        if self.last != Some(tick - 1) {
+            self.sides = Default::default();
+        }
+        self.last = Some(tick);
+        // A drives the right wrist and B the left. The unqualified
+        // properties set both targets on the same script tick.
+        for (op, arg) in ops {
+            let fingers = match op {
+                0x0e | 0x0f => &mut self.sides[..],
+                0x1e | 0x1f => &mut self.sides[1..],
+                0x2e | 0x2f => &mut self.sides[..1],
+                _ => continue,
+            };
+            for side in fingers {
+                side.goal = if op & 1 == 0 { 0x200 } else { 0 };
+                side.speed = 0x200 / (arg.min(255) + 1);
+            }
+        }
+        self.sides.each_mut().map(Hand::advance)
+    }
 }
 
 struct Performer {
     costume: vf4::data::Costume,
     rig: Rig,
+    hands: Hands,
     secondary: vf4::secondary::State,
 }
 
@@ -72,7 +101,7 @@ impl Cast {
             let costume = vf4::data::Costume::read(root, &fighter["costumes"][0], id, &collision)?;
             let rig = Rig::vf4(&costume.joints);
             ensure!(rig.legs().is_some(), "incomplete VF4 rig for {code}");
-            performers.push(Performer { costume, rig, secondary: Default::default() });
+            performers.push(Performer { costume, rig, hands: Default::default(), secondary: Default::default() });
         }
         let originals = scene.characters.iter().map(|(&m, ch)| (m, Rig::character(ch, None))).collect();
         let v = &scene.data.variants[scene.variant];
@@ -125,7 +154,10 @@ impl Cast {
             }
             p.secondary.step(&p.costume.secondary, &pose, 0., scene.frame() as u64);
             p.secondary.apply(&p.costume.secondary, &mut pose);
-            Some(Appearance { actor, pose, hands: hands(scene, mv, frame + 1) })
+            let m = scene.data.moveset.as_ref()?.moves.get(mv)?;
+            let ops = m.properties.iter().flatten().filter(|p| p.frame == frame + 1).map(|p| (p.op, p.arg));
+            let hands = p.hands.step(scene.frame(), ops);
+            Some(Appearance { actor, pose, hands })
         });
     }
 }
@@ -133,6 +165,19 @@ impl Cast {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_blend_survives_a_clip_boundary_and_resets_on_rewind() {
+        let mut hands = Hands::default();
+        assert_eq!(hands.step(248, [(0x1e, 3)].into_iter()), [0, 2]);
+        assert_eq!(hands.step(249, std::iter::empty()), [0, 4]);
+        assert_eq!(hands.step(250, std::iter::empty()), [0, 5]);
+        assert_eq!(hands.step(251, [(0x2e, 0)].into_iter()), [7, 7]);
+        assert_eq!(hands.step(252, [(0x1f, 0)].into_iter()), [7, 0]);
+        assert_eq!(hands.step(253, [(0x0f, 0)].into_iter()), [0, 0]);
+        assert_eq!(hands.step(254, [(0x0e, 0)].into_iter()), [7, 7]);
+        assert_eq!(hands.step(0, std::iter::empty()), [0, 0]);
+    }
+
     #[test]
     fn the_complete_cast_has_distinct_roles_and_partners() {
         let distinct = CAST.iter().collect::<std::collections::HashSet<_>>();
@@ -185,6 +230,12 @@ mod tests {
                         used[shot.actor] = true;
                         seen[shot.actor] = true;
                         assert!(shot.hands.iter().all(|&h| h <= 7));
+                        match scene.frame() {
+                            249 | 250 | 499 | 500 | 676 => assert_eq!(shot.hands, [7, 7]),
+                            595 | 704 => assert_eq!(shot.hands, [0, 0]),
+                            620 => assert_eq!(shot.hands, [0, 7]),
+                            _ => {}
+                        }
                         assert!(shot.pose.iter().all(|m| m.is_finite() && m.w_axis.truncate().length() < 25.));
                     }
                     let signature = (scene.models, scene.white, scene.events.clone(), used);
