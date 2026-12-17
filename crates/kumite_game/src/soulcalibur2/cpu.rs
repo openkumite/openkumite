@@ -176,6 +176,31 @@ struct Brain {
     seed: u32,
 }
 
+// Check the motion of a proposed attack against the same floor and
+// wall geometry used during a bout. A move can step sideways across
+// an open edge and return before the end of the clip.
+fn has_footing(actor: &Actor, target: &Actor, arena: &super::arena::Arena, strike: &Attack) -> bool {
+    let facing = (target.position - actor.position).try_normalize().unwrap_or(glam::Vec3::X);
+    let side = glam::Vec3::new(facing.z, 0., -facing.x);
+    let clip = &strike.clip;
+    let mut last = actor.position;
+    let mut root = clip.frames[0].pose.root;
+    let frames = clip.frames.iter().take((strike.duration - 1).div_ceil(clip.step) + 1);
+    for frame in frames.skip(1) {
+        let change = frame.pose.root - root;
+        let mut next = last + facing * change.z + side * change.x;
+        if last.distance_squared(next) < 0.04 * 0.04 {
+            continue;
+        }
+        if arena.constrain(last, &mut next).is_none() {
+            return false;
+        }
+        root = frame.pose.root;
+        last = next;
+    }
+    true
+}
+
 impl Brain {
     fn next(&mut self) -> u32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -400,6 +425,7 @@ impl Fight {
                 && me.follow.is_none()
                 && me.frame == 0
                 && let Some(plan) = brain.choose(me, other, distance, profile, self.shoe_contact)
+                && me.style.cpu.0[plan].first.is_none_or(|id| has_footing(me, other, &self.arena, &me.style.strikes[id]))
             {
                 brain.playing = Some((plan, 0));
                 return brain.play(&me.style.cpu, forward).unwrap_or(idle);
@@ -423,6 +449,11 @@ impl Fight {
             return idle;
         }
         let Some(id) = brain.choose(me, other, distance, profile, self.shoe_contact) else { return approach };
+        if let Some(first) = me.style.cpu.0[id].first
+            && !has_footing(me, other, &self.arena, &me.style.strikes[first])
+        {
+            return if distance > 1600 { approach } else { idle };
+        }
         brain.playing = Some((id, 0));
         brain.play(&me.style.cpu, forward).unwrap_or(idle)
     }
@@ -597,5 +628,26 @@ mod tests {
         assert!(matched > 0);
         eprintln!("Mitsurugi triggered {matched} stance plans, CPU bouts used {} distinct actions", seen.len());
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses an exported US disc in OK_SC2"]
+    fn ai_checks_sideways_travel_before_attacking_on_a_bridge() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut f = Fight::on_stage(&root, [8, 15], 398)?;
+        let [a, b] = &f.actors;
+        let sweep = a.style.strikes.iter().find(|s| s.row == 226).context("bridge sweep")?;
+        assert!(!has_footing(a, b, &f.arena, sweep));
+        assert!(has_footing(a, b, &f.arena, &a.style.strikes[0]));
+        f.cpu_profile(0);
+        for _ in 0..600 {
+            let input = [f.cpu(0), f.cpu(1)];
+            f.step(input);
+            assert!(!f.ring_out.contains(&true));
+            if f.impacts.iter().any(Option::is_some) {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("no contact on the bridge")
     }
 }
