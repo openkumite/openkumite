@@ -172,11 +172,7 @@ impl Fight {
                 *point += after - before;
             }
         }
-        for (n, mut frame) in frames.into_iter().enumerate() {
-            // In paired clips the body is already oriented in the shared
-            // throw space. Applying the heading channel again turns the
-            // attacker's shoulders away from the target.
-            frame.pose.yaw = 0.;
+        for (n, frame) in frames.into_iter().enumerate() {
             let actor = &mut self.actors[i ^ n];
             actor.position = pos[n];
             actor.elevation = self.arena.height(pos[n]).unwrap_or(actor.elevation);

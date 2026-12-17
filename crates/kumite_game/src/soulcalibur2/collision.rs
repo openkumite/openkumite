@@ -205,6 +205,62 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "requires a US disc export in OK_SC2"]
+    fn standing_attacks_can_reach_a_live_target() -> Result<()> {
+        use super::super::{commands::Motion, Action, Fight, Pad};
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut tested = 0;
+        for slot in (0..24).filter(|s| !matches!(s, 18 | 19)) {
+            let mut f = Fight::on_stage(&root, [slot, 0], 20)?;
+            f.training = true;
+            let style = &f.actors[0].style;
+            let mut pending = std::collections::BTreeMap::new();
+            for &(key, id) in &style.commands.0 {
+                let hit = &style.strikes[id];
+                if key.motion == Motion::Standing && hit.damage > 0 {
+                    pending.entry(hit.row).or_insert(key);
+                }
+            }
+            tested += pending.len();
+            // Vary posture and movement as well as range. In particular,
+            // Xianghua's down-back+B+K targets a sidestepping opponent.
+            for (target, step) in [(0, false), (3, false), (0, true)] {
+                if pending.is_empty() {
+                    break;
+                }
+                if f.actors[1].slot != target {
+                    f = Fight::on_stage(&root, [slot, target], 20)?;
+                    f.training = true;
+                }
+                pending.retain(|&row, key| {
+                    let dir = key.direction;
+                    let press = Pad { buttons: key.buttons, down: dir <= 3, up: dir >= 7, left: matches!(dir, 1 | 4 | 7), right: matches!(dir, 3 | 6 | 9), ..Default::default() };
+                    for distance in [1.25, 0.95, 1.65, 2., 0.7, 2.35, 2.7, 3.2, 3.7, 4.3, 0.65, 0.75, 0.8, 0.85, 0.9, 1., 1.1, 1.3, 1.45, 1.6] {
+                        f.reset();
+                        f.practice_distance(distance).unwrap();
+                        for tick in 0..120 {
+                            f.step([if tick == 0 { press } else { Pad::default() }, Pad { up: step && tick < 18, ..Default::default() }]);
+                            let actor = &f.actors[0];
+                            let Action::Strike(i) = actor.action else { break };
+                            // Some openings (e.g. Mitsurugi 1A) transfer
+                            // to the released variant before they can hit.
+                            if tick == 0 {
+                                assert_eq!(actor.style.strikes[i].row, row);
+                            }
+                            if actor.landed && f.last_damage > 0 {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+            assert!(pending.is_empty(), "style {slot} missed {pending:?}");
+        }
+        eprintln!("checked {tested} standing attack rows");
+        Ok(())
+    }
+    #[test]
     fn malformed_records_are_rejected() {
         let mut row = [0; 42];
         row[2] = 20;

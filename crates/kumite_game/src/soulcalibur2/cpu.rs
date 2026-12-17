@@ -326,14 +326,14 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires a US disc export in OK_SC2"]
-    fn xianghua_arcade_chords_and_crossing_strike() -> Result<()> {
+    fn xianghua_arcade_chords_and_leaping_strike() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         let mut fight = Fight::on_stage(&root, [8, 0], 20)?;
         fight.training = true;
         // The US Arcade CPU played 307 -> 308 -> 309 and 380 against
         // Mitsurugi. Use the actual timed pad programs to reach those rows.
         for (buttons, hold, range, rows, damage) in
-            [(3, false, 1.45, &[307, 308, 309][..], &[20, 35][..]), (3, true, 1.45, &[307, 308], &[20, 50]), (6, false, 1.45, &[380], &[45]), (6, false, 4., &[380], &[])]
+            [(3, false, 1.45, &[307, 308, 309][..], &[20, 35][..]), (3, true, 1.45, &[307, 308], &[20, 50]), (6, false, 1.45, &[380], &[]), (6, false, 3.6, &[380], &[45]), (6, false, 5., &[380], &[])]
         {
             fight.reset();
             fight.practice_distance(range)?;

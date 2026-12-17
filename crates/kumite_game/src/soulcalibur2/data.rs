@@ -66,7 +66,12 @@ pub struct Frame {
 }
 impl Frame {
     fn new(raw: &[i16], clip: &Clip<'_>) -> Result<Self> {
-        let pose = clip.pose(raw)?;
+        let mut pose = clip.pose(raw)?;
+        // The body joints already include the authored turn. In the US
+        // game the parent of the hip keeps the actor's world heading even
+        // when the motion heading changes. Reserve pose.yaw for a change
+        // of reference frame during blending (e.g. a throw side swap).
+        pose.yaw = 0.;
         let mask = clip.mask;
         let mut weapons = [None; 3];
         let mut p = 4 + (2..25).filter(|i| mask & (1 << i) != 0).map(|i| if matches!(i, 8 | 12 | 16 | 20) { 1 } else { 3 }).sum::<usize>();
@@ -449,6 +454,22 @@ mod tests {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn mitsurugi_turns_match_us_practice_joint_positions() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").context("missing OK_SC2")?);
+        let style = Style::load(&root, 0)?;
+        // Wrist and ankle locations relative to the actor transform, in
+        // metres. Match the sampled motion pose, independently of hit stop.
+        for (row, frame, joint, target) in [(196, 10, 15, [0., 0.129, 0.408]), (197, 14, 7, [0.372, 1.458, -0.344]), (246, 10, 11, [0.187, 1.049, 0.499]), (245, 11, 19, [0.660, 0.527, -0.237])] {
+            let hit = style.strikes.iter().find(|a| a.row == row).context("missing turn")?;
+            let pose = hit.clip.sample(frame).joint_matrices(&style.rig, Mat4::IDENTITY)?;
+            let point = pose[joint].w_axis.truncate();
+            assert!(point.distance(Vec3::from(target)) < 0.025, "action {row}, joint {joint} at {point:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires OK_SC2"]
     fn all_us_disciplines_supply_entrances_and_victories() -> Result<()> {
