@@ -363,6 +363,7 @@ struct EmbuRun {
     scene: tekken::embu::EmbuScene,
     models: [HashMap<usize, SkinnedModel>; 2],
     guests: Option<vf4front::embu::Show>,
+    tag_stage: Option<games::tekken::embu_stage::TagStage>,
 }
 
 /// Tekken 4 as the main game: its fight (Steve and Paul by their own moves, [`kumite_game::tekken::t4`]) and their GPU models.
@@ -5592,7 +5593,10 @@ impl App {
         let data = self.embu_data.clone().context("no attract.json embu")?;
         let r = self.renderer.take().context("no renderer")?;
         let result = (|| -> Result<()> {
-            let mut stage = self.stage_scene(&r, data.stage);
+            let mut stage = match self.embu.as_ref().and_then(|run| run.tag_stage.as_ref()) {
+                Some(tag) => tag.scene(&r)?,
+                None => self.stage_scene(&r, data.stage),
+            };
             stage.models.clear();
             if let Some(guests) = self.embu.as_mut().and_then(|run| run.guests.as_mut()) {
                 guests.upload(&r);
@@ -5607,7 +5611,7 @@ impl App {
                     }
                 }
                 log::info!("embu variant {}: {} characters", self.attract.variant, scene.characters.len());
-                self.embu = Some(EmbuRun { scene, models, guests: None });
+                self.embu = Some(EmbuRun { scene, models, guests: None, tag_stage: None });
             }
             if let Some(v) = self.vfx.as_mut() {
                 v.clear();
@@ -11076,13 +11080,20 @@ impl App {
 #[cfg(not(target_arch = "wasm32"))]
 fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height): (u32, u32), hud: bool, free_cam: Option<debug::FreeCam>) -> Result<()> {
     // `--export-video fight --frames N`: the sandbox's fight as the command line sets it (Tekken Tag's has no replays)
-    let entry = if id == "fight" || id == "t4" { None } else { Some(replay::list().into_iter().find(|e| e.id == id || id == "latest").with_context(|| format!("no replay {id}"))?) };
+    let embu = id == "embu";
+    anyhow::ensure!(embu == app.embu.is_some(), "use --vf4-embu and --export-video embu together when recording the show");
+    let entry = if id == "fight" || id == "t4" || embu { None } else { Some(replay::list().into_iter().find(|e| e.id == id || id == "latest").with_context(|| format!("no replay {id}"))?) };
     let total = entry.as_ref().map_or(frames, |e| e.file.steps);
     let mut r = Renderer::headless(width, height)?;
     // (the picture at the video's size: the 3D at 1x, whatever the window's scale)
     r.set_settings(kumite_render::RenderSettings { scale: 1.0, ..app.graphics.render() });
     app.egui = Some(EguiLayer::new(r.device(), r.overlay_format(), None));
     app.audio = Some(audio::Audio::capture());
+    if embu {
+        app.renderer = Some(r);
+        app.start_embu()?;
+        return record_video(app, total, out, width, height, free_cam);
+    }
     // (`t4`: Tekken 4 from its front end, `--screen t4front`; its fight at once without one, or with `--screen t4`: the
     // command line's fight, `--practice`, `--start` and the pads too)
     if id == "t4" {
@@ -11112,7 +11123,9 @@ fn export_video(app: &mut App, id: &str, frames: u64, out: &Path, (width, height
 fn record_video(app: &mut App, mut total: u64, out: &Path, width: u32, height: u32, free_cam: Option<debug::FreeCam>) -> Result<()> {
     use std::io::Write;
     app.debug.free_cam = free_cam;
-    let mut all = total + video::FPS;
+    // The EMBU script ends with its own fade. Do not hold another
+    // second on white as we do for the last frame of a match.
+    let mut all = if app.embu.is_some() { total } else { total + video::FPS };
     // a long video in parts of [`video::PART`] frames, `NAME_partK.mp4` (the MP4's media box is 32-bit: a file stays
     // under 4 GB at the full rate)
     let parts = all.div_ceil(video::PART);
@@ -12022,6 +12035,9 @@ Game:
 Straight into a mode (debugging; past the menus):
   --vf4-embu                   Tekken 3's EMBU with the VF4 Evolution cast, play once and exit
   --vf4-pack DIR               use a separate VF4 pack with --vf4-embu
+  --embu-stage t3|ttt|ttt2     arena for --vf4-embu. Both Tag Theater sets default to enhanced graphics
+  --ttt-pack DIR               use a separate Tekken Tag pack with --embu-stage ttt or ttt2
+  --export-video embu          record --vf4-embu once, with sound. Use --out FILE.mp4 and optionally --size WxH
   --loop                       repeat the VF4 EMBU until Start or Escape
   --mode crossover             mixed matches between games, see docs/crossover.md
   --mode NAME                  arcade, vs, practice, time-attack, survival, ball, force, tag-free, tag-teams,
@@ -12329,7 +12345,19 @@ fn new_tekken(title: kumite_catalog::Game, root: std::path::PathBuf, args: Vec<S
     menu::set_difficulty(records.difficulty);
     menu::set_rules(records.rules.unwrap_or(menu::RULES));
     ttt::set_progress(records.ttt.clone());
-    let graphics = records.graphics.clone().with_args(|n| arg(n), |n| flag(n))?;
+    let tag_stage = if flag("--embu-stage") || flag("--ttt-pack") {
+        anyhow::ensure!(flag("--vf4-embu"), "--embu-stage and --ttt-pack require --vf4-embu");
+        let choice = arg("--embu-stage").context("specify --embu-stage ttt or ttt2 to load a Tag arena")?;
+        let pack = flag("--ttt-pack").then(|| arg("--ttt-pack").map(std::path::PathBuf::from).context("--ttt-pack needs a directory")).transpose()?;
+        games::tekken::embu_stage::TagStage::load(&assets.root, pack, &choice)?
+    } else {
+        None
+    };
+    let mut graphics = records.graphics.clone();
+    if tag_stage.is_some() {
+        graphics.enhance = graphics::Enhance::ENHANCED;
+    }
+    let graphics = graphics.with_args(|n| arg(n), |n| flag(n))?;
     let graphics_preset = arg("--graphics").map(|p| graphics::Preset::parse(&p)).transpose()?;
     let mut app = Box::new(App {
         title,
@@ -12602,7 +12630,7 @@ fn new_tekken(title: kumite_catalog::Game, root: std::path::PathBuf, args: Vec<S
             app.assets.root.join("packs/vf4/assets")
         };
         let guests = vf4front::embu::Show::load(&scene, &dir, flag("--loop"))?;
-        app.embu = Some(EmbuRun { scene, models: Default::default(), guests: Some(guests) });
+        app.embu = Some(EmbuRun { scene, models: Default::default(), guests: Some(guests), tag_stage });
         app.screen = None;
     }
     // the attract loop from its first step (boot: request_scene(3))
@@ -12623,7 +12651,15 @@ fn new_tekken(title: kumite_catalog::Game, root: std::path::PathBuf, args: Vec<S
         let out = arg("--out").context("--export-video ID --out FILE.mp4")?;
         let size = arg("--size").map_or(Ok((1920, 1080)), |s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).context("--size WIDTHxHEIGHT"))?;
         let free_cam = app.debug.free_cam;
-        let frames = arg("--frames").and_then(|f| f.parse().ok()).unwrap_or(600);
+        let frames = if let Some(run) = app.embu.as_ref() {
+            let data = &run.scene.data;
+            let length = u64::try_from(i64::from(data.wait_frames) + i64::from(data.end_frame) + 1).context("invalid EMBU duration")?;
+            let frames = arg("--frames").map(|f| f.parse::<u64>()).transpose().context("invalid --frames")?.unwrap_or(length);
+            anyhow::ensure!(frames > 0 && frames <= length, "EMBU recording length must be between 1 and {length} frames");
+            frames
+        } else {
+            arg("--frames").and_then(|f| f.parse().ok()).unwrap_or(600)
+        };
         return export_video(&mut app, &id, frames, Path::new(&out), size, !flag("--no-hud"), free_cam).map(|()| None);
     }
     #[cfg(not(target_arch = "wasm32"))]
