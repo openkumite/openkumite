@@ -6,7 +6,9 @@ use ok_soulcalibur2_converter::{archive::sections, FIGHTER_IDS};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod shop;
 mod tables;
+pub use shop::offer;
 pub use tables::{Battle, Dungeon, Encounter, Mission, CELLS, WIDTH};
 
 pub const PLACES: usize = 58;
@@ -138,12 +140,23 @@ impl Progress {
             0
         }
     }
-    pub fn purchase(&mut self, slot: usize, item: usize) -> bool {
-        if !matches!(slot, 0..=17 | 23) || item >= 12 {
+    /// Restore prizes for existing saves too. Neither revisiting a cleared
+    /// mission nor loading the same profile can give extra gold or auto-equip it.
+    pub fn restore_prizes(&mut self, book: &Book) {
+        for (id, mission) in book.missions.iter().enumerate() {
+            if self.done(id)
+                && let Some((fighter, weapon)) = mission.weapon_prize
+            {
+                self.owned[fighter] |= 1 << weapon;
+            }
+        }
+    }
+    pub fn purchase(&mut self, location: usize, slot: usize, item: usize) -> bool {
+        if !self.open(location) || !matches!(slot, 0..=17 | 23) || item >= 12 {
             return false;
         }
         if !self.owned(slot, item) {
-            let Some(gold) = self.gold.checked_sub(price(item)) else { return false };
+            let Some(gold) = offer(location, slot, item).and_then(|price| self.gold.checked_sub(price)) else { return false };
             self.gold = gold;
             self.owned[slot] |= 1 << item;
         }
@@ -162,9 +175,6 @@ impl Progress {
         self.cleared[id / PLACES] |= 1 << (id % PLACES);
         (xp, gold)
     }
-}
-pub fn price(item: usize) -> u32 {
-    [0, 0, 600, 900, 1200, 1600, 2200, 3000, 4000, 7800, 10000, 12500].get(item).copied().unwrap_or(u32::MAX)
 }
 
 #[derive(Clone, Default)]
@@ -202,7 +212,7 @@ impl Challenge {
         matches!(self.id, 28 | 81 | 86)
     }
     pub fn air_goal(&self) -> bool {
-        self.id % PLACES == 29
+        self.id % PLACES == 29 || self.id == PLACES + 49
     }
     pub(super) fn before(&mut self, f: &mut Fight, pads: &mut [Pad; 2]) {
         self.health = f.actors[1].life;
@@ -298,26 +308,26 @@ impl Challenge {
                     if m == 8 && !extra && hit.contact.is_none() {
                         p.life = (p.life - hit.damage).max(0);
                     }
-                    if matches!(m, 27 | 47 | 48 | 51) {
+                    if matches!(m, 27 | 48) || matches!(self.id, 47 | 51) {
                         p.response.boost();
                     }
                     if m == 49 || matches!(self.id, 58 | 85) {
                         p.response.lift();
                     }
                 }
-                if i == 0 && hit.guarded && (matches!(m, 19 | 26) || self.id == 108) {
+                if i == 0 && hit.guarded && (m == 19 || matches!(self.id, 26 | 108)) {
                     p.life = (p.life - hit.damage / 3).max(0);
                 }
             }
             if p.downed() && !self.down[i] {
-                match m {
-                    7 | 23 | 48 => p.life = (p.life - 45).max(0),
-                    44 => p.life = 0,
+                match self.id {
+                    7 | 23 | 65 | 106 => p.life = (p.life - 45).max(0),
+                    44 | 102 => p.life = 0,
                     _ => {}
                 }
             }
             self.down[i] = p.downed();
-            if self.id == 91 && p.downed() && self.bomb == i {
+            if self.id == 91 && p.downed() && i == 0 {
                 p.life = 0;
             }
             if matches!(self.id, 52 | 79) && f.time.is_multiple_of(150) && !p.airborne() && p.action != Action::Crouch {
@@ -332,16 +342,16 @@ impl Challenge {
         {
             f.actors[1].life = (f.actors[1].life + hit.damage / 2).min(LIFE);
         }
-        if (m == 31 || self.id == 113) && f.time.is_multiple_of(15) && f.actors[1].life > 0 {
-            f.actors[1].life = (f.actors[1].life + 2).min(LIFE);
+        if (m == 31 || matches!(self.id, 79 | 84 | 113)) && f.time.is_multiple_of(15) && f.actors[1].life > 0 {
+            f.actors[1].life = (f.actors[1].life + 2).min(self.max_life[1]);
         }
-        if (m == 45 || self.id == 27) && f.time.is_multiple_of(25) {
+        if (m == 45 || matches!(self.id, 27 | 75)) && f.time.is_multiple_of(25) {
             f.actors[0].life = (f.actors[0].life - 2).max(0);
         }
         if f.ring_out[0] {
             return;
         }
-        if m == 3 || m == 10 || self.id == 20 || self.id == 91 {
+        if m == 3 || m == 10 || self.id == 20 {
             let success = match m {
                 3 => self.hits >= 20,
                 20 => self.impacts > 0,
@@ -392,10 +402,56 @@ mod tests {
 
     #[test]
     #[ignore = "requires the private US export"]
+    fn extra_rules_do_not_inherit_the_wrong_win_condition() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut f = Fight::on_stage(&root, [0, 2], 20)?;
+        Challenge::start(&mut f, 91);
+        f.actors[1].life = 0;
+        f.step(Default::default());
+        assert_eq!(f.result, Some(0));
+        let mut f = Fight::on_stage(&root, [2, 0], 20)?;
+        f.training = true;
+        f.practice_distance(1.25)?;
+        f.training = false;
+        Challenge::start(&mut f, 91);
+        for tick in 0..140 {
+            let kick = Pad { down: tick < 5, buttons: if tick < 5 { 4 } else { 0 }, ..Default::default() };
+            f.step([Pad::default(), kick]);
+            if f.result.is_some() {
+                break;
+            }
+        }
+        assert_eq!(f.result, Some(1));
+        let mut f = Fight::on_stage(&root, [0, 2], 20)?;
+        Challenge::configure(&mut f, 75, 50 * 60, [LIFE, 2 * LIFE]);
+        for _ in 0..25 {
+            f.step(Default::default());
+        }
+        assert!(f.actors[0].life < LIFE);
+        assert_eq!(f.actors[1].life, 2 * LIFE);
+        Challenge::start(&mut f, 107);
+        assert!(f.mission.unwrap().air_goal());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the private US export"]
     fn mission_tables_and_dungeon_paths() -> Result<()> {
         let book = Book::read(Path::new(&std::env::var_os("OK_SC2").unwrap()))?;
         let missions = &book.missions;
         assert_eq!(missions.len(), COUNT);
+        assert_eq!(missions.iter().filter(|m| m.weapon_prize.is_some()).count(), 13);
+        let mut profile = Progress::default();
+        profile.restore_prizes(&book);
+        assert!(!profile.owned(8, 4));
+        for id in 0..=16 {
+            profile.complete(id, 0, 0);
+        }
+        profile.restore_prizes(&book);
+        profile.restore_prizes(&book);
+        assert!(profile.owned(8, 4));
+        assert!(profile.purchase(0, 8, 4));
+        assert_eq!(profile.gold, 0);
         let first = &missions[1].encounter;
         assert_eq!((first.gold, first.xp), (900, 380));
         assert_eq!(first.battles.iter().map(|b| b.opponent(0, 0)).collect::<Vec<_>>(), [7, 8, 3]);
@@ -437,7 +493,7 @@ mod tests {
     #[test]
     fn campaign_gates_shop_and_save_round_trip() {
         let mut p = Progress::default();
-        assert!(!p.purchase(0, 4));
+        assert!(!p.purchase(6, 0, 4));
         assert_eq!(p.complete(5, 500, 1600), (0, 0));
         for i in 0..39 {
             assert!(p.open(i));
@@ -445,9 +501,9 @@ mod tests {
         }
         assert!([1, 5, 9, 12, 18].into_iter().all(|slot| p.unlocked(slot)));
         assert!(p.open(PLACES) && !p.open(40));
-        assert!(p.purchase(0, 4));
+        assert!(p.purchase(6, 0, 4));
         let gold = p.gold;
-        assert!(p.purchase(0, 4));
+        assert!(p.purchase(6, 0, 4));
         assert_eq!(p.gold, gold);
         let saved: Progress = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(saved.weapon(0), 4);

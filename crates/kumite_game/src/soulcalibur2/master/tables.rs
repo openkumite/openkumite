@@ -67,6 +67,7 @@ impl Dungeon {
     }
 }
 pub struct Mission {
+    pub weapon_prize: Option<(usize, usize)>,
     pub encounter: Encounter,
     pub dungeon: Option<Box<Dungeon>>,
 }
@@ -151,7 +152,7 @@ pub(super) fn read(parts: &[&[u8]]) -> Result<Vec<Mission>> {
             ensure!(!battles.is_empty(), "missing mission battle");
             let dungeon = if matches!(r[18], 15 | 16) { Some(Box::new(rooms.dungeon(r[19] as usize)?)) } else { None };
             let encounter = Encounter { battles, stage: stage(r[18], r[19]), gold: half(r, 20) as u32, xp: half(r, 22) as u32 };
-            out.push(Mission { encounter, dungeon });
+            out.push(Mission { encounter, dungeon, weapon_prize: super::shop::prize(half(r, 24)) });
         }
     }
     Ok(out)

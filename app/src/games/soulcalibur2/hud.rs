@@ -304,7 +304,9 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     format!("{} COMBO HITS    {}", if m.wall_goal() { "WALL" } else { "AIR" }, m.goal_hits)
                 } else if m.id % 58 == 3 {
                     format!("{} / 20 HITS", m.hits)
-                } else if m.id % 58 == 10 || m.id == 91 {
+                } else if m.id == 91 {
+                    "STAY ON YOUR FEET".into()
+                } else if m.id % 58 == 10 {
                     format!("BOMB    P{}", m.bomb + 1)
                 } else {
                     format!("BATTLE  {} / {}", game.campaign.wave + 1, game.campaign.encounter().battles.len())
@@ -415,7 +417,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             }
         }
         Screen::Master => {
-            use kumite_game::soulcalibur2::master::{chapter, number, price, PLACES};
+            use kumite_game::soulcalibur2::master::{chapter, number, offer, PLACES};
             let c = &game.campaign;
             let hero = game.picks[0];
             let profile = &c.profile;
@@ -434,8 +436,10 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                         "EQUIPPED".into()
                     } else if profile.owned(hero, i) {
                         "OWNED".into()
+                    } else if let Some(price) = offer(id, hero, i) {
+                        format!("{price} G")
                     } else {
-                        format!("{} G", price(i))
+                        "NOT SOLD HERE".into()
                     };
                     let selected = c.item == i;
                     p.rect_filled(rect(x, y, 458., 53.), 2., if selected { C::from_rgb(38, 75, 132) } else { EDGE });

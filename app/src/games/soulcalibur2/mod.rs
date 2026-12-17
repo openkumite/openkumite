@@ -61,6 +61,7 @@ pub(crate) struct Game {
     unlock_all: bool,
     skip_intro: bool,
     outfits: [usize; 2],
+    p2_outfit_selected: bool,
     ready: [bool; 2],
     stage: usize,
     fight: Option<Fight>,
@@ -95,6 +96,16 @@ pub(super) fn costume_count(root: &Path, fighter: usize) -> usize {
     (1..8).find(|i| !kumite_fs::exists(&root.join(format!("olk/4-{}.bin", base + i)))).unwrap_or(8)
 }
 
+fn default_outfit(mode: Mode, picks: [usize; 2], seat: usize, count: usize) -> usize {
+    // A CPU rival and the Practice dummy use their primary model. Keep
+    // the second colour for a mirror and for two-controller selection.
+    if mode.versus() || picks[0] == picks[1] {
+        seat.min(count.saturating_sub(1))
+    } else {
+        0
+    }
+}
+
 impl Game {
     fn new(root: &Path, args: &[String]) -> Result<Self> {
         let names = data::roster(root)?;
@@ -104,13 +115,6 @@ impl Game {
             if let Some(name) = opt(key) {
                 picks[i] = names.iter().position(|s| s.eq_ignore_ascii_case(name)).context("unknown Soulcalibur II fighter")?;
             }
-        }
-        let mut outfits = [0; 2];
-        for (seat, flag) in ["--p1-costume", "--p2-costume"].iter().enumerate() {
-            let count = costume_count(root, picks[seat]);
-            let selected = opt(flag).map(str::parse::<usize>).transpose()?.unwrap_or((seat + 1).min(count));
-            anyhow::ensure!((1..=count).contains(&selected), "expected costume 1 to {count} for {}", names[picks[seat]]);
-            outfits[seat] = selected - 1;
         }
         let stage = if let Some(v) = opt("--arena") {
             let id = v.parse::<usize>()?;
@@ -150,6 +154,13 @@ impl Game {
         } else {
             Mode::Arcade
         };
+        let mut outfits = [0; 2];
+        for (seat, flag) in ["--p1-costume", "--p2-costume"].iter().enumerate() {
+            let count = costume_count(root, picks[seat]);
+            let selected = opt(flag).map(str::parse::<usize>).transpose()?.unwrap_or_else(|| 1 + default_outfit(mode, picks, seat, count));
+            anyhow::ensure!((1..=count).contains(&selected), "expected costume 1 to {count} for {}", names[picks[seat]]);
+            outfits[seat] = selected - 1;
+        }
         let cpu_level = opt("--cpu-level").map(str::parse::<usize>).transpose()?;
         anyhow::ensure!(cpu_level.is_none_or(|level| (1..=10).contains(&level)), "--cpu-level expects 1 to 10");
         let team_size = opt("--team-size").map(str::parse::<usize>).transpose()?.unwrap_or(3);
@@ -170,6 +181,7 @@ impl Game {
             campaign: master::Campaign::new(root)?,
             skip_intro: flag("--no-intro"),
             outfits,
+            p2_outfit_selected: opt("--p2-costume").is_some(),
             ready: [false; 2],
             stage,
             fight: None,
@@ -213,7 +225,12 @@ impl Game {
                 game.pick(0, 0);
             }
             if flag("--fight") {
-                game.mission_opponent();
+                game.campaign.begin();
+                if game.campaign.run.is_some() {
+                    game.screen = Screen::Master;
+                } else {
+                    game.mission_opponent();
+                }
             } else if !flag("--select") {
                 game.screen = Screen::Master;
             }
@@ -315,10 +332,22 @@ impl Game {
         }
         self.screen = Screen::Roster;
     }
+    // Selecting a mode in the menu can change the default even if
+    // neither player moved their cursor. Keep explicit player choices.
+    fn default_second_outfit(&mut self) {
+        if !self.p2_outfit_selected {
+            self.outfits[1] = default_outfit(self.mode, self.picks, 1, costume_count(&self.root, self.picks[1]));
+        }
+    }
     fn pick(&mut self, seat: usize, fighter: usize) {
         if self.picks[seat] != fighter {
             self.picks[seat] = fighter;
-            self.outfits[seat] = seat.min(costume_count(&self.root, fighter) - 1);
+            if seat == 1 {
+                self.p2_outfit_selected = false;
+            } else {
+                self.outfits[0] = 0;
+            }
+            self.default_second_outfit();
         }
     }
     fn choose_member(&mut self, seat: usize) {
@@ -441,6 +470,7 @@ impl Game {
                 if confirm {
                     self.ready = [false; 2];
                     self.series = Series::default();
+                    self.default_second_outfit();
                     self.team_size = self.team_size.min(self.mode.max_team());
                     if self.mode.team() {
                         self.screen = Screen::TeamSize;
@@ -469,6 +499,7 @@ impl Game {
                         if let Some(last) = self.series.teams[seat].pop() {
                             self.picks[seat] = last.fighter;
                             self.outfits[seat] = last.outfit;
+                            self.p2_outfit_selected |= seat == 1;
                             self.ready[seat] = false;
                         } else if self.series.teams[1 - seat].is_empty() {
                             self.screen = Screen::TeamSize;
@@ -483,6 +514,7 @@ impl Game {
                     }
                 } else if !self.ready[seat] {
                     if key == Key::Button(0) {
+                        self.p2_outfit_selected |= seat == 1;
                         self.outfits[seat] = (self.outfits[seat] + 1) % costume_count(&self.root, self.picks[seat]);
                         return false;
                     }
@@ -858,8 +890,9 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     if let Some(player) = &mut game.cinema {
         player.load(false)?;
         anyhow::ensure!(!player.seek(n)?, "past end of cinematic");
-    } else if !args.iter().any(|s| matches!(s.as_str(), "--modes" | "--select" | "--title" | "--stages" | "--map")) {
+    } else if game.campaign.run.is_none() && !args.iter().any(|s| matches!(s.as_str(), "--modes" | "--select" | "--title" | "--stages" | "--map")) {
         if game.mode == Mode::WeaponMaster {
+            anyhow::ensure!(game.campaign.book.missions[game.campaign.index].dungeon.is_none(), "use --fight to enter a dungeon or --map for the campaign");
             game.mission_opponent();
         }
         let mut f = game.start_bout()?;
@@ -1030,6 +1063,24 @@ mod mode_tests {
         f.finished = 28;
     }
 
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn default_costumes_respect_the_match_and_explicit_overrides() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for (args, pair) in [(vec!["--practice"], [0, 0]), (vec!["--vs"], [0, 1]), (vec!["--p2", "MITSURUGI"], [0, 1]), (vec!["--p2-costume", "2"], [0, 1])] {
+            let mut g = Game::new(&root, &args.into_iter().map(String::from).collect::<Vec<_>>())?;
+            assert_eq!(g.outfits, pair);
+            g.choose(0, Key::Start);
+            g.choose(0, Key::Start);
+            assert_eq!(g.outfits, pair);
+        }
+        let mut g = game(Mode::Practice)?;
+        g.pick(0, g.picks[1]);
+        assert_eq!(g.outfits, [0, 1]);
+        g.pick(0, 0);
+        assert_eq!(g.outfits, [0, 0]);
+        Ok(())
+    }
     #[test]
     #[ignore = "requires OK_SC2"]
     fn weapon_master_dungeon_and_team_carryover() -> Result<()> {

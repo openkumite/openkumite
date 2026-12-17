@@ -27,9 +27,11 @@ pub(super) struct Campaign {
 }
 impl Campaign {
     pub fn new(root: &Path) -> Result<Self> {
-        let profile = crate::save::load_weapon_master();
+        let book = Book::read(root)?;
+        let mut profile = crate::save::load_weapon_master();
+        profile.restore_prizes(&book);
         let index = (0..COUNT).find(|&id| profile.open(id) && !profile.done(id)).unwrap_or_default();
-        Ok(Self { book: Book::read(root)?, run: None, remaining: 0, profile, index, shop: false, item: 0, message: String::new(), wave: 0, life: LIFE })
+        Ok(Self { book, run: None, remaining: 0, profile, index, shop: false, item: 0, message: String::new(), wave: 0, life: LIFE })
     }
     pub fn encounter(&self) -> &master::Encounter {
         let mission = &self.book.missions[self.index];
@@ -53,7 +55,7 @@ impl Campaign {
         master::Challenge::configure(fight, self.index, frames, hp);
     }
 
-    fn begin(&mut self) {
+    pub(super) fn begin(&mut self) {
         self.wave = 0;
         self.life = LIFE;
         self.remaining = 0;
@@ -111,7 +113,9 @@ impl Game {
                 Key::Down | Key::Right => c.item = (c.item + 1) % 12,
                 Key::Button(3) | Key::Back => c.shop = false,
                 Key::Start | Key::Button(1 | 2) => {
-                    if c.profile.purchase(hero, c.item) {
+                    if !c.profile.owned(hero, c.item) && master::offer(c.index, hero, c.item).is_none() {
+                        c.message = "NOT SOLD IN THIS CHAPTER".into();
+                    } else if c.profile.purchase(c.index, hero, c.item) {
                         crate::save::save_weapon_master(&c.profile);
                         c.message = "EQUIPPED".into();
                     } else {
@@ -196,6 +200,7 @@ impl Game {
                 gold *= 1 << c.wave;
             }
             let (xp, gold) = c.profile.complete(c.index, xp, gold);
+            c.profile.restore_prizes(&c.book);
             crate::save::save_weapon_master(&c.profile);
             c.message = format!("MISSION CLEAR     +{xp} EXP     +{gold} GOLD");
             let index = c.index;
