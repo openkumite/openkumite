@@ -1,6 +1,18 @@
 //! List the commands that this style can actually enter. Frame numbers
 //! use the simulation clock, independent of the display refresh rate.
 use super::{commands::Motion, data::Style, Pad};
+impl super::Actor {
+    /// Current action and reaction table rows for numeric training traces.
+    pub fn motion_rows(&self) -> [Option<usize>; 2] {
+        let attack = if let super::Action::Strike(id) = self.action { Some(self.style.strikes[id].row) } else { None };
+        [attack, self.response.row]
+    }
+    pub fn joint_position(&self, index: usize) -> anyhow::Result<glam::Vec3> {
+        let matrices = self.pose().joint_matrices(&self.style.rig, self.world())?;
+        let joint = matrices.get(index).ok_or_else(|| anyhow::anyhow!("unknown joint {index}"))?;
+        Ok(joint.w_axis.truncate())
+    }
+}
 pub struct Entry {
     pub input: String,
     pub first: usize,

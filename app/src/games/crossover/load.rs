@@ -35,7 +35,7 @@ impl Loader<'_> {
                 let outfit = outfit.parse::<usize>()?;
                 ensure!((1..=sc2::costume_count(&dir, id)).contains(&outfit), "unknown Soulcalibur II costume");
                 let guest = kumite_game::soulcalibur2::guest::Guest::load(&dir, id)?;
-                let skin = sc2::view::Player::load(renderer, &dir, &guest.actor, outfit - 1)?;
+                let skin = sc2::view::Player::load_guest(renderer, &dir, &guest.actor, outfit - 1)?;
                 Ok((Fighter::Soul(Box::new(guest)), Body::Soul(Box::new(skin)), names[id].clone()))
             }
             Title::Tobal2 => {

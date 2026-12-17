@@ -39,7 +39,8 @@ impl Fighter {
             Self::Tekken4(t) => t.crossover_grab(),
             Self::Virtua(v) => v.fight.crossover_grab(&v.setup),
             Self::Doa(d, _) => d.grab(other),
-            Self::Soul(_) | Self::Tobal(_) | Self::Psx(_) | Self::BloodyRoar(_) => None,
+            Self::Soul(b) => b.grab(other),
+            Self::Tobal(_) | Self::Psx(_) | Self::BloodyRoar(_) => None,
         }
     }
     pub(super) fn release(&mut self, v: &View) {
@@ -104,6 +105,7 @@ impl Fighter {
             Self::Tekken4(t) => t.crossover_pose(role),
             Self::Virtua(v) => return v.setup.pose(role, &v.fight.f[role]),
             Self::Doa(d, ch) => return doa2_pose(d, role, Some(ch)),
+            Self::Soul(b) if role == 1 => return b.partner_pose(),
             Self::Soul(b) => return b.matrices(),
             Self::Tobal(b) => return b.matrices(),
             Self::Psx(b) => return b.role_pose(role),
@@ -304,7 +306,11 @@ impl Match {
                     }
                     true
                 }
-                Fighter::Soul(_) | Fighter::Tobal(_) | Fighter::Psx(_) | Fighter::BloodyRoar(_) => continue,
+                Fighter::Soul(b) => {
+                    b.begin_grab(other);
+                    true
+                }
+                Fighter::Tobal(_) | Fighter::Psx(_) | Fighter::BloodyRoar(_) => continue,
             };
             self.begin_pair(i, g.name, connected);
             break;
@@ -343,7 +349,7 @@ impl Match {
                 Some(v) => v,
                 None => return,
             },
-            Fighter::Soul(b) => b.view(),
+            Fighter::Soul(b) => b.victim(),
             Fighter::Tobal(b) => b.view(),
             Fighter::Psx(b) => b.partner_view(),
         };
@@ -394,7 +400,8 @@ impl Match {
                 b.step(actions(pads[i]), &self.state.views[1 - i], self.state.screen_right, self.state.phase);
                 (true, !b.driving())
             }
-            Fighter::Soul(_) | Fighter::Tobal(_) => (false, true),
+            Fighter::Soul(b) => (true, b.step_grab(pads[i], dual[1])),
+            Fighter::Tobal(_) => (false, true),
             Fighter::Psx(b) => {
                 b.escape(if native { guest.buttons & 3 != 0 } else { guest.buttons & 6 == 6 });
                 b.step(pads[i], &self.state.views[1 - i], self.state.screen_right, self.state.phase);
@@ -419,7 +426,8 @@ impl Match {
                 Fighter::Tekken4(_) => amount * kumite_sim::t4::HEALTH / 10000,
                 Fighter::Tekken(_, g) => (i64::from(amount) * i64::from(g.fight.fighters[0].max_health) / 10000 / i64::from(kumite_sim::ONE)) as i32,
                 Fighter::BloodyRoar(_) => amount / br3::HP_SCALE,
-                Fighter::Soul(_) | Fighter::Tobal(_) => amount,
+                Fighter::Soul(_) => amount * crate::soulcalibur2::LIFE / 10000,
+                Fighter::Tobal(_) => amount,
                 Fighter::Psx(b) => amount * i32::from(b.sim.fighters[1].o_b0) / 10000,
             };
             self.state.hit_count[attacker] += 1;

@@ -256,6 +256,8 @@ enum Source<'a> {
     Guest(u32, Option<&'a [Mat4]>),
 }
 pub(in crate::games) struct Player {
+    guest_voices: Option<super::voices::Bank>,
+    speech: f32,
     correctives: super::correctives::Correctives,
     hair: Hair,
     skirt: Skirt,
@@ -273,6 +275,8 @@ impl Player {
         let parts = sections(&bytes);
         let body = Object::read(r, &parts, 4, slot, false, false)?;
         Ok(Self {
+            guest_voices: None,
+            speech: 0.,
             hands: Hands::load(root).map_err(|e| log::warn!("Soulcalibur II hands: {e:#}")).ok(),
             correctives: super::correctives::Correctives::new(&body.model.joints, parts[0]),
             hair: Hair::new(&body.model),
@@ -283,6 +287,14 @@ impl Player {
             weapon_style: None,
             root: root.to_owned(),
         })
+    }
+    pub(in crate::games) fn load_guest(r: &Renderer, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
+        let mut player = Self::load(r, root, actor, outfit)?;
+        player.guest_voices = Some(super::voices::Bank::read(root, actor.slot));
+        Ok(player)
+    }
+    pub(in crate::games) fn guest_voice(&self, guest: &kumite_game::soulcalibur2::guest::Guest, phase: kumite_game::crossover::Phase) -> Option<std::sync::Arc<[f32]>> {
+        self.guest_voices.as_ref()?.guest(guest, phase)
     }
     pub(in crate::games) fn prepare_guest(&mut self, r: &Renderer, guest: &kumite_game::soulcalibur2::guest::Guest, paired: Option<&[Mat4]>) -> Result<()> {
         self.pose(r, &guest.actor, &[], Source::Guest(guest.tick, paired))?;
@@ -348,6 +360,9 @@ impl Player {
         if let Some(hands) = &self.hands {
             hands.pose(&self.body.model.joints, &mut matrices, style, &frame, stamp.1, performance);
         }
+        let pain = if cut.is_none() && actor.action == Action::Hurt { 1. - (actor.frame as f32 / 15.).min(1.) } else { 0. };
+        let tick = cut.map_or(clock.1, |c| c.tick);
+        super::expression::apply(&self.body.model.joints, &mut matrices, tick + actor.slot * 47, if cut.is_some() { self.speech } else { 0. }, pain);
         self.correctives.pose(&mut matrices);
         self.skirt.pose(&mut matrices);
         ground.y = light::surface(floor, ground).map_or(ground.y, |(y, _)| y);
@@ -397,7 +412,12 @@ impl Preview {
     }
     pub(in crate::games) fn lighting(&self, camera: &mut Camera, tick: usize) {
         camera.surface_tick = tick as u32;
-        let light = self.light.stage_light();
+        let mut light = self.light.stage_light();
+        if self.polished {
+            let pulse = super::scenery::flame_light(self.id, tick);
+            light.fill += Vec3::new(1., 0.6, 0.2) * pulse;
+            light.fill = light.fill.max(Vec3::ZERO);
+        }
         camera.light = Some(light);
         camera.reflection = (self.polished && self.id == 20).then_some(SHRINE_REFLECTION_PLANE);
         if let Some((colour, near, far)) = self.light.haze {
@@ -466,11 +486,14 @@ impl Scene {
         self.arena.lighting(&mut camera, cut.tick);
         Ok(camera)
     }
-    pub fn prepare(&mut self, r: &Renderer, fight: &Fight, cut: Option<Cut>, replay: Option<f32>) -> Result<Camera> {
+    pub fn prepare(&mut self, r: &Renderer, fight: &Fight, cut: Option<Cut>, replay: Option<f32>, speech: f32) -> Result<Camera> {
         self.shot = cut.map(|c| c.shot);
         self.weapon_only = cut.is_none() && fight.mission.as_ref().is_some_and(|m| m.hide_body());
         self.disappeared = fight.actors.each_ref().map(|a| cut.is_none() && a.fall_distance > 4.5);
         if let Some(take) = cut {
+            if let Some((seat, _)) = take.clip(fight) {
+                self.players[seat].speech = speech;
+            }
             return self.performance(r, fight, take);
         }
         let [a, b] = fight.actors.each_ref().map(|p| p.position + Vec3::Y * p.elevation);
@@ -508,7 +531,10 @@ impl Scene {
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
         let mut cam = Camera::new(eye, target, fov);
         cam.gamma = true;
-        cam.clip = Some(((distance - 4.0).max(0.1), 10000.));
+        // Allow space in front of both fighters, including a long weapon
+        // and the near end of the action when the replay camera turns.
+        let depth = side.dot(b - a).abs() * 0.5;
+        cam.clip = Some(((distance - depth - 2.25).max(0.1), 10000.));
         self.arena.lighting(&mut cam, fight.time + fight.finished);
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
@@ -516,6 +542,9 @@ impl Scene {
         self.effects.begin();
         for (i, p) in self.players.iter().enumerate() {
             let actor = &fight.actors[i];
+            if actor.action == Action::Down && actor.fall_distance == 0. && actor.frame < 16 {
+                self.effects.dust(actor.position.with_y([ga, gb][i]), actor.frame, &cam);
+            }
             if let Some(hit) = &fight.impacts[i] {
                 self.effects.contact(i, hit, &p.body.model, &mut cam, r.aspect())?;
             }

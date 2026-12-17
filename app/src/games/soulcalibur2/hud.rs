@@ -250,6 +250,26 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 p.rect_filled(rect(640., 665., 1280., 110.), 0., C::from_black_alpha(146));
                 label(640., 659., 40., title, GOLD);
             }
+            if cut.shot == Shot::Arena {
+                let t = (progress * 5.).clamp(0., 1.);
+                let dx = (1. - t).powi(3) * 440.;
+                let exit = ((progress - 0.78) * 5.).clamp(0., 1.).powi(2) * 390.;
+                for (i, &slot) in game.picks.iter().enumerate() {
+                    let sign = if i == 0 { -1. } else { 1. };
+                    let x = 640. + sign * (417. + dx + exit);
+                    let (id, crop) = game.art.face(&game.root, ctx, slot)?;
+                    let panel = rect(x, 316., 270., 202.);
+                    p.rect_filled(panel.expand(3. * s), 2., EDGE);
+                    p.image(id, panel, crop, C::WHITE);
+                    p.rect_filled(rect(x, 445., 276., 52.), 1., C::from_black_alpha(218));
+                    label(x, 444., 29., &game.names[slot], TEAM[i]);
+                }
+                let alpha = (t * (1. - exit / 390.) * 255.) as u8;
+                if alpha > 0 {
+                    p.rect_filled(rect(640., 347., 110., 77.), 5., C::from_black_alpha(alpha / 2));
+                    label(640., 343., 54., "VS", C::from_rgba_unmultiplied(255, 216, 134, alpha));
+                }
+            }
             let hold = cut.holding(fight);
             if let Shot::Victory(i) = cut.shot {
                 let score = match game.mode {
@@ -280,6 +300,8 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             if let Some(m) = &fight.mission {
                 let hint = if m.id == 0 {
                     format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
+                } else if m.wall_goal() || m.air_goal() {
+                    format!("{} COMBO HITS    {}", if m.wall_goal() { "WALL" } else { "AIR" }, m.goal_hits)
                 } else if m.id % 58 == 3 {
                     format!("{} / 20 HITS", m.hits)
                 } else if m.id % 58 == 10 || m.id == 91 {

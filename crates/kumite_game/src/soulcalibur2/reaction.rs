@@ -130,7 +130,7 @@ pub(super) struct ResponseState {
     pub height: f32,
     velocity: f32,
     floor: bool,
-    wall: bool,
+    pub(super) wall: bool,
     pub chain: u8,
 }
 impl ResponseState {

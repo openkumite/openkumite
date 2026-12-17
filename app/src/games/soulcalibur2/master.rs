@@ -82,7 +82,9 @@ impl Game {
         let c = &self.campaign;
         let foe = master::opponent(c.index, c.wave, self.picks[0]);
         self.stage = match c.index % master::PLACES {
-            6 => STAGES.iter().position(|&s| s == 398).unwrap_or(0),
+            28 => STAGES.iter().position(|&s| s == 20).unwrap_or(0),
+            23 if c.index >= master::PLACES => STAGES.iter().position(|&s| s == 20).unwrap_or(0),
+            6 | 48 => STAGES.iter().position(|&s| s == 398).unwrap_or(0),
             38 => STAGES.iter().position(|&s| s == 160).unwrap_or(0),
             _ => (c.index + c.wave) % STAGES.len(),
         };
@@ -92,7 +94,7 @@ impl Game {
     pub(super) fn mission_result(&mut self, won: bool, life: i32) -> bool {
         let c = &mut self.campaign;
         if won && c.wave + 1 < master::waves(c.index) {
-            c.life = (life + 30).min(LIFE);
+            c.life = if c.index == 94 { life } else { (life + 30).min(LIFE) };
             c.wave += 1;
             self.mission_opponent();
             return true;

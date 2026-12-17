@@ -498,6 +498,13 @@ impl Runtime {
             if focus.is_some_and(|f| f != i) {
                 continue;
             }
+            if let (Fighter::Soul(guest), Body::Soul(skin)) = (actor(i), model(i))
+                && let Some(line) = skin.guest_voice(guest, g.phase)
+            {
+                audio.pcm(&line);
+                self.voice_count[i] += 1;
+                self.sound_count += 1;
+            }
             let (Fighter::Doa(x, _), Body::Doa(body)) = (actor(i), model(i)) else { continue };
             let Some(s) = &body.sounds else { continue };
             // the sounds the DOA2 side's move scripts asked for this frame (0x29CA40, at most 4)

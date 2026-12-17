@@ -12,20 +12,31 @@ pub struct Guest {
     previous: Option<Pose>,
     pub tick: u32,
     health: i32,
+    hold: Option<Box<super::Fight>>,
+    victim_health: i32,
+}
+fn controller(mut pad: Pad) -> Pad {
+    // Common guard, punch, kick and fourth map to G, A, K and B.
+    pad.buttons = (pad.buttons & 1) << 3 | (pad.buttons & 2) >> 1 | pad.buttons & 4 | (pad.buttons & 8) >> 2;
+    pad
 }
 impl Guest {
     pub fn load(root: &Path, slot: usize) -> Result<Self> {
         let actor = Actor::new(root, slot, slot + 3, 0)?;
-        Ok(Self { start: Arc::new(actor.clone()), actor, previous: None, tick: 0, health: 10000 })
+        Ok(Self { start: Arc::new(actor.clone()), actor, previous: None, tick: 0, health: 10000, hold: None, victim_health: 0 })
     }
     pub fn position(&self) -> Vec3 {
         self.actor.position.with_y(self.actor.elevation)
     }
     pub fn shift(&mut self, d: Vec3) {
+        if let Some(f) = &mut self.hold {
+            f.shift_pair(d);
+        }
         self.actor.position += d.with_y(0.);
         self.actor.elevation += d.y;
     }
     pub fn pose(&mut self, at: Vec3, forward: Vec3, winner: bool) -> u32 {
+        self.hold = None;
         self.previous = None;
         let actor = &mut self.actor;
         actor.position = at.with_y(0.);
@@ -46,7 +57,61 @@ impl Guest {
     pub fn matrices(&self) -> Vec<glam::Mat4> {
         self.actor.pose().joint_matrices(&self.actor.style.rig, self.actor.world()).unwrap_or_default()
     }
-    pub fn step(&mut self, mut pad: Pad, other: &View, axis: Vec3, phase: Phase) {
+    pub fn grab(&self, other: &View) -> Option<kumite_sim::crossover::Grab> {
+        let p = &self.actor;
+        let Action::Reach(id) = p.action else {
+            return None;
+        };
+        let action = &p.style.throws[id];
+        if !action.active.contains(&p.frame) || (other.position - self.position()).dot(Vec3::new(p.yaw.sin(), 0., p.yaw.cos())) <= 0. {
+            return None;
+        }
+        let volumes = Pose::sample(p, true)?.volumes(p, self.previous.as_ref(), Some(action.mask));
+        Some(kumite_sim::crossover::Grab { name: format!("sc2_grab_{}_{}", p.style.owner, action.start), volumes })
+    }
+    pub fn begin_grab(&mut self, v: &View) {
+        let Action::Reach(id) = self.actor.action else {
+            return;
+        };
+        let mut target = self.start.as_ref().clone();
+        target.position = v.position.with_y(0.);
+        target.elevation = v.position.y;
+        target.yaw = v.forward.x.atan2(v.forward.z);
+        let side = super::reaction::direction(target.yaw, target.position - self.actor.position);
+        let mut f = super::Fight::from_actors([self.actor.clone(), target], Default::default());
+        self.victim_health = v.health;
+        f.begin_guest_grab(id, side);
+        self.actor.clone_from(&f.actors[0]);
+        self.hold = Some(Box::new(f));
+    }
+    pub fn step_grab(&mut self, pad: Pad, escape: Pad) -> bool {
+        let Some(f) = &mut self.hold else {
+            return true;
+        };
+        self.tick = self.tick.wrapping_add(1);
+        f.advance_pair([controller(pad), escape]);
+        self.actor.clone_from(&f.actors[0]);
+        f.pair.is_none()
+    }
+    pub fn victim(&self) -> View {
+        let Some(f) = &self.hold else { return View::default() };
+        let p = &f.actors[1];
+        View {
+            health: (self.victim_health - (LIFE - p.life) * 10000 / LIFE).max(0),
+            position: p.position.with_y(p.elevation),
+            forward: Vec3::new(p.yaw.sin(), 0., p.yaw.cos()),
+            down: p.downed() || p.pose().pose.root.y < 0.45,
+            head: self.partner_pose().get(3).map(|m| m.w_axis.truncate()),
+            ..View::default()
+        }
+    }
+    pub fn partner_pose(&self) -> Vec<glam::Mat4> {
+        let Some(f) = &self.hold else { return vec![] };
+        let p = &f.actors[1];
+        p.pose().joint_matrices(&p.style.rig, p.world()).unwrap_or_default()
+    }
+    pub fn step(&mut self, pad: Pad, other: &View, axis: Vec3, phase: Phase) {
+        self.hold = None;
         self.tick = self.tick.wrapping_add(1);
         let p = &mut self.actor;
         self.previous = Pose::sample(p, true);
@@ -68,8 +133,7 @@ impl Guest {
             }
             return;
         }
-        // Common guard, punch, kick and fourth map to G, A, K and B.
-        pad.buttons = (pad.buttons & 1) << 3 | (pad.buttons & 2) >> 1 | pad.buttons & 4 | (pad.buttons & 8) >> 2;
+        let pad = controller(pad);
         let d = other.position.with_y(0.) - p.position;
         let direction = d.try_normalize().unwrap_or(Vec3::X);
         p.step_relative(pad, direction, (d.length() * 1000.) as u16, direction.dot(axis));
@@ -160,5 +224,48 @@ impl Guest {
         self.pose(v.position, v.forward, false);
         self.health = v.health;
         self.actor.foreign_hit(v.down);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires a US export in OK_SC2"]
+    fn crossover_throw_uses_paired_motion_damage_and_escape() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut g = Guest::load(&root, 0)?;
+        let mut other = Guest::load(&root, 2)?;
+        let start = Vec3::new(-0.45, 1.5, 0.);
+        let end = Vec3::new(0.45, 1.5, 0.);
+        g.reset(start, end);
+        other.reset(end, start);
+        let victim = other.view();
+        for n in 0..60 {
+            g.step(Pad { buttons: if n == 0 { 3 } else { 0 }, ..Pad::default() }, &victim, Vec3::X, Phase::Fight);
+            if g.grab(&victim).is_some_and(|grab| grab.touches(&victim)) {
+                g.begin_grab(&victim);
+                break;
+            }
+        }
+        assert!(g.hold.is_some());
+        let mut escaped = g.clone();
+        assert!(escaped.step_grab(Pad::default(), Pad { buttons: 1, ..Pad::default() }));
+        assert_eq!(escaped.victim().health, 10000);
+        let mut played = false;
+        for n in 0..600 {
+            if n == 4 {
+                g.shift(Vec3::Z * 0.7);
+            }
+            if g.step_grab(Pad::default(), Pad::default()) {
+                played = true;
+                break;
+            }
+            assert!(g.partner_pose().iter().all(|m| m.is_finite()));
+            assert_eq!(g.victim().position.y, start.y);
+        }
+        assert!(played && g.victim().health < 10000);
+        assert_eq!(g.view().health, 10000);
+        Ok(())
     }
 }

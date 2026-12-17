@@ -181,7 +181,7 @@ fn crossover_picker_installed_packs() {
     }
     println!("{} arenas", menu.stages.len());
     assert_eq!(menu.games.len(), kumite_game::crossover::registry::titles().count());
-    for game in [Title::T4, Title::Ttt, Title::Vf4, Title::Doa2, Title::Tobal2] {
+    for game in [Title::T4, Title::Ttt, Title::Vf4, Title::Doa2, Title::Tobal2, Title::Sc2] {
         assert!(menu.stages.iter().any(|s| Choice::parse(&s.1).unwrap().title == game), "{game:?}");
     }
 }

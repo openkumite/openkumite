@@ -246,6 +246,25 @@ impl<'a> Scripts<'a> {
                 }
             }
         }
+        // A dash may test the chord immediately OR with the stick already
+        // neutral. Both success paths dispatch the same entry motion.
+        for w in self.get(base + 281)?.windows(78) {
+            if w[..10] != [0x8b, 0, 0x2c, 0x8b, 0, 0x4c, 0xa5, 1, 2, 0x28]
+                || w[12..16] != [0x8b, 0, 6, 0x8b]
+                || !matches!(w[16], 9 | 10)
+                || w[17..22] != [0, 0xa5, 1, 2, 0x29]
+                || w[24..30] != [0x8b, 0, 0x24, 0x8b, 0x10, 0]
+                || w[36..42] != w[12..18]
+                || w[72] != 0x8b
+                || w[75..] != [0x25, 7, 1]
+            {
+                continue;
+            }
+            let key = Key { motion: Motion::QuarterForward, direction: 6, buttons: w[16] };
+            if !result.iter().any(|&(k, _)| k == key) {
+                result.push((key, be(w, 73)));
+            }
+        }
         // Some disciplines dispatch the quarter circle to a movement
         // program before testing A / B / K, including the crouch dash.
         for w in self.get(base + 281)?.windows(43) {

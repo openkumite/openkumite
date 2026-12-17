@@ -39,9 +39,9 @@ impl Link {
             Trigger::Clock => true,
             Trigger::Direction => matches_dir(self.direction, direction),
             Trigger::Press => key.is_some_and(|k| k.buttons == self.button && matches_dir(self.direction, k.direction)),
-            Trigger::ReleasedAll => held & self.button == 0,
-            Trigger::Release => held & self.button != self.button,
-            Trigger::Hold => held & self.button == self.button,
+            Trigger::ReleasedAll => held & self.button == 0 && matches_dir(self.direction, direction),
+            Trigger::Release => held & self.button != self.button && matches_dir(self.direction, direction),
+            Trigger::Hold => held & self.button == self.button && matches_dir(self.direction, direction),
         }
     }
 }
@@ -341,7 +341,7 @@ pub(super) fn links(code: &[u8], stance: bool) -> impl Iterator<Item = Link> + '
                 Some(l)
             }
             Trigger::Press if b.timed || (stance && (b.terms == 1 || l.direction != 0)) => Some(l),
-            Trigger::Hold | Trigger::Release | Trigger::ReleasedAll if b.timed && l.direction == 0 => Some(l),
+            Trigger::Hold | Trigger::Release | Trigger::ReleasedAll if b.timed => Some(l),
             Trigger::Clock if b.timed && (l.carry || (l.enter > 0 && l.enter == l.switch && l.from == l.enter)) => Some(l),
             _ => None,
         }
@@ -351,6 +351,16 @@ pub(super) fn links(code: &[u8], stance: bool) -> impl Iterator<Item = Link> + '
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directed_charge_checks_the_current_stick_even_without_a_new_press() {
+        let mut link = Link { from: 4, until: 10, direction: 0x1008, button: 2, trigger: Trigger::Hold, ..Default::default() };
+        assert!(!link.matches(2, None, 2, 6, 0));
+        assert!(link.matches(6, None, 2, 6, 0));
+        assert!(!link.matches(6, None, 2, 4, 0));
+        link.trigger = Trigger::Release;
+        assert!(link.matches(10, None, 0, 6, 0));
+        assert!(!link.matches(10, None, 0, 4, 0));
+    }
     #[test]
     fn nested_direction_only_selects_inside_the_chord() {
         let mut code = [0x8b, 0, 6, 0x8b, 6, 0, 0xa5, 1, 2, 0x28, 0, 38, 0x8b, 0, 0x24, 0x8b, 0x10, 8, 0xa5, 1, 2, 0x28, 0, 31, 0x8b, 0, 45, 0x25, 7, 1, 8, 0x8b, 0, 38, 0x25, 7, 1, 8];

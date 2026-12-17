@@ -151,7 +151,10 @@ impl Progress {
         }
         let rank = chapter(id) as u32 + if id >= PLACES { 5 } else { 0 };
         let xp = 400 + rank * 100;
-        let gold = 400 + rank * 300;
+        let mut gold = 400 + rank * 300;
+        if matches!(id % PLACES, 18 | 50 | 53) {
+            gold *= 1 << (waves(id) - 1);
+        }
         if id % PLACES == 12 && self.done(12) && self.level() >= 72 {
             self.passage = true;
         }
@@ -167,7 +170,7 @@ pub fn price(item: usize) -> u32 {
 
 pub fn waves(id: usize) -> usize {
     match id % PLACES {
-        5 | 14 | 22 | 30 | 37 | 39 | 46 | 54 | 57 => 4,
+        5 | 14 | 22 | 30 | 37 | 39 | 46 | 51 | 54 | 57 => 4,
         1 | 9 | 11 | 12 | 13 | 15 | 18 | 26 | 31 | 35 | 36 | 50 | 53 | 55 => 3,
         _ => 1,
     }
@@ -200,6 +203,11 @@ pub struct Challenge {
     pub impacts: u8,
     numb: u8,
     down: [bool; 2],
+    wall: [bool; 2],
+    window: u8,
+    airborne: bool,
+    health: i32,
+    pub goal_hits: u8,
 }
 impl Challenge {
     pub fn start(f: &mut Fight, id: usize) {
@@ -216,7 +224,16 @@ impl Challenge {
     pub fn hide_body(&self) -> bool {
         matches!(self.id % PLACES, 32 | 34)
     }
+    pub fn wall_goal(&self) -> bool {
+        matches!(self.id, 28 | 81 | 86)
+    }
+    pub fn air_goal(&self) -> bool {
+        self.id % PLACES == 29
+    }
     pub(super) fn before(&mut self, f: &mut Fight, pads: &mut [Pad; 2]) {
+        self.health = f.actors[1].life;
+        self.airborne = f.actors[1].airborne();
+        self.window = self.window.saturating_sub(1);
         let m = self.id % PLACES;
         if self.id == 0 {
             pads[1] = Pad::default();
@@ -225,12 +242,21 @@ impl Challenge {
             self.numb -= 1;
             pads[0] = Pad::default();
         }
+        if self.id == 66 {
+            pads[1] = Pad { buttons: 8, ..Default::default() };
+        }
+        if self.id == 111 {
+            pads[0].buttons &= !8;
+        }
+        if m == 13 && pads[1].buttons & 3 != 0 {
+            pads[1].buttons = if self.id >= PLACES { 1 } else { 2 };
+        }
         if m == 24 {
             for p in pads {
                 p.buttons &= !8;
             }
         }
-        if matches!(m, 4 | 29 | 33) && self.id != 91 {
+        if (matches!(m, 4 | 29 | 33) && self.id != 91) || matches!(self.id, 64 | 105) {
             for i in 0..2 {
                 let p = &mut f.actors[i];
                 let prev = p.position;
@@ -240,7 +266,10 @@ impl Challenge {
                 if m == 33 {
                     p.position.x += if i == 0 { 0.016 } else { -0.016 };
                 }
-                if m == 29 && p.airborne() {
+                if self.id == 105 {
+                    p.position.x += if i == 0 { -0.012 } else { 0.012 };
+                }
+                if (m == 29 || self.id == 64) && p.airborne() {
                     p.response.wind();
                 }
                 f.arena.block_walls(prev, &mut p.position);
@@ -269,12 +298,23 @@ impl Challenge {
             if f.ring_out[i] {
                 continue;
             }
+            let wall = p.response.wall && !self.wall[i];
+            self.wall[i] = p.response.wall;
+            if wall && i == 1 {
+                self.window = 36;
+            }
+            if wall && matches!(self.id, 7 | 23 | 65 | 106) {
+                p.life = (p.life - 45).max(0);
+            }
             if let Some(hit) = f.impacts[i].as_ref().filter(|h| h.age == 0) {
                 if i == 0 && hit.deflected {
                     self.impacts = self.impacts.saturating_add(1);
                 }
                 if !hit.guarded && !hit.deflected {
                     self.bomb = i;
+                    if i == 1 && (self.wall_goal() && self.window > 0 || self.air_goal() && self.airborne) {
+                        self.goal_hits = self.goal_hits.saturating_add(1);
+                    }
                     if i == 1 {
                         self.hits = self.hits.saturating_add(1);
                     }
@@ -287,23 +327,26 @@ impl Challenge {
                     if matches!(m, 27 | 47 | 48 | 51) {
                         p.response.boost();
                     }
-                    if matches!(m, 49 | 55) || extra && m == 0 {
+                    if m == 49 || matches!(self.id, 58 | 85) {
                         p.response.lift();
                     }
                 }
-                if i == 0 && hit.guarded && matches!(m, 19 | 26) {
+                if i == 0 && hit.guarded && (matches!(m, 19 | 26) || self.id == 108) {
                     p.life = (p.life - hit.damage / 3).max(0);
                 }
             }
             if p.downed() && !self.down[i] {
                 match m {
-                    7 | 23 => p.life = (p.life - 45).max(0),
+                    7 | 23 | 48 => p.life = (p.life - 45).max(0),
                     44 => p.life = 0,
                     _ => {}
                 }
             }
             self.down[i] = p.downed();
-            if m == 52 && f.time.is_multiple_of(150) && !p.airborne() && p.action != Action::Crouch {
+            if self.id == 91 && p.downed() && self.bomb == i {
+                p.life = 0;
+            }
+            if matches!(self.id, 52 | 79) && f.time.is_multiple_of(150) && !p.airborne() && p.action != Action::Crouch {
                 p.life = (p.life - 25).max(0);
             }
         }
@@ -315,10 +358,10 @@ impl Challenge {
         {
             f.actors[1].life = (f.actors[1].life + hit.damage / 2).min(LIFE);
         }
-        if m == 31 && f.time.is_multiple_of(15) && f.actors[1].life > 0 {
+        if (m == 31 || self.id == 113) && f.time.is_multiple_of(15) && f.actors[1].life > 0 {
             f.actors[1].life = (f.actors[1].life + 2).min(LIFE);
         }
-        if self.id == 45 && f.time.is_multiple_of(25) {
+        if (m == 45 || self.id == 27) && f.time.is_multiple_of(25) {
             f.actors[0].life = (f.actors[0].life - 2).max(0);
         }
         if f.ring_out[0] {
@@ -341,7 +384,17 @@ impl Challenge {
                 f.actors[1].life = LIFE;
             }
         }
-        if m == 6 && !f.ring_out[1] {
+        if self.wall_goal() || self.air_goal() {
+            let legal = if self.wall_goal() { self.window > 0 } else { self.airborne };
+            if !legal && !f.ring_out[1] {
+                f.actors[1].life = self.health;
+            }
+            if (f.time >= LIMIT || f.ring_out[1]) && self.goal_hits == 0 {
+                f.actors[0].life = 0;
+                f.actors[1].life = 1;
+            }
+        }
+        if matches!(m, 6 | 48) && !f.ring_out[1] {
             f.actors[1].life = LIFE;
             if f.time >= LIMIT {
                 f.actors[0].life = 0;

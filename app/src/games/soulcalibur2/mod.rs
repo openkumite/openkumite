@@ -2,6 +2,7 @@
 mod cinema;
 mod correctives;
 mod effects;
+mod expression;
 mod hair;
 mod hud;
 mod light;
@@ -78,7 +79,7 @@ pub(crate) struct Game {
     team_size: usize,
     new_record: bool,
     records: crate::save::Records,
-    sounds: [Option<Arc<[f32]>>; 3],
+    sounds: [Option<Arc<[f32]>>; 8],
     voices: [voices::Bank; 2],
     name: Option<Arc<[f32]>>,
     cue: Option<usize>,
@@ -599,7 +600,8 @@ impl Game {
         let mut painted = Ok(());
         let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) {
             let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
-            Some(scene.prepare(r, state, self.cut, progress)?)
+            let speech = self.cut.map_or(0., |c| voices::Bank::speech(&self.voices, c, state));
+            Some(scene.prepare(r, state, self.cut, progress, speech)?)
         } else {
             None
         };
@@ -833,7 +835,7 @@ impl Runtime for Play {
                 }
                 // One sound per contact tick. A trade must not replay on every
                 // frame of the round-end hold.
-                if let Some(cue) = fight.impacts.iter().flatten().filter(|hit| hit.age == 0).map(|hit| if hit.guarded { 2 } else { 1 }).min() {
+                if let Some(cue) = fight.impacts.iter().flatten().filter(|hit| hit.age == 0).map(|hit| voices::effect_index(hit, fight.time)).max() {
                     self.game.cue = Some(cue);
                 }
                 if !live
@@ -937,6 +939,10 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
                 }
                 continue;
             }
+            if args.iter().any(|s| s == "--instant-replay") && game.replay.tick() {
+                frame += 1;
+                continue;
+            }
             let tick = frame;
             frame += 1;
             if let Some(cut) = game.cut {
@@ -953,7 +959,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
             if guard {
                 input[1].buttons = 8;
             }
-            if game.mode.timed() || game.mode.team() {
+            if game.mode.timed() || game.mode.team() || game.mode == Mode::WeaponMaster {
                 if args.iter().any(|s| s == "--cpu-demo") {
                     input = [f.cpu(0), f.cpu(1)];
                 } else if game.mode.single() {
@@ -963,7 +969,16 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
             if f.result.is_none() {
                 game.series.elapsed = game.series.elapsed.saturating_add(1);
             }
+            if f.training {
+                game.training.inputs(&mut f, &mut input);
+            }
             f.step(input);
+            if f.training {
+                game.training.after(&f);
+            }
+            if args.iter().any(|s| s == "--instant-replay") {
+                game.replay.capture(&f);
+            }
         }
         if let Some(net) = &game.net {
             eprintln!("{}", net.report(&f));
@@ -973,6 +988,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
         }
         eprintln!("Soulcalibur II · {frame} frames · HP {} / {} · wins {:?}", f.actors[0].life, f.actors[1].life, f.wins);
         game.screen = Screen::Fight;
+        game.paused = f.training && args.iter().any(|s| s == "--commands");
         game.fight = Some(f)
     }
     if let Some(path) = arg("--shot") {
@@ -1034,6 +1050,29 @@ mod mode_tests {
         f.finished = 28;
     }
 
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn weapon_master_roster_shop_and_retry_keep_the_fighter() -> Result<()> {
+        let mut g = game(Mode::WeaponMaster)?;
+        g.campaign.profile = Default::default();
+        g.campaign.index = 0;
+        g.choose(0, Key::Start);
+        assert!(g.screen == Screen::Master);
+        let hero = g.picks[0];
+        g.choose(0, Key::Button(0));
+        assert!(g.campaign.shop);
+        g.choose(0, Key::Down);
+        assert_eq!(g.campaign.item, 1);
+        g.choose(0, Key::Back);
+        assert!(g.choose(0, Key::Start));
+        load(&mut g)?;
+        assert_eq!(g.fight.as_ref().unwrap().mission.as_ref().unwrap().id, 0);
+        result(&mut g, 1, 40);
+        assert!(!g.next_bout());
+        assert!(g.screen == Screen::Master && !g.campaign.profile.done(0));
+        assert_eq!(g.picks[0], hero);
+        Ok(())
+    }
     #[test]
     #[ignore = "requires OK_SC2"]
     fn two_controllers_can_draft_and_replace_team_members() -> Result<()> {

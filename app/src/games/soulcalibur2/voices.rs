@@ -30,10 +30,22 @@ fn sample(bank: &[u8], set: usize, index: usize) -> Option<Clip> {
     Some(frames.collect())
 }
 
-pub(super) fn effects(root: &Path) -> [Option<Clip>; 3] {
+pub(super) fn effect_index(hit: &kumite_game::soulcalibur2::Impact, time: usize) -> usize {
+    if hit.deflected {
+        7
+    } else if hit.guarded {
+        5 + time % 2
+    } else if hit.damage >= 28 || hit.contact.is_none() {
+        4
+    } else {
+        1 + time % 3
+    }
+}
+
+pub(super) fn effects(root: &Path) -> [Option<Clip>; 8] {
     let bytes = record(root, 2, 1).unwrap_or_default();
-    let bank = sections(&bytes)[0];
-    [(0, 3), (1, 0), (1, 14)].map(|(set, i)| sample(bank, set, i))
+    let Some(&bank) = sections(&bytes).first() else { return Default::default() };
+    [(0, 3), (1, 0), (1, 1), (1, 2), (1, 12), (1, 14), (1, 15), (1, 18)].map(|(set, i)| sample(bank, set, i))
 }
 
 pub(super) fn name(root: &Path, slot: usize, side: usize) -> Option<Clip> {
@@ -104,6 +116,7 @@ fn subtitles(table: &[u8]) -> std::collections::HashMap<String, String> {
 
 #[derive(Default)]
 struct Take {
+    envelope: std::cell::OnceCell<Vec<f32>>,
     events: Vec<(usize, usize, usize, usize)>,
     text: Option<String>,
 }
@@ -176,6 +189,39 @@ impl Bank {
         };
         Some((seat, clip.voice?, cut.take / n.max(1)))
     }
+    pub fn speech(banks: &[Self; 2], cut: Cut, fight: &Fight) -> f32 {
+        let Some((seat, group, take)) = Self::selection(cut, fight) else { return 0. };
+        if cut.holding(fight) {
+            return 0.;
+        }
+        let bank = &banks[seat];
+        let Some(line) = bank.take(group, take) else { return 0. };
+        let envelope = line.envelope.get_or_init(|| {
+            let mut result = Vec::<f32>::new();
+            for &(start, b, set, id) in &line.events {
+                if b >= 2 || start > cut.duration(fight) {
+                    continue;
+                }
+                let Some(pcm) = sample(&bank.banks[b], set, id) else {
+                    continue;
+                };
+                // One amplitude measurement per 60 Hz frame, stereo at 48 kHz.
+                let mut level = 0.;
+                for (j, window) in pcm.chunks(1600).enumerate() {
+                    let power = window.iter().map(|x| x * x).sum::<f32>() / window.len() as f32;
+                    let target = ((power.sqrt() - 0.009) * 6.).clamp(0., 1.);
+                    level += (target - level) * if target > level { 0.7 } else { 0.33 };
+                    let index = start + j;
+                    if result.len() <= index {
+                        result.resize(index + 1, 0.);
+                    }
+                    result[index] = result[index].max(level);
+                }
+            }
+            result
+        });
+        envelope.get(cut.tick).copied().unwrap_or(0.)
+    }
     pub fn subtitle<'a>(banks: &'a [Self; 2], cut: Cut, fight: &Fight) -> Option<&'a str> {
         let (seat, group, take) = Self::selection(cut, fight)?;
         let selected = banks[seat].take(group, take)?;
@@ -198,6 +244,23 @@ impl Bank {
         {
             audio.pcm_voice(&line, Some(seat as u8))
         }
+    }
+    pub fn guest(&self, guest: &kumite_game::soulcalibur2::guest::Guest, phase: kumite_game::crossover::Phase) -> Option<Clip> {
+        use kumite_game::crossover::Phase;
+        let actor = &guest.actor;
+        if matches!(phase, Phase::Result | Phase::Intro) {
+            let clips = if phase == Phase::Intro { &actor.style.entrances } else { &actor.style.victories };
+            return self.sequence(clips.first()?.voice?, 0, guest.tick as usize);
+        }
+        if phase != Phase::Fight || actor.frame != 0 {
+            return None;
+        }
+        let id = match actor.action {
+            Action::Strike(_) | Action::Reach(_) => guest.tick as usize % 8,
+            Action::Hurt => 15 + guest.tick as usize % 4,
+            _ => return None,
+        };
+        sample(&self.banks[2], 0, id)
     }
     pub fn battle(&self, seat: usize, fight: &Fight, before: (Action, usize), audio: &mut Audio) {
         let actor = &fight.actors[seat];
@@ -255,6 +318,11 @@ mod tests {
         assert_eq!(style.entrances[0].voice, Some(4));
         let ticks: Vec<_> = (0..150).filter(|&i| bank.sequence(4, 0, i).is_some()).collect();
         assert_eq!(ticks, [15, 100]);
+        let f = Fight::on_stage(&root, [0, 2], 20).unwrap();
+        let banks = [Bank::read(&root, 0), Bank::default()];
+        let level = |tick| Bank::speech(&banks, Cut { shot: super::super::Shot::Entrance(0), tick, take: 0 }, &f);
+        assert_eq!(level(0), 0.);
+        assert!((15..150).any(|t| level(t) > 0.1));
         assert!(bank.take(4, 0).unwrap().text.is_some());
         for i in 0..8 {
             assert!(bank.sequence(4, i, 15).is_some())

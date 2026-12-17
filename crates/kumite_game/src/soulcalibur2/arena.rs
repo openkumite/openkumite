@@ -96,6 +96,7 @@ impl Wall {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }
+#[derive(Default)]
 pub struct Arena {
     floor: Vec<Floor>,
     walls: Vec<Wall>,
@@ -107,6 +108,9 @@ fn read_vec3(b: &[u8]) -> Result<Vec3> {
     Ok(v)
 }
 impl Arena {
+    pub(super) fn external(&self) -> bool {
+        self.floor.is_empty()
+    }
     pub fn load(root: &Path, slot: usize) -> Result<Self> {
         // 398 contains the same bridge deck as 370, but its own collision
         // section describes a square platform, allowing walks into midair.

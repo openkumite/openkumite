@@ -389,7 +389,7 @@ impl Style {
                 hit.next = indices[row].map(Action::Strike).or_else(|| throws.iter().position(|t| t.start == row).map(Action::Reach));
             }
             hit.links.retain_mut(|link| {
-                if link.button > 8
+                if (link.button > 8 || (hit.damage == 0 && link.button == 0))
                     && let Some(id) = throws.iter().position(|t| t.start == link.row)
                 {
                     link.row = id;

@@ -454,8 +454,14 @@ impl Fight {
     }
     pub fn equipped(root: &Path, picks: [usize; 2], stage: usize, weapons: [usize; 2]) -> Result<Self> {
         anyhow::ensure!(STAGES.contains(&stage), "unknown arena record");
-        let mut this = Self {
-            actors: [Actor::new(root, picks[0], stage + picks[1] % 18, weapons[0])?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18, weapons[1])?],
+        let actors = [Actor::new(root, picks[0], stage + picks[1] % 18, weapons[0])?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18, weapons[1])?];
+        let mut this = Self::from_actors(actors, arena::Arena::load(root, stage)?);
+        this.reset();
+        Ok(this)
+    }
+    fn from_actors(actors: [Actor; 2], arena: arena::Arena) -> Self {
+        Self {
+            actors,
             time: 0,
             freeze: 0,
             impacts: [None, None],
@@ -468,14 +474,12 @@ impl Fight {
             last_damage: 0,
             combo_damage: 0,
             finished: 0,
-            arena: Arc::new(arena::Arena::load(root, stage)?),
+            arena: Arc::new(arena),
             ring_out: [false; 2],
             shoe_contact: false,
             pair: None,
             opponents: Default::default(),
-        };
-        this.reset();
-        Ok(this)
+        }
     }
     pub fn floor_height(&self, point: Vec3) -> Option<f32> {
         self.arena.height(point)

@@ -42,6 +42,14 @@ pub(super) fn backdrop(stage: usize, texture: Option<usize>) -> bool {
     matches!((stage, texture), (160, Some(0 | 2..=6)) | (309, Some(0..=22 | 31..=37)))
 }
 
+pub(super) fn flame_light(id: usize, tick: usize) -> f32 {
+    if !TORCHES.iter().any(|x| x.0 == id) {
+        return 0.;
+    }
+    let time = tick as f32;
+    time.mul_add(0.14, id as f32).sin() * 0.025 + (time * 0.37).sin() * 0.018
+}
+
 pub(super) fn layer(stage: usize, texture: Option<usize>, material: u8) -> Option<(Surface, [f32; 4])> {
     let id = texture?;
     let glow = (Surface::Additive, [1., 1., 1., 0.62]);
@@ -67,12 +75,13 @@ pub(super) fn layer(stage: usize, texture: Option<usize>, material: u8) -> Optio
         (1, 76, 67) => Some(glow),
         (3, 76, 69 | 72) => Some(translucent),
         // Clouds behind the temple and dust in the light shafts.
-        (1, 90, 89..=91) | (3, 90, 88) => Some(translucent),
+        (1, 90, 89..=91) => Some((Surface::Translucent, [1., 1., -2., translucent.1[3]])),
+        (3, 90, 88) => Some(translucent),
         (1, 90, 98 | 99) | (3, 281, 39) => Some(glow),
         // Soft light above the dungeon arch.
         (3, 328 | 335 | 342 | 370 | 377 | 384, 14) | (3, 349, 17) => Some(glow),
         // Water below the dungeon walkways.
-        (1, 328 | 335, 28) | (1, 342 | 370 | 377 | 384, 30) | (1, 349, 32) | (1, 356, 26) | (1, 363, 24) | (1, 398, 16) => Some(translucent),
+        (1, 328 | 335, 28) | (1, 342 | 370 | 377 | 384, 30) | (1, 349, 32) | (1, 356, 26) | (1, 363, 24) | (1, 398, 16) => Some((Surface::Translucent, [1., 1., -1., translucent.1[3]])),
         _ => None,
     }
 }
