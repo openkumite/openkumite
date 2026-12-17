@@ -91,7 +91,7 @@ const NAMES: [(usize, usize, usize); 24] = [
     (120, 8, 209),
 ];
 fn clock(t: u32) -> String {
-    format!("{:02}′ {:02}″ {:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
+    format!("{:02}:{:02}.{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
 }
 fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: &Series) {
     let mode = run.mode;
@@ -132,7 +132,8 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: 
     }
     image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
     text(p, at(0., 39.), 39. * s, &format!("{:02}", LIMIT.saturating_sub(fight.time).div_ceil(60)), C::from_rgb(215, 230, 255));
-    text(p, at(half - 140., 14.), 17. * s, mode.label(), C::WHITE);
+    let inset = if crate::hud::touch_controls() { (half * 0.46).min(201.) } else { 140. };
+    text(p, at(half - inset, 14.), 17. * s, mode.label(), C::WHITE);
     let desc = match mode {
         Mode::Arcade if run.cleared == 6 => "DESTINED BATTLE".into(),
         Mode::Arcade if run.cleared == 7 => "FINAL BATTLE".into(),
@@ -142,7 +143,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: 
         Mode::VersusTeam => format!("TEAM   {}  vs  {}", run.remaining(0), run.remaining(1)),
         _ => format!("ROUND  {}", fight.round),
     };
-    text(p, at(108. - half, 14.), 17. * s, &desc, C::WHITE);
+    text(p, at(inset - half, 14.), 17. * s, &desc, C::WHITE);
 }
 fn practice(p: &Painter, screen: Rect, fight: &Fight, marks: [Option<glam::Vec2>; 2]) {
     let s = (screen.width() / 640.).min(screen.height() / 448.);
@@ -198,7 +199,8 @@ fn practice(p: &Painter, screen: Rect, fight: &Fight, marks: [Option<glam::Vec2>
 }
 
 pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
-    let screen = ctx.content_rect();
+    let touch = crate::hud::touch_controls();
+    let screen = if game.fight.is_some() && game.cut.is_none() { crate::hud::play_area(ctx) } else { ctx.content_rect() };
     let w = screen.width().min(screen.height() * 1.9);
     let s = (w / 1280.).min(screen.height() / 720.);
     let p = ctx.layer_painter(egui::LayerId::background());
@@ -228,12 +230,12 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     Mode::Team | Mode::VersusTeam => format!("TEAM {} WINS", i + 1),
                     _ => String::new(),
                 };
-                label(170., 654., 22., &score, C::WHITE);
+                label(640., 60., 25., &score, C::WHITE);
                 if game.new_record {
-                    label(170., 684., 18., "NEW RECORD", GOLD);
+                    label(640., 96., 21., "NEW RECORD", GOLD);
                 }
             }
-            label(1115., 674., 18., if hold { "START   CONTINUE" } else { "START   SKIP" }, C::WHITE);
+            label(640., 698., 18., if hold { "START   CONTINUE" } else { "START   SKIP" }, C::WHITE);
             let edge = if matches!(cut.shot, Shot::Victory(_)) { progress } else { progress.min(1. - progress) };
             let fade = (1. - (edge * 16.).clamp(0., 1.)) * 150.;
             p.rect_filled(screen, 0., C::from_black_alpha(fade as u8));
@@ -335,7 +337,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 && let Some((time, _)) = game.records.time_attack.get(game.picks[0])
                 && *time != u32::MAX
             {
-                label(1030., 367., 23., &format!("BEST    {}", clock(*time)), GOLD);
+                label(1048., if touch { 231. } else { 367. }, 23., &format!("BEST    {}", clock(*time)), GOLD);
             }
             for (cell, &i) in super::roster::GRID.iter().enumerate() {
                 let x = 470.5 + (cell % 4) as f32 * 113.;
@@ -361,22 +363,26 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             for (i, &slot) in game.picks.iter().enumerate() {
                 let x = if i == 0 { 232. } else { 1048. };
                 if i == 1 && game.mode.single() {
-                    label(x, 318., 32., game.mode.label(), GOLD);
+                    label(x, if touch { 181. } else { 318. }, 32., game.mode.label(), GOLD);
                     continue;
                 }
                 let (img, crop) = game.art.face(&game.root, ctx, slot)?;
-                let panel = rect(x, 304., 284., 214.);
+                let panel = if touch { rect(x, 149., 180., 135.) } else { rect(x, 304., 284., 214.) };
                 p.rect_filled(panel.expand(3. * s), 2., TEAM[i]);
                 p.rect_filled(panel, 2., INK);
                 p.image(img, panel, crop, C::WHITE);
-                label(x, 449., 30., &game.names[slot], GOLD);
+                label(x, if touch { 247. } else { 449. }, 30., &game.names[slot], GOLD);
                 let status = if game.ready[i] { "READY".to_owned() } else { format!("COSTUME   {}", game.outfits[i] + 1) };
-                label(x, 486., 19., &status, C::WHITE);
+                label(x, if touch { 280. } else { 486. }, 19., &status, C::WHITE);
             }
             if game.mode.team() {
                 let both = game.mode.versus();
                 for i in 0..=usize::from(both) {
-                    let x = if both { 331. + 618. * i as f32 } else { 640. };
+                    let x = match (both, touch) {
+                        (false, _) => 640.,
+                        (true, true) => 518. + 244. * i as f32,
+                        (true, false) => 331. + 618. * i as f32,
+                    };
                     let team = &game.series.teams[i];
                     let chosen = team.iter().any(|c| c.fighter == game.picks[i]);
                     let status = if game.ready[i] {
@@ -386,9 +392,18 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     } else {
                         &game.names[game.picks[i]]
                     };
-                    label(x, 600., 22., &format!("{}P    {} / {}   ·   {}", i + 1, team.len(), game.team_size, status), TEAM[i]);
+                    let compact = touch && both;
+                    let caption = if compact {
+                        let prompt = if chosen || game.ready[i] { status } else { "" };
+                        format!("{}P  {}/{}  {}", i + 1, team.len(), game.team_size, prompt)
+                    } else {
+                        format!("{}P    {} / {}   ·   {}", i + 1, team.len(), game.team_size, status)
+                    };
+                    label(x, 603., if compact { 16. } else { 22. }, &caption, TEAM[i]);
+                    let space = if both { 223. } else { 450. };
+                    let scale = if touch { (space / (68. * game.team_size as f32)).min(1.) } else { 1. };
                     for j in 0..game.team_size {
-                        let dst = rect(x + (j as f32 - (game.team_size - 1) as f32 * 0.5) * 68., 644., 64., 46.);
+                        let dst = rect(x + (j as f32 - (game.team_size - 1) as f32 * 0.5) * 68. * scale, 643., 64. * scale, 46. * scale);
                         p.rect_filled(dst, 2., TEAM[i]);
                         p.rect_filled(dst.shrink(1.5 * s), 2., INK);
                         if let Some(member) = team.get(j) {
@@ -397,10 +412,20 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                         }
                     }
                 }
-                label(640., 697., 17., "Start   Add fighter       ·       Back   Undo       ·       First attack   Change costume", C::WHITE);
+                label(
+                    640.,
+                    697.,
+                    17.,
+                    if touch {
+                        "Start   Add     ·     Back   Undo     ·     Square   Costume"
+                    } else {
+                        "Start   Add fighter       ·       Back   Undo       ·       First attack   Change costume"
+                    },
+                    C::WHITE,
+                );
             } else {
                 label(640., 629., 25., game.mode.label(), GOLD);
-                label(640., 681., 19., "Square / first attack   Change costume      ·      Start   Confirm", C::WHITE);
+                label(640., 681., 19., if touch { "Square   Costume      ·      Start   Confirm" } else { "Square / first attack   Change costume      ·      Start   Confirm" }, C::WHITE);
             }
         }
         Screen::Arena => {
@@ -414,4 +439,14 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
         Screen::Fight => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clock_uses_supported_glyphs_and_whole_simulation_ticks() {
+        assert_eq!(super::clock(0), "00:00.00");
+        assert_eq!(super::clock(3599), "00:59.98");
+        assert_eq!(super::clock(3601), "01:00.01");
+    }
 }
