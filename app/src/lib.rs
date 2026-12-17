@@ -5593,8 +5593,8 @@ impl App {
         let data = self.embu_data.clone().context("no attract.json embu")?;
         let r = self.renderer.take().context("no renderer")?;
         let result = (|| -> Result<()> {
-            let mut stage = match self.embu.as_ref().and_then(|run| run.tag_stage.as_ref()) {
-                Some(tag) => tag.scene(&r)?,
+            let mut stage = match self.embu.as_mut().and_then(|run| run.tag_stage.as_mut()) {
+                Some(tag) => tag.scene(&r, &self.assets.root)?,
                 None => self.stage_scene(&r, data.stage),
             };
             stage.models.clear();
@@ -6055,6 +6055,10 @@ impl App {
         let eye = run.scene.camera().0;
         let events = run.scene.events.clone();
         let models = run.scene.models;
+        let mut arena = run.tag_stage.as_mut().and_then(|t| t.effects.as_deref_mut()).map(|e| &mut e.arena);
+        if let Some(v) = arena.as_deref_mut() {
+            v.tick();
+        }
         for e in events {
             match e {
                 tekken::embu::EmbuEvent::Music(id) => {
@@ -6063,7 +6067,7 @@ impl App {
                     }
                 }
                 tekken::embu::EmbuEvent::GroundImpact(p) => {
-                    if let Some(v) = self.vfx.as_mut() {
+                    if let Some(v) = arena.as_deref_mut().or(self.vfx.as_mut()) {
                         v.ground_at(p);
                     }
                 }
@@ -6088,6 +6092,9 @@ impl App {
                         a.music(None);
                     }
                     run.scene.rewind();
+                    if let Some(v) = arena {
+                        v.clear();
+                    }
                     if let Some(v) = self.vfx.as_mut() {
                         v.clear();
                     }
@@ -8126,15 +8133,7 @@ impl App {
                     }
                 }
                 let (e, t, fov_y) = s.camera();
-                let mut cam = Camera::new(e, t, fov_y);
-                cam.sky = glam::Mat4::from_translation(glam::Vec3::new(0.0, -scene.sky_base_y, 0.0));
-                cam.sky_y_scale = scene.sky_y_scale;
-                cam.sky_first = scene.sky_first;
-                cam.sky_cull = !scene.sky_model || scene.sky_cull;
-                cam.sky_depth = scene.sky_model;
-                cam.sky_scene = scene.sky_model && !scene.sky_floor_depth;
-                cam.background = Some(scene.background);
-                scene_lighting(&mut cam, scene);
+                let mut cam = theater_camera(e, t, fov_y, scene);
                 // op 10's effect and op 16's beam light the actors too (0x3531F0 from 0x3A2BC0 / 0x3A8C50; PCSX2's
                 // ending 28: Jin red in his lightning)
                 cam.hit_light = self.vfx.as_ref().and_then(|v| v.hit_light()).map(|(c, k, p)| (c.map(|x| x * k), p));
@@ -8188,16 +8187,7 @@ impl App {
                 }
                 let fov_y = tekken::view_camera(&kumite_sim::camera::View { h: 500, ..Default::default() }).2;
                 let (e, t) = run.scene.camera();
-                let mut cam = Camera::new(e, t, fov_y);
-                cam.sky = glam::Mat4::from_translation(glam::Vec3::new(0.0, -scene.sky_base_y, 0.0));
-                cam.sky_y_scale = scene.sky_y_scale;
-                cam.sky_first = scene.sky_first;
-                // (an arcade stage's model: both sides of its faces)
-                cam.sky_cull = !scene.sky_model || scene.sky_cull;
-                cam.sky_depth = scene.sky_model;
-                cam.sky_scene = scene.sky_model && !scene.sky_floor_depth;
-                cam.background = Some(scene.background);
-                scene_lighting(&mut cam, scene);
+                let cam = theater_camera(e, t, fov_y, scene);
                 (cam, Vec::new())
             }
             // Tekken Bowl: its bowler, the hall's model as it stands (not following anyone), its camera
@@ -8502,7 +8492,20 @@ impl App {
         {
             // (Tekken Tag's dust: blended at its texture's alpha, as the arenas' soft particles)
             let (atlas, mut others): (Vec<_>, Vec<_>) = v.sprites().into_iter().partition(|s| s.sheet == 0);
-            effect_quads(&atlas, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+            let arena_grid = if let Some(fx) = self.embu.as_ref().and_then(|run| run.tag_stage.as_ref()).and_then(|stage| stage.effects.as_deref()) {
+                if !atlas.is_empty() {
+                    let (mut half, mut add, mut alpha) = (Vec::new(), Vec::new(), Vec::new());
+                    effect_quads(&atlas, v.atlas(), &cam, &mut half, &mut add, &mut alpha);
+                    alpha.extend(half);
+                    sheets.push((fx.moves.clone(), alpha, add, Vec::new()));
+                }
+                let grid = fx.arena.atlas();
+                effect_quads(&fx.arena.sprites(), grid, &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                grid
+            } else {
+                effect_quads(&atlas, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                v.atlas()
+            };
             // (Tekken Tag's characters' own sheets, filtered as the PS2 does; Tekken 2's sparks' as the PS1's cells)
             let smooth = self.roster.ttt.is_some();
             others.sort_by_key(|s| s.sheet);
@@ -8540,7 +8543,7 @@ impl App {
                 let mut behind: Vec<_> = moved.filter(|s| (s.pos - cam.eye).dot(forward) >= far).collect();
                 // (the snow: its own VU1 program, in front of the fighters too)
                 behind.extend(w.snow(cam.eye, forward));
-                effect_quads(&behind, v.atlas(), &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
+                effect_quads(&behind, arena_grid, &cam, &mut soft_alpha, &mut soft_add, &mut Vec::new());
             }
         }
         // Tekken 4's hits, guards and the moves' sparks ([`kumite_game::tekken::t4::fx`])
@@ -9827,6 +9830,27 @@ fn pulse_colour(a: [u8; 3], b: [u8; 3], step: u32, frame: u64) -> [u8; 3] {
     std::array::from_fn(|k| (i32::from(a[k]) + ((i32::from(b[k]) - i32::from(a[k])) * f + 0x200) / 1024).clamp(0, 255) as u8)
 }
 
+// Tag exports every detail level of each tile at the same height.
+// Both fights and fixed-origin Theater shots must select just one.
+fn floor_window(cam: &mut Camera, scene: &Scene, mid: glam::Vec3) {
+    cam.floor_levels =
+        scene.floor_levels.map(|l| kumite_render::FloorLevels { limits: l.limits, half: l.half, cell: l.cell, window: l.window.unwrap_or([0.0; 2]), reach: l.reach, centre: [mid.x, mid.z] });
+}
+
+fn theater_camera(eye: glam::Vec3, target: glam::Vec3, fov_y: f32, scene: &Scene) -> Camera {
+    let mut cam = Camera::new(eye, target, fov_y);
+    cam.sky = glam::Mat4::from_translation(glam::Vec3::new(0.0, -scene.sky_base_y, 0.0));
+    cam.sky_y_scale = scene.sky_y_scale;
+    cam.sky_first = scene.sky_first;
+    cam.sky_cull = !scene.sky_model || scene.sky_cull;
+    cam.sky_depth = scene.sky_model;
+    cam.sky_scene = scene.sky_model && !scene.sky_floor_depth;
+    cam.background = Some(scene.background);
+    floor_window(&mut cam, scene, glam::Vec3::ZERO);
+    scene_lighting(&mut cam, scene);
+    cam
+}
+
 fn scene_lighting(cam: &mut Camera, scene: &Scene) {
     cam.light = scene.light;
     if let Some(l) = cam.light.as_mut()
@@ -9998,8 +10022,7 @@ fn stage_view(cam: &mut Camera, scene: &Scene, pair: [glam::Vec3; 2], free_cam: 
         let h = n * tile / 2.0;
         cam.floor_clip = Some([cx - h, cx + h, cz - h, cz + h]);
     }
-    cam.floor_levels =
-        scene.floor_levels.map(|l| kumite_render::FloorLevels { limits: l.limits, half: l.half, cell: l.cell, window: l.window.unwrap_or([0.0; 2]), reach: l.reach, centre: [mid.x, mid.z] });
+    floor_window(cam, scene, mid);
     // the floor is laid around the midpoint (0x8004994C), so the arena never ends
     if let Some([px, pz]) = scene.floor_period {
         let snap = |v: f32, p: f32| (v / p).round() * p;

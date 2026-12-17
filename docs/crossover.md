@@ -31,7 +31,7 @@ Use `--variant 0`, `1` or `2` to select the source Tekken 3 script. The VF4 role
 
 ### Tag Theater stages and 4K recording
 
-With a Tekken Tag Tournament pack installed, choose either of its two Theater sets. The first uses the EMBU arena and the second uses the EMBU2 arena with its background cast. Both keep the Tekken 3 music, choreography and camera cuts. The Tag pack supplies the scene lighting, shadows and weather. The first set follows Theater’s lighting cues with the fight-only lightning disabled.
+With a Tekken Tag Tournament pack installed, choose either of its two Theater sets. The first uses the EMBU arena and the second uses the EMBU2 arena with its background cast. Both keep the Tekken 3 music, choreography and camera cuts. The Tag pack supplies the scene lighting, shadows, weather and dust at the scripted landings. The camera selects one detail level per floor tile as it moves. Move sparks still use the Tekken 3 effects sheet. The first set follows Theater’s lighting cues with the fight-only lightning disabled.
 
 ```sh
 openkumite --vf4-embu --embu-stage ttt

@@ -1,6 +1,6 @@
 //! A Tag Theater arena for the VF4 cast. Only the arena is read from
 //! Tag. The choreography, shot timeline and sound stay on the T3 pack.
-use crate::{scene_lights, stage_lights, Renderer, Scene, SceneSource};
+use crate::{effect_atlas, scene_lights, stage_lights, tekken, Renderer, Scene, SceneSource};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,14 @@ pub(crate) struct TagStage {
     root: PathBuf,
     arena: usize,
     people: Option<serde_json::Value>,
+    pub effects: Option<Box<TagEffects>>,
+}
+
+// The scene owns the Tag atlas, shared by the arena and its dust.
+// Keep the Tekken 3 move effects on their own sheet and UV grid.
+pub(crate) struct TagEffects {
+    pub arena: tekken::vfx::Vfx,
+    pub moves: std::sync::Arc<kumite_render::Texture>,
 }
 
 impl TagStage {
@@ -31,14 +39,24 @@ impl TagStage {
         let file = root.join(format!("stages/stage_{arena:02}.glb"));
         ensure!(kumite_fs::exists(&file), "missing Tag EMBU stage model {}", file.display());
         let people = embu["people"].get(index).filter(|v| !v.is_null()).cloned();
-        Ok(Some(Self { root, arena, people }))
+        Ok(Some(Self { root, arena, people, effects: None }))
     }
 
-    pub(crate) fn scene(&self, r: &Renderer) -> Result<Scene> {
+    pub(crate) fn scene(&mut self, r: &Renderer, t3: &Path) -> Result<Scene> {
         let gd = self.root.join("gamedata");
         let source = SceneSource { assets: &kumite_assets::Assets { root: self.root.clone() }, tag: true, arcade_stages: false, stage_lights: &stage_lights(&gd), scene_lights: &scene_lights(&gd) };
         let mut scene = source.stage_scene(r, self.arena);
         ensure!(!scene.sky.is_empty() || !scene.statics.is_empty(), "unable to render Tag EMBU arena {}", self.arena);
+        let moves = effect_atlas(r, &t3.join("pictures/effects/atlas.png"), false);
+        let mut arena = tekken::vfx::Vfx::new(source.assets);
+        arena.set_stage(self.arena);
+        self.effects = None;
+        if scene.effects.is_some() && arena.data.as_ref().is_some_and(|data| data.bursts.contains_key("dust")) {
+            self.effects = moves.map(|moves| Box::new(TagEffects { arena, moves }));
+        } else {
+            // Also support exports made before Tag included effects.
+            scene.effects = moves;
+        }
         // VF4 materials scale the incident ambient light by their own
         // ambient share (typically half). Restore the Tag fill and soften
         // the contrast for the shots facing away from the key light.
@@ -66,6 +84,49 @@ mod tests {
         assert!(TagStage::load(base, None, "t3").unwrap().is_none());
         assert!(TagStage::load(base, Some(base.into()), "t3").is_err());
         assert!(TagStage::load(base, None, "ttt3").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires converted OK_T3 and OK_TTT_ASSETS and a GPU"]
+    fn scripted_camera_selects_floor_cells_and_impacts_use_tag_dust() -> Result<()> {
+        use std::sync::Arc;
+        use tekken::embu::{EmbuData, EmbuEvent, EmbuScene};
+        let t3 = kumite_assets::Assets::new(PathBuf::from(std::env::var_os("OK_T3").context("OK_T3")?))?;
+        let pack = PathBuf::from(std::env::var_os("OK_TTT_ASSETS").context("OK_TTT_ASSETS")?);
+        let data = Arc::new(EmbuData::load(&t3)?);
+        let r = Renderer::headless(640, 360)?;
+        for choice in ["ttt", "ttt2"] {
+            let mut stage = TagStage::load(&t3.root, Some(pack.clone()), choice)?.unwrap();
+            let scene = stage.scene(&r, &t3.root)?;
+            let effects = stage.effects.as_mut().context("missing Tag particles")?;
+            assert!(!Arc::ptr_eq(&effects.moves, scene.effects.as_ref().unwrap()));
+            let levels = scene.floor_levels.context("missing stage detail levels")?;
+            let mut script = EmbuScene::new(&t3, data.clone(), 0)?;
+            let mut hits = 0;
+            while !script.done {
+                script.step();
+                let (eye, target) = script.camera();
+                let cam = crate::theater_camera(eye, target, 0.7, &scene);
+                let window = cam.floor_levels.context("all floor levels active together")?;
+                assert_eq!(window.centre, [0.0; 2]);
+                assert_eq!(window.limits, levels.limits);
+                assert_eq!(Some(window.window), levels.window);
+                for event in &script.events {
+                    if let EmbuEvent::GroundImpact(pos) = event {
+                        let dust = &mut effects.arena;
+                        dust.clear();
+                        dust.ground_at(*pos);
+                        assert_eq!(dust.bursts[0].origin.y, 0.0);
+                        assert_eq!(dust.bursts[0].paths.len(), dust.dust.unwrap().count);
+                        dust.tick();
+                        assert!(dust.sprites().iter().any(|s| s.size > 0.0 && s.color[3] > 0.0 && s.sheet == 0));
+                        hits += 1;
+                    }
+                }
+            }
+            assert_eq!(hits, 6);
+        }
+        Ok(())
     }
 
     #[test]
