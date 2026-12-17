@@ -929,7 +929,7 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
                 }
                 let tick = if let Some(stream) = &mut game.stream {
                     let advanced = stream.step(&mut game.net, &mut f, pads)?;
-                    if matches!(stream,stream::Stream::Watch(r) if r.ended) {
+                    if matches!(stream,stream::Stream::Watch(r) if r.ended()) {
                         break;
                     }
                     advanced
