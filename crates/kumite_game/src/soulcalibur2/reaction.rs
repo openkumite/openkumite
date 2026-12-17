@@ -169,6 +169,7 @@ impl Actor {
         }
         let force = blow.hit[usize::from(counter)];
         let airborne = self.airborne();
+        let momentum = if airborne { self.response.drift } else { Vec3::ZERO };
         let floor = self.downed();
         let posture = if floor {
             8
@@ -201,8 +202,12 @@ impl Actor {
             // The floating clips contain a local tumble around the hip.
             // Integrate the vertical component separately until touchdown.
             state.height = height.max(0.22);
-            state.velocity = (-launch.pitch.sin() * launch.speed * if airborne { 1.16 } else { 1.2 }).clamp(-0.18, 0.25);
-            state.drift = launch.horizontal(away);
+            // US Practice 3B and A+B have very similar vertical speeds
+            // despite different recorded impulses. On the second hit the
+            // horizontal speed increases by the new impulse.
+            let lift = if airborne { 1.09 } else { 1.2 };
+            state.velocity = (-launch.pitch.sin() * launch.speed * lift).clamp(-0.18, 0.25);
+            state.drift = (momentum + launch.horizontal(away)).clamp_length_max(0.35);
         } else {
             state.drift = force.push.horizontal(away) * 0.86 + launch.horizontal(away) * 0.25;
         }
@@ -320,22 +325,31 @@ mod tests {
         let mut f = practice().unwrap();
         // US Practice, Mitsurugi against Taki. Each pair is the attacking
         // action and the low 12 bits of the defender's reaction number.
-        for (buttons, down, right, row, expected, damage) in [
-            (1, false, false, 191, 117, 13),
-            (2, false, false, 192, 141, 17),
-            (4, false, false, 193, 31, 14),
-            (1, true, false, 243, 133, 12),
-            (4, true, false, 245, 286, 23),
-            (2, true, true, 247, 269, 33),
-            (3, false, false, 307, 269, 65),
+        for (buttons, dir, row, expected, damage) in [
+            (1, 5, 191, 117, 13),
+            (2, 5, 192, 141, 17),
+            (4, 5, 193, 31, 14),
+            (2, 6, 195, 161, 24),
+            (4, 6, 196, 35, 23),
+            (2, 4, 198, 213, 42),
+            (4, 4, 199, 294, 24),
+            (1, 2, 243, 133, 12),
+            (2, 2, 244, 141, 17),
+            (4, 2, 245, 286, 23),
+            (1, 3, 246, 213, 21),
+            (2, 3, 247, 269, 33),
+            (3, 5, 307, 269, 65),
+            (1, 1, 330, 286, 42),
         ] {
             f.reset();
             f.practice_distance(1.77).unwrap();
             let mut events = vec![];
             let mut peak = 0_f32;
             let mut downed = false;
+            let mut touchdown = None;
+            let start = f.actors[1].position;
             for tick in 0..210 {
-                let first = Pad { buttons, down, right, ..Default::default() };
+                let first = Pad { buttons, down: dir <= 3, right: matches!(dir, 3 | 6), left: matches!(dir, 1 | 4), ..Default::default() };
                 f.step([if tick < 5 { first } else { Pad::default() }, Pad::default()]);
                 let p = &f.actors[1];
                 if f.impacts[1].as_ref().is_some_and(|hit| hit.age == 0) {
@@ -343,18 +357,25 @@ mod tests {
                     events.push((f.actors[0].style.strikes[i].row, p.response.row.unwrap()));
                 }
                 peak = peak.max(p.pose().pose.root.y);
+                if !downed && matches!(p.response.row, Some(270 | LAND)) {
+                    touchdown.get_or_insert(start.distance(p.position));
+                }
                 downed |= p.action == Action::Down;
             }
             assert_eq!(events.first(), Some(&(row, expected)), "{row}");
             assert_eq!(f.combo_damage, damage, "{row}");
             assert_eq!(f.actors[1].action, Action::Idle);
-            assert_eq!(downed, matches!(row, 245 | 247 | 307));
+            assert_eq!(downed, matches!(row, 199 | 245 | 247 | 307 | 330), "{row}");
             match row {
                 245 => assert!((1.30..1.45).contains(&peak)),
-                247 => assert!((2.10..2.24).contains(&peak)),
+                247 => {
+                    assert!((peak - 2.170).abs() < 0.04);
+                    assert!((touchdown.unwrap() - 0.42).abs() < 0.06);
+                }
                 307 => {
                     assert_eq!(events, [(307, 269), (308, JUGGLE)]);
-                    assert!((2.95..3.4).contains(&peak));
+                    assert!((peak - 3.145).abs() < 0.05);
+                    assert!((touchdown.unwrap() - 1.043).abs() < 0.06);
                 }
                 _ => {}
             }
