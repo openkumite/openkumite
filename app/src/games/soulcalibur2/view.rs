@@ -28,17 +28,21 @@ impl Object {
         let data = sections.first().context("missing model")?;
         let images = texture::textures(data)?;
         let model = model::read(data, &images)?;
-        let points = model.pose(&model::world(&model.joints)?)?;
+        // The rigid stage draw stream is already in world space. One stage
+        // also has a skeleton for a separate object. Applying its first bone
+        // to every group rotated the entire arena by a quarter turn.
+        let bind = if group == 3 { vec![Mat4::IDENTITY; model.joints.len().max(1)] } else { model::world(&model.joints)? };
+        let points = model.pose(&bind)?;
         let mut batches = BTreeMap::new();
         for draw in &model.draws {
             if draw.material == 9 {
                 continue;
             }
-            batches.entry((draw.texture, draw.material == 7)).or_insert_with(Vec::new).extend_from_slice(&model.indices[draw.indices.clone()]);
+            batches.entry((draw.texture, draw.material)).or_insert_with(Vec::new).extend_from_slice(&model.indices[draw.indices.clone()]);
         }
         let mut parts = Vec::new();
         let mut ids = vec![u32::MAX; points.len()];
-        for ((image, gloss), mut indices) in batches {
+        for ((image, material), mut indices) in batches {
             let mut remap = Vec::new();
             let mut vertices = Vec::new();
             for i in &mut indices {
@@ -56,12 +60,22 @@ impl Object {
             }
             let tex = if let Some(tex) = image.and_then(|id| images.iter().find(|t| t.index == id)) {
                 let mut rgba = tex.decode();
-                if gloss {
+                // Monochrome light / shadow masks belong to later compositing
+                // passes. They obscure the diffuse floor if drawn as geometry.
+                if group == 3 && material == 1 && rgba.chunks_exact(4).all(|px| px[..3] == [255; 3] || px[..3] == [0; 3]) {
+                    continue;
+                }
+                // On some body materials alpha carries gloss across the
+                // entire image. Preserve actual cutouts on mixed textures.
+                let specular = group == 4 && material == 3 && !rgba.iter().skip(3).step_by(4).any(|a| *a == 255);
+                if material == 7 || specular {
                     for a in rgba.iter_mut().skip(3).step_by(4) {
                         *a = 255
                     }
                 }
                 r.texture_smooth_tiled(tex.w, tex.h, &rgba)
+            } else if group == 3 && material == 3 {
+                continue;
             } else {
                 r.texture(1, 1, &[255; 4])
             };

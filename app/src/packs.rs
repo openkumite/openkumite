@@ -479,7 +479,8 @@ mod tests {
             let dir = game_root(&root, game);
             let mut fight = kumite_game::soulcalibur2::Fight::load(&dir, [13, 15])?;
             for _ in 0..900 {
-                fight.step([fight.cpu(0), fight.cpu(1)]);
+                let inputs = [fight.cpu(0), fight.cpu(1)];
+                fight.step(inputs);
             }
             anyhow::ensure!(fight.actors.iter().any(|p| p.life < kumite_game::soulcalibur2::LIFE) || fight.wins != [0, 0], "no contacts");
             std::fs::remove_file(dir.join("olk/4-74.bin"))?;
