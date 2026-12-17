@@ -11,6 +11,7 @@ pub(super) enum Motion {
     #[default]
     Standing,
     Running,
+    LateJump,
     QuarterForward,
     QuarterBack,
     Crouching,
@@ -32,6 +33,7 @@ pub(super) struct Input {
     held: u8,
     running: bool,
     crouch: u8,
+    jump: u8,
     arc: [u8; 2],
     arc_age: u8,
     special: Option<Motion>,
@@ -74,6 +76,11 @@ impl Input {
             self.crouch = 5;
         } else {
             self.crouch = self.crouch.saturating_sub(1);
+        }
+        let jumping = self.jump;
+        self.jump = if dir >= 7 && buttons == GUARD { self.jump.saturating_add(1) } else { 0 };
+        if (1..=23).contains(&jumping) && dir >= 7 && (pressed & 7).count_ones() == 1 {
+            return Some(Key { motion: if jumping >= 8 { Motion::LateJump } else { Motion::Standing }, direction: dir, buttons: pressed & 7 });
         }
         if pressed == 0 {
             return None;
@@ -157,16 +164,21 @@ impl<'a> Scripts<'a> {
             }
             if let [.., 0x8b, h, l, 0x25, 7, 1, 8, 2] = code {
                 let dest = u16::from_be_bytes([*h, *l]) as usize;
-                if (177..routable).contains(&dest) {
+                if (167..routable).contains(&dest) {
                     next = Some(dest);
                 }
             }
         }
-        links.retain(|l| l.row < routable && l.row >= 177 && l.row != row);
+        links.retain(|l| l.row < routable && l.row >= 167 && l.row != row);
         Ok((links, next))
     }
     // All US disciplines have the same four input programs. Their row
     // numbers and branch destinations vary, even for neutral A, B and K.
+    pub fn turned(&self, routable: usize) -> Result<[usize; 12]> {
+        // A rear-facing attack selects the turning side, then A/B/K,
+        // then crouching or standing. Resolve the local targets per style.
+        branches(self.get(routable + 1011 + 162)?)
+    }
     pub fn bindings(&self) -> Result<Vec<(Key, usize)>> {
         let mut result = Vec::new();
         let prefix = [1, 0, 0, 0x8b, 0, 6, 0x8b, 0, 1, 0xa5, 1, 2, 0x28];
@@ -209,6 +221,17 @@ impl<'a> Scripts<'a> {
         for (i, group) in running.as_chunks::<8>().0.iter().enumerate() {
             for (n, d) in [8, 9, 7, 2, 3, 1, 6, 4].into_iter().enumerate() {
                 bind(Motion::Running, d, i, group[n]);
+            }
+        }
+        // Rows 35–37 branch to early or late attacks, copying the
+        // jump clock (0x6800) into the attack. Some styles have extra
+        // transitions before the two ordered A/B/K groups.
+        for (n, direction) in [8, 9, 7].into_iter().enumerate() {
+            let code = self.get(35 + n)?;
+            let destinations: Vec<_> = code.windows(15).filter(|w| w[..7] == [0x8b, 0, 0x31, 0x25, 10, 1, 0x8b] && w[9..] == [0x8b, 0x68, 0, 0x25, 7, 2]).map(|w| be(w, 7)).collect();
+            let [.., a, b, k] = destinations.as_slice() else { anyhow::bail!("missing jump selector") };
+            for (i, row) in [*a, *b, *k].into_iter().enumerate() {
+                bind(Motion::LateJump, direction, i, row);
             }
         }
         // US style-specific command programs follow the common routines.
@@ -318,6 +341,11 @@ mod tests {
         let mut input = Input::default();
         match key.motion {
             Motion::Standing => {}
+            Motion::LateJump => {
+                for _ in 0..10 {
+                    input.read(Pad { buttons: GUARD, ..pad }, facing);
+                }
+            }
             Motion::Running => {
                 input.read(Pad { buttons: 0, ..pad }, facing);
                 input.read(Pad::default(), facing);
@@ -422,7 +450,7 @@ mod tests {
             }
             for hit in &style.strikes {
                 assert!(hit.start <= hit.end && hit.end <= hit.duration);
-                assert!(hit.links.iter().all(|l| l.row < style.strikes.len()));
+                assert!(hit.links.iter().all(|l| l.row < if l.grab { style.throws.len() } else { style.strikes.len() }));
             }
             direct += count;
             follow += linked;

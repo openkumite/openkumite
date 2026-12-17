@@ -304,10 +304,14 @@ impl Player {
         let mut matrices = frame.matrices(&self.body.model, world)?;
         let forward = world.z_axis.truncate();
         let resting = cut.is_none() && matches!(actor.action, Action::Idle | Action::Guard | Action::Crouch);
-        let lift = self.feet.plant(&self.body.model, &mut matrices, ground.y, forward, resting, |p| {
-            let y = fight.floor_height(p)?;
-            Some(light::surface(floor, Vec3::new(p.x, y, p.z)).map_or(y, |(height, _)| height))
-        });
+        let lift = if actor.airborne() || actor.downed() {
+            0.
+        } else {
+            self.feet.plant(&self.body.model, &mut matrices, ground.y, forward, resting, |p| {
+                let y = fight.floor_height(p)?;
+                Some(light::surface(floor, Vec3::new(p.x, y, p.z)).map_or(y, |(height, _)| height))
+            })
+        };
         world.w_axis.y += lift;
         let performance = cut.and_then(|c| c.clip(fight)).map(|(_, anim)| anim);
         if let Some(clip) = performance {
@@ -437,11 +441,16 @@ impl Scene {
             side = -side;
         }
         let mut half_height = 0.;
-        if matches!(fight.actors[0].action, Action::Throwing | Action::Thrown) {
-            let yaw = fight.actors[0].yaw;
-            side = Vec3::new(-yaw.cos(), 0., yaw.sin());
-            if side.z < 0. {
-                side = -side;
+        let phase = fight.throw_phase();
+        let grapple = phase.is_some();
+        let arc = phase.map_or(0., |t| (t * std::f32::consts::PI).sin().powi(2));
+        if grapple || fight.actors.iter().any(|a| a.airborne()) {
+            if grapple {
+                let yaw = fight.actors[0].yaw;
+                side = Vec3::new(-yaw.cos(), 0., yaw.sin());
+                if side.z < 0. {
+                    side = -side;
+                }
             }
             let mut top = target.y + 1.08;
             let mut bottom = target.y - 1.08;
@@ -459,7 +468,8 @@ impl Scene {
         // the camera backs away, and keep foreground walls out of the shot.
         let (distance, elevation, fov) = if shrine { (distance * 1.52, 0.50, 0.435) } else { (distance, 0.75, 0.66) };
         let distance = distance.max(half_height / (0.5_f32 * fov).tan() + 0.42);
-        let eye = target + side * distance + Vec3::Y * elevation;
+        let side = Quat::from_rotation_y(0.48 * arc) * side;
+        let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
         let mut cam = Camera::new(eye, target, fov);
         cam.gamma = true;
         cam.clip = Some(((distance - 4.0).max(0.1), 10000.));

@@ -221,6 +221,7 @@ impl Level {
 }
 
 pub struct Attack {
+    pub(super) blow: super::reaction::Blow,
     pub row: usize,
     pub(super) links: Vec<Link>,
     pub(super) next: Option<usize>,
@@ -233,6 +234,7 @@ pub struct Attack {
     pub level: Level,
 }
 pub struct Style {
+    pub(super) reactions: super::reaction::Reactions,
     pub(super) collision: super::collision::Rig,
     pub(crate) rest_lift: f32,
     pub(super) rig: Vec<ok_soulcalibur2_converter::model::Joint>,
@@ -249,7 +251,9 @@ pub struct Style {
     pub strikes: Vec<Attack>,
     pub(super) commands: Commands,
     pub(super) cpu: super::cpu::Library,
-    pub(super) throws: [super::grapple::Throw; 2],
+    pub(super) throws: Vec<super::grapple::Throw>,
+    pub(super) turned: [usize; 12],
+    pub(super) jump: [Animation; 3],
     pub(super) defense: [Animation; 4],
 }
 fn half(b: &[u8], a: usize) -> Result<usize> {
@@ -288,6 +292,7 @@ impl Style {
             }
         };
         let clip = |i: usize| load(half(moves, i * 96)?);
+        let reactions = super::reaction::Reactions::read(shared_parts.get(3).context("missing common reactions")?, |id| half(moves, (routable + id) * 96), load)?;
         let base = half(commands, 204)?;
         let count = half(commands, 206)?;
         ensure!(base + count <= moves.len() / 96, "invalid presentation actions");
@@ -322,12 +327,14 @@ impl Style {
         let entrances = intro.into_iter().map(presentation).collect::<Result<Vec<_>>>()?;
         let victories = victory.into_iter().map(presentation).collect::<Result<Vec<_>>>()?;
         let power = commands.get(word(commands, 60)?..word(commands, 64)?).context("throw damage table")?;
-        let throws = super::grapple::Throw::read(&moves[..routable * 96], hits, power, &scripts, load)?;
+        let throws = super::grapple::Throw::read(&moves[..routable * 96], hits, power, &scripts, &selectors, load)?;
         let mut strikes = Vec::new();
         let mut indices = vec![None; routable];
         let mut seen = vec![false; routable];
         let mut cancels = vec![false; routable];
         let mut todo: std::collections::VecDeque<_> = selectors.iter().map(|k| k.1).collect();
+        let turned = scripts.turned(routable)?;
+        todo.extend(turned);
         // Only decode reachable attacks. Stance, helper and reaction rows
         // share the table, but are not standalone player commands.
         while let Some(row) = todo.pop_front() {
@@ -367,12 +374,20 @@ impl Style {
             todo.extend(next);
             todo.extend(links.iter().map(|l| l.row));
             indices[row] = Some(strikes.len());
-            strikes.push(Attack { row, links, next, clip: animation, start, end: end.min(duration), damage, duration, mask, level });
+            let blow = hits.get(hit * 96..hit * 96 + 96).map(super::reaction::Blow::read).unwrap_or_default();
+            strikes.push(Attack { blow, row, links, next, clip: animation, start, end: end.min(duration), damage, duration, mask, level });
         }
         let durations: Vec<_> = strikes.iter().map(|s| s.duration).collect();
         for hit in &mut strikes {
             hit.next = hit.next.and_then(|id| indices[id]);
             hit.links.retain_mut(|link| {
+                if link.button > 8
+                    && let Some(id) = throws.iter().position(|t| t.start == link.row)
+                {
+                    link.row = id;
+                    link.grab = true;
+                    return link.switch < hit.duration && link.enter < throws[id].reach.ticks;
+                }
                 if let Some(id) = indices[link.row] {
                     link.row = id;
                     return link.switch < hit.duration && link.enter < durations[id];
@@ -380,6 +395,9 @@ impl Style {
                 false
             });
         }
+        let turned = turned.map(|row| indices.get(row).copied().flatten());
+        ensure!(turned.iter().all(Option::is_some), "missing turning attack");
+        let turned = turned.map(Option::unwrap);
         let commands = Commands(selectors.into_iter().filter_map(|(key, row)| Some((key, (*indices.get(row)?)?))).collect());
         ensure!(commands.0.iter().take(3).map(|(k, _)| k.buttons).eq([1, 2, 4]), "missing primary strikes");
         let cpu = super::cpu::Library::read(&record(root, 1, FIGHTER_IDS[index] as usize)?, &commands, &strikes)?;
@@ -418,7 +436,10 @@ impl Style {
         let rest_lift = feet.rest_lift(&body, &stride).clamp(rest - 0.11, rest);
         Ok(Self {
             commands,
+            reactions,
             cpu,
+            turned,
+            jump: [clip(35)?, clip(36)?, clip(37)?],
             defense,
             throws,
             rig,
