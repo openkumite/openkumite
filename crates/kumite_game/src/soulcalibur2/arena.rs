@@ -65,9 +65,9 @@ impl Arena {
     pub fn load(root: &Path, slot: usize) -> Result<Self> {
         let bytes = data::record(root, 3, slot)?;
         let parts = sections(&bytes);
-        Self::parse(parts.get(1).context("missing stage collision")?)
+        Self::parse(parts.get(1).context("missing stage collision")?, slot)
     }
-    fn parse(bytes: &[u8]) -> Result<Self> {
+    fn parse(bytes: &[u8], slot: usize) -> Result<Self> {
         let header = bytes.get(..48).context("missing collision header")?;
         let count = u16::from_le_bytes(header[30..32].try_into()?) as usize;
         let end = u32::from_le_bytes(header[36..40].try_into()?) as usize;
@@ -78,14 +78,14 @@ impl Arena {
         for (i, b) in bytes.get(start..end).context("truncated collision table")?.as_chunks::<64>().0.iter().enumerate() {
             ensure!(u32::from_le_bytes(b[44..48].try_into()?) as usize == i, "invalid collision face index");
             let category = b[12];
-            let points = [read_vec3(b)?, read_vec3(&b[16..])?, read_vec3(&b[32..])?];
+            let points = [read_vec3(b)?, read_vec3(&b[16..])?, read_vec3(&b[32..])?].map(|p| super::stage_position(slot, p));
             // Two collapsed triangles on stage 132 have undefined normals.
             // Ignore zero-area faces before reading the plane, and still
             // reject non-finite geometry or normals on ordinary triangles.
             if (points[1] - points[0]).cross(points[2] - points[0]).length_squared() <= 1.0e-14 {
                 continue;
             }
-            let normal = read_vec3(&b[48..])?;
+            let normal = super::stage_direction(slot, read_vec3(&b[48..])?);
             let y = Vec3::new(points[0].y, points[1].y, points[2].y);
             // Filter out the out-of-bounds catcher and scenery. Height
             // limits are provisional for the current ground-based moves.
@@ -108,6 +108,15 @@ impl Arena {
         }
         ensure!(!floor.is_empty(), "stage collision has no walkable faces");
         Ok(Self { floor, walls })
+    }
+    /// The shrine opens with 3.5 m between fighters. Narrow platforms
+    /// such as record 370 end before that, so check both starting points.
+    pub fn start_x(&self) -> f32 {
+        if [-1.75, 1.75].iter().all(|&x| self.height(Vec3::X * x).is_some()) {
+            1.75
+        } else {
+            1.25
+        }
     }
     pub fn height(&self, p: Vec3) -> Option<f32> {
         self.floor.iter().filter_map(|face| face.height(p.xz())).filter(|h| (-0.32..=0.49).contains(h)).max_by(f32::total_cmp)
@@ -147,9 +156,9 @@ mod tests {
     #[test]
     fn truncated_grid_is_rejected() {
         let mut data = [0; 48];
-        assert!(Arena::parse(&data[..20]).is_err());
+        assert!(Arena::parse(&data[..20], 0).is_err());
         data[30] = 1;
-        assert!(Arena::parse(&data).is_err());
+        assert!(Arena::parse(&data, 0).is_err());
     }
     #[test]
     #[ignore = "needs OK_SC2"]
@@ -157,7 +166,8 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         for &id in super::super::STAGES {
             let arena = Arena::load(&root, id).with_context(|| format!("arena {id}"))?;
-            for x in [-1.25, 0., 1.25] {
+            let spacing = arena.start_x();
+            for x in [-spacing, 0., spacing] {
                 let p = Vec3::X * x;
                 let mut next = p;
                 assert!(arena.constrain(p, &mut next).is_some(), "stage {id} spawn {x}");
