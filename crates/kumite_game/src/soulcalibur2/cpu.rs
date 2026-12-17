@@ -325,6 +325,46 @@ impl Fight {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a US disc export in OK_SC2"]
+    fn xianghua_arcade_chords_and_crossing_strike() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut fight = Fight::on_stage(&root, [8, 0], 20)?;
+        fight.training = true;
+        // The US Arcade CPU played 307 -> 308 -> 309 and 380 against
+        // Mitsurugi. Use the actual timed pad programs to reach those rows.
+        for (buttons, hold, range, rows, damage) in
+            [(3, false, 1.45, &[307, 308, 309][..], &[20, 35][..]), (3, true, 1.45, &[307, 308], &[20, 50]), (6, false, 1.45, &[380], &[45]), (6, false, 4., &[380], &[])]
+        {
+            fight.reset();
+            fight.practice_distance(range)?;
+            let chord = Pad { right: buttons == 6, buttons, ..Default::default() };
+            let plan = fight.actors[0].style.cpu.0.iter().find(|p| p.inputs.as_slice() == [Pad::default(), chord, Pad::default()]).context("missing Xianghua chord")?;
+            let inputs = plan.inputs.clone();
+            let mut seen = Vec::new();
+            let mut hits = Vec::new();
+            for t in 0..130 {
+                let pad = if hold && (1..=45).contains(&t) { chord } else { inputs.get(t).copied().unwrap_or_default() };
+                fight.step([pad, Pad::default()]);
+                let actor = &fight.actors[0];
+                if let Action::Strike(i) = actor.action {
+                    let row = actor.style.strikes[i].row;
+                    if seen.last() != Some(&row) {
+                        seen.push(row);
+                    }
+                }
+                if let Some(hit) = &fight.impacts[1]
+                    && hit.age == 0
+                {
+                    hits.push(hit.damage);
+                }
+            }
+            assert_eq!(seen, rows);
+            assert_eq!(hits, damage);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn directions_and_attack_bits_are_independent() {
         let diagonal = pad((3 << 10) | (1 << 3)).unwrap();
         assert!(diagonal.down && diagonal.right && !diagonal.up && !diagonal.left);

@@ -280,6 +280,10 @@ impl Actor {
             }
         }
         let motion = self.clip().displacement(self.frame);
+        // A committed strike follows the heading used by its pose. Steering
+        // root motion at the target every tick erases off-axis passes such
+        // as Xianghua's forward+B+K and leaves the blade on the wrong side.
+        let direction = if matches!(self.action, Action::Strike(_)) { Vec3::new(self.yaw.sin(), 0., self.yaw.cos()) } else { direction };
         let side = Vec3::new(direction.z, 0., -direction.x);
         if matches!(self.action, Action::Advance | Action::Retreat | Action::Strike(_) | Action::Reach(_)) {
             self.position += direction * motion.z.clamp(-0.3, 0.3) + side * motion.x.clamp(-0.3, 0.3);
@@ -466,7 +470,10 @@ impl Fight {
             p.step(input[i], if i == 0 { direction } else { -direction }, distance);
         }
         let delta = self.actors[1].position - self.actors[0].position;
-        let mut gap = (0.65 - delta.dot(direction)).max(0.);
+        // Use the new line of centers for separation, shoe contacts and
+        // knockback. Tangential travel creates no penetration.
+        let direction = delta.try_normalize().unwrap_or(direction);
+        let mut gap = (0.65 - delta.length()).max(0.);
         if delta.length_squared() < 1.65 * 1.65 && !self.actors.iter().any(|p| matches!(p.action, Action::Reach(_))) {
             let toes = self.actors.each_ref().map(feet::planted);
             gap = gap.max(feet::separation(&toes[0], &toes[1], direction));

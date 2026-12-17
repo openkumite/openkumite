@@ -186,7 +186,7 @@ mod tests {
                 assert!(valid, "style {slot} action {} has no hit volume", hit.row);
             }
             for buttons in [1, 2, 4] {
-                for (distance, expected) in [(if slot == 23 && buttons == 1 { 0.7 } else { 1.25 }, true), (4., false)] {
+                for (distance, expected) in [(1.25, true), (4., false)].into_iter().chain((slot == 23 && buttons == 1).then_some((0.7, true))) {
                     f.reset();
                     f.practice_distance(distance)?;
                     for tick in 0..72 {

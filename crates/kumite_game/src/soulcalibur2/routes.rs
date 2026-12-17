@@ -10,6 +10,7 @@ pub(super) enum Trigger {
     Press,
     Hold,
     Release,
+    ReleasedAll,
     Clock,
     Direction,
 }
@@ -37,6 +38,7 @@ impl Link {
             Trigger::Clock => true,
             Trigger::Direction => matches_dir(self.direction, direction),
             Trigger::Press => key.is_some_and(|k| k.buttons == self.button && matches_dir(self.direction, k.direction)),
+            Trigger::ReleasedAll => held & self.button == 0,
             Trigger::Release => held & self.button != self.button,
             Trigger::Hold => held & self.button == self.button,
         }
@@ -142,6 +144,12 @@ fn parse(code: &[u8], mut at: usize) -> Option<Branch> {
                     _ => return None,
                 };
             }
+            // A released AND B released differs from releasing either
+            // half of a chord. Xianghua's second A+B window uses this.
+            (5, true) if b.is_none() && matches!(a, 1 | 2 | 4) && matches!(l.trigger, Trigger::Release | Trigger::ReleasedAll) => {
+                l.button |= a as u8;
+                l.trigger = Trigger::ReleasedAll;
+            }
             (8, false) if !timed => {
                 let r = bounds(a, b.unwrap_or(a));
                 l.from = *r.start();
@@ -187,7 +195,7 @@ fn parse(code: &[u8], mut at: usize) -> Option<Branch> {
             if transition(action, &mut l).is_some() {
                 return Some(Branch { link: l, motion, timed, terms });
             }
-            if !matches!(action, [0x8b, 0, 0x14 | 0xb, ..]) {
+            if !matches!(action, [0x8b, 0, 0x14 | 0xb | 8, ..]) {
                 return None;
             }
         } else if transition(code.get(at..target)?, &mut l).is_some() {
@@ -223,8 +231,56 @@ fn branches(code: &[u8]) -> impl Iterator<Item = Branch> + '_ {
     })
 }
 
+fn nested(code: &[u8], mut pos: usize, end: usize, dir: u8, depth: usize) -> Option<usize> {
+    if depth > 2 {
+        return None;
+    }
+    for _ in 0..10 {
+        let block = code.get(pos..end)?;
+        match block {
+            [0x8b, 0, 0x24 | 3, 0x8b, _, _, 0xa5, 1, 2, 0x28, _, _, ..] => {
+                let stop = half(block, 10);
+                if stop <= pos + 12 || stop > end {
+                    return None;
+                }
+                if matches_dir(half(block, 4) as u16, dir) {
+                    return nested(code, pos + 12, stop, dir, depth + 1);
+                }
+                pos = stop;
+            }
+            [0x8b, _, _, 0x25, 7, 1, 8, ..] => return Some(half(block, 1)),
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub(super) fn selectors(code: &[u8], motion: Motion) -> Vec<(Key, usize)> {
     let mut out = Vec::new();
+    // Some selectors test a chord once and then dispatch on direction
+    // inside its true block. Read each nested block up to its own end
+    // label, including the final unconditional neutral choice.
+    for (at, w) in code.windows(12).enumerate() {
+        let [0x8b, 0, 6, 0x8b, buttons @ (3 | 5 | 6), 0, 0xa5, 1, 2, 0x28, _, _] = w else { continue };
+        let end = half(w, 10);
+        let mut start = at + 12;
+        if matches!(code.get(start..end), Some([0x8b, 0, 0xb, 0x89, _, _, 0x25, 3, 2, ..])) {
+            start += 9;
+        }
+        let Some(block) = code.get(start..end) else { continue };
+        if !matches!(block, [0x8b, 0, 0x24 | 3, ..]) {
+            continue;
+        }
+        for direction in 1..=9 {
+            let key = Key { motion, direction, buttons: *buttons };
+            if out.iter().any(|&(k, _)| k == key) {
+                continue;
+            }
+            if let Some(row) = nested(code, start, end, direction, 0) {
+                out.push((key, row));
+            }
+        }
+    }
     for b in branches(code) {
         let l = b.link;
         let mode = b.motion.unwrap_or(motion);
@@ -259,7 +315,7 @@ pub(super) fn links(code: &[u8], stance: bool) -> impl Iterator<Item = Link> + '
                 Some(l)
             }
             Trigger::Press if b.timed || (stance && b.terms == 1) => Some(l),
-            Trigger::Hold | Trigger::Release if b.timed && l.direction == 0 => Some(l),
+            Trigger::Hold | Trigger::Release | Trigger::ReleasedAll if b.timed && l.direction == 0 => Some(l),
             Trigger::Clock if b.timed && (l.carry || (l.enter > 0 && l.enter == l.switch && l.from == l.enter)) => Some(l),
             _ => None,
         }
@@ -269,6 +325,30 @@ pub(super) fn links(code: &[u8], stance: bool) -> impl Iterator<Item = Link> + '
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_direction_only_selects_inside_the_chord() {
+        let mut code = [0x8b, 0, 6, 0x8b, 6, 0, 0xa5, 1, 2, 0x28, 0, 38, 0x8b, 0, 0x24, 0x8b, 0x10, 8, 0xa5, 1, 2, 0x28, 0, 31, 0x8b, 0, 45, 0x25, 7, 1, 8, 0x8b, 0, 38, 0x25, 7, 1, 8];
+        let choices = selectors(&code, Motion::Standing);
+        assert_eq!(choices.len(), 9);
+        for (key, row) in choices {
+            assert_eq!(key.buttons, 6);
+            assert_eq!(row, if key.direction == 6 { 45 } else { 38 });
+        }
+        for end in [12, 24, 27, 39, 255] {
+            code[23] = end;
+            assert!(selectors(&code, Motion::Standing).is_empty());
+        }
+    }
+
+    #[test]
+    fn releasing_one_button_preserves_a_held_follow_up() {
+        let link = Link { trigger: Trigger::ReleasedAll, button: 3, ..Default::default() };
+        for held in [1, 2, 3] {
+            assert!(!link.matches(0, None, held, 5, 0));
+        }
+        assert!(link.matches(0, None, 0, 5, 0));
+    }
+
     #[test]
     fn time_first_and_button_first_have_the_same_window() {
         let button = [0x8b, 0, 6, 0x8b, 0, 1, 0xa5, 1, 2, 0x28, 0, 40];
