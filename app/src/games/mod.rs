@@ -58,6 +58,21 @@ pub(crate) enum Session {
     Soulcalibur(Box<soulcalibur2::Play>),
 }
 
+// Keep each game's large temporary values out of the other games' startup
+// stacks. Tekken's first render also needs room for the shader compiler.
+#[inline(never)]
+fn start_native<G>(launcher: Option<Launcher<'_>>, create: impl FnOnce() -> Result<native::Host<G>>) -> Result<Box<native::Host<G>>>
+where
+    native::Host<G>: native::Runtime,
+{
+    let mut app = Box::new(create()?);
+    if let Some(mut l) = launcher {
+        let (w, r) = l.surface()?;
+        app.attach(w, r);
+    }
+    Ok(app)
+}
+
 impl Session {
     /// Cold start and Play use the same selection. A completed batch command returns None.
     pub fn start(game: Game, root: PathBuf, args: &[String], launcher: Option<Launcher<'_>>) -> Result<Option<Self>> {
@@ -109,22 +124,8 @@ impl Session {
                 }
                 Self::DeadOrAlive(app)
             }
-            Family::Tobal => {
-                let mut app = Box::new(tobal2::Play::new(&root, args)?);
-                if let Some(mut l) = launcher {
-                    let (w, r) = l.surface()?;
-                    app.attach(w, r);
-                }
-                Self::Tobal(app)
-            }
-            Family::Soulcalibur => {
-                let mut app = Box::new(soulcalibur2::Play::new(&root, args)?);
-                if let Some(mut l) = launcher {
-                    let (w, r) = l.surface()?;
-                    app.attach(w, r);
-                }
-                Self::Soulcalibur(app)
-            }
+            Family::Tobal => Self::Tobal(start_native(launcher, || tobal2::Play::new(&root, args))?),
+            Family::Soulcalibur => Self::Soulcalibur(start_native(launcher, || soulcalibur2::Play::new(&root, args))?),
         };
         Ok(Some(session))
     }
