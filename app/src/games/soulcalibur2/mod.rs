@@ -28,7 +28,7 @@ use kumite_game::soulcalibur2::{
     Fight, STAGES,
 };
 use kumite_render::{Camera, Renderer};
-use ok_soulcalibur2_converter::audio;
+mod soundtrack;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -86,7 +86,7 @@ pub(crate) struct Game {
     cue: Option<usize>,
     cinema: Option<Box<cinema::Player>>,
     reel: usize,
-    track: Option<usize>,
+    track: soundtrack::Background,
 }
 // The first eight slots are full-detail costumes. The next eight contain
 // their low-detail counterparts, which do not belong in the picker.
@@ -194,7 +194,7 @@ impl Game {
             cue: None,
             cinema: None,
             reel: 0,
-            track: None,
+            track: Default::default(),
         };
         if let Some(item) = opt("--movie").map(|v| v.parse::<usize>()).transpose()?.map(cinema::Item::Movie).or_else(|| flag("--ending").then_some(cinema::Item::Story(picks[0]))) {
             game.screen = Screen::Title;
@@ -260,8 +260,7 @@ impl Game {
             actor.life = life;
         }
         if self.mode == Mode::WeaponMaster {
-            fight.actors[0].life = self.campaign.life;
-            kumite_game::soulcalibur2::master::Challenge::start(&mut fight, self.campaign.index);
+            self.campaign.configure(&mut fight, self.cpu_level == 0);
         }
         Ok(fight)
     }
@@ -374,7 +373,7 @@ impl Game {
             return false;
         };
         if self.mode == Mode::WeaponMaster {
-            return self.mission_result(winner == 0, fight.actors[0].life);
+            return self.mission_result(winner == 0, fight.actors[0].life, fight.time_limit().saturating_sub(fight.time));
         }
         let cleared = self.series.cleared;
         if !self.series.advance(winner, fight.actors[winner].life) {
@@ -400,7 +399,7 @@ impl Game {
         if !all {
             self.cinema = ended.and_then(|player| player.next(&self.root))
         }
-        self.track = None;
+        self.track.reset();
         self.cue = None;
     }
     fn choose(&mut self, side: usize, key: Key) -> bool {
@@ -502,6 +501,7 @@ impl Game {
                         self.name = voices::name(&self.root, chosen, seat);
                         if self.mode == Mode::WeaponMaster {
                             self.campaign.shop = false;
+                            self.campaign.run = None;
                             self.campaign.message.clear();
                             self.screen = Screen::Master;
                             return false;
@@ -641,27 +641,7 @@ pub(super) fn battle_music(stage: usize) -> usize {
         _ => 55,
     }
 }
-pub(super) fn music(root: &Path, id: usize, player: &mut kumite_audio::Audio) -> Result<()> {
-    let path = root.join(format!("bgm/{id}.adx"));
-    let data = kumite_fs::read(&path)?;
-    let mut pcm = audio::adx(&data)?;
-    let mut track = kumite_assets::sound::Track::plain(&path, true);
-    track.gain = 0.65;
-    // CRI ADX version 3 stores the loop as sample frames, before encoder padding.
-    if let Some(header) = data.get(..40)
-        && header[18] == 3
-        && header[24..28] == [0, 0, 0, 1]
-    {
-        let begin = u32::from_be_bytes(header[28..32].try_into()?) as usize;
-        let end = u32::from_be_bytes(header[36..40].try_into()?) as usize;
-        if begin < end && end <= pcm.samples.len() / 2 {
-            track.loop_at = begin as f64 / pcm.rate as f64;
-            pcm.samples.truncate(end * 2);
-        }
-    }
-    player.music_pcm(&track, pcm.rate, pcm.samples.into_iter().map(|v| v as f32 / 32768.).collect());
-    Ok(())
-}
+pub(super) use soundtrack::play as music;
 impl Play {
     pub fn new(root: &Path, args: &[String]) -> Result<Self> {
         let mut game = Game::new(root, args)?;
@@ -731,7 +711,7 @@ impl Runtime for Play {
             && player.ready_for_music()
         {
             if let Some(movie) = self.game.cinema.as_mut().filter(|m| matches!(m.item, cinema::Item::Movie(_))) {
-                if self.game.track.take().is_some() {
+                if self.game.track.reset() {
                     player.music(None);
                 }
                 movie.play_sound(player);
@@ -745,14 +725,7 @@ impl Runtime for Play {
                         Screen::Fight => battle_music(STAGES[self.game.stage]),
                     }
                 };
-                if self.game.track != Some(id) {
-                    self.game.track = Some(id);
-                    player.music(None);
-                    if let Err(e) = music(&self.game.root, id, player) {
-                        log::warn!("Soulcalibur II music {id} unavailable: {e:#}");
-                    }
-                    self.clock = web_time::Instant::now();
-                }
+                self.game.track.update(&self.game.root, id, player);
             }
             player.duck(self.game.paused);
         }
@@ -1057,6 +1030,46 @@ mod mode_tests {
         f.finished = 28;
     }
 
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn weapon_master_dungeon_and_team_carryover() -> Result<()> {
+        let mut g = game(Mode::WeaponMaster)?;
+        g.campaign.profile = Default::default();
+        g.choose(0, Key::Start);
+        g.campaign.index = 5;
+        assert!(!g.choose(0, Key::Start));
+        assert_eq!(g.campaign.run.as_ref().unwrap().position, 15);
+        assert!(!g.choose(0, Key::Start));
+        g.choose(0, Key::Down);
+        assert!(g.choose(0, Key::Start));
+        load(&mut g)?;
+        assert_eq!(g.picks[1], 2);
+        result(&mut g, 0, 100);
+        assert!(!g.next_bout());
+        assert_eq!(g.campaign.run.as_ref().unwrap().position, 21);
+        assert!(!g.campaign.profile.done(5));
+        g.choose(0, Key::Up);
+        assert_eq!(g.campaign.run.as_ref().unwrap().position, 15);
+        g.choose(0, Key::Down);
+        g.choose(0, Key::Down);
+        assert!(g.choose(0, Key::Start));
+        load(&mut g)?;
+        assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 100);
+        result(&mut g, 1, 50);
+        assert!(!g.next_bout());
+        assert!(g.campaign.run.is_none() && !g.campaign.profile.done(5));
+        g.campaign.index = 12;
+        assert!(g.choose(0, Key::Start));
+        load(&mut g)?;
+        let f = g.fight.as_mut().unwrap();
+        assert_eq!(f.time_limit(), 30 * 60);
+        f.time = 6 * 60;
+        result(&mut g, 0, 134);
+        assert!(g.next_bout());
+        load(&mut g)?;
+        assert_eq!(g.fight.as_ref().unwrap().time_limit(), 39 * 60);
+        Ok(())
+    }
     #[test]
     #[ignore = "requires OK_SC2"]
     fn weapon_master_roster_shop_and_retry_keep_the_fighter() -> Result<()> {
