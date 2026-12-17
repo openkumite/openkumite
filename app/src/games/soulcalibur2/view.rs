@@ -62,7 +62,7 @@ impl Object {
             if background && slot == 370 {
                 // The variant's side walls stop at 12.5 m either way along
                 // the bridge. Keep only packets extending past those ends.
-                for face in indices.chunks_exact(3) {
+                for face in indices.as_chunks::<3>().0 {
                     if face.iter().any(|&v| points[v as usize].0.x.abs() > 12.5) {
                         batch.extend_from_slice(face);
                     }
