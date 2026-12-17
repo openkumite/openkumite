@@ -332,33 +332,25 @@ mod tests {
             assert_eq!(key.motion, Motion::Crouching);
         }
     }
-    fn play_command(key: Key, facing: f32) -> Option<Key> {
+    fn command_input(key: Key, facing: f32) -> Vec<Pad> {
         let dir = key.direction;
         let mut pad = Pad { buttons: key.buttons, down: dir <= 3, up: dir >= 7, left: matches!(dir, 1 | 4 | 7), right: matches!(dir, 3 | 6 | 9), ..Default::default() };
         if facing < 0. {
             std::mem::swap(&mut pad.left, &mut pad.right);
         }
+        let mut pads = match key.motion {
+            Motion::Standing => Vec::new(),
+            Motion::LateJump => vec![Pad { buttons: GUARD, ..pad }; 10],
+            Motion::Running => vec![Pad { buttons: 0, ..pad }, Pad::default()],
+            Motion::Crouching | Motion::Rising => vec![Pad { down: true, buttons: GUARD, ..Default::default() }],
+            Motion::QuarterForward | Motion::QuarterBack => vec![Pad { down: true, ..Default::default() }, Pad { down: true, buttons: 0, ..pad }],
+        };
+        pads.push(pad);
+        pads
+    }
+    fn play_command(key: Key, facing: f32) -> Option<Key> {
         let mut input = Input::default();
-        match key.motion {
-            Motion::Standing => {}
-            Motion::LateJump => {
-                for _ in 0..10 {
-                    input.read(Pad { buttons: GUARD, ..pad }, facing);
-                }
-            }
-            Motion::Running => {
-                input.read(Pad { buttons: 0, ..pad }, facing);
-                input.read(Pad::default(), facing);
-            }
-            Motion::Crouching | Motion::Rising => {
-                input.read(Pad { down: true, buttons: GUARD, ..Default::default() }, facing);
-            }
-            Motion::QuarterForward | Motion::QuarterBack => {
-                input.read(Pad { down: true, ..Default::default() }, facing);
-                input.read(Pad { down: true, buttons: 0, ..pad }, facing);
-            }
-        }
-        input.read(pad, facing)
+        command_input(key, facing).into_iter().fold(None, |_, p| input.read(p, facing))
     }
 
     #[test]
@@ -481,5 +473,61 @@ mod tests {
             }
         }
         anyhow::bail!("no guard impact");
+    }
+
+    #[test]
+    #[ignore = "uses a US pack in OK_SC2"]
+    fn guard_motions_keep_their_posture_and_command_priority() -> Result<()> {
+        use super::super::{Action, Fight};
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        let mut f = Fight::on_stage(&root, [4, 15], 20)?;
+        f.training = true;
+        let idle = Pad::default();
+        f.step([Pad { buttons: 10, ..idle }, Pad { right: true, buttons: 8, ..idle }]);
+        assert_eq!(f.actors[0].action, Action::Reach(1));
+        assert_eq!(f.actors[1].action, Action::Parry);
+        f.reset();
+        f.actors[0].yaw = -std::f32::consts::FRAC_PI_2;
+        f.step([Pad { buttons: 10, ..idle }, Pad { down: true, ..idle }]);
+        f.step([idle, Pad { down: true, right: true, ..idle }]);
+        f.step([idle, Pad { right: true, buttons: 8, ..idle }]);
+        for (p, row) in f.actors.iter().zip([397, 454]) {
+            let Action::Strike(id) = p.action else { panic!("expected {row}, got {:?}", p.action) };
+            assert_eq!(p.style.strikes[id].row, row);
+        }
+        for _ in 0..18 {
+            f.step(Default::default());
+        }
+        let Action::Reach(id) = f.actors[0].action else { panic!("lost turning throw {:?}", f.actors[0].action) };
+        assert_eq!(f.actors[0].style.throws[id].start, 398);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses a US pack in OK_SC2"]
+    fn every_registered_key_starts_its_move_from_both_sides() -> Result<()> {
+        use super::super::{Action, Fight};
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for slot in (0..24).filter(|n| !matches!(n, 18 | 19)) {
+            let mut f = Fight::on_stage(&root, [slot, 2], 20)?;
+            f.training = true;
+            for (key, id) in f.actors[0].style.commands.0.clone() {
+                for facing in [1., -1.] {
+                    f.reset();
+                    for p in &mut f.actors {
+                        p.position.x *= facing;
+                        p.yaw *= facing;
+                    }
+                    if matches!(f.actors[0].style.strikes[id].next, Some(Action::Reach(_))) {
+                        f.actors[0].yaw *= -1.;
+                    }
+                    for p in command_input(key, facing) {
+                        f.step([p, Pad::default()]);
+                    }
+                    assert_eq!(f.actors[0].action, Action::Strike(id), "style {slot}, {key:?}, facing {facing}");
+                }
+            }
+        }
+        Ok(())
     }
 }

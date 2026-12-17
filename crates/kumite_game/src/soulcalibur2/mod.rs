@@ -231,7 +231,7 @@ impl Actor {
                     self.queue = None;
                 }
             }
-            if hit.damage == 0 && guard && self.follow.is_none() && (hit.next.is_some() || !hit.links.is_empty()) {
+            if hit.damage == 0 && key.is_some_and(|k| k.buttons == GUARD) && self.follow.is_none() && (hit.next.is_some() || !hit.links.is_empty()) {
                 self.set(Action::Guard);
                 self.queue = None;
             }
@@ -249,7 +249,25 @@ impl Actor {
                 }
             }
         } else if let Some(key) = key {
-            if key.buttons == GUARD && key.direction >= 7 && matches!(self.action, Action::Idle | Action::Advance | Action::Retreat | Action::Guard | Action::Crouch) {
+            let free = matches!(self.action, Action::Idle | Action::Advance | Action::Retreat | Action::Guard | Action::Crouch);
+            // A style-specific guard motion can take precedence over a
+            // parry. Voldo's turning B+G also has a separate entry clip
+            // that must finish before the reach starts.
+            let special = if free && key.buttons & GUARD != 0 {
+                self.style.commands.0.iter().find_map(|&(k, id)| {
+                    if k != key {
+                        return None;
+                    }
+                    let rear = matches!(self.style.strikes[id].next, Some(Action::Reach(_))) && (Quat::from_rotation_y(-self.yaw) * direction).z < 0.;
+                    (rear || matches!(k.motion, commands::Motion::QuarterBack | commands::Motion::QuarterForward)).then_some(id)
+                })
+            } else {
+                None
+            };
+            if let Some(id) = special {
+                self.set(Action::Strike(id));
+                self.queue = None;
+            } else if key.buttons == GUARD && key.direction >= 7 && free {
                 self.set(Action::Jump(match key.direction {
                     9 => 1,
                     7 => 2,
@@ -257,11 +275,11 @@ impl Actor {
                 }));
                 self.queue = None;
             } else if let Some(kind) = grapple::Throw::resolve(&self.style.throws, key)
-                && matches!(self.action, Action::Idle | Action::Advance | Action::Retreat | Action::Guard | Action::Crouch)
+                && free
             {
                 self.set(Action::Reach(kind));
                 self.queue = None;
-            } else if key.buttons == GUARD && matches!(key.direction, 4 | 6) && matches!(self.action, Action::Idle | Action::Advance | Action::Retreat | Action::Guard | Action::Crouch) {
+            } else if key.buttons == GUARD && matches!(key.direction, 4 | 6) && free {
                 self.set(if key.direction == 6 { Action::Repel } else { Action::Parry });
                 self.queue = None;
             } else if self.follow.is_none()
@@ -285,7 +303,14 @@ impl Actor {
             && self.frame >= self.style.strikes[i].duration
             && let Some(next) = self.style.strikes[i].next
         {
-            self.set(Action::Strike(next));
+            self.set(next);
+            if matches!(next, Action::Reach(_)) {
+                let yaw = direction.x.atan2(direction.z);
+                if let Some(last) = &mut self.prev {
+                    last.pose.yaw += self.yaw - yaw;
+                }
+                self.yaw = yaw;
+            }
             self.frame = 0;
         }
         let locked = match self.action {

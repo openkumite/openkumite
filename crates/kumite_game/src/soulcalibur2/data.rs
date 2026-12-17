@@ -2,6 +2,7 @@
 use super::{
     commands::{Commands, Scripts},
     routes::Link,
+    Action,
 };
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
@@ -224,7 +225,7 @@ pub struct Attack {
     pub(super) blow: super::reaction::Blow,
     pub row: usize,
     pub(super) links: Vec<Link>,
-    pub(super) next: Option<usize>,
+    pub(super) next: Option<Action>,
     pub clip: Animation,
     pub start: usize,
     pub end: usize,
@@ -375,11 +376,13 @@ impl Style {
             todo.extend(links.iter().map(|l| l.row));
             indices[row] = Some(strikes.len());
             let blow = hits.get(hit * 96..hit * 96 + 96).map(super::reaction::Blow::read).unwrap_or_default();
-            strikes.push(Attack { blow, row, links, next, clip: animation, start, end: end.min(duration), damage, duration, mask, level });
+            strikes.push(Attack { blow, row, links, next: next.map(Action::Strike), clip: animation, start, end: end.min(duration), damage, duration, mask, level });
         }
         let durations: Vec<_> = strikes.iter().map(|s| s.duration).collect();
         for hit in &mut strikes {
-            hit.next = hit.next.and_then(|id| indices[id]);
+            if let Some(Action::Strike(row)) = hit.next {
+                hit.next = indices[row].map(Action::Strike).or_else(|| throws.iter().position(|t| t.start == row).map(Action::Reach));
+            }
             hit.links.retain_mut(|link| {
                 if link.button > 8
                     && let Some(id) = throws.iter().position(|t| t.start == link.row)
