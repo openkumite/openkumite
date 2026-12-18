@@ -6,6 +6,7 @@ use anyhow::{ensure, Context, Result};
 use glam::{Quat, Vec3};
 
 const FALL: u16 = 0x8000;
+const STAFF_STAGGER: usize = 350;
 const JUGGLE: usize = 856;
 const LAND: usize = 870;
 const RISE: usize = 969;
@@ -239,6 +240,10 @@ impl Actor {
             let lift = if airborne { 1.09 } else { 1.2 };
             state.velocity = (-launch.pitch.sin() * launch.speed * lift).clamp(-0.18, 0.25);
             state.drift = (momentum + launch.horizontal(away)).clamp_length_max(0.35);
+        } else if row == STAFF_STAGGER {
+            // Kilik and Seung Mina's repeating staff hits have zero
+            // grounded push. The horizontal launch impulse still applies.
+            state.drift = launch.horizontal(away);
         } else {
             state.drift = force.push.horizontal(away) * 0.86 + launch.horizontal(away) * 0.25;
         }
@@ -282,11 +287,19 @@ impl Actor {
         let duration = if matches!(row, 270 | 272 | 274 | 276) { 30 } else { clip.ticks };
         let motion = clip.displacement(self.frame);
         let travel = clip.frames.last().map_or(0., |last| last.pose.root.z.abs().max(last.pose.root.x.abs()));
-        if travel > 0.32 {
-            self.position += Quat::from_rotation_y(self.yaw) * Vec3::new(motion.x, 0., motion.z).clamp_length_max(0.28);
+        if travel > 0.32 || row == STAFF_STAGGER {
+            // US Practice, 6A+K against Taki. The stagger's lateral root
+            // motion is mirrored in the defender's frame. Applying the raw
+            // X builds up sideways travel and the fifth thrust goes past.
+            let side = if row == STAFF_STAGGER { -motion.x } else { motion.x };
+            self.position += Quat::from_rotation_y(self.yaw) * Vec3::new(side, 0., motion.z).clamp_length_max(0.28);
         }
         self.position += self.response.drift;
-        self.response.drift *= 0.875;
+        // Keep the staff impulse through the initial recoil. The US
+        // recording shows about 0.28 m of retreat between late thrusts.
+        if row != STAFF_STAGGER || self.frame >= 10 {
+            self.response.drift *= 0.875;
+        }
         // Some rows (e.g. 337) settle prone without the high bit.
         if self.action == Action::Hurt && self.frame >= duration && self.pose().pose.root.y < 0.38 {
             self.response.fall = true;
@@ -369,6 +382,71 @@ mod tests {
         f.training = true;
         f.practice_distance(1.77)?;
         Ok(f)
+    }
+
+    #[test]
+    #[ignore = "uses an exported US disc in OK_SC2"]
+    fn staff_turn_is_local_to_the_first_swing() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").context("set OK_SC2")?);
+        let mut fight = Fight::on_stage(&root, [7, 2], 20)?;
+        fight.training = true;
+        fight.practice_distance(1.2726)?;
+        let mut seen = [false; 2];
+        for tick in 0..60 {
+            let input = if tick < 6 { Pad { down: true, buttons: 3, ..Default::default() } } else { Pad::default() };
+            fight.step([input, Pad::default()]);
+            let actor = &fight.actors[0];
+            // Left wrist relative to the actor, sampled in US Practice.
+            let (sample, expected) = match (actor.motion_rows()[0], actor.frame) {
+                (Some(393), 24) => (0, Vec3::new(-0.170, 0.963, 0.674)),
+                (Some(394), 33) => (1, Vec3::new(-0.301, 0.951, 0.622)),
+                _ => continue,
+            };
+            let point = actor.world().inverse().transform_point3(actor.joint_position(11)?);
+            assert!(point.distance(expected) < 0.025, "{sample} {point:?}");
+            seen[sample] = true;
+        }
+        assert_eq!(seen, [true, true]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses an exported US disc in OK_SC2"]
+    fn repeating_staff_hits_keep_the_defender_on_line_from_both_sides() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").context("set OK_SC2")?);
+        for (slot, first, damage) in [(7, 373, 67), (1, 330, 61)] {
+            for seat in 0..2 {
+                let mut picks = [2; 2];
+                picks[seat] = slot;
+                let mut fight = Fight::on_stage(&root, picks, 20)?;
+                fight.training = true;
+                for distance in [1.2687, 1.6, 3.8] {
+                    fight.reset();
+                    fight.practice_distance(distance)?;
+                    let mut contacts = Vec::new();
+                    let mut total = 0;
+                    for frame in 0..130 {
+                        let mut input = [Pad::default(); 2];
+                        if frame < 6 {
+                            input[seat] = Pad { buttons: 5, right: seat == 0, left: seat == 1, ..Default::default() };
+                        }
+                        fight.step(input);
+                        if let Some(hit) = fight.impacts[1 - seat].as_ref().filter(|h| h.age == 0) {
+                            contacts.push([fight.actors[seat].motion_rows()[0], fight.actors[1 - seat].motion_rows()[1]]);
+                            total += hit.damage;
+                        }
+                    }
+                    if distance > 3. {
+                        assert!(contacts.is_empty(), "distant strike connected {slot} {seat} {contacts:?}");
+                    } else {
+                        let expected = (first..first + 6).map(|i| [Some(i), Some(STAFF_STAGGER)]).collect::<Vec<_>>();
+                        assert_eq!(contacts, expected, "{slot} {seat} {distance}");
+                        assert_eq!(total, damage);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

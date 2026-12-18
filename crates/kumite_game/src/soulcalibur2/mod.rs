@@ -162,6 +162,13 @@ impl Actor {
         }
         let clip = self.clip();
         let mut f = clip.sample(if self.action == Action::Down { clip.ticks - 1 } else { self.frame.min(clip.ticks - 1) });
+        // The program turns the body and weapon without steering root
+        // travel. A continuation can reuse this clip but has its own program.
+        if let Action::Strike(i) = self.action
+            && let Some(turn) = &self.style.strikes[i].turn
+        {
+            f.pose.yaw += turn.yaw(self.frame);
+        }
         if self.response.height > 0. {
             f.pose.root.y = self.response.height;
         }
