@@ -6,6 +6,7 @@ use anyhow::{ensure, Context, Result};
 use glam::{Quat, Vec3};
 
 const FALL: u16 = 0x8000;
+const MID_STAGGER: usize = 161;
 const STAFF_STAGGER: usize = 350;
 const JUGGLE: usize = 856;
 const LAND: usize = 870;
@@ -194,7 +195,7 @@ impl Actor {
             _ => false,
         }
     }
-    pub(super) fn receive(&mut self, blow: Blow, away: Vec3, guard: bool, counter: bool) {
+    pub(super) fn receive(&mut self, blow: Blow, away: Vec3, separation: Vec3, guard: bool, counter: bool) {
         if guard {
             self.response = ResponseState { guard: blow.guard_ticks, drift: blow.block.horizontal(away), ..Default::default() };
             return;
@@ -245,7 +246,10 @@ impl Actor {
             // grounded push. The horizontal launch impulse still applies.
             state.drift = launch.horizontal(away);
         } else {
-            state.drift = force.push.horizontal(away) * 0.86 + launch.horizontal(away) * 0.25;
+            // The mid stagger yields along the line between the two
+            // fighters, even when the attacker's facing is locked.
+            let push = if row == MID_STAGGER { separation } else { away };
+            state.drift = force.push.horizontal(push) * 0.86 + launch.horizontal(away) * 0.25;
         }
         self.position += state.drift * 0.2;
         state.drift *= 0.975;
@@ -295,9 +299,9 @@ impl Actor {
             self.position += Quat::from_rotation_y(self.yaw) * Vec3::new(side, 0., motion.z).clamp_length_max(0.28);
         }
         self.position += self.response.drift;
-        // Keep the staff impulse through the initial recoil. The US
+        // Keep the impulse through the initial recoil. The US
         // recording shows about 0.28 m of retreat between late thrusts.
-        if row != STAFF_STAGGER || self.frame >= 10 {
+        if !matches!(row, STAFF_STAGGER | MID_STAGGER) || self.frame >= 10 {
             self.response.drift *= 0.875;
         }
         // Some rows (e.g. 337) settle prone without the high bit.
@@ -531,7 +535,7 @@ mod tests {
             if counter {
                 p.set(Action::Strike(0));
             }
-            p.receive(blow, Vec3::X, false, p.counterable());
+            p.receive(blow, Vec3::X, Vec3::X, false, p.counterable());
             assert_eq!(p.response.row, Some(expected));
             assert_eq!(p.response.fall, counter);
             let normal = -p.response.drift.normalize_or_zero();
@@ -541,7 +545,7 @@ mod tests {
         f.reset();
         let p = &mut f.actors[1];
         p.set(Action::Guard);
-        p.receive(blow, Vec3::X, true, false);
+        p.receive(blow, Vec3::X, Vec3::X, true, false);
         assert_eq!(p.response.guard, 15);
         assert!(p.response.row.is_none());
         for t in 1..15 {
