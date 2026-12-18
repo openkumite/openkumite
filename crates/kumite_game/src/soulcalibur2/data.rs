@@ -600,7 +600,7 @@ impl Style {
             clip(row)?.stride(action, lead)
         };
         let back = stride_clip(49)?;
-        let movement = super::movement::Bank::load(&scripts, stride_clip, |row| half(moves, row * 96 + 52))?;
+        let movement = super::movement::Bank::load(&scripts, stride_clip, |row| Ok((half(moves, row * 96 + 50)?, half(moves, row * 96 + 52)?)))?;
         let idle_pose = idle.sample(0).matrices(&body, Mat4::IDENTITY)?;
         let feet = super::feet::Feet::new(&body);
         // A borrowed idle may begin in a deep lunge. Also measure the

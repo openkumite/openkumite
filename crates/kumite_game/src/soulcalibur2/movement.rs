@@ -84,9 +84,13 @@ pub(super) struct Track {
     pub clip: Animation,
     duration: i32,
     normal: Pace,
-    close: Option<Pace>,
+    close: Option<(u16, Pace)>,
+    carry_phase: bool,
 }
 impl Track {
+    fn pace(&self, distance: u16) -> Pace {
+        self.close.filter(|(limit, _)| distance <= *limit).map_or(self.normal, |(_, pace)| pace)
+    }
     fn decode(&mut self, row: u8, code: &[u8]) {
         // Only the known ground movement rows use these selector layouts.
         // Voldo's rear-facing branches precede the normal facing pair.
@@ -99,30 +103,34 @@ impl Track {
         if matches!(row,52..=57|74..=79|88..=98) {
             self.normal.angle = angles.next().unwrap_or(0);
         }
-        if matches!(row,74..=79|86..=98) {
+        if matches!(row,74..=79|86..=98|100) {
             self.normal.speed = rates.next().flatten().unwrap_or(ONE);
-            if let Some(Some(speed)) = rates.next() {
+            // Selector 0x14 compares the separation in millimetres.
+            // A backward stride uses a longer range than a sidestep.
+            let near = code.windows(12).rev().find(|w| w[..7] == [0x8b, 0, 0x14, 0x8b, 0x7f, 0xff, 0x89] && w[9..] == [0xa5, 1, 3]);
+            if let (Some(w), Some(Some(speed))) = (near, rates.next()) {
                 let angle = angles.next().unwrap_or(self.normal.angle);
-                self.close = Some(Pace { speed, angle });
+                self.close = Some((u16::from_be_bytes([w[7], w[8]]), Pace { speed, angle }));
             }
         }
     }
 }
 pub(super) struct Bank(BTreeMap<u8, Track>);
 impl Bank {
-    pub fn load(scripts: &Scripts<'_>, clip: impl Fn(usize) -> Result<Animation>, length: impl Fn(usize) -> Result<usize>) -> Result<Self> {
+    pub fn load(scripts: &Scripts<'_>, clip: impl Fn(usize) -> Result<Animation>, header: impl Fn(usize) -> Result<(usize, usize)>) -> Result<Self> {
         let mut tracks = BTreeMap::new();
         for row in (50..=57).chain([61, 62, 63, 64, 65, 67]).chain(68..=79).chain((86..=98).step_by(2)).chain([100, 102, 103, 104, 114]) {
             let animation = clip(usize::from(row))?;
             ensure!((1..=300).contains(&animation.ticks), "invalid locomotion length");
             // The forward stride alternates two half cycles. Where
             // the action requests the entire clip, use its declared length.
-            let duration = match length(usize::from(row))? {
+            let (clock, length) = header(usize::from(row))?;
+            let duration = match length {
                 0xfffe => animation.ticks,
                 ticks => ticks,
             };
             ensure!((1..=300).contains(&duration), "invalid locomotion duration");
-            let mut track = Track { clip: animation, duration: duration as i32 * ONE, normal: Pace::default(), close: None };
+            let mut track = Track { clip: animation, duration: duration as i32 * ONE, normal: Pace::default(), close: None, carry_phase: clock == 0xbf80 };
             track.decode(row, scripts.get(usize::from(row))?);
             tracks.insert(row, track);
         }
@@ -151,7 +159,8 @@ impl Action {
 #[derive(Default, Clone, Copy, Hash)]
 pub(super) struct Travel {
     lane: u8,
-    last: usize,
+    last: Option<usize>,
+    lane_ticks: u8,
     phase: i32,
     speed: i32,
     turn: i32,
@@ -168,7 +177,7 @@ impl Travel {
             67 | 86 => (200 * t).min(10_000),
             74..=79 if self.phase < 9 * ONE => 0,
             74 | 77 | 88 | 94 => (84 * (t + 4)).min(6000),
-            75 | 78 | 90 | 96 => (16 * (t + 4)).min(1600),
+            75 | 78 | 90 | 96 | 100 => (16 * (t + 4)).min(1600),
             76 | 79 | 92 | 98 => (119 * (t + 4)).min(7000),
             _ => 0,
         };
@@ -204,7 +213,7 @@ impl Actor {
         let end = self.style.movement.0.get(&row).is_some_and(|track| self.travel.ends(row, track.duration));
         if lane != 0 && lane != start {
             return match row {
-                61..=63 | 67 | 74..=79 | 86..=98 => match lane {
+                61..=63 | 67 | 74..=79 | 86..=98 | 100 => match lane {
                     48 => 100,
                     49 => 67,
                     _ => cycle(lane),
@@ -240,13 +249,10 @@ impl Actor {
                 }
             }
             86 if lane == 0 => 102,
-            100 => {
-                if lane == 0 {
-                    64
-                } else {
-                    61
-                }
-            }
+            100 if lane == 0 => 64,
+            // The turn into a forward run can wrap the clip mid-turn.
+            100 if self.travel.lane_ticks >= 13 => 61,
+            100 => 100,
             62 if end => 63,
             61 | 63 | 67 | 74..=79 | 86..=98 if end => cycle(start),
             64 | 65 | 102..=104 | 114 if lane != 0 => lane,
@@ -268,20 +274,27 @@ impl Actor {
         }
         let prior = self.travel;
         let track = self.style.movement.0.get(&row);
-        let looping = old == Some(row) && matches!(row, 62 | 86..=98) && track.is_some_and(|t| prior.ends(row, t.duration));
+        let looping = old == Some(row) && matches!(row, 86..=98 | 100) && track.is_some_and(|t| prior.ends(row, t.duration));
         if old != Some(row) || looping {
             let next = match row {
                 48 => Action::Advance,
                 49 => Action::Retreat,
                 _ => Action::Step(row),
             };
-            let continuing = matches!(row, 86..=98);
+            let continuing = matches!(row, 86..=98 | 100);
+            // A -1 clock in the action header keeps the same foot phase
+            // when steering partway through a compatible run cycle.
+            let carry = match (old, track) {
+                (Some(id), Some(to)) if id != row && to.carry_phase => self.style.movement.0.get(&id).is_some_and(|from| from.duration == to.duration && !prior.ends(id, from.duration)),
+                _ => false,
+            };
             self.set(next);
             self.frame = 0;
             self.travel = Travel {
                 lane: if lane != 0 { lane } else { prior.lane },
-                phase: 0,
-                last: 0,
+                phase: if carry { prior.phase } else { 0 },
+                last: if carry { prior.last } else { None },
+                lane_ticks: if looping { prior.lane_ticks.saturating_add(1) } else { 1 },
                 speed: if continuing { prior.speed } else { ONE },
                 turn: 0,
                 from: if continuing { prior.turn / 2 } else { 0 },
@@ -289,12 +302,13 @@ impl Actor {
             };
             return;
         }
-        let pace = track.map_or_else(Pace::default, |t| if distance <= 1400 { t.close.unwrap_or(t.normal) } else { t.normal });
+        let pace = track.map_or_else(Pace::default, |t| t.pace(distance));
         let state = &mut self.travel;
         state.held = state.held.saturating_add(1);
+        state.lane_ticks = state.lane_ticks.saturating_add(1);
         // Measured easing in US Practice. A 160% start advances the
         // clock by 1.15, 1.2625 and 1.346875 on its first three ticks.
-        if matches!(row,74..=79|86..=98) {
+        if matches!(row,74..=79|86..=98|100) {
             state.speed += (pace.speed - state.speed) / 4;
         } else {
             state.speed = ONE;
@@ -306,9 +320,9 @@ impl Actor {
         // every row at sample(1)-sample(0) loses the lead foot's motion.
         let clip = self.clip();
         let pos = clip.root_at((phase / 100) as usize);
-        let prev = if self.frame == 1 { Vec3::ZERO } else { clip.root_at(self.travel.last) };
+        let prev = self.travel.last.map_or(Vec3::ZERO, |last| clip.root_at(last));
         let delta = pos - prev;
-        self.travel.last = (phase / 100) as usize;
+        self.travel.last = Some((phase / 100) as usize);
         let (s, c) = (self.travel.turn as f32 / 100.).to_radians().sin_cos();
         let side = Vec3::new(axis.z, 0., -axis.x);
         self.position += axis * (c * delta.z - s * delta.x).clamp(-0.3, 0.3) + side * (c * delta.x + s * delta.z).clamp(-0.3, 0.3);
@@ -415,7 +429,10 @@ mod tests {
         let [a, b] = &f.actors;
         assert_eq!(a.style.movement.0[&74].normal.speed, 16_000);
         assert_eq!(b.style.movement.0[&74].normal.speed, 15_150);
-        assert_eq!(a.style.movement.0[&74].close.unwrap().speed, 12_350);
+        assert_eq!(a.style.movement.0[&74].pace(1400).speed, 12_350);
+        assert_eq!(a.style.movement.0[&74].pace(1401).speed, 16_000);
+        assert_eq!(a.style.movement.0[&86].pace(2500).speed, 15_000);
+        assert_eq!(a.style.movement.0[&86].pace(2501).speed, 10_500);
         let start = a.position;
         for tick in 1..=28 {
             f.step([Pad { up: true, ..Default::default() }, Pad::default()]);
@@ -486,8 +503,20 @@ mod tests {
         for _ in 0..30 {
             f.step([up, idle]);
         }
+        let phase = f.actors[0].travel.phase;
+        assert!(phase > 0);
         f.step([Pad { down: true, ..idle }, idle]);
         assert_eq!(f.actors[0].action, Action::Step(94));
+        assert_eq!(f.actors[0].travel.phase, phase);
+        let before = f.actors[0].position;
+        f.step([Pad { down: true, ..idle }, idle]);
+        assert!(f.actors[0].position.distance(before) < 0.1);
+        for _ in 0..13 {
+            f.step([Pad { right: true, ..idle }, idle]);
+            assert_eq!(f.actors[0].action, Action::Step(100));
+        }
+        f.step([Pad { right: true, ..idle }, idle]);
+        assert_eq!(f.actors[0].action, Action::Step(61));
         f.step([Pad { buttons: 8, ..idle }, idle]);
         assert_eq!(f.actors[0].action, Action::Guard);
         f.reset();
