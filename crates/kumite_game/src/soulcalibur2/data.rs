@@ -440,11 +440,11 @@ impl Style {
         let durations: Vec<_> = strikes.iter().map(|s| s.clip.clock.position(s.duration) / 100).collect();
         for hit in &mut strikes {
             if let Some(Action::Strike(row)) = hit.next {
-                hit.next = indices[row].map(Action::Strike).or_else(|| throws.iter().position(|t| t.start == row).map(Action::Reach));
+                hit.next = indices[row].map(Action::Strike).or_else(|| throws.iter().position(|t| t.reach_for(row)).map(Action::Reach));
             }
             hit.links.retain_mut(|link| {
                 if (link.button > 8 || (hit.damage == 0 && link.button == 0))
-                    && let Some(id) = throws.iter().position(|t| t.start == link.row)
+                    && let Some(id) = throws.iter().position(|t| t.reach_for(link.row))
                 {
                     link.row = id;
                     link.grab = true;

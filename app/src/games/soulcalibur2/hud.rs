@@ -293,7 +293,9 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             return Ok(());
         }
         if fight.training {
-            practice(&p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
+            if !game.paused {
+                practice(&p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
+            }
         } else {
             let art = game.art.battle(&game.root, ctx)?;
             battle(&p, screen, fight, art, &game.series);
@@ -318,6 +320,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             use kumite_game::soulcalibur2::practice::CATEGORIES;
             let t = &game.training;
             let guide = &fight.actors[0].style.guide;
+            let inactive = C::from_rgb(24, 39, 64);
             p.rect_filled(rect(640., 360., 980., 614.), 8., C::from_rgba_unmultiplied(5, 11, 28, 245));
             label(420., 99., 31., "COMMAND LIST", GOLD);
             label(866., 99., 22., &format!("B    Opponent    {}", t.name()), C::WHITE);
@@ -325,7 +328,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 let x = 224. + i as f32 * 104.;
                 let active = t.tab == i;
                 let enabled = guide.get(i).is_none_or(|rows| !rows.is_empty());
-                p.rect_filled(rect(x, 157., 101., 42.), 3., if active { C::from_rgb(20, 108, 105) } else { EDGE });
+                p.rect_filled(rect(x, 157., 101., 42.), 3., if active { C::from_rgb(17, 85, 87) } else { inactive });
                 label(
                     x,
                     157.,
@@ -345,7 +348,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 for (i, entry) in entries.iter().enumerate().skip(first).take(5) {
                     let y = 226. + (i - first) as f32 * 74.;
                     let selected = i == t.cursor;
-                    p.rect_filled(rect(640., y, 934., 70.), 4., if selected { C::from_rgb(16, 70, 78) } else { EDGE });
+                    p.rect_filled(rect(640., y, 934., 70.), 4., if selected { C::from_rgb(16, 78, 82) } else { inactive });
                     label(213., y, 23., &(i + 1).to_string(), if selected { GOLD } else { C::WHITE });
                     let line = |offset, value: &str, color| {
                         let font = FontId::proportional(23. * s);
@@ -369,7 +372,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 for (i, action) in t.moves.iter().skip(t.cursor * rows).take(rows).enumerate() {
                     let y = 246. + i as f32 * 36.;
                     if i % 2 == 0 {
-                        p.rect_filled(rect(640., y, 784., 34.), 0., EDGE);
+                        p.rect_filled(rect(640., y, 784., 34.), 0., inactive);
                     }
                     label(430., y, 20., &action.input, C::WHITE);
                     label(650., y, 20., &format!("{}–{}", action.first, action.last), C::WHITE);

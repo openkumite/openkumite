@@ -126,6 +126,7 @@ impl Style {
                     Motion::LateJump => "Air ",
                     Motion::QuarterForward => "D DF ",
                     Motion::QuarterBack => "D DB ",
+                    Motion::Crouching if key.buttons == 0 => "Crouch DB D ",
                     Motion::Crouching => "Crouch ",
                     Motion::Rising => "Rise ",
                 };
@@ -178,6 +179,8 @@ mod tests {
                         (2, 4, 12) => &[442, 456],
                         (2, 4, 14) => &[388],
                         (2, 4, 19) => &[445],
+                        (4, 4, 41) => &[437],
+                        (6, 1, 31) => &[296],
                         (6, 1, 20) => &[389],
                         (6, 1, 21) => &[386, 388],
                         (6, 1, 24) => &[331, 332],

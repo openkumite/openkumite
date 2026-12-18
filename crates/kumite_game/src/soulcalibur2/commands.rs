@@ -103,6 +103,7 @@ impl Input {
             self.special = match (self.arc, dir) {
                 ([2, 3], 6) => Some(Motion::QuarterForward),
                 ([2, 1], 4) => Some(Motion::QuarterBack),
+                ([1, 2], 3) if self.crouch > 0 => Some(Motion::Crouching),
                 _ => None,
             };
             self.arc = [self.arc[1], dir];
@@ -313,6 +314,24 @@ impl<'a> Scripts<'a> {
             let code = self.get(helper)?;
             if motion == Motion::Standing {
                 standing = code;
+            } else if motion == Motion::Crouching {
+                // Voldo can start Caliostro Rush by sweeping across the
+                // three low directions after entering full crouch.
+                for (pos, w) in code.windows(43).enumerate() {
+                    if w[..10] == [0x8b, 0, 0x2b, 0x8b, 0, 0x48, 0xa5, 1, 2, 0x28]
+                        && w[12..22] == [0x8b, 0, 12, 0x8b, 0, 10, 0xa5, 1, 2, 0x28]
+                        && be(w, 10) == pos + 30
+                        && be(w, 22) == pos + 30
+                        && w[24..28] == [0x89, 0, 1, 0x2a]
+                        && be(w, 28) == pos + 33
+                        && w[30..34] == [0x89, 0, 0, 0x28]
+                        && be(w, 34) == pos + 43
+                        && w[36] == 0x8b
+                        && w[39..] == [0x25, 7, 1, 8]
+                    {
+                        result.push((Key { motion, direction: 3, buttons: 0 }, be(w, 37)));
+                    }
+                }
             }
             for (key, row) in routes::selectors(code, motion) {
                 if !result.iter().any(|&(k, _)| k == key) {
@@ -532,6 +551,9 @@ mod tests {
             Motion::Standing => Vec::new(),
             Motion::LateJump => vec![Pad { buttons: GUARD, ..pad }; 10],
             Motion::Running => vec![Pad { buttons: 0, ..pad }, Pad::default()],
+            Motion::Crouching if key.buttons == 0 => {
+                vec![Pad { down: true, buttons: GUARD, ..Default::default() }, Pad { left: pad.right, right: pad.left, ..pad }, Pad { down: true, ..Default::default() }]
+            }
             Motion::Crouching | Motion::Rising => vec![Pad { down: true, buttons: GUARD, ..Default::default() }],
             Motion::QuarterForward | Motion::QuarterBack => vec![Pad { down: true, ..Default::default() }, Pad { down: true, buttons: 0, ..pad }],
         };
