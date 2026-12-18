@@ -103,6 +103,7 @@ pub(super) fn guide(bytes: &[u8]) -> Option<Guide> {
             // The position table follows the command ID even for
             // repeated entries in the curated lists.
             let start = match half(positions, id)? {
+                0 => Start::Normal,
                 1 => Start::Close,
                 2 => Start::Right,
                 3 => Start::Left,

@@ -118,6 +118,7 @@ pub(super) struct Throw {
     keys: Vec<Key>,
     escape: u8,
     pub(super) low: bool,
+    pub(super) release: Option<super::routes::Link>,
     pub(super) mask: u32,
     pub active: RangeInclusive<usize>,
     pair: [Animation; 2],
@@ -156,6 +157,34 @@ fn low_catch(script: &[u8], rear: usize) -> Option<usize> {
             && w[22] == 0x8b
             && w[25..] == [0x25, 7, 1, 8])
         .then(|| be(23))
+    })
+}
+
+// The optional K+G selector checks that neither A nor B is held,
+// and that G has a fresh edge. Its destination is a local reach.
+fn kick_guard(code: &[u8]) -> Option<usize> {
+    code.windows(105).enumerate().find_map(|(i, w)| {
+        let be = |p: usize| usize::from(u16::from_be_bytes([w[p], w[p + 1]]));
+        (w[..10] == [0x8b, 0, 6, 0x8b, 12, 0, 0xa5, 1, 2, 0x28]
+            && w[24..35] == [0x8b, 0, 5, 0x8b, 0, 1, 0xa5, 1, 2, 0x96, 0x28]
+            && w[49..60] == [0x8b, 0, 5, 0x8b, 0, 2, 0xa5, 1, 2, 0x96, 0x28]
+            && w[74..84] == [0x8b, 0, 6, 0x8b, 0, 8, 0xa5, 1, 2, 0x28]
+            && w[98] == 0x8b
+            && w[101..] == [0x25, 7, 1, 8]
+            && [(10, 18), (16, 21), (22, 43), (35, 43), (41, 46), (47, 68), (60, 68), (66, 71), (72, 92), (84, 92), (90, 95), (96, 105)].iter().all(|&(pos, target)| be(pos) == i + target))
+        .then(|| be(99))
+    })
+}
+
+// A stance catch also writes the selected angle to the paired controller.
+// Use the last front branch, after any conditional variant.
+fn stance_pair(code: &[u8]) -> Option<usize> {
+    code.windows(28).enumerate().rev().find_map(|(at, w)| {
+        (w[..10] == [0x8b, 0, 0x2a, 0x8b, 0, 0, 0xa5, 1, 2, 0x28]
+            && usize::from(u16::from_be_bytes([w[10], w[11]])) == at + w.len()
+            && w[12] == 0x8b
+            && w[15..] == [0x25, 7, 1, 0x8b, 0, 14, 0x8b, 0, 1, 0x25, 20, 2, 8])
+        .then(|| usize::from(u16::from_be_bytes([w[13], w[14]])))
     })
 }
 
@@ -223,7 +252,7 @@ impl Throw {
             let damage = amount_schedule(script, half(power, 2 * id)?)?;
             let reach = load(half(moves, start * 96)?)?;
             ensure!(!active.is_empty() && *active.end() < reach.ticks, "invalid grab window");
-            Ok(Self { low: half(contact, 50)? == 0x82, row, chains: Vec::new(), start, reach, mask, active, pair, damage, keys, escape, capture: None })
+            Ok(Self { release: None, low: half(contact, 50)? == 0x82, row, chains: Vec::new(), start, reach, mask, active, pair, damage, keys, escape, capture: None })
         };
         let mut throws = Vec::new();
         // Order the shared pairs like reaction::direction (+X, -X, rear)
@@ -237,14 +266,21 @@ impl Throw {
         }
         // Command reaches dispatch the paired action via a local branch.
         // Keep keys for the same reach together and reject non-pair branches.
+        let kick = kick_guard(scripts.get(actions.len() + 1043)?);
         for start in first + 2..actions.len() {
             let Some(contact) = reach(start) else { continue };
-            let keys: Vec<_> = selectors.iter().filter_map(|&(key, n)| (n == start).then_some(key)).collect();
+            let mut keys: Vec<_> = selectors.iter().filter_map(|&(key, n)| (n == start).then_some(key)).collect();
             // A stance reach can also dispatch one of the regular paired
             // throws. The reach still has its own animation and active ticks.
+            if kick == Some(start) {
+                keys.push(Key { direction: 5, buttons: 12, motion: super::commands::Motion::Standing });
+            }
             let direct = keys.first().map(|k| k.buttons);
             let code = scripts.get(start)?;
-            let row = if half(contact, 50)? == 0x82 {
+            let stance = stance_pair(code).filter(|&row| actions.get(row).is_some_and(|a| half(a, 88).is_ok_and(|id| (0x1002..0x1100).contains(&id))));
+            let row = if let Some(row) = stance {
+                row
+            } else if half(contact, 50)? == 0x82 {
                 let row = low_catch(code, rear).context("missing low catch branch")?;
                 ensure!(row < actions.len(), "invalid low catch");
                 row
@@ -262,10 +298,25 @@ impl Throw {
             };
             let id = half(&actions[row], 88)?;
             let chained = continuations(scripts.get(row)?).next().is_some();
-            if direct.is_none() && (!matches!(id, 0x1002 | 0x1006) && !chained || half(contact, 50)? != 0x81) {
+            if direct.is_none() && stance.is_none() && (!matches!(id, 0x1002 | 0x1006) && !chained || half(contact, 50)? != 0x81) {
                 continue;
             }
-            let escape = if direct.map_or(id == 0x1006 || id == 0x100c, |buttons| buttons & 2 != 0) { 2 } else { 1 };
+            let b_grab = direct.map_or_else(
+                || {
+                    if stance.is_some() {
+                        code.windows(9)
+                            .find_map(|w| match w {
+                                [0x8b, 0, 15, 0x8b, 0, hand @ (1 | 2), 0x25, 20, 2] => Some(*hand == 2),
+                                _ => None,
+                            })
+                            .unwrap_or(id == 0x1006)
+                    } else {
+                        id == 0x1006 || id == 0x100c
+                    }
+                },
+                |buttons| buttons & 2 != 0,
+            );
+            let escape = if b_grab { 2 } else { 1 };
             let mut throw = read(start, row, keys, escape).with_context(|| format!("special {start} -> {row}"))?;
             // Ivy's rising weapon strike has a normal damage window
             // plus a paired contact. In US Practice it strikes a standing
@@ -275,6 +326,19 @@ impl Throw {
                 throw.capture = Some(Capture { air: true, range: u16::MAX, direction: 0 });
             }
             throws.push(throw);
+        }
+        // Voldo shortens the rush by releasing both buttons in the
+        // opening frames. The shorter reach keeps the motion clock.
+        for id in 5..throws.len() {
+            let code = scripts.get(throws[id].start)?;
+            let release = super::routes::action_links(code, true, false).find_map(|mut link| {
+                if link.trigger != super::routes::Trigger::ReleasedAll || !link.carry || !matches!(link.button, 9 | 10) {
+                    return None;
+                }
+                link.row = throws.iter().position(|other| other.reach_for(link.row) && other.row == throws[id].row)?;
+                Some(link)
+            });
+            throws[id].release = release;
         }
         // A clean hit may lead to one throw or to a directional throw
         // followed by its default. Leave other multi-way selectors alone.
@@ -606,6 +670,56 @@ impl Fight {
 mod tests {
     use super::super::LIFE;
     use super::*;
+    #[test]
+    #[ignore = "requires an exported US disc in OK_SC2"]
+    fn practice_chords_hold_release_and_chain_into_their_pairs() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for (slot, index, reaches, pairs) in [
+            (2, 6, &[172][..], &[180][..]),
+            (4, 5, &[457], &[183]),
+            (4, 8, &[453, 454], &[185]),
+            (4, 9, &[453], &[185]),
+            (4, 10, &[455, 456], &[186]),
+            (4, 11, &[455], &[186]),
+            (7, 5, &[183], &[189, 191, 192]),
+            (7, 6, &[184], &[188, 190]),
+        ] {
+            let mut f = Fight::on_stage(&root, [slot, 2], 20)?;
+            f.training = true;
+            let style = f.actors[0].style.clone();
+            let entry = &style.guide[3][index];
+            for reverse in [false, true] {
+                f.reset();
+                entry.position(&mut f)?;
+                if reverse {
+                    for actor in &mut f.actors {
+                        actor.position.x *= -1.;
+                        actor.yaw += std::f32::consts::PI;
+                    }
+                }
+                let mut observed = vec![];
+                let mut caught = vec![];
+                for mut pad in entry.inputs.iter().copied().chain(std::iter::repeat_n(Pad::default(), 240)) {
+                    if reverse {
+                        std::mem::swap(&mut pad.left, &mut pad.right);
+                    }
+                    f.step([pad, Pad::default()]);
+                    if let Action::Reach(i) = f.actors[0].action {
+                        observed.push(style.throws[i].start);
+                    }
+                    if let Some(p) = &f.pair {
+                        caught.push(style.throws[p.kind].row);
+                    }
+                }
+                observed.dedup();
+                caught.dedup();
+                assert_eq!(observed, reaches, "{} reverse={reverse}", entry.name);
+                assert_eq!(caught, pairs, "{} reverse={reverse}", entry.name);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires an exported US disc in OK_SC2"]
     fn low_grabs_take_the_crouching_branch_only() -> Result<()> {
