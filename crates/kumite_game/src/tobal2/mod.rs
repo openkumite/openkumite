@@ -23,3 +23,9 @@ mod commands;
 pub mod fight;
 pub mod quest;
 pub mod rig;
+
+/// A digest as the hex the tests' expected values are written in.
+#[cfg(test)]
+fn sha256_hex(hash: sha2::Sha256) -> String {
+    sha2::Digest::finalize(hash).iter().map(|b| format!("{b:02x}")).collect()
+}

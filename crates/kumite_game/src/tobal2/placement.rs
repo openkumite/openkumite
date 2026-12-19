@@ -55,7 +55,7 @@ mod tests {
                 bytes.update((v as i16).to_le_bytes());
             }
         }
-        assert_eq!(format!("{:x}", bytes.finalize()), "b106234165685d79392c926192d1b2f9e30125307abde6040747e401a35d0e87");
+        assert_eq!(crate::tobal2::sha256_hex(bytes), "b106234165685d79392c926192d1b2f9e30125307abde6040747e401a35d0e87");
     }
 
     #[test]

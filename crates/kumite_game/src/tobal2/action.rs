@@ -202,10 +202,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(format!("{:x}", records.finalize()), "192ee2e7f00c53adec6cdbc9c2ad337a6196de1a18d8b82b59c208fa4a5687ba");
+        assert_eq!(crate::tobal2::sha256_hex(records), "192ee2e7f00c53adec6cdbc9c2ad337a6196de1a18d8b82b59c208fa4a5687ba");
         assert_eq!(frame_index, 23_223);
-        assert_eq!(format!("{:x}", targets.finalize()), "c07dc372a9d7f722bc94b70efac17b25908779da0d69990f3a9fe949764916ea");
-        assert_eq!(format!("{:x}", phases.finalize()), "800175dba35f01c6a9fec614077dc4a5de125765d146bba489b7579e00bc82e4");
+        assert_eq!(crate::tobal2::sha256_hex(targets), "c07dc372a9d7f722bc94b70efac17b25908779da0d69990f3a9fe949764916ea");
+        assert_eq!(crate::tobal2::sha256_hex(phases), "800175dba35f01c6a9fec614077dc4a5de125765d146bba489b7579e00bc82e4");
         Ok(())
     }
 }
