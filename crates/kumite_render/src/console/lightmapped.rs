@@ -248,6 +248,8 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, im: &LitImage, layers: u3
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        // (WebGL binds a one-layer texture as plain 2D unless told)
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         view_formats: &[],
     });
     let layer_bytes = 4 * (w * h) as usize;

@@ -232,7 +232,7 @@ impl ConsolePass {
         let amb_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&tex_layout)], immediate_size: 0 });
         let amb_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
         // the 3/8 tint in gamma space: on an sRGB target the shader's output is linear
-        let dim = [("dim", if format.is_srgb() { 0.375f64.powf(2.2) } else { 0.375 })];
+        let dim = [("dim", if format.has_srgb_suffix() { 0.375f64.powf(2.2) } else { 0.375 })];
         // `blur` into the small texture (no depth), `up` into the bars
         let amb_pipeline = |fs: &str, depth: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -292,6 +292,7 @@ impl ConsolePass {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::R16Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         let vram_view = vram_tex.create_view(&Default::default());
@@ -414,7 +415,7 @@ impl ConsolePass {
             sampler,
             white,
             white_stp,
-            manual_srgb: !format.is_srgb(),
+            manual_srgb: !format.has_srgb_suffix(),
             ps2_capture: false,
             ps2_shot: None,
             walls_hidden: 0,

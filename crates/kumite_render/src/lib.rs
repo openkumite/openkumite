@@ -969,7 +969,7 @@ impl Renderer {
                 let mut c = surface.get_default_config(&adapter, width, height).context("surface not supported by the adapter")?;
                 c.present_mode = wgpu::PresentMode::AutoVsync;
                 let caps = surface.get_capabilities(&adapter);
-                console_format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(c.format);
+                console_format = caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(c.format);
                 // Screenshots and effects which retain the previous frame.
                 c.usage |= caps.usages & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
                 // overlays (egui) blend in gamma space: they draw through a non-sRGB view of the frame, where the
@@ -980,7 +980,7 @@ impl Renderer {
                 }
                 // a surface without an sRGB format (a WebGPU canvas: bgra8unorm): the frame is drawn through an
                 // sRGB view of it, so its linear colours are encoded as everywhere else
-                if views && !c.format.is_srgb() && c.format.add_srgb_suffix() != c.format {
+                if views && !c.format.has_srgb_suffix() && c.format.add_srgb_suffix() != c.format {
                     c.view_formats.push(c.format.add_srgb_suffix());
                 }
                 surface.configure(&device, &c);
@@ -1566,6 +1566,7 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format: self.frame_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                texture_binding_view_dimension: None,
                 view_formats: views,
             });
             let depth = self
@@ -1578,6 +1579,7 @@ impl Renderer {
                     dimension: wgpu::TextureDimension::D2,
                     format: depth_format(&self.device),
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
@@ -1602,6 +1604,7 @@ impl Renderer {
                         dimension: wgpu::TextureDimension::D2,
                         format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        texture_binding_view_dimension: None,
                         view_formats: &[],
                     })
                     .create_view(&Default::default())
@@ -1629,6 +1632,7 @@ impl Renderer {
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage,
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
@@ -1803,6 +1807,7 @@ impl Renderer {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         self.queue.write_texture(
@@ -1888,6 +1893,7 @@ impl Renderer {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         for (level, (w, h, px)) in levels.iter().enumerate() {
@@ -2258,7 +2264,7 @@ impl Renderer {
         let (centre, half) = cam.shadow.and_then(|s| s.around).map_or((cam.target, SHADOW_HALF), |[a, b]| ((a + b) / 2.0, SHADOW_HALF + flat(a - b).length() / 2.0));
         // VF4/TTT modulation and blending use the displayed colour bytes.
         // A surface without a plain view uses the internal gamma target.
-        let gamma = cam.gamma && !self.gamma_format.is_srgb();
+        let gamma = cam.gamma && !self.gamma_format.has_srgb_suffix();
         let g = Globals {
             reflection_clip: [0.0; 4],
             view_proj: (proj * view).to_cols_array_2d(),
@@ -2368,6 +2374,7 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                texture_binding_view_dimension: None,
                 view_formats: if srgb != format { &views } else { &[] },
             });
             // (sampled through its sRGB view: its bytes are the frame's)
@@ -3137,6 +3144,7 @@ fn shadow_picture(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        texture_binding_view_dimension: None,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -3157,6 +3165,7 @@ fn make_offscreen(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) ->
         dimension: wgpu::TextureDimension::D2,
         format: config.format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        texture_binding_view_dimension: None,
         view_formats: &config.view_formats,
     })
 }
@@ -3171,6 +3180,7 @@ fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
             dimension: wgpu::TextureDimension::D2,
             format: depth_format(device),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         })
         .create_view(&Default::default())
@@ -3274,7 +3284,7 @@ mod tests {
     #[test]
     fn gamma_lighting_survives_a_surface_without_alternate_views() {
         let Ok(mut renderer) = Renderer::headless(32, 32) else { return };
-        if renderer.gamma_format.is_srgb() {
+        if renderer.gamma_format.has_srgb_suffix() {
             return; // This backend also lacks alternate internal texture views.
         }
         let vertices = [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]].map(|[x, y]| StaticVertex {

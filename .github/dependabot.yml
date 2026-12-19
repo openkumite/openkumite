@@ -18,6 +18,7 @@ updates:
       # kumite_net frames ggrs's messages in bincode 1, as ggrs encodes them (the rollback packets' wire format): with ggrs
       - dependency-name: bincode
       # patched in vendor/ (Cargo.toml's [patch.crates-io]): updated by hand with their patches
+      - dependency-name: egui-wgpu
       - dependency-name: matchbox_socket
       - dependency-name: winit
       # the version of wasm-bindgen-cli web/build.sh installs: updated together

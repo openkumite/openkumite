@@ -20,6 +20,7 @@ impl ConsolePass {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             })
             .create_view(&Default::default())
@@ -40,6 +41,7 @@ impl ConsolePass {
                 dimension: wgpu::TextureDimension::D2,
                 format: self.engine.config.format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -78,6 +80,7 @@ impl ConsolePass {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             })
         };
@@ -136,6 +139,7 @@ pub(super) fn make_texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         },
         wgpu::util::TextureDataOrder::LayerMajor,

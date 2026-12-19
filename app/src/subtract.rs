@@ -115,6 +115,7 @@ impl egui_wgpu::CallbackTrait for Quad {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             });
             // (egui's pixels are premultiplied: Cs x As)

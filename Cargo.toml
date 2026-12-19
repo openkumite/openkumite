@@ -46,7 +46,7 @@ log = "0.4"
 env_logger = "0.11"
 glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
-wgpu = { version = "30", features = ["webgl"] }
+wgpu = { version = "31", features = ["webgl"] }
 winit = { version = "0.30", features = ["serde"] }
 pollster = "1"
 png = "0.18"
@@ -85,8 +85,9 @@ strip = true
 [profile.web]
 inherits = "dist"
 
-# Keep failed SDP handshakes isolated, rustls signalling and Android gamepad d-pad handling.
+# Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling and egui on our wgpu.
 [patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
 winit = { path = "vendor/winit" }
 

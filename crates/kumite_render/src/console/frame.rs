@@ -128,7 +128,7 @@ impl ConsolePass {
         let use_lo = scaled_at.is_some() && self.render_scale != 1.0 && !keep;
         let mut hud_v = u32::MAX;
         // effect quads → vertices and runs of (pipeline, first, count); pipelines 5.. are the atlas ones
-        let lin_flag = if self.engine.config.format.is_srgb() { 1.0 } else { 0.0 };
+        let lin_flag = if self.engine.config.format.has_srgb_suffix() { 1.0 } else { 0.0 };
         let mut fxv: Vec<u8> = Vec::new();
         let mut runs: Vec<Run> = Vec::new();
         // the ambient fill's split: the vertex where the quads after it start (no run spans it)
@@ -241,7 +241,7 @@ impl ConsolePass {
         let fx_buf = self.stream(0, &fxv);
         let vr = self.vp.view_rect();
         let (sw, sh) = (vr[2] as f32, vr[3] as f32);
-        let lin = |c: f32| if self.engine.config.format.is_srgb() { c.powf(2.2) } else { c };
+        let lin = |c: f32| if self.engine.config.format.has_srgb_suffix() { c.powf(2.2) } else { c };
         let mut verts: Vec<f32> = Vec::with_capacity(overlay.len() * 36 + 36);
         // 4:3 mode: the window is cleared black and the 4:3 area filled with the clear colour (the attachment's
         // clear value is linear, as the vertex colour here)
@@ -276,6 +276,7 @@ impl ConsolePass {
                 dimension: wgpu::TextureDimension::D2,
                 format: self.engine.config.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             }));
         }
