@@ -503,12 +503,26 @@ impl TagGame {
 
     /// The simulation, faces, heads and camera for one frame.
     fn sim(&mut self, pads: [Pad; 4]) {
+        // (the result: the win poses with no ease, each held on its last frame, as a fight's: #703)
+        let mut held = Vec::new();
+        if matches!(self.phase, TagPhase::Result { .. } | TagPhase::MatchOver { .. }) {
+            let poses = &self.camera.data().end.motions.win;
+            for (i, f) in self.melee.actors.iter_mut().enumerate() {
+                f.ease_off = true;
+                if (poses.contains(&f.alias) || f.alias == tekken::bout::WIN_POSES[0]) && f.frame + 1 >= f.current_move(&self.melee.fight.data).frames {
+                    held.push((i, f.clone()));
+                }
+            }
+        }
         let spheres = self.spheres();
         let facing: Vec<usize> = (0..4).map(|i| self.melee.facing(i)).collect();
         let bodies = &self.bodies;
         let anims: Vec<FighterAnims> = (0..4).map(|i| FighterAnims { own: &bodies[i], other: &bodies[facing[i]], springs: &[], flap: tekken::Flap::default() }).collect();
         let anims: Vec<&dyn Animations> = anims.iter().map(|a| a as &dyn Animations).collect();
         self.melee.step(&pads, &spheres.iter().collect::<Vec<_>>(), &anims);
+        for (i, f) in held {
+            self.melee.actors[i] = f;
+        }
         self.step_faces();
         self.step_heads();
         self.step_camera();

@@ -87,6 +87,30 @@ fn free_for_all_runs_to_a_winner() {
     assert!((0..4).any(|v| (0..4).filter(|&k| hits.contains(&(k, v))).count() >= 2), "someone hit by two others");
 }
 
+/// #703: the winners hold their poses' last frames while the result shows, never back in their stances.
+#[test]
+fn the_winners_hold_their_poses() {
+    let Some(a) = assets() else { return };
+    let slots = [PAUL, GON, LEI, DOCTOR_B].map(|record| Slot { record, cpu: None });
+    let mut g = TagGame::load(&a, slots, vec![0, 0, 1, 1], kumite_game::tekken::ai_data(&a).unwrap(), 1).unwrap();
+    let (mut pose, mut after) = (None, 0);
+    for _ in 0..2000 {
+        if g.phase == TagPhase::Fight {
+            g.melee.actors[2..].iter_mut().for_each(|f| f.health = 0);
+        }
+        g.step([Pad::default(); 4]);
+        if matches!(g.phase, TagPhase::Result { .. } | TagPhase::MatchOver { .. }) && (after > 0 || g.phase_frame > 0) {
+            let fs = &g.melee.actors[..2];
+            assert!(fs.iter().all(|f| f.eased().is_none()), "eased toward the stance");
+            let now = [fs[0].current, fs[1].current];
+            assert_eq!(*pose.get_or_insert(now), now, "left the pose");
+            after += 1;
+        }
+    }
+    assert!(after > 600 && g.finished(), "{after} frames, {:?}", g.phase);
+    assert!(g.melee.actors[..2].iter().all(|f| f.frame + 1 == f.current_move(&g.melee.fight.data).frames), "on the last frames");
+}
+
 /// Gon's fire (1+2) and True Ogre's (1+2, his strike to slot 0x18) in Tekken Tag's brawl: two on two they pass the
 /// team mate in the way and strike and burn the opponent behind him; each for themselves they strike the one in the
 /// way; the same pads give the same hashes.

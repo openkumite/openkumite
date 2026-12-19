@@ -735,10 +735,11 @@ impl TagRun {
         }
     }
 
-    /// An announcement and the humans it speaks to (the winners' team first: "you win" when it has a human).
+    /// An announcement and the humans it speaks to (the winners' team first: "you win" when it has a human; then whether
+    /// anyone plays at all).
     pub fn announcement(&self, e: Announcement) -> (Announcement, [bool; 2]) {
         match e {
-            Announcement::Wins(w) => (Announcement::Wins(0), [self.info.humans.get(w).copied().unwrap_or(false), false]),
+            Announcement::Wins(w) => (Announcement::Wins(0), [self.info.humans.get(w).copied().unwrap_or(false), self.info.humans.contains(&true)]),
             e => (e, [false; 2]),
         }
     }

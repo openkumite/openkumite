@@ -454,6 +454,9 @@ impl SoundData {
             A::DoubleKo => self.index(&["result", "double_ko"]),
             A::Great => self.index(&["result", "great"]),
             A::Ko => self.index(&["result", "ko"]),
+            // (Tekken Tag's 0x36F010: "you win" 0x52, "you lose" 0x53; its demo, with no player, calls nothing)
+            A::Wins(_) if self.tag.is_some() && humans == [false; 2] => None,
+            A::Wins(i) if self.tag.is_some() => Some(if humans[i] { 0x1052 } else { 0x1053 }),
             A::Wins(i) => self.index(&["match", if humans[i] { "you_win" } else { "you_lose" }]),
             A::Draw => self.index(&["match", "draw"]),
         }?;

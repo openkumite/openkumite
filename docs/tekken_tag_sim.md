@@ -117,9 +117,10 @@ bank and row, played at pitch x 48000 / 4096; voices (types 2 / 3, the row's coo
 the connecting frame (guard 0x10, the generic ids by damage band and end bone, the four bodies' arm table, the K.O.'s
 0x0A / 0x0D), timed scripts (kinds 0-2; 0x13 a footstep pair 4 frames apart on the arena's floor), the jump and the
 arena's landing; the announcer (ids 0x48-0x5C as the round code plays them, which the samples' names confirm: count1-8,
-time_up, great, perfect, ko1, round, fight; 0x5C, played as FINAL ROUND, is named TagBattle); the arena's BGM, looped
+time_up, great, perfect, ko1, round, fight; 0x5C, played as FINAL ROUND, is named TagBattle; YOU WIN / LOSE 0x52 / 0x53
+as the deciding pose starts, 0x36F010); the arena's BGM, looped
 from the start. Not done: type 9 and script kind 3 (0x376578), the Jacks' and Mokujin's own hit handlers, the samples'
-volume byte, the music's loop point, YOU WIN / LOSE. Tests: `kumite_game --test tekken_tag`. A video: `--fight
+volume byte, the music's loop point. Tests: `kumite_game --test tekken_tag`. A video: `--fight
 --models ... --export-video fight --frames N --out F.mp4`.
 
 ## Front end

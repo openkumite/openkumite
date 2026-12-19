@@ -2724,6 +2724,60 @@ fn the_winner_poses_with_its_partner() {
     }
 }
 
+/// #703: every fighter's every win pose, a partner beside it, plays to its last frame with no ease toward the stance
+/// (the pose state holds the ease skip count at 2, 0x36E898) and stays there once the match is over.
+#[test]
+fn every_win_pose_holds_its_last_frame() {
+    let Some(a) = assets() else { return };
+    let index: kumite_sim::data::MovesetIndex = kumite_sim::data::load(&a.root.join("gamedata/movesets/index.json")).unwrap();
+    let mut files = std::collections::BTreeSet::new();
+    for m in index.models.iter().filter(|m| files.insert(m.moveset_file.clone())) {
+        for pick in 0..4 {
+            let what = format!("model {} pick {pick}", m.model_record);
+            let mut g = Game::load(&a, [m.model_record, LEI]).unwrap();
+            g.start_tag([tekken::Actor::load(&a, LAW).unwrap(), tekken::Actor::load(&a, JIN).unwrap()]);
+            let mut b = Bout::new(g, tekken::ai_data(&a).unwrap(), 1, false);
+            let pad = Pad { buttons: 1 << pick, ..Pad::default() };
+            let (mut pose, mut after) = (None, 0);
+            for _ in 0..3000 {
+                if b.phase == Phase::Fight {
+                    b.game.fight.fighters[1].health = 0;
+                }
+                b.step([pad, Pad::default()]);
+                if !matches!(b.phase, Phase::Result { .. } | Phase::MatchOver { .. }) {
+                    continue;
+                }
+                let fs = &b.game.fight.fighters;
+                assert!(fs.iter().all(|f| f.eased().is_none()), "{what}: eased toward the stance");
+                let now = fs.each_ref().map(|f| f.current);
+                assert_eq!(*pose.get_or_insert(now), now, "{what}: left the pose");
+                if b.finished() {
+                    assert!(fs.iter().any(|f| f.frame + 1 >= f.current_move(&b.game.fight.data).frames), "{what}: cut short");
+                    after += 1;
+                }
+                if after == 60 {
+                    break;
+                }
+            }
+            assert_eq!(after, 60, "{what}: no result");
+        }
+    }
+}
+
+/// #703: the match's winner is called by the announcer (0x36F010): YOU WIN (0x52) or YOU LOSE (0x53) as its pose
+/// starts, and nothing with no player in it.
+#[test]
+fn the_announcer_calls_you_win_and_you_lose() {
+    use tekken::bout::Announcement::Wins;
+    let Some(a) = assets() else { return };
+    let s = SoundData::load(&a).unwrap();
+    let call = |w, humans| s.announce(Wins(w), humans).map(|x| x.file.strip_prefix(a.root.join("audio/sfx")).unwrap().to_string_lossy().into_owned());
+    assert_eq!(call(0, [true, false]).as_deref(), Some("001/082.wav"));
+    assert_eq!(call(1, [true; 2]).as_deref(), Some("001/082.wav"));
+    assert_eq!(call(1, [true, false]).as_deref(), Some("001/083.wav"));
+    assert_eq!(call(0, [false; 2]), None);
+}
+
 /// The win pose (0x3685B8, checked in PCSX2 holding square): Xiaoyu's school uniform (costume 4, model 444) never
 /// does pose 0, her handstand, but pose 1 + the frame counter % 3 (frame % 3 == 2: 4773); her other costumes do.
 #[test]
