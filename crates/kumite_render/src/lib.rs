@@ -13,6 +13,8 @@
 
 pub mod console;
 mod reflection;
+mod surface;
+pub use surface::Surface;
 
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
@@ -93,6 +95,25 @@ pub struct SkinVertex {
     pub look: [f32; 4],
 }
 
+/// A [`SkinVertex`] as the GPU reads it: the joints as 32-bit indices (`Uint32x4`, as the console renderer's). Some
+/// Android drivers misread 16-bit integer vertex attributes, so a fighter's joints came out wrong and its parts were
+/// drawn squashed flat where its bones are.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuSkinVertex {
+    // (the four-wide attributes first, each at a multiple of 16 bytes)
+    joints: [u32; 4],
+    weights: [f32; 4],
+    look: [f32; 4],
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+}
+
+fn gpu_skin(vertices: &[SkinVertex]) -> Vec<GpuSkinVertex> {
+    vertices.iter().map(|v| GpuSkinVertex { pos: v.pos, uv: v.uv, joints: v.joints.map(u32::from), weights: v.weights, normal: v.normal, look: v.look }).collect()
+}
+
 /// Towards the fighters' light where the stage has none (metres' axes, y up; not normalised).
 pub const DEFAULT_LIGHT: Vec3 = Vec3::new(0.35, 0.8, 0.5);
 
@@ -149,7 +170,7 @@ pub struct StaticVertex {
 /// Camera in metre space (y up), like the web viewer.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
-    /// Horizontal reflection plane; only meshes with blend 16 receive it.
+    /// Horizontal reflection plane for blend 16 and reflective lit scenery.
     pub reflection: Option<f32>,
     /// Capture geometry below the water plane for refractive receivers.
     pub refraction: bool,
@@ -196,6 +217,10 @@ pub struct Camera {
     pub floor: Mat4,
     /// The hit light on the fighters: colour × strength and its position (metres).
     pub hit_light: Option<([f32; 3], Vec3)>,
+    /// Radius of a contact flash on world-space surfaces, in scene units.
+    pub hit_radius: f32,
+    /// Simulation tick for animated world-space surfaces.
+    pub surface_tick: u32,
     /// Tekken Tag's floor cells: their levels of detail and their window.
     pub floor_levels: Option<FloorLevels>,
     /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
@@ -284,6 +309,8 @@ impl Camera {
             background: None,
             floor: Mat4::IDENTITY,
             hit_light: None,
+            hit_radius: 0.78,
+            surface_tick: 0,
             floor_clip: None,
             floor_levels: None,
             fog: None,
@@ -391,6 +418,7 @@ pub struct Grass {
 
 /// The 3D pass's pipelines for one colour target format.
 struct Pipes {
+    surfaces: std::sync::OnceLock<surface::Pipelines>,
     reflection: wgpu::RenderPipeline,
     refraction: wgpu::RenderPipeline,
     skinned_pipeline: wgpu::RenderPipeline,
@@ -540,6 +568,7 @@ impl SkinnedModel {
 }
 
 pub struct StaticMesh {
+    surface: Option<Surface>,
     hidden: bool,
     mirror_plane: Option<Vec4>,
     vbuf: wgpu::Buffer,
@@ -624,6 +653,12 @@ fn level(vertices: &[StaticVertex]) -> bool {
 }
 
 impl StaticMesh {
+    /// Use the world-space lighting pass. The mesh must contain world positions,
+    /// with the material parameters described by [Surface].
+    pub fn lit_surface(self, surface: Surface) -> Self {
+        Self { surface: Some(surface), ..self }
+    }
+
     /// Skip an inactive sky mesh in every pass. Moving the mesh makes
     /// it visible again, without a round trip through zeroed vertices.
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -830,9 +865,21 @@ fn scene_shader(backend: wgpu::Backend) -> std::borrow::Cow<'static, str> {
     }
 }
 
+// Keep the original shader source and entry point on every other device.
+fn scene_program(backend: wgpu::Backend, android: bool, name: &str) -> (std::borrow::Cow<'static, str>, &'static str) {
+    let mut shader = scene_shader(backend);
+    if android && name.to_ascii_lowercase().contains("adreno") {
+        shader.to_mut().push_str(concat!("\n", include_str!("adreno.wgsl")));
+        (shader, "vs_particle_adreno")
+    } else {
+        (shader, "vs_particle")
+    }
+}
+
 #[cfg(any(target_os = "android", test))]
-fn adreno(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("adreno")
+fn android_backends(allowed: wgpu::Backends) -> impl Iterator<Item = wgpu::Backends> {
+    use wgpu::Backends;
+    [Backends::VULKAN, Backends::GL].into_iter().filter(move |&b| allowed.contains(b))
 }
 
 impl Renderer {
@@ -842,36 +889,24 @@ impl Renderer {
         pollster::block_on(Self::new_async(target, width, height))
     }
 
-    /// On Android, surface creation or device setup can fail after
-    /// adapter selection. Retry with a fresh surface and instance. For
-    /// Adreno (#474), try GLES before building Vulkan pipelines.
+    /// Try Vulkan first. On a recoverable setup failure use a fresh
+    /// instance and surface for GLES. Some Adreno drivers terminate
+    /// the process inside GLES setup, preventing a retry (#474).
     #[cfg(target_os = "android")]
     pub fn new(target: impl Into<wgpu::SurfaceTarget<'static>> + Clone, width: u32, height: u32) -> Result<Self> {
-        use wgpu::Backends;
         let allowed = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
-        let mut deferred = false;
         let mut errors = Vec::new();
-        for (i, backend) in [Backends::VULKAN, Backends::GL, Backends::VULKAN].into_iter().enumerate() {
-            if !allowed.contains(backend) || (i == 2 && !deferred) {
-                continue;
-            }
+        for backend in android_backends(allowed) {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
             desc.backends = backend;
             let instance = wgpu::Instance::new(desc);
-            let attempt = || -> Result<Option<Self>> {
+            let attempt = || -> Result<Self> {
                 let surface = instance.create_surface(target.clone())?;
                 let adapter = pollster::block_on(Self::adapter(&instance, Some(&surface)))?;
-                if i == 0 && allowed.contains(Backends::GL) && adreno(&adapter.get_info().name) {
-                    return Ok(None);
-                }
-                pollster::block_on(Self::with_adapter(instance, Some(surface), adapter, width, height)).map(Some)
+                pollster::block_on(Self::with_adapter(instance, Some(surface), adapter, width, height))
             };
             match attempt() {
-                Ok(Some(renderer)) => return Ok(renderer),
-                Ok(None) => {
-                    deferred = true;
-                    log::info!("Adreno detected, trying GLES before Vulkan");
-                }
+                Ok(renderer) => return Ok(renderer),
                 Err(e) => {
                     log::warn!("Android graphics setup on {backend:?} failed: {e:#}");
                     errors.push(format!("{backend:?} {e:#}"));
@@ -1119,16 +1154,24 @@ impl Renderer {
             })
         };
         let glow_blur = ["fs_blur_x", "fs_blur_y"].map(|fs| post(fs, GLOW, None));
-        let source = scene_shader(info.backend);
+        let (source, particle_vs) = scene_program(info.backend, cfg!(target_os = "android"), &info.name);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("openkumite"), source: wgpu::ShaderSource::Wgsl(source) });
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 });
         let skinned_layout = layout(&[Some(&globals_layout), Some(&texture_layout), Some(&bones_layout)]);
         let static_layout = layout(&[Some(&globals_layout), Some(&texture_layout)]);
 
-        let skin_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint16x4, 3 => Float32x4, 4 => Float32x3, 5 => Float32x4];
+        let skin_attrs = [
+            (0, wgpu::VertexFormat::Float32x3, 48),
+            (1, wgpu::VertexFormat::Float32x2, 72),
+            (2, wgpu::VertexFormat::Uint32x4, 0),
+            (3, wgpu::VertexFormat::Float32x4, 16),
+            (4, wgpu::VertexFormat::Float32x3, 60),
+            (5, wgpu::VertexFormat::Float32x4, 32),
+        ]
+        .map(|(shader_location, format, offset)| wgpu::VertexAttribute { format, offset, shader_location });
         let static_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
         use wgpu::CompareFunction::{Always, Equal, Less, LessEqual};
-        let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
+        let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuSkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
         let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
         let line_layout = layout(&[Some(&globals_layout)]);
         let tri = wgpu::PrimitiveTopology::TriangleList;
@@ -1160,7 +1203,7 @@ impl Renderer {
         let (dev, reload_layout, blit_shader) = (device.clone(), blit_layout.clone(), blit_shader.clone());
         let make_pipes = move |format: wgpu::TextureFormat, samples: u32| -> Pipes {
             let device = &dev;
-            let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
+            let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuSkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
             let static_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<StaticVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &static_attrs }];
             let line_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LineVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &line_attrs }];
             let make_with = |label: &str,
@@ -1280,14 +1323,14 @@ impl Renderer {
                 })
             });
             // particles: depth-tested against the scene, never written
-            let particle_alpha = make("particles alpha", &static_layout, "vs_particle", "fs_particle_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
+            let particle_alpha = make("particles alpha", &static_layout, particle_vs, "fs_particle_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
             let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-            let particle_add = make("particles add", &static_layout, "vs_particle", "fs_particle_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
-            let soft_alpha = make("particles soft alpha", &static_layout, "vs_particle", "fs_particle_soft_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
-            let soft_add = make("particles soft add", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
+            let particle_add = make("particles add", &static_layout, particle_vs, "fs_particle_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
+            let soft_alpha = make("particles soft alpha", &static_layout, particle_vs, "fs_particle_soft_alpha", &static_vb, false, Less, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
+            let soft_add = make("particles soft add", &static_layout, particle_vs, "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: add, alpha: keep }));
             let taken = wgpu::BlendComponent { operation: wgpu::BlendOperation::ReverseSubtract, ..add };
-            let soft_sub = make("particles soft sub", &static_layout, "vs_particle", "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: taken, alpha: keep }));
-            let soft_under = make("particles soft under", &static_layout, "vs_particle", "fs_particle_soft_alpha", &static_vb, false, Always, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
+            let soft_sub = make("particles soft sub", &static_layout, particle_vs, "fs_particle_soft_add", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: taken, alpha: keep }));
+            let soft_under = make("particles soft under", &static_layout, particle_vs, "fs_particle_soft_alpha", &static_vb, false, Always, tri, Some(wgpu::BlendState::ALPHA_BLENDING));
             // shadows: opaque, depth-tested against the stage (the original sorts them behind what stands nearer), never
             // written
             let shade = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Dst, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add };
@@ -1365,6 +1408,7 @@ impl Renderer {
                 cache: None,
             });
             Pipes {
+                surfaces: std::sync::OnceLock::new(),
                 refraction: make("refractive surface", &static_layout, "vs_static", "fs_refraction", &static_vb, false, LessEqual, tri, None),
                 reflection: make("reflection surface", &static_layout, "vs_static", "fs_reflection", &static_vb, false, LessEqual, tri, Some(blend)),
                 skinned_pipeline,
@@ -1798,6 +1842,16 @@ impl Renderer {
     /// Transparent texels keep their alpha; the mip levels average the opaque texels' colours so cut-outs do not
     /// darken at their edges.
     pub fn texture_filtered(&self, width: u32, height: u32, rgba: &[u8]) -> Arc<Texture> {
+        self.filtered_levels(width, height, rgba, true)
+    }
+
+    /// Filter a solid material whose fourth channel carries gloss. All
+    /// texels contribute to the diffuse mip levels, even completely matte ones.
+    pub fn texture_gloss(&self, width: u32, height: u32, rgba: &[u8]) -> Arc<Texture> {
+        self.filtered_levels(width, height, rgba, false)
+    }
+
+    fn filtered_levels(&self, width: u32, height: u32, rgba: &[u8], coverage: bool) -> Arc<Texture> {
         let mut levels = vec![(width, height, rgba.to_vec())];
         while let Some((w, h, px)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
@@ -1809,7 +1863,7 @@ impl Renderer {
                         let (sx, sy) = ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1));
                         let i = ((sy * w + sx) * 4) as usize;
                         a += px[i + 3] as u32;
-                        if px[i + 3] >= 128 {
+                        if !coverage || px[i + 3] >= 128 {
                             n += 1;
                             for k in 0..3 {
                                 c[k] += px[i + k] as u32;
@@ -1875,7 +1929,7 @@ impl Renderer {
     /// A character's GPU model: `indices` from `blend_from` on are its blended primitives': multiplying ones to
     /// `layers[0]`, additive ones to `layers[1]`, then ordinary ones (`kumite_assets::Character::layers`).
     pub fn skinned(&self, vertices: &[SkinVertex], indices: &[u32], blend_from: usize, layers: [usize; 2], texture: Arc<Texture>) -> SkinnedModel {
-        let vbuf = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
+        let vbuf = self.buffer(bytemuck::cast_slice(&gpu_skin(vertices)), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let ibuf = self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX);
         let bones = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bones"),
@@ -1951,7 +2005,7 @@ impl Renderer {
 
     /// Give a model its shadow mesh (skinned to the model's joints).
     pub fn set_shadow(&self, model: &mut SkinnedModel, vertices: &[SkinVertex], indices: &[u32]) {
-        let v = self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
+        let v = self.buffer(bytemuck::cast_slice(&gpu_skin(vertices)), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let i = self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX);
         model.shadow = (!indices.is_empty()).then_some((v, i, indices.len() as u32));
     }
@@ -1959,8 +2013,9 @@ impl Renderer {
     /// Update a deforming part within an existing combined shadow mesh.
     pub fn update_shadow_vertices(&self, model: &SkinnedModel, first: usize, vertices: &[SkinVertex]) {
         if let Some((buffer, _, _)) = &model.shadow {
-            let at = (first * std::mem::size_of::<SkinVertex>()) as u64;
-            let bytes = bytemuck::cast_slice(vertices);
+            let at = (first * std::mem::size_of::<GpuSkinVertex>()) as u64;
+            let vertices = gpu_skin(vertices);
+            let bytes: &[u8] = bytemuck::cast_slice(&vertices);
             if at + bytes.len() as u64 <= buffer.size() {
                 self.queue.write_buffer(buffer, at, bytes);
             }
@@ -1987,9 +2042,10 @@ impl Renderer {
 
     /// A skinned model's vertices from `first` on replaced (a Tekken 4 cloth's, moved each step); past its end: none.
     pub fn update_vertices(&self, model: &SkinnedModel, first: usize, vertices: &[SkinVertex]) {
-        let (at, size) = ((first * std::mem::size_of::<SkinVertex>()) as u64, std::mem::size_of_val(vertices) as u64);
+        let vertices = gpu_skin(vertices);
+        let (at, size) = ((first * std::mem::size_of::<GpuSkinVertex>()) as u64, std::mem::size_of_val(vertices.as_slice()) as u64);
         if at + size <= model.vbuf.size() {
-            self.queue.write_buffer(&model.vbuf, at, bytemuck::cast_slice(vertices));
+            self.queue.write_buffer(&model.vbuf, at, bytemuck::cast_slice(&vertices));
         }
     }
 
@@ -2050,6 +2106,7 @@ impl Renderer {
             blend: 0,
             late: false,
             first: false,
+            surface: None,
             shadowed: false,
             t4: false,
             flat: level(vertices),
@@ -2089,6 +2146,7 @@ impl Renderer {
             blend: 0,
             late: false,
             first: false,
+            surface: None,
             shadowed: false,
             t4: false,
             flat: level(vertices),
@@ -2206,7 +2264,7 @@ impl Renderer {
             view_proj: (proj * view).to_cols_array_2d(),
             sky_view_proj: sky_view_proj.to_cols_array_2d(),
             floor: cam.floor.to_cols_array_2d(),
-            hit_colour: cam.hit_light.map_or([0.0; 4], |(c, _)| [c[0], c[1], c[2], 0.0]),
+            hit_colour: cam.hit_light.map_or([0.0; 4], |(c, _)| [c[0], c[1], c[2], cam.hit_radius.max(0.001).powi(-2)]),
             hit_pos: cam.hit_light.map_or([0.0; 4], |(_, p)| [p.x, p.y, p.z, 1.0]),
             light_dir: cam.light.map_or(DEFAULT_LIGHT, |l| l.toward).normalize().extend(0.0).to_array(),
             floor_clip: cam.floor_clip.unwrap_or([0.0; 4]),
@@ -2263,7 +2321,7 @@ impl Renderer {
             grass_info: cam.grass.map_or([0.0; 4], |l| [l.row as f32, l.rows as f32, l.size, 1.0]),
             grass: cam.grass.map_or([[0.0; 4]; GRASS], |l| l.moves),
             fog_line: cam.fog.map_or([0.0; 4], |(_, l)| [l[0], l[1], l[2], if cam.fog_inverse.is_some() { 2.0 } else { 1.0 }]),
-            enhance: [f32::from(u8::from(self.settings.soft_shadows)), 0.0, 0.0, 0.0],
+            enhance: [f32::from(u8::from(self.settings.soft_shadows)), f32::from(u8::from(cam.reflection.is_some_and(f32::is_finite))), cam.surface_tick as f32, 0.0],
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
             env_turn: cam.env_turn.map_or([1.0, 0.0, 0.0, 0.0], |t| [t.cos(), t.sin(), 1.0, proj.y_axis.y / proj.x_axis.x]),
@@ -2328,6 +2386,8 @@ impl Renderer {
             self.glow_target(size);
         }
         let pipes = &self.pipes[usize::from(gamma)];
+        // Compile this pass only for games using world-space lit meshes.
+        let surfaces = statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format })));
         let view_tex = match &scene {
             Some(s) if gamma => s.1.clone(),
             Some(s) => s.0.clone(),
@@ -2457,6 +2517,11 @@ impl Renderer {
                 multiview_mask: None,
             });
         };
+        if let Some(p) = surfaces
+            && map_shadow.is_some()
+        {
+            p.project(self, &mut enc, statics, smooth, &mut stats);
+        }
         // (a drum drawn first is no model over the floor: a wall, a drum around the camera)
         let sky_depth = cam.sky_depth && !cam.sky_first;
         {
@@ -2503,7 +2568,7 @@ impl Renderer {
                 let full = if std::ptr::eq(pipeline, &pipes.static_pipeline) { &pipes.static_z_pipeline } else { pipeline };
                 for (blend, pipeline) in [(0, pipeline), (5, pipeline), (4, full), (12, &pipes.sky_depth_biased)] {
                     pass.set_pipeline(pipeline);
-                    for m in meshes.iter().filter(|m| m.blend == blend && !m.late && !m.first && !m.in_order) {
+                    for m in meshes.iter().filter(|m| m.blend == blend && m.surface.is_none() && !m.late && !m.first && !m.in_order) {
                         let group = match (m.blend, &self.previous) {
                             (5, Some(p)) => &p.1,
                             (5, None) => continue,
@@ -2517,6 +2582,9 @@ impl Renderer {
                         stats.triangles += m.count / 3;
                     }
                 }
+            }
+            if let Some(p) = surfaces {
+                p.draw(self, &mut pass, statics, smooth, &mut stats);
             }
             for m in statics.iter().filter(|m| m.in_order && m.blend <= 3 && !m.late && !m.first) {
                 let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
@@ -2643,7 +2711,7 @@ impl Renderer {
         if t4_strips.is_empty() {
             under(&mut enc)?;
         }
-        if map_shadow.is_some() {
+        if map_shadow.is_some() && (surfaces.is_none() || !models.is_empty()) {
             let view = self.shadow_map.create_view(&Default::default());
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow picture"),
@@ -2794,14 +2862,16 @@ impl Renderer {
             }
             // Tekken Tag's: the floor darkened under the shadow picture, after the fighters: its depth, a hair nearer
             // than the floor's, would hide their feet where they meet it
-            if map_shadow.is_some() {
+            if map_shadow.is_some() && (surfaces.is_none() || !models.is_empty()) {
                 pass.set_pipeline(&pipes.floor_shadow_pipeline);
                 pass.set_bind_group(1, &self.shadow_map_group, &[]);
                 // (a mesh wholly off the picture would only be multiplied by 1: #418, 5616 meshes on stage 0)
                 // (and a Tekken 4 arena's floors, `shadowed`: the solid ones' overlapping layers darkened once, by the
                 // depth; the blended ones (9) after, their depth not written)
-                for m in
-                    statics.iter().filter(|m| !matches!(m.blend, 15..=19) && !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map)).chain(sky.iter().filter(|m| m.shadowed && m.blend != 9))
+                for m in statics
+                    .iter()
+                    .filter(|m| m.surface.is_none() && !matches!(m.blend, 15..=19) && !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map))
+                    .chain(sky.iter().filter(|m| m.shadowed && m.blend != 9))
                 {
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -3131,11 +3201,42 @@ mod tests {
     }
 
     #[test]
-    fn android_compatibility_is_specific_to_adreno() {
-        assert!(super::adreno("Adreno (TM) 640"));
-        assert!(super::adreno("QUALCOMM ADRENO 730"));
-        assert!(!super::adreno("Mali-G78"));
-        assert!(!super::adreno("Android Emulator OpenGL ES Translator"));
+    fn android_backend_order_respects_explicit_restrictions() {
+        use wgpu::Backends as B;
+        let order = |allowed| android_backends(allowed).collect::<Vec<_>>();
+        assert_eq!(order(B::all()), [B::VULKAN, B::GL]);
+        assert_eq!(order(B::VULKAN), [B::VULKAN]);
+        assert_eq!(order(B::GL), [B::GL]);
+        assert!(order(B::empty()).is_empty());
+    }
+
+    #[test]
+    fn skin_joints_reach_the_gpu_as_32_bit_indices() {
+        let v = SkinVertex { pos: [1.0, 2.0, 3.0], uv: [0.25, 0.5], joints: [0, 7, 159, 160], weights: [0.1, 0.2, 0.3, 0.4], normal: [0.0, 1.0, 0.0], look: [5.0, 6.0, 7.0, 8.0] };
+        let g = gpu_skin(&[v])[0];
+        assert_eq!(g.joints, [0, 7, 159, 160]);
+        assert_eq!((g.pos, g.uv, g.weights, g.normal, g.look), (v.pos, v.uv, v.weights, v.normal, v.look));
+        // (the stride the pipelines' vertex layout declares)
+        assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 80);
+        assert_eq!([std::mem::offset_of!(GpuSkinVertex, joints), std::mem::offset_of!(GpuSkinVertex, weights), std::mem::offset_of!(GpuSkinVertex, look)], [0, 16, 32]);
+        assert_eq!([std::mem::offset_of!(GpuSkinVertex, pos), std::mem::offset_of!(GpuSkinVertex, normal), std::mem::offset_of!(GpuSkinVertex, uv)], [48, 60, 72]);
+    }
+
+    #[test]
+    fn particle_workaround_is_specific_to_android_adreno() {
+        for backend in [wgpu::Backend::Gl, wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::BrowserWebGpu] {
+            for (android, name) in [(true, "Mali-G78"), (true, "PowerVR"), (true, "Android Emulator OpenGL ES Translator"), (false, "Adreno (TM) 640")] {
+                assert_eq!(scene_program(backend, android, name), (scene_shader(backend), "vs_particle"));
+            }
+        }
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Gl] {
+            for name in ["Adreno (TM) 619", "QUALCOMM ADRENO 730"] {
+                let (shader, entry) = scene_program(backend, true, name);
+                assert_eq!(entry, "vs_particle_adreno");
+                assert!(shader.contains("fn vs_particle_adreno("));
+                assert_eq!(shader.contains("@interpolate(linear)"), backend != wgpu::Backend::Gl);
+            }
+        }
     }
 
     use super::*;

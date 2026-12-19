@@ -38,19 +38,92 @@
 use super::{Match, Outcome};
 use crate::bloody_roar::fight::duel::{self, hits};
 use crate::bloody_roar::fight::fight_data::Loaded;
-use crate::bloody_roar::fight::fighter::{Fighter, F58};
+use crate::bloody_roar::fight::fighter::{Fighter, F58, F5C};
 use crate::bloody_roar::fight::move_script;
 use crate::bloody_roar::fight::physics;
 use glam::Vec3;
+
+/// A guest uses the host's round and contact rules. Only the native throw
+/// check may claim its private partner, and only for an eligible opponent.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Native,
+    Guest,
+    GuestThrow,
+}
 
 impl Match {
     /// One 60 Hz game frame (`frame_step`), then, from simulation version 6, the stage routine's part of the
     /// frame's draw (`stage_anim_step`).
     pub fn tick(&mut self, data: &Loaded) {
-        self.frame_step(data);
+        self.frame_step(data, Mode::Native);
         if data.gates().stage_state {
             self.stage_anim_step(data);
         }
+    }
+
+    /// Advance one actor against an external opponent. The host resolves
+    /// contacts, boundaries, round time and replay for both games together.
+    /// During a throw the two native roles move together in one fixed basis.
+    pub(crate) fn guest_step(&mut self, data: &Loaded, distance: i32, allow_throw: bool) -> Vec3 {
+        let t = self.fighters[0].m_t;
+        let paired = self.guest_holds();
+        if !paired {
+            let o = &mut self.fighters[1];
+            physics::shift(o, t[0] + distance - o.m_t[0], t[2] - o.m_t[2]);
+            self.guest_angles(data);
+            // A throw can leave the actor facing away from local +X. Once
+            // back in stance, arm one tick of the native op 11 turn even
+            // beyond its usual angle limit. Never turn the linked roles.
+            let f = &mut self.fighters[0];
+            if f.move_cur == 1 && f.o_74.unsigned_abs() > 0x22 {
+                f.flags[F5C] |= 0x2_0000;
+                if let Some(b) = &mut self.br1 {
+                    b.fs[0].s.auto_turn = 0x81;
+                } else {
+                    f.s_10a = 0x81;
+                }
+            }
+        }
+        self.frame_step(data, if paired || allow_throw { Mode::GuestThrow } else { Mode::Guest });
+        // Both sets of native scripts query their stage floor at the hip
+        // and feet. Export root motion and recenter the local skeleton so
+        // crossing the host arena cannot trigger a second ring-out.
+        let before = self.fighters.each_ref().map(|f| f.m_t);
+        let (dx, dz) = (before[0][0] - t[0], before[0][2] - t[2]);
+        if paired && !self.guest_holds() {
+            // A throw can travel several metres. Recenter both roles together
+            // on release so repeated throws cannot accumulate local motion.
+            for f in &mut self.fighters {
+                physics::shift(f, -before[0][0], -before[0][2]);
+            }
+            self.br1_follow_push(data, before);
+        } else if !paired && !self.guest_holds() {
+            physics::shift(&mut self.fighters[0], -dx, -dz);
+            self.br1_follow_push(data, before);
+        }
+        Vec3::new(dx as f32, 0., -dz as f32) / 300.
+    }
+    pub(crate) fn guest_holds(&self) -> bool {
+        self.br1.as_ref().is_some_and(|b| b.throw.is_some()) || self.fighters[0].flags[F58] & 0x4000_0000 != 0 || self.fighters[1].flags[F58] & 0x10_0000 != 0
+    }
+
+    fn guest_angles(&mut self, data: &Loaded) -> i32 {
+        let [a, b] = self.fighters.each_ref().map(|f| f.m_t);
+        let length = physics::hypot(b[0] - a[0], b[2] - a[2]).min(i16::MAX as u32) as i16;
+        self.fighters[0].o_76 = length;
+        self.fighters[1].o_76 = length;
+        let th = physics::root_angle(&self.fighters, &data.trig);
+        physics::opponent_angles(&mut self.fighters, &data.trig, th);
+        th
+    }
+    pub(super) fn resolve_space(&mut self, data: &Loaded, nodes: &[Vec<[i32; 3]>], guest: bool) -> i32 {
+        if guest {
+            return self.guest_angles(data);
+        }
+        let th = self.push_apart_step(data, nodes);
+        self.stage_step(data);
+        th
     }
 
     /// The stage draw runs once per displayed fight frame, also while paused; it skips the per-stage
@@ -83,7 +156,8 @@ impl Match {
 
     /// One 60 Hz game frame (input for both fighters, then decision + script per fighter), the phases in the
     /// game's order.
-    fn frame_step(&mut self, data: &Loaded) {
+    fn frame_step(&mut self, data: &Loaded, mode: Mode) {
+        let guest = mode != Mode::Native;
         #[cfg(not(target_arch = "wasm32"))]
         self.swap_debug();
         if self.challenger_step() {
@@ -99,7 +173,9 @@ impl Match {
         if self.round.state == 4 {
             self.play_frames += 1;
         }
-        self.replay_step(data);
+        if !guest {
+            self.replay_step(data);
+        }
         self.demo_camera(data);
         if self.br1.as_ref().is_some_and(|b| b.both()) {
             // engine addition (the import S7): the imported game's fighters run the imported game's frame (`br1.rs`)
@@ -107,9 +183,9 @@ impl Match {
             self.stage_step(data);
         } else if self.br1.is_some() {
             // an imported and a main-game fighter: each by its own engine (`br1.rs`)
-            self.br1_mixed_steps(data, freeze);
+            self.br1_mixed_steps(data, freeze, guest, mode != Mode::Guest);
         } else {
-            self.br2_steps(data, freeze);
+            self.br2_steps(data, freeze, mode);
         }
         self.darkening_step();
         let d = self.world_pos(1) - self.world_pos(0);
@@ -117,8 +193,10 @@ impl Match {
         if d.length() > 0.05 {
             self.right = d.normalize();
         }
-        self.round_step(data, watch_press);
-        self.replay_log_step();
+        if !guest {
+            self.round_step(data, watch_press);
+            self.replay_log_step();
+        }
         self.effect_lists_step(data);
         self.camera_step(data);
         self.sound_step();
@@ -127,10 +205,13 @@ impl Match {
 
     /// The fighters' part of `frame_step` (main-game fighters): input, throws, decision and scripts, movement,
     /// skeleton, effect commands, hits, push-apart, stage, opponent angles, swing nodes.
-    fn br2_steps(&mut self, data: &Loaded, freeze: bool) {
+    fn br2_steps(&mut self, data: &Loaded, freeze: bool, mode: Mode) {
+        let guest = mode != Mode::Native;
         self.input_step(data, freeze);
         // throws
-        crate::bloody_roar::fight::throw::resolve(&mut self.fighters);
+        if mode != Mode::Guest {
+            crate::bloody_roar::fight::throw::resolve(&mut self.fighters);
+        }
         let effect_reqs = self.fighter_steps(data);
         // move both, land, angles (hits and push-apart come later)
         physics::integrate_pair(&mut self.fighters, &data.trig);
@@ -143,10 +224,11 @@ impl Match {
         for (i, b) in effect_reqs {
             crate::bloody_roar::fight::fx::script_link::effect_op(&mut self.fx_host(), data, i, b);
         }
-        self.hits(data, &nodes);
+        if !guest || self.guest_holds() {
+            self.hits(data, &nodes);
+        }
         self.combo_flags();
-        let th = self.push_apart_step(data, &nodes);
-        self.stage_step(data);
+        let th = self.resolve_space(data, &nodes, guest);
         physics::opponent_angles(&mut self.fighters, &data.trig, th);
         // the extra nodes of type 3: the script-driven extra nodes (the beast's jaw) ease toward their targets
         for f in self.fighters.iter_mut() {

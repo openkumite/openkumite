@@ -4,7 +4,10 @@ pub mod crossover;
 pub mod dead_or_alive {
     pub mod doa2;
 }
+mod ik;
 pub mod tekken;
 pub mod virtua_fighter {
     pub mod vf4;
 }
+pub mod soulcalibur2;
+pub mod tobal2;

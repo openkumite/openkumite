@@ -17,10 +17,42 @@
 use kumite_game::virtua_fighter::vf4;
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn party_progress(players: usize, online: bool) -> Option<String> {
+    read(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }))
+}
+pub(crate) fn save_party(players: usize, online: bool, data: &str) {
+    write(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }), data);
+}
+const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
+pub(crate) fn load_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
+    read(WEAPON_MASTER).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+pub(crate) fn save_weapon_master(progress: &kumite_game::soulcalibur2::master::Progress) {
+    if let Ok(s) = serde_json::to_string(progress) {
+        write(WEAPON_MASTER, &s);
+    }
+}
+const SC2: &str = "openkumite_save_sc2.json";
+const TOBAL2: &str = "openkumite_save_tobal2.json";
 pub const FILE: &str = "openkumite_save.json";
 /// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
 /// Tournament, "t4" for Tekken 4, "vf4" for Virtua Fighter 4; absent, Tekken 3.
 const GAME: &str = "openkumite_game";
+
+/// A roster preference, separate from every game's earned progress.
+const UNLOCK: &str = "openkumite_unlock_all_characters";
+fn roster_switch() -> &'static std::sync::atomic::AtomicBool {
+    use std::sync::{atomic::AtomicBool, OnceLock};
+    static SWITCH: OnceLock<AtomicBool> = OnceLock::new();
+    SWITCH.get_or_init(|| AtomicBool::new(read(UNLOCK).as_deref().map(str::trim) != Some("off")))
+}
+pub fn unlock_all_characters() -> bool {
+    roster_switch().load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn toggle_characters() {
+    let was_open = roster_switch().fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+    write(UNLOCK, if was_open { "off" } else { "on" });
+}
 
 /// The main game's kind, as kept (None: Tekken 3).
 pub fn main_game() -> Option<String> {
@@ -33,13 +65,36 @@ pub fn file() -> &'static str {
         Some("ttt") => "openkumite_save_ttt.json",
         Some("t4") => "openkumite_save_t4.json",
         Some("vf4") => "openkumite_save_vf4.json",
+        Some("tobal2") => TOBAL2,
         Some("doa2") => "openkumite_save_doa2.json",
         _ => FILE,
     }
 }
 
-fn backup() -> String {
-    format!("{}.bak", file())
+impl Records {
+    pub(crate) fn cross_tekken_unlocks() -> (u32, u32) {
+        let stage = load_named("openkumite_save_ttt.json").map_or(0, |s| s.ttt.stage);
+        let earned = load_named("openkumite_save_t4.json").and_then(|s| s.t4).map_or(0, |p| p.earned);
+        (stage, earned)
+    }
+    // Direct launches can use a different game as the launcher default.
+    pub fn sc2_records(fighters: usize) -> Self {
+        load_named(SC2).unwrap_or_default().completed(&vec![(u32::MAX, String::new()); fighters], &vec![(0, 0, String::new()); 10])
+    }
+    pub fn save_sc2(&self) {
+        if let Ok(text) = serde_json::to_string(self) {
+            write(SC2, &text);
+        }
+    }
+    // A direct --tobal2 launch can have a different default game.
+    pub fn load_tobal2() -> Self {
+        load_named(TOBAL2).unwrap_or_default().completed(&[], &[])
+    }
+    pub fn save_tobal2(&self) {
+        if let Ok(data) = serde_json::to_string(self) {
+            write(TOBAL2, &data);
+        }
+    }
 }
 
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
@@ -58,6 +113,8 @@ pub enum NewRecord {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Records {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tobal2: Option<kumite_game::tobal2::quest::Progress>,
     /// Per character id: best total frames and the name.
     pub time_attack: Vec<(u32, String)>,
     /// Top ten: character id, wins, name.
@@ -154,6 +211,9 @@ impl Records {
     /// what reads it must not meet a number it cannot use (on the web a panic cannot be caught).
     fn sanitize(&mut self) {
         let name = |n: &mut String, max: usize| *n = n.chars().filter(|c| !c.is_control()).take(max).collect();
+        if let Some(p) = &mut self.tobal2 {
+            p.sanitize();
+        }
         self.difficulty = self.difficulty.min(crate::menu::DIFFICULTIES.len() - 1);
         self.rules = self.rules.map(|[c, t]| [c.min(crate::menu::FIGHT_COUNTS.len() - 1), t.min(crate::menu::ROUND_TIMES.len() - 1)]);
         self.page %= 3;
@@ -207,7 +267,7 @@ impl Records {
 
     pub fn save(&self) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            write(&t);
+            write(file(), &t);
         }
     }
 
@@ -245,12 +305,15 @@ fn medium() -> usize {
 
 /// The saved records: the save, else its backup; one that does not read is kept aside.
 fn load_text() -> Option<Records> {
-    let backup = read(&backup());
-    let main = read(file());
+    load_named(file())
+}
+fn load_named(name: &str) -> Option<Records> {
+    let backup = read(&format!("{name}.bak"));
+    let main = read(name);
     let (records, broken) = choose(main.as_deref(), backup.as_deref());
     // (one there that does not read as text at all: not UTF-8, no permission)
-    let broken = broken || (main.is_none() && present(file()));
-    if broken && !read_only() && !keep_aside(main.as_deref().unwrap_or_default()) {
+    let broken = broken || (main.is_none() && present(name));
+    if broken && !read_only() && !keep_aside(name, main.as_deref().unwrap_or_default()) {
         failed("The save does not read and could not be kept aside: nothing is saved this time".into());
         set_read_only();
     }
@@ -374,9 +437,8 @@ pub fn set_main_game(kind: &str) {
 
 /// A save that does not read: its bytes copied to `.corrupt-<unix time>` (never written over); whether they are.
 #[cfg(not(target_arch = "wasm32"))]
-fn keep_aside(_text: &str) -> bool {
+fn keep_aside(file: &str, _text: &str) -> bool {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let file = file();
     std::fs::copy(at(file), at(&format!("{file}.corrupt-{t}"))).map_err(|e| log::warn!("keeping {file} aside: {e}")).is_ok()
 }
 
@@ -408,12 +470,12 @@ pub fn lock() -> Option<&'static str> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write(text: &str) {
+fn write(file: &str, text: &str) {
     if read_only() {
         return;
     }
-    if let Err(e) = std::fs::create_dir_all(save_dir()).and_then(|_| write_atomic(&at(file()), text.as_bytes())) {
-        log::warn!("saving {}: {e}", at(file()).display());
+    if let Err(e) = std::fs::create_dir_all(save_dir()).and_then(|_| write_atomic(&at(file), text.as_bytes())) {
+        log::warn!("saving {}: {e}", at(file).display());
         failed(format!("The game could not be saved: {e}"));
     }
 }
@@ -477,13 +539,13 @@ pub fn set_main_game(kind: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn keep_aside(text: &str) -> bool {
-    storage().is_some_and(|s| s.set_item(&format!("{}.corrupt-{}", file(), js_sys::Date::now() as u64), text).is_ok())
+fn keep_aside(file: &str, text: &str) -> bool {
+    storage().is_some_and(|s| s.set_item(&format!("{}.corrupt-{}", file, js_sys::Date::now() as u64), text).is_ok())
 }
 
 /// In a browser each item is written whole (local storage); the last save is kept as the backup item first.
 #[cfg(target_arch = "wasm32")]
-fn write(text: &str) {
+fn write(file: &str, text: &str) {
     if read_only() {
         return;
     }
@@ -491,11 +553,11 @@ fn write(text: &str) {
         failed("The game could not be saved: this browser keeps no storage for the page".into());
         return;
     };
-    if let Some(old) = s.get_item(file()).ok().flatten().filter(|o| serde_json::from_str::<Records>(o).is_ok()) {
-        let _ = s.set_item(&backup(), &old);
+    if let Some(old) = s.get_item(file).ok().flatten().filter(|o| serde_json::from_str::<Records>(o).is_ok()) {
+        let _ = s.set_item(&format!("{file}.bak"), &old);
     }
     // (the page's storage is shared with the replays: full, some of them go)
-    if s.set_item(file(), text).is_err() {
+    if s.set_item(file, text).is_err() {
         failed("The game could not be saved: the browser's storage for this page is full (delete some replays)".into());
     }
 }

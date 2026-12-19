@@ -40,7 +40,8 @@ fn blow(level: Level, knockdown: bool) -> Contact {
         rise: None,
         counter_stun: 0,
         guard_stun: 0,
-        counter_percent: 100,
+        kick: None,
+        counter_damage: 1500,
         unblockable: false,
         volumes: vec![],
     };
@@ -293,4 +294,65 @@ fn her_voices_move_her_mouth() {
         line = line.max(mouth(&x));
     }
     assert!(line > 0.3, "the win line moves her mouth: {line}");
+}
+
+#[test]
+fn ayane_skirt_hangs_and_moves_on_foreign_floors() {
+    use kumite_game::dead_or_alive::doa2::cloth::{Body, Cloths};
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let root = std::path::PathBuf::from(root);
+    let json = std::fs::read(root.join("models/char/aya00.cloth.json")).unwrap();
+    let mut cloths = Cloths::from_json(&serde_json::from_slice(&json).unwrap());
+    let mut x = Cross::load_for_br3(&root, "ayane", 13, 0, 0., false).unwrap();
+    for floor in [-0.0028247, 4.] {
+        let at = Vec3::new(1.2, floor, 0.);
+        let other = View { position: at - Vec3::X * 2.4, forward: Vec3::X, health: 10000, ..Default::default() };
+        x.reset(at, other.position);
+        let mut offsets = Vec::new();
+        for tick in 0..60 {
+            x.pose_step(&other);
+            let side = &x.f.sides[0];
+            let bones = &side.sk.bones;
+            let inv = std::array::from_fn::<_, 15, _>(|i| bones[i].rigid_inverse());
+            let body = Body { bones, inv: &inv, held: cloths.held(bones) };
+            cloths.frame(tick == 0, &body, x.ground(), side);
+            if tick >= 30 {
+                let row = &cloths.cloths[0].rows[0];
+                let drop = row.pts[0].pos[1] - row.pts.last().unwrap().pos[1];
+                assert!(drop > 0.1, "floor {floor} tick {tick}: hem only {drop} m below waist");
+                offsets.push(drop);
+            }
+        }
+        assert!(offsets.iter().any(|offset| (offset - offsets[0]).abs() > 0.0001));
+    }
+}
+
+#[test]
+fn ayane_signals_the_first_active_frame_without_an_early_hitbox() {
+    let Some(root) = std::env::var_os("OK_DOA2_ASSETS") else { return };
+    let mut x = Cross::load_for_br3(std::path::Path::new(&root), "ayane", 13, 0, 0.25, false).unwrap();
+    for button in [1, 2] {
+        x.reset(Vec3::new(0.8, 0.25, 0.), Vec3::new(-0.8, 0.25, 0.));
+        idle(&mut x, 10, [false; 3], [false; 4]);
+        let mut first = None;
+        let mut landed = false;
+        for frame in 0..60 {
+            let mut pad = [false; 3];
+            pad[button] = frame < 3;
+            x.step(pad, [false; 4], &foe(&x), Vec3::NEG_X);
+            let v = x.view();
+            if let Some((a, remaining)) = v.windup {
+                assert!(v.attack.is_none() && a.volumes.is_empty() && remaining > 0);
+                let expected = (a.name, frame + remaining);
+                assert_eq!(first.get_or_insert_with(|| expected.clone()), &expected);
+            }
+            if let Some(a) = v.attack {
+                assert!(!a.volumes.is_empty());
+                assert_eq!(first, Some((a.name, frame)));
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed);
+    }
 }

@@ -45,7 +45,11 @@ impl Fight {
         {
             return None;
         }
-        Some(kumite_sim::crossover::Grab { name: f.mot.name.clone(), volumes: (0..26).filter(|i| f.atk & (1 << i) != 0).map(|i| Sweep { from: f.cur[i], to: f.acur[i], radius: f.r[i] }).collect() })
+        Some(kumite_sim::crossover::Grab {
+            low: false,
+            name: f.mot.name.clone(),
+            volumes: (0..26).filter(|i| f.atk & (1 << i) != 0).map(|i| Sweep { from: f.cur[i], to: f.acur[i], radius: f.r[i] }).collect(),
+        })
     }
 
     /// Slot one is the authored partner of the throw, not a separately running
@@ -261,7 +265,8 @@ impl Fight {
             stun: m.windows.map_or(0, |w| w.hit).max(0) as u32,
             counter_stun: m.windows.map_or(0, |w| w.counter).max(0) as u32,
             guard_stun: self.guard_lock(i, m, a.hit_level, a.damage).max(0) as u32,
-            counter_percent: 150,
+            kick: None,
+            counter_damage: f.damage.unwrap_or(a.damage).max(0) * 10000 / MAX_HP * 150 / 100,
             counter_knockdown: a.flags & 0x4000_0000 == 0 && (a.flags & (0x400 | 0x800 | 0x1000) != 0 || (a.damage * 3 / 2 >= 30 && a.flags & 0x8000 == 0)),
             rise: None,
             knockdown: a.flags & (0x400 | 0x800) != 0 || (a.damage >= 30 && a.flags & 0x8000 == 0),

@@ -16,8 +16,11 @@ use std::sync::Arc;
 
 mod cloth;
 mod destruction;
+mod dural;
+pub(crate) mod embu;
 mod lighting;
 mod reflections;
+mod snow;
 mod thunder;
 
 /// One drawn part of a fighter: its mesh on the fighter's bones, its hand-shape group (`hand_l_3`...).
@@ -171,6 +174,8 @@ pub struct Scene {
     stage_animations: Vec<StageAnimation>,
     lighting: Option<lighting::Lighting>,
     water: Option<reflections::WaterSurface>,
+    tunnel: Option<dural::Tunnel>,
+    snow: Option<snow::Snow>,
     search_lights: Option<vf4::lighting::SearchLights>,
     camera: Camera,
     vf4cam: Option<vf4::camera::Camera>,
@@ -355,24 +360,36 @@ fn body(r: &Renderer, model: &Model, rig: &[vf4::data::Joint], shadow: bool) -> 
 }
 
 impl Body {
+    fn upload(&self, r: &Renderer, worlds: &[Mat4]) {
+        let bones: Vec<Mat4> = self.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+        for p in &self.pieces {
+            r.update_bones(&p.model, &bones);
+            if let Some(cloth) = &p.cloth {
+                cloth.upload(r, &p.model, &bones, self.shadow_piece.zip(p.shadow_offset).map(|(i, offset)| (&self.pieces[i].model, offset)));
+            }
+        }
+    }
+
     fn step_cloth(&mut self, setup: &Setup, fight: &Fight, i: usize, override_pose: Option<&[Mat4]>) {
         if !self.pieces.iter().any(|p| p.cloth.is_some()) {
             return;
         }
         let pose = override_pose.map_or_else(|| setup.pose(i, fight.displayed(i)), |p| p.to_vec());
-        let bones: Vec<_> = self.joints.iter().map(|(j, ib)| pose.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
         let data = &setup.fighters[i];
-        let spheres: Vec<_> = data
-            .spheres
+        self.advance_cloth(&pose, &data.joints, &data.spheres, setup.stage.floor_y, fight.frame);
+    }
+    fn advance_cloth(&mut self, pose: &[Mat4], joints: &[vf4::data::Joint], spheres: &[vf4::data::Sphere], floor: f32, frame: u64) {
+        let bones: Vec<_> = self.joints.iter().map(|(j, ib)| pose.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
+        let spheres: Vec<_> = spheres
             .iter()
             .filter_map(|s| {
-                let j = data.joints.iter().position(|j| j.name == s.joint)?;
+                let j = joints.iter().position(|j| j.name == s.joint)?;
                 Some((pose.get(j)?.transform_point3(s.offset.into()), s.radius))
             })
             .collect();
         for piece in self.pieces.iter_mut().filter(|p| p.cloth_parent.is_none()) {
             if let Some(cloth) = &mut piece.cloth {
-                cloth.step(&bones, &spheres, setup.stage.floor_y, fight.frame);
+                cloth.step(&bones, &spheres, floor, frame);
             }
         }
         for i in 0..self.pieces.len() {
@@ -393,6 +410,8 @@ pub(crate) struct Arena {
     stage_animations: Vec<StageAnimation>,
     lighting: Option<lighting::Lighting>,
     water: Option<reflections::WaterSurface>,
+    tunnel: Option<dural::Tunnel>,
+    snow: Option<snow::Snow>,
     camera: Camera,
     shadow_vec: Vec3,
 }
@@ -416,23 +435,39 @@ impl StageModel {
 }
 
 impl Arena {
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn load(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool) -> Result<Self> {
-        Self::upload(r, root, stage_code, setup, training, StageModel::read(root, stage_code)?)
+        Self::upload(r, root, stage_code, Some(setup), training, StageModel::read(root, stage_code)?)
     }
 
-    fn upload(r: &Renderer, root: &Path, stage_code: &str, setup: &Setup, training: bool, stage_model: StageModel) -> Result<Self> {
+    /// The picker needs the same arena geometry, but no fighter rigs or move tables.
+    pub(crate) fn preview(r: &Renderer, root: &Path, code: &str) -> Result<(Self, f32)> {
+        let model = StageModel::read(root, code)?;
+        let floor = model.record["floor_y"].as_f64().context("missing stage floor")? as f32;
+        let mut arena = Self::upload(r, root, code, None, false, model)?;
+        if code.starts_with("VF1_") {
+            // The panoramic scenery on these rings is about 3 km away.
+            arena.camera.clip = Some((0.1, 5000.));
+        }
+        Ok((arena, floor))
+    }
+    fn upload(r: &Renderer, root: &Path, stage_code: &str, setup: Option<&Setup>, training: bool, stage_model: StageModel) -> Result<Self> {
         let StageModel { record, model: st } = stage_model;
+        let floor = if let Some(setup) = setup { setup.stage.floor_y } else { record["floor_y"].as_f64().context("missing stage floor")? as f32 };
         let stage_data: serde_json::Value = kumite_fs::read(&root.join("gameplay/stages.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
         let stage_rules = stage_data["stages"].as_array().and_then(|stages| stages.iter().find(|stage| stage["code"].as_str() == Some(stage_code)));
         let mode = if training { "free_training" } else { "normal" };
         let display_groups = stage_rules.and_then(|stage| stage["display_groups"][mode].as_array());
+        // The VF1 light grid lives in the effect group. In the picker draw
+        // its exported animated tiles directly over the dark ring.
+        let preview_grid = setup.is_none() && stage_code == "VF1_03";
         let stage_parts: Vec<_> = st
             .parts
             .iter()
             .filter(|p| {
                 !p.indices.is_empty()
-                    && p.display.is_none_or(|g| display_groups.map_or_else(|| vf4::stage_draws(stage_code, g), |groups| groups.iter().any(|value| value.as_u64() == Some(u64::from(g)))))
+                    && p.display.is_none_or(|g| {
+                        (preview_grid && g == 1) || display_groups.map_or_else(|| vf4::stage_draws(stage_code, g), |groups| groups.iter().any(|value| value.as_u64() == Some(u64::from(g))))
+                    })
             })
             // NYC group 2 is the Free Training overlay (disp_stage 0x2917b0).
             .filter(|p| stage_code != "NYC" || p.display != Some(2) || training)
@@ -442,11 +477,17 @@ impl Arena {
             // (an alpha-list object of flag 0x800 with an opaque picture, TRA1's windows and wall band: PCSX2 shows the
             // control room and the beige panels behind them, not their dark room pictures) shortcut: not drawn; find
             // the pass that gives them their run-time picture
-            .filter(|p| !(p.display_flags & 8 == 0 && p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255))))
+            .filter(|p| {
+                preview_grid || !(p.display_flags & 8 == 0 && p.display_flags & 0x80_0800 == 0x80_0800 && p.texture.as_ref().is_some_and(|t| t.rgba.iter().skip(3).step_by(4).all(|&a| a == 255)))
+            })
             .collect();
         let light: Option<serde_json::Value> = kumite_fs::read(&root.join("gameplay/stage_light.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let scenery_light = light.as_ref().and_then(|v| stage_light(v, stage_code, "STAGE_LIGHT"));
-        let fences = stage_fences(r, root, stage_code, setup.stage.floor_y, scenery_light.as_ref())?;
+        // Legacy rings with no static lighting rely on in-match effects.
+        // Preserve the exported baked vertex colours in their absence.
+        let scenery_light = light.as_ref().and_then(|v| stage_light(v, stage_code, "STAGE_LIGHT")).filter(|l| {
+            setup.is_some() || !stage_code.ends_with("_OLD") || l.ambient != Vec3::ZERO || l.key != Vec3::ZERO || l.more.is_some_and(|lights| lights.iter().any(|(color, _)| *color != Vec3::ZERO))
+        });
+        let fences = stage_fences(r, root, stage_code, floor, scenery_light.as_ref())?;
         let stage_animations = stage_animations(r, root, &record, &stage_parts)?;
         let fence_group = stage_rules.and_then(|stage| stage["fence_groups"][mode].as_u64()).or_else(|| (stage_code == "NYC").then_some(0));
         let lighting = lighting::Lighting::load(r, root, stage_code, &stage_parts, scenery_light, fence_group)?;
@@ -487,9 +528,11 @@ impl Arena {
                 }
             })
             .collect();
-        let reflection = reflections::receivers(r, stage_code, &stage_parts, setup.stage.floor_y);
-        let water = reflections::WaterSurface::load(r, root, stage_code, setup.stage.floor_y)?;
-        let reflection_height = water.as_ref().map(|w| w.height()).or_else(|| reflection.is_some().then_some(setup.stage.floor_y));
+        let tunnel = dural::Tunnel::load(r, root, stage_code)?;
+        let snow = snow::Snow::load(r, root, stage_code, floor)?;
+        let reflection = reflections::receivers(r, stage_code, &stage_parts, floor);
+        let water = reflections::WaterSurface::load(r, root, stage_code, floor)?;
+        let reflection_height = water.as_ref().map(|w| w.height()).or_else(|| reflection.is_some().then_some(floor));
         stage.extend(reflection);
         for animation in &stage_animations {
             for &target in &animation.targets {
@@ -510,24 +553,51 @@ impl Arena {
             log::warn!("no ROB_LIGHT for stage {stage_code} in gameplay/stage_light.json");
         }
         // (collision.json's stage records name the stage "TRA1 STAGE", the pack's code TRA1)
-        let shadow_vec = setup.common.collision["stages"]
-            .as_array()
+        let shadow_vec = setup
+            .and_then(|s| s.common.collision["stages"].as_array())
             .into_iter()
             .flatten()
             .find(|s| s["name"].as_str().and_then(|n| n.split(' ').next()) == Some(stage_code))
             .and_then(|s| s["shadow_vec"].as_array().map(|v| Vec3::from_slice(&v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).chain([0.0; 3]).take(3).collect::<Vec<_>>())))
             .unwrap_or(Vec3::new(1.0, -1.0, 0.2));
-        Ok(Self { stage, fences, stage_animations, lighting, water, camera, shadow_vec })
+        Ok(Self { stage, fences, stage_animations, lighting, water, tunnel, snow, camera, shadow_vec })
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub(crate) fn step(&mut self, setup: &Setup, fight: &Fight) {
+    pub(crate) fn step(&mut self, setup: &Setup, fight: &Fight, hp: [i32; 2], phase: vf4::fight::Phase) {
+        if let Some(snow) = &mut self.snow {
+            snow.advance();
+        }
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.step(hp, phase);
+        }
         if let Some(water) = &mut self.water {
             water.step(setup, fight);
         }
         if let Some(lighting) = &mut self.lighting {
             lighting.step(fight, &self.camera);
         }
+        self.animate_textures();
+    }
+    pub(crate) fn snow_contacts(&mut self, points: impl Iterator<Item = (usize, [Vec3; 3])>) {
+        if let Some(snow) = &mut self.snow {
+            for (seat, contacts) in points {
+                for (probe, p) in contacts.into_iter().enumerate() {
+                    snow.contact(seat, probe, p)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn preview_step(&mut self) {
+        if let Some(snow) = &mut self.snow {
+            snow.advance();
+        }
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.step([vf4::fight::MAX_HP; 2], vf4::fight::Phase::Ready);
+        }
+        self.animate_textures();
+    }
+    fn animate_textures(&mut self) {
         for animation in &mut self.stage_animations {
             let before = animation.clock.frame();
             animation.clock.step();
@@ -540,7 +610,6 @@ impl Arena {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(crate) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2], floor: f32) {
         cam.gamma = self.camera.gamma;
         cam.reflection = self.camera.reflection;
@@ -550,34 +619,81 @@ impl Arena {
         cam.fog = self.camera.fog;
         // The mixed match can face the foreground scaffolding from outside the
         // native camera paths. Keep geometry above the floor out of its view.
-        cam.cutaway = Some((pair.map(|p| p.with_y(floor)), 0.35));
+        // The raised banks are part of the floor. A cut at the bare stone
+        // height punches holes into the snow between the camera and fighters.
+        let surface = self.snow.as_ref().map_or(floor, snow::Snow::surface_top);
+        cam.cutaway = Some((pair.map(|p| p.with_y(surface)), 0.35));
         cam.cutaway_all = true;
         cam.shadow = Some(kumite_render::Shadow { toward: -self.shadow_vec.normalize_or(Vec3::NEG_Y), floor, colour: Vec3::ZERO, alpha: Some(0.2), around: Some(pair.map(|p| p.with_y(floor))) });
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub(crate) fn meshes(&mut self, r: &Renderer, setup: &Setup, fight: &Fight) -> Vec<&StaticMesh> {
+    pub(crate) fn meshes(&mut self, r: &Renderer, setup: &Setup, fight: &Fight, eye: Vec3) -> Vec<&StaticMesh> {
+        self.visible(r, eye, [0, 1].map(|i| setup.hips(i, &fight.f[i])), |at| fight.fence_broken(at))
+    }
+    pub(crate) fn preview_meshes(&mut self, r: &Renderer, eye: Vec3, pair: [Vec3; 2]) -> Vec<&StaticMesh> {
+        self.visible(r, eye, pair, |_| false)
+    }
+    fn visible(&mut self, r: &Renderer, eye: Vec3, pair: [Vec3; 2], broken: impl Fn(Vec3) -> bool) -> Vec<&StaticMesh> {
         if let Some(water) = &mut self.water {
             water.update(r);
         }
         if let Some(lighting) = &mut self.lighting {
-            lighting.update(r, &mut self.stage, [0, 1].map(|i| setup.hips(i, &fight.f[i])), self.camera.eye);
+            lighting.update(r, &mut self.stage, pair, eye);
+        }
+        if let Some(snow) = &mut self.snow {
+            snow.update(r, eye);
         }
         self.stage
             .iter()
+            .chain(self.snow.iter().flat_map(snow::Snow::meshes))
+            .chain(self.tunnel.iter_mut().flat_map(|tunnel| tunnel.meshes(r)))
             .chain(self.lighting.iter().flat_map(|l| l.meshes()))
             .chain(self.water.iter().flat_map(|w| [&w.refraction, &w.mesh]))
             .chain(
                 self.fences
                     .iter()
                     .filter(|p| {
-                        let state = usize::from(fight.fence_broken(p.panels[0])) + 2 * usize::from(fight.fence_broken(p.panels[1]));
+                        let state = usize::from(broken(p.panels[0])) + 2 * usize::from(broken(p.panels[1]));
                         p.states & (1 << state) != 0
                     })
                     .map(|p| &p.mesh),
             )
             .collect()
     }
+}
+
+// Some costumes, including Wolf's, have more than 160 joints. Only a
+// fraction actually skin vertices. Keep root slot zero for cloth and
+// compact the palette before building either the mesh or its shadow.
+// The renderer reserves the last uniform for its optional model matrix.
+fn costume_model(path: &Path) -> Result<Model> {
+    let mut model = read_model(path)?;
+    if model.joints.len() >= kumite_render::MAX_BONES {
+        let mut used = vec![false; model.joints.len()];
+        used[0] = true;
+        for v in model.parts.iter().flat_map(|p| &p.vertices) {
+            for (&j, w) in v.joints.iter().zip(v.weights) {
+                if w > 0. {
+                    *used.get_mut(j as usize).context("invalid VF4 costume joint")? = true;
+                }
+            }
+        }
+        let mut map = vec![0; used.len()];
+        let mut names = Vec::new();
+        let mut matrices = Vec::new();
+        for (i, _) in used.iter().enumerate().filter(|(_, yes)| **yes) {
+            map[i] = names.len() as u16;
+            names.push(model.joints[i].clone());
+            matrices.push(*model.inverse_bind.get(i).context("missing VF4 costume bind matrix")?);
+        }
+        anyhow::ensure!(names.len() < kumite_render::MAX_BONES, "VF4 costume skin exceeds GPU palette");
+        for v in model.parts.iter_mut().flat_map(|p| &mut p.vertices) {
+            v.joints = v.joints.map(|j| map.get(j as usize).copied().unwrap_or_default());
+        }
+        model.joints = names;
+        model.inverse_bind = matrices;
+    }
+    Ok(model)
 }
 
 struct FighterModels {
@@ -588,7 +704,7 @@ struct FighterModels {
 
 impl FighterModels {
     fn read(f: &vf4::data::Fighter) -> Result<Self> {
-        let main = read_model(&f.model)?;
+        let main = costume_model(&f.model)?;
         let mut faces = Vec::with_capacity(f.faces.len());
         for path in &f.faces {
             faces.push(path.as_deref().map(read_model).transpose()?.unwrap_or_default());
@@ -646,7 +762,7 @@ impl Scene {
         let FightData { setup, models: [a, b], stage, stage_code, command_demo, command_mode } = data;
         let bodies = [a.upload(r, &setup.fighters[0]), b.upload(r, &setup.fighters[1])];
         let training = command_mode || args.iter().any(|a| a == "--training");
-        let Arena { stage, fences, stage_animations, lighting, water, camera, shadow_vec } = Arena::upload(r, root, &stage_code, &setup, training, stage)?;
+        let Arena { stage, fences, stage_animations, lighting, water, tunnel, snow, camera, shadow_vec } = Arena::upload(r, root, &stage_code, Some(&setup), training, stage)?;
         let mut fight = if training { Fight::training(&setup) } else { Fight::new(&setup) };
         if let Some(seconds) = arg(args, "--round-time") {
             fight.set_round_seconds(seconds.parse()?)?;
@@ -732,6 +848,8 @@ impl Scene {
             stage_animations,
             lighting,
             water,
+            tunnel,
+            snow,
             camera,
             vf4cam: None,
             motion_camera: Default::default(),
@@ -758,6 +876,12 @@ impl Scene {
         }
         if self.command.as_ref().is_some_and(|t| t.paused()) || self.training.as_mut().is_some_and(|t| !t.advance(&self.fight)) {
             return;
+        }
+        if let Some(snow) = &mut self.snow {
+            snow.advance();
+        }
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.step(self.fight.f.each_ref().map(|f| f.hp), self.fight.phase);
         }
         if let Some(water) = &mut self.water {
             water.step(&self.setup, &self.fight);
@@ -800,6 +924,21 @@ impl Scene {
         self.fight.step(&self.setup, pads);
         for i in 0..2 {
             self.bodies[i].step_cloth(&self.setup, &self.fight, i, None);
+            let f = &self.fight.f[i];
+            if let Some(snow) = &mut self.snow
+                && !f.air
+            {
+                let pose = self.setup.pose(i, f);
+                for (node, m) in self.setup.fighters[i].joints.iter().zip(&pose) {
+                    let probe = match node.name.as_str() {
+                        "k_asi_r" => 0,
+                        "k_asi_l" => 1,
+                        "k_kosi" => 2,
+                        _ => continue,
+                    };
+                    snow.contact(i, probe, m.w_axis.truncate());
+                }
+            }
         }
         if let Some(command) = &mut self.command {
             command.input_history.tick(pads[0], command.input_display, 7);
@@ -1103,9 +1242,14 @@ impl Scene {
         if let Some(lighting) = &mut self.lighting {
             lighting.update(r, &mut self.stage, [0, 1].map(|i| self.setup.hips(i, &self.fight.f[i])), self.camera.eye);
         }
+        if let Some(snow) = &mut self.snow {
+            snow.update(r, self.camera.eye);
+        }
         let stage: Vec<&StaticMesh> = self
             .stage
             .iter()
+            .chain(self.snow.iter().flat_map(snow::Snow::meshes))
+            .chain(self.tunnel.iter_mut().flat_map(|tunnel| tunnel.meshes(r)))
             .chain(self.lighting.iter().flat_map(|l| l.meshes()))
             .chain(self.water.iter().flat_map(|w| [&w.refraction, &w.mesh]))
             .chain(self.fences.iter().filter_map(|p| {
@@ -2207,11 +2351,11 @@ mod window {
                 #[cfg(target_os = "android")]
                 if let (true, Some(w)) = (std::mem::take(&mut self.suspended), self.window.clone()) {
                     let size = w.inner_size();
-                    if let Some(r) = self.renderer.as_mut() {
-                        if let Err(e) = r.set_surface(Some(w.into()), size.width.max(1), size.height.max(1)) {
-                            self.error = Some(e);
-                            el.exit();
-                        }
+                    if let Some(r) = self.renderer.as_mut()
+                        && let Err(e) = r.set_surface(Some(w.into()), size.width.max(1), size.height.max(1))
+                    {
+                        self.error = Some(e);
+                        el.exit();
                     }
                     self.occluded = false;
                     self.clock = web_time::Instant::now() - std::time::Duration::from_secs_f64(self.steps as f64 / 60.0);
@@ -2564,7 +2708,7 @@ mod window {
                     el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(33)));
                     return;
                 }
-                let load = self.loading.take().unwrap();
+                let Some(load) = self.loading.take() else { return };
                 let result = load.worker.join().unwrap_or_else(|_| Err(anyhow::anyhow!("VF4 loading thread stopped")));
                 if let Err(e) = result.and_then(|data| self.install_fight(data, load.training)) {
                     log::error!("{e:#}");
@@ -2630,10 +2774,17 @@ mod window {
                 el.set_control_flow(ControlFlow::Wait);
                 return;
             }
-            el.set_control_flow(ControlFlow::Poll);
+            // Web redraws already schedule requestAnimationFrame. Busy polling
+            // here reads every gamepad thousands of times between frames.
             if let Some(w) = &self.window {
                 w.request_redraw();
+                #[cfg(target_arch = "wasm32")]
+                {
+                    el.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
             }
+            el.set_control_flow(ControlFlow::Poll);
         }
     }
 
@@ -2818,27 +2969,14 @@ mod window {
 pub(crate) use window::Play;
 
 /// One VF4 model for a mixed scene, using the same materials, hands and face rig.
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) struct SoloBody(Body);
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl SoloBody {
     pub(crate) fn step(&mut self, setup: &Setup, fight: &Fight, pose: Option<&[Mat4]>) {
         self.0.step_cloth(setup, fight, 0, pose);
     }
     pub(crate) fn load(r: &Renderer, setup: &Setup) -> Result<Self> {
         let data = &setup.fighters[0];
-        let load = |p: &Path| Model::from_glb(&kumite_fs::read(p)?);
-        let mut b = body(r, &load(&data.model)?, &data.joints, true);
-        for p in &data.faces {
-            let face = p.as_ref().map(|p| load(p)).transpose()?.unwrap_or_default();
-            b.faces.push(body(r, &face, &data.joints, false));
-        }
-        if let Some((path, rig)) = &data.talking_face {
-            let m = load(path)?;
-            let slots = m.joints.iter().map(|n| rig.slot(n).with_context(|| format!("unmapped facial joint {n}"))).collect::<Result<Vec<_>>>()?;
-            b.talking = Some(TalkingFace { body: Box::new(body(r, &m, &[], false)), slots });
-        }
-        Ok(Self(b))
+        Ok(Self(FighterModels::read(data)?.upload(r, data)))
     }
     pub(crate) fn draw<'a>(&'a self, r: &Renderer, setup: &Setup, fight: &Fight, pose: Option<&[Mat4]>) -> Result<Vec<&'a SkinnedModel>> {
         let i = 0;
@@ -2861,13 +2999,7 @@ impl SoloBody {
             }
         }
         let body = &self.0;
-        let bones: Vec<Mat4> = body.joints.iter().map(|(j, ib)| worlds.get(*j).copied().unwrap_or(Mat4::IDENTITY) * *ib).collect();
-        for p in &body.pieces {
-            r.update_bones(&p.model, &bones);
-            if let Some(cloth) = &p.cloth {
-                cloth.upload(r, &p.model, &bones, body.shadow_piece.zip(p.shadow_offset).map(|(i, offset)| (&body.pieces[i].model, offset)));
-            }
-        }
+        body.upload(r, &worlds);
         if let (Some(talking), Some((_, rig)), Some(motion)) = (&body.talking, &setup.fighters[i].talking_face, face_motion) {
             let deltas = rig.deltas(&motion.ch, f.mot.f);
             let head = setup.fighters[i].joints.iter().position(|j| j.name == "j_kubi").context("fighter has no head joint")?;

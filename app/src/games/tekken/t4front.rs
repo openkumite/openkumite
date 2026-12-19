@@ -958,12 +958,12 @@ const CELL_ROSTER: [Option<usize>; 20] =
 /// The roster open on a fresh save (PCSX2, a new memory card: Steve, Marduk, Christie, Hwoarang, Kazuya, King, Law, Paul,
 /// Xiaoyu, Yoshimitsu; the other nine cells show the grey "?", picture 23).
 const START: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 8 | 1 << 9 | 1 << 12 | 1 << 18 | 1 << 19 | 1 << 20;
-/// Every fighter open from the start, whatever the save earned (the user's decision 2026-12-10: no unlocking to play a
-/// character); false: [`START`] and the save's rewards, as on the PS2. The rewards still go to the save either way.
-const ALL_OPEN: bool = true;
 /// The roster open with the save's earned fighters `earned` (all: every one the pack has, `fighters`).
+pub(crate) fn cross_selectable(name: &str, earned: u32) -> bool {
+    ROSTER.iter().position(|&n| n == name).is_some_and(|i| (START | earned) & (1 << i) != 0)
+}
 fn opened(fighters: &[Option<usize>], earned: u32) -> u32 {
-    if ALL_OPEN {
+    if crate::save::unlock_all_characters() {
         fighters.iter().enumerate().filter(|f| f.1.is_some()).fold(0, |a, (r, _)| a | 1 << r)
     } else {
         START | earned
@@ -2180,6 +2180,12 @@ impl Front {
             _ => {}
         }
         true
+    }
+
+    /// Game data and touch settings are available on the title and MODE SELECT,
+    /// including the difficulty prompt on a fresh save.
+    pub fn at_title(&self) -> bool {
+        self.boot >= BOOT && matches!(self.screen, Screen::Title { .. } | Screen::Mode { leave: None, .. })
     }
 
     fn mode_select_at(&mut self, cursor: usize) {
@@ -5292,9 +5298,10 @@ impl Front {
         sprite(painter, v, art, &self.a.root, &self.a.frame, 6, Look::default());
         let all = std::array::from_fn(|k| left[k] + got[k]);
         let total = got.iter().zip(FORCE_POINTS).map(|(n, p)| n * p).sum::<u32>();
-        // (each line from its state on, 0x2649E8: the counts as counted so far)
+        // In co-op keep the advance prompt beside the title, clear of the extra players' gauges.
+        let coop = self.force.as_ref().is_some_and(|r| r.players > 1);
         let mut lines = vec![
-            (3, format!("STAGE {} CLEAR", stage + 1), 112.0, 104.6, FORCE_BLUE),
+            (3, format!("STAGE {} CLEAR", stage + 1), if coop { 36.0 } else { 112.0 }, 104.6, FORCE_BLUE),
             (4, format!("TIME BONUS: {}", got[0] * FORCE_POINTS[0]), 169.0, 136.0, Color32::WHITE),
             (5, format!("LIFE BONUS: {}", got[1] * FORCE_POINTS[1]), 169.0, 159.0, Color32::WHITE),
         ];
@@ -5308,7 +5315,8 @@ impl Front {
         }
         // (ADVANCE in text colour (frame / 2) % 8, 0x2649E8)
         if state > 11 && stage + 1 < FORCE_STAGES.len() {
-            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", (146.0, 354.0), text_colour((frame / 2 % 8) as u8));
+            let at = if coop { (254.0, 104.6) } else { (146.0, 354.0) };
+            self.force_line(painter, v, art, "ADVANCE TO THE NEXT STAGE", at, text_colour((frame / 2 % 8) as u8));
         }
     }
 
@@ -6717,12 +6725,16 @@ mod tests {
         };
         let (ok, down, right, back) = (Pad { buttons: 1, ..Pad::default() }, Pad { down: true, ..Pad::default() }, Pad { right: true, ..Pad::default() }, Pad { buttons: 4, ..Pad::default() });
         // (no STORY BATTLE cleared: THEATER unlisted, OPTIONS the last row)
+        f.title();
+        assert!(f.at_title());
         f.mode_select_at(0);
+        assert!(f.at_title());
         (0..9).for_each(|_| press(&mut f, down));
         assert!(matches!(f.screen, Screen::Mode { cursor: 0, .. }), "nine rows");
         f.mode_select_at(8);
         press(&mut f, ok);
         assert!(matches!(f.screen, Screen::Options { page: 0, cursor: 0, .. }));
+        assert!(!f.at_title());
         press(&mut f, ok);
         press(&mut f, down);
         press(&mut f, right);

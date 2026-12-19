@@ -16,6 +16,7 @@
 //!                      `assets/` the game root when it is the main game, with no layers
 //! ROOT/packs/br1/      Bloody Roar fighters and stages, shared by both PS1 entries
 //! ROOT/packs/br2/      Bloody Roar 2, the required base for either PS1 entry
+//! ROOT/packs/tobal2/   Tobal 2 starter roster and menu pack
 //! ROOT/packs/br3/      Bloody Roar 3, independent of the PS1 entries
 //! ```
 //!
@@ -55,6 +56,8 @@ pub fn game_root(root: &Path, game: Game) -> PathBuf {
         Game::T3 => root.to_path_buf(),
         Game::Br1 | Game::Br2 => dir(Part::Br2, root),
         Game::Br3 => dir(Part::Br3, root),
+        Game::Tobal2 => dir(Part::Tobal2, root),
+        Game::Sc2 => dir(Part::Sc2, root),
         Game::Ttt | Game::T4 => dir(Part::Ttt, root).join(kumite_packs::ASSETS),
         Game::Vf4 => dir(Part::Vf4, root).join(kumite_packs::ASSETS),
         Game::Doa2 => dir(Part::Doa2, root).join(kumite_packs::ASSETS),
@@ -104,6 +107,8 @@ impl State {
             t4: m(Part::T4),
             vf4: m(Part::Vf4),
             doa2: m(Part::Doa2),
+            tobal2: m(Part::Tobal2),
+            sc2: m(Part::Sc2),
             br1: m(Part::Br1),
             br2: m(Part::Br2),
             br3: m(Part::Br3),
@@ -160,7 +165,7 @@ pub fn activate(root: &Path) -> State {
         Game::T3 if state.inventory.installed => layers(root, &state),
         Game::T3 => Vec::new(),
         Game::Ttt | Game::T4 => ttt_layers(root, &state),
-        Game::Vf4 | Game::Doa2 | Game::Br1 | Game::Br2 | Game::Br3 => Vec::new(),
+        Game::Vf4 | Game::Sc2 | Game::Tobal2 | Game::Doa2 | Game::Br1 | Game::Br2 | Game::Br3 => Vec::new(),
     };
     kumite_fs::set_layers(&game_root(root, state.game), layers);
     state
@@ -283,7 +288,7 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                     ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip).inspect_err(|_| drop(remove(&dir(Part::T4, root))))?;
                 }
                 // (its own disc reading: an image, an archive of one or a folder of its files)
-                Part::Br1 | Part::Br2 | Part::Br3 => {
+                Part::Sc2 | Part::Tobal2 | Part::Br1 | Part::Br2 | Part::Br3 => {
                     let name = from.file_name().and_then(|n| n.to_str()).context("Select a disc image")?;
                     let parent = from.parent().context("Missing disc directory")?;
                     let staging = dir(*part, root).with_extension("part");
@@ -296,14 +301,20 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
                     let temp = StdFs(staging.clone());
                     let writer = Cancellable { inner: &temp, cancel };
                     let ctx = Ctx { out: &writer, log, jobs };
-                    let result = kumite_br_packs::convert(
-                        &ctx,
-                        part.kind(),
-                        &ok_converter_common::disc::StdFolder(parent.to_owned()),
-                        name,
-                        || Ok(std::sync::Arc::new(ok_converter_common::disc::TempStore::new(root)?)),
-                        || cancel.load(Ordering::Relaxed),
-                    );
+                    let result = if *part == Part::Sc2 {
+                        Disc::open_path_in(from, root, log).and_then(|disc| kumite_packs::soulcalibur2::convert(&disc, &writer, log))
+                    } else if *part == Part::Tobal2 {
+                        Disc::open_path_in(from, root, log).and_then(|disc| kumite_packs::tobal2::convert(&disc, &writer, log))
+                    } else {
+                        kumite_br_packs::convert(
+                            &ctx,
+                            part.kind(),
+                            &ok_converter_common::disc::StdFolder(parent.to_owned()),
+                            name,
+                            || Ok(std::sync::Arc::new(ok_converter_common::disc::TempStore::new(root)?)),
+                            || cancel.load(Ordering::Relaxed),
+                        )
+                    };
                     if cancel.load(Ordering::Relaxed) {
                         remove(&staging)?;
                         bail!(CANCELLED)
@@ -347,8 +358,8 @@ pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicB
     // (the arcade, Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 and Dead or Alive 2 packs are not installed: nothing of the extras changes with them)
     if matches!(
         job,
-        Job::Convert(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3, ..)
-            | Job::Remove(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3)
+        Job::Convert(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3, ..)
+            | Job::Remove(Part::Arcade | Part::Ttt | Part::T4 | Part::Vf4 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3)
     ) {
         return Ok(());
     }
@@ -455,8 +466,76 @@ mod tests {
         }
     }
 
-    /// An installed Dead or Alive 2 pack is found and starts on the desktop; its converter writes the format the
+    #[test]
+    #[ignore = "needs OK_SC2_DISC"]
+    fn soulcalibur2_disc_to_playable_session() -> Result<()> {
+        let disc = std::env::var_os("OK_SC2_DISC").context("set OK_SC2_DISC")?;
+        let root = std::env::temp_dir().join(format!("ok_sc2_{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> Result<()> {
+            run(&root, &Job::Convert(Part::Sc2, disc.into(), vec![]), &|s| eprintln!("{s}"), &AtomicBool::new(false))?;
+            let game = Game::Sc2;
+            anyhow::ensure!(State::of(&root, game).ready(), "failed to install standalone pack");
+            let dir = game_root(&root, game);
+            let mut fight = kumite_game::soulcalibur2::Fight::load(&dir, [13, 15])?;
+            for _ in 0..900 {
+                let inputs = [fight.cpu(0), fight.cpu(1)];
+                fight.step(inputs);
+            }
+            anyhow::ensure!(fight.actors.iter().any(|p| p.life < kumite_game::soulcalibur2::LIFE) || fight.wins != [0, 0], "no contacts");
+            std::fs::remove_file(dir.join("olk/4-74.bin"))?;
+            anyhow::ensure!(!State::of(&root, game).ready(), "missing motion bank was accepted");
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
+
+    /// An installed Dead or Alive 2 pack is found and starts locally, and its converter writes the format the
     /// engine reads.
+    #[test]
+    #[ignore = "needs OK_TOBAL2_CUE"]
+    fn tobal2_disc_to_playable_session() -> Result<()> {
+        let disc = std::env::var_os("OK_TOBAL2_CUE").context("set OK_TOBAL2_CUE")?;
+        let tmp = std::env::temp_dir().join(format!("ok_tobal2_{}", std::process::id()));
+        let base = std::env::var_os("OK_TOBAL2_TEST_DIR").map(PathBuf::from);
+        let root = base.as_ref().unwrap_or(&tmp);
+        std::fs::create_dir(root)?;
+        run(root, &Job::Convert(Part::Tobal2, disc.into(), vec![]), &|s| eprintln!("{s}"), &AtomicBool::new(false))?;
+        let selected = Game::Tobal2;
+        assert!(State::of(root, selected).ready());
+        let dir = game_root(root, selected);
+        let mut fight = kumite_game::tobal2::fight::Fight::load(&dir)?;
+        for _ in 0..3600 {
+            fight.step([fight.cpu(0), fight.cpu(1)]);
+            if fight.ended > 0 {
+                break;
+            }
+        }
+        assert!(fight.hits.iter().all(|&n| n > 0));
+        assert!(fight.ended > 0);
+        // Check both split keyboard layouts, through the same mapping the
+        // host uses. Release each attack immediately so it fires only once.
+        use winit::keyboard::KeyCode::{ArrowLeft, KeyD, KeyG, Numpad5};
+        let controls = crate::controls::Controls::default();
+        for (side, key) in [KeyG, Numpad5].into_iter().enumerate() {
+            let mut fight = kumite_game::tobal2::fight::Fight::load(&dir)?;
+            for _ in 0..22 {
+                fight.step(controls.keyboard_pads(true, |k| matches!(k, KeyD | ArrowLeft)));
+            }
+            fight.step(controls.keyboard_pads(true, |k| k == key));
+            for _ in 0..30 {
+                fight.step(Default::default());
+            }
+            assert_eq!(fight.hits[side], 1);
+            assert_eq!(fight.hits[1 - side], 0);
+        }
+        if base.is_none() {
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn doa2_pack_is_found_and_started() {
         let root = std::env::temp_dir().join(format!("ok_doa2_found_{}", std::process::id()));
@@ -464,7 +543,7 @@ mod tests {
         std::fs::create_dir_all(game_root(&root, Game::Doa2)).unwrap();
         std::fs::write(dir(Part::Doa2, &root).join("manifest.json"), r#"{"pack":"doa2","format":1,"fighters":[],"stages":[]}"#).unwrap();
         let state = State::of(&root, Game::Doa2);
-        assert!(state.get(Part::Doa2).is_some() && state.playable() == cfg!(not(target_os = "android")));
+        assert!(state.get(Part::Doa2).is_some() && state.playable());
         assert_eq!(ok_doa2_converter::pack::FORMAT, kumite_game::dead_or_alive::doa2::FORMAT);
         std::fs::remove_dir_all(&root).unwrap();
     }

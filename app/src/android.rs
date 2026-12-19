@@ -40,7 +40,7 @@ fn android_main(android: AndroidApp) {
     // (a copy cut off when the process ended: nothing copies it now)
     let _ = std::fs::remove_dir_all(files.join("assets.part"));
     let _ = std::fs::remove_dir_all(files.join("import.part"));
-    let mut root = Root { now: Now::Data(Box::new(Data::new(&files, None, None))), android: android.clone(), files };
+    let mut root = Root { now: Now::Data(Box::new(Data::new(&files, None, None))), android: android.clone(), suspended: true, files };
     let data = root.files.join("assets");
     let state = crate::packs::activate(&data);
     if state.ready() {
@@ -147,6 +147,7 @@ pub fn top_buttons(ctx: &egui::Context, with_data: bool) -> Option<TopButton> {
 
 struct Root {
     android: AndroidApp,
+    suspended: bool,
     /// The app's external files folder: assets/ (and assets.part/ while a copy goes).
     files: PathBuf,
     now: Now,
@@ -155,6 +156,7 @@ struct Root {
 enum Now {
     Data(Box<Data>),
     Game(Session),
+    Cross(Box<crate::crossover::Play>, Box<crate::gamedata::cross::Menu>),
 }
 
 impl Root {
@@ -177,8 +179,24 @@ impl Root {
                 }
                 // Drop the game and its GPU surface before recreating the launcher renderer.
                 self.now = Now::Data(Box::new(d));
-                if resume {
-                    if let Now::Data(d) = &mut self.now {
+                if resume && let Now::Data(d) = &mut self.now {
+                    d.resumed(event_loop);
+                }
+            }
+            Now::Cross(game, menu) if game.leaving() && !game.suspended => {
+                let (window, renderer, message) = game.leave();
+                let mut d = Data::new(&self.files, window, renderer);
+                game.return_pads(&mut d.screen);
+                d.screen.open_cross(std::mem::take(menu.as_mut()), &d.jobs.status(CAN));
+                d.jobs.message = message;
+                self.now = Now::Data(Box::new(d));
+            }
+            Now::Data(d) if d.cross.is_some() && !d.suspended => {
+                let (Some(args), Some(window), Some(renderer)) = (d.cross.take(), d.window.clone(), d.renderer.take()) else { return };
+                match crate::crossover::Play::launch(self.files.join("assets"), args, window, renderer, &mut d.screen.gamepads) {
+                    Ok(play) => self.now = Now::Cross(Box::new(play), Box::new(d.screen.take_cross())),
+                    Err(e) => {
+                        d.set_message(format!("Cross-fight could not start. {e:#}"));
                         d.resumed(event_loop);
                     }
                 }
@@ -203,17 +221,25 @@ impl Root {
 
 impl ApplicationHandler for Root {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.suspended = false;
         match &mut self.now {
             Now::Game(app) => app.resumed(event_loop),
+            Now::Cross(app, _) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.suspended = true;
         match &mut self.now {
             Now::Game(app) => app.suspended(event_loop),
+            Now::Cross(app, _) => app.suspended(event_loop),
             Now::Data(d) => {
                 d.suspended = true;
+                d.screen.suspend_cross(true);
+                if let Some(pads) = &mut d.screen.gamepads {
+                    pads.release_all();
+                }
                 if let Some(r) = d.renderer.as_mut() {
                     let _ = r.set_surface(None, 0, 0);
                 }
@@ -224,14 +250,24 @@ impl ApplicationHandler for Root {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match &mut self.now {
             Now::Game(app) => app.window_event(event_loop, id, event),
+            Now::Cross(app, _) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, &self.android, &self.files, event),
         }
         self.switch(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // winit 0.30 wakes for Destroy but leaves the event loop running. NativeActivity
+        // waits for android_main to return, so do not sleep again after onDestroy starts.
+        // A temporary loss of the surface (Home, file picker) must remain resumable.
+        if self.suspended && java(&self.android, |env, a| env.get_field(a, jni_str!("destroying"), jni_sig!("Z"))?.z()) == Some(true) {
+            log::info!("Android activity destroyed, leaving native event loop");
+            event_loop.exit();
+            return;
+        }
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
+            Now::Cross(app, _) => app.about_to_wait(event_loop),
             Now::Data(d) if d.suspended => event_loop.set_control_flow(ControlFlow::Wait),
             Now::Data(d) => {
                 event_loop.set_control_flow(ControlFlow::Poll);
@@ -263,6 +299,7 @@ struct Data {
     picking: Option<(Part, i32)>,
     /// Start the game (the data converted, or the player back to it).
     play: bool,
+    cross: Option<Vec<String>>,
 }
 
 /// The copy as the activity tells it.
@@ -285,7 +322,7 @@ const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop
 impl Data {
     fn new(files: &Path, window: Option<Arc<Window>>, renderer: Option<Renderer>) -> Self {
         let egui = renderer.as_ref().map(|r| EguiLayer::new(r.device(), r.overlay_format(), window.as_deref()));
-        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false }
+        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, cross: None }
     }
 
     fn set_message(&mut self, m: String) {
@@ -293,6 +330,7 @@ impl Data {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.screen.suspend_cross(false);
         if let (Some(w), Some(r)) = (self.window.clone(), self.renderer.as_mut()) {
             if std::mem::take(&mut self.suspended) {
                 let size = w.inner_size();
@@ -414,8 +452,7 @@ impl Data {
         let screen = &mut self.screen;
         let mut commands = Vec::new();
         let mut frame = egui.run(self.window.as_deref(), r.size(), |ctx| commands = screen.frame(ctx, &status));
-        let cam = kumite_render::Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 1.0);
-        if let Err(e) = r.render_with(&cam, &[], &[], &[], None, &[], Some(&mut frame)) {
+        if let Err(e) = screen.render(r, &mut frame, &commands) {
             log::error!("render: {e:#}");
         }
         drop(frame);
@@ -431,11 +468,19 @@ impl Data {
                     let state = &self.jobs.state;
                     let fallback = match state.game.part() {
                         Part::Br1 if state.get(Part::Br1).is_some() && state.get(Part::Br2).is_none() => Part::Br2,
-                        p @ (Part::Br1 | Part::Br2 | Part::Br3) => p,
+                        p @ (Part::Br1 | Part::Br2 | Part::Br3 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Ttt | Part::T4 | Part::Vf4) => p,
                         _ => [Part::T3, Part::T2, Part::Cs].into_iter().find(|p| state.get(*p).is_none()).unwrap_or(Part::T3),
                     };
                     self.picking = Some((fallback, PICK_ZIP));
                     Some(PICK_ZIP)
+                }
+                Some(Command::Cross) if !self.jobs.busy() => {
+                    self.screen.open_cross(crate::crossover::menu(&files.join("assets")), &status);
+                    None
+                }
+                Some(Command::PlayCross(args)) if !self.jobs.busy() => {
+                    self.cross = Some(args);
+                    None
                 }
                 Some(Command::Play) if self.jobs.state.playable() && !self.jobs.busy() => {
                     self.play = true;

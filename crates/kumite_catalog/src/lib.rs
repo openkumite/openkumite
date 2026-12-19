@@ -11,6 +11,10 @@ pub const MIN_TEKKEN_ASSET_FORMAT: u64 = 8;
 
 /// Shared by the DOA2 runtime and the pack inspector in the browser worker.
 pub const DOA2_FORMAT: i64 = 5;
+/// Selectable stage records from the US PS2 resource archive.
+pub const SC2_STAGES: &[usize] = &[
+    246, 20, 34, 48, 62, 76, 90, 104, 118, 132, 146, 160, 174, 181, 194, 201, 214, 221, 228, 235, 253, 260, 267, 274, 281, 288, 295, 302, 309, 316, 328, 335, 342, 349, 356, 363, 370, 377, 384, 398, 0,
+];
 
 /// The game data's parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,11 +40,13 @@ pub enum Part {
     Br1,
     Br2,
     Br3,
+    Tobal2,
+    Sc2,
 }
 
 impl Part {
     /// Stable order of the Game data rows.
-    pub const ALL: [Part; 11] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2, Part::Br1, Part::Br2, Part::Br3];
+    pub const ALL: [Part; 13] = [Part::T3, Part::T2, Part::Cs, Part::Arcade, Part::Ttt, Part::T4, Part::Vf4, Part::Doa2, Part::Br1, Part::Br2, Part::Br3, Part::Tobal2, Part::Sc2];
     /// The packs with an `assets/` folder the game reads as it is, the first first.
     pub const LAYERED: [Part; 3] = [Part::T2, Part::Cs, Part::Arcade];
     /// The packs in installation order, Counter-Strike first and then Tekken 2.
@@ -58,6 +64,8 @@ impl Part {
             Part::Br1 => "Bloody Roar",
             Part::Br2 => "Bloody Roar 2",
             Part::Br3 => "Bloody Roar 3",
+            Part::Tobal2 => "Tobal 2",
+            Part::Sc2 => "Soulcalibur II",
             Part::Doa2 => "Dead or Alive 2 Hardcore",
         }
     }
@@ -80,6 +88,8 @@ impl Part {
             Part::Br2 => "br2",
             Part::Br3 => "br3",
             Part::Doa2 => "doa2",
+            Part::Tobal2 => "tobal2",
+            Part::Sc2 => "sc2",
         }
     }
 }
@@ -91,6 +101,8 @@ pub enum Family {
     BloodyRoar,
     VirtuaFighter,
     DeadOrAlive,
+    Tobal,
+    Soulcalibur,
 }
 
 /// The main game: the one the game plays (the Game data screen's MAIN GAME).
@@ -107,11 +119,13 @@ pub enum Game {
     Br1,
     Br2,
     Br3,
+    Tobal2,
+    Sc2,
 }
 
 impl Game {
     /// Launcher order. Optional add-ons have no standalone entry.
-    pub const ALL: [Self; 8] = [Self::T3, Self::Ttt, Self::T4, Self::Vf4, Self::Doa2, Self::Br1, Self::Br2, Self::Br3];
+    pub const ALL: [Self; 10] = [Self::T3, Self::Ttt, Self::T4, Self::Vf4, Self::Doa2, Self::Br1, Self::Br2, Self::Br3, Self::Tobal2, Self::Sc2];
 
     pub const fn family(self) -> Family {
         match self {
@@ -119,6 +133,8 @@ impl Game {
             Self::Br1 | Self::Br2 | Self::Br3 => Family::BloodyRoar,
             Self::Vf4 => Family::VirtuaFighter,
             Self::Doa2 => Family::DeadOrAlive,
+            Self::Tobal2 => Family::Tobal,
+            Self::Sc2 => Family::Soulcalibur,
         }
     }
 
@@ -139,6 +155,8 @@ impl Game {
             Game::T4 => Part::T4,
             Game::Vf4 => Part::Vf4,
             Game::Doa2 => Part::Doa2,
+            Game::Tobal2 => Part::Tobal2,
+            Game::Sc2 => Part::Sc2,
             Game::Br1 => Part::Br1,
             Game::Br2 => Part::Br2,
             Game::Br3 => Part::Br3,
@@ -163,6 +181,8 @@ mod family_tests {
             ("br2", Family::BloodyRoar),
             ("br3", Family::BloodyRoar),
             ("doa2", Family::DeadOrAlive),
+            ("tobal2", Family::Tobal),
+            ("sc2", Family::Soulcalibur),
             ("vf4", Family::VirtuaFighter),
         ];
         assert_eq!(cases.len(), Game::ALL.len());

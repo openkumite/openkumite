@@ -1,6 +1,6 @@
 # OpenKumite
 
-A 3D fighting game engine in Rust that plays converted game data 1:1, as the original does. It runs natively
+A 3D fighting game engine in Rust that plays data converted from your own discs. It runs natively
 (wgpu + winit) and in the browser (WebAssembly), with local two-player and online rollback netplay.
 
 **Start with Game data → Main game.** Choose a game and select your own disc image. OpenKumite
@@ -9,18 +9,24 @@ Conversion is built in. The repository contains no game data.
 
 ## Games
 
+The launcher lists ten games and **Cross-fight** on Windows, macOS, Linux, Android and the web.
+On Android, choose your disc image in **Game data**. The browser build needs WebGPU or WebGL 2, local
+storage and enough space for the converted files. Each device keeps its own copy.
+
 | Game | Stage | Your copy |
 |---|---|---|
 | Tekken 3 | full game | PlayStation, USA (SLUS-00402) |
 | Tekken Tag Tournament | full game | PlayStation 2, USA v2.00 (SLUS-20001) |
 | Tekken 4 | full game | PlayStation 2, Europe (SCES-50878) and Tekken Tag Tournament |
 | Virtua Fighter 4 Evolution | **alpha** | PlayStation 2, USA (SLUS-20616) |
-| Dead or Alive 2 Hardcore | **alpha**, desktop only | PlayStation 2, USA (SLUS-20071) |
+| Dead or Alive 2 Hardcore | **alpha** | PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026) |
 | Bloody Roar | **alpha**, dedicated versus mode | PlayStation, USA (SCUS-94199) and Bloody Roar 2 |
 | Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) |
 | Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203) |
+| [Tobal 2](docs/tobal2.md) | **playable prototype**, Tournament, VS, Training, local and online 2v2, free-for-all and co-op Quest | PlayStation, Japan (SLPM-86033, tested with English v1.01b) |
+| [Soulcalibur II](docs/soulcalibur2.md) | **native prototype**, Arcade, Versus with rollback, Practice, Watch, Time Attack, Survival, team modes, Weapon Master and Cross-fight. Includes Practice input playback, replay, fighter voices and 20 illustrated Arcade endings | PlayStation 2, USA (SLUS-20643) |
 
-You can also [play Kasumi vs. Jenny or Bakuryu vs. Yoshimitsu](#experimental-crossover) offline on desktop.
+You can also [play Kasumi vs. Jenny or Bakuryu vs. Yoshimitsu](#experimental-crossover). [Two-player netplay](docs/crossover.md#two-player-netplay) is experimental.
 
 Tekken 3 also supports optional fighters from Tekken 2 (PlayStation, USA v1.1), Counter-Strike
 levels from Half-Life and arcade stages from MAME’s `tekken3.zip`.
@@ -41,6 +47,8 @@ The [launcher guide](#changing-launch-requirements) describes what is implemente
 | [`crates/kumite_game/`](crates/kumite_game/src/lib.rs) | Game families and [crossover matches](crates/kumite_game/src/crossover.rs) |
 | [`kumite_game::tekken`](crates/kumite_game/src/tekken) | Tekken 3, Tag Tournament and Tekken 4, including shared bouts, actors, Force and effects |
 | [`kumite_game::virtua_fighter::vf4`](crates/kumite_game/src/virtua_fighter/vf4) | Virtua Fighter 4 Evolution fight rules, rig evaluation and training |
+| [`kumite_game::tobal2`](crates/kumite_game/src/tobal2) | Tobal 2 action playback, pose targets, group fights, Quest and Cross-fight |
+| [`kumite_game::soulcalibur2`](crates/kumite_game/src/soulcalibur2) | Soulcalibur II commands, animated hitboxes, hit reactions, throws, CPU inputs, entrances and victory motions, solo runs and elimination teams |
 | [`kumite_game::dead_or_alive::doa2`](crates/kumite_game/src/dead_or_alive/doa2) | Dead or Alive 2 Hardcore fight rules, stage transitions and camera |
 | [`kumite_game::bloody_roar`](crates/kumite_game/src/bloody_roar) | Bloody Roar 1–3 fight logic, menus, deterministic sessions, replays and PS2 machine |
 | `crates/kumite_br_packs/` | Disc readers and pack writers shared by the native and browser conversion jobs |
@@ -83,10 +91,12 @@ the conversion log or drop a disc image onto the corresponding game.
 | Tekken 2 (PlayStation, USA v1.1) | its disc image | its fighters in the roster (optional) |
 | Counter-Strike (Half-Life) | the Half-Life folder, with `cstrike/` and `valve/` | its levels as arenas, two more Tekken Force stages (optional) |
 | Tekken 3 arcade (Namco System 12) | its ROM set: MAME's `tekken3.zip`, or the folder of its files | its 13 stages, 3D models, in place of the PlayStation game's panoramas (optional) |
-| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | Tekken Tag Tournament with its own menus, modes, HUD and OpenKumite's Tag Brawl. Also required for crossover matches. |
+| Tekken Tag Tournament (PlayStation 2, USA v2.00, SLUS-20001) | its disc image | Tekken Tag Tournament with its own menus, modes, HUD and OpenKumite's Tag Brawl. |
 | Tekken 4 (PlayStation 2, Europe, SCES-50878) | its disc image and the Tekken Tag Tournament pack | Tekken 4 and 12 optional arenas for Tag Tournament. Enable them in **Options → Game options → Tekken 4 arenas**. |
-| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha**. Also required for crossover matches. |
-| Dead or Alive 2 Hardcore (PlayStation 2, USA, SLUS-20071) | its disc image | a game of its own, in **alpha**, on the desktop. Adds DOA2 fighters and stages to crossover matches. |
+| Virtua Fighter 4 Evolution (PlayStation 2, USA, SLUS-20616) | its disc image | a game of its own, in **alpha**. |
+| Tobal 2 (PlayStation, Japan) | its disc image | [Native modes and save progress](docs/tobal2.md). Convert again for all 200 entries, 15 arenas and 106 recorded fights. |
+| Soulcalibur II (PlayStation 2, USA) | ISO or 7z of the US disc | [Native prototype and limitations](docs/soulcalibur2.md) |
+| Dead or Alive 2 Hardcore (PlayStation 2, USA or Japan) | its disc image | a game of its own, in **alpha**. Adds DOA2 fighters and stages to crossover matches. |
 | Bloody Roar (PlayStation, USA, SCUS-94199) | its disc image and the Bloody Roar 2 pack | Four fighters and eleven stages in a dedicated versus mode. Also adds them to Bloody Roar 2. |
 | Bloody Roar 2 (PlayStation, USA, SCUS-94424) | its disc image | Bloody Roar 2 and the base pack for Bloody Roar. |
 | Bloody Roar 3 (PlayStation 2, USA, SLUS-20212 or Europe, SLES-50203) | either disc image | Bloody Roar 3 and its fighters for crossover matches. |
@@ -121,6 +131,12 @@ keep separate records in `openkumite_save_ttt.json`, `openkumite_save_t4.json`,
 Tekken Tag Tournament and Tekken 4 are full games on desktop, web and Android.
 Virtua Fighter 4 Evolution still carries the **alpha** label in Game data and on its title screen.
 
+In Tekken Tag Tournament, open **Options → Game Options → Tekken 4 Arenas** after installing the
+Tekken 4 pack. Choose **On** to mix the arenas, **Only** to use just the Tekken 4 arenas for
+stage selection and the Arcade ladder, or **Off** to leave them out. If you remove the pack,
+the game falls back to its regular arenas. The browser starts loading the selected teams’ motions
+during the VS screen.
+
 Tekken 4 uses its own move data, menus, arenas, walls and uneven floors. Choose STORY BATTLE, ARCADE,
 TIME ATTACK, VS BATTLE, TEAM BATTLE, SURVIVAL, PRACTICE or TEKKEN FORCE. Enable **Game options → Extra fighters**
 to add Tekken Tag Tournament fighters to the select screen outside Story Battle and Tekken Force.
@@ -148,6 +164,8 @@ Fights and camera cuts can still differ from the PS2 game. See [Tekken 4 regress
 
 **Tekken Force** has four stages, boss entrances, breakable scenery and a results table. Press Start on
 another controller to join during play. OpenKumite supports up to four players in local co-op.
+In local and online co-op, each player has a full-size life bar with their number and fighter name.
+The current target’s health appears above the enemy.
 If you installed Tekken 4 with an older converter, open **Game data** and reconvert your Tekken 4 disc
 to get the stage effects, music and ending in pack format 40. See [Tekken Force setup and camera checks](docs/t4-force.md).
 
@@ -174,23 +192,30 @@ next exercises. In Versus, each controller picks its own fighter. Press a guard,
 to lock in. Select/Back cancels your choice if locked in, otherwise it opens your profile menu.
 On the keyboard, Backspace opens the P1 profile menu and V opens P2's.
 
+In a browser, press a button with the game page active. If the browser reports an unmapped
+controller, **Set Start** appears. Click it, release all buttons, then press and release the
+button you want to use for Start. The browser remembers the choice for that controller model.
+Click the prompt again to cancel. Unmapped pads use HID button order and support directional hats.
+
 Android and the browser also have on-screen controls. On Android, using a gamepad hides
 the touch buttons until the next tap. VF4 loads fighter and stage models in the background.
 `--player`, `--opponent`, `--stage`, `--cpu`, `--vs` and `--training` select a direct fight.
 It remains **alpha**: Quest, other training activities, original replay behavior and full audiovisual parity
 are unfinished. Stage effects, facial gaze and some camera/lighting behavior still differ from the PS2 game.
+In standalone VF4 and Cross-fight, Castle has falling snow, persistent tracks
+and sprays of powder when fighters disturb the surface.
 See [the VF4 audit](docs/vf4_completion.md) for the implemented behavior and remaining work.
 
-Dead or Alive 2 Hardcore is a desktop **alpha**. Install its disc from **Game data**.
+Dead or Alive 2 Hardcore is in **alpha**. Install its disc from **Game data**.
 The fight rules in `crates/kumite_game/src/dead_or_alive/doa2` are hand-ported from the original and checked frame by frame.
 Choose from all 14 fighters, their costumes and the Versus arenas. **Play** puts the CPU on the second
 side. **Versus** and **Watch** are also available. Matches include rounds, K.O., replays, the HUD,
-move sounds, voices and VS music in a 16:9 view. Use `--vs`, `--stage`, `--frames`, `--hash-log` and
-`--video` for headless runs. Browser and Android support, the original menus, story, tag battle, survival,
+move sounds, voices and VS music in a 16:9 view. On desktop, use `--vs`, `--stage`, `--frames`, `--hash-log` and
+`--video` for headless runs. The original menus, story, tag battle, survival,
 training, online play, stage and danger-zone sounds and parts of the CPU, stage drawing and lighting
 remain unfinished.
 
-The desktop game now follows fighters through the stained-glass windows into the lower hall and down
+The camera follows fighters through the stained-glass windows into the lower hall and down
 successive floors on stage 21. Cage doors and impacts advance with the fight clock. The default gamepad
 shoulders use the PS2 controls and respect custom attack mappings.
 
@@ -229,7 +254,9 @@ packs/t3arcade/                            the arcade stages (read as they are: 
 packs/ttt/                                 Tekken Tag Tournament (a game of its own: its `assets/` its game data)
 packs/t4/                                  Tekken 4 (a game of its own over Tekken Tag's data; its arenas for Tekken Tag)
 packs/vf4/                                 Virtua Fighter 4 Evolution (a game of its own: its `assets/` its game data)
-packs/doa2/                                Dead or Alive 2 Hardcore (desktop)
+packs/doa2/                                Dead or Alive 2 Hardcore
+packs/tobal2/                              Tobal 2 match pack
+packs/sc2/                                 Soulcalibur II pack
 packs/br1/                                 Bloody Roar fighters and stages
 packs/br2/                                 Bloody Roar 2, also required for the Bloody Roar entry
 packs/br3/                                 Bloody Roar 3 (US or European edition)
@@ -331,7 +358,9 @@ Headless example tools live in `crates/kumite_game/examples/` (`cpu_match`, `tra
 
 ## Android build
 
-The main renderer tries OpenGL ES first on Adreno and when Vulkan setup fails.
+The main Android renderer tries Vulkan first and falls back to OpenGL ES if
+setup returns an error. Android Adreno GPUs use a simpler particle vertex
+shader at startup. Other GPUs keep their existing particle shader.
 The selected GPU and backend appear in `adb logcat -s openkumite`. Bloody Roar uses
 its own renderer once opened.
 
@@ -528,14 +557,56 @@ Each game uses its own collision rules and move data.
 
 ## Experimental crossover
 
-Play offline on desktop with a Tekken Tag Tournament or Tekken 4 fighter against a Virtua Fighter 4 Evolution,
-Dead or Alive 2 or Bloody Roar 3 opponent. You can also play a Dead or Alive 2 fighter against Bloody Roar 3.
+To watch [Tekken 3’s EMBU with all 16 VF4 Evolution fighters](docs/crossover.md#tekken-3-embu-with-vf4-evolution), convert both games and run `openkumite --vf4-embu` on desktop. Add `--loop` to repeat the show. Add `--embu-stage ttt` or `--embu-stage ttt2` for the enhanced Tag Theater arenas. See the [4K recording command](docs/crossover.md#tag-theater-stages-and-4k-recording).
 
-Use [Game data](#assets) to convert Tekken Tag Tournament, Virtua Fighter 4 Evolution,
-Dead or Alive 2 Hardcore and Bloody Roar 3 into the same asset folder. Crossover requires the VF4 pack
-even on other games' stages. The HUD and announcer use Tekken 3 data from the Tag pack's extras or a separate
-Tekken 3 conversion. Replace `/path/to/assets` with the folder that contains `packs/` and run this from
-the repository root.
+Choose any two different games in either order. The roster includes Tekken 3,
+Tekken Tag Tournament, Tekken 4, Virtua Fighter 4 Evolution, Dead or Alive 2 Hardcore,
+Bloody Roar, Bloody Roar 2 and Bloody Roar 3. The four imported Bloody Roar fighters need both PS1 packs.
+Cross-fight converts both PS1 games at 256 native units per metre for models,
+movement and hit detection. Existing conversions work without reimporting.
+The [fighter height reference](docs/fighter-heights.md) compares published
+profiles with measured poses across all nine Cross-fight games and marks gaps in the sources.
+
+Use [Game data](#assets) to convert the fighters’ games and the arena pack into one asset folder.
+**Game data → Unlock All Characters** defaults to **On** for every game.
+Turn it off to use each game's existing progression rules where available.
+[Soulcalibur II](docs/crossover.md#soulcalibur-ii) adds 24 roster slots and 41 arena records. Astaroth and Berserker can use low throws against a crouching opponent.
+Tobal 2 adds up to 200 fighters and 15 battle arenas to [Cross-fight](docs/crossover.md#tobal-2).
+Choose **Cross-fight** on the Game data screen. Two to four local players can browse fighters
+and outfits at the same time. Press **Start** on an extra controller during fighter select to join.
+Choose fighters from at least two games, with a different outfit for each copy of the same fighter.
+Press **A** to get ready. Once everyone is ready, browse the arenas in 3D.
+Press **A** on an arena to fight immediately. After the final result, the picker reopens with
+everyone’s last fighter selected and unlocked.
+
+With three or four fighters, play a free-for-all. Four players can also choose **2 vs 2**
+(P1 and P3 against P2 and P4). Each player has a separate life bar and keeps their controller
+throughout the match. **Menu** has independent switches for selection music, sound effects
+and visual effects. On desktop, `openkumite --cross-fight-menu` opens the picker directly.
+See [controls and local match rules](docs/crossover.md#local-play).
+For [two-player rollback](docs/crossover.md#two-player-netplay), select **Online** on the arena
+screen on both devices. Enter the same Matchbox server and room code, then host as P1 or join as P2.
+
+Nine Cross-fight games can initiate and receive standing throws. Tobal 2 fighters can receive them. During a throw or hold,
+the attacker's game directs the action and camera. Between throws, VF4 Evolution's
+camera follows both fighters. On uneven ground, foot IK bends each supporting
+leg and tilts the foot to match the surface. [See how it works](docs/crossover.md#throws-cameras-and-foot-placement).
+
+Kasumi versus Jenny on a DOA2 arena needs only DOA2 and BR3. With BR3 installed,
+two-player Cross-fight uses its life bars, timer and round markers. The optional
+Tekken 3 pack supplies the announcer and round calls. Without BR3, Cross-fight uses
+the Tekken 3 bars when available or the built-in HUD.
+Replace `/path/to/assets` with the folder that contains `packs/` and run the following from the repository root.
+
+**Watch Jenny fight Ayane on Dural’s Stage**
+
+Convert BR3, DOA2 and VF4 Evolution. The tunnel moves as the fighters gain or lose the life lead.
+
+```sh
+cargo run --release --bin openkumite -- \
+  --assets "/path/to/assets" --mode crossover \
+  --player br3:jenny --opponent doa2:ayane --stage vf4:DUR --ai 1,2
+```
 
 **Play as Kasumi against CPU Jenny on the DOA2 sunset rig**
 
@@ -598,18 +669,21 @@ Normal Beast form lasts until a knockdown or throw breaks a depleted gauge. Taki
 costs energy. After reverting, build the blue charge by fighting and guarding. Hyper Beast
 hides the gauge and runs on a timer. Once spent, it locks transformation for the rest of the match.
 
-In crossover, **H** starts the 49-frame Beast change. The BR3 pack supplies the animation, ring,
-floor burst, electricity and sound effects. The round clock pauses during the change.
-With `--ai 2`, the BR3 fighter runs the decision script from your converted disc.
-Crossover maps those inputs to the available moves. CPU Yoshimitsu uses 14 opening
-commands and Tekken Tag’s CPU tables for follow-ups. He can close in for throws, punish a missed attack
-and use different attacks against a crouch or standing guard.
+In crossover, **H** requests Beast change. Both players can move while the change
+plays, and the burst can hit a nearby opponent. In Beast form, **H** sends the Beast
+attack button. The BR3 fighter uses the command, animation, hit volume and energy
+scripts from your converted disc. With `--ai 2`, the fighter's CPU runs those same
+moves. CPU Yoshimitsu picks from 17 openers, dashes into range and branches into
+punch and kick strings. He can switch to a low kick against standing guard or
+stop a string when an opponent counters. His inputs use Tekken Tag’s normal
+timing, recovery and damage.
 
-All 14 BR3 fighters have three costumes and six basic strikes in crossover.
-Hit detection follows the blended pose from elbow to hand and knee to foot.
-The game estimates each strike’s timing from the full human or Beast animation.
-For example, `--opponent br3:BAK:2` selects Bakuryu's second costume. For the full BR3 move lists,
-throws and Beast Drives, launch **Bloody Roar 3** from **Main game**.
+Choose any of the 14 BR3 fighters and three costumes. For example,
+`--opponent br3:BAK:2` selects Bakuryu's second costume. A crossover runs at 60 Hz
+and keeps the disc's BR3 timing, including 50 Hz on the European version.
+Bakuryu’s Beast Drive carries a hit through the spin, the finishing blow and the
+opponent’s landing. For a standing throw at close range, press guard and punch
+together in BR3 or punch and kick together in the two PS1 Bloody Roar games.
 
 See the [crossover guide](docs/crossover.md) for pack paths, other matchups and mode limitations.
 
@@ -657,10 +731,26 @@ anything that comes from outside: the game must never crash on bad files or netw
 
 ### Working on a game family
 
+In **Game data → Main game → Tobal 2**, convert your disc and choose Play.
+Choose **Tournament**, **VS**, **Quest**, **Training**, **Options** or **Multiplayer**.
+[Multiplayer](docs/tobal2.md#multiplayer) supports two to four players locally or through a
+Matchbox room. Choose free-for-all, 2v2 or a co-op Quest with a separate hero,
+inventory and progress record for each player. Each room host keeps its own campaign.
+The ten starting fighters have two costumes each. Left and Right select
+a fighter. Up or Down changes the costume. Start confirms.
+[The Tobal 2 guide](docs/tobal2.md) explains how to earn hidden fighters,
+replay a VS round, change settings and resume a Quest. Convert an older pack
+again for the full roster, hit reactions, 15 arenas and original title demos.
+Leave the title screen idle for ten seconds to watch one. Any game button
+returns to the title. Convert again for Quest room geometry, floor layouts and
+dialogue. Walk with the directional pad, interact with the first attack and
+open the inventory with Start. The campaign rules are still in development.
+Combat and graphics still differ from the PlayStation version.
+
 Start with [`Game::family`](crates/kumite_catalog/src/lib.rs) to see which titles share a front end.
 [Session::start](app/src/games/mod.rs) handles both startup and Play from Game data on desktop,
 web and Android. Each session receives the selected game ID and its resolved data directory.
-For example, BR1 and BR2 use the same root but keep distinct selections. DOA2 still requires desktop.
+For example, BR1 and BR2 use the same root but keep distinct selections.
 
 Put fight logic in `crates/kumite_game` and window integration in `app/src/games`. Keep crossover
 coordination in [`crossover`](crates/kumite_game/src/crossover.rs). A fighter's own game supplies
@@ -726,6 +816,7 @@ OpenKumite links these libraries at build time.
 - [ok_vf4_converter](https://github.com/openkumite/ok_vf4_converter): Virtua Fighter 4 Evolution
 - [ok_doa2_converter](https://github.com/openkumite/ok_doa2_converter): Dead or Alive 2 Hardcore
 - [ok_br1_converter](https://github.com/openkumite/ok_br1_converter), [ok_br2_converter](https://github.com/openkumite/ok_br2_converter) and [ok_br3_converter](https://github.com/openkumite/ok_br3_converter) convert the three Bloody Roar discs
+- [ok_tobal2_converter](https://github.com/openkumite/ok_tobal2_converter) provides the Tobal 2 match pack, model and motion readers and offline gallery.
 - [ok_converter_common](https://github.com/openkumite/ok_converter_common): what they share (disc images, archives)
 
 For the simulation rules and camera behavior, see the

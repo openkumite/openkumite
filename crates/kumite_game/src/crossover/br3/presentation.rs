@@ -86,6 +86,9 @@ impl Fighter {
     }
 
     pub fn voice(&self) -> Option<u32> {
+        if !self.presenting() {
+            return None;
+        }
         let scene = self.presentation.scenes().find(|s| s.motion == self.motion())?;
         scene.voice.iter().find(|&&(frame, _)| frame == self.state.frame).map(|&(_, entry)| entry)
     }
@@ -117,8 +120,8 @@ impl Fighter {
         if self.motion() == scene.motion && scene.revert == Some(self.state.frame) {
             self.state.beast = false;
             self.state.change = Some(0);
-        } else if let Some(t) = self.state.change {
-            self.state.change = (t < 15).then_some(t + 1);
+        } else {
+            self.state.advance_change(false);
         }
     }
 }

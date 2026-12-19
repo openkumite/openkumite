@@ -85,6 +85,7 @@ pub struct Body {
     pub twins: Vec<(usize, usize)>,
     /// Bind-pose geometry, shared by the live, wall and replay poses.
     soles: feet::Soles,
+    contacts: feet::Contacts,
 }
 
 /// The joints of the bone slots, slot by slot (the arcade engine's matrix slots; Tekken Tag's converter names them so).
@@ -567,6 +568,52 @@ pub fn model_files(assets: &Assets, record: usize) -> Vec<std::path::PathBuf> {
     files
 }
 
+fn tag_motions(assets: &Assets, id: i64) -> Result<Vec<std::path::PathBuf>> {
+    let list: serde_json::Value = kumite_sim::data::load(&assets.root.join(format!("gamedata/movesets/motions_{id:02}.json")))?;
+    Ok(list["motions"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| assets.root.join("motions").join(f)).collect())
+}
+
+/// Optional warmup for the VS screen. Keep these thousands of small files out
+/// of the mandatory ready set: eviction from a small browser cache must never
+/// keep a fight waiting. load_body reports any actual read or decoding errors.
+pub fn tag_warmup_files(assets: &Assets, records: &[usize]) -> Vec<std::path::PathBuf> {
+    let Ok(index) = kumite_sim::data::load::<MovesetIndex>(&assets.root.join("gamedata/movesets/index.json")) else { return vec![] };
+    let mut files = std::collections::BTreeSet::new();
+    let mut movesets = std::collections::BTreeSet::new();
+    for entry in index.models.iter().filter(|e| records.contains(&e.model_record)) {
+        movesets.insert(entry.moveset_id);
+        if entry.moveset_id == COPIER {
+            movesets.insert(COPY_DEFAULT);
+        }
+        for file in [entry.hands.as_ref().map(|h| &h.file), entry.face.as_ref().map(|f| &f.file)].into_iter().flatten() {
+            files.insert(assets.root.join("characters").join(file));
+        }
+    }
+    for id in movesets {
+        if let Ok(motions) = tag_motions(assets, id) {
+            files.extend(motions);
+        }
+    }
+    files.into_iter().collect()
+}
+
+/// Tag's numbered twist copies normally sit next to the animated joint.
+/// In some costumes (Jin, model 702), the numbered joint carries the hand
+/// or foot, with the unsuffixed node under it. Follow that chain for motion,
+/// contacts and foreign poses. Leave child helpers in their local bind frames.
+fn tag_limb_names(nodes: &mut [kumite_assets::Node]) {
+    for (end, joint) in [("hand_A", "forearm_A"), ("hand_B", "forearm_B"), ("foot_A", "shin_A"), ("foot_B", "shin_B")] {
+        let Some(driver) = nodes.iter().find(|n| n.name == end).and_then(|n| n.parent) else { continue };
+        let Some(parent) = nodes.get(driver) else { continue };
+        if parent.name.split_once('.').is_some_and(|(stem, _)| stem == joint)
+            && let Some(helper) = nodes.iter().position(|n| n.name == joint && n.parent == Some(driver))
+        {
+            nodes[driver].name = joint.into();
+            nodes[helper].name = format!("{joint}_helper");
+        }
+    }
+}
+
 /// `common`: the common set's move count.
 fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &MovesetIndex, common: usize) -> Result<(Body, Arc<Moveset>)> {
     let gd = assets.root.join("gamedata");
@@ -590,9 +637,7 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
     };
     let mut character = assets.character(record)?;
     if tag {
-        let list: serde_json::Value = kumite_sim::data::load(&gd.join(format!("movesets/motions_{:02}.json", entry.moveset_id)))?;
-        for f in list["motions"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
-            let file = assets.root.join("motions").join(f);
+        for file in tag_motions(assets, entry.moveset_id)? {
             character.add_motions(&kumite_fs::read(&file).with_context(|| format!("reading {}", file.display()))?).with_context(|| format!("{}", file.display()))?;
         }
     }
@@ -609,6 +654,9 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
         && let Err(e) = character.add_t4_clips(&bytes)
     {
         log::warn!("the Tekken 4 wall motions on model {record}: {e:#}");
+    }
+    if tag {
+        tag_limb_names(&mut character.nodes);
     }
     let hands = entry.hands.as_ref().and_then(|h| hands::Poses::new(&character, h));
     let face = entry.face.as_ref().and_then(|f| tagface::Poses::new(&character, f));
@@ -649,6 +697,7 @@ fn load_body(assets: &Assets, record: usize, rules: &serde_json::Value, index: &
         flaps: id == 20,
         twins,
         soles: Default::default(),
+        contacts: Default::default(),
     };
     // the copying character: its own moveset is never played; outside a bout's rounds it stays the setup's fighter
     // shortcut: Force's bosses and the tag brawl's draw their fighter too (0x800B2770), here they keep this one,
@@ -775,9 +824,8 @@ impl Mimic {
             })
             .collect();
         // (a browser fetches the motions she can take while she fights)
-        let lists = forms.iter().flatten().filter_map(|m| m.moveset_id).filter_map(|id| kumite_sim::data::load::<serde_json::Value>(&gd.join(format!("motions_{id:02}.json"))).ok());
-        let files: std::collections::BTreeSet<String> = lists.flat_map(|l| l["motions"].as_array().cloned().unwrap_or_default()).filter_map(|f| f.as_str().map(str::to_owned)).collect();
-        kumite_fs::prefetch(&files.iter().map(|f| assets.root.join("motions").join(f)).collect::<Vec<_>>());
+        let files: std::collections::BTreeSet<_> = forms.iter().flatten().filter_map(|m| m.moveset_id).filter_map(|id| tag_motions(assets, id).ok()).flatten().collect();
+        kumite_fs::prefetch(&files.into_iter().collect::<Vec<_>>());
         Self { assets: assets.clone(), forms: Arc::new(forms), shown: shown.unwrap_or(-1) }
     }
 }
@@ -808,6 +856,7 @@ fn copy_body(own: &Body, donor: &Character, id: i64) -> Body {
         flaps: false,
         twins: own.twins.clone(),
         soles: own.soles.clone(),
+        contacts: own.contacts.clone(),
     }
 }
 
@@ -2424,13 +2473,19 @@ impl Game {
         if self.ground.is_empty() {
             return (pose, place);
         }
-        let place = self.plant_feet(i, &mut pose, place);
+        let place = feet::plant_body(&self.bodies[i], &mut pose, place, self.ground_index.surface(&self.ground), self.shown_floor(i));
         (pose, place)
     }
 
-    /// Ground the animated body against the same stage surface for display, walls and replays.
+    /// Apply the remaining skin clearance only for rendering, after the simulation has resolved the skeleton.
     pub fn plant_feet(&self, i: usize, pose: &mut [Mat4], place: Mat4) -> Mat4 {
-        feet::plant_body(&self.bodies[i], pose, place, self.ground_index.surface(&self.ground), self.shown_floor(i))
+        let body = &self.bodies[i];
+        let floor = self.shown_floor(i);
+        let surface = || self.ground_index.surface(&self.ground);
+        let placed = feet::plant_body(body, pose, place, surface(), floor);
+        let root = self.display.map_or_else(|| self.fight.fighters[i].root(), |d| d[i].root) / UNITS;
+        let walls = self.fight.walls.as_ref().map_or(&[][..], |w| w.segments.as_slice());
+        feet::clear_skin(body, pose, placed, surface(), floor, root, walls)
     }
 
     /// A Tekken 4 arena's floor under fighter `i` as shown (metres): the height its motion stands on.
@@ -2631,11 +2686,18 @@ pub fn shown_pose(body: &Body, other: &Body, shown: &Snapshot) -> (Vec<Mat4>, Ma
             *m = Mat4::from_translation(Vec3::Y * lift / UNITS) * *m;
         }
     }
+    finish_skin(body, &mut pose);
+    (pose, place)
+}
+
+/// Finish the skin after the major joints have been animated, including
+/// foreign paired poses. Twist copies have their own weighted descendants.
+pub(crate) fn finish_skin(body: &Body, pose: &mut [Mat4]) {
     // (Tekken Tag: a slot's twist copies turn with it, eased or not)
     for &(c, n) in &body.twins {
         let parent = body.character.nodes.get(n).and_then(|x| x.parent).and_then(|p| pose.get(p).copied()).unwrap_or(Mat4::IDENTITY);
         if let Some(&m) = pose.get(n) {
-            head::set_local(&body.character.nodes, &mut pose, c, Mat3::from_mat4(parent.inverse() * m));
+            head::set_local(&body.character.nodes, pose, c, Mat3::from_mat4(parent.inverse() * m));
         }
     }
     // (a hidden node's mesh shrinks into its joint)
@@ -2644,7 +2706,6 @@ pub fn shown_pose(body: &Body, other: &Body, shown: &Snapshot) -> (Vec<Mat4>, Ma
             *m *= Mat4::from_scale(Vec3::ZERO);
         }
     }
-    (pose, place)
 }
 
 /// Tekken 3: a clip's channels at `frame` (clamped to its end), None without them.
@@ -2958,4 +3019,26 @@ pub fn parse_script(s: &str) -> Result<Vec<Pad>> {
         out.extend(std::iter::repeat_n(p, n));
     }
     Ok(out)
+}
+
+#[test]
+fn tag_limb_driver_is_the_parent_of_the_hand_or_foot() {
+    let node = |name: &str, parent| kumite_assets::Node { name: name.into(), parent, translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY };
+    let mut nodes = [
+        node("forearm_A", Some(1)),
+        node("forearm_A.1", None),
+        node("hand_A", Some(1)),
+        node("shin_B", Some(4)),
+        node("shin_B.1", None),
+        node("foot_B", Some(4)),
+        node("shin_A", None),
+        node("shin_A.1", None),
+        node("foot_A", Some(6)),
+    ];
+    tag_limb_names(&mut nodes);
+    assert_eq!(nodes[1].name, "forearm_A");
+    assert_eq!(nodes[4].name, "shin_B");
+    assert!(!nodes[0].name.contains('.') && !nodes[3].name.contains('.'));
+    assert_eq!(nodes[6].name, "shin_A");
+    assert_eq!(nodes[7].name, "shin_A.1");
 }

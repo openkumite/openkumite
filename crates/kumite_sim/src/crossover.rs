@@ -70,6 +70,8 @@ pub struct Attack {
     /// `None` when that game does not say (the victim's own reaction then decides).
     pub turn: Option<[f32; 3]>,
     pub limb: u32,
+    /// Whether a hold should match a kick or a hand strike, when the source knows.
+    pub kick: Option<bool>,
     pub stun: u32,
     pub knockdown: bool,
     pub counter_knockdown: bool,
@@ -78,7 +80,8 @@ pub struct Attack {
     pub rise: Option<f32>,
     pub counter_stun: u32,
     pub guard_stun: u32,
-    pub counter_percent: i32,
+    /// Counter damage in basis points, after rounding in the source game.
+    pub counter_damage: i32,
     pub unblockable: bool,
     pub volumes: Vec<Sweep>,
 }
@@ -114,16 +117,18 @@ pub struct Contact {
 }
 
 /// A native grab window. The source game's paired controller owns the throw
-/// after contact; a guarding opponent can be grabbed, a crouching one cannot.
+/// after contact. Guard alone does not prevent a grab.
 #[derive(Clone, Debug)]
 pub struct Grab {
     pub name: String,
+    /// Low grabs require a crouched opponent.
+    pub low: bool,
     pub volumes: Vec<Sweep>,
 }
 
 impl Grab {
     pub fn touches(&self, victim: &View) -> bool {
-        victim.health > 0 && !victim.invulnerable && !victim.down && !victim.air && !victim.crouch && self.volumes.iter().any(|s| victim.hurt.iter().any(|h| impact(*s, *h).is_some()))
+        victim.health > 0 && !victim.invulnerable && !victim.down && !victim.air && victim.crouch == self.low && self.volumes.iter().any(|s| victim.hurt.iter().any(|h| impact(*s, *h).is_some()))
     }
 }
 
@@ -217,7 +222,7 @@ pub fn contacts(pair: [&View; 2]) -> Vec<Contact> {
         let counter = !blocked && victim.attacking;
         let mut attack = attack.clone();
         if counter {
-            attack.damage = attack.damage * attack.counter_percent / 100;
+            attack.damage = attack.counter_damage;
             attack.knockdown = attack.counter_knockdown;
             attack.stun = attack.counter_stun;
         }
@@ -247,7 +252,7 @@ impl Fight {
         }
         let mut segments = f.attack_segments(&self.data);
         segments.extend(f.pair_segments(&self.data, &body.bones));
-        (!segments.is_empty()).then(|| Grab { name: m.anim.clone(), volumes: segments.into_iter().map(|(from, to)| Sweep { from: from / 1000.0, to: to / 1000.0, radius: 0.0 }).collect() })
+        (!segments.is_empty()).then(|| Grab { low: false, name: m.anim.clone(), volumes: segments.into_iter().map(|(from, to)| Sweep { from: from / 1000.0, to: to / 1000.0, radius: 0.0 }).collect() })
     }
 
     pub fn crossover_begin_throw(&mut self, other: &View) {
@@ -297,7 +302,8 @@ impl Fight {
         // Several views can be requested within a tick (walls, grabs, hit
         // reactions). Only advancing the controller may change the start
         // of a Tag pair whose first bone is the previous-frame endpoint.
-        f.last_bones = anim.volumes(f, &gd).map(|body| body.bones).unwrap_or_default();
+        let mut body = anim.volumes(f, &gd).unwrap_or_default();
+        f.last_bones = std::mem::take(&mut body.bones);
         f.opponent = Opponent {
             root: other.position * 1000.0,
             position: other.position * 1000.0,
@@ -324,6 +330,14 @@ impl Fight {
         }
         f.struck_last = false;
         (f.struck, f.whiffed, f.pushed, f.grabbed) = (false, false, false, None);
+
+        // The other seat belongs to a different controller. Run just this
+        // fighter's native object pool, once per tick, even when the referee
+        // resamples a pose after separation, a wall correction or a hit.
+        let struck = std::mem::take(&mut self.fighters[1].struck);
+        self.objects.field = self.frame & 1 == 0;
+        step_objects(&mut self.objects, &gd, &self.fighters[..1], &[&body], &[anim], &[struck], !gd.tag_moves);
+        self.step_pending_objects();
     }
 
     /// A Tekken 4 arena (TTT fighters in Tekken 4, OpenKumite's own): seat zero's root kept off the walk grid's cells it
@@ -356,8 +370,7 @@ impl Fight {
         let gd = &self.data;
         let f = &self.fighters[side];
         let m = f.current_move(gd).clone();
-        let mut segments = f.attack_segments(gd);
-        segments.extend(f.pair_segments(gd, &body.bones));
+        let segments = self.strike_segments(side, body);
         let p = f.posture(gd);
         let crouched = usize::from(f.opponent.posture & posture::CROUCHING != 0);
         let reaction = |slot| gd.reactions.entries.get(m.reaction.index).and_then(|e| e.victims.get(slot)).and_then(|a| f.resolve(*a)).and_then(|c| f.moves(gd, c.bank).moves.get(c.index));
@@ -391,7 +404,8 @@ impl Fight {
                 rise: None,
                 counter_stun: lock(2 + crouched),
                 guard_stun: lock(10 + crouched),
-                counter_percent: 120,
+                kick: None,
+                counter_damage: m.damage * 10000 / (f.max_health / ONE).max(1) * 120 / 100,
                 unblockable: m.attack_mask.mask & posture::GUARDS == 0,
                 volumes: segments.into_iter().map(|(from, to)| Sweep { from: from / 1000.0, to: to / 1000.0, radius: 0.0 }).collect(),
             }),
@@ -415,6 +429,9 @@ impl Fight {
         f.connected = true;
         f.landed = Some(!blocked);
         f.landed_counter = counter;
+        // The native object runner consumes the opponent's hit flag on the
+        // next tick. A foreign victim has no Tekken controller to set it.
+        self.fighters[1].struck = !blocked;
     }
 
     /// Map an external strike to the closest native reaction family. This is an
@@ -548,9 +565,13 @@ mod tests {
 
     #[test]
     fn standing_grabs_bypass_guard_but_miss_crouch_air_and_invulnerability() {
-        let grab = Grab { name: "grab".into(), volumes: vec![Sweep { from: Vec3::new(-1.0, 1.0, 0.0), to: Vec3::new(1.0, 1.0, 0.0), radius: 0.0 }] };
+        let grab = Grab { low: false, name: "grab".into(), volumes: vec![Sweep { from: Vec3::new(-1.0, 1.0, 0.0), to: Vec3::new(1.0, 1.0, 0.0), radius: 0.0 }] };
         let standing = View { health: 10000, guard: true, hurt: vec![Sweep { from: Vec3::Y, to: Vec3::Y, radius: 0.2 }], ..Default::default() };
         assert!(grab.touches(&standing));
+        let low = Grab { low: true, ..grab.clone() };
+        assert!(!low.touches(&standing));
+        assert!(low.touches(&View { crouch: true, ..standing.clone() }));
+        assert!(!low.touches(&View { crouch: true, air: true, ..standing.clone() }));
         for victim in [
             View { crouch: true, ..standing.clone() },
             View { air: true, ..standing.clone() },
@@ -578,7 +599,8 @@ mod tests {
             rise: None,
             counter_stun: 12,
             guard_stun: 12,
-            counter_percent: 120,
+            kick: None,
+            counter_damage: 600,
             unblockable: false,
             volumes: vec![Sweep { from: Vec3::new(-1.0, 1.0, 0.0), to: Vec3::new(1.0, 1.0, 0.0), radius: 0.05 }],
         };

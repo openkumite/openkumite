@@ -11,6 +11,8 @@ pub mod direct;
 #[cfg(feature = "runtime")]
 pub mod driver;
 #[cfg(feature = "runtime")]
+pub mod group;
+#[cfg(feature = "runtime")]
 pub mod link;
 #[cfg(feature = "runtime")]
 pub mod lockstep;
@@ -23,6 +25,8 @@ mod transport;
 pub const MAX_NAME: usize = 16;
 
 pub mod peers;
+#[cfg(all(not(target_arch = "wasm32"), feature = "runtime"))]
+pub mod recording;
 pub mod reliable;
 
 use kumite_sim::input::{Pad, TAG, TARGET};
@@ -31,7 +35,7 @@ use serde::{Deserialize, Serialize};
 /// The room's protocol: computers of another refuse each other. Bump it whenever a message's form changes (the
 /// golden tests below, and the match setup's in the app's room tests, fail until then); a change of behaviour is
 /// told apart by the hello's build fingerprint (the app's build.rs).
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 
 /// A computer in the room: its token (said in its hello).
 pub type Token = u64;
@@ -89,6 +93,9 @@ pub enum LobbyMsg {
     AllReady { session: u32 },
     /// The host is back on the room's screen: a guest still in a match (one it went on to alone) comes back too.
     Back,
+    /// Reliable group lockstep. Guests send a single pad in slot zero.
+    /// Only the host sends a complete ordered frame.
+    Pads { frame: u32, inputs: [u16; 4], checksum: u32 },
     /// Leaving.
     Bye,
     /// Nothing (keeps a UDP link known to be alive).

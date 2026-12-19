@@ -155,6 +155,51 @@ impl Audio {
         self.music = Some(m);
     }
 
+    pub fn ready_for_music(&self) -> bool {
+        allowed()
+    }
+    /// Keep the Web Audio handle so pause ducking and music(None) also apply
+    /// to tracks decoded directly from a game's archive.
+    pub fn music_pcm(&mut self, track: &Track, rate: u32, stereo: Vec<f32>) {
+        self.music(None);
+        if !allowed() || stereo.is_empty() || !stereo.len().is_multiple_of(2) {
+            return;
+        }
+        let Some(w) = web_sys::window() else { return };
+        if let Ok(play) = js_sys::Reflect::get(&w, &"__okpcm".into())
+            && let Some(f) = play.dyn_ref::<js_sys::Function>()
+        {
+            self.current = Some(track.clone());
+            self.started = true;
+            let args = js_sys::Array::of5(&js_sys::Float32Array::from(stereo.as_slice()), &self.level().into(), &rate.into(), &track.looped.into(), &track.loop_at.into());
+            self.looper = f.apply(&w, &args).ok();
+        }
+    }
+
+    /// Stereo samples from the fighter's native sound bank.
+    pub fn pcm(&mut self, samples: &[f32]) {
+        self.pcm_voice(samples, None)
+    }
+
+    /// A keyed sample replaces its predecessor and can be stopped on a scene skip.
+    pub fn pcm_voice(&mut self, samples: &[f32], voice: Option<u8>) {
+        if let Some(v) = voice {
+            self.key_off(v);
+        }
+        if self.muted || !allowed() || samples.len() < 2 {
+            return;
+        }
+        let Some(window) = web_sys::window() else { return };
+        if let Ok(play) = js_sys::Reflect::get(&window, &"__okpcm".into())
+            && let Some(f) = play.dyn_ref::<js_sys::Function>()
+        {
+            let played = f.call2(&window, &js_sys::Float32Array::from(samples), &self.sfx_volume.into());
+            if let (Some(v), Ok(handle)) = (voice, played) {
+                self.voices.insert(v, handle);
+            }
+        }
+    }
+
     /// Start a one-shot sound at a speed (1: its own rate; its pitch goes with it).
     pub fn sfx(&mut self, path: &Path, volume: f32, speed: f32) {
         if self.muted || !allowed() {

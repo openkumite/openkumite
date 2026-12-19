@@ -1488,7 +1488,7 @@ dependencies = [
 [[package]]
 name = "ee"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_doa2_converter?rev=c863500a1fee5a7cef0f00ba987c274a05ce38d0#c863500a1fee5a7cef0f00ba987c274a05ce38d0"
+source = "git+https://github.com/openkumite/ok_doa2_converter?rev=49a0222d7dc746271476db5540c9cccf0fbd2d6b#49a0222d7dc746271476db5540c9cccf0fbd2d6b"
 
 [[package]]
 name = "egui"
@@ -2839,7 +2839,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kumite_assets"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_audio"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_br_packs"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "ok_br1_converter",
@@ -2892,17 +2892,18 @@ dependencies = [
 
 [[package]]
 name = "kumite_catalog"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "kumite_convert_web"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "kumite_br_packs",
  "kumite_catalog",
  "kumite_packs",
  "ok_converter_common",
+ "ok_doa2_converter",
  "ok_hl_cs_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",
@@ -2916,7 +2917,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_fs"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -2926,7 +2927,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_game"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "ciborium",
@@ -2940,21 +2941,25 @@ dependencies = [
  "libm",
  "log",
  "ok_converter_common",
+ "ok_soulcalibur2_converter",
+ "ok_tobal2_converter",
  "ok_vf4_converter",
  "png",
  "pollster",
  "postcard",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
 name = "kumite_net"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-compat",
  "bincode",
+ "getrandom 0.2.17",
  "ggrs",
  "kumite_assets",
  "kumite_sim",
@@ -2969,24 +2974,26 @@ dependencies = [
 
 [[package]]
 name = "kumite_packs"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "kumite_catalog",
  "ok_converter_common",
  "ok_hl_cs_converter",
+ "ok_soulcalibur2_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "ok_tobal2_converter",
  "ok_vf4_converter",
  "serde_json",
 ]
 
 [[package]]
 name = "kumite_render"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3002,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_sim"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -4129,7 +4136,7 @@ dependencies = [
 [[package]]
 name = "ok_doa2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_doa2_converter?rev=c863500a1fee5a7cef0f00ba987c274a05ce38d0#c863500a1fee5a7cef0f00ba987c274a05ce38d0"
+source = "git+https://github.com/openkumite/ok_doa2_converter?rev=49a0222d7dc746271476db5540c9cccf0fbd2d6b#49a0222d7dc746271476db5540c9cccf0fbd2d6b"
 dependencies = [
  "anyhow",
  "ee",
@@ -4167,6 +4174,17 @@ dependencies = [
  "serde",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "ok_soulcalibur2_converter"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_soulcalibur2_converter?rev=ab727fe883df82b34cdee41993fe4f6596ed9552#ab727fe883df82b34cdee41993fe4f6596ed9552"
+dependencies = [
+ "anyhow",
+ "glam",
+ "ok_converter_common",
+ "serde_json",
 ]
 
 [[package]]
@@ -4242,6 +4260,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ok_tobal2_converter"
+version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_tobal2_converter?rev=faa143570c96b5003357228fa7af6e25c5db1c06#faa143570c96b5003357228fa7af6e25c5db1c06"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
 source = "git+https://github.com/openkumite/ok_vf4_converter?rev=8ef28f7830bd010a96452c1d5f06fc62dabc32ff#8ef28f7830bd010a96452c1d5f06fc62dabc32ff"
@@ -4276,7 +4302,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openkumite"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -4326,11 +4352,13 @@ dependencies = [
  "ok_doa2_converter",
  "ok_hl_cs_converter",
  "ok_q3_converter",
+ "ok_soulcalibur2_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",
  "ok_tekken3_converter",
  "ok_tekken4_converter",
  "ok_tekken_tag_converter",
+ "ok_tobal2_converter",
  "ok_vf4_converter",
  "opus-rs",
  "png",

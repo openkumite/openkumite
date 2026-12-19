@@ -8,14 +8,14 @@ use kumite_game::tekken::vfx::{Blend, Sprite};
 use kumite_render::{Camera, StaticVertex, Texture};
 use std::sync::Arc;
 
-type Sheet = (Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>, Vec<StaticVertex>);
+pub(super) type Sheet = (Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>, Vec<StaticVertex>);
 
 struct Mesh(Vec<(Arc<Texture>, Vec<StaticVertex>)>);
 
 impl Mesh {
     fn load(r: &Renderer, root: &Path, id: u32) -> Result<Self> {
         let file = root.join(format!("models/CHR/CMN/{id}.glb"));
-        let m = Br3Model::from_glb(&std::fs::read(&file)?).map_err(anyhow::Error::msg)?;
+        let m = Br3Model::from_glb(&kumite_fs::read(&file)?).map_err(anyhow::Error::msg)?;
         let mut layers = vec![];
         for draw in &m.draws {
             let im = draw.image.and_then(|i| m.images.get(i)).context("missing BR3 effect image")?;
@@ -58,7 +58,7 @@ pub(in crate::games::crossover) struct Change {
 
 impl Change {
     pub(super) fn load(r: &Renderer, root: &Path) -> Result<Self> {
-        let pixels = std::fs::read(root.join("game/image00/CHR/CMN/1050.TI"))?;
+        let pixels = kumite_fs::read(&root.join("game/image00/CHR/CMN/1050.TI"))?;
         let im = kumite_game::bloody_roar::formats::br3_ti::decode(&pixels, 0).context("invalid BR3 arc sheet")?;
         Ok(Self { ring: Mesh::load(r, root, 1025)?, flare: Mesh::load(r, root, 1017)?, ground: Mesh::load(r, root, 1018)?, arcs: r.texture_smooth_clamped(im.width, im.height, &im.rgba) })
     }
@@ -73,9 +73,8 @@ impl Change {
         // Both billboard models are authored on the local XZ plane.
         let plane = Mat4::from_cols(right.extend(0.), normal.extend(0.), up.extend(0.), (center + normal * 0.38).extend(1.));
         let t = frame as f32;
-        if !fighter.beast() {
-            // The crossover drains the meter on a timer. Leave control
-            // with the player and release the ring as the form ends.
+        // The ring starts before the native script swaps models.
+        if !fighter.beast() && !fighter.changing() {
             self.ring.draw(plane * Mat4::from_scale(Vec3::splat(1.0 + t * 0.21)), 0.8 * (1.0 - t / 16.), true, sheets);
             return;
         }
