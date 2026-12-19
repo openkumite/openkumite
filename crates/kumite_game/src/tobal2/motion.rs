@@ -163,7 +163,7 @@ mod tests {
         }
         assert_eq!(counts, (11928, 834609, 55197482));
         // Local SLPM-86033 reference, same ordering and byte layout as above.
-        assert_eq!(format!("{:x}", hash.finalize()), "b722a3538848cadc245e3bdea7f8371de8c0f5ffee4ebace53258aa5d879947d");
+        assert_eq!(crate::tobal2::sha256_hex(hash), "b722a3538848cadc245e3bdea7f8371de8c0f5ffee4ebace53258aa5d879947d");
         Ok(())
     }
 }

@@ -163,7 +163,7 @@ mod tests {
             }
         }
         assert_eq!(counts, [6425, 1474, 3222]);
-        assert_eq!(format!("{:x}", decisions.finalize()), "932f5801def996358a8638bdd775a004c769efa3e863f6bab7455ffc7d43e422");
+        assert_eq!(crate::tobal2::sha256_hex(decisions), "932f5801def996358a8638bdd775a004c769efa3e863f6bab7455ffc7d43e422");
         Ok(())
     }
 }
