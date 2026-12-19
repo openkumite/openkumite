@@ -53,6 +53,7 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             });
             let group = self.bind(&texture.create_view(&Default::default()), &self.sampler_clamped[1]);

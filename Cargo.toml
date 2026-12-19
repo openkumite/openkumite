@@ -85,8 +85,9 @@ strip = true
 [profile.web]
 inherits = "dist"
 
-# Keep failed SDP handshakes isolated, rustls signalling and Android gamepad d-pad handling.
+# Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling and egui on our wgpu.
 [patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
 winit = { path = "vendor/winit" }
 

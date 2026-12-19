@@ -273,7 +273,7 @@ impl Ps2Pipes {
         let (linear, nearest) = (sampler(wgpu::FilterMode::Linear), sampler(wgpu::FilterMode::Nearest));
         let white = super::targets::make_texture(device, queue, &tex_layout, &linear, 1, 1, &[255; 4]);
         let qattrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
-        let lin = !format.is_srgb();
+        let lin = !format.has_srgb_suffix();
         let quad_pipes = [QuadBlend::Opaque, QuadBlend::Alpha, QuadBlend::Add]
             .iter()
             .map(|&b| {
@@ -330,6 +330,7 @@ impl Ps2Pipes {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
@@ -375,6 +376,7 @@ impl ConsolePass {
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Rgba8UnormSrgb,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        texture_binding_view_dimension: None,
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
@@ -473,6 +475,7 @@ impl ConsolePass {
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Depth32Float,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 })
                 .create_view(&Default::default());

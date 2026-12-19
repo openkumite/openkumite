@@ -53,6 +53,7 @@ impl Offscreen {
             dimension: wgpu::TextureDimension::D2,
             format: config.format,
             usage: config.usage,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         let row = row_bytes(w);
@@ -101,9 +102,9 @@ impl Offscreen {
     }
 
     /// Slot `k`'s copy was submitted as `sub`: its mapping starts (it completes in a later device poll).
-    pub(super) fn submitted(&mut self, k: usize, sub: wgpu::SubmissionIndex) {
+    pub(super) fn submitted(&mut self, k: usize, sub: Option<wgpu::SubmissionIndex>) {
         let s = &mut self.slots[k];
-        s.sub = Some(sub);
+        s.sub = sub;
         let st = s.state.clone();
         s.buf.slice(..).map_async(wgpu::MapMode::Read, move |r| st.store(if r.is_ok() { MAPPED } else { FAILED }, Ordering::Release));
     }

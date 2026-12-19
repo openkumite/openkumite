@@ -14,6 +14,12 @@ The runtime uses the separate OpenKumite BR1, BR2 and BR3 converter libraries. A
 The unmodified Symphonia audio crates use MPL-2.0.
 Their [source](https://github.com/pdeljanov/Symphonia) is available through crates.io.
 
+## egui-wgpu 0.38 (`vendor/egui-wgpu/`)
+
+A patched copy of [egui-wgpu](https://github.com/emilk/egui/tree/main/crates/egui-wgpu) by Nils Hasenbanck, embotech and
+Emil Ernerfeldt, licensed MIT OR Apache-2.0; used here under the MIT licence ([its text](vendor/egui-wgpu/LICENSE-MIT)).
+The patch builds it with wgpu 31.
+
 ## matchbox_socket 0.14 (`vendor/matchbox_socket/`)
 
 A patched copy of [matchbox_socket](https://github.com/johanhelsing/matchbox) by Johan Helsing and the matchbox

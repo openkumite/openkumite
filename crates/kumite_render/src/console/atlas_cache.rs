@@ -250,6 +250,8 @@ pub(super) fn make_atlas(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, 
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        // (WebGL binds a one-layer texture as plain 2D unless told)
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
