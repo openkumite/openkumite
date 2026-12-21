@@ -45,6 +45,15 @@ for f in "$assets/stages/stage_18.glb" "$here/../crates/kumite_assets/tests/bad/
     j=$(od -An -tu4 -j12 -N4 "$f" | tr -d ' ')   # the JSON chunk's length (little-endian, as the host)
     { head -c $((20 + j)) "$f" | tail -c +21; printf '\0'; tail -c +$((20 + j + 9)) "$f"; } > "corpus/glb_parts/$(basename "$f")"
 done
+seed pak
+pak=$(mktemp -d)
+printf '{"format":1,"id":"demo","name":"Demo","version":"1","api":1}' > "$pak/manifest.json"
+printf '\0asm\1\0\0\0' > "$pak/logic.wasm"
+mkdir "$pak/assets"
+printf '{"rounds":3}' > "$pak/assets/a.json"
+(cd "$pak" && zip -qr demo.pak manifest.json logic.wasm assets)
+mv "$pak/demo.pak" corpus/pak/
+rm -r "$pak"
 targets=${*:-$(cargo +nightly fuzz list)}
 failed=""
 for t in $targets; do

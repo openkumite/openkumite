@@ -12,6 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 kumite_assets = { path = "../crates/kumite_assets" }
 kumite_game = { path = "../crates/kumite_game" }
+kumite_pak = { path = "../crates/kumite_pak" }
 kumite_net = { path = "../crates/kumite_net", default-features = false }
 # (what ggrs 0.13 decodes a peer's inputs with: the checks of kumite_net must keep it from panicking)
 bitfield-rle = "=0.2.1"
@@ -104,6 +105,13 @@ bench = false
 [[bin]]
 name = "ggrs_session"
 path = "fuzz_targets/ggrs_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pak"
+path = "fuzz_targets/pak.rs"
 test = false
 doc = false
 bench = false
