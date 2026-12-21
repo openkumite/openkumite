@@ -124,6 +124,7 @@ impl Game for Ledge {
         let trophies = kumite_sdk::saved("trophies").and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)));
         let rules = rules.unwrap_or(Rules { rounds: 3, half_width: 240., push: 0.55, dash: 9., rest: 45, friction: 0.93 });
         let mut game = Self { rules, fellows: Default::default(), human: false, paused: false, tick: 0, over: 0, trophies: trophies.unwrap_or(0), held: [0; 2] };
+        kumite_sdk::share_keyboard(true);
         game.place();
         game
     }

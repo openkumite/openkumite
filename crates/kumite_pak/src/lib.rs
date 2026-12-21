@@ -142,6 +142,33 @@ impl<R: Read + Seek> Pak<R> {
         read(&mut self.zip, path)
     }
 
+    pub fn size(&mut self, path: &str) -> Option<u64> {
+        self.zip.by_name(path).ok().map(|f| f.size())
+    }
+
+    /// A part of a file.
+    pub fn read_part(&mut self, path: &str, from: u64, len: u32) -> Result<Vec<u8>> {
+        let mut f = self.zip.by_name(path).with_context(|| format!("{path} in the pak"))?;
+        ensure!(from.checked_add(u64::from(len)).is_some_and(|to| to <= f.size()), "{path} is shorter");
+        // shortcut: what comes before is read and dropped, seek in stored files when a game streams movies
+        std::io::copy(&mut (&mut f).take(from), &mut std::io::sink())?;
+        let mut data = Vec::new();
+        f.take(u64::from(len)).read_to_end(&mut data)?;
+        ensure!(data.len() == len as usize, "{path} is damaged");
+        Ok(data)
+    }
+
+    /// The same for the same files: players online compare it before they play.
+    pub fn fingerprint(&mut self) -> Result<u64> {
+        let mut files = Vec::new();
+        for i in 0..self.zip.len() {
+            let f = self.zip.by_index_raw(i)?;
+            files.push(format!("{} {} {:08x}", f.name()?, f.size(), f.crc32()));
+        }
+        files.sort();
+        Ok(files.join("\n").bytes().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3)))
+    }
+
     /// Read every file once: a damaged copy or download fails here and not in the middle of a game.
     pub fn verify(&mut self) -> Result<()> {
         for i in 0..self.zip.len() {
@@ -214,6 +241,13 @@ mod tests {
         assert!(p.exists("assets/ui/logo.png") && !p.exists("assets/ui/none.png"));
         assert!(p.read("assets/ui/none.png").is_err());
         p.verify().unwrap();
+        assert_eq!(p.size("assets/ui/logo.png"), Some(PNG.len() as u64));
+        assert_eq!(p.read_part("assets/ui/logo.png", 4, 7).unwrap(), PNG[4..11]);
+        assert!(p.read_part("assets/ui/logo.png", 4, 99).is_err() && p.read_part("assets/ui/logo.png", u64::MAX, 1).is_err());
+        let mut w = Writer::new(Cursor::new(vec![]), &manifest(), WASM).unwrap();
+        w.add("assets/ui/logo.png", b"another picture").unwrap();
+        let mut other = Pak::open(w.finish().unwrap()).unwrap();
+        assert_ne!(p.fingerprint().unwrap(), other.fingerprint().unwrap());
     }
 
     #[test]

@@ -23,6 +23,22 @@ pub(crate) fn party_progress(players: usize, online: bool) -> Option<String> {
 pub(crate) fn save_party(players: usize, online: bool, data: &str) {
     write(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }), data);
 }
+/// The file of a pak's save. Both names come from the game, so only plain ones are taken.
+fn pak_file(id: &str, name: &str) -> Option<String> {
+    let plain = |s: &str| (1..=32).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    (plain(id) && plain(name)).then(|| format!("openkumite_pak_{id}-{name}"))
+}
+/// (kept as text, for a browser's storage: the bytes in hexadecimal)
+pub(crate) fn pak_save(id: &str, name: &str, data: &[u8]) -> bool {
+    let Some(file) = pak_file(id, name) else { return false };
+    write(&file, &data.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    true
+}
+pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
+    let text = read(&pak_file(id, name)?)?;
+    let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
+    pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
+}
 const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
 pub(crate) fn load_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
     read(WEAPON_MASTER).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -588,6 +604,17 @@ mod tests {
         assert_eq!(loaded.vf4.get(1, "LAU").losses, 1);
         assert_eq!(loaded.vf4_command, records.vf4_command);
         assert!(choose(Some("{}"), None).0.unwrap().vf4_command.is_empty());
+    }
+
+    #[test]
+    fn a_paks_saves_are_its_own() {
+        assert!(pak_save("one", "progress", &[0, 9, 255]) && pak_save("two", "progress", b""));
+        assert_eq!(pak_saved("one", "progress").unwrap(), [0, 9, 255]);
+        assert_eq!(pak_saved("two", "progress").unwrap(), b"");
+        assert_eq!(pak_saved("one", "other"), None);
+        for bad in ["", "../x", "a/b", "A", "a-b"] {
+            assert!(!pak_save("one", bad, b"x") && !pak_save(bad, "x", b"x"));
+        }
     }
 
     #[test]

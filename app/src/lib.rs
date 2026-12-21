@@ -11928,6 +11928,15 @@ pub fn main() -> Result<()> {
         return run(kumite_catalog::Game::T3, Default::default(), Default::default(), args);
     }
     let env = |k: &str| std::env::var_os(k);
+    #[cfg(not(target_os = "android"))]
+    if let Some(path) = args.get(1).map(Path::new).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak"))) {
+        let pak = games::pak::open(path)?;
+        if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
+            return games::pak::headless(pak, &args);
+        }
+        let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_default();
+        return datascreen::Root::game(data, args, games::Session::open(pak, None)?).run();
+    }
     if let Some(dir) = args.windows(2).find(|pair| pair[0] == "--sc2").map(|pair| std::path::PathBuf::from(&pair[1])) {
         if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
             return games::soulcalibur2::headless(&dir, &args);
@@ -12013,6 +12022,7 @@ fn namesake(roster: &Roster, extra: &menu::Character) -> Option<usize> {
 /// `--help`: the command line.
 const HELP: &str = "\
 OpenKumite, a 3D fighting game engine that plays the data converted from your own game discs. Usage: openkumite [OPTIONS]
+       openkumite GAME.pak    play a game pak
 The game data (converted in the game from your own copies: its Game data screen) comes from the first of: --assets DIR;
 OPENKUMITE_ASSETS; assets/ next to
 the executable; macOS: the .app's Contents/Resources/assets, ~/Library/Application Support/OpenKumite/assets;

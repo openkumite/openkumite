@@ -1,0 +1,419 @@
+//! Plays a game pak: the pak's logic runs in `kumite_vm`, this does what it asks ([`Call`]) and shows its picture.
+//! Nothing here knows which game it is.
+use super::native::{Host, Runtime};
+use crate::{debug::EguiLayer, menu::Key};
+use anyhow::{Context, Result};
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect, TextureHandle, TextureOptions};
+use kumite_net::{group, NetInput};
+use kumite_render::{Camera, Renderer};
+use kumite_sdk::{Align, Call, Draw, Input, Room};
+use kumite_vm::Vm;
+use std::{collections::HashMap, time::Duration};
+use winit::{event::KeyEvent, keyboard::KeyCode};
+
+/// Where a pak's bytes come from.
+pub(crate) trait Source: std::io::Read + std::io::Seek {}
+impl<T: std::io::Read + std::io::Seek> Source for T {}
+pub(crate) type File = kumite_pak::Pak<Box<dyn Source>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open(path: &std::path::Path) -> Result<File> {
+    let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).with_context(|| path.display().to_string())
+}
+
+const TICK: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// A game may ask for this much: textures of a frame, shapes of a picture, players of a room.
+const MAX_SIDE: u32 = 4096;
+const MAX_TEXTURES: usize = 4096;
+const MAX_SHAPES: usize = 100_000;
+
+struct Texture {
+    size: [u32; 2],
+    smooth: bool,
+    rgba: Vec<u8>,
+}
+
+/// The engine as the game sees it. What it asks for waits here for the session.
+struct Engine {
+    pak: File,
+    id: String,
+    fingerprint: u64,
+    input: Input,
+    typing: bool,
+    share: bool,
+    textures: HashMap<u32, Option<Texture>>,
+    picture: Vec<Draw>,
+    sounds: Vec<Vec<f32>>,
+    room: Option<Result<group::Session, String>>,
+    exit: bool,
+}
+
+fn reply(value: &impl serde::Serialize) -> Option<Vec<u8>> {
+    postcard::to_allocvec(value).ok()
+}
+
+impl Engine {
+    fn new(mut pak: File) -> Result<Self> {
+        Ok(Self {
+            id: pak.manifest().id.clone(),
+            fingerprint: pak.fingerprint()?,
+            pak,
+            input: Input::default(),
+            typing: false,
+            share: false,
+            textures: HashMap::new(),
+            picture: Vec::new(),
+            sounds: Vec::new(),
+            room: None,
+            exit: false,
+        })
+    }
+
+    fn open_room(&self, host: bool, code: &str, server: Option<&str>, players: u8, setup: &str) -> Result<group::Session> {
+        let room = kumite_net::lockstep::webrtc::Room::new(server.unwrap_or(kumite_net::online::DEFAULT_SIGNAL), code).map_err(anyhow::Error::msg)?;
+        let mut link = kumite_net::online::room_link(&room.signal, &format!("pak-{}-{}", self.id, room.code), "PLAYER", 1, host);
+        // (players with another version of the game are refused, not desynchronized)
+        link.assets = format!("pak-{}-{players}-{:016x}", self.id, self.fingerprint);
+        group::Session::new(link, usize::from(players), setup.to_owned())
+    }
+
+    fn room_state(&mut self) -> Room {
+        let Some(room) = &mut self.room else { return Room::Failed("No room".into()) };
+        let state = match room {
+            Err(e) => return Room::Failed(e.clone()),
+            Ok(s) => match s.poll() {
+                Err(e) => Err(format!("{e:#}")),
+                Ok(None) => Ok(None),
+                Ok(Some(setup)) => Ok(Some(setup.to_owned())),
+            },
+        };
+        match (state, room) {
+            (Ok(None), Ok(s)) => Room::Waiting { connected: s.connected() as u8 },
+            (Ok(Some(setup)), Ok(s)) => Room::Playing { seat: s.seat().unwrap_or(0) as u8, setup },
+            (Err(e), room) => {
+                *room = Err(e.clone());
+                Room::Failed(e)
+            }
+            (_, Err(e)) => Room::Failed(e.clone()),
+        }
+    }
+
+    fn leave_room(&mut self) {
+        if let Some(Ok(mut s)) = self.room.take() {
+            s.leave();
+        }
+    }
+}
+
+impl kumite_vm::Host for Engine {
+    fn call(&mut self, call: Call) -> Option<Vec<u8>> {
+        let refused = |e: anyhow::Error| log::warn!("The game's call failed: {e:#}");
+        match call {
+            Call::Log(s) => log::info!("{}: {}", self.id, s.chars().take(2000).collect::<String>()),
+            Call::Input => return reply(&std::mem::take(&mut self.input)),
+            Call::Typing(on) => self.typing = on,
+            Call::ShareKeyboard(on) => self.share = on,
+            Call::FileSize(path) => return reply(&self.pak.size(path)?),
+            Call::FileRead { path, from: 0, len } if self.pak.size(path) == Some(u64::from(len)) => return self.pak.read(path).map_err(refused).ok(),
+            Call::FileRead { path, from, len } => return self.pak.read_part(path, from, len).map_err(refused).ok(),
+            Call::SaveRead(name) => return crate::save::pak_saved(&self.id, name),
+            Call::SaveWrite { name, data } => return crate::save::pak_save(&self.id, name, data).then(Vec::new),
+            Call::Texture { id, size: [0, _] | [_, 0], .. } => drop(self.textures.insert(id, None)),
+            Call::Texture { id, size, smooth, rgba } => {
+                let fits = size.iter().all(|s| *s <= MAX_SIDE) && rgba.len() == size[0] as usize * size[1] as usize * 4;
+                if !fits || self.textures.len() >= MAX_TEXTURES {
+                    return None;
+                }
+                self.textures.insert(id, Some(Texture { size, smooth, rgba: rgba.to_vec() }));
+            }
+            Call::Draw(picture) if picture.len() <= MAX_SHAPES => self.picture = picture,
+            Call::Draw(_) => return None,
+            Call::Sound(bytes) => {
+                let (samples, _) = bytes.as_chunks::<2>();
+                // (whole stereo frames)
+                self.sounds.push(samples[..samples.len() & !1].iter().map(|s| f32::from(i16::from_le_bytes(*s)) / 32767.).collect());
+            }
+            Call::RoomOpen { host, code, server, players, setup } => {
+                self.leave_room();
+                self.room = Some(self.open_room(host, code, server, players, setup).map_err(|e| format!("{e:#}")));
+            }
+            Call::RoomState => return reply(&self.room_state()),
+            Call::RoomAdvance { pad, hash } => {
+                let Some(Ok(s)) = &mut self.room else { return None };
+                match s.advance(NetInput(pad).pad(), hash) {
+                    Ok(pads) => return reply(&pads.map(|p| p.map(|p| NetInput::of(p).0))),
+                    Err(e) => {
+                        self.room = Some(Err(format!("{e:#}")));
+                        return None;
+                    }
+                }
+            }
+            Call::RoomLeave => self.leave_room(),
+            Call::Exit => self.exit = true,
+        }
+        Some(Vec::new())
+    }
+}
+
+/// The game, which a browser compiles in its own time.
+type Started = std::rc::Rc<std::cell::RefCell<Option<Result<Vm<Engine>>>>>;
+
+pub(crate) struct Game {
+    name: String,
+    file: Option<File>,
+    starting: Started,
+    vm: Option<Vm<Engine>>,
+    shown: HashMap<u32, TextureHandle>,
+}
+
+pub(crate) type Play = Host<Game>;
+
+async fn start(mut file: File) -> Result<Vm<Engine>> {
+    let logic = file.logic()?;
+    let mut vm = Vm::new(&logic, Engine::new(file)?).await?;
+    vm.start()?;
+    Ok(vm)
+}
+
+fn color([r, g, b, a]: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn area([x, y, w, h]: [f32; 4]) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+/// Take the game's new textures and draw its picture.
+fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut HashMap<u32, TextureHandle>) {
+    for (id, new) in engine.textures.drain() {
+        let Some(t) = new else {
+            shown.remove(&id);
+            continue;
+        };
+        let image = egui::ColorImage::from_rgba_unmultiplied(t.size.map(|s| s as usize), &t.rgba);
+        let options = if t.smooth { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
+        match shown.get_mut(&id) {
+            Some(handle) => handle.set(image, options),
+            None => drop(shown.insert(id, ctx.load_texture(format!("pak {id}"), image, options))),
+        }
+    }
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
+    for d in &engine.picture {
+        match d {
+            // (a number that is none draws nothing: egui must not see it)
+            Draw::Rect { at, .. } | Draw::Image { at, .. } if !at.iter().all(|v| v.is_finite()) => {}
+            Draw::Text { at, size, .. } if !(at.iter().all(|v| v.is_finite()) && (1. ..=1000.).contains(size)) => {}
+            Draw::Rect { at, round, color: c } => drop(painter.rect_filled(area(*at), if round.is_finite() { *round } else { 0. }, color(*c))),
+            Draw::Image { texture, at, from: [u, v, w, h], tint } => {
+                if let Some(t) = shown.get(texture) {
+                    painter.image(t.id(), area(*at), Rect::from_min_size(pos2(*u, *v), vec2(*w, *h)), color(*tint));
+                }
+            }
+            Draw::Text { text, at, size, align, mono, color: c } => {
+                let align = match align {
+                    Align::Left => Align2::LEFT_CENTER,
+                    Align::Center => Align2::CENTER_CENTER,
+                    Align::Right => Align2::RIGHT_CENTER,
+                };
+                painter.text(pos2(at[0], at[1]), align, text, if *mono { FontId::monospace(*size) } else { FontId::proportional(*size) }, color(*c));
+            }
+        }
+    }
+}
+
+fn picture(r: &mut Renderer, layer: &mut EguiLayer, window: Option<&winit::window::Window>, vm: &mut Vm<Engine>, shown: &mut HashMap<u32, TextureHandle>, over: impl Fn(&egui::Context)) -> Result<()> {
+    let size = r.size();
+    let mut drawn = Ok(());
+    let mut overlay = layer.run(window, size, |ctx| {
+        let view = ctx.content_rect();
+        drawn = vm.draw([view.width(), view.height()]);
+        vm.host(|e| show(ctx, e, shown));
+        over(ctx);
+    });
+    drawn?;
+    r.render_with(&Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 0.665), &[], &[], &[], None, &[], Some(&mut overlay))?;
+    Ok(())
+}
+
+fn sdk_key(key: Key) -> kumite_sdk::Key {
+    use kumite_sdk::Key as K;
+    match key {
+        Key::Up => K::Up,
+        Key::Down => K::Down,
+        Key::Left => K::Left,
+        Key::Right => K::Right,
+        Key::Button(n) => K::Button(n as u8),
+        Key::Start => K::Start,
+        Key::Back => K::Back,
+    }
+}
+
+impl Play {
+    pub fn new(file: File) -> Result<Self> {
+        let controls = crate::save::Records::load(&[], &[]).controls;
+        let game = Game { name: file.manifest().name.clone(), file: Some(file), starting: Started::default(), vm: None, shown: HashMap::new() };
+        Ok(Host::create(game, controls))
+    }
+
+    fn stop(&mut self, e: &anyhow::Error) {
+        log::error!("{}: {e:#}", self.game.name);
+        self.message = Some(format!("{} stopped. {e:#}", self.game.name));
+        self.game.vm = None;
+        self.game_data = true;
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        let Some(vm) = &mut self.game.vm else { return Ok(()) };
+        let (share, typing) = vm.host(|e| (e.share, e.typing));
+        let down = |c| !typing && (self.held.contains(&c) || self.tapped.contains(&c));
+        let keys = self.controls.t4_keyboard_pads(share, down);
+        self.tapped.clear();
+        let pads = self.pads.frame_pads(&self.controls);
+        let input: [u16; 4] = std::array::from_fn(|i| NetInput::of(crate::controls::merge(pads[i].unwrap_or_default(), keys.get(i).copied().unwrap_or_default())).0);
+        vm.host(|e| e.input.pads = input);
+        vm.tick()?;
+        let (sounds, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), e.exit));
+        if let Some(audio) = &mut self.audio {
+            for s in sounds {
+                audio.pcm(&std::sync::Arc::from(s));
+            }
+        }
+        self.game_data |= exit;
+        Ok(())
+    }
+}
+
+impl Runtime for Play {
+    const TITLE: &'static str = "OpenKumite";
+
+    fn prepare(&mut self) {
+        let Some(file) = self.game.file.take() else { return };
+        let slot = self.game.starting.clone();
+        let run = async move {
+            let vm = start(file).await;
+            *slot.borrow_mut() = Some(vm);
+        };
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(run);
+        #[cfg(not(target_arch = "wasm32"))]
+        pollster::block_on(run);
+    }
+
+    fn blur(&mut self) {
+        if let Some(vm) = &mut self.game.vm {
+            vm.host(|e| e.input.blurred = true);
+        }
+    }
+
+    fn pressed(&mut self, code: KeyCode, event: KeyEvent) {
+        let Some(vm) = &mut self.game.vm else { return };
+        if vm.host(|e| e.typing) {
+            let text = if code == KeyCode::Backspace { Some("\u{8}".into()) } else { event.text };
+            let end = matches!(code, KeyCode::Enter | KeyCode::Escape);
+            vm.host(|e| match text {
+                Some(t) if !end => e.input.text.push_str(&t),
+                _ if end => e.input.keys.push((0, if code == KeyCode::Enter { kumite_sdk::Key::Start } else { kumite_sdk::Key::Back })),
+                _ => {}
+            });
+            return;
+        }
+        if code == KeyCode::KeyM {
+            if let Some(audio) = &mut self.audio {
+                audio.toggle_mute();
+            }
+            return;
+        }
+        self.held.insert(code);
+        self.tapped.insert(code);
+        if let Some((side, key)) = self.controls.menu_key(code) {
+            self.command(side, key);
+        }
+    }
+
+    fn command(&mut self, side: usize, key: Key) {
+        match &mut self.game.vm {
+            Some(vm) => vm.host(|e| e.input.keys.push((side as u8, sdk_key(key)))),
+            None => self.game_data |= key == Key::Back,
+        }
+    }
+
+    fn redraw(&mut self) -> Result<()> {
+        let started = self.game.starting.borrow_mut().take();
+        match started {
+            Some(Ok(vm)) => {
+                self.game.vm = Some(vm);
+                self.clock = web_time::Instant::now();
+                if let Some(w) = &self.window {
+                    w.set_title(&format!("OpenKumite · {}", self.game.name));
+                }
+            }
+            Some(Err(e)) => self.stop(&e),
+            None => {}
+        }
+        let now = web_time::Instant::now();
+        self.elapsed += (now - self.clock).min(TICK * 6);
+        self.clock = now;
+        while self.elapsed >= TICK {
+            self.elapsed -= TICK;
+            if let Err(e) = self.tick() {
+                self.stop(&e);
+            }
+        }
+        let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
+        #[cfg(target_os = "android")]
+        let (pads, size) = (&self.pads, r.size());
+        let over = |_ctx: &egui::Context| {
+            #[cfg(target_os = "android")]
+            crate::games::mobile::draw(pads, _ctx, size);
+        };
+        if let Err(e) = picture(r, layer, self.window.as_deref(), vm, &mut self.game.shown, over) {
+            self.stop(&e);
+        }
+        Ok(())
+    }
+}
+
+/// `openkumite GAME.pak --shot OUT.png [--frames N] [--size WxH] [--pads BUTTONS,...]`: the picture after N ticks, a
+/// second of each of the buttons (`kumite_sdk::button`'s bits) for player 1.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
+    crate::save::set_read_only();
+    let arg = |key: &str| args.windows(2).find(|a| a[0] == key).map(|a| a[1].as_str());
+    let frames: usize = arg("--frames").unwrap_or("0").parse()?;
+    let pads: Vec<u16> = arg("--pads").unwrap_or("0").split(',').map(str::parse).collect::<Result<_, _>>()?;
+    let (w, h) = arg("--size").unwrap_or("640x480").split_once('x').context("--size WxH")?;
+    let mut vm = pollster::block_on(start(file))?;
+    let mut r = Renderer::headless(w.parse()?, h.parse()?)?;
+    let mut layer = EguiLayer::new(r.device(), r.overlay_format(), None);
+    let mut last = 0;
+    for i in 0..frames {
+        let pad = pads[i / 60 % pads.len()];
+        vm.host(|e| {
+            e.input.pads[0] = pad;
+            let new = pad & !std::mem::replace(&mut last, pad);
+            use kumite_sdk::{button, Key as K};
+            let keys = [
+                (1, K::Button(0)),
+                (2, K::Button(1)),
+                (4, K::Button(2)),
+                (8, K::Button(3)),
+                (button::UP, K::Up),
+                (button::DOWN, K::Down),
+                (button::LEFT, K::Left),
+                (button::RIGHT, K::Right),
+                (button::START, K::Start),
+            ];
+            e.input.keys.extend(keys.into_iter().filter(|(bit, _)| new & bit != 0).map(|(_, k)| (0, k)));
+        });
+        vm.tick()?;
+        vm.host(|e| e.sounds.clear());
+    }
+    let mut shown = HashMap::new();
+    if let Some(path) = arg("--shot") {
+        picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
+        crate::write_png(std::path::Path::new(path), &r.capture()?)?;
+    }
+    Ok(())
+}

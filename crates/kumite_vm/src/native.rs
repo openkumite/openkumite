@@ -184,13 +184,16 @@ mod tests {
         // Call::Log("hi"): variant 0, length 2
         let mut v = tick(r#"(i32.store (i32.const 8) (i32.const 0x69680200)) (drop (call $call (i32.const 8) (i32.const 4)))"#).unwrap();
         assert_eq!(v.host(|h| h.0.clone()), ["hi"]);
-        // Call::FileSize(""): variant 3; the reply's 3 bytes are read back
-        tick(
-            r#"(i32.store (i32.const 8) (i32.const 3))
+        // the reply's 3 bytes are read back
+        let size = postcard::to_allocvec(&Call::FileSize("")).unwrap();
+        assert_eq!(size.len(), 2);
+        tick(&format!(
+            r#"(i32.store (i32.const 8) (i32.const {}))
             (if (i32.ne (call $call (i32.const 8) (i32.const 2)) (i32.const 3)) (then unreachable))
             (call $reply (i32.const 16))
             (if (i32.ne (i32.load (i32.const 16)) (i32.const 0x030201)) (then unreachable))"#,
-        )
+            size[0]
+        ))
         .unwrap();
     }
 

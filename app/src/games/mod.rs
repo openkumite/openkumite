@@ -7,6 +7,7 @@ pub(crate) mod dead_or_alive;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) mod mobile;
 mod native;
+pub(crate) mod pak;
 pub(crate) mod soulcalibur2;
 pub(crate) mod tekken;
 pub(crate) mod tobal2;
@@ -57,6 +58,7 @@ pub(crate) enum Session {
     DeadOrAlive(Box<dead_or_alive::doa2play::Play>),
     Tobal(Box<tobal2::Play>),
     Soulcalibur(Box<soulcalibur2::Play>),
+    Pak(Box<pak::Play>),
 }
 
 // Keep each game's large temporary values out of the other games' startup
@@ -131,6 +133,11 @@ impl Session {
         Ok(Some(session))
     }
 
+    /// Play a game pak.
+    pub fn open(pak: pak::File, launcher: Option<Launcher<'_>>) -> Result<Self> {
+        Ok(Self::Pak(start_native(launcher, || pak::Play::new(pak))?))
+    }
+
     pub fn return_to_data(&mut self) -> Option<ReturnToData> {
         match self {
             Self::Tekken(app) if app.game_data => Some(ReturnToData {
@@ -176,6 +183,13 @@ impl Session {
                 #[cfg(target_os = "android")]
                 suspended: app.suspended,
             }),
+            Self::Pak(app) if app.game_data => Some(ReturnToData {
+                window: app.window.take(),
+                renderer: app.renderer.take(),
+                message: app.message.take(),
+                #[cfg(target_os = "android")]
+                suspended: app.suspended,
+            }),
             _ => None,
         }
     }
@@ -187,6 +201,7 @@ impl Session {
             Self::DeadOrAlive(app) => app.result(),
             Self::Tobal(app) => app.result(),
             Self::Soulcalibur(app) => app.result(),
+            Self::Pak(app) => app.result(),
             _ => Ok(()),
         }
     }
@@ -199,6 +214,7 @@ impl Session {
             Self::DeadOrAlive(app) => app.as_mut(),
             Self::Tobal(app) => app.as_mut(),
             Self::Soulcalibur(app) => app.as_mut(),
+            Self::Pak(app) => app.as_mut(),
         }
     }
 }

@@ -93,6 +93,7 @@ pub enum Room {
     Failed(String),
 }
 
+/// (a call is known by its place here: once paks are out, new ones go at the end)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Call<'a> {
     Log(&'a str),
@@ -100,6 +101,8 @@ pub enum Call<'a> {
     Input,
     /// Characters go to [`Input::text`] and not to the pads.
     Typing(bool),
+    /// Whether two people share the keyboard. Else both its halves move player 1, as at the start.
+    ShareKeyboard(bool),
     /// Reply: the size, u64.
     FileSize(&'a str),
     FileRead {
@@ -124,11 +127,6 @@ pub enum Call<'a> {
     Draw(Vec<Draw>),
     /// Interleaved stereo at 48 kHz, 16 bits, little-endian.
     Sound(&'a [u8]),
-    /// A music file of the pak, or silence.
-    Music {
-        path: Option<&'a str>,
-        looped: bool,
-    },
     RoomOpen {
         host: bool,
         code: &'a str,
@@ -261,6 +259,10 @@ pub fn typing(on: bool) {
     call(&Call::Typing(on));
 }
 
+pub fn share_keyboard(on: bool) {
+    call(&Call::ShareKeyboard(on));
+}
+
 pub fn file_size(path: &str) -> Option<u64> {
     ask(&Call::FileSize(path))
 }
@@ -294,10 +296,6 @@ pub fn draw(picture: Vec<Draw>) {
 pub fn sound(samples: &[f32]) {
     let bytes: Vec<u8> = samples.iter().flat_map(|s| ((s.clamp(-1., 1.) * 32767.) as i16).to_le_bytes()).collect();
     call(&Call::Sound(&bytes));
-}
-
-pub fn music(path: Option<&str>, looped: bool) {
-    call(&Call::Music { path, looped });
 }
 
 pub fn room_open(host: bool, code: &str, server: Option<&str>, players: u8, setup: &str) -> bool {
