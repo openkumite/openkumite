@@ -13,7 +13,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use imp::{packed_size, src};
 
 /// The base folder and the layers over it (first wins).
@@ -30,7 +30,7 @@ pub fn set_layers(base: &Path, layers: Vec<PathBuf>) {
 /// Where the file of `path` is: in the first layer that has it (a path in the base folder), else `path`. For the
 /// readers that open files themselves (natively: sound, movies).
 pub fn resolve(path: &Path) -> PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     if let Ok(l) = LAYERS.read() {
         if let Some((base, layers)) = l.as_ref() {
             if let Ok(rel) = path.strip_prefix(base) {
@@ -45,7 +45,7 @@ pub fn resolve(path: &Path) -> PathBuf {
 
 /// A nonblocking browser read. Resolve installed packs with the same URL mapping used by
 /// streaming and prefetch. An external base URL is already resolved.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
@@ -67,6 +67,12 @@ pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
     }
     let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
     Ok(js_sys::Uint8Array::new(&buf).to_vec())
+}
+
+/// WASM outside a browser (a pak's logic) reads files through its host.
+#[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
+pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
+    read(Path::new(&url)).map_err(|e| format!("{url}: {e}"))
 }
 
 /// The whole file.
@@ -132,7 +138,7 @@ pub struct Stream {
     total: Option<usize>,
     /// Bytes per second while arriving.
     rate: f64,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     data: Option<Vec<u8>>,
 }
 
@@ -172,7 +178,7 @@ impl Drop for Stream {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod imp {
     use super::Stream;
     use std::io;
@@ -212,7 +218,7 @@ mod imp {
     pub fn stream_close(_: &mut Stream) {}
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod imp {
     use super::Stream;
     use std::io;

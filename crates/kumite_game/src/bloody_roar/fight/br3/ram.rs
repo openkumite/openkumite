@@ -6,14 +6,19 @@
 
 use super::ram_map::{DATA_SECTIONS, LIT4, PAL_CRC32, PAL_DATA_POINTERS, PAL_DELTA, PAL_FLOAT_TAIL, PAL_STRING_BLOCK, RAM_SIZE};
 
+/// The pages [`Ram::take_touched`] counts in.
+pub const PAGE: usize = 4096;
+
 pub struct Ram {
     pub bytes: Vec<u8>,
+    /// a bit for each page written since the last [`Ram::take_touched`]
+    touched: [u64; RAM_SIZE / PAGE / 64],
     pub(super) europe: bool,
 }
 
 impl Default for Ram {
     fn default() -> Self {
-        Ram { bytes: vec![0; RAM_SIZE], europe: false }
+        Ram { bytes: vec![0; RAM_SIZE], touched: [0; RAM_SIZE / PAGE / 64], europe: false }
     }
 }
 
@@ -99,6 +104,26 @@ impl Ram {
         self.bytes.copy_within(PAL_FLOAT_TAIL, PAL_FLOAT_TAIL.start + 4);
     }
 
+    /// Mark the pages of the `n` bytes at `i` written.
+    #[inline]
+    fn touch(&mut self, i: usize, n: usize) {
+        for p in i / PAGE..=(i + n.max(1) - 1) / PAGE {
+            self.touched[p / 64] |= 1 << (p % 64);
+        }
+    }
+    /// The pages written since the last call (not those written through `bytes`): what a rollback save has to copy.
+    pub fn take_touched(&mut self) -> Vec<usize> {
+        let mut pages = Vec::new();
+        for (k, w) in self.touched.iter_mut().enumerate() {
+            let mut bits = std::mem::take(w);
+            while bits != 0 {
+                pages.push(k * 64 + bits.trailing_zeros() as usize);
+                bits &= bits - 1;
+            }
+        }
+        pages
+    }
+
     #[inline]
     pub fn r8(&self, a: u32) -> u8 {
         self.bytes[at(a)]
@@ -125,18 +150,21 @@ impl Ram {
     pub fn w8(&mut self, a: u32, v: u8) {
         watch(a, v as u32);
         self.bytes[at(a)] = v;
+        self.touch(at(a), 1);
     }
     #[inline]
     pub fn w16(&mut self, a: u32, v: u16) {
         watch(a, v as u32);
         let i = at(a);
         self.bytes[i..i + 2].copy_from_slice(&v.to_le_bytes());
+        self.touch(i, 2);
     }
     #[inline]
     pub fn w32(&mut self, a: u32, v: u32) {
         let i = at(a);
         watch(a, v);
         self.bytes[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        self.touch(i, 4);
     }
     #[inline]
     pub fn wi32(&mut self, a: u32, v: i32) {
@@ -200,11 +228,13 @@ impl Ram {
         let i = at(a);
         let n = data.len().min(RAM_SIZE - i);
         self.bytes[i..i + n].copy_from_slice(&data[..n]);
+        self.touch(i, n);
     }
     pub fn fill(&mut self, a: u32, v: u8, n: usize) {
         let i = at(a);
         let n = n.min(RAM_SIZE - i);
         self.bytes[i..i + n].fill(v);
+        self.touch(i, n);
     }
     /// The NUL-terminated string at `a` (at most 255 bytes).
     pub fn cstr(&self, a: u32) -> String {
@@ -235,6 +265,17 @@ mod tests {
         assert_eq!(ram.r32(0x1f64a0), 0x14a694);
         assert_eq!(ram.r32(0x20cc18), 0);
         assert_eq!(ram.r32(0x20c36c), 456);
+    }
+
+    #[test]
+    fn writes_mark_every_page_they_reach() {
+        let mut ram = Ram::default();
+        ram.w8(0, 1);
+        ram.w32(PAGE as u32 * 3 - 2, 1); // across two pages
+        ram.fill(PAGE as u32 * 70, 1, PAGE * 2);
+        ram.write(PAGE as u32 * 100 + 5, &[1; 3]);
+        assert_eq!(ram.take_touched(), [0, 2, 3, 70, 71, 100]);
+        assert!(ram.take_touched().is_empty());
     }
 
     #[test]

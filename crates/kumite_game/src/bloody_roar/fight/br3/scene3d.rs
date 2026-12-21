@@ -755,9 +755,10 @@ fn slerp(a: [f32; 4], b: [f32; 4], t: f32, eps: f32) -> [f32; 4] {
         a = a.map(|x| -x);
     }
     let (ka, kb) = if 1.0 - d > eps {
-        let th = d.min(1.0).acos();
-        let s = th.sin();
-        (((1.0 - t) * th).sin() / s, (t * th).sin() / s)
+        // (libm: the platforms' own acos and sin differ in the last bit)
+        let th = libm::acosf(d.min(1.0));
+        let s = libm::sinf(th);
+        (libm::sinf((1.0 - t) * th) / s, libm::sinf(t * th) / s)
     } else {
         (1.0 - t, t)
     };
