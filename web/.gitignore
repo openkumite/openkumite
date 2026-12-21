@@ -1,0 +1,7 @@
+pkg/
+assets
+# web/compress.sh: the compressed copies
+*.gz
+*.br
+# Legacy local page from older builds
+convert.html

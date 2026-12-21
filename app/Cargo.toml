@@ -1,0 +1,185 @@
+[package]
+name = "openkumite"
+description = "OpenKumite, a 3D fighting game engine with built-in game data conversion"
+edition = "2024"
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# the game; main.rs starts it, Android loads it as a shared library (packaging/android/build.sh)
+[lib]
+doctest = false
+
+[features]
+default = ["br3-converter", "netplay-webrtc"]
+converter = ["dep:ok_br2_converter", "dep:ok_br1_converter", "dep:ok_q3_converter"]
+br3-converter = ["converter", "dep:ok_br3_converter"]
+netplay-webrtc = ["kumite_net/netplay-webrtc"]
+
+[dependencies]
+ok_soulcalibur2_converter.workspace = true
+ok_tobal2_converter.workspace = true
+kumite_catalog.workspace = true
+kumite_br_packs.workspace = true
+ok_vf4_converter.workspace = true
+kumite_fs.workspace = true
+kumite_net.workspace = true
+anyhow.workspace = true
+log.workspace = true
+glam.workspace = true
+winit.workspace = true
+kumite_render.workspace = true
+png.workspace = true
+kumite_assets.workspace = true
+kumite_sim.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+kumite_game.workspace = true
+kumite_audio.workspace = true
+image.workspace = true
+bytemuck.workspace = true
+ciborium.workspace = true
+pollster.workspace = true
+# (its own fonts for the debug panel and the Game data screen: no longer on by default)
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-wgpu = "0.38"
+web-time = "1"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+
+# (the room codes; on the web through the browser's crypto: the "js" feature below)
+getrandom = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+gilrs = "0.11"
+ok_br2_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br2_converter.git", tag = "v0.1.1", default-features = false, features = ["chd", "threads"], optional = true }
+ok_br1_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_br1_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
+ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
+ok_br3_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br3_converter.git", tag = "v0.1.1", default-features = false, features = ["runtime", "threads"], optional = true }
+ok_doa2_converter = { git = "https://github.com/openkumite/ok_doa2_converter", rev = "49a0222d7dc746271476db5540c9cccf0fbd2d6b" }
+env_logger.workspace = true
+egui-winit = "0.38"
+# replays to video (video.rs): AV1 (rav1e), Opus (pure Rust), MP4 (muxide). rav1e's assembly on ARM only: x86's
+# needs nasm to build
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+opus-rs = "0.1"
+muxide = { version = "0.5", default-features = false }
+# the game data converted in the game from the player's own copies (packs.rs, kumite_packs): Tekken 3, then the
+# Tekken 2 and Counter-Strike packs beside it. (The converters' serde_json takes preserve_order and float_roundtrip,
+# which the engine's shares: gamedata's numbers parse the same; 5120 of the glbs' 19 million differ in an f64's last
+# bit, none once made f32, as everything the engine takes from them is.)
+kumite_packs.workspace = true
+ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
+ok_tekken3_converter = { git = "https://github.com/openkumite/ok_tekken3_converter", branch = "main" }
+ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
+ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
+ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
+ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
+ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "2b482b1699627d45a1b68109a3c9683e38741816" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fs4 = "1"
+
+# desktops: gamepads (Android's come as key events: gamepad_android.rs), the file dialogs
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+# the system's file dialogs (replays exported and imported, videos saved); on Linux the desktop's portal, no GTK
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(windows)'.dependencies]
+# a window of its own, no console beside it; a terminal that started it gets its output (main.rs)
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+# (not Windows: MSVC's cl does not take rav1e's .S assembly, and the release's Windows ARM64 build failed on it)
+[target.'cfg(all(target_arch = "aarch64", not(any(target_os = "android", target_os = "windows"))))'.dependencies]
+rav1e = { version = "0.8", default-features = false, features = ["threading", "asm"] }
+
+# Android (packaging/android): the game in a NativeActivity, its log in logcat, its Java side (the pickers) through
+# JNI (the version android-activity has)
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+android_logger = "0.15"
+jni = "0.22"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ok_br2_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br2_converter.git", tag = "v0.1.1", default-features = false, features = ["chd"], optional = true }
+ok_br1_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_br1_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
+ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
+ok_br3_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br3_converter.git", tag = "v0.1.1", default-features = false, features = ["runtime"], optional = true }
+getrandom = { version = "0.2", features = ["js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CssStyleDeclaration", "DedicatedWorkerGlobalScope", "Document", "Element", "File", "FileList", "FileReaderSync", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions", "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemRemoveOptions", "FileSystemSyncAccessHandle", "FileSystemWritableFileStream", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlAnchorElement", "HtmlAudioElement", "HtmlBodyElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "HtmlMediaElement", "Location", "MediaQueryList", "MessageEvent", "Navigator", "Node", "Performance", "Response", "Screen", "Storage", "StorageEstimate", "StorageManager", "Url", "UserActivation", "Window", "Worker", "WritableStream", "console"] }
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+console_log = "1"
+
+# gamepad rumble on macOS (gilrs has none there): the GameController framework's haptics
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSError", "NSDate"] }
+objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "GCController", "GCDevice", "GCDeviceHaptics", "objc2-core-haptics"] }
+objc2-core-haptics = { version = "0.3", default-features = false, features = ["std", "CHHapticEngine", "CHHapticEvent", "CHHapticParameter", "CHHapticPattern", "CHHapticPatternPlayer"] }
+# replays to video on the Mac's hardware HEVC encoder (video_mac.rs)
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
+objc2-video-toolbox = { version = "0.3", default-features = false, features = ["std", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+kumite_net={ workspace=true,features=["test-support"] }
+ggrs="=0.13.0"
+kumite_assets = {workspace=true, features=["test-data"]}
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# (a peer on a bare websocket, in online.rs's tests: already in the tree under matchbox's)
+tungstenite = "0.30"
+cargo-husky = { version = "1.5.0", default-features = false, features = ["user-hooks"] }
+
+[build-dependencies]
+# the Windows .exe's icon (build.rs, openkumite.rc): only for a Windows target
+embed-resource = "3"
+
+[[example]]
+name = "br1test"
+path = "examples/bloody_roar/br1test.rs"
+
+[[example]]
+name = "br3demo"
+path = "examples/bloody_roar/br3demo.rs"
+
+[[example]]
+name = "br3vm"
+path = "examples/bloody_roar/br3vm.rs"
+
+[[example]]
+name = "cliptest"
+path = "examples/bloody_roar/cliptest.rs"
+
+[[example]]
+name = "fetest"
+path = "examples/bloody_roar/fetest.rs"
+
+[[example]]
+name = "fxvmtest"
+path = "examples/bloody_roar/fxvmtest.rs"
+
+[[example]]
+name = "mdectest"
+path = "examples/bloody_roar/mdectest.rs"
+
+[[example]]
+name = "nettest"
+path = "examples/bloody_roar/nettest.rs"
+
+[[example]]
+name = "replay"
+path = "examples/bloody_roar/replay.rs"
+
+[[example]]
+name = "sim"
+path = "examples/bloody_roar/sim.rs"
+
+[[example]]
+name = "sndtest"
+path = "examples/bloody_roar/sndtest.rs"

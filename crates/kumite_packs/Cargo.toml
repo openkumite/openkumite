@@ -1,0 +1,26 @@
+[package]
+name = "kumite_packs"
+description = "OpenKumite's game data packs: the Tekken 3 pack, the Tekken 2 and Counter-Strike packs installed beside it"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ok_soulcalibur2_converter.workspace = true
+ok_tobal2_converter.workspace = true
+kumite_catalog.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+# the converters (their repositories)
+ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
+ok_tekken3_converter = { git = "https://github.com/openkumite/ok_tekken3_converter", branch = "main" }
+ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
+ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
+ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
+ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
+ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "2b482b1699627d45a1b68109a3c9683e38741816" }
+ok_vf4_converter.workspace = true
+
+[lints]
+workspace = true
