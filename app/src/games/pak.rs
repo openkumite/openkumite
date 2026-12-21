@@ -2,7 +2,9 @@
 //! Nothing here knows which game it is.
 use super::native::{Host, Runtime};
 use crate::{debug::EguiLayer, menu::Key};
-use anyhow::{Context, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::Result;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, TextureHandle, TextureOptions};
 use kumite_net::{group, NetInput};
 use kumite_render::{Camera, Renderer};
@@ -20,6 +22,48 @@ pub(crate) type File = kumite_pak::Pak<Box<dyn Source>>;
 pub(crate) fn open(path: &std::path::Path) -> Result<File> {
     let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
     kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).with_context(|| path.display().to_string())
+}
+
+/// A pak the page keeps, by its blob: URL. It is read in parts: a large one never loads whole.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn open_blob(url: &str, size: u64) -> Result<File> {
+    let blob = Blob { url: url.to_owned(), size, at: 0 };
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>)
+}
+
+#[cfg(target_arch = "wasm32")]
+struct Blob {
+    url: String,
+    size: u64,
+    at: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::io::Read for Blob {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = (out.len() as u64).min(self.size.saturating_sub(self.at)) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        let data = kumite_fs::blob_part(&self.url, self.at, n)?;
+        out[..n].copy_from_slice(&data);
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::io::Seek for Blob {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::SeekFrom::*;
+        let to = match to {
+            Start(n) => Some(n),
+            End(d) => self.size.checked_add_signed(d),
+            Current(d) => self.at.checked_add_signed(d),
+        };
+        self.at = to.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
 }
 
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -377,7 +421,7 @@ impl Runtime for Play {
 
 /// `openkumite GAME.pak --shot OUT.png [--frames N] [--size WxH] [--pads BUTTONS,...]`: the picture after N ticks, a
 /// second of each of the buttons (`kumite_sdk::button`'s bits) for player 1.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     crate::save::set_read_only();
     let arg = |key: &str| args.windows(2).find(|a| a[0] == key).map(|a| a[1].as_str());

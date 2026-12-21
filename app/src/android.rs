@@ -201,6 +201,14 @@ impl Root {
                     }
                 }
             }
+            Now::Data(d) if d.pak.is_some() && !d.suspended => {
+                let Some(pak) = d.pak.take() else { return };
+                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer, gamepads: &mut d.screen.gamepads };
+                match Session::open(pak, Some(launcher)) {
+                    Ok(app) => self.now = Now::Game(app),
+                    Err(e) => d.set_message(format!("The game did not start: {e:#}")),
+                }
+            }
             Now::Data(d) if d.play && !d.suspended => {
                 d.play = false;
                 let data = self.files.join("assets");
@@ -300,6 +308,8 @@ struct Data {
     /// Start the game (the data converted, or the player back to it).
     play: bool,
     cross: Option<Vec<String>>,
+    /// Play this pak.
+    pak: Option<crate::games::pak::File>,
 }
 
 /// The copy as the activity tells it.
@@ -315,6 +325,7 @@ struct Import {
 const PICK_ZIP: i32 = 1;
 const PICK_DISC: i32 = 2;
 const PICK_GAME: i32 = 3;
+const PICK_PAK: i32 = 4;
 
 /// What Android can do on the Game data screen: folders picked (the system's picker), a .zip imported.
 const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop: false, import: Some("IMPORT A .ZIP") };
@@ -322,7 +333,7 @@ const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop
 impl Data {
     fn new(files: &Path, window: Option<Arc<Window>>, renderer: Option<Renderer>) -> Self {
         let egui = renderer.as_ref().map(|r| EguiLayer::new(r.device(), r.overlay_format(), window.as_deref()));
-        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, cross: None }
+        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, cross: None, pak: None }
     }
 
     fn set_message(&mut self, m: String) {
@@ -396,7 +407,7 @@ impl Data {
     fn copied(&mut self, files: &Path) {
         let part = self.picking.take();
         let copy = files.join("assets.part");
-        if crate::assetdir::conversion_in(&copy).is_ok() {
+        if part.is_none_or(|(_, picker)| picker != PICK_PAK) && crate::assetdir::conversion_in(&copy).is_ok() {
             match keep(files) {
                 Ok(()) => {
                     log::info!("a converted game copied and checked");
@@ -417,6 +428,10 @@ impl Data {
         if let Err(e) = std::fs::rename(&copy, &scratch) {
             let _ = std::fs::remove_dir_all(&copy);
             self.set_message(format!("{e}"));
+            return;
+        }
+        if picker == PICK_PAK {
+            self.jobs.paks.add(scratch.join("game.pak"), Some(scratch));
             return;
         }
         let input = if picker == PICK_ZIP { crate::dataui::zip_input(&scratch, part) } else { crate::dataui::input_in(&scratch, part).map(|input| (part, input)) };
@@ -473,6 +488,17 @@ impl Data {
                     };
                     self.picking = Some((fallback, PICK_ZIP));
                     Some(PICK_ZIP)
+                }
+                Some(Command::PickPak) => {
+                    self.picking = Some((Part::T3, PICK_PAK));
+                    Some(PICK_PAK)
+                }
+                Some(Command::PlayPak(id)) if !self.jobs.busy() => {
+                    match crate::games::pak::open(&crate::paks::path(&files.join("assets"), &id)) {
+                        Ok(pak) => self.pak = Some(pak),
+                        Err(e) => self.jobs.message = Some(format!("{e:#}")),
+                    }
+                    None
                 }
                 Some(Command::Cross) if !self.jobs.busy() => {
                     self.screen.open_cross(crate::crossover::menu(&files.join("assets")), &status);

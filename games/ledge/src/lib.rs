@@ -66,7 +66,7 @@ impl Ledge {
         if b.x.abs() > self.rules.half_width * 0.75 {
             return if b.x > 0. { button::LEFT } else { button::RIGHT };
         }
-        let dash = (a.x - b.x).abs() < 130. && self.tick % 40 == 0;
+        let dash = (a.x - b.x).abs() < 130. && self.tick.is_multiple_of(40);
         toward | if dash { button::ATTACKS[0] } else { 0 }
     }
 
@@ -159,7 +159,7 @@ impl Game for Ledge {
         self.human |= input.pads[1] != 0;
         let second = if self.human { input.pads[1] } else { self.computer() };
         self.step([input.pads[0], second]);
-        if self.tick % 300 == 0 {
+        if self.tick.is_multiple_of(300) {
             kumite_sdk::log(&format!("tick {} state {:08x}", self.tick, self.hash()));
         }
     }

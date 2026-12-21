@@ -40,8 +40,8 @@ public class OpenKumiteActivity extends NativeActivity {
     public volatile String importError;
 
     /** What pick() picks: a converted folder (manifest.json), a .zip, the folder of a disc image (its
-     *  files: DISC_FILES), the Half-Life folder (its levels and textures: .bsp, .wad). */
-    public static final int CONVERTED = 0, ZIP = 1, DISC = 2, GAME = 3;
+     *  files: DISC_FILES), the Half-Life folder (its levels and textures: .bsp, .wad), a game pak (kept as game.pak). */
+    public static final int CONVERTED = 0, ZIP = 1, DISC = 2, GAME = 3, PAK = 4;
     /** A disc image's files, in every format the converters read (ok_converter_common's disc module). */
     private static final String[] DISC_FILES = {".cue", ".bin", ".iso", ".chd", ".ccd", ".img", ".mds", ".mdf", ".ecm", ".pbp", ".wav",
         ".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst"};
@@ -79,7 +79,8 @@ public class OpenKumiteActivity extends NativeActivity {
     public void pick(final int what) {
         runOnUiThread(() -> {
             picking = what;
-            Intent i = what == ZIP ? new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+            // (no app has claimed .pak: any file, checked once it is copied)
+            Intent i = what == ZIP || what == PAK ? new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(what == ZIP ? "application/zip" : "*/*")
                 : new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             try {
                 startActivityForResult(i, PICK);
@@ -114,7 +115,7 @@ public class OpenKumiteActivity extends NativeActivity {
             File out = new File(getExternalFilesDir(null), "assets.part");
             try {
                 delete(out);
-                if (what == ZIP) unzip(uri, out); else copyTree(uri, out, what);
+                if (what == ZIP) unzip(uri, out); else if (what == PAK) copyFile(uri, new File(out, "game.pak")); else copyTree(uri, out, what);
                 importState = 2;
             } catch (Exception e) {
                 delete(out);
@@ -122,6 +123,22 @@ public class OpenKumiteActivity extends NativeActivity {
                 fail(m != null && (m.startsWith("That ") || m.startsWith("Not enough")) ? m : "The copy stopped: " + e + ". Try again.");
             }
         }, "import").start();
+    }
+
+    private void copyFile(Uri from, File to) throws IOException {
+        ContentResolver cr = getContentResolver();
+        try (Cursor c = cr.query(from, new String[] { OpenableColumns.SIZE }, null, null, null)) {
+            if (c != null && c.moveToFirst()) importTotal = c.getLong(0);
+        }
+        // (the copy, and the one the game keeps)
+        if (getExternalFilesDir(null).getUsableSpace() < 2 * importTotal) {
+            throw new IOException(String.format("Not enough space: adding this pak needs %.1f GB free.", 2 * importTotal / 1e9));
+        }
+        to.getParentFile().mkdirs();
+        try (InputStream in = cr.openInputStream(from)) {
+            if (in == null) throw new IOException("That file could not be read.");
+            copy(in, to, new byte[1 << 20], true);
+        }
     }
 
     private static boolean isDiscFile(String lower) {

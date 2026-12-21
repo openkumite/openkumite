@@ -97,6 +97,16 @@ impl Root {
                     }
                 }
             }
+            Now::Data(d) if d.pak.is_some() => {
+                let Some(pak) = d.pak.take() else { return };
+                #[cfg(target_arch = "wasm32")]
+                d.host.leave();
+                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer, gamepads: &mut d.screen.gamepads };
+                match Session::open(pak, Some(launcher)) {
+                    Ok(app) => self.now = Now::Game(app),
+                    Err(e) => d.message = Some(format!("The game did not start: {e:#}")),
+                }
+            }
             Now::Data(d) if d.play => {
                 d.play = false;
                 // (a browser's game data changed: the page starts again on it)
@@ -196,6 +206,8 @@ struct Data {
     /// Start the game.
     play: bool,
     cross: Option<Vec<String>>,
+    /// Play this pak.
+    pak: Option<crate::games::pak::File>,
     /// The window closed during a job: it is cancelled, the program ends when it has stopped.
     quit_after: bool,
 }
@@ -233,6 +245,7 @@ impl Data {
             message: None,
             play: false,
             cross: None,
+            pak: None,
             quit_after: false,
         }
     }
@@ -381,6 +394,22 @@ impl Data {
                         self.host.convert(part, path, None);
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Command::PickPak) => {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Game pak (.pak)", &["pak", "PAK"]).pick_file() {
+                        self.host.paks.add(path, None);
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Command::PlayPak(id)) if !self.host.busy() => match crate::games::pak::open(&crate::paks::path(&self.root, &id)) {
+                    Ok(pak) => self.pak = Some(pak),
+                    Err(e) => self.host.message = Some(format!("{e:#}")),
+                },
+                #[cfg(target_arch = "wasm32")]
+                Some(Command::PlayPak(id)) if !self.host.busy() => match self.host.open_pak(&id) {
+                    Ok(pak) => self.pak = Some(pak),
+                    Err(e) => self.message = Some(format!("{e:#}")),
+                },
                 #[cfg(not(target_arch = "wasm32"))]
                 Some(Command::Drop(part, paths)) => match dropped(part, &paths) {
                     Ok(path) => self.host.convert(part, path, None),

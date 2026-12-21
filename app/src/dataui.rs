@@ -23,6 +23,7 @@ pub struct Running {
 
 /// The game data's state and its job.
 pub struct Jobs {
+    pub paks: crate::paks::Paks,
     pub root: PathBuf,
     pub state: State,
     /// Each part's size on disk (`Part::ALL`'s order).
@@ -93,7 +94,17 @@ impl Jobs {
     /// installed at once, Tekken Tag Tournament's extras too (made on the games' data as it was before: web/index.html's
     /// refresh alike).
     pub fn new(root: &Path) -> Self {
-        let mut j = Self { root: root.to_path_buf(), state: State::default(), sizes: [0; Part::ALL.len()], running: None, outcome: None, pending: None, message: None, skip: Default::default() };
+        let mut j = Self {
+            root: root.to_path_buf(),
+            state: State::default(),
+            sizes: [0; Part::ALL.len()],
+            running: None,
+            outcome: None,
+            pending: None,
+            message: None,
+            skip: Default::default(),
+            paks: crate::paks::Paks::new(root),
+        };
         j.refresh();
         if j.state.inventory.needs_install() {
             j.start(Job::Install, None);
@@ -184,6 +195,9 @@ impl Jobs {
 
     /// A job finished: its outcome kept, the state again. True when one did.
     pub fn follow(&mut self) -> bool {
+        if let Some(failed) = self.paks.follow() {
+            self.message = failed.err().map(|e| format!("The pak was not added. {e:#}"));
+        }
         let Some(r) = self.running.as_mut() else { return false };
         if !r.thread.as_ref().is_some_and(|t| t.is_finished()) {
             return false;
@@ -269,6 +283,8 @@ impl Jobs {
             copy: None,
             dropped: false,
             hovering: false,
+            paks: self.paks.list.clone(),
+            adding_pak: self.paks.busy(),
             message: self.message.clone(),
             can,
         }
@@ -279,6 +295,8 @@ impl Jobs {
     pub fn command(&mut self, c: crate::gamedata::Command) -> Option<crate::gamedata::Command> {
         use crate::gamedata::Command as C;
         match c {
+            C::RemovePak(id) => self.message = self.paks.remove(&id),
+            C::Drop(_, paths) if paths.first().is_some_and(|p| crate::paks::is_pak(p)) => self.paks.add(paths[0].clone(), None),
             C::Remove(p) if !self.busy() => self.start(Job::Remove(p), None),
             C::Strip(p, what) if !self.busy() => self.start(Job::Strip(p, what), None),
             C::Skip(p, skip) => self.skip[Part::ALL.iter().position(|q| *q == p).unwrap_or(0)] = Some(skip),

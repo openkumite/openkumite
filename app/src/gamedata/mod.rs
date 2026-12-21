@@ -41,6 +41,15 @@ pub struct PartView {
     pub skip: Option<Vec<String>>,
 }
 
+/// A game pak as the launcher shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PakView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub size: u64,
+}
+
 /// A job running.
 #[derive(Clone, Debug)]
 pub struct JobView {
@@ -94,6 +103,10 @@ pub struct Status {
     /// Presentation details in `Part::ALL` order.
     pub parts: [PartView; Part::ALL.len()],
     pub inventory: Inventory,
+    /// The game paks kept here.
+    pub paks: Vec<PakView>,
+    /// A pak is being copied in.
+    pub adding_pak: bool,
     /// The selected standalone game.
     pub main: Part,
     /// Not known yet (the browser asks its worker).
@@ -141,6 +154,11 @@ impl Status {
 pub enum Command {
     Cross,
     PlayCross(Vec<String>),
+    /// Open the system's picker for a game pak.
+    PickPak,
+    /// By their ids.
+    PlayPak(String),
+    RemovePak(String),
     /// Open the system's picker for the part's image (or folder).
     Pick(Part),
     /// Files dropped for the part (paths natively; the browser's are in its page).
@@ -171,6 +189,9 @@ enum Page {
     Cross,
     Home,
     MainGame,
+    Paks,
+    /// A pak of the list, and whether its removal is asked.
+    Pak(usize, bool),
     Game(Part),
     /// The removal's question: of the part, or of its optional part (an index of [`optional`]).
     Remove(Part, Option<usize>),
@@ -181,6 +202,12 @@ enum Page {
 enum Act {
     UnlockCharacters,
     Cross(cross::Action),
+    Paks,
+    Pak(usize),
+    PickPak,
+    PlayPak(usize),
+    AskRemovePak(usize),
+    RemovePak(usize),
     Part(Part),
     Pick(Part),
     AskRemove(Part, Option<usize>),
@@ -314,6 +341,15 @@ pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
+/// A pak may be small.
+fn pak_size(bytes: u64) -> String {
+    if bytes < 100_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        gb(bytes)
+    }
+}
+
 /// The fonts: the game's look (Big Shoulders Display, OFL: app/fonts), egui's own after them for what they lack.
 pub fn install_fonts(ctx: &egui::Context) {
     let id = egui::Id::unique("ok_gamedata_fonts");
@@ -365,6 +401,8 @@ pub struct Screen {
     /// Files dragged over the window; dropped (natively).
     hovering: bool,
     drops: Vec<PathBuf>,
+    /// A pak was being added at the last frame.
+    adding_pak: bool,
     /// The rows' actions last frame (another set: the focus on the first), and whether the player's own move
     /// (`go`) set the focus for the new set already.
     acts: Vec<Act>,
@@ -421,6 +459,7 @@ impl Screen {
             started: Instant::now(),
             hovering: false,
             drops: Vec::new(),
+            adding_pak: false,
             acts: Vec::new(),
             went: false,
             nav: Vec::new(),
@@ -640,7 +679,7 @@ impl Screen {
             let page = match self.page {
                 Page::Game(p) | Page::Remove(p, _) => Some(p),
                 Page::MainGame => rows.get(self.focus).and_then(|r| if let Act::ChooseMain(p) = r.act { Some(p) } else { None }),
-                Page::Cross => None,
+                Page::Cross | Page::Paks | Page::Pak(..) => None,
                 Page::Home => rows.get(self.focus).and_then(|r| if let Act::Part(p) = r.act { Some(p) } else { None }),
             };
             // (a disc image's: not the arcade ROM set's part)
@@ -659,6 +698,12 @@ impl Screen {
 
     /// The job's pages come and go by themselves; the log closes with them.
     fn follow(&mut self, status: &Status) {
+        // a pak dropped in, or picked: its page tells how it goes (dropped files: a small one is in before the next frame)
+        let dropped = status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak")));
+        if dropped || (status.adding_pak && !self.adding_pak) {
+            self.go(Page::Paks, None, status);
+        }
+        self.adding_pak = status.adding_pak;
         match &status.job {
             Some(j) => {
                 let fresh = self.progress.as_ref().is_none_or(|(k, _, _)| *k != j.kind);
@@ -726,6 +771,7 @@ impl Screen {
                         Page::Home => {}
                         Page::Cross => self.back_cross(status),
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
+                        Page::Paks | Page::Pak(..) => self.back_pak(status),
                         Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
                         Page::Remove(p, _) => self.go(Page::Game(p), None, status),
                     }
@@ -748,8 +794,27 @@ impl Screen {
         }
     }
 
+    /// One page up from the paks'.
+    fn back_pak(&mut self, status: &Status) {
+        match self.page {
+            Page::Pak(i, true) => self.go(Page::Pak(i, false), Some(Act::AskRemovePak(i)), status),
+            Page::Pak(i, false) => self.go(Page::Paks, Some(Act::Pak(i)), status),
+            _ => self.go(Page::Home, Some(Act::Paks), status),
+        }
+    }
+
     fn act(&mut self, a: Act, status: &Status) {
+        let pak = |i: usize| status.paks.get(i).map(|p| p.id.clone());
         match a {
+            Act::Paks => self.go(Page::Paks, None, status),
+            Act::Pak(i) => self.go(Page::Pak(i, false), None, status),
+            Act::PickPak => self.commands.push(Command::PickPak),
+            Act::PlayPak(i) => self.commands.extend(pak(i).map(Command::PlayPak)),
+            Act::AskRemovePak(i) => self.go(Page::Pak(i, true), Some(Act::Back), status),
+            Act::RemovePak(i) => {
+                self.commands.extend(pak(i).map(Command::RemovePak));
+                self.go(Page::Paks, None, status);
+            }
             Act::Part(p) => self.go(Page::Game(p), None, status),
             Act::Pick(p) => self.commands.push(Command::Pick(p)),
             Act::AskRemove(p, k) => self.go(Page::Remove(p, k), Some(Act::Back), status),
@@ -766,6 +831,7 @@ impl Screen {
                 Page::Home => {}
                 Page::Cross => self.back_cross(status),
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
+                Page::Paks | Page::Pak(..) => self.back_pak(status),
             },
             Act::Cross(action) => self.select_cross(action, status),
             Act::UnlockCharacters => crate::save::toggle_characters(),
@@ -887,6 +953,7 @@ impl Screen {
                         Row { text: part_title(p), on: !status.loading, act: Act::Part(p), right: Some(right) }
                     })
                     .collect();
+                v.push(Row { right: (!status.paks.is_empty()).then(|| (status.paks.len().to_string(), GREEN)), ..row("GAME PAKS", !busy && !picking && !status.loading, Act::Paks) });
                 // Selection is available before converting any game.
                 v.push(row(&format!("MAIN GAME: {}", part_title(status.main)), !busy && !status.loading, Act::MainGame));
                 if let Some(label) = status.can.import {
@@ -902,6 +969,16 @@ impl Screen {
                 v
             }
             Page::Cross => self.cross.rows(),
+            Page::Paks => {
+                let free = !busy && !picking;
+                let of = |(i, p): (usize, &PakView)| Row { text: p.name.to_uppercase(), on: free, act: Act::Pak(i), right: Some((pak_size(p.size), GREEN)) };
+                let mut v: Vec<Row> = status.paks.iter().enumerate().map(of).collect();
+                v.push(row("ADD A GAME PAK", free, Act::PickPak));
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
+            Page::Pak(i, true) => vec![row("REMOVE", !busy, Act::RemovePak(i)), row("KEEP IT", true, Act::Back)],
+            Page::Pak(i, false) => vec![row("PLAY", !busy, Act::PlayPak(i)), row("REMOVE", !busy, Act::AskRemovePak(i)), row("BACK", true, Act::Back)],
             Page::MainGame => {
                 let mut rows: Vec<_> = Game::ALL
                     .into_iter()
@@ -991,6 +1068,9 @@ impl Screen {
                 Page::Home => "GAME DATA".into(),
                 Page::Cross => "CROSS-FIGHT".into(),
                 Page::MainGame => "SELECT GAME".into(),
+                Page::Paks => "GAME PAKS".into(),
+                Page::Pak(_, true) => "REMOVE?".into(),
+                Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
                 Page::Game(p) => part_title(p),
                 Page::Remove(..) => "REMOVE?".into(),
             }
@@ -1080,7 +1160,10 @@ impl Screen {
         } else {
             match self.page {
                 Page::Home => {
-                    say(&painter, &mut y, "OpenKumite plays the games you own. It converts them once, here on this device, and keeps the result. Nothing is uploaded.", small, GREY);
+                    // (a message needs its room: the list is long)
+                    if status.message.is_none() {
+                        say(&painter, &mut y, "OpenKumite plays the games you own. It converts them once, here on this device, and keeps the result. Nothing is uploaded.", small, GREY);
+                    }
                     if status.loading {
                         say(&painter, &mut y, "Looking at the game data…", small, WHITE);
                     } else if let Some(hint) = status.launch_hint() {
@@ -1091,6 +1174,16 @@ impl Screen {
                     say(&painter, &mut y, self.cross.prompt(), small, GREY);
                     if let Some(input) = self.cross.input() {
                         say(&painter, &mut y, &input, small, GOLD);
+                    }
+                }
+                Page::Paks => {
+                    let text = if status.adding_pak { "Adding the pak…" } else { "A game pak is one file with a whole game in it." };
+                    say(&painter, &mut y, text, small, GREY);
+                }
+                Page::Pak(i, asked) => {
+                    if let Some(p) = status.paks.get(i) {
+                        let text = if asked { format!("{} is removed from this device. Its saves stay.", p.name) } else { format!("Version {}, {}.", p.version, pak_size(p.size)) };
+                        say(&painter, &mut y, &text, small, GREY);
                     }
                 }
                 Page::MainGame => {
@@ -1482,6 +1575,43 @@ mod tests {
 
     /// An optional part: skipped for the next conversion; on a converted pack, removed after the question; one its
     /// pack left out, added back by the next conversion.
+    #[test]
+    fn a_pak_is_chosen_played_and_removed_after_a_question() {
+        let mut st = status();
+        let pak = |id: &str| PakView { id: id.into(), name: id.into(), ..Default::default() };
+        st.paks = vec![pak("one"), pak("two")];
+        let mut s = Screen::new();
+        s.act(Act::Paks, &st);
+        assert_eq!(s.rows(&st).len(), 4);
+        let go = |s: &mut Screen, navs: &[Nav]| {
+            navs.iter()
+                .flat_map(|n| {
+                    s.nav.push(*n);
+                    run(s, &st)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(go(&mut s, &[Nav::Down, Nav::Go]).is_empty());
+        assert_eq!(s.page, Page::Pak(1, false));
+        assert_eq!(go(&mut s, &[Nav::Go]), [Command::PlayPak("two".into())]);
+        // (the question starts on KEEP IT)
+        assert!(go(&mut s, &[Nav::Down, Nav::Go, Nav::Go]).is_empty());
+        assert_eq!(s.page, Page::Pak(1, false));
+        assert_eq!(go(&mut s, &[Nav::Go, Nav::Up, Nav::Go]), [Command::RemovePak("two".into())]);
+        assert_eq!(go(&mut s, &[Nav::Down, Nav::Down, Nav::Go]), [Command::PickPak]);
+        go(&mut s, &[Nav::Back]);
+        assert_eq!(s.page, Page::Home);
+        // one dropped on any page shows the paks, once
+        s.drops.push("/x/new.PAK".into());
+        assert!(matches!(&run(&mut s, &st)[..], [Command::Drop(..)]));
+        assert_eq!(s.page, Page::Paks);
+        s.act(Act::Back, &st);
+        run(&mut s, &st);
+        // a pak gone meanwhile plays nothing
+        s.act(Act::PlayPak(9), &st);
+        assert!(run(&mut s, &st).is_empty());
+    }
+
     #[test]
     fn an_optional_part_is_skipped_or_removed() {
         let mut s = Screen::new();

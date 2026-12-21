@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use imp::{packed_size, src};
+pub use imp::{blob_part, packed_size, src};
 
 /// The base folder and the layers over it (first wins).
 static LAYERS: std::sync::RwLock<Option<(PathBuf, Vec<PathBuf>)>> = std::sync::RwLock::new(None);
@@ -290,6 +290,21 @@ mod imp {
             200 => Ok(x),
             s => Err(io::Error::new(io::ErrorKind::NotFound, format!("{}: HTTP {s}", url(path)))),
         }
+    }
+
+    /// `len` bytes of a blob: URL from `from`, waited for.
+    pub fn blob_part(url: &str, from: u64, len: usize) -> io::Result<Vec<u8>> {
+        let err = |e: JsValue| io::Error::other(format!("{url}: {e:?}"));
+        let x = XmlHttpRequest::new().map_err(err)?;
+        x.open_with_async("GET", url, false).map_err(err)?;
+        x.override_mime_type("text/plain; charset=x-user-defined").map_err(err)?;
+        x.set_request_header("Range", &format!("bytes={from}-{}", from + len as u64 - 1)).map_err(err)?;
+        x.send().map_err(err)?;
+        let data: Vec<u8> = x.response_text().ok().flatten().unwrap_or_default().encode_utf16().map(|c| c as u8).collect();
+        if x.status().map_err(err)? != 206 || data.len() != len {
+            return Err(io::Error::other("the browser did not read a part of the file"));
+        }
+        Ok(data)
     }
 
     fn not_found(path: &Path) -> io::Error {

@@ -4,7 +4,8 @@
 //! changed starts the page again (it loads the game data the browser keeps as it starts).
 
 use super::progress::Kind;
-use super::{Abilities, Command, JobView, Outcome, PartView, Pending, Status};
+use super::{Abilities, Command, JobView, Outcome, PakView, PartView, Pending, Status};
+use crate::games::pak::open_blob;
 use kumite_catalog::{Game, Inventory, PackState, Part};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
@@ -15,6 +16,8 @@ const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop
 pub struct WebHost {
     last: Value,
     inventory: Inventory,
+    /// The paks the page keeps, each opened once for its manifest: with its URL.
+    paks: Vec<(PakView, String)>,
 }
 
 fn bridge() -> Option<js_sys::Object> {
@@ -64,7 +67,7 @@ impl Default for WebHost {
 impl WebHost {
     pub fn new() -> Self {
         call("active", &[JsValue::TRUE]);
-        Self { last: Value::Null, inventory: Inventory::default() }
+        Self { last: Value::Null, inventory: Inventory::default(), paks: Vec::new() }
     }
 
     /// The page's state, as the screen shows it.
@@ -77,6 +80,25 @@ impl WebHost {
         let v = &self.last;
         if v.is_null() {
             return Status { loading: true, can: CAN, ..Default::default() };
+        }
+        // a pak just copied in: kept under its id once it opens
+        if let (Some(url), Some(size)) = (v["newPak"]["url"].as_str(), v["newPak"]["size"].as_u64()) {
+            match open_blob(url, size) {
+                Ok(p) => call("keepPak", &[p.manifest().id.as_str().into()]),
+                Err(e) => call("refusePak", &[format!("The pak was not added. {e:#}").into()]),
+            };
+        }
+        let kept = v["paks"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if kept.len() != self.paks.len() || kept.iter().zip(&self.paks).any(|(k, p)| k["url"] != p.1.as_str()) {
+            self.paks = kept
+                .iter()
+                .map(|k| {
+                    let (id, url, size) = (k["id"].as_str().unwrap_or_default(), k["url"].as_str().unwrap_or_default(), k["size"].as_u64().unwrap_or(0));
+                    let m = open_blob(url, size).map(|p| p.manifest().clone());
+                    let (name, version) = m.map_or_else(|e| (id.to_owned(), format!("{e:#}")), |m| (m.name, m.version));
+                    (PakView { id: id.into(), name, version, size }, url.to_owned())
+                })
+                .collect();
         }
         self.inventory.installed = v["installed"].as_bool().unwrap_or(false);
         self.inventory.ttt_installed = v["ttt_installed"].as_bool().unwrap_or(false);
@@ -139,9 +161,16 @@ impl WebHost {
             copy: None,
             dropped: v["dropped"].as_bool().unwrap_or(false),
             hovering: v["hovering"].as_bool().unwrap_or(false),
+            paks: self.paks.iter().map(|p| p.0.clone()).collect(),
+            adding_pak: v["addingPak"].as_bool().unwrap_or(false),
             message: v["message"].as_str().map(str::to_string),
             can: CAN,
         }
+    }
+
+    pub fn open_pak(&self, id: &str) -> anyhow::Result<crate::games::pak::File> {
+        let (view, url) = self.paks.iter().find(|p| p.0.id == id).ok_or_else(|| anyhow::anyhow!("That pak is gone"))?;
+        open_blob(url, view.size)
     }
 
     pub fn busy(&self) -> bool {
@@ -184,6 +213,8 @@ impl WebHost {
                     Self::reload();
                 }
             }
+            Command::PickPak => drop(call("pickPak", &[])),
+            Command::RemovePak(id) => drop(call("removePak", &[id.as_str().into()])),
             other => return Some(other),
         }
         None

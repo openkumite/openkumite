@@ -73,6 +73,8 @@ mod online;
 mod onlinemenu;
 #[cfg(not(target_arch = "wasm32"))]
 mod packs;
+#[cfg(not(target_arch = "wasm32"))]
+mod paks;
 mod practice;
 mod records;
 mod replay;

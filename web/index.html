@@ -900,6 +900,7 @@
     }
     // Import a converted folder directly. Send disc images, archives and Half-Life folders to Game data
     // for the game under the pointer or the selected game.
+    if (all.length === 1 && /\.pak$/i.test(all[0][0])) { okData.addPak(all[0][1]); if (!onScreen()) okData.open = true; return; }
     if (converted(all)) return store(all, persisted);
     okData.dropped = all;
     if (!onScreen()) okData.open = true;
@@ -980,12 +981,15 @@
       }
     }
   }
+  const pakDir = async () => (await root()).getDirectoryHandle('paks', { create: true });
   const okData = window.okData = {
     loading: true, state: null, sizes: { t3: 0, t2: 0, cs: 0, t3arcade: 0, ttt: 0, t4: 0, vf4: 0, doa2: 0, br1: 0, br2: 0, br3: 0, tobal2: 0, sc2: 0 },
     job: null, outcome: null, pending: null, picking: null, message: null,
     dropped: null, hovering: false, changed: false, open: false, worker: null,
     // what each part's next conversion leaves out, as the player chose it (none: what its pack left out)
     skips: {},
+    // the game paks kept (OPFS paks/ID.pak): [{id, size, url}], and one just copied in, not yet named
+    paks: [], newPak: null, addingPak: false,
     snapshot() {
       const s = this.state;
       const main = mainGame(s);
@@ -996,17 +1000,69 @@
         loading: this.loading, parts, playable: !!s?.playable?.[main], main, job, outcome: this.outcome,
         installed: !!s?.installed, ttt_installed: !!s?.ttt_installed,
         pending: this.pending && { part: this.pending.part, image: this.pending.image, needed: this.pending.needed, free: this.pending.free },
+        paks: this.paks, newPak: this.newPak, addingPak: this.addingPak,
         picking: this.picking, dropped: !!this.dropped, hovering: this.hovering, message: this.message, changed: this.changed || mountedGame !== main,
       });
     },
     // the page as the screen needs it (the canvas over the window, no pad, no hints), or as the game does
     active(on) { document.body.classList.toggle('data', !!on); },
     takeOpen() { const o = this.open; this.open = false; return o; },
+    async listPaks() {
+      const old = this.paks, paks = [];
+      for await (const [name, h] of (await pakDir()).entries()) {
+        if (!name.endsWith('.pak')) continue;
+        const file = await h.getFile();
+        paks.push({ id: name.slice(0, -4), size: file.size, url: URL.createObjectURL(file) });
+      }
+      this.paks = paks.sort((a, b) => a.id.localeCompare(b.id));
+      for (const p of old) URL.revokeObjectURL(p.url);
+    },
+    pickPak() { this.message = null; ask(); const input = $('pick-pak'); input.value = ''; input.click(); },
+    // copied in under a name of its own; the engine opens it, then keeps or refuses it
+    async addPak(file) {
+      if (this.addingPak) return;
+      this.addingPak = true;
+      try {
+        await ask();
+        const { quota = 0, usage = 0 } = await navigator.storage.estimate().catch(() => ({}));
+        const need = file.size * ('move' in FileSystemFileHandle.prototype ? 1 : 2);
+        if (quota && quota - usage < need) throw new Error(`it needs ${gb(need)} GB and this browser has ${gb(quota - usage)} GB free for this site`);
+        const h = await (await pakDir()).getFileHandle('new.part', { create: true });
+        await file.stream().pipeTo(await h.createWritable());
+        const kept = await h.getFile();
+        this.newPak = { url: URL.createObjectURL(kept), size: kept.size };
+      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+    },
+    async keepPak(id) {
+      const url = this.newPak?.url;
+      this.newPak = null;
+      try {
+        const dir = await pakDir();
+        const part = await dir.getFileHandle('new.part');
+        // (moved where the browser can: a copy takes its space twice)
+        if (part.move) await part.move(`${id}.pak`);
+        else await (await part.getFile()).stream().pipeTo(await (await dir.getFileHandle(`${id}.pak`, { create: true })).createWritable());
+        await this.listPaks();
+        await this.refusePak(null);
+      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+      if (url) URL.revokeObjectURL(url);
+    },
+    async refusePak(message) {
+      this.newPak = null;
+      this.message = message;
+      await pakDir().then((d) => d.removeEntry('new.part')).catch(() => {});
+      this.addingPak = false;
+    },
+    async removePak(id) {
+      try { await (await pakDir()).removeEntry(`${id}.pak`); } catch (e) { this.message = `The pak could not be removed: ${e.message}.`; }
+      await this.listPaks();
+    },
     async refresh() {
       this.loading = true;
       if (!storable) { this.loading = false; this.message = 'This browser can’t keep game data here (a private window?). Open the page in a normal window.'; return; }
       const r = await job({ job: 'state' }, () => {}).catch((e) => ({ error: e.message }));
       this.state = r.done ?? null;
+      await this.listPaks().catch((e) => console.warn('paks', e));
       await mountMatchPacks(this.state);
       if (r.error) this.message = "Cannot inspect game data. " + r.error;
       await Promise.all(PARTS.map(async (p) => {
@@ -1128,6 +1184,11 @@
     if (part === 'cs') input.webkitdirectory = true; else if (part !== 't3arcade') input.accept = DISC_FILES.join(',');
     input.onchange = () => okData.picked(part, [...input.files].map((f) => [f.webkitRelativePath || f.name, f]));
     input.oncancel = () => { okData.picking = null; };
+    document.body.append(input);
+  }
+  {
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.pak', hidden: true, id: 'pick-pak' });
+    input.onchange = () => { if (input.files[0]) okData.addPak(input.files[0]); };
     document.body.append(input);
   }
   $('data-btn').onclick = () => { okData.open = true; };
