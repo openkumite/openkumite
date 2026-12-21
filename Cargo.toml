@@ -13,8 +13,11 @@ members = [
     "crates/kumite_packs",
     "crates/kumite_pak",
     "crates/kumite_render",
+    "crates/kumite_sdk",
     "crates/kumite_sim",
+    "crates/kumite_vm",
     "crates/serve",
+    "games/ledge",
 ]
 exclude = ["fuzz"]
 
@@ -38,6 +41,9 @@ kumite_game = { path = "crates/kumite_game" }
 kumite_render = { path = "crates/kumite_render" }
 kumite_fs = { path = "crates/kumite_fs" }
 kumite_net = { path = "crates/kumite_net" }
+kumite_pak = { path = "crates/kumite_pak" }
+kumite_sdk = { path = "crates/kumite_sdk" }
+kumite_vm = { path = "crates/kumite_vm" }
 kumite_packs = { path = "crates/kumite_packs" }
 ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
 ok_soulcalibur2_converter = { git = "https://github.com/openkumite/ok_soulcalibur2_converter", rev = "ab727fe883df82b34cdee41993fe4f6596ed9552", default-features = false }
