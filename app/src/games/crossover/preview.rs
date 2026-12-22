@@ -3,7 +3,7 @@
 use super::*;
 
 enum Stage {
-    Soul(Box<sc2::view::Preview>),
+    Soul(Box<sc2::view::Preview<Renderer>>),
     Tekken(Box<Scene>),
     Virtua(Box<vf4front::Arena>),
     Doa(Box<cage::Arena>),
@@ -98,9 +98,7 @@ impl Preview {
         let ticks = (p.elapsed * 60.) as u64;
         let (sky, statics) = match &mut scene.stage {
             Stage::Soul(s) => {
-                cam.gamma = true;
-                cam.clip = Some((0.1, 10000.));
-                s.lighting(&mut cam, ticks as usize);
+                soul_light(&mut cam, s, ticks as usize);
                 (vec![], s.meshes())
             }
             Stage::Tekken(s) => {

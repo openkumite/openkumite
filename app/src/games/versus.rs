@@ -116,14 +116,20 @@ impl<G: Rollback> Network<G> {
             State::Waiting { .. } => 0,
         }
     }
-    pub fn step_recorded(&mut self, game: &mut G, pads: [Pad; 2], mut record: impl FnMut(i32, [Pad; 2])) -> Result<bool> {
+    /// What this tick asks for: nothing while the other player is waited for.
+    fn requests(&mut self, pads: [Pad; 2]) -> Result<driver::Requests<Rc<G::State>>> {
         self.connect()?;
-        let State::Playing(session) = &mut self.state else { return Ok(false) };
+        let State::Playing(session) = &mut self.state else { return Ok(Vec::new()) };
         let local = session.local[0];
         let requests = session.tick(if self.peer { &pads[local..=local] } else { &pads });
         let status = &session.status;
         ensure!(session.gone.is_none(), "peer disconnected, {status}");
         ensure!(!status.starts_with("DESYNC") && !status.starts_with("SYNC TEST FAILED"), "{status}. Check game versions, fighter packs, lineup, stage and rules");
+        Ok(requests)
+    }
+    pub fn step_recorded(&mut self, game: &mut G, pads: [Pad; 2], mut record: impl FnMut(i32, [Pad; 2])) -> Result<bool> {
+        let requests = self.requests(pads)?;
+        let State::Playing(session) = &mut self.state else { return Ok(false) };
         let seed = self.seed;
         let (n, fresh) = driver::apply_indexed(
             session,
@@ -148,15 +154,170 @@ impl<G: Rollback> Network<G> {
         let State::Playing(session) = &self.state else { return serde_json::json!({"status":"waiting"}) };
         serde_json::json!({"frame":session.frame(),"checksum":format!("{:016x}",game.checksum(self.seed)),"resimulated":self.rewinds,"status":session.status})
     }
+    fn status(&self) -> &str {
+        match &self.state {
+            State::Waiting { status, .. } => status,
+            State::Playing(session) => &session.status,
+        }
+    }
     pub fn draw(&self, ctx: &egui::Context) {
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("versus_net")));
         let at = ctx.content_rect().center_bottom() - egui::vec2(0., 6.);
-        let status = match &self.state {
-            State::Waiting { status, .. } => status,
-            State::Playing(session) => &session.status,
-        };
+        let status = self.status();
         let font = egui::FontId::proportional(15.);
         p.text(at + egui::vec2(1., 1.), egui::Align2::CENTER_BOTTOM, status, font.clone(), egui::Color32::BLACK);
         p.text(at, egui::Align2::CENTER_BOTTOM, status, font, egui::Color32::WHITE);
+    }
+}
+
+/// A pak's match: the game keeps its states itself ([`kumite_sdk::versus`]).
+struct Outside;
+impl Rollback for Outside {
+    type State = ();
+    fn checkpoint(&self) {}
+    fn rewind(&mut self, (): &()) {}
+    fn checksum(&self, _: u64) -> u64 {
+        0
+    }
+    fn step_pads(&mut self, _: [Pad; 2]) {}
+}
+
+enum With {
+    Net(Network<Outside>),
+    /// A match that is only recorded.
+    #[cfg(not(target_arch = "wasm32"))]
+    Here,
+    #[cfg(not(target_arch = "wasm32"))]
+    Watch(kumite_net::recording::Reader),
+}
+
+pub(super) struct PakMatch {
+    link: With,
+    /// Mixed into each state's hash: other rules or another line-up on the other side show at once.
+    seed: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    record: Option<kumite_net::recording::Sender>,
+    asked: std::collections::VecDeque<driver::Request<Rc<()>>>,
+    saving: Option<(driver::Cell<Rc<()>>, i32)>,
+    /// A match without a network: this tick's pads.
+    pads: Option<[Pad; 2]>,
+    fresh: bool,
+}
+
+impl PakMatch {
+    /// None: the command line asks for no match of two. `seed`: the game, its version and what the players chose.
+    pub fn open(args: &[String], id: &str, seed: u64) -> Result<Option<Self>> {
+        let net = Network::<Outside>::open(args, &format!("pak-{id}"), || Ok(seed))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (record, watch) = {
+            use kumite_net::recording::{Reader, Sender};
+            let get = |key: &str| -> Result<Option<&str>> {
+                let Some(i) = args.iter().position(|k| k == key) else { return Ok(None) };
+                Ok(Some(args.get(i + 1).filter(|v| !v.starts_with("--")).context("missing replay path or spectator address")?))
+            };
+            let (save, serve, play, watch) = (get("--save-replay")?, get("--spectator-bind")?, get("--play-replay")?, get("--spectate")?);
+            let mut header = *b"OKPAKR01\0\0\0\0\0\0\0\0";
+            header[8..].copy_from_slice(&seed.to_le_bytes());
+            if play.or(watch).is_some() {
+                ensure!(net.is_none() && save.or(serve).is_none() && !(play.is_some() && watch.is_some()), "a spectator cannot also participate or record");
+                (None, Some(Reader::open(header, play, watch)?))
+            } else {
+                (save.or(serve).is_some().then(|| Sender::open(header, save, serve)).transpose()?, None)
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let link = net.map(With::Net);
+        #[cfg(not(target_arch = "wasm32"))]
+        let link = net.map(With::Net).or_else(|| watch.map(With::Watch)).or_else(|| record.is_some().then_some(With::Here));
+        Ok(link.map(|link| Self {
+            link,
+            seed,
+            #[cfg(not(target_arch = "wasm32"))]
+            record,
+            asked: Default::default(),
+            saving: None,
+            pads: None,
+            fresh: false,
+        }))
+    }
+
+    pub fn kind(&self) -> kumite_sdk::versus::Kind {
+        use kumite_sdk::versus::Kind;
+        match &self.link {
+            With::Net(n) if n.peer => Kind::Apart { seat: n.local() as u8 },
+            _ => Kind::Here,
+        }
+    }
+
+    /// Another computer plays or sends it: it takes its time.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn apart(&self) -> bool {
+        match &self.link {
+            With::Net(n) => n.peer,
+            With::Here => false,
+            With::Watch(r) => !r.ended(),
+        }
+    }
+
+    pub fn status(&self) -> kumite_sdk::versus::Status {
+        let (text, pending, ended) = match &self.link {
+            With::Net(n) => (n.status().to_owned(), n.pending() as u32, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            With::Here => (String::new(), 0, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            With::Watch(r) => (String::new(), 0, r.ended()),
+        };
+        kumite_sdk::versus::Status { text, pending, ended }
+    }
+
+    pub fn next(&mut self, pads: Option<[Pad; 2]>, hash: Option<u64>) -> Result<kumite_sdk::versus::Step> {
+        use kumite_sdk::versus::Step;
+        if let Some((cell, frame)) = self.saving.take() {
+            cell.save(frame, Some(Rc::new(())), Some(u128::from(hash.context("The game kept no state")? ^ self.seed)));
+        }
+        if let Some(pads) = pads {
+            self.fresh = false;
+            match &mut self.link {
+                With::Net(n) => self.asked = n.requests(pads)?.into(),
+                #[cfg(not(target_arch = "wasm32"))]
+                With::Here => self.pads = Some(pads),
+                #[cfg(not(target_arch = "wasm32"))]
+                With::Watch(r) => self.pads = r.read_pads()?,
+            }
+        }
+        let step = |pads: [Pad; 2]| Step::Play(pads.map(|p| kumite_net::NetInput::of(p).0));
+        if let Some(pads) = self.pads.take() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(s) = &mut self.record {
+                s.write(s.frames(), pads);
+                s.publish(s.frames())?;
+            }
+            self.fresh = true;
+            return Ok(step(pads));
+        }
+        if let (Some(request), With::Net(Network { state: State::Playing(session), .. })) = (self.asked.pop_front(), &mut self.link) {
+            return Ok(match session.ask(request) {
+                driver::Asked::Save(cell, frame) => {
+                    self.saving = Some((cell, frame));
+                    Step::Save(frame)
+                }
+                driver::Asked::Load(frame) => Step::Load(frame),
+                driver::Asked::Play { pads, frame, fresh } => {
+                    self.fresh = fresh;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(s) = &mut self.record {
+                        s.write(frame as usize, pads);
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = frame;
+                    step(pads)
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (true, Some(s), With::Net(n)) = (self.fresh, &mut self.record, &self.link) {
+            s.publish(n.committed() as usize)?;
+        }
+        Ok(Step::Done { fresh: self.fresh })
     }
 }

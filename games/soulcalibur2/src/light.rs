@@ -2,6 +2,7 @@
 //! response are estimates. The colours and orientations come from the pack.
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use kumite_game::soulcalibur2::stage_direction;
+use kumite_sdk::scene::{Light, Scene};
 use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, Default)]
@@ -103,17 +104,12 @@ impl Lighting {
         (key.xz() / key.y.max(0.5)).clamp_length_max(0.94)
     }
 
-    pub fn stage_light(&self) -> kumite_render::StageLight {
+    /// Set the scene's ambient light and its lamps.
+    pub fn shine(&self, scene: &mut Scene) {
         let [key, fill, back] = self.lights;
-        kumite_render::StageLight {
-            ambient: Vec3::splat(0.31) + self.ambient * 0.72,
-            key: key.colour * 1.05,
-            toward: key.direction,
-            material: Vec3::ONE,
-            fill: Vec3::ZERO,
-            pulse: None,
-            more: Some([(fill.colour, fill.direction), (back.colour, back.direction)]),
-        }
+        scene.ambient = (Vec3::splat(0.31) + self.ambient * 0.72).to_array();
+        scene.fill = [0.; 3];
+        scene.lights = [(key.colour * 1.05, key.direction), (fill.colour, fill.direction), (back.colour, back.direction)].map(|(c, d)| Light { color: c.to_array(), toward: d.to_array() });
     }
 }
 
@@ -211,10 +207,11 @@ mod tests {
         assert_eq!(setup.ambient, Vec3::new(0.2, 0.2, 0.4));
         assert!(setup.slope().abs_diff_eq(Vec2::new(-0.94, 0.), 0.001));
         assert_eq!(setup.lights[1].colour, Vec3::ZERO);
-        let light = setup.stage_light();
-        assert!(light.key.x > light.key.z);
-        assert!(light.ambient.z > light.ambient.x);
-        assert!(light.toward.x < 0.);
+        let mut light = Scene::new([0.; 3], [0.; 3], 1.);
+        setup.shine(&mut light);
+        assert!(light.lights[0].color[0] > light.lights[0].color[2]);
+        assert!(light.ambient[2] > light.ambient[0]);
+        assert!(light.lights[0].toward[0] < 0.);
     }
 
     #[test]
@@ -251,6 +248,6 @@ mod tests {
         let setup = Lighting::read(0, &data);
         assert_eq!(setup.slope(), fallback.slope());
         assert_eq!(setup.ambient, fallback.ambient);
-        assert!(setup.stage_light().toward.is_normalized());
+        assert!(setup.lights[0].direction.is_normalized());
     }
 }

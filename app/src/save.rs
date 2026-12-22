@@ -36,19 +36,17 @@ pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
 /// What a game saved while the engine still played it itself, in the files it had then.
 fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
     match (id, name) {
+        ("sc2", "records") => serde_json::to_vec(&load_named(SC2)?).ok(),
+        ("sc2", "weapon_master") => read(WEAPON_MASTER).map(String::into_bytes),
         ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.tobal2?).ok(),
         ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
         _ => None,
     }
 }
 const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
-pub(crate) fn load_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
-    read(WEAPON_MASTER).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
-pub(crate) fn save_weapon_master(progress: &kumite_game::soulcalibur2::master::Progress) {
-    if let Ok(s) = serde_json::to_string(progress) {
-        write(WEAPON_MASTER, &s);
-    }
+/// What Soulcalibur II's pak kept, for Cross-fight's roster.
+pub(crate) fn sc2_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
+    pak_saved("sc2", "weapon_master").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 const SC2: &str = "openkumite_save_sc2.json";
 const TOBAL2: &str = "openkumite_save_tobal2.json";
@@ -94,15 +92,6 @@ impl Records {
         let stage = load_named("openkumite_save_ttt.json").map_or(0, |s| s.ttt.stage);
         let earned = load_named("openkumite_save_t4.json").and_then(|s| s.t4).map_or(0, |p| p.earned);
         (stage, earned)
-    }
-    // Direct launches can use a different game as the launcher default.
-    pub fn sc2_records(fighters: usize) -> Self {
-        load_named(SC2).unwrap_or_default().completed(&vec![(u32::MAX, String::new()); fighters], &vec![(0, 0, String::new()); 10])
-    }
-    pub fn save_sc2(&self) {
-        if let Ok(text) = serde_json::to_string(self) {
-            write(SC2, &text);
-        }
     }
 }
 
@@ -605,6 +594,11 @@ mod tests {
         assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[1]");
         assert_eq!(pak_saved("tobal2", "party_local_4"), None);
         assert_eq!(pak_saved("ledge", "party_local_3"), None);
+        write(SC2, r#"{"time_attack":[[616,"AAA"]],"survival":[[3,4,"BBB"]]}"#);
+        write(WEAPON_MASTER, r#"{"gold":77}"#);
+        let records: serde_json::Value = serde_json::from_slice(&pak_saved("sc2", "records").unwrap()).unwrap();
+        assert!(records["time_attack"][0][0] == 616 && records["survival"][0][1] == 4);
+        assert_eq!(sc2_weapon_master().gold, 77);
         // its own save comes first from then on
         assert!(pak_save("tobal2", "party_local_3", b"[2]"));
         assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[2]");

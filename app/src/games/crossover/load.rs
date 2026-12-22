@@ -454,8 +454,14 @@ impl Runtime {
         };
         if let Some(a) = &mut audio {
             if let Some(stage) = &soul_arena {
-                if let Err(e) = sc2::music(&assets(root, Title::Sc2), sc2::battle_music(stage.id), a) {
-                    log::warn!("Soulcalibur II music unavailable: {e:#}");
+                match sc2::soundtrack::decode(&assets(root, Title::Sc2), sc2::battle_music(stage.id)) {
+                    Ok(t) => {
+                        let mut track = kumite_assets::sound::Track::plain(Path::new("sc2"), t.loop_at.is_some());
+                        track.loop_at = f64::from(t.loop_at.unwrap_or(0)) / f64::from(t.rate);
+                        track.gain = sc2::soundtrack::GAIN;
+                        a.music_pcm(&track, t.rate, t.samples.into_iter().map(|v| f32::from(v) / 32768.).collect());
+                    }
+                    Err(e) => log::warn!("Soulcalibur II music unavailable: {e:#}"),
                 }
             } else {
                 a.music(track.as_ref());

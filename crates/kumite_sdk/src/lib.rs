@@ -7,6 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod scene;
+#[cfg(feature = "ui")]
+pub mod ui;
+pub mod versus;
+
 /// The version of the calls. New calls may be added to a version; a changed one needs a new version.
 pub const API: u32 = 1;
 
@@ -78,6 +83,21 @@ pub enum Draw {
         mono: bool,
         color: [u8; 4],
     },
+    /// Lines no wider than `width`, their block's middle at `at`.
+    Paragraph {
+        text: String,
+        at: [f32; 2],
+        size: f32,
+        width: f32,
+        color: [u8; 4],
+    },
+    /// A rectangle's outline, inside its edges.
+    Frame {
+        at: [f32; 4],
+        round: f32,
+        width: f32,
+        color: [u8; 4],
+    },
 }
 
 /// What the player chose in the launcher for every game.
@@ -87,6 +107,8 @@ pub struct Preferences {
     pub unlock_all: bool,
     /// The server that online rooms meet at.
     pub server: String,
+    /// The controls are drawn on the screen: leave them room.
+    pub touch: bool,
 }
 
 /// How an online room stands.
@@ -103,7 +125,13 @@ pub enum Room {
     Failed(String),
 }
 
+/// Bytes as one block, not one by one: the same encoding, much sooner.
+fn block<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bytes(bytes)
+}
+
 /// (a call is known by its place here: once paks are out, new ones go at the end)
+#[allow(clippy::large_enum_variant)] // (each lives only while it is encoded)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Call<'a> {
     Log(&'a str),
@@ -126,6 +154,7 @@ pub enum Call<'a> {
     SaveRead(&'a str),
     SaveWrite {
         name: &'a str,
+        #[serde(serialize_with = "block")]
         data: &'a [u8],
     },
     /// Make or replace a texture. An empty size removes it.
@@ -133,12 +162,13 @@ pub enum Call<'a> {
         id: u32,
         size: [u32; 2],
         smooth: bool,
+        #[serde(serialize_with = "block")]
         rgba: &'a [u8],
     },
     /// The whole picture.
     Draw(Vec<Draw>),
     /// Interleaved stereo at 48 kHz, 16 bits, little-endian.
-    Sound(&'a [u8]),
+    Sound(#[serde(serialize_with = "block")] &'a [u8]),
     RoomOpen {
         host: bool,
         code: &'a str,
@@ -159,6 +189,72 @@ pub enum Call<'a> {
     Exit(&'a str),
     /// Reply: [`Preferences`].
     Preferences,
+    /// What followed the pak on the command line. Reply: `Vec<String>`.
+    Args,
+    /// Reply: the line's width in points.
+    TextWidth {
+        text: &'a str,
+        size: f32,
+    },
+    /// Make or replace a mesh's texture. An empty size removes it.
+    Material {
+        id: u32,
+        size: [u32; 2],
+        filter: scene::Filter,
+        #[serde(serialize_with = "block")]
+        rgba: &'a [u8],
+    },
+    /// Make or replace a mesh of [`scene::Vertex`] and u32 indices, their bytes. No indices: remove it.
+    Mesh {
+        id: u32,
+        material: u32,
+        surface: scene::Surface,
+        /// It will be moved often ([`Call::MeshMove`]).
+        moves: bool,
+        #[serde(serialize_with = "block")]
+        vertices: &'a [u8],
+        #[serde(serialize_with = "block")]
+        indices: &'a [u8],
+    },
+    /// All of a mesh's vertices anew.
+    MeshMove {
+        id: u32,
+        #[serde(serialize_with = "block")]
+        vertices: &'a [u8],
+    },
+    /// What the camera sees, under the picture ([`Call::Draw`]). It stays until the next one.
+    Scene(Option<scene::Scene>),
+    /// Interleaved stereo, 16 bits, little-endian, in place of the music that plays. Empty: silence. `loop_at`: the
+    /// frame it goes back to at its end, none: it plays once.
+    Music {
+        rate: u32,
+        loop_at: Option<u32>,
+        gain: f32,
+        #[serde(serialize_with = "block")]
+        samples: &'a [u8],
+    },
+    /// The music is quieter from now on, or not.
+    Duck(bool),
+    /// As [`Call::Sound`], in place of what this voice still says. Empty: only stop it.
+    Voice {
+        voice: u8,
+        #[serde(serialize_with = "block")]
+        samples: &'a [u8],
+    },
+    /// Two players' match as the command line asks for it: online, recorded, played back. `key`: what both must have
+    /// chosen the same. Reply: [`versus::Kind`], or that it cannot be, and why.
+    VersusOpen {
+        key: &'a str,
+    },
+    /// The next thing to do in this tick ([`versus::Step`]). `pads`: the players' own, with the first question of a
+    /// tick; `hash`: the state's, after a [`versus::Step::Save`].
+    VersusNext {
+        pads: Option<[u16; 2]>,
+        hash: Option<u64>,
+    },
+    /// Reply: [`versus::Status`].
+    VersusStatus,
+    VersusClose,
 }
 
 pub trait Game: Sized {
@@ -310,10 +406,36 @@ pub fn draw(picture: Vec<Draw>) {
     call(&Call::Draw(picture));
 }
 
+fn pcm(samples: &[f32]) -> Vec<u8> {
+    samples.iter().flat_map(|s| ((s.clamp(-1., 1.) * 32767.) as i16).to_le_bytes()).collect()
+}
+
 /// Play interleaved stereo, 48 kHz.
 pub fn sound(samples: &[f32]) {
-    let bytes: Vec<u8> = samples.iter().flat_map(|s| ((s.clamp(-1., 1.) * 32767.) as i16).to_le_bytes()).collect();
-    call(&Call::Sound(&bytes));
+    call(&Call::Sound(&pcm(samples)));
+}
+
+/// As [`sound`], in place of what this voice still says. Empty: only stop it.
+pub fn voice(voice: u8, samples: &[f32]) {
+    call(&Call::Voice { voice, samples: &pcm(samples) });
+}
+
+/// Interleaved stereo in place of the music that plays; `loop_at`: the frame it goes back to at its end.
+pub fn music(rate: u32, loop_at: Option<u32>, gain: f32, samples: &[i16]) {
+    let samples: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    call(&Call::Music { rate, loop_at, gain, samples: &samples });
+}
+
+pub fn duck(on: bool) {
+    call(&Call::Duck(on));
+}
+
+pub fn args() -> Vec<String> {
+    ask(&Call::Args).unwrap_or_default()
+}
+
+pub fn text_width(text: &str, size: f32) -> f32 {
+    ask(&Call::TextWidth { text, size }).unwrap_or_default()
 }
 
 pub fn room_open(host: bool, code: &str, server: Option<&str>, players: u8, setup: &str) -> bool {

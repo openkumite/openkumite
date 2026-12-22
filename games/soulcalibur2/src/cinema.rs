@@ -2,8 +2,8 @@
 //! Timelines use the engine's 60 Hz clock, independent of redraw rate.
 use super::Key;
 use anyhow::{ensure, Context, Result};
-use egui::{pos2, vec2, Align2, Color32, ColorImage, FontId, Rect, TextureHandle, TextureOptions};
 use kumite_assets::console::formats::pss;
+use kumite_sdk::ui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Texture};
 use ok_soulcalibur2_converter::{archive::sections, audio, texture};
 use std::{
     path::{Path, PathBuf},
@@ -53,8 +53,10 @@ fn captions(b: &[u8], index: usize) -> Result<Vec<String>> {
     Ok(out)
 }
 
+type Picture = ([u32; 2], Vec<u8>);
+
 struct Pages {
-    images: [ColorImage; 2],
+    images: [Picture; 2],
     lines: Vec<String>,
 }
 impl Pages {
@@ -62,10 +64,10 @@ impl Pages {
         let parts = sections(b);
         let lines = captions(parts.get(1).context("missing ending text")?, index)?;
         let bank = texture::textures(parts[0])?;
-        let picture = |i: usize| -> Result<ColorImage> {
+        let picture = |i: usize| -> Result<Picture> {
             let tex = bank.get(i).context("missing ending artwork")?;
             ensure!(tex.w > 0 && tex.h > 0 && tex.w <= 1024 && tex.h <= 1024, "invalid ending size");
-            Ok(ColorImage::from_rgba_unmultiplied([tex.w as usize, tex.h as usize], &tex.decode()))
+            Ok(([tex.w, tex.h], tex.decode()))
         };
         Ok(Self { images: [picture(0)?, picture(1)?], lines })
     }
@@ -95,8 +97,8 @@ pub(super) struct Player {
     media: Media,
     tick: usize,
     decoded: usize,
-    pixels: Option<ColorImage>,
-    texture: Option<TextureHandle>,
+    pixels: Option<Picture>,
+    texture: Option<Texture>,
     sound: Option<audio::Pcm>,
 }
 impl Player {
@@ -130,7 +132,7 @@ impl Player {
                 let (w, h) = decoder.size();
                 ensure!(w > 0 && w <= 1024 && h > 0 && h <= 1024, "invalid movie size");
                 if with_audio {
-                    self.sound = soundtrack(bytes).map_err(|e| log::warn!("Soulcalibur II movie audio: {e}")).ok();
+                    self.sound = soundtrack(bytes).map_err(|e| kumite_sdk::log(&format!("movie audio: {e}"))).ok();
                 }
                 Media::Film(Box::new(decoder))
             }
@@ -138,10 +140,9 @@ impl Player {
         self.seek(0)?;
         Ok(true)
     }
-    pub fn play_sound(&mut self, player: &mut kumite_audio::Audio) {
+    pub fn play_sound(&mut self) {
         if let Some(pcm) = self.sound.take() {
-            let track = kumite_assets::sound::Track::plain(&self.path, false);
-            player.music_pcm(&track, pcm.rate, pcm.samples.into_iter().map(|s| s as f32 / 32768.).collect());
+            kumite_sdk::music(pcm.rate, None, 1., &pcm.samples);
         }
     }
     pub fn step(&mut self) -> Result<bool> {
@@ -171,7 +172,7 @@ impl Player {
                     };
                     self.decoded += 1;
                     if self.decoded == wanted {
-                        self.pixels = Some(ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.to_rgba()));
+                        self.pixels = Some(([frame.width as u32, frame.height as u32], frame.to_rgba()));
                     }
                 }
             }
@@ -188,15 +189,14 @@ impl Player {
             _ => false,
         }
     }
-    pub fn paint(&mut self, ctx: &egui::Context) {
-        let screen = ctx.content_rect();
-        let p = ctx.layer_painter(egui::LayerId::background());
+    pub fn paint(&mut self, p: &Painter) {
+        let screen = p.screen;
         p.rect_filled(screen, 0., Color32::BLACK);
-        if let Some(pixels) = self.pixels.take() {
-            if let Some(t) = &mut self.texture {
-                t.set(pixels, TextureOptions::LINEAR)
+        if let Some((size, rgba)) = self.pixels.take() {
+            if let Some(t) = &self.texture {
+                t.set(size, &rgba)
             } else {
-                self.texture = Some(ctx.load_texture("sc2/cinema", pixels, TextureOptions::LINEAR))
+                self.texture = Some(Texture::new(size, true, &rgba))
             }
         }
         let Some(tex) = &self.texture else {

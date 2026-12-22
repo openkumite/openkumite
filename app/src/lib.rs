@@ -11937,11 +11937,12 @@ pub fn main() -> Result<()> {
             return games::pak::headless(pak, &args);
         }
         let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_default();
-        return datascreen::Root::game(data, args, games::Session::open(pak, None)?).run();
+        let session = games::Session::open(pak, &args, None)?;
+        return datascreen::Root::game(data, args, session).run();
     }
     if let Some(dir) = args.windows(2).find(|pair| pair[0] == "--sc2").map(|pair| std::path::PathBuf::from(&pair[1])) {
         if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-            return games::soulcalibur2::headless(&dir, &args);
+            return games::pak::headless(games::pak::File::installed(kumite_catalog::Game::Sc2, dir)?, &args);
         }
         let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_else(|| dir.clone());
         return run(kumite_catalog::Game::Sc2, data, dir, args);
@@ -11980,10 +11981,7 @@ pub fn main() -> Result<()> {
         return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
-    if state.game == packs::Game::Sc2 && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-        return games::soulcalibur2::headless(&game_root, &args);
-    }
-    if state.game == packs::Game::Tobal2 && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
+    if matches!(state.game, packs::Game::Sc2 | packs::Game::Tobal2) && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
         return games::pak::headless(games::pak::File::installed(state.game, game_root)?, &args);
     }
     anyhow::ensure!(game_root.is_dir(), "{} data is incomplete. Missing directory {}", state.game.part().name(), game_root.display());

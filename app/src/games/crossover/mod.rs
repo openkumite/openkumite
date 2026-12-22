@@ -128,9 +128,15 @@ impl Doa2Body {
     }
 }
 
-use super::soulcalibur2 as sc2;
+use soulcalibur2_pak as sc2;
+fn soul_light(cam: &mut Camera, stage: &sc2::view::Preview<Renderer>, tick: usize) {
+    let mut scene = kumite_sdk::scene::Scene::new([0.; 3], [0.; 3], 1.);
+    scene.clip = [0.1, 10000.];
+    stage.lighting(&mut scene, tick);
+    super::pak_scene::lighting(cam, &scene);
+}
 enum Body {
-    Soul(Box<sc2::view::Player>),
+    Soul(Box<sc2::view::Player<Renderer>>),
     Tobal(Box<SkinnedModel>),
     Tekken(Box<SkinnedModel>),
     Virtua(Box<vf4front::SoloBody>),
@@ -142,7 +148,7 @@ enum Body {
 struct Runtime {
     net: Option<network::Network>,
     scene: Option<Scene>,
-    soul_arena: Option<Box<sc2::view::Preview>>,
+    soul_arena: Option<Box<sc2::view::Preview<Renderer>>>,
     tag_sound: Option<tekken::sound::SoundData>,
     effect_sheets: HashMap<String, Option<Arc<kumite_render::Texture>>>,
     effect_root: PathBuf,
@@ -655,9 +661,7 @@ impl Runtime {
         } else if let (Some(stage), Some(v)) = (&self.vf_stage, game.vf()) {
             stage.camera(&mut cam, pair, v.setup.stage.floor_y);
         } else if let Some(stage) = &self.soul_arena {
-            stage.lighting(&mut cam, game.frame as usize);
-            cam.gamma = true;
-            cam.clip = Some((0.1, 10000.));
+            soul_light(&mut cam, stage, game.frame as usize);
         }
         if let Some(shot) = &game.action_camera {
             let shot = shot.blend_from(cam.eye, cam.target, cam.fov_y);

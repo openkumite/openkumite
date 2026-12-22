@@ -102,7 +102,21 @@ enum Session<T: 'static> {
 }
 
 /// What a tick asks of the fight, in order.
-pub type Requests<T> = Vec<GgrsRequest<NetConfig<T>>>;
+pub type Requests<T> = Vec<Request<T>>;
+pub type Request<T> = GgrsRequest<NetConfig<T>>;
+pub type Cell<T> = ggrs::GameStateCell<T>;
+
+/// One [`Requests`] entry for a game that keeps its own states ([`NetPlay::ask`]).
+pub enum Asked<T: 'static> {
+    /// To be saved with the state's hash.
+    Save(Cell<T>, i32),
+    Load(i32),
+    Play {
+        pads: [Pad; 2],
+        frame: i32,
+        fresh: bool,
+    },
+}
 
 pub struct NetPlay<T: 'static> {
     session: Session<T>,
@@ -140,6 +154,30 @@ impl<T: 'static> NetPlay<T> {
     }
     pub fn frame(&self) -> i32 {
         self.frame
+    }
+    /// The frame these pads are played at, and whether it is one not seen before.
+    fn play(&mut self, inputs: &[(NetInput, ggrs::InputStatus)]) -> (i32, bool) {
+        self.input_frame.clear();
+        self.input_frame.extend(inputs.iter().map(|i| i.0.pad()));
+        let frame = self.frame;
+        self.frame += 1;
+        let fresh = self.frame > self.newest;
+        self.newest = self.newest.max(self.frame);
+        (frame, fresh)
+    }
+    /// A request for a game that keeps its own states: they are known by their frames, the session holds none.
+    pub fn ask(&mut self, request: Request<T>) -> Asked<T> {
+        match request {
+            GgrsRequest::SaveGameState { cell, frame } => Asked::Save(cell, frame),
+            GgrsRequest::LoadGameState { frame, .. } => {
+                self.frame = frame;
+                Asked::Load(frame)
+            }
+            GgrsRequest::AdvanceFrame { inputs } => {
+                let (frame, fresh) = self.play(&inputs);
+                Asked::Play { pads: [0, 1].map(|i| self.input_frame.get(i).copied().unwrap_or_default()), frame, fresh }
+            }
+        }
     }
 
     /// The session polled, no frame run: a match over here still sends its last inputs again until the others have
@@ -407,13 +445,10 @@ pub fn apply_indexed<G, T: Clone + 'static>(
                 }
             }
             GgrsRequest::AdvanceFrame { inputs } => {
-                net.input_frame.clear();
-                net.input_frame.extend(inputs.iter().map(|i| i.0.pad()));
-                step(game, &net.input_frame, net.frame);
+                let frame;
+                (frame, fresh) = net.play(&inputs);
+                step(game, &net.input_frame, frame);
                 advanced += 1;
-                net.frame += 1;
-                fresh = net.frame > net.newest;
-                net.newest = net.newest.max(net.frame);
             }
         }
     }

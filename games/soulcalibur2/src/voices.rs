@@ -1,7 +1,6 @@
 //! Disc PHDp voices. Animation programs name a VTB group, which has
 //! alternate takes of up to sixteen timed events each.
 use super::{Cut, Fight};
-use kumite_audio::Audio;
 use kumite_game::soulcalibur2::{data::record, Action};
 use ok_soulcalibur2_converter::{archive::sections, audio, fighter_slot};
 use std::{path::Path, sync::Arc};
@@ -28,6 +27,13 @@ fn sample(bank: &[u8], set: usize, index: usize) -> Option<Clip> {
         [(a + (b - a) * (pos % 48000) as f32 / 48000.) / 40000.; 2]
     });
     Some(frames.collect())
+}
+
+/// Everybody who speaks stops.
+pub(super) fn quiet() {
+    for voice in [0, 1, 4, 5] {
+        kumite_sdk::voice(voice, &[]);
+    }
 }
 
 /// The last set of the common bank is the US match announcer. Keep the
@@ -222,7 +228,7 @@ impl Take {
 }
 
 #[derive(Default)]
-pub(super) struct Bank {
+pub struct Bank {
     groups: Vec<Vec<Take>>,
     banks: [Vec<u8>; 3],
 }
@@ -300,17 +306,17 @@ impl Bank {
         }
         selected.text.as_deref()
     }
-    pub fn cut(banks: &[Self; 2], cut: Cut, fight: &Fight, audio: &mut Audio) {
+    pub fn cut(banks: &[Self; 2], cut: Cut, fight: &Fight) {
         if cut.holding(fight) {
             return;
         }
         if cut.tick == 0 {
-            audio.voices_off(false)
+            quiet()
         }
         if let Some((seat, group, take)) = Self::selection(cut, fight)
             && let Some(line) = banks[seat].sequence(group, take, cut.tick)
         {
-            audio.pcm_voice(&line, Some(seat as u8))
+            kumite_sdk::voice(seat as u8, &line)
         }
     }
     pub fn guest(&self, guest: &kumite_game::soulcalibur2::guest::Guest, phase: kumite_game::crossover::Phase) -> Option<Clip> {
@@ -330,7 +336,7 @@ impl Bank {
         };
         sample(&self.banks[2], 0, id)
     }
-    pub fn battle(&self, seat: usize, fight: &Fight, before: (Action, usize), audio: &mut Audio) {
+    pub fn battle(&self, seat: usize, fight: &Fight, before: (Action, usize)) {
         let actor = &fight.actors[seat];
         let start = actor.action != before.0 || actor.frame < before.1;
         let hit = fight.impacts[seat].as_ref().filter(|h| h.age == 0 && !h.guarded && !h.deflected);
@@ -350,7 +356,7 @@ impl Bank {
             return;
         };
         if let Some(clip) = sample(&self.banks[2], 0, id) {
-            audio.pcm_voice(&clip, Some(seat as u8))
+            kumite_sdk::voice(seat as u8, &clip)
         }
     }
 }

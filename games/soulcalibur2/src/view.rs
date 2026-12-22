@@ -1,6 +1,7 @@
 //! Submit the PS2 draw packets to the shared renderer. Skin on the CPU for
 //! now, since the costume rigs exceed the shader's joint palette.
 use super::effects::Effects;
+use super::gpu::{Gpu, Sdk};
 use super::hair::Hair;
 use super::light::{self, Lighting, Patch};
 use super::performance::Framing;
@@ -8,7 +9,7 @@ use super::{Cut, Shot};
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use kumite_game::soulcalibur2::{data::record, feet::Feet, hands::Hands, Action, Actor, Fight};
-use kumite_render::{Camera, Overlay, Renderer, Shadow, StaticMesh, StaticVertex, Surface};
+use kumite_sdk::scene::{Filter, Scene as Camera, Shadow, Surface, Vertex};
 use ok_soulcalibur2_converter::{
     archive::sections,
     fighter_slot,
@@ -57,21 +58,21 @@ impl Finish {
     }
 }
 
-struct Part {
-    mesh: StaticMesh,
+struct Part<M> {
+    mesh: M,
     remap: Vec<usize>,
-    vertices: Vec<StaticVertex>,
+    vertices: Vec<Vertex>,
 }
-struct Object {
+struct Object<G: Gpu> {
     model: Model,
     floor: Vec<Patch>,
-    parts: Vec<Part>,
+    parts: Vec<Part<G::Mesh>>,
 }
-impl Object {
-    fn actor(r: &Renderer, root: &Path, slot: usize, weapon: bool) -> Result<Self> {
+impl<G: Gpu> Object<G> {
+    fn actor(r: &G, root: &Path, slot: usize, weapon: bool) -> Result<Self> {
         Self::read(r, &sections(&record(root, 4, slot)?), 4, slot, false, weapon)
     }
-    fn read(r: &Renderer, sections: &[&[u8]], group: usize, slot: usize, background: bool, weapon: bool) -> Result<Self> {
+    fn read(r: &G, sections: &[&[u8]], group: usize, slot: usize, background: bool, weapon: bool) -> Result<Self> {
         let data = sections.first().context("missing model")?;
         let images = texture::textures(data)?;
         let model = model::read(data, &images)?;
@@ -119,7 +120,7 @@ impl Object {
                     ids[id] = vertices.len() as u32;
                     remap.push(id);
                     let v = &model.vertices[id];
-                    vertices.push(StaticVertex { pos: points[id].0.to_array(), uv: v.uv.to_array(), color: v.color.to_array(), cell: [0.; 4], normal: [0.; 4] });
+                    vertices.push(Vertex { pos: points[id].0.to_array(), uv: v.uv.to_array(), color: v.color.to_array(), ..Default::default() });
                 }
                 *i = ids[id];
             }
@@ -154,7 +155,7 @@ impl Object {
                 if fog {
                     v.normal[3] = 16.;
                 }
-                v.cell = layer.map_or(response, |(_, cell)| cell);
+                v.material = layer.map_or(response, |(_, cell)| cell);
             }
             if group == 3 && !background && layer.is_none() {
                 floor.extend(indices.as_chunks::<3>().0.iter().filter_map(|face| {
@@ -162,39 +163,31 @@ impl Object {
                     Patch::new(tri.map(|v| Vec3::from_array(v.pos)), tri.map(|v| Vec3::from_slice(&v.color)))
                 }));
             }
-            let tex = if let (Some(t), Some(rgba)) = (tex, pixels) {
-                if solid {
-                    r.texture_gloss(t.w, t.h, &rgba)
-                } else {
-                    r.texture_filtered(t.w, t.h, &rgba)
-                }
-            } else {
-                r.texture(1, 1, &[255; 4])
+            let picture = match (tex, &pixels) {
+                (Some(t), Some(rgba)) => (t.w, t.h, &rgba[..], if solid { Filter::Gloss } else { Filter::Smooth }),
+                _ => (1, 1, &[255; 4][..], Filter::Sharp),
             };
-            let mesh = if group == 3 {
-                r.static_mesh(&vertices, &indices, tex).lit_surface(layer.map_or(Surface::Scenery, |(kind, _)| kind))
-            } else {
-                r.dynamic_mesh(&vertices, &indices, tex).lit_surface(Surface::Actor)
-            };
+            let kind = if group == 3 { layer.map_or(Surface::Scenery, |(kind, _)| kind) } else { Surface::Actor };
+            let mesh = r.mesh(picture, kind, group != 3, &vertices, &indices);
             parts.push(Part { mesh, vertices, remap });
         }
         ensure!(!parts.is_empty(), "empty model {group}/{slot}");
         Ok(Self { model, parts, floor })
     }
-    fn place(&mut self, r: &Renderer, bones: &[Mat4], exposure: f32) -> Result<()> {
+    fn place(&mut self, r: &G, bones: &[Mat4], exposure: f32) -> Result<()> {
         let points = self.model.pose(bones)?;
         for part in &mut self.parts {
             for (vertex, &id) in part.vertices.iter_mut().zip(&part.remap) {
                 let (point, normal) = points[id];
                 vertex.pos = point.to_array();
                 vertex.normal = normal.extend(0.).to_array();
-                vertex.cell[3] = exposure;
+                vertex.material[3] = exposure;
             }
-            r.update_mesh(&mut part.mesh, &part.vertices);
+            r.update(&mut part.mesh, &part.vertices);
         }
         Ok(())
     }
-    fn meshes<'a>(&'a self, list: &mut Vec<&'a StaticMesh>) {
+    fn meshes<'a>(&'a self, list: &mut Vec<&'a G::Mesh>) {
         list.extend(self.parts.iter().map(|p| &p.mesh))
     }
 }
@@ -255,7 +248,7 @@ enum Source<'a> {
     Local(&'a Fight, Option<Cut>),
     Guest(u32, Option<&'a [Mat4]>),
 }
-pub(in crate::games) struct Player {
+pub struct Player<G: Gpu> {
     guest_voices: Option<super::voices::Bank>,
     speech: f32,
     correctives: super::correctives::Correctives,
@@ -264,13 +257,13 @@ pub(in crate::games) struct Player {
     skirt: Skirt,
     feet: Feet,
     hands: Option<Hands>,
-    body: Object,
-    weapon: Option<Object>,
+    body: Object<G>,
+    weapon: Option<Object<G>>,
     weapon_style: Option<usize>,
     root: std::path::PathBuf,
 }
-impl Player {
-    pub(in crate::games) fn load(r: &Renderer, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
+impl<G: Gpu> Player<G> {
+    pub fn load(r: &G, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
         let slot = fighter_slot(actor.slot) + outfit;
         let bytes = record(root, 4, slot)?;
         let parts = sections(&bytes);
@@ -278,7 +271,7 @@ impl Player {
         Ok(Self {
             guest_voices: None,
             speech: 0.,
-            hands: Hands::load(root).map_err(|e| log::warn!("Soulcalibur II hands: {e:#}")).ok(),
+            hands: Hands::load(root).map_err(|e| kumite_sdk::log(&format!("hands: {e:#}"))).ok(),
             correctives: super::correctives::Correctives::new(&body.model.joints, parts[0]),
             hair: Hair::new(&body.model),
             cloth: super::cloth::Cloth::new(&body.model.joints, parts[0]),
@@ -290,25 +283,25 @@ impl Player {
             root: root.to_owned(),
         })
     }
-    pub(in crate::games) fn load_guest(r: &Renderer, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
+    pub fn load_guest(r: &G, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
         let mut player = Self::load(r, root, actor, outfit)?;
         player.guest_voices = Some(super::voices::Bank::read(root, actor.slot));
         Ok(player)
     }
-    pub(in crate::games) fn guest_voice(&self, guest: &kumite_game::soulcalibur2::guest::Guest, phase: kumite_game::crossover::Phase) -> Option<std::sync::Arc<[f32]>> {
+    pub fn guest_voice(&self, guest: &kumite_game::soulcalibur2::guest::Guest, phase: kumite_game::crossover::Phase) -> Option<std::sync::Arc<[f32]>> {
         self.guest_voices.as_ref()?.guest(guest, phase)
     }
-    pub(in crate::games) fn prepare_guest(&mut self, r: &Renderer, guest: &kumite_game::soulcalibur2::guest::Guest, paired: Option<&[Mat4]>) -> Result<()> {
+    pub fn prepare_guest(&mut self, r: &G, guest: &kumite_game::soulcalibur2::guest::Guest, paired: Option<&[Mat4]>) -> Result<()> {
         self.pose(r, &guest.actor, &[], Source::Guest(guest.tick, paired))?;
         Ok(())
     }
-    pub(in crate::games) fn meshes<'a>(&'a self, out: &mut Vec<&'a StaticMesh>) {
+    pub fn meshes<'a>(&'a self, out: &mut Vec<&'a G::Mesh>) {
         self.body.meshes(out);
         if let Some(w) = &self.weapon {
             w.meshes(out);
         }
     }
-    fn pose(&mut self, r: &Renderer, actor: &Actor, floor: &[Patch], src: Source<'_>) -> Result<Framing> {
+    fn pose(&mut self, r: &G, actor: &Actor, floor: &[Patch], src: Source<'_>) -> Result<Framing> {
         let (local, cut, clock, paired) = match src {
             Source::Local(f, c) => (Some(f), c, (f.round, f.time + f.finished), None),
             Source::Guest(t, p) => (None, None, (0, t as usize), p),
@@ -382,14 +375,14 @@ impl Player {
         Ok(Framing::new(&matrices, ground))
     }
 }
-pub struct Preview {
+pub struct Preview<G: Gpu> {
     pub id: usize,
-    stage: Object,
+    stage: Object<G>,
     light: Lighting,
     polished: bool,
 }
-impl Preview {
-    pub fn load(root: &Path, r: &Renderer, id: usize, polished: bool) -> Result<Self> {
+impl<G: Gpu> Preview<G> {
+    pub fn load(root: &Path, r: &G, id: usize, polished: bool) -> Result<Self> {
         let bytes = record(root, 3, id)?;
         let parts = sections(&bytes);
         let light = Lighting::read(id, parts.get(2).copied().unwrap_or_default());
@@ -408,59 +401,56 @@ impl Preview {
         }
         Ok(Self { id, stage, light, polished })
     }
-    pub(in crate::games) fn meshes(&self) -> Vec<&StaticMesh> {
+    pub fn meshes(&self) -> Vec<&G::Mesh> {
         let mut out = Vec::new();
         self.stage.meshes(&mut out);
         out
     }
-    pub(in crate::games) fn lighting(&self, camera: &mut Camera, tick: usize) {
-        camera.surface_tick = tick as u32;
-        let mut light = self.light.stage_light();
+    pub fn lighting(&self, camera: &mut Camera, tick: usize) {
+        camera.tick = tick as u32;
+        self.light.shine(camera);
         if self.polished {
             let pulse = super::scenery::flame_light(self.id, tick);
-            light.fill += Vec3::new(1., 0.6, 0.2) * pulse;
-            light.fill = light.fill.max(Vec3::ZERO);
+            camera.fill = (Vec3::new(1., 0.6, 0.2) * pulse).max(Vec3::ZERO).to_array();
         }
-        camera.light = Some(light);
-        camera.reflection = (self.polished && self.id == 20).then_some(SHRINE_REFLECTION_PLANE);
+        camera.mirror = (self.polished && self.id == 20).then_some(SHRINE_REFLECTION_PLANE);
         if let Some((colour, near, far)) = self.light.haze {
             let slope = 255. / (far - near);
             camera.background = Some(colour.to_array().map(|c| (c * 255.).round() as u8));
             camera.fog = Some((colour.to_array(), [255. + near * slope, -0.001 * slope, 0.]));
         }
     }
-    pub fn draw(&self, r: &mut Renderer, tick: usize, layer: &mut dyn Overlay) -> Result<()> {
+}
+impl Preview<Sdk> {
+    pub fn draw(&self, tick: usize) -> Camera {
         let (sin, cos) = (tick as f32 * 0.003).sin_cos();
-        let mut camera = Camera::new(Vec3::new(4.3 * sin, 2.1, 4.3 * cos), Vec3::Y * 0.85, 0.86);
-        camera.gamma = true;
+        let mut camera = Camera::new([4.3 * sin, 2.1, 4.3 * cos], (Vec3::Y * 0.85).to_array(), 0.86);
         self.lighting(&mut camera, tick);
-        camera.clip = Some((0.1, 10000.));
-        let mut meshes = vec![];
-        self.stage.meshes(&mut meshes);
-        r.render_with(&camera, &[], &meshes, &[], None, &[], Some(layer))?;
-        Ok(())
+        camera.clip = [0.1, 10000.];
+        camera.meshes = Preview::meshes(self).iter().map(|m| m.id()).collect();
+        camera
     }
 }
 pub(super) struct Scene {
-    arena: Preview,
-    players: [Player; 2],
+    arena: Preview<Sdk>,
+    players: [Player<Sdk>; 2],
     pub effects: Effects,
     shot: Option<Shot>,
     disappeared: [bool; 2],
     weapon_only: bool,
 }
 impl Scene {
-    pub fn load(root: &Path, r: &Renderer, stage: Preview, fight: &Fight, outfits: [usize; 2]) -> Result<Self> {
+    pub fn load(root: &Path, r: &Sdk, stage: Preview<Sdk>, fight: &Fight, outfits: [usize; 2]) -> Result<Self> {
         Ok(Self {
             arena: stage,
             disappeared: [false; 2],
             weapon_only: false,
             shot: None,
-            effects: Effects::load(root, r)?,
+            effects: Effects::load(root)?,
             players: [Player::load(r, root, &fight.actors[0], outfits[0])?, Player::load(r, root, &fight.actors[1], outfits[1])?],
         })
     }
-    fn performance(&mut self, r: &Renderer, fight: &Fight, cut: Cut) -> Result<Camera> {
+    fn performance(&mut self, r: &Sdk, fight: &Fight, cut: Cut) -> Result<Camera> {
         self.effects.begin();
         let t = cut.tick as f32 / cut.duration(fight) as f32;
         let eased = t * t * (3. - 2. * t);
@@ -469,11 +459,11 @@ impl Scene {
             let body = self.players[i].pose(r, actor, &self.arena.stage.floor, Source::Local(fight, Some(cut)))?;
             let ground = body.ground;
             let (turn, pitch) = cut.angles(fight, eased);
-            let (eye, target, distance) = body.camera(turn, pitch, eased, r.aspect(), matches!(cut.shot, Shot::Entrance(_)));
-            let mut cam = Camera::new(eye, target, 0.63);
-            cam.clip = Some(((distance - 2.15).max(0.1), 10000.));
+            let (eye, target, distance) = body.camera(turn, pitch, eased, r.aspect, matches!(cut.shot, Shot::Entrance(_)));
+            let mut cam = Camera::new(eye.to_array(), target.to_array(), 0.63);
+            cam.clip = [(distance - 2.15).max(0.1), 10000.];
             let slope = self.arena.light.slope();
-            cam.shadow = Some(Shadow { toward: Vec3::new(slope.x, 1., slope.y), floor: ground.y, colour: Vec3::ZERO, alpha: Some(0.54), around: Some([ground, body.head]) });
+            cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ground.y, alpha: 0.54, around: [ground, body.head].map(|p| p.to_array()) });
             cam
         } else {
             let yaw = -0.98 + eased * 1.15;
@@ -481,15 +471,14 @@ impl Scene {
             let floor = fight.floor_height(Vec3::ZERO).unwrap_or(0.);
             let goal = Vec3::Y * (floor + 0.77);
             let eye = goal + Vec3::new(yaw.sin() * radius, 2.7 - eased * 1.87, yaw.cos() * radius);
-            let mut cam = Camera::new(eye, goal, 0.87);
-            cam.clip = Some(((radius - 4.0).max(0.1), 10000.));
+            let mut cam = Camera::new(eye.to_array(), goal.to_array(), 0.87);
+            cam.clip = [(radius - 4.0).max(0.1), 10000.];
             cam
         };
-        camera.gamma = true;
         self.arena.lighting(&mut camera, cut.tick);
         Ok(camera)
     }
-    pub fn prepare(&mut self, r: &Renderer, fight: &Fight, cut: Option<Cut>, replay: Option<f32>, speech: f32) -> Result<Camera> {
+    pub fn prepare(&mut self, r: &Sdk, fight: &Fight, cut: Option<Cut>, replay: Option<f32>, speech: f32) -> Result<Camera> {
         self.shot = cut.map(|c| c.shot);
         self.weapon_only = cut.is_none() && fight.mission.as_ref().is_some_and(|m| m.hide_body());
         self.disappeared = fight.actors.each_ref().map(|a| cut.is_none() && a.fall_distance > 4.5);
@@ -503,7 +492,7 @@ impl Scene {
         let shrine = self.arena.id == 20;
         let mut target = (a + b) * 0.5 + Vec3::Y * if shrine { 1.0 } else { 1.08 };
         let separation = a.distance(b);
-        let distance = (3.82 + 0.78 * (separation - 1.6).max(0.)).max((separation + 2.5) / (r.aspect() * 0.72));
+        let distance = (3.82 + 0.78 * (separation - 1.6).max(0.)).max((separation + 2.5) / (r.aspect * 0.72));
         // During a throw the two roots can cross or coincide. Keep the
         // original viewing side and frame the airborne and grounded bodies.
         let side = fight.screen_right().cross(Vec3::Y);
@@ -522,16 +511,15 @@ impl Scene {
         let angle = replay.map_or(0., |t| (t - 0.5) * 0.76);
         let side = Quat::from_rotation_y(0.48 * arc + angle) * side;
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
-        let mut cam = Camera::new(eye, target, fov);
-        cam.gamma = true;
+        let mut cam = Camera::new(eye.to_array(), target.to_array(), fov);
         // Allow space in front of both fighters, including a long weapon
         // and the near end of the action when the replay camera turns.
         let depth = side.dot(b - a).abs() * 0.5;
-        cam.clip = Some(((distance - depth - 2.25).max(0.1), 10000.));
+        cam.clip = [(distance - depth - 2.25).max(0.1), 10000.];
         self.arena.lighting(&mut cam, fight.time + fight.finished);
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
-        cam.shadow = Some(Shadow { toward: Vec3::new(slope.x, 1., slope.y), floor: ga.min(gb), colour: Vec3::ZERO, alpha: Some(0.54), around: Some([a, b]) });
+        cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ga.min(gb), alpha: 0.54, around: [a, b].map(|p| p.to_array()) });
         self.effects.begin();
         for (i, p) in self.players.iter().enumerate() {
             let actor = &fight.actors[i];
@@ -539,7 +527,7 @@ impl Scene {
                 self.effects.dust(actor.position.with_y([ga, gb][i]), actor.frame, &cam);
             }
             if let Some(hit) = &fight.impacts[i] {
-                self.effects.contact(i, hit, &p.body.model, &mut cam, r.aspect())?;
+                self.effects.contact(i, hit, &p.body.model, &mut cam, r.aspect)?;
             }
             if fight.finished < 5
                 && let Action::Strike(id) = actor.action
@@ -550,7 +538,7 @@ impl Scene {
         }
         Ok(cam)
     }
-    pub fn draw(&self, r: &mut Renderer, cam: &Camera, layer: &mut dyn Overlay) -> Result<()> {
+    pub fn draw(&self, mut cam: Camera) -> Camera {
         let mut meshes = Vec::new();
         self.arena.stage.meshes(&mut meshes);
         for (i, p) in self.players.iter().enumerate() {
@@ -569,8 +557,9 @@ impl Scene {
                 w.meshes(&mut meshes);
             }
         }
-        r.render_with(cam, &[], &meshes, &[], self.effects.particles().as_ref(), &[], Some(layer))?;
-        Ok(())
+        cam.meshes = meshes.iter().map(|m| m.id()).collect();
+        cam.sparks = self.effects.sparks();
+        cam
     }
 }
 

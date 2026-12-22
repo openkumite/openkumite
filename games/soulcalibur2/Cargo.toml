@@ -1,0 +1,32 @@
+[package]
+name = "soulcalibur2_pak"
+description = "Soulcalibur II's menus, modes and picture: the logic of its game pak"
+edition = "2024"
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+# Cross-fight draws the fighters and arenas on the renderer itself
+native = ["dep:kumite_render"]
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+kumite_assets.workspace = true
+kumite_fs.workspace = true
+kumite_game.workspace = true
+kumite_render = { workspace = true, optional = true }
+kumite_sdk = { workspace = true, features = ["ui"] }
+kumite_sim.workspace = true
+ok_soulcalibur2_converter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

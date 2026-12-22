@@ -1,25 +1,26 @@
 //! Combat particles assembled from the local disc's shared effects bank.
 //! The original emitter scripts are not decoded. All timing follows the fight.
+use super::gpu::{Sdk, SdkMaterial};
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3, Vec4};
 use kumite_game::soulcalibur2::{
     data::{record, Level},
     Actor, Impact,
 };
-use kumite_render::{Camera, Particles, Renderer, StaticVertex, Texture};
+use kumite_sdk::scene::{Scene, Vertex};
 use ok_soulcalibur2_converter::{archive::sections, model::Model, texture};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 const SIZE: usize = 512;
 pub struct Effects {
-    atlas: Arc<Texture>,
-    vertices: Vec<StaticVertex>,
+    atlas: SdkMaterial,
+    vertices: Vec<Vertex>,
     /// Contact locations in normalized screen space for the Practice readout.
     pub marks: [Option<Vec2>; 2],
 }
 
-fn vertex(p: Vec3, uv: Vec2, c: Vec4) -> StaticVertex {
-    StaticVertex { pos: p.to_array(), uv: uv.to_array(), color: c.to_array(), cell: [0.; 4], normal: [0.; 4] }
+fn vertex(p: Vec3, uv: Vec2, c: Vec4) -> Vertex {
+    Vertex { pos: p.to_array(), uv: uv.to_array(), color: c.to_array(), ..Default::default() }
 }
 
 fn anchor(hit: &Impact, model: &Model) -> Result<Vec3> {
@@ -44,7 +45,7 @@ fn anchor(hit: &Impact, model: &Model) -> Result<Vec3> {
 }
 
 impl Effects {
-    pub fn load(root: &Path, r: &Renderer) -> Result<Self> {
+    pub fn load(root: &Path) -> Result<Self> {
         let bytes = record(root, 2, 0)?;
         let bank = texture::textures(sections(&bytes).first().context("missing effect bank")?)?;
         let mut atlas = vec![0; SIZE * SIZE * 4];
@@ -59,7 +60,7 @@ impl Effects {
             }
         }
         atlas[(SIZE * SIZE - 1) * 4..].fill(255);
-        Ok(Self { atlas: r.texture(SIZE as u32, SIZE as u32, &atlas), vertices: Vec::new(), marks: [None; 2] })
+        Ok(Self { atlas: Sdk::default().material(SIZE as u32, SIZE as u32, &atlas), vertices: Vec::new(), marks: [None; 2] })
     }
     pub fn begin(&mut self) {
         self.marks = [None; 2];
@@ -77,9 +78,9 @@ impl Effects {
         self.vertices.extend([tl, bl, tr, tr, bl, br]);
     }
 
-    pub fn contact(&mut self, id: usize, hit: &Impact, body: &Model, cam: &mut Camera, aspect: f32) -> Result<()> {
+    pub fn contact(&mut self, id: usize, hit: &Impact, body: &Model, cam: &mut Scene, aspect: f32) -> Result<()> {
         let p = anchor(hit, body)?;
-        let clip = cam.projection(aspect) * cam.view() * p.extend(1.);
+        let clip = super::gpu::projection(cam, aspect) * p.extend(1.);
         if clip.w <= 0. {
             return Ok(());
         }
@@ -87,7 +88,7 @@ impl Effects {
         if hit.age >= 15 {
             return Ok(());
         }
-        let eye = (cam.eye - p).normalize_or_zero();
+        let eye = (Vec3::from(cam.eye) - p).normalize_or_zero();
         let right = Vec3::Y.cross(eye).normalize_or_zero();
         let up = eye.cross(right);
         let origin = p + eye * 0.22;
@@ -105,12 +106,12 @@ impl Effects {
             // A landed kick lights both figures down to the boots. Blocks
             // and deflections have a much more local blue or green flash.
             let clash = hit.guarded || hit.deflected;
-            cam.hit_radius = cam.hit_radius.max(if clash { 1.28 } else { 2.8 });
+            cam.flash_radius = cam.flash_radius.max(if clash { 1.28 } else { 2.8 });
             let peak = if clash { 1.15 } else { 1.75 };
             let strength = peak * (1. - age / 7.) * size;
             let light = heat * strength;
-            let (color, pos) = cam.hit_light.map_or((light, origin), |(other, q)| ((Vec3::from_array(other) + light) * 0.5, (q + origin) * 0.5));
-            cam.hit_light = Some((color.to_array(), pos));
+            let (color, pos) = cam.flash.map_or((light, origin), |(other, q)| ((Vec3::from(other) + light) * 0.5, (Vec3::from(q) + origin) * 0.5));
+            cam.flash = Some((color.to_array(), pos.to_array()));
         }
         let (sin, cos) = (0.6 + age * 0.08).sin_cos();
         let radius = (0.28 + age * 0.021) * size;
@@ -142,8 +143,8 @@ impl Effects {
         }
         Ok(())
     }
-    pub fn dust(&mut self, p: Vec3, tick: usize, cam: &Camera) {
-        let axis = Vec3::Y.cross(cam.eye - p).normalize_or_zero();
+    pub fn dust(&mut self, p: Vec3, tick: usize, cam: &Scene) {
+        let axis = Vec3::Y.cross(Vec3::from(cam.eye) - p).normalize_or_zero();
         let t = tick as f32 / 16.;
         for i in 0..8 {
             let angle = i as f32 * 2.4;
@@ -171,17 +172,7 @@ impl Effects {
             prev = Some((a, b, grip, edge));
         }
     }
-    pub fn particles(&self) -> Option<Particles<'_>> {
-        (!self.vertices.is_empty()).then_some(Particles {
-            texture: &self.atlas,
-            alpha: &[],
-            additive: &[],
-            flat_alpha: &[],
-            flat_add: &[],
-            soft_alpha: &[],
-            soft_add: &self.vertices,
-            sheets: &[],
-            under: &[],
-        })
+    pub fn sparks(&self) -> Option<(u32, Vec<u8>)> {
+        (!self.vertices.is_empty()).then(|| (self.atlas.id(), bytemuck::cast_slice(&self.vertices).to_vec()))
     }
 }

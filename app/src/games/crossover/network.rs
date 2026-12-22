@@ -62,7 +62,7 @@ fn fingerprint(root: &Path, lineup: &Lineup, game: &Match) -> Result<u64> {
             }
             let stage = (lineup.stage.title == Title::Sc2).then(|| lineup.stage.name.parse()).transpose()?;
             let pack = load::assets(root, Title::Sc2);
-            let digest = sc2::network::assets_hash(&pack, "cross-sc2-v1", stage, &fighters, styles)?;
+            let digest = sc2::assets_hash(&pack, "cross-sc2-v1", stage, &fighters, styles)?;
             key.push_str(&format!("|sc2={digest:016x}"));
         }
         if part == kumite_catalog::Part::Br3 {

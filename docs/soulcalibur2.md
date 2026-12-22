@@ -2,7 +2,9 @@
 
 The native prototype uses a US PlayStation 2 disc (SLUS-20643). In **Game data → Main game**, choose **Soulcalibur II (prototype)**, select your ISO or 7z archive and choose **Play** when conversion finishes. The converted files use about 1.12 GB. An archive needs extra space while it is unpacked.
 
-The [standalone converter](https://github.com/openkumite/ok_soulcalibur2_converter) also creates an offline gallery. Open its `index.html` to inspect the export. The game only needs the `pack` directory. Keep disc images, extracted data and galleries private.
+The [standalone converter](https://github.com/openkumite/ok_soulcalibur2_converter) can also write the whole game, its data and its logic, into one file: `okconv-sc2 --pak "Soulcalibur II (USA).7z" soulcalibur2.pak`. Play it with `openkumite soulcalibur2.pak`, or add it in the launcher. The logic is built from [games/soulcalibur2](../games/soulcalibur2/src/lib.rs).
+
+The converter also creates an offline gallery. Open its `index.html` to inspect the export. The game only needs the `pack` directory. Keep disc images, extracted data and galleries private.
 
 ## Playing
 
@@ -26,7 +28,7 @@ For either team mode, choose the lineup size with the directional controls and c
 
 The 20 standard Arcade routes reserve fight seven for a [designated opponent](https://gamefaqs.gamespot.com/ps2/471044-soulcalibur-ii/faqs/23625) in [Ostrheinsburg Chapel](https://soulcalibur.fandom.com/wiki/Ostrheinsburg_Chapel). The other four selectable fighters use a rotating seventh opponent. The preliminary order, arena rotation, boss behavior, eight-team route and Survival recovery of one quarter of maximum life are provisional. See the [US manual](https://www.videogamemanual.com/PS2/Soul%20Calibur%20II%20%28USA%29.pdf#page=6) for the original modes.
 
-Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. The mode menu shows the longest Survival streak. Records use `openkumite_save_sc2.json`. Headless captures leave them alone.
+Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. The mode menu shows the longest Survival streak. Records use `openkumite_pak_sc2-records`. An older `openkumite_save_sc2.json` is read until the first new record. Headless captures leave them alone.
 
 Movement follows OpenKumite’s controller bindings. The first three buttons are horizontal attack (A), vertical attack (B) and kick (K). The fourth is guard (G). Directions are relative to the opponent. Start pauses or resumes outside Time Attack and Survival. If the game pauses on losing focus, press Start to resume in any mode. At a match result, press Start to continue. Back returns to character selection.
 
@@ -144,7 +146,7 @@ A decisive local knockout or ring-out in Arcade, Versus, Watch or Weapon Master 
 
 ## Weapon Master
 
-Choose a fighter, browse unlocked missions with the directional controls and press Start to fight. The first lesson asks for A, B, K, G, A+G and B+G in sequence. Use the first attack on the map to open the shop. Choose a weapon and press Start to buy or equip it. Each chapter has its own stock. You can equip an owned weapon anywhere. The US shop records list 393 weapon offers in 16 chapters. The mission tables also award 13 weapons, including one for Xianghua that no shop sells. Existing saves receive prizes for missions already cleared. Back returns to the map. Progress, gold and equipment are saved in `openkumite_weapon_master.json`, separate from Arcade records.
+Choose a fighter, browse unlocked missions with the directional controls and press Start to fight. The first lesson asks for A, B, K, G, A+G and B+G in sequence. Use the first attack on the map to open the shop. Choose a weapon and press Start to buy or equip it. Each chapter has its own stock. You can equip an owned weapon anywhere. The US shop records list 393 weapon offers in 16 chapters. The mission tables also award 13 weapons, including one for Xianghua that no shop sells. Existing saves receive prizes for missions already cleared. Back returns to the map. Progress, gold and equipment are saved in `openkumite_pak_sc2-weapon_master`, separate from Arcade records. An older `openkumite_weapon_master.json` is read until the first new save.
 
 The converter supplies the chapter text, 58 locations, 116 objective descriptions and 228 weapon entries. Weapon models and contact rigs change with equipment. Mission rules include ring-outs, wall and airborne combos, timed hit goals, Guard Impact, poison, wind and bombs. The US pack supplies the battle lists, timers, base rewards and room layouts for normal and Extra missions. Enter a dungeon with Start. Use the directional controls to move through cleared rooms or highlight a neighboring room. Press Start to fight. The boss is marked B. Health carries to the next room and the room rewards are banked on clearing the boss. Back abandons the run.
 
@@ -293,7 +295,7 @@ target/release/openkumite --sc2 "$OK_SC2" --p1 TAKI --p2 RAPHAEL --arena 90 --in
 target/release/openkumite --sc2 "$OK_SC2" --watch --p1 RAPHAEL --p2 TAKI --arena 328 --frames 165 --shot torches.png
 ```
 
-Use `--fight` to bypass the menus in an interactive session. Use `--title`, `--modes`, `--select` or `--stages` with `--shot` to inspect a menu. The `--arena` argument takes an OLK record number. Costume numbers start at one.
+A picture is 640x480 unless `--size WxH` says otherwise. Use `--fight` to bypass the menus in an interactive session. Use `--title`, `--modes`, `--select` or `--stages` with `--shot` to inspect a menu. The `--arena` argument takes an OLK record number. Costume numbers start at one.
 
 For a timed run use `--time-attack` or `--survival`. Team modes accept `--team-battle` or `--vs-team` with `--team-size N`. Launching a team match directly fills the remaining slots in roster order. For example, to draft both teams by hand, run `target/release/openkumite --sc2 "$OK_SC2" --vs-team --team-size 4 --select`. Add `--cpu-demo` to a timed or team fight capture to drive both sides with CPU inputs.
 
@@ -309,7 +311,7 @@ For the private tests set `OK_SC2` to an exported pack and `OK_SC2_DISC` to the 
 
 ```sh
 cargo test --release -p kumite_game --lib soulcalibur2 -- --ignored --nocapture
-OPENKUMITE_SAVE_DIR="$(mktemp -d)" cargo test --release -p openkumite --lib soulcalibur2 -- --ignored --nocapture
+cargo test --release -p soulcalibur2_pak -- --ignored --nocapture
 ```
 
 Use a fresh save directory for the record test. The private mode tests exercise two independent controllers, the lead fighters in arena selection, replacements, the Arcade finale and saving both records. The ordinary launch tests use synthetic pack inventories and require no disc.

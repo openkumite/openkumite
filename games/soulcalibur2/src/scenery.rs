@@ -1,7 +1,7 @@
 //! Some US stage packets are effects drawn over the solid architecture.
 //! Texture IDs are local to each stage. Variants can reuse the same flame
 //! sheet at a different index, including the bridge with shared scenery.
-use kumite_render::Surface;
+use kumite_sdk::scene::Surface;
 
 /// (stage, fire, glow) in the original texture table.
 const TORCHES: &[(usize, usize, usize)] = &[

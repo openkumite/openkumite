@@ -1,8 +1,8 @@
-use crate::menu::Key;
 use kumite_game::soulcalibur2::{
     practice::{pad_label, Entry, CATEGORIES},
     Action, Fight,
 };
+use kumite_sdk::Key;
 use kumite_sim::input::Pad;
 use std::collections::VecDeque;
 

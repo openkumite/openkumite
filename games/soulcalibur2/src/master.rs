@@ -1,4 +1,4 @@
-use super::{Game, Key, Screen, Series, STAGES};
+use super::{Key, Play, Screen, Series, STAGES};
 use anyhow::Result;
 use kumite_game::soulcalibur2::{
     master::{self, Book, Progress, COUNT},
@@ -28,7 +28,7 @@ pub(super) struct Campaign {
 impl Campaign {
     pub fn new(root: &Path) -> Result<Self> {
         let book = Book::read(root)?;
-        let mut profile = crate::save::load_weapon_master();
+        let mut profile: Progress = crate::saved("weapon_master");
         profile.restore_prizes(&book);
         let index = (0..COUNT).find(|&id| profile.open(id) && !profile.done(id)).unwrap_or_default();
         Ok(Self { book, run: None, remaining: 0, profile, index, shop: false, item: 0, message: String::new(), wave: 0, life: LIFE })
@@ -97,7 +97,7 @@ impl Campaign {
         }
     }
 }
-impl Game {
+impl Play {
     pub(super) fn master_menu(&mut self, key: Key) -> bool {
         let hero = self.picks[0];
         let c = &mut self.campaign;
@@ -116,7 +116,7 @@ impl Game {
                     if !c.profile.owned(hero, c.item) && master::offer(c.index, hero, c.item).is_none() {
                         c.message = "NOT SOLD IN THIS CHAPTER".into();
                     } else if c.profile.purchase(c.index, hero, c.item) {
-                        crate::save::save_weapon_master(&c.profile);
+                        crate::keep("weapon_master", &c.profile);
                         c.message = "EQUIPPED".into();
                     } else {
                         c.message = "NOT ENOUGH GOLD".into();
@@ -201,7 +201,7 @@ impl Game {
             }
             let (xp, gold) = c.profile.complete(c.index, xp, gold);
             c.profile.restore_prizes(&c.book);
-            crate::save::save_weapon_master(&c.profile);
+            crate::keep("weapon_master", &c.profile);
             c.message = format!("MISSION CLEAR     +{xp} EXP     +{gold} GOLD");
             let index = c.index;
             for _ in 0..COUNT {

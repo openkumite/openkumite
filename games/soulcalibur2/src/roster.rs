@@ -1,9 +1,9 @@
 //! Positions for the fifteen starting fighters follow US character
 //! select. OpenKumite fills the other nine spaces when Unlock All is on.
-use crate::menu::Key;
+use kumite_sdk::Key;
 
 pub(super) const GRID: [usize; 24] = [0, 23, 16, 2, 14, 15, 17, 13, 7, 8, 3, 1, 12, 10, 6, 5, 9, 11, 4, 18, 20, 21, 22, 19];
-pub(in crate::games) fn available(fighter: usize, all: bool) -> bool {
+pub fn available(fighter: usize, all: bool) -> bool {
     all || matches!(fighter, 0 | 2..=4 | 6..=8 | 10..=11 | 13..=17 | 23)
 }
 

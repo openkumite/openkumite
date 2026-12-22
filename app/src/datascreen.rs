@@ -102,7 +102,7 @@ impl Root {
                 #[cfg(target_arch = "wasm32")]
                 d.host.leave();
                 let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer, gamepads: &mut d.screen.gamepads };
-                match Session::open(pak, Some(launcher)) {
+                match Session::open(pak, &[], Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.message = Some(format!("The game did not start: {e:#}")),
                 }

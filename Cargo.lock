@@ -3170,6 +3170,9 @@ dependencies = [
 name = "kumite_sdk"
 version = "0.11.0"
 dependencies = [
+ "bytemuck",
+ "ecolor",
+ "emath",
  "postcard",
  "serde",
 ]
@@ -4361,7 +4364,6 @@ dependencies = [
 [[package]]
 name = "ok_soulcalibur2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_soulcalibur2_converter?rev=ab727fe883df82b34cdee41993fe4f6596ed9552#ab727fe883df82b34cdee41993fe4f6596ed9552"
 dependencies = [
  "anyhow",
  "glam",
@@ -4555,6 +4557,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "soulcalibur2_pak",
  "tobal2_pak",
  "tungstenite 0.30.0",
  "wasm-bindgen",
@@ -5962,6 +5965,24 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "soulcalibur2_pak"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "kumite_assets",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_render",
+ "kumite_sdk",
+ "kumite_sim",
+ "ok_soulcalibur2_converter",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,18 +1,18 @@
-use super::{data, portrait, Game, Mode, Screen, Series, STAGES};
+use super::{data, portrait, Mode, Play, Screen, Series, STAGES};
 use anyhow::{Context, Result};
-use egui::{pos2, vec2, Align2, Color32 as C, ColorImage, FontId, Painter, Rect, TextureHandle, TextureOptions};
 use kumite_game::soulcalibur2::{data::Level, Fight, Impact, LIFE};
+use kumite_sdk::ui::{pos2, vec2, Align2, Color32 as C, FontId, Painter, Pos2, Rect, Texture, TextureId};
 use ok_soulcalibur2_converter::{archive::sections, portrait_slot, texture};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
 pub struct Art {
-    images: BTreeMap<usize, TextureHandle>,
-    rendered: BTreeMap<usize, TextureHandle>,
-    battle: Option<Vec<TextureHandle>>,
+    images: BTreeMap<usize, Texture>,
+    rendered: BTreeMap<usize, Texture>,
+    battle: Option<Vec<Texture>>,
 }
 impl Art {
-    fn battle(&mut self, root: &Path, ctx: &egui::Context) -> Result<&[TextureHandle]> {
+    fn battle(&mut self, root: &Path) -> Result<&[Texture]> {
         if self.battle.is_none() {
             let bytes = data::record(root, 2, 5)?;
             let parts = sections(&bytes);
@@ -20,35 +20,32 @@ impl Art {
             let mut images = Vec::new();
             for i in 0..12 {
                 let t = bank.iter().find(|t| t.index == i).context("missing battle texture")?;
-                let image = ColorImage::from_rgba_unmultiplied([t.w as usize, t.h as usize], &t.decode());
-                images.push(ctx.load_texture(format!("sc2/battle/{i}"), image, TextureOptions::LINEAR));
+                images.push(Texture::new([t.w, t.h], true, &t.decode()));
             }
             self.battle = Some(images);
         }
         self.battle.as_deref().context("missing battle art")
     }
-    fn face(&mut self, root: &Path, ctx: &egui::Context, index: usize) -> Result<(egui::TextureId, Rect)> {
+    fn face(&mut self, root: &Path, index: usize) -> Result<(TextureId, Rect)> {
         let uv = |bottom| Rect::from_min_max(pos2(0., 0.), pos2(1., bottom));
         if let Some(slot) = portrait_slot(index) {
-            return Ok((self.image(root, ctx, slot)?, uv(0.75)));
+            return Ok((self.image(root, slot)?, uv(0.75)));
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = self.rendered.entry(index) {
             let bytes = data::record(root, 4, ok_soulcalibur2_converter::fighter_slot(index))?;
             let pixels = portrait::portrait(&bytes)?;
-            let image = ColorImage::from_rgba_unmultiplied([portrait::W, portrait::H], &pixels);
-            entry.insert(ctx.load_texture(format!("sc2/model/{index}"), image, TextureOptions::LINEAR));
+            entry.insert(Texture::new([portrait::W as u32, portrait::H as u32], true, &pixels));
         }
         Ok((self.rendered[&index].id(), uv(1.)))
     }
 
-    fn image(&mut self, root: &Path, ctx: &egui::Context, slot: usize) -> Result<egui::TextureId> {
+    fn image(&mut self, root: &Path, slot: usize) -> Result<TextureId> {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.images.entry(slot) {
             let b = data::record(root, 2, slot)?;
             let data = sections(&b);
             let bank = texture::textures(data.first().context("interface data")?)?;
             let t = bank.first().context("interface texture")?;
-            let image = ColorImage::from_rgba_unmultiplied([t.w as usize, t.h as usize], &t.decode());
-            entry.insert(ctx.load_texture(format!("sc2/{slot}"), image, TextureOptions::LINEAR));
+            entry.insert(Texture::new([t.w, t.h], true, &t.decode()));
         }
         Ok(self.images[&slot].id())
     }
@@ -57,9 +54,9 @@ const GOLD: C = C::from_rgb(255, 216, 134);
 const EDGE: C = C::from_rgb(167, 117, 56);
 const INK: C = C::from_rgb(13, 17, 31);
 const TEAM: [C; 2] = [C::from_rgb(125, 209, 255), C::from_rgb(255, 124, 95)];
-fn text(p: &Painter, center: egui::Pos2, size: f32, msg: &str, color: C) {
+fn text(p: &Painter, center: Pos2, size: f32, msg: &str, color: C) {
     let font = FontId::proportional(size);
-    p.text(center + vec2(1.5, 1.5), Align2::CENTER_CENTER, msg, font.clone(), C::from_black_alpha(color.a()));
+    p.text(center + vec2(1.5, 1.5), Align2::CENTER_CENTER, msg, font, C::from_black_alpha(color.a()));
     p.text(center, Align2::CENTER_CENTER, msg, font, color);
 }
 // Printed names in the US battle sheet. Each row is 20 texels tall.
@@ -93,7 +90,7 @@ const NAMES: [(usize, usize, usize); 24] = [
 fn clock(t: u32) -> String {
     format!("{:02}:{:02}.{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
 }
-fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: &Series) {
+fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Series) {
     let mode = run.mode;
     let s = (screen.width() / 640.).min(screen.height() / 448.);
     let center = screen.center().x;
@@ -101,7 +98,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: 
     let at = |x: f32, y: f32| pos2(center + x * s, screen.top() + y * s);
     let image = |index: usize, src: [f32; 4], dst: [f32; 4], mirror: bool| {
         let t = &art[index];
-        let [w, h] = t.resolution().map(|v| v as f32);
+        let [w, h] = t.size().map(|v| v as f32);
         let [x, y, right, bottom] = src;
         let (l, r) = if mirror { (right - 0.5, x + 0.5) } else { (x + 0.5, right - 0.5) };
         let uv = Rect::from_min_max(pos2(l / w, (y + 0.5) / h), pos2(r / w, (bottom - 0.5) / h));
@@ -132,7 +129,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[TextureHandle], run: 
     }
     image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
     text(p, at(0., 39.), 39. * s, &format!("{:02}", fight.time_limit().saturating_sub(fight.time).div_ceil(60)), C::from_rgb(215, 230, 255));
-    let inset = if crate::hud::touch_controls() { (half * 0.46).min(201.) } else { 140. };
+    let inset = if crate::touch() { (half * 0.46).min(201.) } else { 140. };
     text(p, at(half - inset, 14.), 17. * s, mode.label(), C::WHITE);
     let desc = match mode {
         Mode::Arcade if run.cleared == 6 => "DESTINED BATTLE".into(),
@@ -152,12 +149,12 @@ fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice
     let left = 43. - half;
     let panel = Rect::from_min_max(at(left, 24.), at(left + 215., 87.));
     p.rect_filled(panel, 1., C::from_black_alpha(166));
-    p.rect_stroke(panel, 1., egui::Stroke::new(1.6 * s, C::from_gray(215)), egui::StrokeKind::Inside);
+    p.rect_stroke(panel, 1., 1.6 * s, C::from_gray(215));
     let cyan = C::from_rgb(65, 239, 240);
     let label = |x: f32, y: f32, size: f32, msg: &str, col| {
         let pos = at(x, y);
         let font = FontId::proportional(size * s);
-        p.text(pos + vec2(s, s), Align2::LEFT_CENTER, msg, font.clone(), C::BLACK);
+        p.text(pos + vec2(s, s), Align2::LEFT_CENTER, msg, font, C::BLACK);
         p.text(pos, Align2::LEFT_CENTER, msg, font, col);
     };
     label(left + 6., 37., 17., "ATTACK DATA", C::YELLOW);
@@ -209,20 +206,22 @@ fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice
     }
 }
 
-pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
+pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     if let Some(player) = &mut game.cinema {
-        player.paint(ctx);
+        player.paint(p);
         return Ok(());
     }
-    let touch = crate::hud::touch_controls();
-    let screen = if game.fight.is_some() && game.cut.is_none() { crate::hud::play_area(ctx) } else { ctx.content_rect() };
+    let touch = crate::touch();
+    let mut screen = p.screen;
+    if touch && game.fight.is_some() && game.cut.is_none() {
+        screen.min.y += 28_f32.min(screen.height() * 0.08);
+    }
     let w = screen.width().min(screen.height() * 1.9);
     let s = (w / 1280.).min(screen.height() / 720.);
-    let p = ctx.layer_painter(egui::LayerId::background());
     let center = screen.center();
     let at = |x: f32, y: f32| center + vec2(x - 640., y - 360.) * s;
     let rect = |x, y, w, h| Rect::from_center_size(at(x, y), vec2(w, h) * s);
-    let label = |x, y, sz, m: &str, col| text(&p, at(x, y), sz * s, m, col);
+    let label = |x, y, sz, m: &str, col| text(p, at(x, y), sz * s, m, col);
     let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
     if let Some((_, progress)) = game.replay.current() {
         label(640., 58., 28., "REPLAY", GOLD);
@@ -257,7 +256,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 for (i, &slot) in game.picks.iter().enumerate() {
                     let sign = if i == 0 { -1. } else { 1. };
                     let x = 640. + sign * (417. + dx + exit);
-                    let (id, crop) = game.art.face(&game.root, ctx, slot)?;
+                    let (id, crop) = game.art.face(&game.root, slot)?;
                     let panel = rect(x, 316., 270., 202.);
                     p.rect_filled(panel.expand(3. * s), 2., EDGE);
                     p.image(id, panel, crop, C::WHITE);
@@ -294,11 +293,11 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
         }
         if fight.training {
             if !game.paused {
-                practice(&p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
+                practice(p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
             }
         } else {
-            let art = game.art.battle(&game.root, ctx)?;
-            battle(&p, screen, fight, art, &game.series);
+            let art = game.art.battle(&game.root)?;
+            battle(p, screen, fight, art, &game.series);
             if let Some(m) = &fight.mission {
                 let hint = if m.id == 0 {
                     format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
@@ -351,9 +350,8 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     p.rect_filled(rect(640., y, 934., 70.), 4., if selected { C::from_rgb(16, 78, 82) } else { inactive });
                     label(213., y, 23., &(i + 1).to_string(), if selected { GOLD } else { C::WHITE });
                     let line = |offset, value: &str, color| {
-                        let font = FontId::proportional(23. * s);
-                        let width = p.layout_no_wrap(value.to_owned(), font.clone(), color).size().x;
-                        let size = font.size * (840. * s / width).min(1.);
+                        let size = 23. * s;
+                        let size = size * (840. * s / kumite_sdk::text_width(value, size)).min(1.);
                         p.text(at(255., y + offset), Align2::LEFT_CENTER, value, FontId::proportional(size), color);
                     };
                     line(-15., &entry.name, if selected { GOLD } else { C::WHITE });
@@ -420,7 +418,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
             Screen::Mode => 21,
             _ => 20,
         };
-        let image = game.art.image(&game.root, ctx, background)?;
+        let image = game.art.image(&game.root, background)?;
         let area = if game.screen == Screen::Title { rect(640., 360., 960., 720.) } else { screen };
         p.image(image, area, uv, C::WHITE);
     }
@@ -548,8 +546,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                 label(640., 199., 26., &format!("{}    ·    {}", c.book.map[n], c.book.titles[n]), GOLD);
                 label(640., 246., 18., &format!("{prefix}   {}     ·     {}", number(id), if profile.done(id) { "CLEARED" } else { "AVAILABLE" }), C::WHITE);
                 label(640., 295., 34., &format!("‹    {}    ›", c.book.map[16 + id % PLACES]), GOLD);
-                let galley = p.layout(c.book.objectives[id].clone(), FontId::proportional(23. * s), C::WHITE, 827. * s);
-                p.galley(at(640., 386.) - galley.size() * 0.5, galley, C::WHITE);
+                p.paragraph(at(640., 386.), c.book.objectives[id].clone(), 23. * s, 827. * s, C::WHITE);
                 if let Some(name) = items.get(profile.weapon(hero)) {
                     label(640., 484., 20., &format!("EQUIPPED    {name}"), GOLD);
                 }
@@ -586,12 +583,12 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     label(x, y, 26., "?", EDGE);
                     continue;
                 }
-                let (img, crop) = game.art.face(&game.root, ctx, i)?;
+                let (img, crop) = game.art.face(&game.root, i)?;
                 p.image(img, frame.shrink(3. * s), crop, C::WHITE);
                 for (seat, &color) in TEAM.iter().enumerate() {
                     if game.picks[seat] == i && (seat == 0 || !game.mode.single()) {
                         let dx = if seat == 0 { -35. } else { 35. };
-                        p.rect_stroke(frame.shrink(seat as f32 * 4. * s), 1., egui::Stroke::new(4. * s, color), egui::StrokeKind::Inside);
+                        p.rect_stroke(frame.shrink(seat as f32 * 4. * s), 1., 4. * s, color);
                         p.rect_filled(rect(x + dx, y - 24., 32., 22.), 1., INK);
                         label(x + dx, y - 24., 17., if seat == 0 { "1P" } else { "2P" }, color);
                     }
@@ -603,7 +600,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                     label(x, if touch { 181. } else { 318. }, 32., game.mode.label(), GOLD);
                     continue;
                 }
-                let (img, crop) = game.art.face(&game.root, ctx, slot)?;
+                let (img, crop) = game.art.face(&game.root, slot)?;
                 let panel = if touch { rect(x, 149., 180., 135.) } else { rect(x, 304., 284., 214.) };
                 p.rect_filled(panel.expand(3. * s), 2., TEAM[i]);
                 p.rect_filled(panel, 2., INK);
@@ -644,7 +641,7 @@ pub fn paint(game: &mut Game, ctx: &egui::Context) -> Result<()> {
                         p.rect_filled(dst, 2., TEAM[i]);
                         p.rect_filled(dst.shrink(1.5 * s), 2., INK);
                         if let Some(member) = team.get(j) {
-                            let (img, crop) = game.art.face(&game.root, ctx, member.fighter)?;
+                            let (img, crop) = game.art.face(&game.root, member.fighter)?;
                             p.image(img, dst.shrink(2. * s), crop, C::WHITE);
                         }
                     }

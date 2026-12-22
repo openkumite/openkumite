@@ -8,7 +8,7 @@ pub(crate) mod dead_or_alive;
 pub(crate) mod mobile;
 mod native;
 pub(crate) mod pak;
-pub(crate) mod soulcalibur2;
+mod pak_scene;
 pub(crate) mod tekken;
 mod versus;
 pub(crate) mod virtua_fighter;
@@ -55,7 +55,6 @@ pub(crate) enum Session {
     BloodyRoar(Box<bloody_roar::Play>),
     VirtuaFighter(Box<virtua_fighter::vf4front::Play>),
     DeadOrAlive(Box<dead_or_alive::doa2play::Play>),
-    Soulcalibur(Box<soulcalibur2::Play>),
     Pak(Box<pak::Play>),
 }
 
@@ -125,15 +124,14 @@ impl Session {
                 }
                 Self::DeadOrAlive(app)
             }
-            Family::Tobal => Self::open(pak::File::installed(game, root)?, launcher)?,
-            Family::Soulcalibur => Self::Soulcalibur(start_native(launcher, || soulcalibur2::Play::new(&root, args))?),
+            Family::Tobal | Family::Soulcalibur => Self::open(pak::File::installed(game, root)?, args, launcher)?,
         };
         Ok(Some(session))
     }
 
     /// Play a game pak.
-    pub fn open(pak: pak::File, launcher: Option<Launcher<'_>>) -> Result<Self> {
-        Ok(Self::Pak(start_native(launcher, || pak::Play::new(pak))?))
+    pub fn open(pak: pak::File, args: &[String], launcher: Option<Launcher<'_>>) -> Result<Self> {
+        Ok(Self::Pak(start_native(launcher, || pak::Play::new(pak, args))?))
     }
 
     pub fn return_to_data(&mut self) -> Option<ReturnToData> {
@@ -166,13 +164,6 @@ impl Session {
                 #[cfg(target_os = "android")]
                 suspended: app.suspended,
             }),
-            Self::Soulcalibur(app) if app.game_data => Some(ReturnToData {
-                window: app.window.take(),
-                renderer: app.renderer.take(),
-                message: app.message.take(),
-                #[cfg(target_os = "android")]
-                suspended: app.suspended,
-            }),
             Self::Pak(app) if app.game_data => Some(ReturnToData {
                 window: app.window.take(),
                 renderer: app.renderer.take(),
@@ -189,7 +180,6 @@ impl Session {
         match self {
             Self::VirtuaFighter(app) => app.result(),
             Self::DeadOrAlive(app) => app.result(),
-            Self::Soulcalibur(app) => app.result(),
             Self::Pak(app) => app.result(),
             _ => Ok(()),
         }
@@ -201,7 +191,6 @@ impl Session {
             Self::BloodyRoar(app) => app.as_mut(),
             Self::VirtuaFighter(app) => app.as_mut(),
             Self::DeadOrAlive(app) => app.as_mut(),
-            Self::Soulcalibur(app) => app.as_mut(),
             Self::Pak(app) => app.as_mut(),
         }
     }

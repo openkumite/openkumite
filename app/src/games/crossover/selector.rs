@@ -32,7 +32,7 @@ fn roster_menu(root: &Path, all: bool) -> Menu {
             Title::Sc2 => {
                 use kumite_game::soulcalibur2::{data, STAGES};
                 let Ok(names) = data::roster(&dir) else { continue };
-                let progress = crate::save::load_weapon_master();
+                let progress = crate::save::sc2_weapon_master();
                 for (i, name) in names.iter().enumerate() {
                     if sc2::roster::available(i, all) || progress.unlocked(i) {
                         add(name, (1..=sc2::costume_count(&dir, i)).map(|n| format!("{id}:{i}:{n}")).collect());
