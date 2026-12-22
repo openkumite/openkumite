@@ -17,7 +17,7 @@ struct Globals {
     cutaway: vec4<f32>,
     cutaway2: vec4<f32>,
     // a level laid along a route (Force's extra stages): above the floor, nothing beyond z = x (the camera's
-    // side) is drawn (y = 1: on); z: Tekken Tag's scenery not drawn nearer (Camera::scenery_cut)
+    // side) is drawn (y = 1: on); z: a PS2 game's scenery not drawn nearer (Camera::scenery_cut)
     near_cut: vec4<f32>,
     // the stage's light for the fighters (w = 1 when there is one): key colour, ambient, material (128 = 1), the fill
     // from above
@@ -28,26 +28,26 @@ struct Globals {
     // the fighters' shadows: the light's x / y and z / y, the floor's height, w = 1 when on; their colour (a: alpha)
     shadow: vec4<f32>,
     shadow_colour: vec4<f32>,
-    // Tekken Tag's shadow picture: its centre's x, z (metres), 1 / its half size (in the light's axes), the darkening
+    // A PS2 game's shadow picture: its centre's x, z (metres), 1 / its half size (in the light's axes), the darkening
     // (0: none)
     shadow_map: vec4<f32>,
-    // Tekken Tag's floor cells: the depth limits (metres); the half size of a cell's square (x, z), 1 when on, the
+    // A PS2 game's floor cells: the depth limits (metres); the half size of a cell's square (x, z), 1 when on, the
     // reach; the window (cells x, z; 0: none) and the cell's size; the window's centre (x, z), the picture's aspect
     floor_levels: vec4<f32>,
     floor_cell: vec4<f32>,
     floor_window: vec4<f32>,
     floor_centre: vec4<f32>,
-    // Tekken Tag's two other lights: towards light 1, its colour, towards light 2, its colour
+    // A PS2 game's two other lights: towards light 1, its colour, towards light 2, its colour
     lights: array<vec4<f32>, 4>,
-    // Tekken Tag's arena: the eye in the drum's placement (metres; w 1: the drum's rows straight, Camera::sky_rows),
+    // A PS2 game's arena: the eye in the drum's placement (metres; w 1: the drum's rows straight, Camera::sky_rows),
     // the camera's x and y axes
     sky_eye: vec4<f32>,
     view_x: vec4<f32>,
     view_y: vec4<f32>,
-    // Tekken Tag's arena fog: its colour (linear), the coefficient's line (255 + slope x depth in mm; w = 1 when on)
+    // A PS2 game's arena fog: its colour (linear), the coefficient's line (255 + slope x depth in mm; w = 1 when on)
     fog_colour: vec4<f32>,
     fog_line: vec4<f32>,
-    // x 1: the 3D pass on the frame's sRGB bytes (Tekken Tag's: the PS2's GS modulates and blends them)
+    // x 1: the 3D pass on the frame's sRGB bytes (a PS2 game's: the PS2's GS modulates and blends them)
     gamma: vec4<f32>,
     // Eddy's grass: the first corner (x, z), a cell; corners a row, rows, the lattice's height, 1 when on; the moves
     grass_grid: vec4<f32>,
@@ -55,12 +55,12 @@ struct Globals {
     grass: array<vec4<f32>, 289>,
     // OpenKumite's enhancements: x 1 soft shadows
     enhance: vec4<f32>,
-    // Tekken 3's floor colours: the grid's centre (x, z, metres), its tile, w the PS1's line in pixels (0: off); the
+    // A PS1 game's floor colours: the grid's centre (x, z, metres), its tile, w the PS1's line in pixels (0: off); the
     // colours (128 = 1), a row
     // of 11 from the least x, the rows from the greatest z
     floor_grid: vec4<f32>,
     floor_shades: array<vec4<f32>, 31>,
-    // a Tekken 4 arena's turn in its place: cos, sin; z 1 on a Tekken 4 arena, w the picture's aspect
+    // a layered arena's turn in its place: cos, sin; z 1 on a layered arena, w the picture's aspect
     env_turn: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -88,20 +88,20 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     @location(2) world: vec3<f32>,
     @location(3) normal: vec3<f32>,
-    // Tekken Tag's arena: above 0 on a triangle the PS2 does not draw (a corner outside its guard band, below)
+    // A PS2 game's arena: above 0 on a triangle the PS2 does not draw (a corner outside its guard band, below)
     @location(4) dropped: f32,
-    // Tekken Tag's arena: how much of the fog colour (0: none)
+    // A PS2 game's arena: how much of the fog colour (0: none)
     @location(5) fog: f32,
-    // Tekken Tag's fighter's environment map: its coordinates (repeating) and its size in the texture (zw 0: none)
+    // A PS2 game's fighter's environment map: its coordinates (repeating) and its size in the texture (zw 0: none)
     @location(6) env: vec4<f32>,
-    // Tekken 3's floor: its colour (1 = as drawn), across the screen as the PS1's Gouraud shading
+    // A PS1 game's floor: its colour (1 = as drawn), across the screen as the PS1's Gouraud shading
     @location(7) @interpolate(linear) shade: f32,
     // A skinned material's minimum alpha for writing depth in its blended pass.
     @location(8) @interpolate(flat) alpha_depth: f32,
     @location(9) @interpolate(flat) single_sided: u32,
 };
 
-// Standard 4-joint linear blend skinning. Tekken Tag's fighters (its three lights) lit per vertex as its VU0
+// Standard 4-joint linear blend skinning. A PS2 game's fighters (its three lights) lit per vertex as its VU0
 // programs light them (0x3439B0), and their depth pushed back by their bias.
 @vertex
 fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
@@ -117,18 +117,18 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     o.world = p;
     o.normal = (skin * vec4(normal, 0.0)).xyz;
     if (look.y > 5.5 && look.y < 6.5) {
-        // VF4's cmd_prim_mater enables hemisphere texgen for material
+        // A hemisphere-lit game's cmd_prim_mater enables hemisphere texgen for material
         // bits 4/8. set_rob_disp_env cancels the view transform and swaps
         // Y/Z (matXY2XZ), so its coordinates come from the world normal.
         // The stored mesh UVs are not used for Dural's chrome surface.
         o.uv = 0.5 * (vec2(1.0) + normalize(o.normal).xz);
     }
-    // (VF4's cloth, Dead or Alive 2's culled batches)
+    // (a hemisphere-lit game's cloth, a two-light game's culled batches)
     if (look.y > 4.5 && look.x < 0.0) { o.single_sided = select(1u, 2u, determinant(g.view_proj) > 0.0); }
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
         o.color = vec4(vertex_lights(o, look), select(1.0, model_light.ambient.a, look.y > 6.5));
-        // (Dead or Alive 2's fighters: every strip fogged as the stage's (FGE; M10 GS dump, F 225 at the near clamp))
+        // (a two-light game's fighters: every strip fogged as the stage's (FGE; M10 GS dump, F 225 at the near clamp))
         if (look.y > 6.5) { o.fog = fog_of(vec4(0.0, 0.0, 0.0, 16.0), o.clip.w); }
         if (look.y > 1.5 && look.y < 2.5) {
             o.env = vec4(sphere_env(o.normal), look.zw);
@@ -148,10 +148,10 @@ fn way_to_eye() -> vec3<f32> {
     return normalize(g.eye.xyz - bones[3].xyz);
 }
 
-// A Tekken Tag fighter's vertex colour (128 = 1), by its lighting `look.y`: 0 the ambient and three lights on its
+// A PS2 fighter's vertex colour (128 = 1), by its lighting `look.y`: 0 the ambient and three lights on its
 // summed normal (program 0x000, not normalised), 1 and 2 none (the GS's decal), 3 those on the normalised normal and
 // light 0's highlight added to light 0 (0x04A), 4 the highlight alone (0x0EA): (R . L0)^(2^n) x strength, R the
-// way to the eye reflected about the normal, 5 Virtua Fighter 4's, 7 Dead or Alive 2's; the hit light as in Tekken 3's.
+// way to the eye reflected about the normal, 5 a hemisphere-lit game's, 7 a two-light game's; the hit light as in a PS1 game's.
 // Saturating at 255.
 fn vertex_lights(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let mode = look.y;
@@ -168,7 +168,7 @@ fn vertex_lights(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     }
     let cap = vec3(255.0 / 128.0);
     if (mode > 4.5) {
-        // Virtua Fighter 4's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
+        // A hemisphere-lit game's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
         // infinite light on the normalised normal
         let m = normalize(n);
         if (model_light.ambient.w > 0.5) {
@@ -190,7 +190,7 @@ fn vertex_lights(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     return min(l, cap) + hit;
 }
 
-// A Dead or Alive 2 fighter's vertex colour (128 = 1), as its VU1 program's loop (L011..L0CC) makes it: per light
+// A two-light game's fighter's vertex colour (128 = 1), as its VU1 program's loop (L011..L0CC) makes it: per light
 // (0..2: towards each, its colour) d = max(0, n . L x the lights' scale) and s = max(0, R . E)^power x the highlight's scale,
 // R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
 // d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_specular).
@@ -220,14 +220,14 @@ fn specular_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: ve
     return min(colour * (g.ambient.rgb + d) + highlight * s, vec3(255.0 / 128.0));
 }
 
-// A Dead or Alive 2 stage's lit batch's vertex colour (normal.w 128 more): its colour scale in the colour, the
+// A two-light game's stage's lit batch's vertex colour (normal.w 128 more): its colour scale in the colour, the
 // highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12:
 // 0x2A5C70 turns the lights for an unmoved chunk as 0x2A6180 for a fighter).
 fn specular_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
     return vec4(specular_lit(normal.xyz, vec3(1.0, cell.w, 1.0), color.rgb, cell.rgb, mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1])), color.a);
 }
 
-// A Tekken Tag fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
+// A PS2 fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
 // of the way to the eye plus the normalised normal.
 fn sphere_env(normal: vec3<f32>) -> vec2<f32> {
     let h = way_to_eye() + normalize(normal);
@@ -259,7 +259,7 @@ fn shadow_vertex(pos: vec3<f32>, uv: vec2<f32>, joints: vec4<u32>, weights: vec4
     return o;
 }
 
-// Tekken Tag's shadow picture (0x342390): a fighter's silhouette moved along the light onto the floor's plane,
+// A PS2 game's shadow picture (0x342390): a fighter's silhouette moved along the light onto the floor's plane,
 // seen along the light; each texel the fighter's highest point on that line (`shadow_height`), so a floor lower
 // than it takes the shadow (steps, a lower level) and a face higher (a wall above it, a raised floor nearer the
 // light) does not.
@@ -426,7 +426,7 @@ fn vs_particle(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @locatio
     return o;
 }
 
-// Tekken Tag's arena: the texture coordinates its VU1 microcode makes (n.w, the batch's flags): 1 (0x16E) and 2
+// A PS2 game's arena: the texture coordinates its VU1 microcode makes (n.w, the batch's flags): 1 (0x16E) and 2
 // (0x195) the normal in the camera's axes (x right, y down) x 0.25 (VU1 constant 0.25), + 0.5 or the stored ones;
 // 8 (0x128) the reflection of the way to the eye, its height first x 3 (vf31.w), as ((x + 1) / 2, (z + 1) / 2); 4
 // (0x1BC, flags 4 and 0x400) that reflection unscaled as a panorama: its bearing atan2(z, x) / 2 pi + 0.5 (EATANxz /
@@ -440,7 +440,7 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
         let r = 2.0 * n.xyz * dot(v, n.xyz) - v;
         return vec2(atan2(r.z, r.x) / 6.2831853 + 0.5, -(r.y * 0.5 + 0.5));
     }
-    // (Tekken 4's (VU1 micro 0xF0 and 0x140, PCSX2 save states): R the way to the eye reflected, in the arena's own
+    // (a layered arena's (VU1 micro 0xF0 and 0x140, PCSX2 save states): R the way to the eye reflected, in the arena's own
     // axes (turned back by its place's turn), about the normal as its node scales it (2 (w.n) n - w, not normalised);
     // 6 its ps2_envmode 1, the plane, the way's height first x 3 (vf2.w):
     // ((x + 1) / 2, (z + 1) / 2); 7 its mode 7, the cylinder, unscaled: 0.75 - atan2(x, z) / 2 pi, -(y + 1) / 2)
@@ -465,17 +465,17 @@ fn env_uv(uv: vec2<f32>, normal: vec4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec
     return s + select(vec2(0.5), uv, n.w > 1.5);
 }
 
-// Tekken Tag's arena: a fogged strip's (normal.w 16 or more; its PRIM's FGE) share of the fog colour, the GS's
-// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped (Virtua Fighter 4's at its floor: STAGE_FOG's
+// A PS2 game's arena: a fogged strip's (normal.w 16 or more; its PRIM's FGE) share of the fog colour, the GS's
+// 1 - f / 255 for the VU1 block's f = 255 + slope x w (mm), clamped (a hemisphere-lit game's at its floor: STAGE_FOG's
 // density)
 fn fog_of(normal: vec4<f32>, w: f32) -> f32 {
     if (g.fog_line.w < 0.5 || normal.w % 64.0 < 15.5) { return 0.0; }
-    // (Dead or Alive 2's (fog_line.w 2): A + B / depth, clamped between the line's floor and fog_colour.w)
+    // (a two-light game's (fog_line.w 2): A + B / depth, clamped between the line's floor and fog_colour.w)
     if (g.fog_line.w > 1.5) { return 1.0 - clamp(g.fog_line.x + g.fog_line.y / max(w, 0.001), g.fog_line.z, g.fog_colour.w) / 255.0; }
     return 1.0 - clamp(g.fog_line.x + g.fog_line.y * w * 1000.0, g.fog_line.z, 255.0) / 255.0;
 }
 
-// Tekken Tag's floor cell's level of detail (0x340408): the mean depth of its square's corners in front of the camera
+// A PS2 game's floor cell's level of detail (0x340408): the mean depth of its square's corners in front of the camera
 // (none: 65.535 m); past limit k it is level k + 2 when the floor has that level (from the last down), else level 1.
 fn cell_level(cell: vec4<f32>, shift: vec2<f32>) -> f32 {
     let c = (g.floor * vec4(cell.x + shift.x, 0.0, cell.y + shift.y, 1.0)).xyz;
@@ -496,7 +496,7 @@ fn cell_level(cell: vec4<f32>, shift: vec2<f32>) -> f32 {
     return 1.0;
 }
 
-// A Tekken Tag floor cell's move into the window (0x341218): by whole windows, to the copy nearest the window's
+// A PS2 floor cell's move into the window (0x341218): by whole windows, to the copy nearest the window's
 // centre (its edges lie past the reach).
 fn cell_shift(cell: vec4<f32>) -> vec2<f32> {
     let span = g.floor_window.xy * g.floor_window.zw;
@@ -525,7 +525,7 @@ fn grass_move(p: vec3<f32>, y: f32, d: f32) -> vec3<f32> {
     return m * min(y * h / info.z, 1.0) - vec3(0.0, y * (1.0 - h), 0.0);
 }
 
-// Tekken Tag's arena scenery's z guard (Camera::scenery_cut): a corner nearer than the cut drops its triangle
+// A PS2 game's arena scenery's z guard (Camera::scenery_cut): a corner nearer than the cut drops its triangle
 fn cut_near(depth: f32, cell: vec4<f32>) -> bool {
     return g.near_cut.z > 0.0 && abs(cell.w) < 0.5 && depth < g.near_cut.z;
 }
@@ -544,7 +544,7 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
     if (on && (away || (cell.z > 0.5 && cell.z != cell_level(cell, shift)))) {
         o.clip = vec4(0.0, 0.0, 2.0, 1.0);
     }
-    // Tekken Tag's arena microcode does not clip: CLIPw on each corner (GS x, y in 0..4094 about the 2048 centre, 224
+    // A PS2 game's arena microcode does not clip: CLIPw on each corner (GS x, y in 0..4094 about the 2048 centre, 224
     // the half height; z before 1 mm), FCAND 0x3FFFF over the triangle's three, and the ADC bit drops the triangle
     // with a corner outside
     let s = o.clip.xy / o.clip.w * vec2(g.floor_centre.z, 1.0);
@@ -555,7 +555,7 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
     // (a grass cell's vertices (its levels past the ground) reach the GS as colour 128 and alpha 128 x the lattice's
     // scale: GS dumps, the scale's constants written)
     o.color = select(color, vec4(1.0, 1.0, 1.0, grass_scale(d)), on && g.grass_info.w > 0.5 && cell.z > 0.5);
-    // VF4's fence alpha light: global alpha -1, material ambient alpha
+    // A hemisphere-lit game's fence alpha light: global alpha -1, material ambient alpha
     // -As, point ambient alpha 1 at the eye, attenuation (1, 0, 0.1).
     // Evaluate per vertex, as El3D's material-light pass does.
     if ((u32(normal.w) & 32u) != 0u) {
@@ -569,7 +569,7 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
         o.color = specular_stage(color, cell, normal);
         o.env = vec4(0.0);
     }
-    // Tekken 3's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
+    // A PS1 game's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
     let k = clamp(vec2<i32>(round(vec2(p.x - g.floor_grid.x, g.floor_grid.y - p.z) / max(g.floor_grid.z, 0.001))) + 5, vec2(0), vec2(10));
     let n = u32(k.y * 11 + k.x);
     o.shade = g.floor_shades[n / 4u][n % 4u] / 128.0;
@@ -604,19 +604,19 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
         o.clip.z = r.z / r.w * o.clip.w;
     }
     o.dropped = select(0.0, 1.0, cut_near(o.clip.w, cell));
-    // (a Tekken 4 arena's planar reflection (VU1 mode 1, env 6) is not clipped: CLIP flags each corner behind the eye or
+    // (a layered arena's planar reflection (VU1 mode 1, env 6) is not clipped: CLIP flags each corner behind the eye or
     // outside the GS's 4096-pixel window about the picture's centre (320 + 686.24 X / Z, 224 + 640.49 Y / Z: 240 x the
     // aspect and 224 a unit of NDC) and the ADC bit drops its triangle (GS dump of Beach: node 303's plane under the sand
     // drawn only beyond the fighters; Airport's other floors near the eye are drawn whole)
     let s = o.clip.xy / o.clip.w * vec2(240.0 * g.env_turn.w, 224.0);
     let reflection = abs(normal.w % 16.0 - 6.0) < 0.5;
     if (g.env_turn.z > 0.5 && reflection && (o.clip.w <= 0.0 || max(abs(s.x), abs(s.y)) > 2048.0)) { o.dropped = 1.0; }
-    // (a Tekken 4 batch at Z 0 (normal.w 64 more): the GS's GEQUAL passes it only where nothing with depth lies yet)
+    // (a layered arena's batch at Z 0 (normal.w 64 more): the GS's GEQUAL passes it only where nothing with depth lies yet)
     if (normal.w > 63.5 && normal.w < 127.5) { o.clip.z = o.clip.w; }
     o.uv = env_uv(uv, normal, pos, g.sky_eye.xyz);
     o.fog = fog_of(normal, o.clip.w);
     o.color = select(color, specular_stage(color, cell, normal), normal.w > 127.5);
-    // (where it lies, in the sky's place: a Tekken 4 arena's and the Force wall's are the world's; a drum's, none)
+    // (where it lies, in the sky's place: a layered arena's and the Force wall's are the world's; a drum's, none)
     o.world = select(pos, vec3(0.0), g.sky_eye.w > 0.5);
     o.normal = vec3(0.0);
     return o;
@@ -640,7 +640,7 @@ fn fs_static(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(t.rgb, cut(t.a));
 }
 
-// Tekken Tag's grass (ALPHA 0x44, TEST 0x5180B: As >= 0x80 passes, the rest AFAIL FB_ONLY): its texels of full alpha
+// A PS2 game's grass (ALPHA 0x44, TEST 0x5180B: As >= 0x80 passes, the rest AFAIL FB_ONLY): its texels of full alpha
 // (times the vertex's) with their depth (drawn with the stage), the others over the picture by their alpha, depth
 // unwritten (with the strips)
 @fragment
@@ -666,7 +666,7 @@ fn static_texel(i: VsOut) -> vec4<f32> {
     if (g.near_cut.y > 0.5 && i.world.y > 0.05 && i.world.z > g.near_cut.x) { discard; }
     let t = texel(i.uv);
     var rgb = t.rgb * i.color.rgb;
-    // Tekken 3's floor as the PS1's GPU draws it: the texel's bytes times its colour (an integer) >> 7, at most 255,
+    // A PS1 game's floor as the PS1's GPU draws it: the texel's bytes times its colour (an integer) >> 7, at most 255,
     // dithered to 5 bits by its ordered matrix on its own pixels (480 lines, 368 across the 4:3 picture)
     if (g.floor_grid.w > 0.0) {
         let r8 = min(floor(round(linear_to_srgb(rgb) * 255.0) * floor(i.shade * 128.0 + 0.001) / 128.0), vec3(255.0));
@@ -708,13 +708,13 @@ fn fs_lit(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     return vec4(lit(i, t.rgb), a);
 }
 
-// A character's blended primitive (Tekken Tag's): lit the same, over the picture by the texture's alpha.
+// A character's blended primitive (a PS2 game's): lit the same, over the picture by the texture's alpha.
 fn blended(i: VsOut, z: bool) -> vec4<f32> {
     let t = alpha_test(fighter_texel(i), z, i.alpha_depth);
     return vec4(lit(i, t.rgb), t.a);
 }
 
-// Tekken Tag's fighters' other blendings: Cd x As (GS ALPHA 0x89) and Cs x As + Cd (0x48).
+// A PS2 game's fighters' other blendings: Cd x As (GS ALPHA 0x89) and Cs x As + Cd (0x48).
 fn shaded(i: VsOut, z: bool) -> vec4<f32> {
     return vec4(0.0, 0.0, 0.0, alpha_test(fighter_texel(i), z, i.alpha_depth).a);
 }
@@ -725,7 +725,7 @@ fn added(i: VsOut, z: bool) -> vec4<f32> {
 }
 
 // TEST_2 0x5180B (0x521CE0): texels of As >= 0x80 (255 here) pass and write their depth (the `_z` pipelines, drawn
-// first), the others only their colour (AFAIL FB_ONLY). VF4 Evolution's
+// first), the others only their colour (AFAIL FB_ONLY). A hemisphere-lit game's
 // set_rob_alpha_mode uses TEST_1 0x5140B instead: As >= 0x40 (128 here).
 fn alpha_test(t: vec4<f32>, z: bool, threshold: f32) -> vec4<f32> {
     let writes_depth = select(t.a > 254.5 / 255.0, t.a >= threshold, threshold > 0.0);
@@ -746,7 +746,7 @@ fn fs_lit_add(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4
 @fragment
 fn fs_lit_add_z(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { let value = added(i, true); cloth_face(i, front); return value; }
 
-// VF4's two material sides of one fabric must not compete for depth.
+// A hemisphere-lit game's two material sides of one fabric must not compete for depth.
 fn cloth_face(i: VsOut, front: bool) {
     // Mirrored projection reverses winding; refraction only clips and does not.
     let reflected = i.single_sided == 2u;
@@ -756,7 +756,7 @@ fn cloth_face(i: VsOut, front: bool) {
 // A character's texel; an environment map's repeating over its part of the texture.
 // (one sample, outside any branch: browsers reject textureSample in non-uniform control flow)
 fn fighter_texel(i: VsOut) -> vec4<f32> {
-    // (its alpha by the vertex's: Dead or Alive 2's colour scale; 1 elsewhere)
+    // (its alpha by the vertex's: a two-light game's colour scale; 1 elsewhere)
     let t = texel(i.uv + select(vec2(0.0), fract(i.env.xy) * i.env.zw, i.env.z > 0.0)) * vec4(1.0, 1.0, 1.0, i.color.a);
     if (dot(g.reflection_clip.xyz, g.reflection_clip.xyz) > 0.5 && dot(vec4(i.world, 1.0), g.reflection_clip) < 0.0) { discard; }
     return t;
@@ -775,7 +775,7 @@ fn lit(i: VsOut, t: vec3<f32>) -> vec3<f32> {
         }
         let hit = g.hit_colour.rgb * max(0.0, dot(n, to_hit));
         if (g.key_color.w > 1.5) {
-            // Tekken Tag's three lights (each side's light block, 0x353918), per vertex (vs_skinned), the GS's
+            // A PS2 game's three lights (each side's light block, 0x353918), per vertex (vs_skinned), the GS's
             // modulation saturating at 255
             return mix(min(t * i.color.rgb, vec3(1.0)), g.fog_colour.rgb, i.fog);
         }
@@ -822,7 +822,7 @@ fn fs_particle_alpha(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(t.rgb * i.color.rgb, i.color.a);
 }
 
-// Tekken Tag's arenas' particles as the GS draws them (texture x vertex colour, ALPHA 0x44 by its alpha, or added)
+// A PS2 game's arenas' particles as the GS draws them (texture x vertex colour, ALPHA 0x44 by its alpha, or added)
 @fragment
 fn fs_particle_soft_alpha(i: VsOut) -> @location(0) vec4<f32> {
     let t = texel(i.uv);
@@ -834,14 +834,14 @@ fn fs_particle_soft_alpha(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(t.rgb * i.color.rgb, t.a * alpha);
 }
 
-// (the GS's modulate clamps the texel x colour before the blend's FIX: the colour's alpha, 1 but for Tekken 4's)
+// (the GS's modulate clamps the texel x colour before the blend's FIX: the colour's alpha, 1 but for a layered arena's)
 @fragment
 fn fs_particle_soft_add(i: VsOut) -> @location(0) vec4<f32> {
     let t = texel(i.uv);
     return vec4(min(t.rgb * i.color.rgb, vec3(1.0)) * i.color.a, 0.0);
 }
 
-// Tekken Tag's stage strips (the GS's ALPHA 0x48 and 0x89): lights and gloss add Cs x As; painted shadows and dirt
+// A PS2 game's stage strips (the GS's ALPHA 0x48 and 0x89): lights and gloss add Cs x As; painted shadows and dirt
 // multiply what is behind by As (vertex alpha x texture alpha, 0x80 = 1).
 @fragment
 fn fs_stage_add(i: VsOut) -> @location(0) vec4<f32> {
@@ -851,7 +851,7 @@ fn fs_stage_add(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(t.rgb * i.color.rgb, g.fog_colour.rgb, i.fog) * t.a * i.color.a, 0.0);
 }
 
-// Tekken Tag's ordinary blend (ALPHA 0x44): the texel over the frame by its alpha times the vertex's
+// A PS2 game's ordinary blend (ALPHA 0x44): the texel over the frame by its alpha times the vertex's
 @fragment
 fn fs_stage_blend(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }
@@ -860,7 +860,7 @@ fn fs_stage_blend(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(t.rgb * i.color.rgb, g.fog_colour.rgb, i.fog), t.a * i.color.a);
 }
 
-// A Tekken 4 mask's place: the frame's alpha 1 again (the colour kept by the blend)
+// A layered arena's mask's place: the frame's alpha 1 again (the colour kept by the blend)
 @fragment
 fn fs_alpha_one(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }

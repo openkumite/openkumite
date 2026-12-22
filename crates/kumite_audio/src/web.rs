@@ -1,9 +1,8 @@
-//! Audio in a browser: the converted FLAC / WAV files played by HTML audio elements from the page's server, or from
-//! a conversion kept in the browser (`kumite_fs::src`) (the same API as the native player). Browsers start sound only
+//! Audio in a browser: the FLAC / WAV files played by HTML audio elements (the same API as the native player). Browsers start sound only
 //! after the first key press or touch; some (Safari on iPhone) only on elements first played in one, so the page
 //! unlocks a music element and a pool for the sounds on the first touch (`window.__okaudio`), and those are the ones
-//! played. A track that starts or loops from a point of its own (Tekken Tag's) plays through Web Audio instead
-//! (`__okaudio.loop`: a buffer source, which loops seamlessly from `loopStart`), and so do Tekken 3's sounds, each on
+//! played. A track that starts or loops from a point of its own (a PS2 game's) plays through Web Audio instead
+//! (`__okaudio.loop`: a buffer source, which loops seamlessly from `loopStart`), and so do a PS1 game's sounds, each on
 //! its SPU voice (stopped at the voice's next sound or key off) as the native player's.
 
 use kumite_assets::sound::Track;
@@ -25,7 +24,7 @@ pub struct Audio {
     music: Option<HtmlAudioElement>,
     /// The Web Audio track playing (`__okaudio.loop`'s handle: `stop()`, `volume(v)`).
     looper: Option<wasm_bindgen::JsValue>,
-    /// Tekken 3's sounds playing by their voice (`__okaudio.loop`'s handles).
+    /// A PS1 game's sounds playing by their voice (`__okaudio.loop`'s handles).
     voices: HashMap<u8, wasm_bindgen::JsValue>,
     /// The page's sound elements, played in turn (none: a new element a sound).
     pool: Vec<HtmlAudioElement>,
@@ -42,7 +41,7 @@ pub struct Audio {
     /// graph with a mono down-mix
     pub mono: bool,
     /// The music's level while paused and the steps it fades over (0: at once), and the level now (1: full):
-    /// Tekken 3's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), Tekken Tag's set by the app.
+    /// A PS1 game's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), a PS2 game's set by the app.
     pub pause_level: (f32, u32),
     ducking: f32,
     mixed: crate::mixed::Mixed,
@@ -61,7 +60,7 @@ fn url(path: &Path) -> String {
             }
             used
         });
-        let Some(bytes) = super::kept(path) else { return kumite_fs::src(path) };
+        let Some(bytes) = super::kept(path) else { return path.to_string_lossy().into_owned() };
         if let Some((_, url)) = blobs.get(path).filter(|(b, _)| std::sync::Arc::ptr_eq(b, &bytes)) {
             return url.clone();
         }
@@ -112,7 +111,7 @@ impl Audio {
         if self.current.as_ref() == track {
             return;
         }
-        // (a new track at its full level: a fade out, Tekken Bowl's, ends with the music)
+        // (a new track at its full level: a fade out, a mode's, ends with the music)
         self.ducking = 1.0;
         if let Some(m) = &self.music {
             let _ = m.pause();
@@ -267,7 +266,7 @@ impl Audio {
         quiet(s.play());
     }
 
-    /// A fight's sound: Tekken 3's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
+    /// A fight's sound: a PS1 game's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
     /// looping one plays on from its loop point until then (Web Audio); the others as [`Audio::sfx`].
     pub fn sound(&mut self, s: &kumite_assets::sound::Sound) {
         let Some(v) = s.voice else { return self.sfx(&s.file, s.volume, s.speed) };

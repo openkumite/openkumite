@@ -38,168 +38,50 @@ fn fnv(seed: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(seed, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
 }
 
-/// A whole game: in its pak, or a converted pack in the game data's folder with the logic its converter would put in
-/// the pak.
-/// shortcut: the packs stay while Cross-fight reads them; when it has a pak too, the launcher converts to paks alone.
-pub(crate) enum File {
-    /// (and where it is: nowhere in a browser)
-    /// (its path: to start the program again on it, for a video)
-    Pak(kumite_pak::Pak<Box<dyn Source>>, #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))] PathBuf),
-    Pack {
-        manifest: kumite_pak::Manifest,
-        logic: &'static [u8],
-        root: std::path::PathBuf,
-        /// The last file read: a game asks for its size first.
-        last: Option<(String, Vec<u8>)>,
-    },
+/// A whole game, and where its pak is (nowhere in a browser): the program starts again on it for a video.
+pub(crate) struct File {
+    pak: kumite_pak::Pak<Box<dyn Source>>,
+    #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
+    path: PathBuf,
 }
 
 impl File {
-    pub fn installed(game: kumite_catalog::Game, root: std::path::PathBuf) -> Result<Self> {
-        let (manifest, logic) = match game {
-            kumite_catalog::Game::Tobal2 => (ok_tobal2_converter::pak::MANIFEST, ok_tobal2_converter::pak::LOGIC),
-            kumite_catalog::Game::Doa2 => (ok_doa2_converter::pak::MANIFEST, ok_doa2_converter::pak::LOGIC),
-            kumite_catalog::Game::Sc2 => (ok_soulcalibur2_converter::pak::MANIFEST, ok_soulcalibur2_converter::pak::LOGIC),
-            kumite_catalog::Game::Vf4 => (ok_vf4_converter::pak::MANIFEST, ok_vf4_converter::pak::LOGIC),
-            // (one logic, which the three games' converters each hold)
-            kumite_catalog::Game::T3 => (ok_tekken3_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
-            kumite_catalog::Game::Ttt => (ok_tekken_tag_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
-            kumite_catalog::Game::T4 => (ok_tekken4_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
-            // (and these three)
-            kumite_catalog::Game::Br1 => (ok_br1_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
-            kumite_catalog::Game::Br2 => (ok_br2_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
-            kumite_catalog::Game::Br3 => (ok_br3_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
-        };
-        Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
-    }
-
-    /// Cross-fight on every installed game (`root`: the game data's folder).
-    pub fn cross_fight(root: PathBuf) -> Result<Self> {
-        let manifest = serde_json::from_str(ok_crossfight_converter::pak::MANIFEST)?;
-        Ok(Self::Pack { manifest, logic: ok_crossfight_converter::pak::LOGIC, root, last: None })
-    }
-
-    /// The installed game whose pak would have this id.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    pub fn installed_id(id: &str, root: &Path) -> Result<Self> {
-        let cross = Self::cross_fight(root.into()).ok();
-        kumite_catalog::Game::ALL
-            .into_iter()
-            .filter_map(|g| Self::installed(g, root.into()).ok())
-            .chain(cross)
-            .find(|f| f.manifest().id == id)
-            .with_context(|| format!("no installed game is called {id}"))
-    }
-
     pub fn manifest(&self) -> &kumite_pak::Manifest {
-        match self {
-            Self::Pak(p, _) => p.manifest(),
-            Self::Pack { manifest, .. } => manifest,
-        }
-    }
-
-    fn logic(&mut self) -> Result<Vec<u8>> {
-        match self {
-            Self::Pak(p, _) => p.logic(),
-            Self::Pack { logic, .. } => Ok(logic.to_vec()),
-        }
-    }
-
-    /// The same for two players whose games are the same.
-    fn fingerprint(&mut self) -> Result<u64> {
-        match self {
-            Self::Pak(p, _) => p.fingerprint(),
-            Self::Pack { logic, root, .. } => {
-                // (a folder straight from the converter has none)
-                let pack = kumite_fs::read(&root.join("manifest.json")).unwrap_or_default();
-                Ok(fnv(fnv(0xcbf29ce484222325, logic), &pack))
-            }
-        }
-    }
-
-    /// Where a pak's path is among the packs: the first that is there.
-    fn places(root: &Path, path: &str) -> Vec<PathBuf> {
-        let Some(name) = path.strip_prefix("assets/") else { return Vec::new() };
-        if !Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
-            return Vec::new();
-        }
-        // (a pack keeps its own list of files beside its assets, a pak among them)
-        // (by the folders' names: a link in between leads elsewhere)
-        let packs = root.parent().and_then(Path::parent);
-        let beside = match name {
-            "manifest.json" => vec![root.parent().map(|p| p.join(name))],
-            "arcade/manifest.json" => vec![Some(root.join("packs/t3arcade/manifest.json")), packs.map(|p| p.join("t3arcade/manifest.json"))],
-            "t4/manifest.json" => vec![packs.map(|p| p.join(name))],
-            // (Bloody Roar's disc is a pack beside Bloody Roar II's)
-            _ if name.starts_with("br1/") => vec![root.parent().map(|p| p.join(name))],
-            _ => Vec::new(),
-        };
-        std::iter::once(root.join(name)).chain(beside.into_iter().flatten()).collect()
-    }
-
-    /// The pack's file of a pak's path, kept in `last`.
-    fn load<'a>(root: &Path, last: &'a mut Option<(String, Vec<u8>)>, path: &str) -> Option<&'a [u8]> {
-        if last.as_ref().is_none_or(|l| l.0 != path) {
-            *last = Some((path.to_owned(), Self::places(root, path).iter().find_map(|at| kumite_fs::read(at).ok())?));
-        }
-        last.as_ref().map(|l| &*l.1)
-    }
-
-    fn size(&mut self, path: &str) -> Option<u64> {
-        match self {
-            Self::Pak(p, _) => p.size(path),
-            Self::Pack { root, .. } => Self::places(root, path).iter().find_map(|at| kumite_fs::size(at)),
-        }
+        self.pak.manifest()
     }
 
     fn read_part(&mut self, path: &str, from: u64, len: u32) -> Result<Vec<u8>> {
-        match self {
-            Self::Pak(p, _) => {
-                // (a whole file is checked too)
-                let whole = from == 0 && p.size(path) == Some(u64::from(len));
-                if whole {
-                    p.read(path)
-                } else {
-                    p.read_part(path, from, len)
-                }
-            }
-            Self::Pack { root, last, .. } => {
-                let end = from.checked_add(u64::from(len)).map(|e| from as usize..e as usize);
-                let part = Self::load(root, last, path).zip(end).and_then(|(b, r)| b.get(r));
-                part.map(<[u8]>::to_vec).ok_or_else(|| anyhow::anyhow!("{path}: no such part"))
-            }
+        // (a whole file is checked too)
+        if from == 0 && self.pak.size(path) == Some(u64::from(len)) {
+            self.pak.read(path)
+        } else {
+            self.pak.read_part(path, from, len)
         }
     }
 
     /// The command line that plays it.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn command(&self) -> Vec<std::ffi::OsString> {
-        match self {
-            Self::Pak(_, path) => vec![path.into()],
-            Self::Pack { manifest, root, .. } => vec!["--installed".into(), manifest.id.clone().into(), root.into()],
-        }
+        vec![self.path.clone().into()]
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn verify(&mut self) -> Result<()> {
-        match self {
-            Self::Pak(p, _) => p.verify(),
-            Self::Pack { .. } => Ok(()),
-        }
+        self.pak.verify()
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(path: &std::path::Path) -> Result<File> {
     let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).map(|p| File::Pak(p, path.into())).with_context(|| path.display().to_string())
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).map(|pak| File { pak, path: path.into() }).with_context(|| path.display().to_string())
 }
 
 /// A pak the page keeps, by its blob: URL. It is read in parts: a large one never loads whole.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_blob(url: &str, size: u64) -> Result<File> {
     let blob = Blob { url: url.to_owned(), size, at: 0 };
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(|p| File::Pak(p, PathBuf::new()))
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(|pak| File { pak, path: PathBuf::new() })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -338,7 +220,7 @@ pub(super) fn reply(value: &impl serde::Serialize) -> Option<Vec<u8>> {
 }
 
 impl Engine {
-    fn new(mut pak: File, args: Vec<String>) -> Result<Self> {
+    fn new(pak: File, args: Vec<String>) -> Result<Self> {
         #[allow(unused_mut)] // (only a computer makes videos)
         let mut services = pak_services::Services::default();
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -347,7 +229,7 @@ impl Engine {
         }
         Ok(Self {
             id: pak.manifest().id.clone(),
-            fingerprint: pak.fingerprint()?,
+            fingerprint: pak.pak.fingerprint()?,
             pak,
             input: Input::default(),
             typing: false,
@@ -381,7 +263,7 @@ impl Engine {
     fn hear(&mut self, path: &str) -> Option<PathBuf> {
         let name = PathBuf::from(path);
         if !self.files.contains(path) {
-            let len = u32::try_from(self.pak.size(path)?).ok()?;
+            let len = u32::try_from(self.pak.pak.size(path)?).ok()?;
             let bytes = self.pak.read_part(path, 0, len).map_err(|e| log::warn!("{path}: {e:#}")).ok()?;
             kumite_audio::keep(&name, bytes);
             self.files.insert(path.to_owned());
@@ -460,7 +342,7 @@ impl kumite_vm::Host for Engine {
             Call::Typing(on) => self.typing = on,
             Call::ShareKeyboard(on) => self.share = on,
             Call::ReleaseKeys => self.release = true,
-            Call::FileSize(path) => return reply(&self.pak.size(path)?),
+            Call::FileSize(path) => return reply(&self.pak.pak.size(path)?),
             Call::FileRead { path, from, len } => return self.pak.read_part(path, from, len).map_err(refused).ok(),
             Call::SaveRead(name) => return crate::save::pak_saved(&self.id, name),
             Call::SaveWrite { name, data } => return crate::save::pak_save(&self.id, name, data).then(Vec::new),
@@ -653,7 +535,7 @@ pub(crate) struct Game {
 pub(crate) type Play = Host<Game>;
 
 async fn start(mut file: File, args: Vec<String>) -> Result<Vm<Engine>> {
-    let logic = file.logic()?;
+    let logic = file.pak.logic()?;
     let mut vm = Vm::new(&logic, Engine::new(file, args)?).await?;
     vm.start()?;
     Ok(vm)
@@ -971,7 +853,7 @@ impl Play {
         let Some(vm) = &mut self.game.vm else { return Ok(()) };
         let (share, typing) = vm.host(|e| (e.share, e.typing));
         let down = |c| !typing && (self.held.contains(&c) || self.tapped.contains(&c));
-        let keys = self.controls.t4_keyboard_pads(share, down);
+        let keys = self.controls.seat_keyboard_pads(share, down);
         self.tapped.clear();
         let pads = self.pads.frame_pads(&self.controls);
         let mut input: [u16; 4] = std::array::from_fn(|i| NetInput::of(crate::controls::merge(pads[i].unwrap_or_default(), keys.get(i).copied().unwrap_or_default())).0);
@@ -1369,7 +1251,7 @@ impl Runtime for Play {
 }
 
 /// `openkumite GAME.pak --shot OUT.png [--video OUT.mp4] [--frames N] [--size WxH] [--pads BUTTONS,...]
-/// [--keep-saves]`: the picture after N ticks, a
+/// [--keep-saves] [--shots K]`: the picture after N ticks (and after each of K more, `OUT.0.png` on), a
 /// second of each of the buttons (`kumite_sdk::button`'s bits) for player 1.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
@@ -1381,16 +1263,10 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     // (a replay's video ends with the replay)
     let film = arg("--export-video");
     let frames: usize = arg("--frames").unwrap_or(if film.is_some() { "216000" } else { "0" }).parse()?;
+    let more: usize = arg("--shots").unwrap_or("0").parse()?;
+    let nth = |path: &str, k: usize| if k == 0 { PathBuf::from(path) } else { Path::new(path).with_extension(format!("{}.png", k - 1)) };
     let pads: Vec<u16> = arg("--pads").unwrap_or("0").split(',').map(str::parse).collect::<Result<_, _>>()?;
     let (w, h) = arg("--size").unwrap_or(if film.is_some() { "1920x1080" } else { "640x480" }).split_once('x').context("--size WxH")?;
-    // (what a browser should fetch ahead: web/make_preload.sh)
-    let reads = match (&file, arg("--record-reads")) {
-        (File::Pack { root, .. }, Some(list)) => {
-            kumite_fs::record();
-            Some((root.clone(), list))
-        }
-        _ => None,
-    };
     let mut vm = pollster::block_on(start(file, args.to_vec()))?;
     let mut r = Renderer::headless(w.parse()?, h.parse()?)?;
     let mut layer = EguiLayer::new(r.device(), r.overlay_format(), None);
@@ -1412,7 +1288,12 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     vm.host(|e| e.services.unattended = true);
     let progress = film.is_some() || args.iter().any(|a| a == "--progress");
     let (mut last, mut made) = (0, 0);
-    for i in 0..frames {
+    for i in 0..frames + more {
+        if let (Some(k), Some(path)) = (i.checked_sub(frames), arg("--shot")) {
+            // (what the tick before left)
+            picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
+            crate::write_png(&nth(path, k), &r.capture()?)?;
+        }
         if progress && i % 10 == 0 {
             println!("PROGRESS {i} {frames}");
         }
@@ -1475,11 +1356,7 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     }
     if let Some(path) = arg("--shot") {
         picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
-        crate::write_png(std::path::Path::new(path), &r.capture()?)?;
-    }
-    if let Some((root, list)) = reads {
-        let file = |p: &PathBuf| Some((format!("assets/{}", p.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/")), std::fs::metadata(p).ok()?.len()));
-        std::fs::write(list, serde_json::to_vec(&kumite_fs::recorded().iter().filter_map(file).collect::<Vec<_>>())?)?;
+        crate::write_png(&nth(path, more), &r.capture()?)?;
     }
     Ok(())
 }
@@ -1521,7 +1398,7 @@ mod tests {
     fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
         let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API };
         let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
-        let pak = File::Pak(kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), PathBuf::new());
+        let pak = File { pak: kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), path: PathBuf::new() };
         std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))
     }
 
@@ -1592,49 +1469,24 @@ mod tests {
         }
     }
 
-    /// #592: Tekken 3's first load, a fight and its picture fit in half of Windows' 1 MB main stack (the window, its
+    /// #592: a game's first load, a while of it and its picture fit in half of Windows' 1 MB main stack (the window, its
     /// event loop and the GPU driver take more there).
     #[test]
     #[cfg(not(debug_assertions))] // (unoptimised frames are many times larger)
-    fn tekken_3_starts_on_a_small_stack() {
-        let root = crate::test_assets();
-        if !root.join("gamedata/roster.json").is_file() {
+    fn a_game_starts_on_a_small_stack() {
+        let Some(pak) = std::env::var_os("OK_PAK").map(PathBuf::from) else {
+            eprintln!("skipping: no OK_PAK");
             return;
-        }
+        };
         let shot = std::env::temp_dir().join(format!("openkumite_stack_{}.png", std::process::id()));
         // (`--keep-saves`: the other tests of this process save)
         let args = ["openkumite", "--keep-saves", "--shot", &shot.to_string_lossy(), "--frames", "60"].map(String::from);
-        let run = move || headless(File::installed(kumite_catalog::Game::T3, root)?, &args);
+        let run = move || headless(open(&pak)?, &args);
         // (an overflow aborts the test run)
         let run = std::thread::Builder::new().stack_size(512 << 10).spawn(move || run().map_err(|e| format!("{e:#}"))).unwrap();
         assert_eq!(run.join().unwrap(), Ok(()));
         assert!(shot.is_file());
         let _ = std::fs::remove_file(shot);
-    }
-
-    /// The pack the launcher converted and the pak its converter wrote are the same game.
-    #[test]
-    #[ignore = "OK_TOBAL2_PAK, OK_TOBAL2_EXPORT and a GPU"]
-    fn an_installed_pack_plays_as_its_pak() {
-        let path = |k: &str| std::path::PathBuf::from(std::env::var_os(k).expect(k));
-        let mut pack = File::installed(kumite_catalog::Game::Tobal2, path("OK_TOBAL2_EXPORT")).unwrap();
-        assert!(pack.size("assets/raw/0632.bin").is_some() && pack.size("assets/../manifest.json").is_none() && pack.size("manifest.json").is_none());
-        assert!(pack.read_part("assets/raw/0632.bin", u64::MAX, 2).is_err());
-        let mut r = Renderer::headless(320, 240).unwrap();
-        let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
-        let mut games = [pack, open(&path("OK_TOBAL2_PAK")).unwrap()].map(Probe::new);
-        // the title left alone shows the recorded fights
-        for t in 0..3000 {
-            let shots: Vec<_> = games
-                .iter_mut()
-                .zip(&mut layers)
-                .map(|(g, layer)| {
-                    g.tick([0; 4], vec![]);
-                    (t % 100 == 99).then(|| g.shot(&mut r, layer).rgba)
-                })
-                .collect();
-            assert!(shots[0] == shots[1], "tick {t}");
-        }
     }
 
     /// `OK_PAK=FILE OK_ARGS="--watch --fight"`: how long a game's frames take.
@@ -1666,12 +1518,13 @@ mod tests {
         assert!(tick[1] + picture[1] < 1000. / 60.);
     }
 
-    /// `matchbox_server 127.0.0.1:3536`, then two copies of Tobal 2's pak fight in a room. A game whose state differs
+    /// `matchbox_server 127.0.0.1:3536`, then two copies of a pak fight in a room. The pak's title menu must
+    /// have MULTIPLAYER sixth, its page PLAYERS, CONNECTION (off, host, join), three more rows and PLAY. A game whose state differs
     /// from the other's is thrown out of the room, so both must show the same pictures at the end.
     #[test]
-    #[ignore = "OK_TOBAL2_PAK, a local matchbox_server and a GPU"]
+    #[ignore = "OK_ONLINE_PAK, a local matchbox_server and a GPU"]
     fn two_players_fight_online_in_the_same_match() {
-        let pak = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_PAK").expect("OK_TOBAL2_PAK"));
+        let pak = std::path::PathBuf::from(std::env::var_os("OK_ONLINE_PAK").expect("OK_ONLINE_PAK"));
         let mut r = Renderer::headless(320, 240).unwrap();
         let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
         let mut games = [(); 2].map(|_| Probe::new(open(&pak).unwrap()));

@@ -117,7 +117,7 @@ pub struct Ps2Light {
     pub ambient: f32,
     pub diffuse: f32,
     pub bright: f32,
-    /// the BR3 game's own vertex lighting (`fight::br3::draw::Draw3d::lights`), done per vertex from the normals
+    /// the game's own vertex lighting (the game gives its lights), done per vertex from the normals
     /// turned by their joint: rows 0..2 the directions towards the lights, 3..5 their colours, 6 the ambient, 7 (x:
     /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off
     pub game: [[f32; 4]; 8],

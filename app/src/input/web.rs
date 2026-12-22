@@ -6,7 +6,7 @@
 use super::LOCAL_PORTS as PORTS;
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
 use kumite_settings::Key;
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use wasm_bindgen::JsCast;
 
 /// The standard layout's buttons by index (w3c.github.io/gamepad, "standard" mapping).

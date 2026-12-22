@@ -12,9 +12,8 @@ mod pak_services;
 mod versus;
 
 use anyhow::Result;
-use kumite_catalog::Game;
 use kumite_render::Renderer;
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use winit::window::Window;
 
 /// Borrow the launcher's resources so a failed load can give them back.
@@ -42,11 +41,6 @@ pub(crate) struct ReturnToData {
 
 /// The game that is running.
 pub(crate) type Session = Box<pak::Play>;
-
-/// Play an installed game: a cold start and Play use the same selection.
-pub(crate) fn start(game: Game, root: PathBuf, args: &[String], launcher: Option<Launcher<'_>>) -> Result<Session> {
-    open(pak::File::installed(game, root)?, args, launcher)
-}
 
 /// Play a game pak.
 pub(crate) fn open(pak: pak::File, args: &[String], launcher: Option<Launcher<'_>>) -> Result<Session> {

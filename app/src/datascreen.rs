@@ -1,7 +1,5 @@
-//! The Game data screen (crate::gamedata) on the desktops and in a browser: the game converts the player's own
-//! copies itself. Each standalone game needs only its own disc; optional crossover packs can be added,
-//! replaced or removed. Shown when there is no game data yet (or of an older
-//! format, or the packs need installing again), and from the title screen's Game data button.
+//! The Game data screen (crate::gamedata) on the desktops and in a browser: the player makes game paks of their own
+//! copies. Shown while the main game has no pak yet, and from a game's Game data button.
 //!
 //! Its host: natively the jobs on their thread (dataui.rs) and the system's file dialogs; in a browser the page
 //! (gamedata/web.rs: web/index.html picks the files and runs the converter in a worker). [`Root`] is the program's
@@ -9,14 +7,14 @@
 //! event loop a process).
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::dataui::Jobs;
+use crate::dataui::{input, Jobs};
 use crate::debug::EguiLayer;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::gamedata::{Abilities, Part};
+use crate::gamedata::Abilities;
 use crate::gamedata::{Command, Screen, Status};
 use crate::games::{self, Launcher, Session};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::packs;
+use kumite_builders::{Input, InputKind};
 use kumite_render::Renderer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +24,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Window, WindowId};
 
 pub struct Root {
-    /// The game data's folder (the Tekken 3 pack, the packs beside it).
+    /// The game data's folder.
     root: PathBuf,
     args: Vec<String>,
     now: Now,
@@ -77,43 +75,16 @@ impl Root {
                     d.resumed(event_loop);
                 }
             }
-            Now::Data(d) if d.pak.is_some() => {
-                let Some(pak) = d.pak.take() else { return };
+            Now::Data(d) => {
+                let Some((pak, main)) = d.pak.take() else { return };
                 #[cfg(target_arch = "wasm32")]
                 d.host.leave();
                 let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
-                match games::open(pak, &[], Some(launcher)) {
+                match games::open(pak, if main { &self.args } else { &[] }, Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.message = Some(format!("The game did not start: {e:#}")),
                 }
             }
-            Now::Data(d) if d.play => {
-                d.play = false;
-                // (a browser's game data changed: the page starts again on it)
-                #[cfg(target_arch = "wasm32")]
-                if d.host.play_reloads() {
-                    crate::gamedata::web::WebHost::reload();
-                    return;
-                }
-                #[cfg(target_arch = "wasm32")]
-                d.host.leave();
-                #[cfg(not(target_arch = "wasm32"))]
-                let (title, root) = {
-                    let title = packs::activate(&self.root).game;
-                    (title, packs::game_root(&self.root, title))
-                };
-                #[cfg(target_arch = "wasm32")]
-                let (title, root) = (kumite_catalog::Game::saved(crate::save::main_game().as_deref()), self.root.clone());
-                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
-                match games::start(title, root, &self.args, Some(launcher)) {
-                    Ok(app) => self.now = Now::Game(app),
-                    Err(e) => {
-                        log::error!("{e:#}");
-                        d.message = Some(format!("The game did not start: {e:#}"));
-                    }
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -176,20 +147,17 @@ struct Data {
     egui: Option<EguiLayer>,
     host: Host,
     screen: Screen,
-    root: PathBuf,
     /// Why the game did not start (the screen says it).
     message: Option<String>,
-    /// Start the game.
-    play: bool,
-    /// Play this pak.
-    pak: Option<crate::games::pak::File>,
+    /// Play this pak; whether as the main game (the command line is its own).
+    pak: Option<(crate::games::pak::File, bool)>,
     /// The window closed during a job: it is cancelled, the program ends when it has stopped.
     quit_after: bool,
 }
 
 /// What the desktops can do on the Game data screen.
 #[cfg(not(target_arch = "wasm32"))]
-const CAN: Abilities = Abilities { quit: true, folders: false, copy: true, drop: true, import: None };
+const CAN: Abilities = Abilities { quit: true, folders: false, copy: true, drop: true };
 
 impl Data {
     fn new(root: &Path, window: Option<Arc<Window>>, renderer: Option<Renderer>) -> Self {
@@ -215,10 +183,8 @@ impl Data {
             page_tries: 0,
             egui,
             host,
-            root: root.to_owned(),
             screen: Screen::new().with_gamepads(),
             message: None,
-            play: false,
             pak: None,
             quit_after: false,
         }
@@ -363,9 +329,9 @@ impl Data {
             self.message = None;
             match self.host.command(c) {
                 #[cfg(not(target_arch = "wasm32"))]
-                Some(Command::Pick(part)) => {
-                    if let Some(path) = choose(part) {
-                        self.host.convert(part, path, None);
+                Some(Command::Pick { slot, .. }) => {
+                    if let Some(path) = input(slot).and_then(choose) {
+                        self.host.choose(slot, path, None);
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -374,26 +340,22 @@ impl Data {
                         self.host.paks.add(path, None);
                     }
                 }
+                Some(c @ (Command::PlayPak(_) | Command::Play)) if !self.host.busy() => {
+                    let (id, main) = match c {
+                        Command::PlayPak(id) => (Some(id), false),
+                        _ => (self.host.main(), true),
+                    };
+                    match id.map(|id| self.host.open_pak(&id)) {
+                        Some(Ok(pak)) => self.pak = Some((pak, main)),
+                        Some(Err(e)) => self.message = Some(format!("{e:#}")),
+                        None => {}
+                    }
+                }
                 #[cfg(not(target_arch = "wasm32"))]
-                Some(Command::PlayPak(id)) if !self.host.busy() => match crate::games::pak::open(&crate::paks::path(&self.root, &id)) {
-                    Ok(pak) => self.pak = Some(pak),
-                    Err(e) => self.host.message = Some(format!("{e:#}")),
-                },
-                #[cfg(target_arch = "wasm32")]
-                Some(Command::PlayPak(id)) if !self.host.busy() => match self.host.open_pak(&id) {
-                    Ok(pak) => self.pak = Some(pak),
-                    Err(e) => self.message = Some(format!("{e:#}")),
-                },
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(Command::Drop(part, paths)) => match dropped(part, &paths) {
-                    Ok(path) => self.host.convert(part, path, None),
+                Some(Command::Drop(Some(slot), paths)) => match input(slot).ok_or("There is no such game.".to_string()).and_then(|i| dropped(i, &paths)) {
+                    Ok(path) => self.host.choose(slot, path, None),
                     Err(e) => self.host.message = Some(e),
                 },
-                Some(Command::Cross) if !self.host.busy() => match crate::games::pak::File::cross_fight(self.root.clone()) {
-                    Ok(pak) => self.pak = Some(pak),
-                    Err(e) => self.message = Some(format!("{e:#}")),
-                },
-                Some(Command::Play) if self.host.playable() && !self.host.busy() => self.play = true,
                 Some(Command::Settings) => {
                     if let Some(w) = &self.window {
                         self.screen.open_settings(crate::gamedata::settings::display(w, r), false);
@@ -406,64 +368,51 @@ impl Data {
     }
 }
 
+/// Files dropped for an input: the one to choose among them (a sheet over the files it names, an archive, ...), or the
+/// folder (dropped, or the one a dropped file is in).
 #[cfg(not(target_arch = "wasm32"))]
-impl Jobs {
-    fn playable(&self) -> bool {
-        self.state.playable()
-    }
-}
-
-/// Files dropped for a part: the image to convert among them (a sheet over the files it names, an archive, ...), or
-/// the Half-Life folder (the folder dropped, or the one a dropped file is in).
-#[cfg(not(target_arch = "wasm32"))]
-fn dropped(part: Part, paths: &[PathBuf]) -> Result<PathBuf, String> {
+fn dropped(input: &Input, paths: &[PathBuf]) -> Result<PathBuf, String> {
     let first = paths.first().ok_or("Nothing was dropped.")?;
-    if part == Part::Cs {
-        return Ok(if first.is_dir() { first.clone() } else { first.parent().map_or_else(|| first.clone(), Path::to_path_buf) });
-    }
-    // (the arcade ROM set: its .zip, a folder of its files, or those files themselves: their folder)
-    if part == Part::Arcade && !first.is_dir() {
-        let zip = paths.len() == 1 && first.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"));
-        return Ok(if zip { first.clone() } else { first.parent().map_or_else(|| first.clone(), Path::to_path_buf) });
-    }
+    let beside = || first.parent().map_or_else(|| first.clone(), Path::to_path_buf);
     if first.is_dir() {
-        return crate::dataui::input_in(first, part).map_err(|e| format!("{e:#}"));
+        return crate::dataui::input_in(first, input.kind, input.types).map_err(|e| format!("{e:#}"));
+    }
+    if input.kind == InputKind::Folder {
+        return Ok(beside());
+    }
+    // (a kind of its own: that file, or the files it holds)
+    if !input.types.is_empty() {
+        let wanted = paths.iter().find(|p| p.extension().is_some_and(|x| input.types.iter().any(|t| x.eq_ignore_ascii_case(t))));
+        return Ok(wanted.cloned().unwrap_or_else(beside));
     }
     // (several files: the one to open among them, as the converters choose; the others beside it)
-    let names: Vec<String> = paths.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-    struct Dropped<'a>(&'a [PathBuf], &'a [String]);
+    struct Dropped<'a>(&'a [PathBuf]);
+    let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     impl ok_converter_common::disc::Folder for Dropped<'_> {
         fn files(&self) -> Vec<(String, u64)> {
-            self.0.iter().zip(self.1).map(|(p, n)| (n.clone(), std::fs::metadata(p).map_or(0, |m| m.len()))).collect()
+            self.0.iter().map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::fs::metadata(p).map_or(0, |m| m.len()))).collect()
         }
         fn file(&self, _: &str) -> Option<Arc<dyn ok_converter_common::io::DiscFile>> {
             None
         }
     }
-    let main = ok_converter_common::disc::main_image(&Dropped(paths, &names)).ok_or("That is no disc image (.cue, .bin, .chd, .iso, .ccd, .mds, .ecm, .pbp, or an archive of it).")?;
-    let at = names.iter().position(|n| *n == main).unwrap_or(0);
-    Ok(paths[at].clone())
+    let main = ok_converter_common::disc::main_image(&Dropped(paths)).ok_or("That is no disc image (.cue, .bin, .chd, .iso, .ccd, .mds, .ecm, .pbp, or an archive of it).")?;
+    Ok(paths.iter().find(|p| name(p) == main).unwrap_or(first).clone())
 }
 
-/// The disc images the dialog offers (a sheet with the files it names beside it, or one file), both cases.
+/// The disc images the dialog offers: a sheet with the files it names beside it, or one file.
 #[cfg(not(target_arch = "wasm32"))]
-const IMAGES: [&str; 38] = [
-    "cue", "bin", "iso", "chd", "ccd", "img", "mds", "mdf", "ecm", "pbp", "zip", "7z", "tar", "gz", "tgz", "xz", "txz", "zst", "tzst", "CUE", "BIN", "ISO", "CHD", "CCD", "IMG", "MDS", "MDF", "ECM",
-    "PBP", "ZIP", "7Z", "TAR", "GZ", "TGZ", "XZ", "TXZ", "ZST", "TZST",
-];
+const IMAGES: [&str; 19] = ["cue", "bin", "iso", "chd", "ccd", "img", "mds", "mdf", "ecm", "pbp", "zip", "7z", "tar", "gz", "tgz", "xz", "txz", "zst", "tzst"];
 
-/// The system's dialog for the part's input: a disc image, or the game folder.
+/// The system's dialog for the input: a file, or a folder.
 #[cfg(not(target_arch = "wasm32"))]
-fn choose(part: Part) -> Option<PathBuf> {
-    let what = match part {
-        Part::Cs => "the Half-Life folder",
-        Part::Arcade => "the ROM set (MAME's tekken3.zip)",
-        _ => "the disc image (.cue, .bin, .chd, .iso, ...; or a .zip, .7z of it)",
-    };
-    let d = rfd::FileDialog::new().set_title(format!("{}: {what}", part.name()));
-    match part {
-        Part::Cs => d.pick_folder(),
-        Part::Arcade => d.add_filter("ROM set (.zip)", &["zip", "ZIP"]).pick_file(),
-        _ => d.add_filter("Disc image (.cue, .bin, .iso, .chd, .ccd, .img, .mds, .mdf, .ecm, .pbp; .zip, .7z, .tar, .gz, .xz, .zst)", &IMAGES).pick_file(),
+fn choose(input: &Input) -> Option<PathBuf> {
+    let d = rfd::FileDialog::new().set_title(format!("{}: {}", input.name, input.choose));
+    if input.kind == InputKind::Folder {
+        return d.pick_folder();
     }
+    let (what, types) = if input.types.is_empty() { ("Disc image", &IMAGES[..]) } else { (input.name, input.types) };
+    // (both cases: a dialog may tell them apart)
+    let both: Vec<String> = types.iter().map(|t| t.to_string()).chain(types.iter().map(|t| t.to_uppercase())).collect();
+    d.add_filter(format!("{what} (.{})", types.join(", .")), &both).pick_file()
 }

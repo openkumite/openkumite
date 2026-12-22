@@ -32,7 +32,7 @@ pub struct LineVertex {
     pub color: [f32; 4],
 }
 
-/// Tekken Tag's fighters with swaying nodes skin on up to 160 (Law's sleeves: nodes 134-147; Lei's coat: 159), and
+/// A PS2 game's fighters with swaying nodes skin on up to 160 (Law's sleeves: nodes 134-147; Lei's coat: 159), and
 /// the last one is the model's light 2; 10 KB of uniforms, within WebGL2's 16 KB. The shader's `bones` array is as long.
 pub const MAX_BONES: usize = 161;
 
@@ -46,8 +46,8 @@ pub struct SkinVertex {
     pub weights: [f32; 4],
     /// Bind-pose normal (zero: lit by the face's own normal).
     pub normal: [f32; 3],
-    /// Tekken Tag's fighters' depth bias, lighting and its two values (`kumite_assets::SkinVertex::look`).
-    /// Lighting 5 (VF4): z is ambient share, w the blended depth alpha threshold (0 uses the default).
+    /// A PS2 game's fighters' depth bias, lighting and its two values (`SkinVertex::look`).
+    /// Lighting 5 (a hemisphere-lit game): z is ambient share, w the blended depth alpha threshold (0 uses the default).
     pub look: [f32; 4],
 }
 
@@ -55,7 +55,7 @@ pub struct SkinVertex {
 pub const DEFAULT_LIGHT: Vec3 = Vec3::new(0.35, 0.8, 0.5);
 
 /// The fighters' shadows (0x8003AFCC): each fighter's shadow mesh moved along the light onto the floor, drawn in
-/// one opaque colour after the stage, before the fighters; or (Tekken Tag's, 0x340E28) the floor under it darkened.
+/// one opaque colour after the stage, before the fighters; or (a PS2 game's, 0x340E28) the floor under it darkened.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shadow {
     /// Towards the light (metres' axes, y up): the shadow falls the other way.
@@ -64,7 +64,7 @@ pub struct Shadow {
     pub floor: f32,
     /// sRGB.
     pub colour: Vec3,
-    /// Tekken Tag's: the floor darkened by this much (0-1, of its displayed colour) once under each fighter's
+    /// A PS2 game's: the floor darkened by this much (0-1, of its displayed colour) once under each fighter's
     /// shadow, however its triangles overlap (the game draws the silhouette into a picture first); None: opaque.
     pub alpha: Option<f32>,
     /// The two fighters (metres) the shadow picture lies about (the PS2 draws one about each, 0x3424A8); None:
@@ -74,7 +74,7 @@ pub struct Shadow {
 
 /// A stage's light for the fighters (the original's per-stage table 0x80096C78, NCCS): the ambient, the key light's
 /// colour and the direction towards it (metres' axes), the material colour (128 = 1); a fill straight from above in
-/// `fill` (Tekken 3's: half the key colour).
+/// `fill` (a PS1 game's: half the key colour).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageLight {
     pub ambient: Vec3,
@@ -82,10 +82,10 @@ pub struct StageLight {
     pub toward: Vec3,
     pub material: Vec3,
     pub fill: Vec3,
-    /// Tekken 2's Hong Kong: the fill's colour goes from the first to the second and back, its phase on a 4096 turn
+    /// A PS1 game's Hong Kong: the fill's colour goes from the first to the second and back, its phase on a 4096 turn
     /// stepped by the third a frame (0x80070F74).
     pub pulse: Option<([u8; 3], [u8; 3], u32)>,
-    /// Tekken Tag's: its two other lights (colour, towards each), and no fill from above.
+    /// A PS2 game's: its two other lights (colour, towards each), and no fill from above.
     pub more: Option<[(Vec3, Vec3); 2]>,
 }
 
@@ -96,11 +96,11 @@ pub struct StaticVertex {
     pub pos: [f32; 3],
     pub uv: [f32; 2],
     pub color: [f32; 4],
-    /// Tekken Tag's floor cell: its centre (x, z, metres, moved with the floor), its level of detail (0: every
+    /// A PS2 game's floor cell: its centre (x, z, metres, moved with the floor), its level of detail (0: every
     /// level) and the floor's count of levels; zeros elsewhere
     pub cell: [f32; 4],
-    /// Tekken Tag's arena: the normal and (w) how the microcode makes the texture coordinates from it (shader.wgsl
-    /// `env_uv`; 0: as stored). Bit 4 enables fog; bit 5 enables VF4's camera-distance fence alpha.
+    /// A PS2 game's arena: the normal and (w) how the microcode makes the texture coordinates from it (shader.wgsl
+    /// `env_uv`; 0: as stored). Bit 4 enables fog; bit 5 enables a hemisphere-lit game's camera-distance fence alpha.
     pub normal: [f32; 4],
 }
 
@@ -114,13 +114,13 @@ pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
     pub fov_y: f32,
-    /// The picture stretched up and down by so much (Tekken Tag: the PS2 projects as square pixels onto its 640 x 448
+    /// The picture stretched up and down by so much (a PS2 game: the PS2 projects as square pixels onto its 640 x 448
     /// screen, which a 4:3 television shows 480 / 448 as high).
     pub y_stretch: f32,
-    /// The picture's middle moved right, in halves of the original's 4:3 width (Tekken 3's PS1 projects about x
+    /// The picture's middle moved right, in halves of the original's 4:3 width (a PS1 game's PS1 projects about x
     /// 192, OFX, of the 368 it shows).
     pub x_shift: f32,
-    /// The picture's middle moved up, in halves of its height (Virtua Fighter 4's PS2 projects to line 240 of the 448
+    /// The picture's middle moved up, in halves of its height (a hemisphere-lit game's PS2 projects to line 240 of the 448
     /// it shows).
     pub y_shift: f32,
     /// The picture turned anticlockwise about the line of sight (radians).
@@ -133,19 +133,19 @@ pub struct Camera {
     /// The drum's panels seen from behind are not drawn (the original hardware's NCLIP: one of the original's drums,
     /// which the camera can stand outside of); off for a drum around the camera (an extra stage's, Ball's strip).
     pub sky_cull: bool,
-    /// The drum is a model drawn with depth (an arcade stage's, Tekken Tag's arenas): one depth buffer for it, the
+    /// The drum is a model drawn with depth (an arcade stage's, a PS2 game's arenas): one depth buffer for it, the
     /// floor and the fighters, so the floor hides what of the model lies under it (the arcade's helipad tower below
     /// the deck) and the model the fighters behind it. The arcade game sorts its faces instead, and so do the
     /// original's drums here; sorted by triangle, a model's large faces come out in the wrong order.
     pub sky_depth: bool,
-    /// The stage's blended strips write depth too, as the PS2's (Dead or Alive 2: ZBUF ZMSK 0 until its shadows, which
+    /// The stage's blended strips write depth too, as the PS2's (a two-light game: ZBUF ZMSK 0 until its shadows, which
     /// test against the floor's): written before the fighters, their colour as drawn.
     pub strips_depth: bool,
     /// The drum is an arcade stage's scene, which the arcade draws after its floor (OT 1010, the floor's tiles 1018 to
     /// 1021, 0x801D8FD0 / 0x801A96DC): its faces on the floor's level (the ground, 5 cm under it) over the floor, and
     /// its colours scaling its texels' bytes, 128 = 1, as the GPU does.
     pub sky_scene: bool,
-    /// The drum's rows kept straight across the screen, as a panorama drawn in screen space (Tekken 2's, 0x80084560):
+    /// The drum's rows kept straight across the screen, as a panorama drawn in screen space (a PS1 game's, 0x80084560):
     /// a vertex's height over its depth, not over its distance (a drum of unit radius around the eye).
     pub sky_rows: bool,
     /// The stage's fill behind everything (sRGB 0..255), else the renderer's clear colour.
@@ -158,22 +158,22 @@ pub struct Camera {
     pub hit_radius: f32,
     /// Simulation tick for animated world-space surfaces.
     pub surface_tick: u32,
-    /// Tekken Tag's floor cells: their levels of detail and their window.
+    /// A PS2 game's floor cells: their levels of detail and their window.
     pub floor_levels: Option<FloorLevels>,
-    /// Tekken Tag's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
-    /// floor (Tekken Tag 0, Virtua Fighter 4 its fog's 255 x (1 - density)).
+    /// A PS2 game's arena fog: FOGCOL (sRGB 0..1) and the coefficient's line (255 + slope x depth in mm) and its
+    /// floor (a PS2 game 0, a hemisphere-lit game its fog's 255 x (1 - density)).
     pub fog: Option<([f32; 3], [f32; 3])>,
-    /// Dead or Alive 2's fog (0x2A5268, 0x2A5328): with `fog`, its line is A + B / depth in metres, clamped between the
+    /// A two-light game's fog (0x2A5268, 0x2A5328): with `fog`, its line is A + B / depth in metres, clamped between the
     /// line's floor and this.
     pub fog_inverse: Option<f32>,
     /// Eddy's grass: the floor cells' vertices moved by a lattice ([`Grass`]).
     pub grass: Option<Grass>,
-    /// Tekken Tag's: the 3D pass drawn on the frame's sRGB bytes (textures, colours, blending and fog as the PS2's GS
+    /// A PS2 game's: the 3D pass drawn on the frame's sRGB bytes (textures, colours, blending and fog as the PS2's GS
     /// has them), where the frame has a plain view; else in its linear colour.
     pub gamma: bool,
     /// The stage meshes cut to x0..x1, z0..z1 (metres): the original's finite floor patch, where it shows.
     pub floor_clip: Option<[f32; 4]>,
-    /// Tekken 3's floor colours per vertex ([`FloorShades`]).
+    /// A PS1 game's floor colours per vertex ([`FloorShades`]).
     pub floor_shades: Option<FloorShades>,
     /// An arena with walls (the extra levels): both fighters (metres; on the floor they stand on) and a margin; stage
     /// surfaces above the lower one's floor in a tube from the camera to either fighter, nearer the camera than that fighter by more than the
@@ -184,7 +184,7 @@ pub struct Camera {
     pub cutaway_all: bool,
     /// Stage surfaces above the floor beyond this z (metres; the camera's side of a route) are not drawn.
     pub near_cut: Option<f32>,
-    /// Tekken Tag's arena scenery (not its floor, nor a mesh whose vertices' `cell.w` is negative): a triangle with a
+    /// A PS2 game's arena scenery (not its floor, nor a mesh whose vertices' `cell.w` is negative): a triangle with a
     /// corner nearer than this depth (metres; 0: none) is not drawn, as the microcode's z guard (VU1 block row
     /// 10.w, gp-0x67B0) drops it.
     pub scenery_cut: f32,
@@ -192,14 +192,14 @@ pub struct Camera {
     pub light: Option<StageLight>,
     /// The fighters' shadows on the floor (None: none).
     pub shadow: Option<Shadow>,
-    /// A Tekken 4 arena's turn about y in its place (radians): its reflections' ways are turned back by it (None: not
-    /// a Tekken 4 arena).
+    /// A layered arena's turn about y in its place (radians): its reflections' ways are turned back by it (None: not
+    /// a layered arena).
     pub env_turn: Option<f32>,
-    /// The near and far clip distances (None: 0.05 and 400; Virtua Fighter 4's nlPerspective 0.1 and 1000).
+    /// The near and far clip distances (None: 0.05 and 400; a hemisphere-lit game's nlPerspective 0.1 and 1000).
     pub clip: Option<(f32, f32)>,
 }
 
-/// Tekken Tag's floor cells (metres): a cell shows the level of detail its square's mean depth picks (0x340408: the
+/// A PS2 game's floor cells (metres): a cell shows the level of detail its square's mean depth picks (0x340408: the
 /// square `half` each way from its centre; past `limits[k]` level k + 2 when the floor has it); with a `window` of
 /// cells of size `cell` (0: none), each cell is moved by whole windows into the window on `centre` (0x341218), and
 /// not drawn further than `reach` from it.
@@ -213,7 +213,7 @@ pub struct FloorLevels {
     pub centre: [f32; 2],
 }
 
-/// Tekken 3's floor colours (128 = as drawn) at the vertices of its 11 x 11 grid round `centre` (x, z, metres): rows
+/// A PS1 game's floor colours (128 = as drawn) at the vertices of its 11 x 11 grid round `centre` (x, z, metres): rows
 /// of 11 from the least x, the rows from the greatest z, `tile` (m) apart; the floor beyond takes the nearest edge's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloorShades {

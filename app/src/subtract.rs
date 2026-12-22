@@ -1,5 +1,5 @@
 //! The GS's blends egui's cannot draw: subtractive sprites (ALPHA 0x42: Cd - Cs x As) and alpha blends whose As goes
-//! over 1 ((Cs - Cd) x As + Cd with As up to 2: DOA2's messages, the background shown inverted), as egui_wgpu paint
+//! over 1 ((Cs - Cd) x As + Cd with As up to 2: a two-light game's messages, the background shown inverted), as egui_wgpu paint
 //! callbacks drawing a picture (or a part of it) over its rect with their own pipelines.
 
 use kumite_render::wgpu;
@@ -37,7 +37,7 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> };
     return O(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
 }
 @fragment fn fs(o: O) -> @location(0) vec4<f32> { return textureSample(t, s, o.uv); }
-// (DOA2's messages: the vertex alpha 255, As = 1.995 x At; premultiplied texels)
+// (a two-light game's messages: the vertex alpha 255, As = 1.995 x At; premultiplied texels)
 @fragment fn fs_over(o: O) -> @location(0) vec4<f32> {
     let p = textureSample(t, s, o.uv);
     if p.a * 1.995 > 1.0 { discard; }

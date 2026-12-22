@@ -7,7 +7,7 @@ use super::LOCAL_PORTS as PORTS;
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
 use crate::touchpad::{Settings, TouchPad};
 use kumite_settings::Key;
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use winit::event::DeviceId;
 use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
 

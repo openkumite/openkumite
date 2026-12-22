@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use kumite_net::driver;
 use kumite_net::duel::{Network, Rollback};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use std::rc::Rc;
 
 /// A pak's match: the game keeps its states itself ([`kumite_sdk::versus`]).

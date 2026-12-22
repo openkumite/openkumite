@@ -3,9 +3,8 @@
 # environment), from a release only: release.yml
 # calls this after it publishes a release (vX.Y.Z; not a pre-release), so the site is always a released version. Run
 # by hand (Actions, pages, Run workflow), it deploys only from a version tag ("Use workflow from": the tag), to put a
-# release on the site again; the github-pages environment takes deployments from v* tags alone. Built with
-# --no-server-assets: the site holds no game data; each player converts their own copies on the page, and their
-# browser keeps the result (OPFS).
+# release on the site again; the github-pages environment takes deployments from v* tags alone. The site
+# holds no game data; each player makes the paks of their own copies on the page, and their browser keeps them (OPFS).
 name: pages
 
 on:
@@ -30,11 +29,11 @@ jobs:
       - name: The browser build
         run: |
           mkdir -p target/tools/bin && ln -s "$(command -v wasm-bindgen)" target/tools/bin/wasm-bindgen
-          sh web/build.sh --no-server-assets
+          sh web/build.sh
           # (Pages compresses on its own: no .gz / .br copies)
           mkdir -p site/pkg site/fonts
           cp web/fonts/* site/fonts/
-          cp web/index.html web/store_worker.js web/convert_worker.js web/sw.js web/manifest.webmanifest web/preload.json site/
+          cp web/index.html web/convert_worker.js web/sw.js web/manifest.webmanifest site/
           find web/pkg -maxdepth 1 -type f ! -name '*.gz' ! -name '*.br' -exec cp {} site/pkg/ \;
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

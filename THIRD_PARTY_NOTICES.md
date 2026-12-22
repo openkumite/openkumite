@@ -6,11 +6,12 @@ work. The Rust crates it depends on are under their own licences
 
 ## OpenKumiteBeast
 
-The Bloody Roar runtime and tests derive from [OpenKumiteBeast v0.2.0](https://github.com/openkumite/open_kumite_beast/tree/v0.2.0).
+The console renderer (`crates/kumite_render/src/console`), its file formats (`crates/kumite_assets/src/console`), the
+lockstep sessions (`crates/kumite_net/src/lockstep`) and parts of the audio output derive from
+[OpenKumiteBeast v0.2.0](https://github.com/openkumite/open_kumite_beast/tree/v0.2.0).
 Copyright (c) 2026 the OpenKumiteBeast contributors. Distributed under the MIT licence reproduced in
-[LICENSE-MIT](LICENSE-MIT). The original notice is also in `crates/kumite_game/src/bloody_roar/LICENSE`.
+[LICENSE-MIT](LICENSE-MIT).
 
-The runtime uses the separate OpenKumite BR1, BR2 and BR3 converter libraries. All games share the WebRTC library below.
 The unmodified Symphonia audio crates use MPL-2.0.
 Their [source](https://github.com/pdeljanov/Symphonia) is available through crates.io.
 

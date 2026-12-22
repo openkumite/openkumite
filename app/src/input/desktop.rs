@@ -6,7 +6,7 @@ use super::{pad_layout::raw_button, LOCAL_PORTS as PORTS};
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
 use gilrs::{Axis, Button, EventType};
 use kumite_settings::Key;
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 
 pub struct Gamepads {
     hub: super::Hub,

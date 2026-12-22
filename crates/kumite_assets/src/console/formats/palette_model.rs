@@ -1,4 +1,4 @@
-//! A model of the PS2 game (engine addition, converted by `ok_br3_converter` into glb): geometry, its
+//! A PS2 game's model (a glb): geometry, its
 //! textures with their filter, the PS2 material modes, every skin of the file and the animation clips.
 //!
 //! State: static data (not serialised)
@@ -7,7 +7,7 @@
 //! their nodes and whose animated props are skinned meshes, each with a skin of its own. One joint palette serves the
 //! whole model: slot 0 is the identity (static vertices, baked into their node's place), then each skin's joints from
 //! its `base` on. Materials: `alphaMode` MASK (alpha under ½ not drawn) or BLEND, the converter's
-//! `extras.br3_blend = "additive"` (added), `KHR_materials_unlit`, the sampler's magnification filter (nearest or
+//! `"additive"` in an extra named `*_blend` (added), `KHR_materials_unlit`, the sampler's magnification filter (nearest or
 //! linear: the PS2's TEX1). Coordinates are the converter's: metres, +Y up, a fighter facing +Z.
 
 use super::gltf_model::{globals_from_locals, sample_index, Channel, Clip, Image, Node, Track, Vertex};
@@ -76,7 +76,10 @@ impl PaletteModel {
         // the converter's additive marker is in the materials' extras (read from the JSON itself)
         let additive: Vec<bool> = {
             let json: serde_json::Value = serde_json::from_slice(&g.document.clone().into_json().to_vec().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            json["materials"].as_array().map(|m| m.iter().map(|m| m["extras"]["br3_blend"] == "additive").collect()).unwrap_or_default()
+            json["materials"]
+                .as_array()
+                .map(|m| m.iter().map(|m| m["extras"].as_object().is_some_and(|e| e.iter().any(|(k, v)| k.ends_with("_blend") && v == "additive"))).collect())
+                .unwrap_or_default()
         };
 
         let mut nodes: Vec<Node> = g
@@ -274,11 +277,11 @@ fn rest_globals(nodes: &[Node]) -> Vec<Mat4> {
 mod tests {
     use super::*;
 
-    /// Every model of a converted install loads (OKB_BR3_DATA = its folder; `cargo test --release -- --ignored`).
+    /// Every model of a converted install loads (OKB_PALETTE_MODELS = its folder; `cargo test --release -- --ignored`).
     #[test]
-    #[ignore = "needs converted data (OKB_BR3_DATA)"]
+    #[ignore = "needs converted data (OKB_PALETTE_MODELS)"]
     fn every_converted_model_loads() {
-        let Ok(dir) = std::env::var("OKB_BR3_DATA") else { return };
+        let Ok(dir) = std::env::var("OKB_PALETTE_MODELS") else { return };
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path();

@@ -1,35 +1,22 @@
 [package]
 name = "kumite_assets"
-description = "Loads the converted assets (glTF characters and stages, JSON game data)"
+description = "What a game hands the engine: models, 2D and sounds"
 edition = "2024"
 license.workspace = true
 version.workspace = true
 publish.workspace = true
 
 [dependencies]
-log.workspace = true
-libm.workspace = true
-image.workspace = true
 bytemuck.workspace = true
-symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
-kumite_catalog.workspace = true
-kumite_fs.workspace = true
-anyhow.workspace = true
 glam.workspace = true
 gltf.workspace = true
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[lints]
-workspace = true
-
-[dev-dependencies]
-ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"] }
-pollster.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Performance"] }
 
-[features]
-test-data = []
+[lints]
+workspace = true

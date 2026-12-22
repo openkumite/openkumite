@@ -1,18 +1,12 @@
-// The game data converted in this browser (index.html's Game data): kumite_convert_web in wasm (pkg/, web/build.sh),
-// one thread, with the functions it imports: the picked files (FileReaderSync on slices, 1 MB read ahead), the packs in
-// the site's storage (OPFS, through sync access handles: store 2k the pack, 2k + 1 its index, for the base, Tekken 2,
-// Counter-Strike and the extras; store 8 the scratch file an archive is unpacked into while a job converts; stores 9
-// and 10 the arcade stages' pack; 11 and 12 Tekken Tag Tournament's; 13 and 14 Tekken 4's; 15 and 16 VF4's, 17–22 the three Bloody Roar packs, 23 and 24 DOA2, 25 and 26 Tobal 2, 27 and 28 Soulcalibur II) and the log. Messages: {job: 'state' | 'convert' | 'remove' | 'strip' | 'install', part?,
-// files?: [[path, File]] (a disc image's files by name, the Half-Life folder's by path), now?, skip?: [the parts left out], what?: the part
-// stripped}; replies {log} as it
-// goes, then {done: state} or {error, quota}.
+// A game's pak made in this browser (index.html's Game data): kumite_convert_web in wasm (pkg/, web/build.sh), one
+// thread, with the functions it imports: the picked files (FileReaderSync on slices, 1 MB read ahead), the job's files
+// in the site's storage (OPFS `making/`, through sync access handles, by number: kumite_convert_web says which) and
+// the log. Message: {game, inputs: {id: {files: [[path, File]], skip: [the parts left out]}}}; replies {log} and
+// {written: bytes} as it goes, then {done: true} (the pak is making/pak) or {error, quota}.
 const ready = import('./pkg/kumite_convert_web.js').then(async (m) => { await m.default(); return m; });
-const STORES = ['assets.pack', 'assets.idx', 't2.pack', 't2.idx', 'cs.pack', 'cs.idx', 'extras.pack', 'extras.idx', 'unpacked.tmp', 'arcade.pack', 'arcade.idx', 'ttt.pack', 'ttt.idx', 't4.pack', 't4.idx', 'vf4.pack', 'vf4.idx', 'br1.pack', 'br1.idx', 'br2.pack', 'br2.idx', 'br3.pack', 'br3.idx', 'doa2.pack', 'doa2.idx', 'tobal2.pack', 'tobal2.idx', 'sc2.pack', 'sc2.idx'];
-// a part's pack's name (Tekken 3's is the base; the arcade stages' is a pack of its own, not installed)
-const PACK = { t3: 'assets', t3arcade: 'arcade' };
 
 let files = [];   // the picked files, by id
-let handles = []; // the stores, by number: a sync access handle, or a File (a store the job only reads)
+let handles = []; // the job's files, by number
 const reader = new FileReaderSync();
 let ahead = { id: -1, at: 0, bytes: new Uint8Array(0) };
 // (Rust gets "Name: message" strings: a QuotaExceededError keeps its name)
@@ -31,59 +25,48 @@ Object.assign(self, {
     buf.set(ahead.bytes.subarray(at - ahead.at, end - ahead.at));
   }),
   okc_store_read: wrap((s, at, buf) => {
-    const h = handles[s];
-    if (h instanceof File) {
-      const bytes = new Uint8Array(reader.readAsArrayBuffer(h.slice(at, at + buf.length)));
-      if (bytes.length !== buf.length) throw `the pack ends before byte ${at + buf.length}`;
-      return buf.set(bytes);
-    }
-    if (h.read(buf, { at }) !== buf.length) throw `the pack ends before byte ${at + buf.length}`;
+    if (handles[s].read(buf, { at }) !== buf.length) throw `a work file ends before byte ${at + buf.length}`;
   }),
   okc_store_write: wrap((s, at, data) => {
-    if (handles[s] instanceof File) throw 'this job only reads that pack';
     if (handles[s].write(data, { at }) !== data.length) throw 'QuotaExceededError: a write was cut short';
   }),
-  okc_store_size: wrap((s) => (handles[s] instanceof File ? handles[s].size : handles[s].getSize())),
-  okc_store_truncate: wrap((s, len) => {
-    // (a pack only read keeps what lies past its index: no part of it)
-    if (!(handles[s] instanceof File)) return handles[s].truncate(len);
-  }),
-  okc_store_flush: wrap((s) => (handles[s] instanceof File ? undefined : handles[s].flush())),
+  okc_store_size: wrap((s) => handles[s].getSize()),
+  okc_store_truncate: wrap((s, len) => handles[s].truncate(len)),
+  okc_store_flush: wrap((s) => handles[s].flush()),
   okc_log: (line) => postMessage({ log: line }),
-  okc_panic: (m) => postMessage({ panic: m }),
+  okc_written: (bytes) => postMessage({ written: bytes }),
+  okc_panic: (m) => postMessage({ log: m }),
 });
 
-onmessage = async ({ data }) => {
+// (a worker stopped lets go of its files a moment later)
+const patiently = async (f) => {
+  for (let tries = 0; ; tries++) {
+    try { return await f(); } catch (e) {
+      if (e?.name !== 'NoModificationAllowedError' || tries >= 50) throw e;
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+  }
+};
+
+onmessage = async ({ data: { game, inputs } }) => {
+  let reply;
   try {
     const root = await navigator.storage.getDirectory();
-    const { run, state } = await ready;
-    // the packs this job writes (locked while it runs); the others it reads from a snapshot, which leaves them to
-    // the game (a Tekken 2 job beside the game playing on Tekken 3's)
-    // (Tekken Tag Tournament's pack too when its extras follow: a Tekken 3 job, an install)
-    const ttt = data.job === 'install' || data.part === 't3' ? ['ttt'] : [];
-    const writes = data.job === 'state' ? [] : ['extras', 'unpacked', ...(data.part ? [PACK[data.part] ?? data.part] : []), ...ttt];
-    for (const name of STORES) {
-      const file = await root.getFileHandle(name, { create: true });
-      if (!writes.includes(name.split('.')[0])) { handles.push(await file.getFile()); continue; }
-      // (a worker of an earlier page, or one terminated, lets go of its handle a moment later)
-      for (let tries = 0; ; tries++) {
-        try { handles.push(await file.createSyncAccessHandle()); break; } catch (e) {
-          if (e?.name !== 'NoModificationAllowedError' || tries >= 50) throw e;
-          await new Promise((ok) => setTimeout(ok, 100));
-        }
-      }
-    }
-    if (data.job === 'state') return postMessage({ done: JSON.parse(state()) });
-    files = [];
+    await patiently(() => root.removeEntry('making', { recursive: true })).catch((e) => { if (e?.name !== 'NotFoundError') throw e; });
+    const dir = await root.getDirectoryHandle('making', { create: true });
+    const unpacked = Object.keys(inputs).length;
+    const names = ['pak', 'work', 'index', ...Array.from({ length: unpacked }, (_, i) => `unpacked${i}`)];
+    for (const name of names) handles.push(await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle());
     const id = (f) => files.push(f) - 1;
-    const picked = (data.files ?? []).map(([path, f]) => [path, id(f)]);
-    const options = { job: data.job, part: data.part, files: picked, now: data.now, skip: data.skip, what: data.what };
-    postMessage({ done: JSON.parse(run(JSON.stringify(options))) });
+    const copied = Object.entries(inputs).map(([k, i]) => [k, { files: Object.fromEntries(i.files.map(([path, f]) => [path, id(f)])), skip: i.skip }]);
+    const { build } = await ready;
+    build(JSON.stringify({ game, unpacked, inputs: Object.fromEntries(copied) }));
+    reply = { done: true };
   } catch (e) {
     const error = message(e);
-    postMessage({ error, quota: /QuotaExceededError/.test(error) });
+    reply = { error, quota: /QuotaExceededError/.test(error) };
   } finally {
-    for (const h of handles) if (!(h instanceof File)) h.close();
-    handles = [];
+    for (const h of handles) h.close();
   }
+  postMessage(reply);
 };

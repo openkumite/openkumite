@@ -11,7 +11,8 @@ pub(crate) mod gamepad;
 mod pad_layout;
 
 /// Physical ports exposed by the current local modes. Network rosters use the negotiated size.
-pub(crate) use kumite_catalog::MAX_PLAYERS as LOCAL_PORTS;
+/// Players at one computer.
+pub(crate) const LOCAL_PORTS: usize = 4;
 
 /// Whether the on-screen pad shows. (in a browser from the first tap, which can come mid-fight)
 pub(crate) fn touch() -> bool {

@@ -1,4 +1,4 @@
-//! The game paks kept beside the converted games: `paks/ID.pak` in the game data's folder. Each names itself in its
+//! The game paks: `paks/ID.pak` in the game data's folder. Each names itself in its
 //! manifest, so a new game needs nothing here.
 use crate::gamedata::PakView;
 use crate::games::pak;
@@ -17,6 +17,11 @@ fn dir(root: &Path) -> PathBuf {
 /// Where the pak of this id is kept.
 pub fn path(root: &Path, id: &str) -> PathBuf {
     dir(root).join(format!("{id}.pak"))
+}
+
+/// Whether a pak is kept here.
+pub fn any(root: &Path) -> bool {
+    std::fs::read_dir(dir(root)).into_iter().flatten().flatten().any(|e| is_pak(&e.path()))
 }
 
 fn list(root: &Path) -> Vec<PakView> {
@@ -59,6 +64,20 @@ pub struct Paks {
 impl Paks {
     pub fn new(root: &Path) -> Self {
         Self { root: root.to_path_buf(), list: list(root), adding: None }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Where the pak of this id is kept.
+    pub fn path_for(&self, id: &str) -> PathBuf {
+        path(&self.root, id)
+    }
+
+    /// Look again: a pak was made.
+    pub fn refresh(&mut self) {
+        self.list = list(&self.root);
     }
 
     pub fn busy(&self) -> bool {

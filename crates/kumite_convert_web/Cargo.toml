@@ -1,6 +1,6 @@
 [package]
 name = "kumite_convert_web"
-description = "OpenKumite's game data converted in the browser: the converters in a Web Worker (web/convert_worker.js)"
+description = "Game paks made in the browser: the pak builders in a Web Worker (web/convert_worker.js)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -10,20 +10,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ok_doa2_converter.workspace = true
-kumite_catalog.workspace = true
-kumite_br_packs.workspace = true
-ok_vf4_converter.workspace = true
+kumite_builders.workspace = true
 anyhow.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-kumite_packs.workspace = true
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
-ok_tekken3_converter.workspace = true
-ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
-ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
-ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
-ok_tekken_tag_converter.workspace = true
-ok_tekken4_converter.workspace = true
 # (the version of wasm-bindgen-cli web/build.sh runs)
 wasm-bindgen = "=0.2.129"
 

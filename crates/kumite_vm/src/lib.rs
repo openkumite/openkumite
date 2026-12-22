@@ -26,7 +26,7 @@ pub trait Host: 'static {
     fn call(&mut self, call: Call) -> Option<Vec<u8>>;
 }
 
-/// The most memory a game may take. BR3's RAM is 32 MB, textures and sounds pass through.
+/// The most memory a game may take. A PS2 game's RAM is 32 MB, textures and sounds pass through.
 const MAX_MEMORY: usize = 1 << 30;
 
 /// WASI's error numbers.

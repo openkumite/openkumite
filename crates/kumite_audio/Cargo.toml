@@ -1,6 +1,6 @@
 [package]
 name = "kumite_audio"
-description = "OpenKumite sound output, sample playback, console voices and offline mixing"
+description = "OpenKumite sound output, sample playback and offline mixing"
 edition = "2024"
 license.workspace = true
 version.workspace = true
@@ -22,8 +22,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "HtmlAudioElement", "HtmlMediaElement"] }
 
 [dev-dependencies]
-serde_json.workspace = true
-kumite_assets = { workspace = true, features = ["test-data"] }
+kumite_pak.workspace = true
 
 [lints]
 workspace = true

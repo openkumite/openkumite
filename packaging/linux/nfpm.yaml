@@ -5,7 +5,7 @@
 #   (the binary to package: copied to target/package/openkumite first)
 # usage: nfpm package -f packaging/linux/nfpm.yaml -p deb|rpm|archlinux|apk -t OUTDIR
 # The converted game data is not packaged (copyrighted): the game finds it in ~/.local/share/openkumite/assets or
-# /usr/share/openkumite/assets (README, Assets).
+# /usr/share/openkumite/assets (README, Adding games).
 name: openkumite
 version: ${VERSION}
 version_schema: semver

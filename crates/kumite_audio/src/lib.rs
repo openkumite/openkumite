@@ -1,9 +1,8 @@
-//! Sound device and playback services used by all game families.
-pub mod console;
+//! Sound device and playback services.
 mod mixed;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;
-mod output;
+pub mod output;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use native::*;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

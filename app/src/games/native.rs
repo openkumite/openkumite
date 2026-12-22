@@ -38,7 +38,7 @@ pub(crate) trait Runtime {
 
 /// A shoulder button's bit, if the player gave it nothing else to do.
 pub(crate) fn shoulder(layout: &crate::controls::PadLayout, button: PadButton) -> u16 {
-    let free = matches!(layout.command(button), Command::None | Command::Buttons(kumite_sim::input::TAG));
+    let free = matches!(layout.command(button), Command::None | Command::Buttons(ok_pak_common::input::TAG));
     let at = [PadButton::L1, PadButton::L2, PadButton::R1, PadButton::R2].iter().position(|b| *b == button);
     at.filter(|_| free).map_or(0, |i| kumite_sdk::button::SHOULDERS[i])
 }

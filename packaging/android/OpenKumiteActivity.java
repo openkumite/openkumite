@@ -24,9 +24,9 @@ import java.util.zip.ZipInputStream;
 
 /**
  * The game's activity: Android's NativeActivity (the game is libopenkumite.so: lib.rs android_main) with what native
- * code cannot do. The system's pickers for the player's game files (a disc image's folder, the Half-Life folder, a
- * converted folder, or a .zip of any), copied on a thread of their own into the app's files folder as
- * assets.part (android.rs reads the progress below and converts the copy, or checks and keeps a converted one); and
+ * code cannot do. The system's pickers for the player's copies of games (the folder a copy is in, or a .zip of it)
+ * and for game paks, copied on a thread of their own into the app's files folder as assets.part (android.rs reads the
+ * progress below and goes on with the copy); and
  * the system bars hidden (immersive full screen).
  */
 public class OpenKumiteActivity extends NativeActivity {
@@ -39,9 +39,8 @@ public class OpenKumiteActivity extends NativeActivity {
     public volatile long importDone, importTotal;
     public volatile String importError;
 
-    /** What pick() picks: a converted folder (manifest.json), a .zip, the folder of a disc image (its
-     *  files: DISC_FILES), the Half-Life folder (its levels and textures: .bsp, .wad), a game pak (kept as game.pak). */
-    public static final int CONVERTED = 0, ZIP = 1, DISC = 2, GAME = 3, PAK = 4;
+    /** What pick() picks: a .zip, a folder's own files, a folder with all below it, a game pak (kept as game.pak). */
+    public static final int ZIP = 1, FILES = 2, FOLDER = 3, PAK = 4;
     /** A disc image's files, in every format the converters read (ok_converter_common's disc module). */
     private static final String[] DISC_FILES = {".cue", ".bin", ".iso", ".chd", ".ccd", ".img", ".mds", ".mdf", ".ecm", ".pbp", ".wav",
         ".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst"};
@@ -74,11 +73,14 @@ public class OpenKumiteActivity extends NativeActivity {
     }
 
     private volatile int picking;
+    private volatile String[] types;
 
-    /** From the game (any thread): the system's folder picker, or its file picker for a .zip (`what`: CONVERTED ...). */
-    public void pick(final int what) {
+    /** From the game (any thread): the system's folder picker, or its file picker (`what`: ZIP ...). `ext`: the
+     *  extensions of the files to copy from a folder, separated by spaces; none: a disc image's. */
+    public void pick(final int what, final String ext) {
         runOnUiThread(() -> {
             picking = what;
+            types = ext.isEmpty() ? DISC_FILES : ("." + ext.replace(" ", " .")).split(" ");
             // (no app has claimed .pak: any file, checked once it is copied)
             Intent i = what == ZIP || what == PAK ? new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(what == ZIP ? "application/zip" : "*/*")
                 : new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -141,8 +143,8 @@ public class OpenKumiteActivity extends NativeActivity {
         }
     }
 
-    private static boolean isDiscFile(String lower) {
-        for (String e : DISC_FILES) {
+    private static boolean hasType(String lower, String[] types) {
+        for (String e : types) {
             if (lower.endsWith(e)) return true;
         }
         return false;
@@ -153,37 +155,23 @@ public class OpenKumiteActivity extends NativeActivity {
         importState = 3;
     }
 
-    /** The picked folder's files (hidden ones left out) copied into `out`: a converted game's below its shallowest
-     *  manifest.json; a disc image's files (DISC_FILES) in the folder itself; the game's levels and textures. */
+    /** The picked folder's files of the wanted types (hidden ones left out) copied into `out`: those in the folder
+     *  itself, or (FOLDER) all below it. */
     private void copyTree(Uri tree, File out, int what) throws IOException {
         ContentResolver cr = getContentResolver();
         List<Object[]> all = new ArrayList<>();
         list(cr, tree, DocumentsContract.getTreeDocumentId(tree), "", all);
-        String base = "";
-        if (what == CONVERTED) {
-            base = null;
-            for (Object[] f : all) {
-                String p = (String) f[1];
-                if ((p.equals("manifest.json") || p.endsWith("/manifest.json")) && (base == null || p.length() - p.replace("/", "").length() < base.length() - base.replace("/", "").length())) {
-                    base = p.substring(0, p.length() - "manifest.json".length());
-                }
-            }
-            if (base == null) throw new IOException("That folder has no manifest.json. Choose the converted game folder or open Game data to convert your disc image.");
-        }
         List<Object[]> files = new ArrayList<>();
         long need = 0;
         for (Object[] f : all) {
             String p = ((String) f[1]).toLowerCase(java.util.Locale.ROOT);
-            boolean wanted = what == DISC ? !p.contains("/") && isDiscFile(p)
-                : what == GAME ? p.endsWith(".bsp") || p.endsWith(".wad") : true;
-            if (wanted && ((String) f[1]).startsWith(base)) {
+            if (hasType(p, types) && (what == FOLDER || !p.contains("/"))) {
                 files.add(f);
                 need += (Long) f[2];
             }
         }
         if (files.isEmpty()) {
-            throw new IOException(what == DISC ? "That folder has no disc image in it (.cue, .bin, .chd, .iso, .ccd, .mds, .ecm, .pbp, or a .zip or .7z of it). Choose the folder that holds the disc image's files."
-                : "That folder has no levels (.bsp). Choose the Half-Life folder, with cstrike/ and valve/.");
+            throw new IOException("That folder has none of the files needed (" + String.join(", ", types) + "). Choose the folder that holds them.");
         }
         File dir = out.getParentFile();
         if (dir.getUsableSpace() < need) {
@@ -192,7 +180,7 @@ public class OpenKumiteActivity extends NativeActivity {
         importTotal = need;
         byte[] buf = new byte[1 << 20];
         for (Object[] f : files) {
-            File to = new File(out, ((String) f[1]).substring(base.length()));
+            File to = new File(out, (String) f[1]);
             to.getParentFile().mkdirs();
             try (InputStream in = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, (String) f[0]))) {
                 if (in == null) throw new IOException("cannot read " + f[1]);

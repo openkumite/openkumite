@@ -1,12 +1,12 @@
 //! `serve [PORT] [DIR] [--bind ADDRESS] [-v]`: a local web server for the browser build (default 8770 and web/,
 //! through web/serve.sh), on 127.0.0.1 unless `--bind`.
 //!
-//! Static files with HTTP Range requests (browsers seek in the music and movie files). A file with a compressed copy
+//! Static files with HTTP Range requests (browsers read parts of large files). A file with a compressed copy
 //! beside it (NAME.br / NAME.gz, made by web/compress.sh, not older than NAME) goes out compressed when the
 //! browser takes that encoding, with X-Size, its size as stored, for the page's progress bars. The page, the build's
 //! name and the data lists are never cached (`/`, `.html`, `.json`, `version.txt`): a browser with an old page and a
-//! new game would break. HTTP/1.0: one request per connection, a thread each. Symlinks in the folder are followed
-//! (web/assets -> ../assets); a request's `..` never leaves it.
+//! new game would break. HTTP/1.0: one request per connection, a thread each. Symlinks in the folder are followed;
+//! a request's `..` never leaves it.
 
 use anyhow::{Context, Result};
 use std::fs::File;

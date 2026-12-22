@@ -37,7 +37,7 @@ pub(crate) fn open(path: &Path) -> anyhow::Result<Decoded> {
 pub enum Event {
     /// The music: a track, or none.
     Music(Option<Track>),
-    /// A one-shot sound at this volume (the effects' volume included) and speed; Tekken 3's on its voice (cut at the
+    /// A one-shot sound at this volume (the effects' volume included) and speed; a PS1 game's on its voice (cut at the
     /// voice's next sound or key off) and a looping one's loop point ([`Sound`]).
     Sfx(PathBuf, f32, f32, Option<u8>, Option<f64>),
     /// One-shot decoded by a native game mixer, interleaved stereo at 48 kHz.
@@ -73,17 +73,17 @@ pub struct Audio {
     current: Option<Track>,
     /// Decoded sound effects, kept for replay.
     cache: HashMap<PathBuf, Clip>,
-    /// Tekken 3's sounds playing by their voice (no player in capture).
+    /// A PS1 game's sounds playing by their voice (no player in capture).
     voices: HashMap<u8, Option<Player>>,
     pub muted: bool,
     /// The player's, over all of it (0..1).
     volume: f32,
     pub music_volume: f32,
     pub sfx_volume: f32,
-    /// Both speakers the same (Tekken Tag's SPEAKER OUT: MONO), from the next sound or track on.
+    /// Both speakers the same (a PS2 game's SPEAKER OUT: MONO), from the next sound or track on.
     pub mono: bool,
     /// The music's level while paused and the steps it fades over (0: at once), and the level now (1: full):
-    /// Tekken 3's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), Tekken Tag's set by the app.
+    /// A PS1 game's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), a PS2 game's set by the app.
     pub pause_level: (f32, u32),
     ducking: f32,
     mixed: crate::mixed::Mixed,
@@ -142,7 +142,7 @@ impl Audio {
         if self.current.as_ref() == track {
             return;
         }
-        // (a new track at its full level: a fade out, Tekken Bowl's, ends with the music)
+        // (a new track at its full level: a fade out, a mode's, ends with the music)
         self.ducking = 1.0;
         if let Some(p) = self.music.take() {
             p.stop();
@@ -296,7 +296,7 @@ impl Audio {
         }
     }
 
-    /// A fight's sound: Tekken 3's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
+    /// A fight's sound: a PS1 game's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
     /// looping one plays on from its loop point until then; the others as [`Audio::sfx`].
     pub fn sound(&mut self, s: &Sound) {
         let Some(v) = s.voice else { return self.sfx(&s.file, s.volume, s.speed) };
@@ -396,45 +396,20 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn assets() -> Option<PathBuf> {
-        let a = std::env::var_os("OPENKUMITE_ASSETS").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"), PathBuf::from);
-        kumite_fs::exists(&a.join("audio/index.json")).then_some(a)
-    }
-
+    /// Every sound and track of the pak `OK_PAK` names (skipped without it).
     #[test]
-    fn every_converted_sound_and_track_decodes() {
-        let Some(a) = assets() else { return };
-        let index: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&a.join("audio/index.json")).unwrap()).unwrap();
-        let mut checked = 0;
-        for bank in index["sfx"].as_array().unwrap() {
-            for s in bank["samples"].as_array().unwrap() {
-                let path = a.join("audio/sfx").join(s["file"].as_str().unwrap());
-                let d = Decoder::try_from(File::open(kumite_fs::resolve(&path)).unwrap()).unwrap();
-                let rate = d.sample_rate().get() as f32;
-                let n = d.count() as f32;
-                let secs = s["seconds"].as_f64().unwrap() as f32;
-                assert!((n / rate - secs).abs() < 0.05, "{}: {} s decoded, index says {secs}", path.display(), n / rate);
-                checked += 1;
-            }
+    fn every_sound_and_track_of_a_pak_decodes() {
+        let Some(pak) = std::env::var_os("OK_PAK") else { return };
+        let mut pak = kumite_pak::Pak::open(File::open(pak).unwrap()).unwrap();
+        let names: Vec<String> = pak.names().unwrap().into_iter().filter(|n| [".flac", ".mp3", ".wav"].iter().any(|e| n.ends_with(e))).collect();
+        for name in &names {
+            let samples = Decoder::try_from(std::io::Cursor::new(pak.read(name).unwrap())).unwrap_or_else(|e| panic!("{name}: {e}")).count();
+            assert!(samples > 0, "{name}: silent");
         }
-        // every music track and movie soundtrack, to its whole length
-        let music = index["music"].as_array().unwrap().iter().map(|m| ("audio/music", &m["file"], &m["seconds"]));
-        // (a conversion from before the FLAC soundtracks names none: its movies are not checked here)
-        let movies = index["video"].as_array().into_iter().flatten().filter(|v| v["audio_file"].is_string());
-        let movies = movies.map(|v| ("video", &v["audio_file"], &v["seconds"]));
-        for (dir, file, secs) in music.chain(movies) {
-            let path = a.join(dir).join(file.as_str().unwrap());
-            let d = Decoder::try_from(File::open(kumite_fs::resolve(&path)).unwrap()).unwrap();
-            let rate = (d.sample_rate().get() * d.channels().get() as u32) as f64;
-            let (n, secs) = (d.count() as f64, secs.as_f64().unwrap());
-            assert!((n / rate - secs).abs() < 0.1, "{}: {} s decoded, index says {secs}", path.display(), n / rate);
-            checked += 1;
-        }
-        eprintln!("decoded {checked} files");
-        assert!(checked > 800);
+        eprintln!("{} decoded", names.len());
     }
 
-    /// Tekken 3's pause: to 30 / 127 over 20 steps; Tekken Tag's: to half over 120 steps and back the same way; a
+    /// A PS1 game's pause: to 30 / 127 over 20 steps; a PS2 game's: to half over 120 steps and back the same way; a
     /// new track (or none) at its full level.
     #[test]
     fn the_pause_ducks_the_music() {
@@ -458,18 +433,24 @@ mod tests {
 
     #[test]
     fn the_output_device_plays_silently() {
-        let Some(a) = assets() else { return };
         let Some(mut audio) = Audio::new() else { return }; // no device on this machine: nothing to test
         audio.music_volume = 0.0;
         audio.sfx_volume = 0.0;
-        let index: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&a.join("audio/index.json")).unwrap()).unwrap();
-        audio.music(Some(&Track::plain(&a.join("audio/music").join(index["music"][3]["file"].as_str().unwrap()), true)));
-        audio.sfx(&a.join("audio/sfx/sys/04.wav"), 1.0, 1.0);
-        audio.sfx(&a.join("audio/sfx/sys/04.wav"), 1.0, 1.0); // second play comes from the cache
+        // two seconds of silence, 8-bit mono at 8 kHz
+        let (n, rate) = (16_000u32, 8_000u32);
+        let mut wav =
+            [&b"RIFF"[..], &(36 + n).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &[1, 0, 1, 0], &rate.to_le_bytes(), &rate.to_le_bytes(), &[1, 0, 8, 0], b"data", &n.to_le_bytes()].concat();
+        wav.resize(wav.len() + n as usize, 128);
+        let file = std::env::temp_dir().join(format!("kumite_audio_{}.wav", std::process::id()));
+        std::fs::write(&file, wav).unwrap();
+        audio.music(Some(&Track::plain(&file, true)));
+        audio.sfx(&file, 1.0, 1.0);
+        audio.sfx(&file, 1.0, 1.0); // second play comes from the cache
         assert_eq!(audio.cache.len(), 1);
         std::thread::sleep(Duration::from_millis(200));
         assert!(audio.music.as_ref().is_some_and(|p| !p.empty()), "music should be queued");
         audio.music(None);
         assert!(audio.music.is_none());
+        let _ = std::fs::remove_file(file);
     }
 }

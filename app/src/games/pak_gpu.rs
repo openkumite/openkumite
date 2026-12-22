@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 /// A game may ask for this much.
 pub(super) const MAX_SIDE: u32 = 4096;
-/// (Tekken 4's Mall has 49,480 meshes, its debris)
+/// (the most seen in one arena: 49,480 meshes, its debris)
 pub(super) const MAX_KEPT: usize = 1 << 17;
 
 type Work = Box<dyn FnOnce(&mut Renderer, &mut Space)>;

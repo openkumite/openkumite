@@ -127,6 +127,10 @@ impl<R: Read + Seek> Pak<R> {
         &self.manifest
     }
 
+    pub fn names(&self) -> Result<Vec<String>> {
+        self.zip.file_names().map(|n| Ok(n?.into_owned())).collect()
+    }
+
     pub fn logic(&mut self) -> Result<Vec<u8>> {
         let logic = self.read(LOGIC)?;
         ensure!(logic.starts_with(WASM_MAGIC), "the pak's {LOGIC} is not a WASM module");

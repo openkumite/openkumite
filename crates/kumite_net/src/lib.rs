@@ -502,7 +502,7 @@ impl Reader<'_> {
     }
 }
 
-/// One frame's pad on the wire: buttons 1..4 in bits 0..3, directions in bits 4..7, START in bit 8, Tekken Tag's tag
+/// One frame's pad on the wire: buttons 1..4 in bits 0..3, directions in bits 4..7, START in bit 8, a PS2 game's tag
 /// button in bit 9, TARGET in bit 10 (spare bits until then: an older peer sends 0 there).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetInput(pub u16);

@@ -1,7 +1,7 @@
 //! The controls, kept in the save: each player's gamepad (OPTION > KEY CONFIGURATION, the original's screen:
 //! the eight buttons L2 R2 L1 R1 triangle circle cross square each give one of 13 commands) and keyboard
 //! (OPTION > KEYBOARD, OpenKumite's). A command is what the game reads: a direction, a set of the four buttons
-//! (LP 1, RP 2, LK 3, RK 4; two at once as LP+RP and so on), Tekken Tag's TAG, TARGET (more than two on the stage:
+//! (LP 1, RP 2, LK 3, RK 4; two at once as LP+RP and so on), a PS2 game's TAG, TARGET (more than two on the stage:
 //! lock on to the next foe), a sidestep (STEP up / down), START or BACK. The
 //! gamepads (native and in a browser) are read by their buttons' places, named as on the original pad.
 
@@ -184,7 +184,7 @@ pub struct PadLayout {
 
 impl Default for PadLayout {
     /// The original's (0x800B94FC): square LP, triangle RP, cross LK, circle RK, the shoulders NO USE (but R1:
-    /// Tekken Tag's TAG); no vibration. (R3, outside KEY CONFIGURATION: TARGET.)
+    /// A PS2 game's TAG); no vibration. (R3, outside KEY CONFIGURATION: TARGET.)
     fn default() -> Self {
         use PadButton as B;
         let buttons = vec![
@@ -518,9 +518,9 @@ impl Controls {
         }
     }
 
-    /// Local Tekken 4 reads START from the pad, including before P2 joins. Even when both layouts
+    /// A game reads START from the pad, also before P2 joins. Even when both layouts
     /// move P1, a second player's START must stay on that player's pad.
-    pub fn t4_keyboard_pads(&self, split: bool, down: impl Fn(KeyCode) -> bool) -> [Pad; 2] {
+    pub fn seat_keyboard_pads(&self, split: bool, down: impl Fn(KeyCode) -> bool) -> [Pad; 2] {
         let [mut a, b] = self.keyboard_pads(true, &down);
         a.start |= down(KeyCode::Enter);
         if split {
@@ -551,21 +551,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn t4_start_stays_on_its_player_before_and_after_joining() {
+    fn start_stays_on_its_player_before_and_after_joining() {
         use KeyCode::*;
         let mut c = Controls::default();
         for split in [false, true] {
             for key in [Space, Enter, NumpadEnter, ShiftRight] {
                 let p1 = matches!(key, Space | Enter);
-                assert_eq!(c.t4_keyboard_pads(split, |k| k == key).map(|p| p.start), [p1, !p1]);
+                assert_eq!(c.seat_keyboard_pads(split, |k| k == key).map(|p| p.start), [p1, !p1]);
             }
-            let p = c.t4_keyboard_pads(split, |k| matches!(k, ArrowUp | ShiftRight));
+            let p = c.seat_keyboard_pads(split, |k| matches!(k, ArrowUp | ShiftRight));
             assert_eq!(p.map(|p| p.up), [!split, split]);
             assert_eq!(p.map(|p| p.start), [false, true]);
         }
         c.keyboard[0].bind(Command::Start, 0, KeyZ);
-        assert!(!c.t4_keyboard_pads(false, |k| k == Space)[0].start);
-        assert!(c.t4_keyboard_pads(false, |k| k == KeyZ)[0].start);
+        assert!(!c.seat_keyboard_pads(false, |k| k == Space)[0].start);
+        assert!(c.seat_keyboard_pads(false, |k| k == KeyZ)[0].start);
         for i in 0..4 {
             assert!(c.pad(i).pad([PadButton::Start].into_iter(), (0.0, 0.0)).0.start);
         }

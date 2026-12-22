@@ -5,13 +5,8 @@
 //! window layout.
 
 pub mod backdrop;
-pub mod br3_sound;
-pub mod font;
 pub mod gpu;
-pub mod gte;
 pub mod layout;
 pub mod prim;
 pub mod psx_quad;
-pub mod sound;
 pub mod sprite;
-pub mod tiny_font;

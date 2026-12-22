@@ -1,18 +1,17 @@
 //! Android (packaging/android): the game in its activity (OpenKumiteActivity.java, a NativeActivity), and the Game
-//! data screen before it. The game data is the player's own, never in the app: for each game they choose the folder
-//! that holds its disc image (or the Half-Life folder, or a .zip of either) with the system's picker, from Downloads,
-//! an SD card or a USB drive; the activity copies what is needed into the app's files folder (assets.part), the game
-//! converts it there (packs.rs: into `/sdcard/Android/data/io.github.openkumite/files/assets`, where `adb push` puts a
-//! converted folder too) and removes the copy. An existing converted folder is kept as is. The save is in
-//! the app's internal folder; the log in logcat (tag `openkumite`).
+//! data screen before it. The games are the player's own, never in the app: for each copy a game is made of they choose
+//! the folder that holds it, or a .zip of it, with the system's picker, from Downloads, an SD card or a USB drive; the
+//! activity copies what is needed into the app's files folder (assets.part), kept until the game's pak is made of it
+//! (dataui.rs: into `/sdcard/Android/data/io.github.openkumite/files/assets/paks`, where `adb push` puts one too). The
+//! save is in the app's internal folder; the log in logcat (tag `openkumite`).
 
-use crate::dataui::Jobs;
+use crate::dataui::{input, Jobs};
 use crate::debug::EguiLayer;
-use crate::gamedata::{Abilities, Command, Screen};
+use crate::gamedata::{Abilities, Command, Screen, Slot};
 use crate::games::{self, Launcher, Session};
-use crate::packs::Part;
 use jni::objects::{JObject, JString};
 use jni::{jni_sig, jni_str, JValue};
+use kumite_builders::InputKind;
 use kumite_render::Renderer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,14 +41,20 @@ fn android_main(android: AndroidApp) {
     let files = android.external_data_path().unwrap_or_default();
     // (a copy cut off when the process ended: nothing copies it now)
     let _ = std::fs::remove_dir_all(files.join("assets.part"));
-    let _ = std::fs::remove_dir_all(files.join("import.part"));
-    let mut root = Root { now: Now::Data(Box::new(Data::new(&files, None, None))), android: android.clone(), suspended: true, files };
-    let data = root.files.join("assets");
-    let state = crate::packs::activate(&data);
-    if state.ready() {
-        match game(&data, state.game, None) {
+    let _ = std::fs::remove_dir_all(files.join(COPIES));
+    let paks = std::fs::read_dir(files.join("assets/paks")).into_iter().flatten().flatten().map(|e| e.path());
+    for unfinished in paks.filter(|p| p.extension().is_some_and(|x| x == "work" || x == "part")) {
+        let _ = std::fs::remove_dir_all(&unfinished).or_else(|_| std::fs::remove_file(&unfinished));
+    }
+    let mut data = Data::new(&files, None, None);
+    data.play();
+    let mut root = Root { now: Now::Data(Box::new(data)), android: android.clone(), suspended: true, files };
+    if let Now::Data(d) = &mut root.now
+        && let Some(pak) = d.pak.take()
+    {
+        match games::open(pak, &[], None) {
             Ok(app) => root.now = Now::Game(app),
-            Err(e) => root.data_message(format!("{e:#}")),
+            Err(e) => d.set_message(format!("{e:#}")),
         }
     }
     match EventLoop::builder().with_android_app(android).build() {
@@ -64,11 +69,8 @@ fn android_main(android: AndroidApp) {
     std::process::exit(0);
 }
 
-/// The game on the assets kept in the app's files folder.
-fn game(data: &Path, title: kumite_catalog::Game, launcher: Option<Launcher<'_>>) -> anyhow::Result<Session> {
-    let root = crate::packs::game_root(data, title);
-    games::start(title, root, &["openkumite".into()], launcher)
-}
+/// The copies chosen, a folder each, until their pak is made.
+const COPIES: &str = "import.part";
 
 struct Root {
     android: AndroidApp,
@@ -84,12 +86,6 @@ enum Now {
 }
 
 impl Root {
-    fn data_message(&mut self, m: String) {
-        if let Now::Data(d) = &mut self.now {
-            d.set_message(m);
-        }
-    }
-
     /// From one screen to the other: the game asked for the Game data screen; the data copied, or the player back.
     fn switch(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
@@ -113,19 +109,6 @@ impl Root {
                 match games::open(pak, &[], Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.set_message(format!("The game did not start: {e:#}")),
-                }
-            }
-            Now::Data(d) if d.play && !d.suspended => {
-                d.play = false;
-                let data = self.files.join("assets");
-                let title = crate::packs::activate(&data).game;
-                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
-                match game(&data, title, Some(launcher)) {
-                    Ok(app) => self.now = Now::Game(app),
-                    Err(e) => {
-                        log::error!("{e:#}");
-                        d.set_message(format!("{e:#}"));
-                    }
                 }
             }
             _ => {}
@@ -204,10 +187,10 @@ struct Data {
     suspended: bool,
     jobs: Jobs,
     screen: Screen,
-    /// The part and picker. For a ZIP the part is a fallback until we can read the disc.
-    picking: Option<(Part, i32)>,
-    /// Start the game (the data converted, or the player back to it).
-    play: bool,
+    /// What the picker is open for (none: a pak).
+    picking: Option<Option<Slot>>,
+    /// Copies made since the start: each has a folder of its own.
+    copies: u32,
     /// Play this pak.
     pak: Option<crate::games::pak::File>,
 }
@@ -223,17 +206,31 @@ struct Import {
 
 /// What the activity's picker picks (OpenKumiteActivity.java's).
 const PICK_ZIP: i32 = 1;
-const PICK_DISC: i32 = 2;
-const PICK_GAME: i32 = 3;
+const PICK_FILES: i32 = 2;
+const PICK_FOLDER: i32 = 3;
 const PICK_PAK: i32 = 4;
 
-/// What Android can do on the Game data screen: folders picked (the system's picker), a .zip imported.
-const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop: false, import: Some("IMPORT A .ZIP") };
+/// What Android can do on the Game data screen: copies chosen by their folder or a .zip.
+const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop: false };
 
 impl Data {
     fn new(files: &Path, window: Option<Arc<Window>>, renderer: Option<Renderer>) -> Self {
         let egui = renderer.as_ref().map(|r| EguiLayer::new(r.device(), r.overlay_format(), window.as_deref()));
-        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, pak: None }
+        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, copies: 0, pak: None }
+    }
+
+    /// Open the main game's pak, when it has one.
+    fn play(&mut self) {
+        if let Some(id) = self.jobs.main() {
+            self.open(&id);
+        }
+    }
+
+    fn open(&mut self, id: &str) {
+        match self.jobs.open_pak(id) {
+            Ok(pak) => self.pak = Some(pak),
+            Err(e) => self.set_message(format!("{e:#}")),
+        }
     }
 
     fn set_message(&mut self, m: String) {
@@ -281,8 +278,8 @@ impl Data {
         if let WindowEvent::KeyboardInput { event: KeyEvent { physical_key: BACK, state: ElementState::Pressed, repeat: false, .. }, .. } = &event {
             let copying = import(android).is_some_and(|i| i.state == 1);
             if self.screen.at_home() && !copying && !self.jobs.busy() && self.jobs.pending.is_none() && self.jobs.outcome.is_none() {
-                if self.jobs.state.playable() {
-                    self.play = true;
+                if self.jobs.main().is_some() {
+                    self.play();
                 } else {
                     event_loop.exit();
                 }
@@ -302,41 +299,27 @@ impl Data {
         }
     }
 
-    /// Keep an existing converted folder or convert the copied source files and remove the temporary copy.
+    /// The files picked are copied: the pak kept, or the copy an input's from now on.
     fn copied(&mut self, files: &Path) {
-        let part = self.picking.take();
         let copy = files.join("assets.part");
-        if part.is_none_or(|(_, picker)| picker != PICK_PAK) && crate::assetdir::conversion_in(&copy).is_ok() {
-            match keep(files) {
-                Ok(()) => {
-                    log::info!("a converted game copied and checked");
-                    self.jobs = Jobs::new(&files.join("assets"));
-                    self.set_message("The converted game is kept.".into());
-                }
-                Err(e) => self.set_message(format!("{e:#}")),
+        let to = self.picking.take();
+        // (each in a folder of its own: a new pick does not write over one that is still read)
+        self.copies += 1;
+        let scratch = files.join(COPIES).join(self.copies.to_string());
+        let kept = std::fs::create_dir_all(files.join(COPIES)).and_then(|()| std::fs::rename(&copy, &scratch));
+        let chosen = kept.map_err(anyhow::Error::from).and_then(|()| match to {
+            Some(Some(slot)) => {
+                let i = input(slot).ok_or_else(|| anyhow::anyhow!("There is no such game."))?;
+                Ok(Some((slot, crate::dataui::input_in(&scratch, i.kind, i.types)?)))
             }
-            return;
-        }
-        let Some((part, picker)) = part else {
-            let _ = std::fs::remove_dir_all(&copy);
-            return;
-        };
-        // (the copy renamed: a new pick does not write over it while it converts)
-        let scratch = files.join("import.part");
-        let _ = std::fs::remove_dir_all(&scratch);
-        if let Err(e) = std::fs::rename(&copy, &scratch) {
-            let _ = std::fs::remove_dir_all(&copy);
-            self.set_message(format!("{e}"));
-            return;
-        }
-        if picker == PICK_PAK {
-            self.jobs.paks.add(scratch.join("game.pak"), Some(scratch));
-            return;
-        }
-        let input = if picker == PICK_ZIP { crate::dataui::zip_input(&scratch, part) } else { crate::dataui::input_in(&scratch, part).map(|input| (part, input)) };
-        match input {
-            Ok((part, input)) => self.jobs.convert(part, input, Some(scratch)),
+            Some(None) => Ok(None),
+            None => anyhow::bail!("Choose it again."),
+        });
+        match chosen {
+            Ok(Some((slot, path))) => self.jobs.choose(slot, path, Some(scratch)),
+            Ok(None) => self.jobs.paks.add(scratch.join("game.pak"), Some(scratch)),
             Err(e) => {
+                let _ = std::fs::remove_dir_all(&copy);
                 let _ = std::fs::remove_dir_all(&scratch);
                 self.set_message(format!("{e:#}"));
             }
@@ -360,7 +343,7 @@ impl Data {
             _ => {}
         }
         let mut status = self.jobs.status(CAN);
-        status.picking = self.picking.map(|(part, _)| part);
+        status.picking = self.picking.flatten();
         status.copy = now.filter(|i| i.state == 1).map(|i| (i.done.max(0) as u64, i.total.max(0) as u64));
         let (Some(egui), Some(r)) = (self.egui.as_mut(), self.renderer.as_mut()) else { return };
         let screen = &mut self.screen;
@@ -372,79 +355,44 @@ impl Data {
         drop(frame);
         for c in commands {
             let pick = match self.jobs.command(c) {
-                Some(Command::Pick(part)) => {
-                    let picker = if part == Part::Cs { PICK_GAME } else { PICK_DISC };
-                    self.picking = Some((part, picker));
-                    Some(picker)
-                }
-                // Follow Main game for the three disc packs. BR1 needs the second disc as well.
-                Some(Command::Import) => {
-                    let state = &self.jobs.state;
-                    let fallback = match state.game.part() {
-                        Part::Br1 if state.get(Part::Br1).is_some() && state.get(Part::Br2).is_none() => Part::Br2,
-                        p @ (Part::Br1 | Part::Br2 | Part::Br3 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Ttt | Part::T4 | Part::Vf4) => p,
-                        _ => [Part::T3, Part::T2, Part::Cs].into_iter().find(|p| state.get(*p).is_none()).unwrap_or(Part::T3),
+                Some(Command::Pick { slot, zip }) => input(slot).map(|i| {
+                    self.picking = Some(Some(slot));
+                    let what = match i.kind {
+                        _ if zip => PICK_ZIP,
+                        InputKind::Folder => PICK_FOLDER,
+                        InputKind::Image => PICK_FILES,
                     };
-                    self.picking = Some((fallback, PICK_ZIP));
-                    Some(PICK_ZIP)
-                }
+                    (what, i.types.join(" "))
+                }),
                 Some(Command::PickPak) => {
-                    self.picking = Some((Part::T3, PICK_PAK));
-                    Some(PICK_PAK)
+                    self.picking = Some(None);
+                    Some((PICK_PAK, String::new()))
                 }
                 Some(Command::PlayPak(id)) if !self.jobs.busy() => {
-                    match crate::games::pak::open(&crate::paks::path(&files.join("assets"), &id)) {
-                        Ok(pak) => self.pak = Some(pak),
-                        Err(e) => self.jobs.message = Some(format!("{e:#}")),
-                    }
-                    None
-                }
-                Some(Command::Cross) if !self.jobs.busy() => {
-                    match crate::games::pak::File::cross_fight(files.join("assets")) {
-                        Ok(pak) => self.pak = Some(pak),
-                        Err(e) => self.jobs.message = Some(format!("{e:#}")),
-                    }
+                    self.open(&id);
                     None
                 }
                 Some(Command::Settings) => {
-                    if let Some(w) = &self.window {
+                    if let (Some(w), Some(r)) = (&self.window, &self.renderer) {
                         self.screen.open_settings(crate::gamedata::settings::display(w, r), false);
                     }
                     None
                 }
-                Some(Command::Play) if self.jobs.state.playable() && !self.jobs.busy() => {
-                    self.play = true;
+                Some(Command::Play) if !self.jobs.busy() => {
+                    self.play();
                     None
                 }
                 _ => None,
             };
-            if let Some(what) = pick {
+            if let Some((what, types)) = pick {
                 self.jobs.message = None;
-                java(android, |env, a| env.call_method(a, jni_str!("pick"), jni_sig!("(I)V"), &[JValue::Int(what)]).map(|_| ()));
+                java(android, |env, a| {
+                    let types = env.new_string(&types)?;
+                    env.call_method(a, jni_str!("pick"), jni_sig!("(ILjava/lang/String;)V"), &[JValue::Int(what), JValue::Object(&types)]).map(|_| ())
+                });
             }
         }
     }
-}
-
-/// The copy in assets.part, a converted game (its manifest.json and format checked, as the desktop's), made the Tekken
-/// 3 pack kept, over the one before (its packs kept: installed again over it); else removed, and why.
-fn keep(files: &Path) -> anyhow::Result<()> {
-    let part = files.join("assets.part");
-    let kept = (|| {
-        let found = crate::assetdir::conversion_in(&part)?;
-        let assets = files.join("assets");
-        let packs = assets.join(crate::packs::PACKS);
-        if packs.is_dir() {
-            std::fs::rename(&packs, found.join(crate::packs::PACKS))?;
-        }
-        if assets.exists() {
-            std::fs::remove_dir_all(&assets)?;
-        }
-        std::fs::rename(&found, &assets)?;
-        anyhow::Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&part);
-    kept
 }
 
 /// The copy as the activity tells it (None: it could not be asked).

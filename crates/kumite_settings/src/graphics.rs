@@ -360,11 +360,11 @@ pub struct Enhance {
     /// TEXTURES FILTERED: mipmaps, trilinear and anisotropic (over SHARP or SMOOTH).
     pub mipmaps: bool,
     /// SCREEN WIDE (the default, in ORIGINAL too): the 3D across the whole window and the fight's HUD out to its
-    /// edges; 4:3: the HUD in the original's 4:3 picture (Tekken 4: the picture too, its sides barred). Saved under
+    /// edges; 4:3: the HUD in the original's 4:3 picture (a layered arena: the picture too, its sides barred). Saved under
     /// a new name: a save from before, whose ORIGINAL had it off, starts wide.
     #[serde(rename = "widescreen")]
     pub wide_hud: bool,
-    /// SHADOWS SOFT: Tekken Tag's shadows finer, their edges soft.
+    /// SHADOWS SOFT: a PS2 game's shadows finer, their edges soft.
     pub soft_shadows: bool,
     /// GLOW ON: the added lights (sparks, flames, lamps) glow.
     pub glow: bool,
@@ -417,7 +417,7 @@ pub enum Setting {
     Resolution,
     Scale,
     Vsync,
-    /// Tekken 3's stages, the arcade game's or the PlayStation's.
+    /// A PS1 game's stages, the arcade game's or the PlayStation's.
     Stages,
     Stats,
     Look,

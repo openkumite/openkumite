@@ -10,7 +10,7 @@
 #[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
 use crate::controls::PadButton;
 #[cfg(any(test, target_arch = "wasm32"))]
-use kumite_sim::input::console::*;
+use ok_pak_common::input::console::*;
 
 /// A gamepad's raw button number (1-based, HID order) in the default layout.
 #[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]

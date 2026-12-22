@@ -1,0 +1,20 @@
+[package]
+name = "kumite_builders"
+description = "The pak builders OpenKumite is built with"
+edition = "2024"
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ok_pak_common = { workspace = true, features = ["builder"] }
+ok_bloody_roar_pak_builder = { path = "../../../ok_bloody_roar_pak_builder" }
+ok_crossfight_pak_builder = { path = "../../../ok_crossfight_pak_builder" }
+ok_doa2_pak_builder = { path = "../../../ok_doa2_pak_builder" }
+ok_soulcalibur2_pak_builder = { path = "../../../ok_soulcalibur2_pak_builder" }
+ok_tekken_pak_builder = { path = "../../../ok_tekken_pak_builder" }
+ok_tobal2_pak_builder = { path = "../../../ok_tobal2_pak_builder" }
+ok_vf4_pak_builder = { path = "../../../ok_vf4_pak_builder" }
+
+[lints]
+workspace = true

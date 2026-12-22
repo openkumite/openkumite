@@ -106,7 +106,7 @@ impl ConsolePass {
         self.engine.queue.write_buffer(&inst.ubuf, (32 + 4) * 4, bytemuck::bytes_of(&u));
     }
 
-    /// An imported fighter's shadow, as `set_instance_shadow`: its shadow proxies (ok_br1_converter's
+    /// An imported fighter's shadow, as `set_instance_shadow`: its shadow proxies (the
     /// `_shadow_proxy` mesh, the shadow lists +0x50 / +0x54), or with `all` every draw of the model (an export without
     /// them), drawn opaque in `colour` (the stage's shadow colour, frame-buffer values 0..1).
     #[allow(clippy::too_many_arguments)]

@@ -306,7 +306,7 @@ impl ConsolePass {
         self.ps2.get_or_insert_with(|| Ps2Pipes::new(device, queue, format))
     }
 
-    /// A BR3 model on the GPU (module header).
+    /// A PS2 model on the GPU (module header).
     pub fn upload_ps2(&mut self, m: &PaletteModel) -> Ps2Model {
         self.ps2();
         let p = self.ps2.as_ref().expect("made above");

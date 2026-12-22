@@ -25,7 +25,7 @@ pub enum Control {
     Cross,
     Pair12,
     Pair34,
-    /// The top right corner, a game's own (the name is from the saved settings: Tekken Tag's TAG was the first).
+    /// The top right corner, a game's own (the name is from the saved settings: a PS2 game's TAG was the first).
     Tag,
     /// The bottom left corner, a game's own.
     Target,

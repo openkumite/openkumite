@@ -27,20 +27,17 @@ pub(crate) fn pak_save(id: &str, name: &str, data: &[u8]) -> bool {
     true
 }
 pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
-    let Some(text) = read(&pak_file(id, name)?) else { return before_paks(id, name) };
+    let Some(text) = read(&pak_file(id, name)?) else {
+        return old_saves(id).iter().filter(|s| s.name == name).find_map(|s| (s.read)(&Kept, &s.file));
+    };
     let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
     pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
 /// The names of what a pak saved.
 pub(crate) fn pak_saves(id: &str) -> Vec<String> {
     let Some(start) = pak_file(id, "x").map(|f| f[..f.len() - 1].to_owned()) else { return Vec::new() };
-    let mut all: Vec<String> = files().into_iter().filter_map(|f| f.strip_prefix(&start).map(str::to_owned)).collect();
-    if TEKKEN.contains(&id) {
-        all.extend(replays::ids().iter().map(|r| format!("{REPLAY}{}", r.replace('-', "_"))));
-    }
-    if BEAST.contains(&id) {
-        all.extend(beast::replays().into_iter().map(|(name, _)| name));
-    }
+    let mut all: Vec<String> = files("").into_iter().filter_map(|f| f.strip_prefix(&start).map(str::to_owned)).collect();
+    all.extend(old_saves(id).into_iter().filter(|s| s.listed).map(|s| s.name));
     all.retain(|n| pak_file(id, n).is_some());
     all.sort_unstable();
     all.dedup();
@@ -50,183 +47,34 @@ pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
     let Some(file) = pak_file(id, name).filter(|_| !read_only()) else { return false };
     remove(&file);
     remove(&format!("{file}.bak"));
-    if let Some(r) = old_replay(id, name) {
-        replays::remove(&r);
-    }
-    if BEAST.contains(&id) {
-        beast::remove_replay(name);
+    for old in old_saves(id).iter().filter(|s| s.listed && s.name == name) {
+        remove(&old.file);
     }
     true
 }
-/// The two Bloody Roar games on one engine, which shared what they saved.
-const BEAST: [&str; 2] = ["br1", "br2"];
-/// What the Bloody Roar games saved before the paks.
-#[cfg(not(target_arch = "wasm32"))]
-mod beast {
-    use std::path::{Path, PathBuf};
-    pub const REPLAY: &str = "r_";
 
-    fn dir() -> PathBuf {
-        super::save_dir().join("beast")
-    }
-
-    pub fn saved(id: &str, name: &str) -> Option<Vec<u8>> {
-        match (id, name) {
-            ("br3", "card") => card(&dir().join("br3/memcard")),
-            ("br3", _) => None,
-            (_, "card") => std::fs::read(dir().join("save.json")).ok(),
-            (_, "prefs") => std::fs::read(dir().join("prefs.json")).ok(),
-            (_, "net") => std::fs::read(dir().join("net.json")).ok(),
-            _ => None,
-        }
-    }
-
-    /// The replays by the names a pak gives them, and where they are.
-    pub fn replays() -> Vec<(String, PathBuf)> {
-        let paths = std::fs::read_dir(dir().join("replays")).into_iter().flatten().flatten().map(|e| e.path());
-        paths.filter(|p| p.extension().is_some_and(|x| x == "okbr" || x == "br2r")).filter_map(|p| Some((super::beast_name(p.file_stem()?.to_str()?), p))).collect()
-    }
-
-    pub fn replay(name: &str) -> Option<Vec<u8>> {
-        std::fs::read(replays().into_iter().find(|(n, _)| n == name)?.1).ok()
-    }
-
-    pub fn remove_replay(name: &str) {
-        for (_, path) in replays().into_iter().filter(|(n, _)| n == name) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// Bloody Roar 3's memory card, which was a folder, as its pak keeps it.
-    fn card(root: &Path) -> Option<Vec<u8>> {
-        // by path: None a folder
-        type Card = std::collections::BTreeMap<String, Option<Vec<u8>>>;
-        fn add(card: &mut Card, root: &Path, at: &str) -> Option<()> {
-            for e in std::fs::read_dir(root.join(at)).ok()?.flatten() {
-                let path = format!("{at}{}{}", if at.is_empty() { "" } else { "/" }, e.file_name().to_str()?);
-                if e.file_type().ok()?.is_dir() {
-                    card.insert(path.clone(), None);
-                    add(card, root, &path)?;
-                } else {
-                    card.insert(path, Some(std::fs::read(e.path()).ok()?));
-                }
-            }
-            Some(())
-        }
-        let mut card = Card::new();
-        add(&mut card, root, "")?;
-        serde_json::to_vec(&serde_json::json!({ "nodes": card })).ok()
-    }
+/// What a game saved before it was a pak, by the names its pak has for it.
+fn old_saves(id: &str) -> Vec<kumite_builders::OldSave> {
+    kumite_builders::old_saves(id, &Kept)
 }
-#[cfg(target_arch = "wasm32")]
-mod beast {
-    pub const REPLAY: &str = "r_";
-    const REPLAYS: &str = "br2r/";
-
-    pub fn saved(id: &str, name: &str) -> Option<Vec<u8>> {
-        let key = match (id, name) {
-            ("br3", "card") => return super::read("openkumite_br3_card").map(String::into_bytes),
-            ("br3", _) => return None,
-            (_, "card") => "okb_save",
-            (_, "prefs") => "okb_prefs",
-            (_, "net") => "okb_net",
-            _ => return None,
-        };
-        // (`br2_` in the first builds)
-        super::read(key).or_else(|| super::read(&key.replacen("okb", "br2", 1))).map(String::into_bytes)
+/// The save's folder, a browser's storage, for those who know what their games kept in it.
+struct Kept;
+impl kumite_builders::Saves for Kept {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(at(file)).ok()
     }
-
-    pub fn replays() -> Vec<(String, String)> {
-        super::files().into_iter().filter_map(|k| Some((super::beast_name(k.strip_prefix(REPLAYS)?.rsplit_once('.')?.0), k))).collect()
+    #[cfg(target_arch = "wasm32")]
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        read(file).map(String::into_bytes)
     }
-
-    pub fn replay(name: &str) -> Option<Vec<u8>> {
-        let text = super::read(&replays().into_iter().find(|(n, _)| n == name)?.1)?;
-        Some(web_sys::window()?.atob(&text).ok()?.chars().map(|c| c as u8).collect())
-    }
-
-    pub fn remove_replay(name: &str) {
-        for (_, key) in replays().into_iter().filter(|(n, _)| n == name) {
-            super::remove(&key);
-        }
-    }
-}
-/// A replay file's name as a pak's save (`games/bloody_roar`'s `save_name`).
-fn beast_name(stem: &str) -> String {
-    let name = stem.bytes().filter(u8::is_ascii_alphanumeric).map(|c| char::from(c.to_ascii_lowercase()));
-    beast::REPLAY.chars().chain(name).take(32).collect()
-}
-/// The Tekken games shared their replays, in files of their own; a pak's name for one has `_` for its `-`.
-const TEKKEN: [&str; 3] = ["t3", "ttt", "t4"];
-const REPLAY: &str = "replay_";
-fn old_replay(id: &str, name: &str) -> Option<String> {
-    let r = name.strip_prefix(REPLAY).filter(|_| TEKKEN.contains(&id))?;
-    replays::ids().into_iter().find(|i| i.replace('-', "_") == r)
-}
-/// The Tekken games' replays from before the paks.
-#[cfg(not(target_arch = "wasm32"))]
-mod replays {
-    fn file(id: &str) -> std::path::PathBuf {
-        super::save_dir().join("replays").join(format!("{id}.okreplay"))
-    }
-
-    pub fn ids() -> Vec<String> {
-        let paths = std::fs::read_dir(super::save_dir().join("replays")).into_iter().flatten().flatten().map(|e| e.path());
-        paths.filter(|p| p.extension().is_some_and(|x| x == "okreplay")).filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned())).collect()
-    }
-
-    pub fn text(id: &str) -> Option<String> {
-        std::fs::read_to_string(file(id)).ok()
-    }
-
-    pub fn remove(id: &str) {
-        let _ = std::fs::remove_file(file(id));
+    fn list(&self, start: &str) -> Vec<String> {
+        files(start)
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-mod replays {
-    const PREFIX: &str = "openkumite_replay:";
-
-    pub fn ids() -> Vec<String> {
-        super::files().iter().filter_map(|k| k.strip_prefix(PREFIX).map(str::to_owned)).collect()
-    }
-
-    pub fn text(id: &str) -> Option<String> {
-        super::read(&format!("{PREFIX}{id}"))
-    }
-
-    pub fn remove(id: &str) {
-        super::remove(&format!("{PREFIX}{id}"));
-    }
-}
-
-/// What a game saved while the engine still played it itself, in the files it had then.
-fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
-    match (id, name) {
-        ("sc2", "records") => serde_json::to_vec(&load_named(SC2)?).ok(),
-        ("sc2", "weapon_master") => read(WEAPON_MASTER).map(String::into_bytes),
-        ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.games.get("tobal2")?).ok(),
-        ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
-        ("vf4", "records") => serde_json::to_vec(&load_named(VF4)?).ok(),
-        ("t3", "records") => serde_json::to_vec(&load_named(FILE)?).ok(),
-        ("ttt", "records") => serde_json::to_vec(&load_named(TTT)?).ok(),
-        ("t4", "records") => serde_json::to_vec(&load_named(T4)?).ok(),
-        ("t3" | "ttt" | "t4", _) => replays::text(&old_replay(id, name)?).map(String::into_bytes),
-        ("br1" | "br2", _) if name.starts_with(beast::REPLAY) => beast::replay(name),
-        ("br1" | "br2" | "br3", _) => beast::saved(id, name),
-        _ => None,
-    }
-}
-const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
-const SC2: &str = "openkumite_save_sc2.json";
-const TOBAL2: &str = "openkumite_save_tobal2.json";
-const VF4: &str = "openkumite_save_vf4.json";
-const TTT: &str = "openkumite_save_ttt.json";
-const T4: &str = "openkumite_save_t4.json";
 pub const FILE: &str = "openkumite_save.json";
-/// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
-/// Tournament, "t4" for Tekken 4, "vf4" for Virtua Fighter 4; absent, Tekken 3.
+/// The main game (the Game data screen's MAIN GAME), an item beside the save: its pak's id.
 const GAME: &str = "openkumite_game";
 
 /// A roster preference, separate from every game's earned progress.
@@ -244,21 +92,9 @@ pub fn toggle_characters() {
     write(UNLOCK, if was_open { "off" } else { "on" });
 }
 
-/// The main game's kind, as kept (None: Tekken 3).
+/// The main game's id, as kept.
 pub fn main_game() -> Option<String> {
     read(GAME).map(|g| g.trim().to_string())
-}
-
-/// The save's file: the main game's own (Tekken 3's [`FILE`]).
-pub fn file() -> &'static str {
-    match main_game().as_deref() {
-        Some("ttt") => TTT,
-        Some("t4") => T4,
-        Some("vf4") => VF4,
-        Some("tobal2") => TOBAL2,
-        Some("doa2") => "openkumite_save_doa2.json",
-        _ => FILE,
-    }
 }
 
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
@@ -303,19 +139,21 @@ impl Records {
 
     pub fn save(&self) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            write(file(), &t);
+            write(FILE, &t);
         }
     }
 }
 
 /// The saved records: the save, else its backup; one that does not read is kept aside.
 fn load_text() -> Option<Records> {
-    load_named(file())
+    // (each main game had its own before: its settings go on, what the game kept there stays there)
+    let before = || load_named(&format!("openkumite_save_{}.json", main_game()?)).map(|r| Records { games: Default::default(), ..r });
+    load_named(FILE).or_else(before)
 }
 fn load_named(name: &str) -> Option<Records> {
     let backup = read(&format!("{name}.bak"));
     let main = read(name);
-    let (records, broken) = choose(main.as_deref(), backup.as_deref());
+    let (records, broken) = choose(name, main.as_deref(), backup.as_deref());
     // (one there that does not read as text at all: not UTF-8, no permission)
     let broken = broken || (main.is_none() && present(name));
     if broken && !read_only() && !keep_aside(name, main.as_deref().unwrap_or_default()) {
@@ -326,23 +164,23 @@ fn load_named(name: &str) -> Option<Records> {
 }
 
 /// The save's text, else the backup's: the records, and whether the save was there but did not read.
-fn choose(main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
+fn choose(name: &str, main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
     let parse = |t: &str| serde_json::from_str::<Records>(t).map_err(|e| e.to_string());
     let broken = match main.map(parse) {
         Some(Ok(r)) => return (Some(r), false),
         Some(Err(e)) => {
-            log::warn!("{} does not read ({e}): kept aside, the backup instead", file());
+            log::warn!("{name} does not read ({e}): kept aside, the backup instead");
             true
         }
         None => false,
     };
     match backup.map(parse) {
         Some(Ok(r)) => {
-            log::warn!("{}: loaded from its backup", file());
+            log::warn!("{name}: loaded from its backup");
             (Some(r), broken)
         }
         Some(Err(e)) => {
-            log::warn!("{}.bak does not read either ({e}): a new save", file());
+            log::warn!("{name}.bak does not read either ({e}): a new save");
             (None, broken)
         }
         None => (None, broken),
@@ -420,10 +258,12 @@ fn read(name: &str) -> Option<String> {
     std::fs::read_to_string(at(name)).ok()
 }
 
-/// The names in the save's folder.
+/// The names in the save's folder, or in the one `start` names, that begin with it; a folder's ends with `/`.
 #[cfg(not(target_arch = "wasm32"))]
-fn files() -> Vec<String> {
-    std::fs::read_dir(save_dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect()
+fn files(start: &str) -> Vec<String> {
+    let folder = &start[..start.rfind('/').map_or(0, |k| k + 1)];
+    let name = |e: std::fs::DirEntry| Some(format!("{folder}{}{}", e.file_name().to_str()?, if e.file_type().ok()?.is_dir() { "/" } else { "" }));
+    std::fs::read_dir(at(folder)).into_iter().flatten().flatten().filter_map(name).filter(|n| n.starts_with(start)).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -438,13 +278,10 @@ fn present(name: &str) -> bool {
     at(name).exists()
 }
 
-/// The main game chosen ("t3": the item removed, as before there was a choice).
+/// The main game chosen.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_main_game(kind: &str) {
-    let r = match kind {
-        "t3" => std::fs::remove_file(at(GAME)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
-        _ => std::fs::create_dir_all(save_dir()).and_then(|_| std::fs::write(at(GAME), kind)),
-    };
+    let r = std::fs::create_dir_all(save_dir()).and_then(|_| std::fs::write(at(GAME), kind));
     if let Err(e) = r {
         failed(format!("The main game could not be kept: {e}"));
     }
@@ -541,8 +378,8 @@ fn read(name: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn files() -> Vec<String> {
-    storage().map(|s| (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect()).unwrap_or_default()
+fn files(start: &str) -> Vec<String> {
+    storage().map(|s| (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).filter(|k| k.starts_with(start)).collect()).unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -559,7 +396,7 @@ fn present(name: &str) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 pub fn set_main_game(kind: &str) {
-    let r = storage().map(|s| if kind == "t3" { s.remove_item(GAME) } else { s.set_item(GAME, kind) });
+    let r = storage().map(|s| s.set_item(GAME, kind));
     if !matches!(r, Some(Ok(()))) {
         failed("The main game could not be kept: this browser keeps no storage for the page".into());
     }
@@ -609,64 +446,26 @@ mod tests {
         r.games["difficulty"].as_u64().unwrap()
     }
 
+    /// A builder whose game had saves before its pak: they are read, listed and removed where they lie.
     #[test]
-    fn a_pak_takes_over_what_its_game_saved_in_the_engine() {
-        write("openkumite_save_tobal2.json", r#"{"difficulty":2,"tobal2":{"mono":true}}"#);
-        write("openkumite_tobal2_local_3.json", "[1]");
-        let progress = pak_saved("tobal2", "progress").unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&progress).unwrap()["mono"], true);
-        assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[1]");
-        assert_eq!(pak_saved("tobal2", "party_local_4"), None);
-        assert_eq!(pak_saved("ledge", "party_local_3"), None);
-        write(SC2, r#"{"time_attack":[[616,"AAA"]],"survival":[[3,4,"BBB"]]}"#);
-        write(WEAPON_MASTER, r#"{"gold":77}"#);
-        let records: serde_json::Value = serde_json::from_slice(&pak_saved("sc2", "records").unwrap()).unwrap();
-        assert!(records["time_attack"][0][0] == 616 && records["survival"][0][1] == 4);
-        assert_eq!(pak_saved("sc2", "weapon_master").unwrap(), br#"{"gold":77}"#);
-        // its own save comes first from then on
-        assert!(pak_save("tobal2", "party_local_3", b"[2]"));
-        assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[2]");
-    }
-
-    #[test]
-    fn a_pak_lists_reads_and_removes_the_engines_replays() {
+    fn a_pak_takes_over_what_its_game_saved_before_it() {
         let folder = save_dir().join("replays");
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["5", "5-1"] {
             std::fs::write(folder.join(format!("{name}.okreplay")), name).unwrap();
         }
-        let replays = |id| pak_saves(id).into_iter().filter(|n| n.starts_with(REPLAY)).collect::<Vec<_>>();
-        assert_eq!(replays("t3"), ["replay_5", "replay_5_1"]);
-        assert!(replays("vf4").is_empty() && pak_saved("vf4", "replay_5").is_none());
-        assert_eq!(pak_saved("ttt", "replay_5_1").unwrap(), b"5-1");
-        // one the pak wrote again is listed once, and gone when removed
-        assert!(pak_save("t3", "replay_5", b"{}"));
-        assert_eq!((replays("t3").len(), pak_saved("t3", "replay_5").unwrap()), (2, b"{}".to_vec()));
-        assert!(pak_save_remove("t3", "replay_5"));
-        assert_eq!((replays("t3"), replays::ids()), (vec!["replay_5_1".to_owned()], vec!["5-1".to_owned()]));
+        let id = kumite_builders::games().iter().map(|g| g.id).find(|id| !pak_saves(id).is_empty()).unwrap();
+        let listed = || pak_saves(id);
+        let [first, second] = &listed()[..] else { panic!("{:?}", listed()) };
+        assert_eq!((pak_saved(id, first).unwrap(), pak_saved(id, second).unwrap()), (b"5".to_vec(), b"5-1".to_vec()));
+        assert!(pak_saves("no_builder").is_empty() && pak_saved("no_builder", first).is_none());
+        // one the pak wrote again comes first, is listed once, and is gone when removed
+        assert!(pak_save(id, first, b"{}"));
+        assert_eq!((listed().len(), pak_saved(id, first).unwrap()), (2, b"{}".to_vec()));
+        assert!(pak_save_remove(id, first) && pak_saved(id, first).is_none());
+        assert_eq!(listed(), std::slice::from_ref(second));
+        assert!(folder.join("5-1.okreplay").exists() && !folder.join("5.okreplay").exists());
         std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn the_bloody_roar_paks_take_over_the_card_and_the_replays() {
-        use kumite_game::bloody_roar::fight::br3::memcard::{CardStore, MemoryCard};
-        let folder = save_dir().join("beast");
-        std::fs::create_dir_all(folder.join("replays")).unwrap();
-        std::fs::create_dir_all(folder.join("br3/memcard/BASLUS-1/empty")).unwrap();
-        for (file, text) in [("save.json", "card"), ("prefs.json", "{}"), ("replays/20260102-030405_YUG-ALI.okbr", "new"), ("replays/old.br2r", "old"), ("replays/note.txt", "-")] {
-            std::fs::write(folder.join(file), text).unwrap();
-        }
-        std::fs::write(folder.join("br3/memcard/BASLUS-1/icon.sys"), [0, 255]).unwrap();
-        for id in ["br1", "br2"] {
-            assert_eq!((pak_saved(id, "card").unwrap(), pak_saved(id, "prefs").unwrap(), pak_saved(id, "net")), (b"card".to_vec(), b"{}".to_vec(), None));
-            assert_eq!(pak_saves(id).into_iter().filter(|n| n.starts_with(beast::REPLAY)).collect::<Vec<_>>(), ["r_20260102030405yugali", "r_old"]);
-            assert_eq!(pak_saved(id, "r_20260102030405yugali").unwrap(), b"new");
-        }
-        assert!(pak_save_remove("br2", "r_old") && pak_saved("br2", "r_old").is_none());
-        let card: MemoryCard = serde_json::from_slice(&pak_saved("br3", "card").unwrap()).unwrap();
-        assert_eq!(card.read("BASLUS-1/icon.sys").unwrap(), [0, 255]);
-        assert_eq!(card.list("BASLUS-1").unwrap().len(), 2);
-        assert!(pak_saved("br3", "r_old").is_none() && pak_saved("vf4", "card").is_none());
     }
 
     #[test]
@@ -683,16 +482,16 @@ mod tests {
     #[test]
     fn a_broken_save_falls_back_to_the_backup() {
         let good = serde_json::to_string(&with(2)).unwrap();
-        let (r, broken) = choose(Some(&good), None);
+        let (r, broken) = choose(FILE, Some(&good), None);
         assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), false));
         // cut off mid-write (the old non-atomic save), the backup whole
-        let (r, broken) = choose(Some(&good[..good.len() / 2]), Some(&good));
+        let (r, broken) = choose(FILE, Some(&good[..good.len() / 2]), Some(&good));
         assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), true));
-        let (r, broken) = choose(Some("{"), Some("garbage"));
+        let (r, broken) = choose(FILE, Some("{"), Some("garbage"));
         assert!(r.is_none() && broken);
-        assert!(choose(None, None).0.is_none());
+        assert!(choose(FILE, None, None).0.is_none());
         // a save without the settings reads, with their defaults
-        let (r, _) = choose(Some("{\"name_unlock\": true}"), None);
+        let (r, _) = choose(FILE, Some("{\"name_unlock\": true}"), None);
         assert_eq!(r.map(|r| (r.games["name_unlock"].clone(), r.graphics)), Some((true.into(), Default::default())));
     }
 
@@ -700,7 +499,7 @@ mod tests {
     #[test]
     fn a_hostile_save_is_brought_into_range() {
         let text = r#"{"graphics": {"display": "Window", "resolution": [0, 4294967295], "scale": 1e30, "vsync": true, "smooth_textures": false, "stats": false}}"#;
-        let (r, broken) = choose(Some(text), None);
+        let (r, broken) = choose(FILE, Some(text), None);
         assert!(!broken);
         let g = r.expect("it reads").graphics.sane();
         assert!((0.25..=2.0).contains(&g.scale));

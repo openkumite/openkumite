@@ -1,23 +1,76 @@
-//! The Game data screen's host in a browser: the page (web/index.html, `window.okData`) picks the files, keeps them,
-//! runs the converter (convert_worker.js: kumite_convert_web, into the site's storage) and keeps its log; this reads
-//! its state each frame (`okData.snapshot()`, JSON) and passes the player's commands on. Playing after anything
-//! changed starts the page again (it loads the game data the browser keeps as it starts).
+//! The Game data screen's host in a browser: the page (web/index.html, `window.okData`) lets the player pick files and
+//! keeps the paks in the site's storage; its worker (convert_worker.js: kumite_convert_web) runs the pak builders. This
+//! reads the page's state each frame (`okData.snapshot()`, JSON), decides, and passes the player's commands on.
 
-use super::progress::Kind;
-use super::{Abilities, Command, JobView, Outcome, PakView, PartView, Pending, Status};
-use crate::games::pak::open_blob;
-use kumite_catalog::{Game, Inventory, PackState, Part};
-use serde_json::Value;
+use super::{Abilities, Command, JobView, Outcome, PakView, Pending, Slot, Status};
+use crate::games::pak::{open_blob, File};
+use anyhow::{Context, Result};
+use kumite_builders::{Game, Input, InputKind};
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use wasm_bindgen::{JsCast, JsValue};
 
-/// Browser support for copying logs, dropping files and importing a converted folder.
-const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop: true, import: Some("USE A CONVERTED FOLDER") };
+const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop: true };
+
+/// The page's state (`okData.snapshot()`).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    loading: bool,
+    paks: Vec<Kept>,
+    /// One just copied in, not yet named.
+    new_pak: Option<Kept>,
+    adding_pak: bool,
+    /// The name of the file or folder chosen, by the input's id.
+    chosen: BTreeMap<String, String>,
+    picking: bool,
+    /// An input's files were just picked: its id.
+    picked: Option<String>,
+    /// Space this browser has left for the site; none: it does not say.
+    free: Option<u64>,
+    job: Option<PageJob>,
+    dropped: bool,
+    hovering: bool,
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Kept {
+    #[serde(default)]
+    id: String,
+    size: u64,
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct PageJob {
+    seconds: f64,
+    log: Vec<String>,
+    written: f64,
+    /// How it ended.
+    end: Option<End>,
+}
+
+#[derive(Deserialize)]
+struct End {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    cancelled: bool,
+}
 
 pub struct WebHost {
-    last: Value,
-    inventory: Inventory,
+    page: Page,
+    games: Vec<&'static Game>,
     /// The paks the page keeps, each opened once for its manifest: with its URL.
     paks: Vec<(PakView, String)>,
+    skip: BTreeMap<String, Vec<String>>,
+    /// The input files were last picked for.
+    picking: Option<Slot>,
+    pending: Option<Pending>,
+    /// The game being converted, and about how much that writes.
+    running: Option<(&'static Game, u64)>,
+    outcome: Option<Outcome>,
 }
 
 fn bridge() -> Option<js_sys::Object> {
@@ -36,16 +89,9 @@ fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
     f.apply(&o, &a).map_err(|e| log::error!("okData.{name}: {e:?}")).ok()
 }
 
-fn kind_of(v: &Value) -> Kind {
-    match v["kind"].as_str().unwrap_or_default() {
-        "convert" => Kind::Convert(Part::from_kind(v["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3)),
-        "remove" => Kind::Remove,
-        _ => Kind::Install,
-    }
-}
-
-fn lines(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect()
+fn snapshot() -> Option<Page> {
+    let text = call("snapshot", &[])?.as_string()?;
+    serde_json::from_str(&text).map_err(|e| log::error!("the page's state: {e}")).ok()
 }
 
 /// The page's Game data button pressed since the last ask (`okData.takeOpen()`).
@@ -70,9 +116,16 @@ pub fn pad_rests(on: bool) {
     }
 }
 
-/// Whether the page started without game data (`window.okNoData`): the Game data screen first.
-pub fn no_data() -> bool {
-    web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"okNoData".into()).ok()).is_some_and(|v| v.is_truthy())
+/// The main game's pak, when the page keeps it.
+pub fn main_pak() -> Option<Result<File>> {
+    let id = crate::save::main_game()?;
+    let pak = snapshot()?.paks.into_iter().find(|p| p.id == id)?;
+    Some(open_blob(&pak.url, pak.size))
+}
+
+/// What the page needs to know of an input, as JSON.
+fn asked(input: &Input) -> JsValue {
+    serde_json::json!({ "id": input.id, "folder": input.kind == InputKind::Folder, "types": input.types }).to_string().into()
 }
 
 impl Default for WebHost {
@@ -84,154 +137,176 @@ impl Default for WebHost {
 impl WebHost {
     pub fn new() -> Self {
         call("active", &[JsValue::TRUE]);
-        Self { last: Value::Null, inventory: Inventory::default(), paks: Vec::new() }
+        Self {
+            page: Page { loading: true, ..Default::default() },
+            games: kumite_builders::games(),
+            paks: Vec::new(),
+            skip: BTreeMap::new(),
+            picking: None,
+            pending: None,
+            running: None,
+            outcome: None,
+        }
     }
 
-    /// The page's state, as the screen shows it.
-    pub fn status(&mut self) -> Status {
-        if let Some(s) = call("snapshot", &[]).and_then(|v| v.as_string())
-            && let Ok(v) = serde_json::from_str::<Value>(&s)
-        {
-            self.last = v;
-        }
-        let v = &self.last;
-        if v.is_null() {
-            return Status { loading: true, can: CAN, ..Default::default() };
+    fn input(&self, slot: Slot) -> Option<&'static Input> {
+        self.game(slot.game)?.inputs.iter().find(|i| i.id == slot.input)
+    }
+
+    fn game(&self, id: &str) -> Option<&'static Game> {
+        self.games.iter().copied().find(|g| g.id == id)
+    }
+
+    /// What happened on the page since the last frame.
+    fn follow(&mut self) {
+        if let Some(page) = snapshot() {
+            self.page = page;
         }
         // a pak just copied in: kept under its id once it opens
-        if let (Some(url), Some(size)) = (v["newPak"]["url"].as_str(), v["newPak"]["size"].as_u64()) {
-            match open_blob(url, size) {
+        if let Some(new) = &self.page.new_pak {
+            match open_blob(&new.url, new.size) {
                 Ok(p) => call("keepPak", &[p.manifest().id.as_str().into()]),
                 Err(e) => call("refusePak", &[format!("The pak was not added. {e:#}").into()]),
             };
         }
-        let kept = v["paks"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if kept.len() != self.paks.len() || kept.iter().zip(&self.paks).any(|(k, p)| k["url"] != p.1.as_str()) {
+        let kept = &self.page.paks;
+        if kept.len() != self.paks.len() || kept.iter().zip(&self.paks).any(|(k, p)| k.url != p.1) {
             self.paks = kept
                 .iter()
                 .map(|k| {
-                    let (id, url, size) = (k["id"].as_str().unwrap_or_default(), k["url"].as_str().unwrap_or_default(), k["size"].as_u64().unwrap_or(0));
-                    let m = open_blob(url, size).map(|p| p.manifest().clone());
-                    let (name, version) = m.map_or_else(|e| (id.to_owned(), format!("{e:#}")), |m| (m.name, m.version));
-                    (PakView { id: id.into(), name, version, size }, url.to_owned())
+                    let m = open_blob(&k.url, k.size).map(|p| p.manifest().clone());
+                    let (name, version) = m.map_or_else(|e| (k.id.clone(), format!("{e:#}")), |m| (m.name, m.version));
+                    (PakView { id: k.id.clone(), name, version, size: k.size }, k.url.clone())
                 })
                 .collect();
+            self.paks.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         }
-        self.inventory.installed = v["installed"].as_bool().unwrap_or(false);
-        self.inventory.ttt_installed = v["ttt_installed"].as_bool().unwrap_or(false);
-        let parts = Part::ALL.map(|p| {
-            let x = &v["parts"][p.kind()];
-            let state = if x["incomplete"] == true {
-                PackState::Incomplete
-            } else if x["converted"] == true {
-                PackState::Available
-            } else {
-                PackState::Missing
-            };
-            self.inventory.set(p, state);
-            PartView {
-                size: x["size"].as_u64().unwrap_or(0),
-                note: super::missing_note(&x["manifest"]),
-                outdated: x["outdated"].as_bool().unwrap_or(false),
-                skipped: super::skipped(&x["manifest"]),
-                skip: x["skip"].as_array().map(|l| l.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()),
+        if let Some(input) = self.page.picked.take() {
+            call("takePicked", &[]);
+            // a game of one input is converted now
+            if let Some(game) = self.picking.filter(|s| s.input == input).and_then(|s| self.game(s.game)).filter(|g| g.inputs.len() == 1) {
+                self.convert(game, false);
             }
-        });
-        let job = v["job"].as_object().map(|_| {
-            let j = &v["job"];
-            JobView {
-                kind: kind_of(j),
-                seconds: j["seconds"].as_f64().unwrap_or(0.0),
-                log: lines(&j["log"]),
-                cancellable: j["kind"] != "remove",
-                cancelling: j["cancelling"].as_bool().unwrap_or(false),
+        }
+        if let Some(PageJob { end: Some(end), log, .. }) = self.page.job.take_if(|j| j.end.is_some()) {
+            call("takeJob", &[]);
+            if let Some((game, _)) = self.running.take() {
+                let result = end.error.map_or(Ok(()), |why| Err((end.cancelled, why)));
+                if result.is_ok() && self.main().is_none() {
+                    crate::save::set_main_game(game.id);
+                }
+                self.outcome = Some(super::outcome(game, result, log));
             }
-        });
-        let outcome = v["outcome"].as_object().map(|_| {
-            let o = &v["outcome"];
-            Outcome {
-                kind: kind_of(o),
-                ok: o["ok"].as_bool().unwrap_or(false),
-                cancelled: o["cancelled"].as_bool().unwrap_or(false),
-                message: o["message"].as_str().unwrap_or_default().to_string(),
-                log: lines(&o["log"]),
-            }
-        });
-        let pending = v["pending"].as_object().map(|_| {
-            let p = &v["pending"];
-            Pending {
-                part: Part::from_kind(p["part"].as_str().unwrap_or_default()).unwrap_or(Part::T3),
-                image: p["image"].as_str().unwrap_or_default().to_string(),
-                needed: p["needed"].as_u64().unwrap_or(0),
-                free: p["free"].as_u64().unwrap_or(0),
-            }
-        });
-        Status {
-            parts,
-            inventory: self.inventory,
-            main: Game::saved(v["main"].as_str()).part(),
-            loading: v["loading"].as_bool().unwrap_or(false),
-            job,
-            outcome,
-            pending,
-            picking: v["picking"].as_str().and_then(Part::from_kind),
-            copy: None,
-            dropped: v["dropped"].as_bool().unwrap_or(false),
-            hovering: v["hovering"].as_bool().unwrap_or(false),
-            paks: self.paks.iter().map(|p| p.0.clone()).collect(),
-            adding_pak: v["addingPak"].as_bool().unwrap_or(false),
-            message: v["message"].as_str().map(str::to_string),
-            can: CAN,
         }
     }
 
-    pub fn open_pak(&self, id: &str) -> anyhow::Result<crate::games::pak::File> {
-        let (view, url) = self.paks.iter().find(|p| p.0.id == id).ok_or_else(|| anyhow::anyhow!("That pak is gone"))?;
+    /// The page's state, as the screen shows it.
+    pub fn status(&mut self) -> Status {
+        self.follow();
+        let p = &self.page;
+        Status {
+            games: self.games.clone(),
+            chosen: p.chosen.clone(),
+            skip: self.skip.clone(),
+            main: crate::save::main_game(),
+            loading: p.loading,
+            job: p.job.as_ref().zip(self.running).map(|(j, (game, expected))| JobView {
+                game,
+                seconds: j.seconds,
+                log: j.log.clone(),
+                fraction: (j.written / expected.max(1) as f64) as f32,
+                cancelling: false,
+            }),
+            outcome: self.outcome.clone(),
+            pending: self.pending.clone(),
+            picking: self.picking.filter(|_| p.picking),
+            dropped: p.dropped,
+            hovering: p.hovering,
+            paks: self.paks.iter().map(|p| p.0.clone()).collect(),
+            adding_pak: p.adding_pak,
+            message: p.message.clone(),
+            can: CAN,
+            ..Default::default()
+        }
+    }
+
+    /// Make the game's pak of the copies chosen; first a question when the space looks short (`anyway`: asked already).
+    fn convert(&mut self, game: &'static Game, anyway: bool) {
+        if self.busy() {
+            return;
+        }
+        let none = Vec::new();
+        let chosen = || game.inputs.iter().filter_map(|i| Some((i, self.page.chosen.get(i.id)?, self.skip.get(i.id).unwrap_or(&none))));
+        let expected: u64 = chosen().map(|(i, _, skip)| i.written(skip)).sum();
+        // (twice: the work files keep their space until the pak is whole)
+        let needed = chosen().map(|(i, name, skip)| i.room(name, skip)).sum::<u64>() + expected;
+        if let Some(free) = self.page.free.filter(|free| !anyway && *free < needed) {
+            self.pending = Some(Pending { game, needed, free });
+            return;
+        }
+        let inputs: BTreeMap<_, _> = chosen().map(|(i, _, skip)| (i.id, skip)).collect();
+        let job = serde_json::json!({ "game": game.id, "inputs": inputs }).to_string();
+        self.outcome = None;
+        self.running = Some((game, expected));
+        call("convert", &[job.into()]);
+    }
+
+    /// The game Play starts: the player's choice while its pak is here, else none.
+    pub fn main(&self) -> Option<String> {
+        crate::save::main_game().filter(|id| self.page.paks.iter().any(|p| p.id == *id))
+    }
+
+    pub fn open_pak(&self, id: &str) -> Result<File> {
+        let (view, url) = self.paks.iter().find(|p| p.0.id == id).context("That pak is gone")?;
         open_blob(url, view.size)
     }
 
     pub fn busy(&self) -> bool {
-        self.last["job"].is_object() || self.last["loading"] == true
-    }
-
-    pub fn playable(&self) -> bool {
-        !self.last.is_null() && self.inventory.resolve(Game::saved(self.last["main"].as_str())).playable()
-    }
-
-    /// Play starts the page again (the game data changed here, or there was none as it started).
-    pub fn play_reloads(&self) -> bool {
-        no_data() || self.last["changed"].as_bool().unwrap_or(false)
+        self.running.is_some() || self.page.loading
     }
 
     pub fn cancel(&mut self) {
         call("cancel", &[]);
     }
 
-    /// Does the screen's command; Play and Quit back (the screen's host's).
+    /// Does the screen's command; those of the screen's host (playing, the settings) back.
     pub fn command(&mut self, c: Command) -> Option<Command> {
-        let part = |p: Part| JsValue::from_str(p.kind());
+        call("say", &[JsValue::NULL]);
         match c {
-            Command::Pick(p) => drop(call("pick", &[part(p)])),
-            Command::Drop(p, _) => drop(call("dropFor", &[part(p)])),
-            Command::ConvertAnyway => drop(call("convertAnyway", &[])),
-            Command::DropPending => drop(call("dropPending", &[])),
-            Command::Remove(p) => drop(call("remove", &[part(p)])),
-            Command::Skip(p, skip) => drop(call("skip", &[part(p), JsValue::from_str(&serde_json::to_string(&skip).unwrap_or_default())])),
-            Command::Strip(p, what) => drop(call("strip", &[part(p), JsValue::from_str(&what)])),
-            Command::Cancel => self.cancel(),
-            Command::Seen => drop(call("seen", &[])),
-            Command::Import => drop(call("importFolder", &[])),
-            Command::Copy(text) => drop(call("copy", &[JsValue::from_str(&text)])),
-            // (the page starts again on the other game's data: index.html's `stored`)
-            Command::MainGame(p) if !self.busy() => {
-                crate::save::set_main_game(p.kind());
-                // Stay on the requested disc's setup page. Play reloads with the new mounts after conversion.
-                if Game::from_part(p).is_some_and(|game| self.inventory.resolve(game).playable()) {
-                    Self::reload();
+            Command::Pick { slot, .. } => {
+                if let Some(input) = self.input(slot) {
+                    self.picking = Some(slot);
+                    call("pick", &[asked(input)]);
                 }
             }
-            Command::PickPak => drop(call("pickPak", &[])),
-            Command::RemovePak(id) => drop(call("removePak", &[id.as_str().into()])),
+            Command::Drop(Some(slot), _) => {
+                if let Some(input) = self.input(slot) {
+                    self.picking = Some(slot);
+                    call("dropFor", &[asked(input)]);
+                }
+            }
+            Command::Drop(None, _) => {
+                call("say", &["Drop it on the game it is for.".into()]);
+            }
+            Command::Forget(input) if !self.busy() => drop(call("forget", &[input.into()])),
+            Command::Skip(input, parts) => drop(self.skip.insert(input.into(), parts)),
+            Command::Convert(id) => {
+                if let Some(game) = self.game(id) {
+                    self.convert(game, false);
+                }
+            }
+            Command::ConvertAnyway => {
+                if let Some(p) = self.pending.take() {
+                    self.convert(p.game, true);
+                }
+            }
+            Command::DropPending => self.pending = None,
+            Command::Cancel => self.cancel(),
+            Command::Seen => self.outcome = None,
+            Command::Copy(text) => drop(call("copy", &[text.into()])),
+            Command::MainGame(id) => crate::save::set_main_game(&id),
+            Command::PickPak if !self.busy() => drop(call("pickPak", &[])),
+            Command::RemovePak(id) if !self.busy() => drop(call("removePak", &[id.into()])),
             other => return Some(other),
         }
         None
@@ -240,12 +315,5 @@ impl WebHost {
     /// The page as it is while the game plays (its pad, its hints).
     pub fn leave(&self) {
         call("active", &[JsValue::FALSE]);
-    }
-
-    /// The page started again on the game data it keeps.
-    pub fn reload() {
-        if let Some(w) = web_sys::window() {
-            let _ = w.location().reload();
-        }
     }
 }

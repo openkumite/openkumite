@@ -116,14 +116,14 @@ impl ModelData {
     }
 
     /// `from_glb` with the materials of variant `variant` (`KHR_materials_variants`, engine addition for the imported game's
-    /// costumes: ok_br1_converter's fighter models hold every costume as a variant) where a primitive maps one; None
+    /// costumes: its fighter models hold every costume as a variant) where a primitive maps one; None
     /// or a primitive without a mapping for it: its own material.
     pub fn from_glb_variant(bytes: &[u8], variant: Option<u32>) -> Result<Self, String> {
         Self::from_glb_with(bytes, variant, &|_| true)
     }
 
     /// `from_glb_variant` with only the meshes of the nodes whose name `mesh_node` keeps (engine addition: an imported
-    /// stage's scene without the models its code places, `fight_data::load_br1_stage`).
+    /// stage's scene without the models its code places).
     pub fn from_glb_with(bytes: &[u8], variant: Option<u32>, mesh_node: &dyn Fn(&str) -> bool) -> Result<Self, String> {
         let g = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
         let blob = g.blob.as_deref().ok_or("glb without binary chunk")?;
@@ -263,8 +263,7 @@ impl ModelData {
         Ok(Self { vertices, indices, prims, images, nodes, joints, inverse_bind, clips })
     }
 
-    /// The floor unit (`Prim::ot` = `FLOOR`, a stage in OT order): every tile (two triangles in a row,
-    /// `ok_br2_converter::stages` / `model::add_floor`) gets vertices of its own whose normal is the tile's centre,
+    /// The floor unit (`Prim::ot` = `FLOOR`, a stage in OT order): every tile (two triangles in a row) gets vertices of its own whose normal is the tile's centre,
     /// for its CLUT row by depth (shader.wgsl `floor_row`; the floor is unlit, the normal is not used otherwise). Err
     /// (nothing changed) when a floor index is past the vertices (a malformed export).
     pub fn floor_tiles(&mut self) -> Result<(), String> {

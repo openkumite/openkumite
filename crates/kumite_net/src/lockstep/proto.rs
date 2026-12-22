@@ -16,7 +16,7 @@
 //!
 //! | kind | fields |
 //! |---|---|
-//! | 1 Hello (joiner) | sim_version u32, state_version u32, engine (u8 length + UTF-8), buttons 8 × u16, t u32 (ms), extras u8 (`EXTRA_Q3DM17`: the joiner has the extra stage's files), br1 u32 (the joiner's imported-game content id, 0 = none), content u32 (the joiner's game data's content id, 0 = none) |
+//! | 1 Hello (joiner) | sim_version u32, state_version u32, engine (u8 length + UTF-8), buttons 8 × u16, t u32 (ms), extras u8 (`EXTRA_1`: the joiner has the extra stage's files), imported u32 (the joiner's imported-game content id, 0 = none), content u32 (the joiner's game data's content id, 0 = none) |
 //! | 2 Welcome (host) | t u32 (the Hello's, echoed: the round trip) |
 //! | 3 Sync (joiner) | rtt u16 (ms, the slowest Hello→Welcome), have u32 (the first chunk still missing) |
 //! | 4 Chunk (host) | total u32, sum u64 (FNV-1a of the start blob), offset u32, data (u16 length + bytes) |
@@ -34,15 +34,14 @@
 /// A packet's first bytes (a historical protocol id; `PROTO` versions the layout).
 pub const MAGIC: &[u8; 4] = b"BR2N";
 /// The packet layout's version (the module doc's tables). 2: Inputs carry the round-trip echo (stage 9). 3: Hello
-/// carries the joiner's extra stages (`EXTRA_Q3DM17`). 4: Hello carries the joiner's imported-game content id
-/// (`SessionStart::br1`, the import S7). 5: Hello carries the joiner's game data's content id
+/// carries the joiner's extra stages (`EXTRA_1`). 4: Hello carries the joiner's imported-game content id
+/// (`SessionStart::imported`, the import S7). 5: Hello carries the joiner's game data's content id
 /// (`SessionStart::content`). A peer of another protocol is another build, refused as before (`proto_of`).
 pub const PROTO: u16 = 5;
-/// Hello's `extras` bits (`SessionStart::extras`, bit k = `fight::stage::extra::STAGES[k]`): the joiner has the extra
-/// stage Q3DM17's files / Q3DM6's (`assets::extras`); the host offers a stage only when both have its files
-/// (`SessionStart::extra_stage`, `SessionStart::extra_q3dm6`). Other bits are ignored.
-pub const EXTRA_Q3DM17: u8 = 1;
-pub const EXTRA_Q3DM6: u8 = 2;
+/// Hello's `extras` bits (`SessionStart::extras`): the joiner has the files of the game's first or second extra stage; the host
+/// offers a stage only when both have its files. Other bits are ignored.
+pub const EXTRA_1: u8 = 1;
+pub const EXTRA_2: u8 = 2;
 /// Largest datagram sent or accepted (under a typical path MTU: no IP fragments).
 pub const MAX_PACKET: usize = 1200;
 /// Inputs per Inputs packet: the unacknowledged ones, oldest first (2 × `super::MAX_DELAY` + 1 fit).
@@ -80,7 +79,7 @@ pub const DONE: u8 = LOADED | FETCHED;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
-    Hello { sim_version: u32, state_version: u32, engine: String, buttons: [u16; 8], t: u32, extras: u8, br1: u32, content: u32 },
+    Hello { sim_version: u32, state_version: u32, engine: String, buttons: [u16; 8], t: u32, extras: u8, imported: u32, content: u32 },
     Welcome { t: u32 },
     Sync { rtt: u16, have: u32 },
     Chunk { total: u32, sum: u64, offset: u32, data: Vec<u8> },
@@ -133,7 +132,7 @@ pub fn encode(p: &Packet) -> Vec<u8> {
         b.extend_from_slice(s);
     };
     match &p.msg {
-        Msg::Hello { sim_version, state_version, engine, buttons, t, extras, br1, content } => {
+        Msg::Hello { sim_version, state_version, engine, buttons, t, extras, imported, content } => {
             b.extend_from_slice(&sim_version.to_le_bytes());
             b.extend_from_slice(&state_version.to_le_bytes());
             text(&mut b, engine, MAX_ENGINE, false);
@@ -142,7 +141,7 @@ pub fn encode(p: &Packet) -> Vec<u8> {
             }
             b.extend_from_slice(&t.to_le_bytes());
             b.push(*extras);
-            b.extend_from_slice(&br1.to_le_bytes());
+            b.extend_from_slice(&imported.to_le_bytes());
             b.extend_from_slice(&content.to_le_bytes());
         }
         Msg::Welcome { t } => b.extend_from_slice(&t.to_le_bytes()),
@@ -223,7 +222,7 @@ pub fn decode(b: &[u8]) -> Result<Packet, String> {
             for x in &mut buttons {
                 *x = r.u16()?;
             }
-            Msg::Hello { sim_version, state_version, engine, buttons, t: r.u32()?, extras: r.u8()?, br1: r.u32()?, content: r.u32()? }
+            Msg::Hello { sim_version, state_version, engine, buttons, t: r.u32()?, extras: r.u8()?, imported: r.u32()?, content: r.u32()? }
         }
         2 => Msg::Welcome { t: r.u32()? },
         3 => Msg::Sync { rtt: r.u16()?, have: r.u32()? },
@@ -335,16 +334,7 @@ mod tests {
 
     fn samples() -> Vec<Packet> {
         let msgs = vec![
-            Msg::Hello {
-                sim_version: 3,
-                state_version: 3,
-                engine: "0.1.0 (abc+)".into(),
-                buttons: kumite_assets::console::assets::game_tables::default_buttons(),
-                t: 12345,
-                extras: 1,
-                br1: 0xBEEF,
-                content: 0x5970_AF0C,
-            },
+            Msg::Hello { sim_version: 3, state_version: 3, engine: "0.1.0 (abc+)".into(), buttons: [0x80, 0x40, 0x20, 0x10, 8, 4, 2, 1], t: 12345, extras: 1, imported: 0xBEEF, content: 0x5970_AF0C },
             Msg::Welcome { t: 99 },
             Msg::Sync { rtt: 160, have: 3 },
             Msg::Chunk { total: 3000, sum: 0x1234_5678_9ABC_DEF0, offset: 2048, data: vec![7; 952] },

@@ -1,6 +1,6 @@
 [package]
 name = "openkumite"
-description = "OpenKumite, a 3D fighting game engine with built-in game data conversion"
+description = "OpenKumite, a 3D fighting game engine that plays games from paks"
 edition = "2024"
 license.workspace = true
 version.workspace = true
@@ -15,22 +15,12 @@ default = ["netplay-webrtc"]
 netplay-webrtc = ["kumite_net/netplay-webrtc"]
 
 [dependencies]
-ok_br1_converter = { workspace = true, features = ["logic"] }
-ok_br2_converter = { workspace = true, features = ["logic"] }
-ok_br3_converter = { workspace = true, features = ["logic"] }
-ok_crossfight_converter = { workspace = true, features = ["logic"] }
-ok_doa2_converter = { workspace = true, features = ["logic"] }
-ok_soulcalibur2_converter = { workspace = true, features = ["logic"] }
-kumite_catalog.workspace = true
-ok_tekken3_converter = { workspace = true, features = ["logic"] }
-ok_tekken4_converter = { workspace = true, features = ["logic"] }
-ok_tekken_tag_converter = { workspace = true, features = ["logic"] }
-ok_vf4_converter = { workspace = true, features = ["logic"] }
+# the pak builders behind the Game data screen (a browser runs them in its worker: kumite_convert_web)
+kumite_builders.workspace = true
 kumite_fs.workspace = true
 kumite_pak.workspace = true
 kumite_sdk = { workspace = true, features = ["console", "egui"] }
 kumite_settings = { workspace = true, features = ["engine"] }
-ok_tobal2_converter = { workspace = true, features = ["logic"] }
 kumite_vm.workspace = true
 postcard.workspace = true
 kumite_net.workspace = true
@@ -41,7 +31,7 @@ winit.workspace = true
 kumite_render.workspace = true
 png.workspace = true
 kumite_assets.workspace = true
-kumite_sim.workspace = true
+ok_pak_common.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 kumite_audio.workspace = true
@@ -52,15 +42,10 @@ pollster.workspace = true
 egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui-wgpu = "0.38"
 web-time = "1"
-zune-jpeg = "0.5"
-zune-core = "0.5"
 
-# (the room codes; on the web through the browser's crypto: the "js" feature below)
-getrandom = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs = "0.11"
-kumite_br_packs.workspace = true
 env_logger.workspace = true
 egui-winit = "0.38"
 # replays to video (video.rs): AV1 (rav1e), Opus (pure Rust), MP4 (muxide). rav1e's assembly on ARM only: x86's
@@ -68,16 +53,7 @@ egui-winit = "0.38"
 rav1e = { version = "0.8", default-features = false, features = ["threading"] }
 opus-rs = "0.1"
 muxide = { version = "0.5", default-features = false }
-# the game data converted in the game from the player's own copies (packs.rs, kumite_packs): Tekken 3, then the
-# Tekken 2 and Counter-Strike packs beside it. (The converters' serde_json takes preserve_order and float_roundtrip,
-# which the engine's shares: gamedata's numbers parse the same; 5120 of the glbs' 19 million differ in an f64's last
-# bit, none once made f32, as everything the engine takes from them is.)
-kumite_packs.workspace = true
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
-ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
-ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
-ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs4 = "1"
 
 # desktops: gamepads (Android's come as key events: gamepad_android.rs), the file dialogs
@@ -101,7 +77,6 @@ android_logger = "0.15"
 jni = "0.22"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "CssStyleDeclaration", "DedicatedWorkerGlobalScope", "Document", "Element", "File", "FileList", "FileReaderSync", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions", "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemRemoveOptions", "FileSystemSyncAccessHandle", "FileSystemWritableFileStream", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlAnchorElement", "HtmlAudioElement", "HtmlBodyElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "HtmlMediaElement", "Location", "MediaQueryList", "MessageEvent", "Navigator", "Node", "Performance", "Response", "Screen", "Storage", "StorageEstimate", "StorageManager", "Url", "UserActivation", "Window", "Worker", "WritableStream", "console"] }
@@ -125,12 +100,9 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = ["
 workspace = true
 
 [dev-dependencies]
-# (the installed packs' tests play them)
-kumite_game.workspace = true
 kumite_sdk = { workspace = true, features = ["egui"] }
 kumite_net={ workspace=true,features=["test-support"] }
 ggrs="=0.13.0"
-kumite_assets = {workspace=true, features=["test-data"]}
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # (a peer on a bare websocket, in online.rs's tests: already in the tree under matchbox's)
 cargo-husky = { version = "1.5.0", default-features = false, features = ["user-hooks"] }
