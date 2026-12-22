@@ -15,7 +15,6 @@ pub mod progress;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub(crate) mod cross;
 use crate::controls::{Controls, PadButton};
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke};
 pub use kumite_catalog::Part;
@@ -152,8 +151,8 @@ impl Status {
 /// What the player asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Play Cross-fight on the converted games.
     Cross,
-    PlayCross(Vec<String>),
     /// Open the system's picker for a game pak.
     PickPak,
     /// By their ids.
@@ -186,7 +185,6 @@ pub enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
-    Cross,
     Home,
     MainGame,
     Paks,
@@ -201,7 +199,7 @@ enum Page {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
     UnlockCharacters,
-    Cross(cross::Action),
+    Cross,
     Paks,
     Pak(usize),
     PickPak,
@@ -374,8 +372,12 @@ fn text(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("ok-text".into()))
 }
 
+/// The screen is all overlay: the scene behind it is empty.
+pub fn camera() -> kumite_render::Camera {
+    kumite_render::Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 1.)
+}
+
 pub struct Screen {
-    cross: cross::Menu,
     page: Page,
     focus: usize,
     /// The pointer, in points, and whether it moved since the last frame (hovering moves the focus only then).
@@ -441,7 +443,6 @@ impl Default for Screen {
 impl Screen {
     pub fn new() -> Self {
         Self {
-            cross: Default::default(),
             page: Page::Home,
             focus: 0,
             pointer: None,
@@ -481,21 +482,6 @@ impl Screen {
 
     /// A window event (in the window's pixels); true when the screen took it.
     pub fn event(&mut self, event: &WindowEvent) -> bool {
-        if let WindowEvent::Focused(active) = event {
-            self.suspend_cross(!active);
-        }
-        // On Android controller identity travels with the key event. Route
-        // those keys before interpreting a d-pad as keyboard arrows.
-        #[cfg(target_os = "android")]
-        if self.page == Page::Cross
-            && let WindowEvent::KeyboardInput { device_id, event, .. } = event
-            && self.gamepads.get_or_insert_with(crate::gamepad::Gamepads::new).key(*device_id, event.physical_key, event.state == ElementState::Pressed, event.repeat)
-        {
-            return true;
-        }
-        if self.visual_cross() && self.cross.pointer_event(event, self.input_scale(), self.pointer) {
-            return true;
-        }
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = pos2(position.x as f32, position.y as f32) * self.input_scale();
@@ -561,12 +547,6 @@ impl Screen {
                 return false;
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.visual_cross() && self.cross.key_press(&event.physical_key, event.repeat) {
-                    return true;
-                }
-                if self.page == Page::Cross && self.cross.text_key(&event.physical_key, event.text.as_deref()) {
-                    return true;
-                }
                 return self.key(&event.physical_key);
             }
             WindowEvent::HoveredFile(_) => self.hovering = true,
@@ -598,9 +578,6 @@ impl Screen {
 
     /// A key pressed (or repeating); true when the screen took it.
     pub fn key(&mut self, physical: &PhysicalKey) -> bool {
-        if self.visual_cross() && self.cross.key_press(physical, false) {
-            return true;
-        }
         let Some(mut n) = key_nav(physical) else { return false };
         if self.shift && *physical == PhysicalKey::Code(KeyCode::Tab) {
             n = Nav::Up;
@@ -636,10 +613,6 @@ impl Screen {
         install_fonts(ctx);
         self.ppp = ctx.pixels_per_point();
         self.follow(status);
-        if self.visual_cross() && status.outcome.is_none() && status.job.is_none() && status.copy.is_none() && status.pending.is_none() && !self.log {
-            self.cross_frame(ctx, status);
-            return std::mem::take(&mut self.commands);
-        }
         self.pads();
         let rows = self.rows(status);
         // On entry highlight the disc that will unblock Play. Preserve explicit navigation and pointer focus.
@@ -679,7 +652,7 @@ impl Screen {
             let page = match self.page {
                 Page::Game(p) | Page::Remove(p, _) => Some(p),
                 Page::MainGame => rows.get(self.focus).and_then(|r| if let Act::ChooseMain(p) = r.act { Some(p) } else { None }),
-                Page::Cross | Page::Paks | Page::Pak(..) => None,
+                Page::Paks | Page::Pak(..) => None,
                 Page::Home => rows.get(self.focus).and_then(|r| if let Act::Part(p) = r.act { Some(p) } else { None }),
             };
             // (a disc image's: not the arcade ROM set's part)
@@ -769,7 +742,6 @@ impl Screen {
                 } else if status.job.is_none() && status.copy.is_none() {
                     match self.page {
                         Page::Home => {}
-                        Page::Cross => self.back_cross(status),
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
                         Page::Paks | Page::Pak(..) => self.back_pak(status),
                         Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
@@ -829,11 +801,10 @@ impl Screen {
                 Page::Remove(p, _) => self.go(Page::Game(p), None, status),
                 Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
                 Page::Home => {}
-                Page::Cross => self.back_cross(status),
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
                 Page::Paks | Page::Pak(..) => self.back_pak(status),
             },
-            Act::Cross(action) => self.select_cross(action, status),
+            Act::Cross => self.commands.push(Command::Cross),
             Act::UnlockCharacters => crate::save::toggle_characters(),
             Act::Play => self.commands.push(Command::Play),
             Act::Quit => self.commands.push(Command::Quit),
@@ -961,14 +932,13 @@ impl Screen {
                 }
                 let unlock = if crate::save::unlock_all_characters() { "ON" } else { "OFF" };
                 v.push(row(&format!("UNLOCK ALL CHARACTERS    {unlock}"), !busy && !picking && !status.loading, Act::UnlockCharacters));
-                v.push(row("CROSS-FIGHT", !busy && !picking && !status.loading, Act::Cross(cross::Action::Open)));
+                v.push(row("CROSS-FIGHT", !busy && !picking && !status.loading, Act::Cross));
                 v.push(row("PLAY", status.decision(status.main).playable() && !busy && !status.loading, Act::Play));
                 if status.can.quit {
                     v.push(row("QUIT", !busy, Act::Quit));
                 }
                 v
             }
-            Page::Cross => self.cross.rows(),
             Page::Paks => {
                 let free = !busy && !picking;
                 let of = |(i, p): (usize, &PakView)| Row { text: p.name.to_uppercase(), on: free, act: Act::Pak(i), right: Some((pak_size(p.size), GREEN)) };
@@ -1066,7 +1036,6 @@ impl Screen {
         } else {
             match self.page {
                 Page::Home => "GAME DATA".into(),
-                Page::Cross => "CROSS-FIGHT".into(),
                 Page::MainGame => "SELECT GAME".into(),
                 Page::Paks => "GAME PAKS".into(),
                 Page::Pak(_, true) => "REMOVE?".into(),
@@ -1170,12 +1139,6 @@ impl Screen {
                         say(&painter, &mut y, &hint, small, ORANGE);
                     }
                 }
-                Page::Cross => {
-                    say(&painter, &mut y, self.cross.prompt(), small, GREY);
-                    if let Some(input) = self.cross.input() {
-                        say(&painter, &mut y, &input, small, GOLD);
-                    }
-                }
                 Page::Paks => {
                     let text = if status.adding_pak { "Adding the pak…" } else { "A game pak is one file with a whole game in it." };
                     say(&painter, &mut y, text, small, GREY);
@@ -1244,9 +1207,7 @@ impl Screen {
         }
         // the rows: centred, the chosen one on the menu's bar
         let row_h = 40.0 * u;
-        let keys = rows.iter().take_while(|r| matches!(r.act, Act::Cross(cross::Action::Key(_)))).count();
-        let grid = keys.div_ceil(cross::COLUMNS);
-        let n = (rows.len() - keys + grid) as f32;
+        let n = rows.len() as f32;
         let mut top = (y + 10.0 * u).max(screen.bottom() - 34.0 * u - n * row_h - 8.0 * u);
         if matches!(self.page, Page::Home) && status.job.is_none() && status.outcome.is_none() && status.pending.is_none() && !self.log {
             top = y + 8.0 * u;
@@ -1258,28 +1219,7 @@ impl Screen {
         let small = small.min(row_h * 0.86);
         let pulse = 0.75 + 0.25 * (t * 3.0).sin();
         for (k, r) in rows.iter().enumerate() {
-            if k < keys {
-                let cell = col / cross::COLUMNS as f32;
-                let rect = Rect::from_min_size(pos2(left + (k % cross::COLUMNS) as f32 * cell, top + (k / cross::COLUMNS) as f32 * row_h), vec2(cell, row_h));
-                self.hits.push(rect);
-                let chosen = k == self.focus && r.on;
-                painter.rect_filled(rect.shrink(2. * u), 3., if chosen { GOLD } else { Color32::from_gray(45) });
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    &r.text,
-                    text(label_size),
-                    if chosen {
-                        Color32::BLACK
-                    } else if r.on {
-                        WHITE
-                    } else {
-                        DIM
-                    },
-                );
-                continue;
-            }
-            let rect = Rect::from_min_size(pos2(screen.left(), top + (k - keys + grid) as f32 * row_h), vec2(screen.width(), row_h));
+            let rect = Rect::from_min_size(pos2(screen.left(), top + k as f32 * row_h), vec2(screen.width(), row_h));
             self.hits.push(Rect::from_center_size(rect.center(), vec2(col.max(300.0 * u), row_h)));
             let chosen = k == self.focus && r.on;
             if chosen {
@@ -1518,51 +1458,12 @@ mod tests {
     }
 
     #[test]
-    fn crossover_picker_pages_swaps_and_keeps_controls_with_the_seat() {
-        use cross::{Action::*, Character, Field, Menu, Roster};
+    fn cross_fight_is_a_game_of_the_list() {
         let st = status();
         let mut s = Screen::new();
-        s.open_cross(Menu::default(), &st);
-        s.select_cross(Start, &st);
-        assert!(run(&mut s, &st).is_empty());
-        let roster =
-            |game: Game| Roster { game, fighters: (0..12).map(|i| Character { label: i.to_string(), choices: (1..=2).map(|j| format!("{}:{i}:{j}", game.part().kind())).collect() }).collect() };
-        s.open_cross(Menu::new(vec![roster(Game::T4), roster(Game::Br3)], vec![("Cage".into(), "doa2:stage36".into())]), &st);
-        s.select_cross(Edit(Field::Fighter(0)), &st);
-        s.select_cross(Next(1), &st);
-        s.nav.extend([Nav::Down, Nav::Go]);
-        assert!(run(&mut s, &st).is_empty());
-        for a in [Edit(Field::Costume(0)), Pick(1), Edit(Field::Game(1)), Pick(0), Start] {
-            s.select_cross(a, &st);
-        }
-        let args = run(&mut s, &st);
-        let [Command::PlayCross(args)] = args.as_slice() else { panic!("{args:?}") };
-        assert_eq!(args.join(" "), "openkumite --mode crossover --player br3:0:1 --opponent t4:11:2 --stage doa2:stage36 --ai 2");
-        for a in [Online, EditRoom(false), Key('x'), Key('0'), Delete, Key('7')] {
-            s.select_cross(a, &st);
-        }
-        s.back_cross(&st);
-        for host in [true, false] {
-            s.select_cross(Connect(host), &st);
-            let commands = run(&mut s, &st);
-            let [Command::PlayCross(online)] = commands.as_slice() else { panic!("{commands:?}") };
-            assert!(online.windows(2).any(|w| w == ["--online", "X7"]));
-            assert_eq!(online.iter().any(|s| s == "--host-room"), host);
-            assert!(!online.iter().any(|s| s == "--ai"));
-        }
-        s.back_cross(&st);
-        let menu = s.take_cross();
-        let mut s = Screen::new();
-        s.open_cross(menu, &st);
-        assert_eq!(s.page, Page::Cross);
-        s.select_cross(Start, &st);
-        assert_eq!(run(&mut s, &st), vec![Command::PlayCross(args.clone())]);
-        for a in [Control(1), Swap, Start] {
-            s.select_cross(a, &st);
-        }
-        let args = run(&mut s, &st);
-        let [Command::PlayCross(args)] = args.as_slice() else { panic!("{args:?}") };
-        assert_eq!(args.join(" "), "openkumite --mode crossover --player t4:11:2 --opponent br3:0:1 --stage doa2:stage36");
+        s.go(Page::Home, Some(Act::Cross), &st);
+        s.nav.push(Nav::Go);
+        assert_eq!(run(&mut s, &st), vec![Command::Cross]);
     }
 
     #[test]

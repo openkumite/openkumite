@@ -20,6 +20,11 @@ A patched copy of [egui-wgpu](https://github.com/emilk/egui/tree/main/crates/egu
 Emil Ernerfeldt, licensed MIT OR Apache-2.0; used here under the MIT licence ([its text](vendor/egui-wgpu/LICENSE-MIT)).
 The patch builds it with wgpu 31.
 
+## ggrs 0.13 (`vendor/ggrs/`)
+
+A patched copy of [ggrs](https://github.com/gschup/ggrs) by Georg Schuppe and the ggrs contributors, licensed MIT OR
+Apache-2.0; used here under the MIT licence ([its text](vendor/ggrs/LICENSE-MIT)). The patch lets it run in a game pak.
+
 ## matchbox_socket 0.14 (`vendor/matchbox_socket/`)
 
 A patched copy of [matchbox_socket](https://github.com/johanhelsing/matchbox) by Johan Helsing and the matchbox

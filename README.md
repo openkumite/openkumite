@@ -61,6 +61,7 @@ The [launcher guide](#changing-launch-requirements) describes what is implemente
 | `web/` | Browser build: `index.html` and the build / compress / serve / preload scripts |
 | `fuzz/` | cargo-fuzz targets for everything read from files or the network |
 | `vendor/egui-wgpu/` | egui-wgpu built with wgpu 31 |
+| `vendor/ggrs/` | Rollback sessions, also inside a game pak |
 | `vendor/matchbox_socket/` | WebRTC transport with rustls and per-peer handshake error handling |
 | `vendor/winit/` | Patched winit (a gamepad's stick and d-pad on Android) |
 | `flake.nix` | Nix flake for Linux: the game's package and a development shell |

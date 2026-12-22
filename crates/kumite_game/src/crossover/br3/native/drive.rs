@@ -106,19 +106,34 @@ mod tests {
     use super::*;
     use crate::bloody_roar::fight::br3::GameImage;
 
+    fn runtime(slots: [u32; 2]) -> Runtime {
+        let vm = Box::new(Machine::with_ram(Ram::default(), Box::new(GameImage(Default::default()))));
+        let initial = vm.ram.bytes.clone().into_boxed_slice();
+        Runtime { vm, slots, brain: 0, initial, cpu: false, decisions: Default::default(), previous_pad: 0, clock: Clock::new(50) }
+    }
+
+    #[test]
+    fn a_rewind_restores_what_was_written_since_and_before_the_save() {
+        let mut rt = runtime([0x400000, 0x402000]);
+        rt.vm.ram.w32(0x10000, 1);
+        rt.vm.ram.w32(0x1fffffc, 2); // the last page
+        let saved = rt.checkpoint();
+        let want = rt.vm.ram.bytes.clone();
+        rt.vm.ram.w32(0x10000, 3);
+        rt.vm.ram.fill(0x20ffe, 4, 8); // two pages the save has not
+        rt.rewind(&saved);
+        assert!(rt.vm.ram.bytes == want);
+        // an older save again, after a later one
+        rt.vm.ram.w32(0x30000, 5);
+        rt.checkpoint();
+        rt.rewind(&saved);
+        assert!(rt.vm.ram.bytes == want);
+    }
+
     #[test]
     fn linked_motion_outlasts_the_hold_and_applies_the_landing_once() {
         let [a, b] = [0x400000, 0x402000];
-        let mut rt = Runtime {
-            vm: Box::new(Machine::with_ram(Ram::default(), Box::new(GameImage(Default::default())))),
-            slots: [a, b],
-            brain: 0,
-            initial: Box::default(),
-            cpu: false,
-            decisions: Default::default(),
-            previous_pad: 0,
-            clock: Clock::new(50),
-        };
+        let mut rt = runtime([a, b]);
         let axis = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
         let hp = 8701;
         rt.vm.ram.w32(a + 0x128, 0x4000_0001);

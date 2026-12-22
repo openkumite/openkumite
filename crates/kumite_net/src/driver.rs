@@ -79,7 +79,7 @@ impl<S: ggrs::NonBlockingSocket<NetAddr>> ggrs::NonBlockingSocket<NetAddr> for L
 }
 
 /// `--net-local`'s UDP socket, its peers by address.
-#[cfg(not(browser))]
+#[cfg(not(any(browser, target_os = "wasi")))]
 impl ggrs::NonBlockingSocket<NetAddr> for ggrs::UdpNonBlockingSocket {
     fn send_to(&mut self, msg: &ggrs::Message, addr: &NetAddr) {
         if let NetAddr::Udp(a) = addr {
@@ -89,6 +89,34 @@ impl ggrs::NonBlockingSocket<NetAddr> for ggrs::UdpNonBlockingSocket {
 
     fn receive_all_messages(&mut self) -> Vec<(NetAddr, ggrs::Message)> {
         ggrs::NonBlockingSocket::<SocketAddr>::receive_all_messages(self).into_iter().map(|(a, m)| (NetAddr::Udp(a), m)).collect()
+    }
+}
+
+/// The same in a game pak, whose engine has the socket: player 1's waits for player 2's, whose address is the first to
+/// come with a packet that reads.
+#[cfg(target_os = "wasi")]
+struct Paired {
+    socket: crate::transport::UdpSocket,
+    to: Option<SocketAddr>,
+}
+#[cfg(target_os = "wasi")]
+impl ggrs::NonBlockingSocket<NetAddr> for Paired {
+    fn send_to(&mut self, msg: &ggrs::Message, _: &NetAddr) {
+        if let (Some(to), Some(b)) = (self.to, crate::ggrs_packet(0, msg)) {
+            let _ = self.socket.send_to(&b, to);
+        }
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(NetAddr, ggrs::Message)> {
+        let (mut got, mut buf) = (Vec::new(), [0; 1 << 14]);
+        while let Ok((n, from)) = self.socket.recv_from(&mut buf) {
+            if let Some(msg) = crate::ggrs_message(&buf[..n], 0)
+                && *self.to.get_or_insert(from) == from
+            {
+                got.push((NetAddr::Udp(crate::transport::HOST), msg));
+            }
+        }
+        got
     }
 }
 
@@ -253,10 +281,19 @@ impl<T: 'static> NetPlay<T> {
     /// `bad`: the simulated delay, jitter and loss of the packets received.
     #[cfg(not(browser))]
     pub fn udp(port: u16, peer: SocketAddr, local: usize, bad: (Duration, Duration, f32)) -> Result<Self> {
-        let inner = ggrs::UdpNonBlockingSocket::bind_to_port(port).with_context(|| format!("UDP port {port}"))?;
+        #[cfg(not(target_os = "wasi"))]
+        let (inner, at) = (ggrs::UdpNonBlockingSocket::bind_to_port(port).with_context(|| format!("UDP port {port}"))?, peer);
+        #[cfg(target_os = "wasi")]
+        let (inner, at) = {
+            use crate::transport::{UdpSocket, HOST};
+            use kumite_sdk::net::Meet;
+            let address = peer.to_string();
+            let socket = UdpSocket::open(if local == 0 { Meet::Host { port } } else { Meet::Join { address: &address } });
+            (Paired { socket: socket.with_context(|| format!("UDP port {port}"))?, to: (local == 1).then_some(HOST) }, HOST)
+        };
         let socket = LossySocket::new(inner, bad, port as u32);
         log::info!("netplay: player {} on UDP {port}, the other at {peer}; simulated delay {:?} jitter {:?} loss {}%", local + 1, bad.0, bad.1, bad.2 * 100.0);
-        Self::p2p(socket, &[if local == 0 { None } else { Some(NetAddr::Udp(peer)) }, if local == 1 { None } else { Some(NetAddr::Udp(peer)) }])
+        Self::p2p(socket, &[0, 1].map(|k| (k != local).then_some(NetAddr::Udp(at))))
     }
 
     /// A session over a socket: each player's computer (None: this one).

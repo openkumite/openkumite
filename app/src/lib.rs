@@ -41,7 +41,6 @@ mod video_export;
 mod video_mac;
 
 use anyhow::Result;
-use games::crossover;
 use input::gamepad;
 use kumite_settings::{controls, graphics};
 use std::path::Path;
@@ -130,15 +129,20 @@ pub fn main() -> Result<()> {
         Err(e) => assetdir::user_place(&env, std::env::consts::OS).ok_or(e)?,
     };
     #[cfg(not(target_os = "android"))]
-    if args.windows(2).any(|a| a == ["--mode", "crossover"]) {
-        return crossover::run(root, args);
+    if args.windows(2).any(|a| a == ["--mode", "crossover"]) || args.iter().any(|a| a == "--cross-fight-menu" || a == "--vf4-embu") {
+        let cross = games::pak::File::cross_fight(root.clone())?;
+        if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot" | "--export-video")) {
+            return games::pak::headless(cross, &args);
+        }
+        let session = games::open(cross, &args, None)?;
+        return datascreen::Root::game(root, args, session).run();
     }
     let state = packs::activate(&root);
     if state.game == packs::Game::T3 && !state.inventory.installed {
         log::warn!("the packs in {} are not installed: Tekken 3 alone", root.display());
     }
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    if !batch && (!state.ready() || args.iter().any(|a| a == "--game-data" || a == "--cross-fight-menu")) {
+    if !batch && (!state.ready() || args.iter().any(|a| a == "--game-data")) {
         return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
@@ -289,6 +293,9 @@ Headless (no window; the save is not written):
                                ... the screen's variant (some screens)
 
   --cross-fight-menu           open the Cross-fight fighter picker
+  --vf4-embu                   Tekken 3's EMBU with the VF4 Evolution cast, play once and exit
+  --embu-stage t3|ttt|ttt2     arena for --vf4-embu (the Tag Theater sets are at their best with --look enhanced)
+  --loop                       repeat the VF4 EMBU until Start or Escape
   --game-data                  open the Game data screen (convert, add or remove games) first
   -h, --help                   this help
 

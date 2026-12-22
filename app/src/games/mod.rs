@@ -1,7 +1,6 @@
 //! One active game session, shared by desktop, browser and Android.
 //! Platform launchers retain their own disc pickers and Game data screens.
 
-pub(crate) mod crossover;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) mod mobile;
 mod native;

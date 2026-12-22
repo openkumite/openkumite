@@ -2,7 +2,7 @@
 //! give away or take in, videos, and the network for its own messages.
 use crate::{files::Kind, save::Records};
 use kumite_net::wire::Wire;
-use kumite_sdk::{Call, Devices, Event, PadState};
+use kumite_sdk::{Call, Devices, Event, PadState, Touch};
 use kumite_settings::{
     controls::{Controls, PadButton},
     graphics::{Display, Graphics},
@@ -213,14 +213,16 @@ pub(super) fn event(e: &winit::event::WindowEvent, scale: f32, pointer: &mut [f3
         W::MouseInput { state, button: button @ (MouseButton::Left | MouseButton::Right), .. } => {
             vec![Event::PointerButton { at: *pointer, right: *button == MouseButton::Right, down: down(*state) }]
         }
-        // shortcut: one finger is the pointer; more when a game needs them
+        // (each finger, then the last as the pointer, for a game that knows no others)
         W::Touch(t) => {
             *pointer = [t.location.x as f32 / scale, t.location.y as f32 / scale];
             let press = |down| Event::PointerButton { at: *pointer, right: false, down };
+            let finger = |touch| Event::Finger { id: t.id, at: *pointer, touch };
             match t.phase {
-                TouchPhase::Started => vec![Event::Pointer(*pointer), press(true)],
-                TouchPhase::Moved => vec![Event::Pointer(*pointer)],
-                TouchPhase::Ended | TouchPhase::Cancelled => vec![press(false), Event::PointerGone],
+                TouchPhase::Started => vec![finger(Touch::Down), Event::Pointer(*pointer), press(true)],
+                TouchPhase::Moved => vec![finger(Touch::Move), Event::Pointer(*pointer)],
+                TouchPhase::Ended => vec![finger(Touch::Up), press(false), Event::PointerGone],
+                TouchPhase::Cancelled => vec![finger(Touch::Gone), press(false), Event::PointerGone],
             }
         }
         W::MouseWheel { delta, .. } => vec![Event::Wheel(match delta {

@@ -977,7 +977,7 @@
   async function mountMatchPacks(state) {
     for (const url of crossFiles.keys()) window.__okfs.forget(url);
     crossFiles.clear();
-    for (const id of ['t3','ttt','t4','vf4','doa2','br1','br2','br3']) {
+    for (const id of ['t3','ttt','t4','vf4','doa2','br1','br2','br3','tobal2','sc2']) {
       if (!state?.[id] || state.incomplete?.includes(id)) continue;
       const source = await pack(id === 't3' ? 'assets' : id);
       if (!source) continue;

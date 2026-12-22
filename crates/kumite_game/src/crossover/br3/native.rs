@@ -3,7 +3,11 @@
 //! Only the common referee tests two real fighters for contact.
 mod drive;
 use super::*;
-use crate::bloody_roar::fight::br3::{menu::button, ram::Ram, Machine};
+use crate::bloody_roar::fight::br3::{
+    menu::button,
+    ram::{Ram, PAGE},
+    Machine,
+};
 use anyhow::Context;
 
 pub(super) struct Runtime {
@@ -164,6 +168,7 @@ impl Runtime {
         let brain = vm.ram.r32(slots[0] + 0x28);
         ensure!(brain != 0, "BR3 {code} CPU task unavailable");
         let initial = vm.ram.bytes.clone().into_boxed_slice();
+        vm.ram.take_touched();
         Ok(Self { clock: Clock::new(vm.frame_rate()), vm, slots, brain, initial, cpu: false, decisions: Default::default(), previous_pad: 0 })
     }
     pub(super) fn reset(&mut self, beast: bool, hyper: bool, charge: i32, resume: bool) {
@@ -460,8 +465,7 @@ impl Runtime {
 mod tests;
 
 // The guest program runs against an immutable, post-boot memory image.
-// Capture only modified pages, including changes made by bulk writes.
-const PAGE: usize = 4096;
+// Capture only the pages written since then: comparing all 32 MB at each save is far too slow in a pak.
 pub(in crate::crossover) struct Checkpoint {
     pages: Vec<(usize, Box<[u8]>)>,
     clock: Clock,
@@ -473,12 +477,17 @@ pub(in crate::crossover) struct Checkpoint {
 }
 impl Runtime {
     pub(super) fn checkpoint(&self) -> Checkpoint {
-        let pages = self.vm.ram.bytes.chunks(PAGE).zip(self.initial.chunks(PAGE)).enumerate().filter(|(_, (page, base))| page != base).map(|(i, (page, _))| (i * PAGE, page.into())).collect();
+        let ram = &self.vm.ram;
+        let pages = ram.touched().map(|p| p * PAGE..(p + 1) * PAGE).filter(|p| ram.bytes[p.clone()] != self.initial[p.clone()]).map(|p| (p.start, ram.bytes[p].into())).collect();
         Checkpoint { pages, clock: self.clock, previous_pad: self.previous_pad, cpu: self.cpu, decisions: self.decisions, entropy: self.vm.cpu_entropy, event: self.vm.flow_event }
     }
     pub(super) fn rewind(&mut self, s: &Checkpoint) {
+        let written: Vec<usize> = self.vm.ram.touched().collect();
         let ram = &mut self.vm.ram.bytes;
-        ram.copy_from_slice(&self.initial);
+        for p in written {
+            let page = p * PAGE..(p + 1) * PAGE;
+            ram[page.clone()].copy_from_slice(&self.initial[page]);
+        }
         for (offset, page) in &s.pages {
             ram[*offset..*offset + page.len()].copy_from_slice(page);
         }

@@ -11,8 +11,9 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# Cross-fight draws the fighters and arenas on the renderer itself
-native = ["dep:kumite_render"]
+default = ["game"]
+# the pak itself: without it, a part of another pak
+game = []
 
 [dependencies]
 anyhow.workspace = true
@@ -21,7 +22,6 @@ glam.workspace = true
 kumite_assets.workspace = true
 kumite_fs.workspace = true
 kumite_game.workspace = true
-kumite_render = { workspace = true, optional = true }
 kumite_sdk = { workspace = true, features = ["ui"] }
 kumite_sim.workspace = true
 ok_soulcalibur2_converter.workspace = true

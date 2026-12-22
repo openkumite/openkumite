@@ -1,5 +1,4 @@
-//! The save data this port keeps, as the game's memory card save does: the records screen's tables (Time Attack,
-//! Survival, Force), what is unlocked and played, and the settings (DIFFICULTY, graphics, controls).
+//! What this port keeps between runs: its own settings (graphics, controls) and what each game pak saves, opaque to it.
 //! Natively a JSON file in the system's folder for application data ([`save_dir`]: on macOS
 //! `~/Library/Application Support/OpenKumite`, on Windows `%APPDATA%\OpenKumite`, elsewhere
 //! `$XDG_DATA_HOME/openkumite` or `~/.local/share/openkumite`; `OPENKUMITE_SAVE_DIR` overrides it), in a browser the
@@ -14,7 +13,6 @@
 //! runs, and another saves nothing (it would drop the first one's records). Browser tabs share the page's storage
 //! with no such lock: the last tab to save wins.
 
-use kumite_game::virtua_fighter::vf4;
 use serde::{Deserialize, Serialize};
 
 /// The file of a pak's save. Both names come from the game, so only plain ones are taken.
@@ -207,7 +205,7 @@ fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
     match (id, name) {
         ("sc2", "records") => serde_json::to_vec(&load_named(SC2)?).ok(),
         ("sc2", "weapon_master") => read(WEAPON_MASTER).map(String::into_bytes),
-        ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.tobal2?).ok(),
+        ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.games.get("tobal2")?).ok(),
         ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
         ("vf4", "records") => serde_json::to_vec(&load_named(VF4)?).ok(),
         ("t3", "records") => serde_json::to_vec(&load_named(FILE)?).ok(),
@@ -220,10 +218,6 @@ fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
     }
 }
 const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
-/// What Soulcalibur II's pak kept, for Cross-fight's roster.
-pub(crate) fn sc2_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
-    pak_saved("sc2", "weapon_master").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
 const SC2: &str = "openkumite_save_sc2.json";
 const TOBAL2: &str = "openkumite_save_tobal2.json";
 const VF4: &str = "openkumite_save_vf4.json";
@@ -266,15 +260,6 @@ pub fn file() -> &'static str {
     }
 }
 
-impl Records {
-    pub(crate) fn cross_tekken_unlocks() -> (u32, u32) {
-        let saved = |id| pak_saved(id, "records").and_then(|b| serde_json::from_slice::<Records>(&b).ok());
-        let stage = saved("ttt").map_or(0, |s| s.ttt.stage);
-        let earned = saved("t4").and_then(|s| s.t4).map_or(0, |p| p.earned);
-        (stage, earned)
-    }
-}
-
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
 #[cfg(test)]
 pub static GAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -282,102 +267,24 @@ pub static GAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Records {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tobal2: Option<serde_json::Value>,
-    /// Per character id: best total frames and the name.
-    pub time_attack: Vec<(u32, String)>,
-    /// Top ten: character id, wins, name.
-    pub survival: Vec<(usize, u32, String)>,
-    /// A Ball match has been played (save byte 0x80097F1E: the first one is against ball.json's first opponent).
-    #[serde(default)]
-    pub ball_played: bool,
-    /// Force's hi-score (0x80097F14) and keys (0x80097F18).
-    #[serde(default)]
-    pub force_hiscore: u32,
-    #[serde(default)]
-    pub force_keys: u32,
-    /// Per character id: the usage counters (save +0x108): 1P sessions, 2P wins, 2P losses, 2P draws.
-    #[serde(default)]
-    pub usage: Vec<[u16; 4]>,
-    /// The records screen's next page (0x800980FC) and background stage rotor (0x800980FD).
-    #[serde(default)]
-    pub page: u8,
-    #[serde(default)]
-    pub stage_rotor: u8,
-    /// Endings seen (0x80097EF8, bit = character id) and the alternate ones (0x80097EFC: the alternate endings and the
-    /// long cut's second clear): the Theater's locks.
-    #[serde(default)]
-    pub endings: u32,
-    #[serde(default)]
-    pub alternate: u32,
-    /// The extra fighters' endings seen (bit = theater.json `ending.extra_bits`; the Theater sees them as bits 32..
-    /// of its locks).
-    #[serde(default)]
-    pub endings_extra: u32,
-    /// ONLINE's nickname.
-    #[serde(default)]
-    pub online_name: String,
-    /// OPTION's DIFFICULTY (0 EASY, 1 MEDIUM, 2 HARD).
-    #[serde(default = "medium")]
-    pub difficulty: usize,
-    /// OPTION's FIGHT COUNT and ROUND TIME (`menu::FIGHT_COUNTS`, `menu::ROUND_TIMES` indexes; None: the defaults).
-    #[serde(default)]
-    pub rules: Option<[usize; 2]>,
     /// OpenKumite's graphics settings (OPTION > GRAPHICS).
     #[serde(default)]
     pub graphics: crate::graphics::Graphics,
     /// OpenKumite's controls (OPTION > KEY CONFIG); one that does not read is the defaults (the records stay).
     #[serde(default, deserialize_with = "lenient")]
     pub controls: crate::controls::Controls,
-    /// The unlocking name typed as a record name (unlocks its character, 0x800561B0).
-    #[serde(default)]
-    pub name_unlock: bool,
-    /// Tekken Tag: its unlock stage, play points, endings seen and options.
-    #[serde(default)]
-    pub ttt: tekken_pak::ttt::Progress,
-    /// Tekken 4: its difficulty and unlocks (None: a fresh save, the first boot's SET GAME DIFFICULTY to come).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t4: Option<tekken_pak::t4front::Progress>,
-    /// Evolution's per-player, per-character VS personal records.
-    #[serde(default)]
-    pub vf4: vf4::versus::Records,
-    /// Command Training clears and fastest full-list time, keyed by CMTR bank.
-    #[serde(default)]
-    pub vf4_command: std::collections::BTreeMap<String, vf4::command::Record>,
-    #[serde(default)]
-    pub vf4_actions: Vec<vf4::training_files::ActionFile>,
+    /// What the games kept here before their paks did, for those to take over.
+    #[serde(flatten)]
+    games: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Records {
     /// The saved records, or a new player's.
     pub fn load() -> Self {
-        let mut r = load_text().unwrap_or_else(|| Records { difficulty: 1, ..Default::default() });
+        let mut r = load_text().unwrap_or_default();
         r.controls = std::mem::take(&mut r.controls).complete();
-        r.sanitize();
+        r.graphics = std::mem::take(&mut r.graphics).sane();
         r
-    }
-
-    /// Every value in range: the save is the player's file (or the browser's storage), edited or broken any way;
-    /// what reads it must not meet a number it cannot use (on the web a panic cannot be caught).
-    fn sanitize(&mut self) {
-        let name = |n: &mut String, max: usize| *n = n.chars().filter(|c| !c.is_control()).take(max).collect();
-        self.difficulty = self.difficulty.min(tekken_pak::menu::DIFFICULTIES.len() - 1);
-        self.rules = self.rules.map(|[c, t]| [c.min(tekken_pak::menu::FIGHT_COUNTS.len() - 1), t.min(tekken_pak::menu::ROUND_TIMES.len() - 1)]);
-        self.page %= 3;
-        self.time_attack.truncate(MAX_ROWS);
-        self.survival.truncate(MAX_ROWS);
-        for (_, n) in &mut self.time_attack {
-            name(n, MAX_NAME);
-        }
-        for (c, _, n) in &mut self.survival {
-            if *c >= self.time_attack.len().max(1) {
-                *c = 0;
-            }
-            name(n, MAX_NAME);
-        }
-        self.usage.truncate(MAX_ROWS);
-        name(&mut self.online_name, tekken_pak::room::MAX_NAME);
-        self.graphics = std::mem::take(&mut self.graphics).sane();
     }
 
     pub fn save(&self) {
@@ -385,10 +292,6 @@ impl Records {
             write(file(), &t);
         }
     }
-}
-
-fn medium() -> usize {
-    1
 }
 
 /// The saved records: the save, else its backup; one that does not read is kept aside.
@@ -434,9 +337,6 @@ fn choose(main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 const LOCK: &str = "openkumite_save.lock";
-/// A records table's longest kept, and a record name's (the game's are three letters).
-const MAX_ROWS: usize = 100;
-const MAX_NAME: usize = 8;
 
 /// Tool runs (`--shot`) never write the save.
 static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -688,19 +588,11 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + De
 mod tests {
     use super::*;
 
-    #[test]
-    fn vf4_training_records_round_trip_without_losing_vs_records() {
-        let mut records = Records::default();
-        records.vf4.finish(["AKI", "LAU"], [0, 1], Some(0));
-        records.vf4_command.insert("aki".to_owned(), vf4::command::Record { cleared: [32, 34].into(), best_frames: Some(3600) });
-        let text = serde_json::to_string(&records).unwrap();
-        let (loaded, broken) = choose(Some(&text), None);
-        assert!(!broken);
-        let loaded = loaded.unwrap();
-        assert_eq!(loaded.vf4.get(0, "AKI").wins, 1);
-        assert_eq!(loaded.vf4.get(1, "LAU").losses, 1);
-        assert_eq!(loaded.vf4_command, records.vf4_command);
-        assert!(choose(Some("{}"), None).0.unwrap().vf4_command.is_empty());
+    fn with(difficulty: usize) -> Records {
+        Records { games: [("difficulty".to_owned(), difficulty.into())].into_iter().collect(), ..Default::default() }
+    }
+    fn difficulty(r: &Records) -> u64 {
+        r.games["difficulty"].as_u64().unwrap()
     }
 
     #[test]
@@ -716,11 +608,7 @@ mod tests {
         write(WEAPON_MASTER, r#"{"gold":77}"#);
         let records: serde_json::Value = serde_json::from_slice(&pak_saved("sc2", "records").unwrap()).unwrap();
         assert!(records["time_attack"][0][0] == 616 && records["survival"][0][1] == 4);
-        assert_eq!(sc2_weapon_master().gold, 77);
-        write(TTT, r#"{"difficulty":2,"ttt":{"stage":3}}"#);
-        assert_eq!(Records::cross_tekken_unlocks().0, 3);
-        assert!(pak_save("ttt", "records", br#"{"difficulty":2,"ttt":{"stage":5}}"#));
-        assert_eq!(Records::cross_tekken_unlocks().0, 5);
+        assert_eq!(pak_saved("sc2", "weapon_master").unwrap(), br#"{"gold":77}"#);
         // its own save comes first from then on
         assert!(pak_save("tobal2", "party_local_3", b"[2]"));
         assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[2]");
@@ -780,43 +668,30 @@ mod tests {
 
     #[test]
     fn a_broken_save_falls_back_to_the_backup() {
-        let good = serde_json::to_string(&Records { difficulty: 2, ..Default::default() }).unwrap();
+        let good = serde_json::to_string(&with(2)).unwrap();
         let (r, broken) = choose(Some(&good), None);
-        assert_eq!((r.map(|r| r.difficulty), broken), (Some(2), false));
+        assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), false));
         // cut off mid-write (the old non-atomic save), the backup whole
         let (r, broken) = choose(Some(&good[..good.len() / 2]), Some(&good));
-        assert_eq!((r.map(|r| r.difficulty), broken), (Some(2), true));
+        assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), true));
         let (r, broken) = choose(Some("{"), Some("garbage"));
         assert!(r.is_none() && broken);
         assert!(choose(None, None).0.is_none());
-        // a save from before a field existed reads, with its default
+        // a save without the settings reads, with their defaults
         let (r, _) = choose(Some("{\"name_unlock\": true}"), None);
-        assert_eq!(r.map(|r| (r.name_unlock, r.difficulty)), Some((true, 1)));
+        assert_eq!(r.map(|r| (r.games["name_unlock"].clone(), r.graphics)), Some((true.into(), Default::default())));
     }
 
     /// A save edited by hand (or broken) with numbers out of every range: loaded, then all in range.
     #[test]
     fn a_hostile_save_is_brought_into_range() {
-        let long = "X".repeat(100_000);
-        let text = format!(
-            r#"{{"time_attack": [[4294967295, "{long}"]], "survival": [[18446744073709551615, 7, "{long}"]], "usage": {usage},
-               "page": 255, "stage_rotor": 255, "difficulty": 18446744073709551615, "online_name": "{long}",
-               "graphics": {{"display": "Window", "resolution": [0, 4294967295], "scale": 1e30, "vsync": true, "smooth_textures": false, "stats": false}}}}"#,
-            usage = serde_json::to_string(&vec![[u16::MAX; 4]; 5000]).unwrap()
-        );
-        let (r, broken) = choose(Some(&text), None);
+        let text = r#"{"graphics": {"display": "Window", "resolution": [0, 4294967295], "scale": 1e30, "vsync": true, "smooth_textures": false, "stats": false}}"#;
+        let (r, broken) = choose(Some(text), None);
         assert!(!broken);
-        let mut r = r.expect("it reads");
-        r.sanitize();
-        assert_eq!((r.page, r.difficulty, r.usage.len()), (0, 2, MAX_ROWS));
-        assert_eq!(r.survival[0].0, 0);
-        assert!(r.survival[0].2.len() <= MAX_NAME && r.time_attack[0].1.len() <= MAX_NAME && r.online_name.len() <= tekken_pak::room::MAX_NAME);
-        assert!((0.25..=2.0).contains(&r.graphics.scale));
-        assert!(r.graphics.resolution.iter().all(|&d| (crate::graphics::MIN_SIDE..=crate::graphics::MAX_SIDE).contains(&d)));
-        let mut nan = Records::default();
-        nan.graphics.scale = f32::NAN;
-        nan.sanitize();
-        assert_eq!(nan.graphics.scale, 1.0);
+        let g = r.expect("it reads").graphics.sane();
+        assert!((0.25..=2.0).contains(&g.scale));
+        assert!(g.resolution.iter().all(|&d| (crate::graphics::MIN_SIDE..=crate::graphics::MAX_SIDE).contains(&d)));
+        assert_eq!(crate::graphics::Graphics { scale: f32::NAN, ..Default::default() }.sane().scale, 1.0);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -825,10 +700,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openkumite_save_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("save.json");
-        let text = |d: usize| serde_json::to_string(&Records { difficulty: d, ..Default::default() }).unwrap();
+        let text = |d: usize| serde_json::to_string(&with(d)).unwrap();
         write_atomic(&path, text(0).as_bytes()).unwrap();
         write_atomic(&path, text(2).as_bytes()).unwrap();
-        let read = |p: &std::path::Path| serde_json::from_str::<Records>(&std::fs::read_to_string(p).unwrap()).unwrap().difficulty;
+        let read = |p: &std::path::Path| serde_json::from_str::<Records>(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let read = |p| difficulty(&read(p));
         assert_eq!(read(&path), 2);
         assert_eq!(read(&dir.join("save.json.bak")), 0, "the last save kept");
         assert!(!dir.join("save.json.tmp").exists() && !dir.join("save.json.bak.tmp").exists(), "no temporary files left");

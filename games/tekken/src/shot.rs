@@ -439,7 +439,7 @@ pub fn step(app: &mut App, steps: &Steps, step: u64) {
 fn bowl_step(app: &mut App, f: u64) {
     let Some(b) = app.bowl.as_mut() else { return };
     let g = &b.scene.bowl;
-    let press = |go: bool| if go && f % 2 == 0 { kumite_sim::bowl::CROSS } else { 0 };
+    let press = |go: bool| if go && f.is_multiple_of(2) { kumite_sim::bowl::CROSS } else { 0 };
     let spot = 100.0 - g.players.get(g.current).map_or(0.0, |p| p.hand.x);
     let pad = match g.phase {
         kumite_sim::bowl::Phase::Position => Pad { left: g.x > spot, buttons: press(g.x <= spot), ..Pad::default() },

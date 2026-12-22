@@ -2,7 +2,7 @@
 use crate::menu::Key;
 use kumite_net::NetInput;
 use kumite_sdk::PadState;
-use kumite_settings::controls::{raw_menu_key, Controls, PadButton};
+use kumite_settings::controls::{raw_menu_key, PadButton};
 use kumite_sim::input::Pad;
 
 /// Players at one computer.
@@ -30,7 +30,7 @@ impl Gamepads {
     }
 
     /// The buttons pressed since the last call (player, button, its menu key).
-    pub fn poll(&mut self, _controls: &Controls) -> Vec<(usize, PadButton, Option<Key>)> {
+    pub fn poll(&mut self) -> Vec<(usize, PadButton, Option<Key>)> {
         std::mem::take(&mut self.pressed)
     }
 
@@ -48,7 +48,7 @@ impl Gamepads {
     }
 
     /// Each gamepad as its player set it.
-    pub fn frame_pads(&mut self, _controls: &Controls) -> [Option<Pad>; PORTS] {
+    pub fn frame_pads(&mut self) -> [Option<Pad>; PORTS] {
         self.pads.map(|p| p.map(|p| NetInput(p.pad).pad()))
     }
 }

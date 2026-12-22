@@ -50,6 +50,11 @@ impl Audio {
         kumite_sdk::music_file(track.and_then(|t| Some(kumite_sdk::MusicFile { path: t.file.to_str()?, gain: t.gain, looped: t.looped, start: t.start, loop_at: t.loop_at })));
     }
 
+    /// Stereo at 48 kHz.
+    pub fn pcm(&mut self, samples: &[f32]) {
+        kumite_sdk::sound(samples);
+    }
+
     pub fn sfx(&mut self, path: &Path, volume: f32, speed: f32) {
         self.sound(&Sound { file: path.to_path_buf(), volume, speed, voice: None, loop_at: None });
     }

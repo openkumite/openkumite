@@ -19,6 +19,7 @@ members = [
     "crates/kumite_view",
     "crates/kumite_vm",
     "crates/serve",
+    "games/crossfight",
     "games/doa2",
     "games/ledge",
     "games/soulcalibur2",
@@ -68,6 +69,7 @@ kumite_packs = { path = "crates/kumite_packs" }
 ok_br1_converter = { path = "../ok_br1_converter", default-features = false }
 ok_br2_converter = { path = "../ok_br2_converter", default-features = false }
 ok_br3_converter = { path = "../ok_br3_converter", default-features = false }
+ok_crossfight_converter = { path = "../ok_crossfight_converter" }
 ok_doa2_converter = { path = "../ok_doa2_converter" }
 ok_soulcalibur2_converter = { path = "../ok_soulcalibur2_converter", default-features = false }
 ok_tekken3_converter = { path = "../ok_tekken3_converter" }
@@ -122,6 +124,7 @@ inherits = "dist"
 # Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling and egui on our wgpu.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
+ggrs = { path = "vendor/ggrs" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
 winit = { path = "vendor/winit" }
 

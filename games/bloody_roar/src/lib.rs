@@ -2,7 +2,7 @@
 //! rules are `kumite_game::bloody_roar`'s; one logic runs all three, by the pak's id.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // (linked into the engine for Cross-fight, which uses a part; only a pak plays the game)
-#![cfg_attr(not(target_os = "wasi"), allow(dead_code))]
+#![cfg_attr(not(all(target_os = "wasi", feature = "game")), allow(dead_code))]
 
 #[cfg(not(feature = "native"))]
 mod app;

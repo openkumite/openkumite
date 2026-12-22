@@ -72,10 +72,22 @@ impl File {
         Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
     }
 
+    /// Cross-fight on every installed game (`root`: the game data's folder).
+    pub fn cross_fight(root: PathBuf) -> Result<Self> {
+        let manifest = serde_json::from_str(ok_crossfight_converter::pak::MANIFEST)?;
+        Ok(Self::Pack { manifest, logic: ok_crossfight_converter::pak::LOGIC, root, last: None })
+    }
+
     /// The installed game whose pak would have this id.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn installed_id(id: &str, root: &Path) -> Result<Self> {
-        kumite_catalog::Game::ALL.into_iter().filter_map(|g| Self::installed(g, root.into()).ok()).find(|f| f.manifest().id == id).with_context(|| format!("no installed game is called {id}"))
+        let cross = Self::cross_fight(root.into()).ok();
+        kumite_catalog::Game::ALL
+            .into_iter()
+            .filter_map(|g| Self::installed(g, root.into()).ok())
+            .chain(cross)
+            .find(|f| f.manifest().id == id)
+            .with_context(|| format!("no installed game is called {id}"))
     }
 
     pub fn manifest(&self) -> &kumite_pak::Manifest {
@@ -1481,14 +1493,12 @@ mod tests {
         }
     }
 
-    /// `OK_GAME=sc2 OK_PACK=DIR OK_ARGS="--watch --fight"`: how long a game's frames take.
+    /// `OK_PAK=FILE OK_ARGS="--watch --fight"`: how long a game's frames take.
     #[test]
-    #[ignore = "OK_GAME, OK_PACK and a GPU"]
+    #[ignore = "OK_PAK and a GPU"]
     fn a_game_keeps_60_frames_a_second() {
-        let var = |k: &str| std::env::var(k).expect(k);
-        let game = kumite_catalog::Game::ALL.into_iter().find(|g| g.part().kind() == var("OK_GAME")).unwrap();
         let args = std::env::var("OK_ARGS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
-        let mut g = Probe::with(File::installed(game, var("OK_PACK").into()).unwrap(), args);
+        let mut g = Probe::with(open(std::env::var_os("OK_PAK").expect("OK_PAK").as_ref()).unwrap(), args);
         let mut r = Renderer::headless(1280, 720).unwrap();
         let mut layer = EguiLayer::new(r.device(), r.overlay_format(), None);
         let mut times = [vec![], vec![]];

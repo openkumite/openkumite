@@ -5,7 +5,7 @@
 //! setup), F2 pause, F3 step a frame, F4 hit volumes, F5 reset round, F6 record P1, F7 P2 mode, F8 free camera, F9
 //! infinite health, F10 video statistics, - / = speed. The options are in the engine's `--help`.
 // (linked into the engine for Cross-fight, which uses a part)
-#![cfg_attr(feature = "native", allow(dead_code))]
+#![cfg_attr(not(all(target_os = "wasi", feature = "game")), allow(dead_code))]
 
 /// Tests: the converted assets, from OPENKUMITE_ASSETS (default: the repository's assets/).
 #[cfg(test)]
@@ -14,14 +14,15 @@ fn test_assets() -> std::path::PathBuf {
 }
 
 pub mod art;
-mod audio;
+pub mod audio;
 mod ballview;
 mod blobshadow;
 mod commands;
 mod debug;
+mod embu_stage;
 mod files;
 mod forcerun;
-mod gamepad;
+pub mod gamepad;
 mod grid;
 pub mod hud;
 mod keyconfig;
@@ -40,9 +41,7 @@ pub mod room;
 #[cfg(test)]
 mod room_tests;
 mod save;
-#[cfg(not(feature = "native"))]
-mod shell;
-#[cfg(not(feature = "native"))]
+pub mod shell;
 mod shot;
 pub mod t4front;
 mod t4net;
@@ -52,10 +51,6 @@ pub mod ttt;
 mod video;
 
 use kumite_net::{direct, online};
-/// The renderer: the engine's own for Cross-fight, else the pak's calls to it.
-#[cfg(feature = "native")]
-pub(crate) use kumite_render as gpu;
-#[cfg(not(feature = "native"))]
 pub(crate) use kumite_sdk::gpu;
 use kumite_settings::{controls, graphics, KeyCode};
 
@@ -313,6 +308,17 @@ impl Person {
 struct EmbuRun {
     scene: tekken::embu::EmbuScene,
     models: [HashMap<usize, SkinnedModel>; 2],
+    guests: Option<Box<dyn Guests>>,
+    tag_stage: Option<embu_stage::TagStage>,
+    /// Again from its start at its end (guests only).
+    looping: bool,
+}
+
+/// Another game's performers in the embu, for the pak that has them (Cross-fight's).
+pub trait Guests {
+    fn upload(&mut self, r: &Renderer);
+    fn step(&mut self, scene: &tekken::embu::EmbuScene);
+    fn draw(&self, r: &Renderer) -> Vec<&SkinnedModel>;
 }
 
 /// Tekken 4 as the main game: its fight (Steve and Paul by their own moves, [`kumite_game::tekken::t4`]) and their GPU models.
@@ -2577,7 +2583,7 @@ impl App {
         let down = |k| self.keys.contains(&k) || self.tapped.contains(&k);
         let controls = &self.records.controls;
         let kb = if local_t4 { controls.t4_keyboard_pads(split, down) } else { controls.keyboard_pads(split, down) };
-        let gp = self.gamepads.as_mut().map_or([None; gamepad::PORTS], |g| g.frame_pads(controls));
+        let gp = self.gamepads.as_mut().map_or([None; gamepad::PORTS], |g| g.frame_pads());
         std::array::from_fn(|i| {
             let k = kb.get(i).copied().unwrap_or_default();
             let mut pad = gp[i].map_or(k, |p| controls::merge(k, p));
@@ -5432,18 +5438,25 @@ impl App {
         let data = self.embu_data.clone().context("no attract.json embu")?;
         let r = self.renderer.take().context("no renderer")?;
         let result = (|| -> Result<()> {
-            let mut stage = self.stage_scene(&r, data.stage);
+            let mut stage = match self.embu.as_mut().and_then(|run| run.tag_stage.as_mut()) {
+                Some(tag) => tag.scene(&r, &self.assets.root)?,
+                None => self.stage_scene(&r, data.stage),
+            };
             stage.models.clear();
-            let scene = tekken::embu::EmbuScene::new(&self.assets, data.clone(), self.attract.variant)?;
-            // Each slot gets its own copy because both may show the same model.
-            let mut models: [HashMap<usize, SkinnedModel>; 2] = Default::default();
-            for slot in &mut models {
-                for (&m, ch) in &scene.characters {
-                    slot.insert(m, skinned_character(&r, ch, tekken::embu::record(m), false));
+            if let Some(guests) = self.embu.as_mut().and_then(|run| run.guests.as_mut()) {
+                guests.upload(&r);
+            } else {
+                let scene = tekken::embu::EmbuScene::new(&self.assets, data.clone(), self.attract.variant)?;
+                // Each slot gets its own copy because both may show the same model.
+                let mut models: [HashMap<usize, SkinnedModel>; 2] = Default::default();
+                for slot in &mut models {
+                    for (&m, ch) in &scene.characters {
+                        slot.insert(m, skinned_character(&r, ch, tekken::embu::record(m), false));
+                    }
                 }
+                log::info!("embu variant {}: {} characters", self.attract.variant, scene.characters.len());
+                self.embu = Some(EmbuRun { scene, models, guests: None, tag_stage: None, looping: false });
             }
-            log::info!("embu variant {}: {} characters", self.attract.variant, scene.characters.len());
-            self.embu = Some(EmbuRun { scene, models });
             if let Some(v) = self.vfx.as_mut() {
                 v.clear();
             } else {
@@ -5880,9 +5893,16 @@ impl App {
     fn step_embu(&mut self) {
         let Some(run) = self.embu.as_mut() else { return };
         run.scene.step();
+        if let Some(guests) = run.guests.as_mut() {
+            guests.step(&run.scene);
+        }
         let eye = run.scene.camera().0;
         let events = run.scene.events.clone();
         let models = run.scene.models;
+        let mut arena = run.tag_stage.as_mut().and_then(|t| t.effects.as_deref_mut()).map(|e| &mut e.arena);
+        if let Some(v) = arena.as_deref_mut() {
+            v.tick();
+        }
         for e in events {
             match e {
                 tekken::embu::EmbuEvent::Music(id) => {
@@ -5891,7 +5911,7 @@ impl App {
                     }
                 }
                 tekken::embu::EmbuEvent::GroundImpact(p) => {
-                    if let Some(v) = self.vfx.as_mut() {
+                    if let Some(v) = arena.as_deref_mut().or(self.vfx.as_mut()) {
                         v.ground_at(p);
                     }
                 }
@@ -5907,7 +5927,19 @@ impl App {
         if let Some(v) = self.vfx.as_mut() {
             v.tick();
         }
-        if run.scene.done {
+        if run.scene.done && run.looping {
+            // The mixer ignores a request for its current track.
+            // Stop it so the script starts the song on beat again.
+            if let Some(a) = self.audio.as_mut() {
+                a.music(None);
+            }
+            run.scene.rewind();
+            for v in arena.into_iter().chain(self.vfx.as_mut()) {
+                v.clear();
+            }
+        } else if run.scene.done && run.guests.is_some() {
+            self.quit_in = Some(0);
+        } else if run.scene.done {
             self.embu = None;
             self.scene = None;
             self.screen = Some(Screen::Title { frame: menu::WHITE_HOLD, difficulty: menu::difficulty() });
@@ -7303,7 +7335,10 @@ impl App {
             return true;
         }
         // START during the embu: the main menu (no sound), and the attract loop moves on a step
-        if self.embu.is_some() {
+        if let Some(run) = &self.embu {
+            if run.guests.is_some() {
+                return !matches!(key, Key::Start | Key::Back);
+            }
             if key == Key::Start {
                 self.embu = None;
                 self.scene = None;
@@ -8201,7 +8236,10 @@ impl App {
             }
             (Some(s), None) if self.embu.is_some() => {
                 let Some(run) = self.embu.as_ref() else { return };
-                let shown = (0..2).filter(|&k| run.scene.motion(k).is_some()).filter_map(|k| run.models[k].get(&run.scene.models[k])).collect();
+                let shown = match &run.guests {
+                    Some(guests) => guests.draw(r),
+                    None => (0..2).filter(|&k| run.scene.motion(k).is_some()).filter_map(|k| run.models[k].get(&run.scene.models[k])).collect(),
+                };
                 (s.sky.iter().collect(), s.statics.iter().collect(), shown)
             }
             (Some(s), Some(f)) => match &f.cutscene {
@@ -8276,8 +8314,20 @@ impl App {
         {
             // (Tekken Tag's dust: blended at its texture's alpha, as the arenas' soft particles)
             let (atlas, mut others): (Vec<_>, Vec<_>) = v.sprites().into_iter().partition(|s| s.sheet == 0);
-            effect_quads(&atlas, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
-            let arena_grid = v.atlas();
+            let arena_grid = if let Some(fx) = self.embu.as_ref().and_then(|run| run.tag_stage.as_ref()).and_then(|stage| stage.effects.as_deref()) {
+                if !atlas.is_empty() {
+                    let (mut half, mut add, mut alpha) = (Vec::new(), Vec::new(), Vec::new());
+                    effect_quads(&atlas, v.atlas(), &cam, &mut half, &mut add, &mut alpha);
+                    alpha.extend(half);
+                    sheets.push((fx.moves.clone(), alpha, add, Vec::new()));
+                }
+                let grid = fx.arena.atlas();
+                effect_quads(&fx.arena.sprites(), grid, &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                grid
+            } else {
+                effect_quads(&atlas, v.atlas(), &cam, &mut p_alpha, &mut p_add, &mut soft_alpha);
+                v.atlas()
+            };
             // (Tekken Tag's characters' own sheets, filtered as the PS2 does; Tekken 2's sparks' as the PS1's cells)
             let smooth = self.roster.ttt.is_some();
             others.sort_by_key(|s| s.sheet);
@@ -8552,10 +8602,7 @@ impl App {
                 let t4_root = &self.assets.root;
                 let t4front = self.t4front.as_ref().filter(|_| self.t4.as_ref().is_none_or(|r| r.fight.show_loser) && self.screen.is_none());
                 let t4pause = self.t4front.as_ref().filter(|f| f.pause.is_some() && self.t4.is_some());
-                #[cfg(not(feature = "native"))]
                 let points = r.size;
-                #[cfg(feature = "native")]
-                let points = r.size().map(|v| v as f32);
                 egui.run(points, |ctx| {
                     if let Some(f) = t4front {
                         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("t4_front")));

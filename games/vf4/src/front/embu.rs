@@ -12,14 +12,13 @@ pub struct Show {
     cast: Cast,
     models: Vec<Model>,
     bodies: Vec<Body>,
-    pub looping: bool,
 }
 
 impl Show {
-    pub fn load(scene: &EmbuScene, root: &Path, looping: bool) -> Result<Self> {
+    pub fn load(scene: &EmbuScene, root: &Path) -> Result<Self> {
         let cast = Cast::load(scene, root).with_context(|| format!("loading Virtua Fighter 4 Evolution from {}", root.display()))?;
         let models = cast.costumes().zip(CAST).map(|(p, code)| super::costume_model(&p.model).with_context(|| format!("loading VF4 performer {code}"))).collect::<Result<_>>()?;
-        Ok(Self { cast, models, bodies: Vec::new(), looping })
+        Ok(Self { cast, models, bodies: Vec::new() })
     }
     pub fn upload(&mut self, r: &Renderer) {
         self.bodies = self.cast.costumes().zip(&self.models).map(|(p, m)| body(r, m, &p.joints, true)).collect();

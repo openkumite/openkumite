@@ -33,7 +33,6 @@ pub struct Root {
 }
 
 enum Now {
-    Cross(Box<crate::crossover::Play>, Box<crate::gamedata::cross::Menu>),
     Data(Box<Data>),
     Game(Session),
 }
@@ -54,10 +53,7 @@ impl Root {
 
     /// The Game data screen first.
     pub fn data(root: PathBuf, args: Vec<String>) -> Self {
-        let mut d = Data::new(&root, None, None);
-        if args.iter().any(|a| a == "--cross-fight-menu") {
-            d.screen.open_cross(crate::crossover::menu(&root), &Status::default());
-        }
+        let d = Data::new(&root, None, None);
         Self { root, args, now: Now::Data(Box::new(d)) }
     }
 
@@ -79,28 +75,6 @@ impl Root {
                 self.now = Now::Data(Box::new(d));
                 if resume && let Now::Data(d) = &mut self.now {
                     d.resumed(event_loop);
-                }
-            }
-            Now::Cross(game, menu) if game.leaving() => {
-                let (window, renderer, message) = game.leave();
-                let mut d = Data::new(&self.root, window, renderer);
-                game.return_pads(&mut d.screen);
-                d.screen.open_cross(std::mem::take(menu.as_mut()), &Status::default());
-                d.message = message;
-                self.now = Now::Data(Box::new(d));
-            }
-            Now::Data(d) if d.cross.is_some() => {
-                let (Some(args), Some(window), Some(renderer)) = (d.cross.take(), d.window.clone(), d.renderer.take()) else { return };
-                match crate::crossover::Play::launch(self.root.clone(), args, window, renderer, &mut d.screen.gamepads) {
-                    Ok(game) => {
-                        #[cfg(target_arch = "wasm32")]
-                        d.host.leave();
-                        self.now = Now::Cross(Box::new(game), Box::new(d.screen.take_cross()));
-                    }
-                    Err(e) => {
-                        d.message = Some(format!("Cross-fight could not start. {e:#}"));
-                        d.resumed(event_loop);
-                    }
                 }
             }
             Now::Data(d) if d.pak.is_some() => {
@@ -147,7 +121,6 @@ impl Root {
 impl ApplicationHandler for Root {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
-            Now::Cross(game, _) => game.resumed(event_loop),
             Now::Game(app) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
@@ -155,7 +128,6 @@ impl ApplicationHandler for Root {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match &mut self.now {
-            Now::Cross(game, _) => game.window_event(event_loop, id, event),
             Now::Game(app) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, event),
         }
@@ -164,7 +136,6 @@ impl ApplicationHandler for Root {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
-            Now::Cross(game, _) => game.about_to_wait(event_loop),
             Now::Game(app) => app.about_to_wait(event_loop),
             Now::Data(d) => {
                 d.arrived();
@@ -210,7 +181,6 @@ struct Data {
     message: Option<String>,
     /// Start the game.
     play: bool,
-    cross: Option<Vec<String>>,
     /// Play this pak.
     pak: Option<crate::games::pak::File>,
     /// The window closed during a job: it is cancelled, the program ends when it has stopped.
@@ -249,7 +219,6 @@ impl Data {
             screen: Screen::new().with_gamepads(),
             message: None,
             play: false,
-            cross: None,
             pak: None,
             quit_after: false,
         }
@@ -386,7 +355,7 @@ impl Data {
                 }
             }
         });
-        if let Err(e) = screen.render(r, &mut frame, &commands) {
+        if let Err(e) = r.render_with(&crate::gamedata::camera(), &[], &[], &[], None, &[], Some(&mut frame)) {
             log::error!("render: {e:#}");
         }
         drop(frame);
@@ -420,11 +389,10 @@ impl Data {
                     Ok(path) => self.host.convert(part, path, None),
                     Err(e) => self.host.message = Some(e),
                 },
-                Some(Command::Cross) if !self.host.busy() => {
-                    let menu = crate::crossover::menu(&self.root);
-                    self.screen.open_cross(menu, &status);
-                }
-                Some(Command::PlayCross(args)) if !self.host.busy() => self.cross = Some(args),
+                Some(Command::Cross) if !self.host.busy() => match crate::games::pak::File::cross_fight(self.root.clone()) {
+                    Ok(pak) => self.pak = Some(pak),
+                    Err(e) => self.message = Some(format!("{e:#}")),
+                },
                 Some(Command::Play) if self.host.playable() && !self.host.busy() => self.play = true,
                 Some(Command::Quit) if !self.host.busy() => event_loop.exit(),
                 _ => {}

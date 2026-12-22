@@ -11,7 +11,10 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# Cross-fight draws the fighters, arenas and effects on the renderer itself
+default = ["game"]
+# the pak itself: without it, a part of another pak
+game = []
+# the examples draw on the renderer itself
 native = ["dep:kumite_render"]
 
 [dependencies]

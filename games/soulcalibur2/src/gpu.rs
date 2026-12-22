@@ -77,9 +77,9 @@ pub fn projection(s: &Scene, aspect: f32) -> Mat4 {
     glam::camera::rh::proj::directx::perspective(s.fov, aspect, s.clip[0], s.clip[1]) * glam::camera::rh::view::look_at_mat4(Vec3::from(s.eye), Vec3::from(s.target), Vec3::Y)
 }
 
-#[cfg(feature = "native")]
-impl Gpu for kumite_render::Renderer {
-    type Mesh = kumite_render::StaticMesh;
+// (in Cross-fight's pak)
+impl Gpu for kumite_sdk::gpu::Renderer {
+    type Mesh = kumite_sdk::gpu::StaticMesh;
     fn mesh(&self, (w, h, rgba, filter): Picture<'_>, surface: Surface, moves: bool, vertices: &[Vertex], indices: &[u32]) -> Self::Mesh {
         let texture = match filter {
             Filter::Sharp => self.texture(w, h, rgba),
@@ -89,10 +89,10 @@ impl Gpu for kumite_render::Renderer {
         let vertices = bytemuck::cast_slice(vertices);
         let mesh = if moves { self.dynamic_mesh(vertices, indices, texture) } else { self.static_mesh(vertices, indices, texture) };
         mesh.lit_surface(match surface {
-            Surface::Scenery => kumite_render::Surface::Scenery,
-            Surface::Actor => kumite_render::Surface::Actor,
-            Surface::Translucent => kumite_render::Surface::Translucent,
-            Surface::Additive => kumite_render::Surface::Additive,
+            Surface::Scenery => kumite_sdk::gpu::Surface::Scenery,
+            Surface::Actor => kumite_sdk::gpu::Surface::Actor,
+            Surface::Translucent => kumite_sdk::gpu::Surface::Translucent,
+            Surface::Additive => kumite_sdk::gpu::Surface::Additive,
         })
     }
     fn update(&self, mesh: &mut Self::Mesh, vertices: &[Vertex]) {

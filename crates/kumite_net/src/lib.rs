@@ -9,6 +9,8 @@
 pub mod direct;
 #[cfg(feature = "runtime")]
 pub mod driver;
+#[cfg(feature = "runtime")]
+pub mod duel;
 #[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 pub mod group;
 #[cfg(feature = "runtime")]

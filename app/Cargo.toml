@@ -15,27 +15,22 @@ default = ["netplay-webrtc"]
 netplay-webrtc = ["kumite_net/netplay-webrtc"]
 
 [dependencies]
-bloody_roar_pak = { workspace = true, features = ["native"] }
 ok_br1_converter = { workspace = true, features = ["logic"] }
 ok_br2_converter = { workspace = true, features = ["logic"] }
 ok_br3_converter = { workspace = true, features = ["logic"] }
+ok_crossfight_converter = { workspace = true, features = ["logic"] }
 ok_doa2_converter = { workspace = true, features = ["logic"] }
 ok_soulcalibur2_converter = { workspace = true, features = ["logic"] }
-doa2_pak = { workspace = true, features = ["native"] }
-soulcalibur2_pak = { workspace = true, features = ["native"] }
 kumite_catalog.workspace = true
 ok_tekken3_converter = { workspace = true, features = ["logic"] }
 ok_tekken4_converter = { workspace = true, features = ["logic"] }
 ok_tekken_tag_converter = { workspace = true, features = ["logic"] }
 ok_vf4_converter = { workspace = true, features = ["logic"] }
-tekken_pak = { workspace = true, features = ["native"] }
-vf4_pak = { workspace = true, features = ["native"] }
 kumite_fs.workspace = true
 kumite_pak.workspace = true
-kumite_sdk = { workspace = true, features = ["console"] }
+kumite_sdk = { workspace = true, features = ["console", "egui"] }
 kumite_settings = { workspace = true, features = ["engine"] }
 ok_tobal2_converter = { workspace = true, features = ["logic"] }
-tobal2_pak.workspace = true
 kumite_vm.workspace = true
 postcard.workspace = true
 kumite_net.workspace = true

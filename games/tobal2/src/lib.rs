@@ -273,6 +273,5 @@ impl Game for Tobal {
         }
     }
 }
-// (the engine also links this crate, for Cross-fight: only a pak exports the game)
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", feature = "game"))]
 kumite_sdk::game!(Tobal);

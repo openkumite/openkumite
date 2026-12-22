@@ -26,7 +26,7 @@ The logic is built from [games/doa2](../games/doa2/src/lib.rs).
 `openkumite doa2.pak --frames 600 --shot fight.png` plays CPU matches without a window. Add `--p1 kas00`, `--p2 aya00`,
 `--stage stage09,stage10`, `--seed S`, `--hash-log N`, `--pad1 SCRIPT`, `--video fight.mp4` or `--size WxH` (640x480
 unless given). With `--pads` it starts at the select screen instead. To compare the drawing with a frame captured from the
-PS2 executable, use `cargo run --release --example doa2_shot -- PACK/assets out.png --ee DUMP.jsonl:LINE`.
+PS2 executable, use `cargo run --release -p doa2_pak --features native --example doa2_shot -- PACK/assets out.png --ee DUMP.jsonl:LINE`.
 
 The comparison uses the original US executable SLUS-20071 and a locally converted US pack.
 For each CPU match, the test initializes a fight from the first captured state, feeds the recorded

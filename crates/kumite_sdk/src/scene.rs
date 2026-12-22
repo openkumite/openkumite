@@ -1,5 +1,7 @@
 //! A 3D picture: meshes in world space (metres, y up), a camera, light, and one shadow.
 use super::{call, Call};
+use glam::Vec3;
+use kumite_view::StageLight;
 use serde::{Deserialize, Serialize};
 
 #[repr(C)]
@@ -90,6 +92,18 @@ pub struct Shadow {
 }
 
 impl Scene {
+    /// Its air and lights, on a camera of the renderer.
+    pub fn light(&self, camera: &mut kumite_view::Camera) {
+        let v = Vec3::from_array;
+        camera.gamma = true;
+        camera.clip = Some((self.clip[0], self.clip[1]));
+        camera.background = self.background;
+        camera.fog = self.fog;
+        camera.surface_tick = self.tick;
+        camera.reflection = self.mirror;
+        let [key, a, b] = self.lights.map(|l| (v(l.color), v(l.toward)));
+        camera.light = Some(StageLight { ambient: v(self.ambient), key: key.0, toward: key.1, material: Vec3::ONE, fill: v(self.fill), pulse: None, more: Some([a, b]) });
+    }
     pub fn new(eye: [f32; 3], target: [f32; 3], fov: f32) -> Self {
         Self {
             eye,

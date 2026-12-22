@@ -10,6 +10,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
+[features]
+default = ["game"]
+# the pak itself: without it, a part of another pak
+game = []
+
 [dependencies]
 anyhow.workspace = true
 glam.workspace = true

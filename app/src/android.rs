@@ -81,7 +81,6 @@ struct Root {
 enum Now {
     Data(Box<Data>),
     Game(Session),
-    Cross(Box<crate::crossover::Play>, Box<crate::gamedata::cross::Menu>),
 }
 
 impl Root {
@@ -106,24 +105,6 @@ impl Root {
                 self.now = Now::Data(Box::new(d));
                 if resume && let Now::Data(d) = &mut self.now {
                     d.resumed(event_loop);
-                }
-            }
-            Now::Cross(game, menu) if game.leaving() && !game.suspended => {
-                let (window, renderer, message) = game.leave();
-                let mut d = Data::new(&self.files, window, renderer);
-                game.return_pads(&mut d.screen);
-                d.screen.open_cross(std::mem::take(menu.as_mut()), &d.jobs.status(CAN));
-                d.jobs.message = message;
-                self.now = Now::Data(Box::new(d));
-            }
-            Now::Data(d) if d.cross.is_some() && !d.suspended => {
-                let (Some(args), Some(window), Some(renderer)) = (d.cross.take(), d.window.clone(), d.renderer.take()) else { return };
-                match crate::crossover::Play::launch(self.files.join("assets"), args, window, renderer, &mut d.screen.gamepads) {
-                    Ok(play) => self.now = Now::Cross(Box::new(play), Box::new(d.screen.take_cross())),
-                    Err(e) => {
-                        d.set_message(format!("Cross-fight could not start. {e:#}"));
-                        d.resumed(event_loop);
-                    }
                 }
             }
             Now::Data(d) if d.pak.is_some() && !d.suspended => {
@@ -157,7 +138,6 @@ impl ApplicationHandler for Root {
         self.suspended = false;
         match &mut self.now {
             Now::Game(app) => app.resumed(event_loop),
-            Now::Cross(app, _) => app.resumed(event_loop),
             Now::Data(d) => d.resumed(event_loop),
         }
     }
@@ -166,10 +146,8 @@ impl ApplicationHandler for Root {
         self.suspended = true;
         match &mut self.now {
             Now::Game(app) => app.suspended(event_loop),
-            Now::Cross(app, _) => app.suspended(event_loop),
             Now::Data(d) => {
                 d.suspended = true;
-                d.screen.suspend_cross(true);
                 if let Some(pads) = &mut d.screen.gamepads {
                     pads.release_all();
                 }
@@ -183,7 +161,6 @@ impl ApplicationHandler for Root {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match &mut self.now {
             Now::Game(app) => app.window_event(event_loop, id, event),
-            Now::Cross(app, _) => app.window_event(event_loop, id, event),
             Now::Data(d) => d.window_event(event_loop, &self.android, &self.files, event),
         }
         self.switch(event_loop);
@@ -200,7 +177,6 @@ impl ApplicationHandler for Root {
         }
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
-            Now::Cross(app, _) => app.about_to_wait(event_loop),
             Now::Data(d) if d.suspended => event_loop.set_control_flow(ControlFlow::Wait),
             Now::Data(d) => {
                 event_loop.set_control_flow(ControlFlow::Poll);
@@ -232,7 +208,6 @@ struct Data {
     picking: Option<(Part, i32)>,
     /// Start the game (the data converted, or the player back to it).
     play: bool,
-    cross: Option<Vec<String>>,
     /// Play this pak.
     pak: Option<crate::games::pak::File>,
 }
@@ -258,7 +233,7 @@ const CAN: Abilities = Abilities { quit: false, folders: true, copy: false, drop
 impl Data {
     fn new(files: &Path, window: Option<Arc<Window>>, renderer: Option<Renderer>) -> Self {
         let egui = renderer.as_ref().map(|r| EguiLayer::new(r.device(), r.overlay_format(), window.as_deref()));
-        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, cross: None, pak: None }
+        Self { window, renderer, egui, suspended: false, jobs: Jobs::new(&files.join("assets")), screen: Screen::new(), picking: None, play: false, pak: None }
     }
 
     fn set_message(&mut self, m: String) {
@@ -266,7 +241,6 @@ impl Data {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        self.screen.suspend_cross(false);
         if let (Some(w), Some(r)) = (self.window.clone(), self.renderer.as_mut()) {
             if std::mem::take(&mut self.suspended) {
                 let size = w.inner_size();
@@ -392,7 +366,7 @@ impl Data {
         let screen = &mut self.screen;
         let mut commands = Vec::new();
         let mut frame = egui.run(self.window.as_deref(), r.size(), |ctx| commands = screen.frame(ctx, &status));
-        if let Err(e) = screen.render(r, &mut frame, &commands) {
+        if let Err(e) = r.render_with(&crate::gamedata::camera(), &[], &[], &[], None, &[], Some(&mut frame)) {
             log::error!("render: {e:#}");
         }
         drop(frame);
@@ -426,11 +400,10 @@ impl Data {
                     None
                 }
                 Some(Command::Cross) if !self.jobs.busy() => {
-                    self.screen.open_cross(crate::crossover::menu(&files.join("assets")), &status);
-                    None
-                }
-                Some(Command::PlayCross(args)) if !self.jobs.busy() => {
-                    self.cross = Some(args);
+                    match crate::games::pak::File::cross_fight(files.join("assets")) {
+                        Ok(pak) => self.pak = Some(pak),
+                        Err(e) => self.jobs.message = Some(format!("{e:#}")),
+                    }
                     None
                 }
                 Some(Command::Play) if self.jobs.state.playable() && !self.jobs.busy() => {

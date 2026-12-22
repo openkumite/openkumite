@@ -315,11 +315,11 @@ mod tests {
         assert!(cover.points[SIDE - 1].pos[1] < 4.02);
     }
     #[test]
-    #[ignore = "requires a converted VF4 pack and a GPU"]
+    #[ignore = "requires a converted VF4 pack"]
     fn castle_tracks_survive_skipped_draws() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?);
         let assets = root.join("packs/vf4/assets");
-        let renderer = Renderer::headless(320, 180)?;
+        let renderer = Renderer { size: [320., 180.] };
         let args = ["--training", "--stage", "CAS", "--player", "LIO", "--opponent", "AKI"].map(String::from);
         let mut scene = Scene::load(&renderer, &assets, &args)?;
         let mut bursts = 0;

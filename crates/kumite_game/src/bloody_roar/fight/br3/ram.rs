@@ -113,15 +113,13 @@ impl Ram {
     }
     /// The pages written since the last call (not those written through `bytes`): what a rollback save has to copy.
     pub fn take_touched(&mut self) -> Vec<usize> {
-        let mut pages = Vec::new();
-        for (k, w) in self.touched.iter_mut().enumerate() {
-            let mut bits = std::mem::take(w);
-            while bits != 0 {
-                pages.push(k * 64 + bits.trailing_zeros() as usize);
-                bits &= bits - 1;
-            }
-        }
+        let pages = self.touched().collect();
+        self.touched.fill(0);
         pages
+    }
+    /// The same pages, still counted as written.
+    pub fn touched(&self) -> impl Iterator<Item = usize> + '_ {
+        self.touched.iter().enumerate().filter(|(_, w)| **w != 0).flat_map(|(k, w)| (0..64).filter(move |b| w >> b & 1 != 0).map(move |b| k * 64 + b))
     }
 
     #[inline]

@@ -38,6 +38,5 @@ impl kumite_sdk::Game for Doa2 {
         }
     }
 }
-// (the engine also links this crate, for Cross-fight: only a pak exports the game)
-#[cfg(all(target_os = "wasi", not(feature = "native")))]
+#[cfg(all(target_os = "wasi", feature = "game"))]
 kumite_sdk::game!(Doa2);

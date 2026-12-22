@@ -547,6 +547,21 @@ pub enum Event {
     },
     /// The window lost the players' attention: nothing is held any more.
     Blurred,
+    /// One of several fingers, by its number. What it does as the pointer follows.
+    Finger {
+        id: u64,
+        at: [f32; 2],
+        touch: Touch,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+    /// Taken away by the system: it chose nothing.
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@ use super::*;
 use crate::shot;
 use kumite_sdk::Event;
 
-struct Tekken {
+pub struct Tekken {
     app: Option<Box<App>>,
     run: Run,
 }
@@ -42,6 +42,30 @@ impl log::Log for Log {
 /// The game cannot go on: why, for the player.
 fn told<T>(r: Result<T>) -> Option<T> {
     r.map_err(|e| kumite_sdk::exit(&format!("{e:#}"))).ok()
+}
+
+impl Tekken {
+    /// The embu with another game's performers, once (or `--loop`), on its own arena or a Tag Theater set (`--embu-stage`).
+    /// (the pak that asks has the files' source and the log ready)
+    pub fn show(args: &[String], guests: impl FnOnce(&tekken::embu::EmbuScene) -> Result<Box<dyn Guests>>) -> Self {
+        let show = || -> Result<Box<App>> {
+            let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+            let mut app = new_app(false, args)?;
+            save::set_read_only();
+            let tag_stage = embu_stage::TagStage::load(&app.assets.root, arg("--embu-stage").map_or("t3", |s| s))?;
+            let data = app.embu_data.clone().context("Tekken 3's EMBU is not here: convert Tekken 3 too")?;
+            let variant = arg("--variant").map(|s| s.parse()).transpose().context("--variant 0, 1 or 2")?.unwrap_or(0);
+            let scene = tekken::embu::EmbuScene::new(&app.assets, data, variant)?;
+            let guests = Some(guests(&scene)?);
+            app.embu = Some(EmbuRun { scene, models: Default::default(), guests, tag_stage, looping: args.iter().any(|a| a == "--loop") });
+            app.renderer = Some(Renderer { size: [1.; 2] });
+            app.egui = Some(Default::default());
+            app.start_embu()?;
+            app.start(false)?;
+            Ok(app)
+        };
+        Self { app: told(show()), run: Run::Play }
+    }
 }
 
 impl kumite_sdk::Game for Tekken {
@@ -116,8 +140,7 @@ impl kumite_sdk::Game for Tekken {
     }
 }
 
-// (the engine also links this crate, for Cross-fight: only a pak exports the game)
-#[cfg(target_os = "wasi")]
+#[cfg(all(target_os = "wasi", feature = "game"))]
 kumite_sdk::game!(Tekken);
 
 /// The game as its arguments ask.
@@ -447,7 +470,7 @@ fn new_app(t4: bool, args: &[String]) -> Result<Box<App>> {
         app.screen = Some(Screen::Online(Box::new(o)));
     }
     // `--mode NAME ...`: that mode straight away (debugging)
-    app.pending_launch = launch::from_args(&args, &app.roster)?;
+    app.pending_launch = launch::from_args(args, &app.roster)?;
     app.pending_replay = arg("--replay");
     if app.pending_launch.is_some() {
         app.screen = None;
@@ -699,7 +722,7 @@ impl App {
         self.touch_pad();
         let mut leave = false;
         // gamepad buttons drive the menus like the keyboard; so do scripted keys (--keys)
-        let pressed = self.gamepads.as_mut().map(|g| g.poll(&self.records.controls)).unwrap_or_default();
+        let pressed = self.gamepads.as_mut().map(|g| g.poll()).unwrap_or_default();
         // (Tekken Tag's select: a shoulder button is the fifth, costume 4's: 0x3CA428)
         let ttt_select = matches!(&self.screen, Some(Screen::Ttt(f)) if matches!(f.page, ttt::Page::Select(_)));
         let shoulder = |b: controls::PadButton| {
@@ -728,9 +751,8 @@ impl App {
         }
         self.frames += 1;
         while self.key_script.first().is_some_and(|(f, _, _)| *f <= self.frames) {
-            match self.key_script.remove(0) {
-                (_, p, Some(k)) => keys.push((p, k)),
-                (_, _, None) => {}
+            if let (_, p, Some(k)) = self.key_script.remove(0) {
+                keys.push((p, k));
             }
         }
         if self.quit_in == Some(0) {

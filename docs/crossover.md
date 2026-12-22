@@ -8,9 +8,45 @@ Open [Game data](../README.md#assets) in OpenKumite, or run `openkumite --game-d
 Convert your chosen games and arena into the same asset root. For example, a DOA2 fighter
 against a BR3 fighter on the DOA2 rig only needs the DOA2 and BR3 packs. Tekken 4 arenas load directly from the Tekken 4 pack.
 
+## One pak
+
+[ok_crossfight_converter](https://github.com/openkumite/ok_crossfight_converter) writes Cross-fight, its data and its
+logic, into one file from the discs of any two games or more:
+
+```sh
+okconv-crossfight --t4 "Tekken 4.iso" --br3 "Bloody Roar 3.cue" --doa2 "DOA2.iso" crossfight.pak
+openkumite crossfight.pak
+```
+
+Or add it in the launcher. It needs no other pak. The options below work with both: `openkumite crossfight.pak --ai 1,2`
+is `openkumite --mode crossover --ai 1,2`. The logic is built from [games/crossfight](../games/crossfight/src/lib.rs).
+
+## Tekken 3 EMBU with VF4 Evolution
+
+After installing Tekken 3 and Virtua Fighter 4 Evolution in Game data, run this desktop command.
+
+```sh
+openkumite --vf4-embu
+```
+
+The show plays once and exits. Add `--loop` for continuous playback. Press Start or Escape to leave early.
+
+Tekken 3 supplies the 22 choreography clips, camera, stage, music, effects and fade. The cast follows the cuts so all 16 VF4 fighters appear, even when a Tekken actor returns later. The fighters keep their VF4 builds, costumes, hair and cloth. The new proportions can change hand and foot contacts in paired shots.
+
+Use `--variant 0`, `1` or `2` to select the source Tekken 3 script. The VF4 roles are the same in all three.
+
+With a Tekken Tag Tournament pack installed, `--embu-stage ttt` and `--embu-stage ttt2` choose its two Theater sets, with their lighting, shadows, weather and background cast. They are at their best with `--look enhanced`.
+
+```sh
+openkumite --vf4-embu --embu-stage ttt2 --look enhanced --loop
+openkumite --vf4-embu --embu-stage ttt --look enhanced --export-video embu --out show.mp4 --size 3840x2160
+```
+
+Video export records one performance at 60 fps with its music. `--frames N` records only its beginning.
+
 ## Soulcalibur II
 
-Install the [US PS2 pack](soulcalibur2.md). The picker reads the 24 roster slots, available costumes and Weapon Master unlocks. It lists 41 arena records including variants. In a mixed fight the common guard, punch, kick and fourth buttons map to G, A, K and B. The adapter uses the discipline's attack windows, animated weapon volumes and paired throw poses. Astaroth and Berserker can grab crouching opponents with [low throws](soulcalibur2.md). Standing throws still miss a crouching fighter. The arena supplies the floor, walls, lighting and music. Cross-fight keeps its shared health rules and contains fighters at open SCII edges.
+Install the [US PS2 pack](soulcalibur2.md). The picker reads the 24 roster slots, and available costumes. It lists 41 arena records including variants. In a mixed fight the common guard, punch, kick and fourth buttons map to G, A, K and B. The adapter uses the discipline's attack windows, animated weapon volumes and paired throw poses. Astaroth and Berserker can grab crouching opponents with [low throws](soulcalibur2.md). Standing throws still miss a crouching fighter. The arena supplies the floor, walls, lighting and music. Cross-fight keeps its shared health rules and contains fighters at open SCII edges.
 
 Run these commands from the project root with `OPENKUMITE_ASSETS` set to the folder containing the packs. A party uses the exact roster slot and outfit identifiers from the picker.
 
@@ -185,7 +221,7 @@ the session. Close both windows to change the lineup.
 The engine exchanges inputs through GGRS and compares checksums periodically.
 A detected mismatch stops the session. There is no pre-match transfer of files.
 To check rollback locally, omit the three peer options and pass
-`--net-synctest 3`. A capture with `--report result.json` includes the network
+`--net-synctest 3`. A capture with `--report` logs the network
 frame, checksum, number of resimulated frames and status.
 
 ## PlayStation Bloody Roar
@@ -659,8 +695,7 @@ paths, atlases, character sheets and hit lighting. The HUD uses Tekken 3's
 life bars, draining trails, timer digits, round gems, name plates and round text. Move audio uses the existing converted sound data. VF4 motion voice events resolve through
 the fighter’s own voice bank or streamed line; T4 voice lines use the corrected 0x28-byte
 converter rows and native random attack/damage voice choices. Captures include both fighters’ voices. Paused controllers clear their sound events during paired actions, preventing repeated samples during VF4 throws. Foreign non-launching hits cannot
-activate T4’s counter-window float. Complete cross-game impact mapping remains follow-up work. Browser and Android have no crossover
-launcher in this milestone.
+activate T4’s counter-window float. Complete cross-game impact mapping remains follow-up work. Browser and Android open the same picker.
 
 Validated on macOS with Paul/Akira on Statue and Jin/Jacky on Aquarium. The owned-pack
 test exercises strikes and guards in both directions, neutral Tekken guard, a KO
@@ -762,7 +797,7 @@ Run the full picker through the live loader with all ten converted packs
 and a graphics device using the following command.
 
 ```
-OPENKUMITE_ASSETS=ROOT cargo test --release -p openkumite --lib crossover_roster_stature -- --ignored --nocapture
+OPENKUMITE_ASSETS=ROOT cargo test --release -p crossfight_pak --lib crossover_roster_stature -- --ignored --nocapture
 ```
 
 DOA2 needs no calibration. Its unit is the metre. Against the profile heights of the
@@ -798,16 +833,17 @@ regression checks both forearms throughout Goh's three throw commands.
 ```
 # Simulate, then save one rendered frame and match statistics.
 openkumite --assets ROOT --mode crossover --ai 1,2 \
-  --frames 600 --shot crossover.png --report crossover.json
+  --frames 600 --shot crossover.png --report
 
 # Render a 30-second, 60 FPS MP4 with captured audio.
 openkumite --assets ROOT --mode crossover --ai 1,2 \
-  --frames 1800 --video crossover.mp4 --size 1280x720 --report crossover.json
+  --frames 1800 --video crossover.mp4 --size 1280x720 --report
 ```
 
 `--round-time SECONDS` (1–600, default 60) and `--rounds WINS` (1–9, default 2)
 set match length. `--quit-after FRAMES` stops a windowed session after simulation
-frames; paused time does not count. `--mute` disables audio.
+frames; paused time does not count. `--mute` disables audio. `--report` logs the match statistics as one line, `crossover result: {...}`;
+in a window, `--report TICK` says when.
 
 Scripted pads override the AI for that seat. P1 accepts the existing Tekken
 `--p1` syntax. P2 accepts `--p2 'n*60,p,n*29,k,n*90'`: `l/r/u/d/g/p/k`, `+`
@@ -896,7 +932,7 @@ the 28 game pairings. The ramp test checks ankle displacement and the match
 checksum for those eight fighters.
 
 ```sh
-cargo test --release -p openkumite --lib -- all_games_throw_and_receive_in_both_seats all_guest_legs_follow_a_ramp --ignored --test-threads=1
+cargo test --release -p crossfight_pak --lib -- all_games_throw_and_receive_in_both_seats all_guest_legs_follow_a_ramp --ignored --test-threads=1
 ```
 
 After the entrances, READY advances both fighters' native preparation poses
@@ -952,8 +988,8 @@ CPU match outcomes rather than counting only requested commands.
    simulation state to [rollback](../crates/kumite_game/src/crossover/rollback.rs).
    A replay needs the pose being shown. A rollback needs enough state to reproduce subsequent
    inputs, including partial ticks, pending commands, RNG state and script memory.
-5. Register selection in the [picker](../app/src/games/crossover/selector.rs) and loading in
-   [the shared loader](../app/src/games/crossover/load.rs). Load meshes and sounds before
+5. Register selection in the [picker](../games/crossfight/src/selector.rs) and loading in
+   [the shared loader](../games/crossfight/src/load.rs). Load meshes and sounds before
    simulating. Add a representative fighter to the two integration matrices below.
 
 With all ten conversions and a GPU, set `OPENKUMITE_ASSETS` to the root above.
@@ -963,7 +999,7 @@ The mixed-match suite also reads `OK_CROSSOVER_ROOT`. Run these at the repositor
 export OK_CROSSOVER_ROOT="$OPENKUMITE_ASSETS"
 cargo test --release -p kumite_game --test mixed_match -- --ignored
 cargo test --release -p kumite_game --lib psx_guest_moves -- --ignored
-cargo test --release -p openkumite --lib crossover_picker -- --include-ignored
+cargo test --release -p crossfight_pak --lib crossover_picker -- --include-ignored
 cargo test --release -p openkumite --test br3_crossover -- --ignored --test-threads=1
 ```
 

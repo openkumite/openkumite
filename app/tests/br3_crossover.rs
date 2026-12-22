@@ -20,7 +20,6 @@ fn capture_pair(name: &str, player: &str, opponent: &str, args: &[&str], check: 
     let work = std::env::temp_dir().join(format!("openkumite_br3_cross_{}_{name}", std::process::id()));
     fs::create_dir_all(&work)?;
 
-    let report = work.join("result.json");
     let shot = work.join("frame.png");
     let output = Command::new(env!("CARGO_BIN_EXE_openkumite"))
         .env("OPENKUMITE_SAVE_DIR", &work)
@@ -31,14 +30,14 @@ fn capture_pair(name: &str, player: &str, opponent: &str, args: &[&str], check: 
         .arg("--shot")
         .arg(&shot)
         .arg("--report")
-        .arg(&report)
         .output()?;
-    ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let result = serde_json::from_slice(&fs::read(&report)?)?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    ensure!(output.status.success(), "{log}");
+    let result = log.lines().find_map(|l| l.split_once("crossover result: ")).ok_or_else(|| anyhow::anyhow!("no result in {log}"))?.1;
+    let result = serde_json::from_str(result)?;
     assert!(fs::metadata(&shot)?.len() > 0);
     check(&shot)?;
     fs::remove_file(shot)?;
-    fs::remove_file(report)?;
     fs::remove_dir_all(work)?;
     Ok(result)
 }

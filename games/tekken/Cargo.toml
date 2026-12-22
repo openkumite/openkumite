@@ -11,8 +11,9 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# Cross-fight draws the fighters, arenas and HUD on the renderer itself
-native = ["dep:kumite_render"]
+default = ["game"]
+# the pak itself: without it, a part of another pak
+game = []
 
 [dependencies]
 anyhow.workspace = true
@@ -25,7 +26,6 @@ kumite_catalog.workspace = true
 kumite_fs.workspace = true
 kumite_game.workspace = true
 kumite_net = { workspace = true, features = ["runtime"] }
-kumite_render = { workspace = true, optional = true }
 kumite_sdk = { workspace = true, features = ["egui"] }
 kumite_settings.workspace = true
 kumite_sim.workspace = true
@@ -37,6 +37,8 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 
 [dev-dependencies]
+kumite_net = { workspace = true, features = ["test-support"] }
+kumite_settings = { workspace = true, features = ["engine"] }
 kumite_packs.workspace = true
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
 postcard.workspace = true

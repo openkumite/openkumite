@@ -7,9 +7,6 @@ mod menu;
 mod play;
 mod save;
 
-#[cfg(feature = "native")]
-pub(crate) use kumite_render as gpu;
-#[cfg(not(feature = "native"))]
 pub(crate) use kumite_sdk::gpu;
 pub use play::Play;
 
@@ -19,13 +16,10 @@ macro_rules! note {
 pub(crate) use note;
 
 /// None: it could not start, and said so.
-#[cfg(not(feature = "native"))]
 pub struct Vf4(Option<Box<Play>>);
-#[cfg(not(feature = "native"))]
 fn told<T>(r: anyhow::Result<T>) -> Option<T> {
     r.map_err(|e| kumite_sdk::exit(&format!("Virtua Fighter 4 stopped. {e:#}"))).ok()
 }
-#[cfg(not(feature = "native"))]
 impl kumite_sdk::Game for Vf4 {
     fn new() -> Self {
         kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?), |path| kumite_sdk::file_size(path.to_str()?));
@@ -44,6 +38,5 @@ impl kumite_sdk::Game for Vf4 {
         }
     }
 }
-// (the engine also links this crate, for Cross-fight: only a pak exports the game)
-#[cfg(all(target_os = "wasi", not(feature = "native")))]
+#[cfg(all(target_os = "wasi", feature = "game"))]
 kumite_sdk::game!(Vf4);

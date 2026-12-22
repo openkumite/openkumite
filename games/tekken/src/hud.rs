@@ -15,15 +15,8 @@ pub mod tag;
 // Keep life bars clear of the virtual pad's Start and Select controls.
 // In a browser the pad can first appear mid-fight, after the first tap.
 pub fn touch_controls() -> bool {
-    #[cfg(feature = "native")]
-    return TOUCH.load(std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(feature = "native"))]
     kumite_sdk::preferences().touch
 }
-
-/// Whether the player plays by touch, told by the program this is linked into.
-#[cfg(feature = "native")]
-pub static TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn play_area(ctx: &egui::Context) -> egui::Rect {
     let mut rect = ctx.content_rect();

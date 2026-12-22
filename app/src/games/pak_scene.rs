@@ -1,7 +1,7 @@
 //! A pak's 3D picture (`kumite_sdk::scene`) on the renderer.
 use anyhow::Result;
 use glam::Vec3;
-use kumite_render::{Camera, Overlay, Particles, Renderer, Shadow, StageLight, StaticMesh, StaticVertex, Texture};
+use kumite_render::{Camera, Overlay, Particles, Renderer, Shadow, StaticMesh, StaticVertex, Texture};
 use kumite_sdk::scene::{Filter, Scene, Surface, Vertex};
 use std::{collections::HashMap, sync::Arc};
 
@@ -141,7 +141,7 @@ impl Space {
         };
         let v = Vec3::from_array;
         let mut camera = Camera::new(v(s.eye), v(s.target), s.fov);
-        lighting(&mut camera, s);
+        s.light(&mut camera);
         camera.hit_light = s.flash.map(|(color, at)| (color, v(at)));
         camera.hit_radius = s.flash_radius;
         camera.shadow = s.shadow.map(|d| Shadow { toward: v(d.toward), floor: d.floor, colour: Vec3::ZERO, alpha: Some(d.alpha), around: Some(d.around.map(v)) });
@@ -161,19 +161,6 @@ impl Space {
         r.render_with(&camera, &[], &meshes, &[], particles.as_ref(), &[], Some(overlay))?;
         Ok(())
     }
-}
-
-/// The scene's air and lights, for Cross-fight's own camera too.
-pub(super) fn lighting(camera: &mut Camera, s: &Scene) {
-    let v = Vec3::from_array;
-    camera.gamma = true;
-    camera.clip = Some((s.clip[0], s.clip[1]));
-    camera.background = s.background;
-    camera.fog = s.fog;
-    camera.surface_tick = s.tick;
-    camera.reflection = s.mirror;
-    let [key, a, b] = s.lights.map(|l| (v(l.color), v(l.toward)));
-    camera.light = Some(StageLight { ambient: v(s.ambient), key: key.0, toward: key.1, material: Vec3::ONE, fill: v(s.fill), pulse: None, more: Some([a, b]) });
 }
 
 #[cfg(test)]
