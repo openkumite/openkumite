@@ -58,9 +58,8 @@ SDL_GameControllerDB; the GUID of your pad is in the log (below).
 
 Where to put it:
 
-- **`gamecontrollerdb.txt` in the config folder**, beside `save.json`: `~/.config/openkumitebeast/` (Linux, macOS),
-  `%APPDATA%\openkumitebeast\` (Windows), `$XDG_CONFIG_HOME/openkumitebeast/` when set; `OKB_SAVE_DIR=<dir>` makes it
-  `<dir>/openkumitebeast/`. Read at start; blank lines and `#` comments are skipped; SDL's `crc:` field is left out (gilrs
+- **`gamecontrollerdb.txt` in OpenKumite's save folder** (macOS `~/Library/Application Support/OpenKumite/`), else the
+  one OpenKumiteBeast used: `~/.config/openkumitebeast/`, `%APPDATA%\openkumitebeast\` (Windows). Read at start; blank lines and `#` comments are skipped; SDL's `crc:` field is left out (gilrs
   does not know it). A line gilrs would not use is logged with its line number and why (`gamepads: …:3: "jump" is not
   one of SDL's button / axis names; line not used`); lines for another `platform:` are counted and left out. The
   file's lines count for the pads the bundled database does not know: gilrs puts its database over them (it is logged
@@ -77,7 +76,7 @@ Run from a terminal (`okbeast …`; the browser: the developer console). Each pa
 player and when it goes away:
 
 ```
-gamepads: 1 mapping(s) for Mac OS X from /Users/me/.config/openkumitebeast/gamecontrollerdb.txt (0 for other systems left out)
+gamepads: 1 mapping(s) for Mac OS X from /Users/me/Library/Application Support/OpenKumite/gamecontrollerdb.txt (0 for other systems left out)
 gamepad 0 "DualSense Wireless Controller" connected (GUID 050000004c050000e60c000000010000): mapping "PS5 Controller" from the SDL database
 gamepad 1 "USB Gamepad" connected (GUID 03000000790000000600000000000000): no mapping, the default layout (buttons in HID order)
 gamepad 0 "DualSense Wireless Controller" is player 1

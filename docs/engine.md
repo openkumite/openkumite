@@ -17,8 +17,8 @@ A new device backend belongs in the relevant service below.
 | File overrides, installed browser URLs or streaming | [kumite_fs](../crates/kumite_fs/src/lib.rs) and [asset decoders](../crates/kumite_assets/src) | Required resources and when to request them |
 | Controller devices and physical seats | [Input](../app/src/input) | Binding a button to a move |
 | Network sockets and WebRTC startup | [Transport](../crates/kumite_net/src/transport.rs) | Which mode to offer |
-| Prediction, snapshots and rollback scheduling | [Rollback driver](../crates/kumite_net/src/driver.rs) | [Save, restore, checksum and deterministic step](../app/src/netplay.rs) |
-| Lockstep acknowledgements, delays and desync detection | [Lockstep driver](../crates/kumite_net/src/lockstep) | [Session negotiation and state adapter](../app/src/netplay/console) |
+| Prediction, snapshots and rollback scheduling | [Rollback driver](../crates/kumite_net/src/driver.rs) | Save, restore, checksum and deterministic step (`kumite_sdk::versus`) |
+| Lockstep acknowledgements, delays and desync detection | [Lockstep driver](../crates/kumite_net/src/lockstep) | [Session negotiation and state adapter](../games/bloody_roar/src/net) |
 
 ## Rendering and sound
 

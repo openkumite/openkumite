@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 mod quads;
 mod sprites;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;
 mod timeline;
 mod trig;

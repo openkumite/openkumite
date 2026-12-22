@@ -249,67 +249,32 @@ pub fn quick_check(manifest: Option<&[u8]>, size: &dyn Fn(&str) -> Option<u64>) 
 }
 
 /// `quick_check` of the folder `root` on disk (desktop, Android).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn check_dir(root: &std::path::Path) -> Verdict {
     let manifest = match read_json(&root.join("manifest.json")) {
         Ok(m) => m,
         Err(e) => return Verdict::Broken(e),
     };
-    let size = |p: &str| std::fs::metadata(root.join(p)).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let size = |p: &str| kumite_fs::size(&root.join(p));
     quick_check(manifest.as_deref(), &size)
 }
 
 /// A manifest's bytes, at most `MAX_JSON` of them (None: no such file).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_json(p: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
-    if !p.is_file() {
-        return Ok(None);
-    }
+    let Some(size) = kumite_fs::size(p) else { return Ok(None) };
     let name = p.file_name().unwrap_or_default().to_string_lossy();
-    crate::console::platform::storage::read_capped(p, MAX_JSON).map(Some).map_err(|e| format!("{name}: {e}"))
-}
-
-/// `quick_check` of the browser's install folder `dir` in OPFS (the manifest, then the size of every file the check
-/// asks about); Err when the browser cannot store files at all.
-#[cfg(target_arch = "wasm32")]
-pub async fn check_opfs(dir: Option<&str>) -> Result<Verdict, String> {
-    use crate::console::platform::game_data::web;
-    let root = web::root().await?;
-    let Some(dir) = dir else { return Ok(Verdict::Missing) };
-    let Ok(d) = web::subdir(&root, dir, false).await else { return Ok(Verdict::Missing) };
-    let read = |p: &'static str| {
-        let d = d.clone();
-        async move {
-            let f = web::get(&d, p).await.ok()?;
-            if f.size() > (16 << 20) as f64 {
-                return None;
-            }
-            web::read_blob(&f).await.ok()
-        }
-    };
-    let m = read("manifest.json").await;
-    let mut paths = required();
-    if let Some(Ok(rec)) = m.as_deref().and_then(Record::parse) {
-        paths.extend(rec.files.into_iter().map(|f| f.path));
+    if size > MAX_JSON as u64 {
+        return Err(format!("{name}: larger than {MAX_JSON} bytes"));
     }
-    let mut sizes = std::collections::HashMap::new();
-    for p in paths {
-        if !sizes.contains_key(&p)
-            && let Ok(f) = web::get(&d, &p).await
-        {
-            sizes.insert(p, f.size() as u64);
-        }
-    }
-    Ok(quick_check(m.as_deref(), &|p| sizes.get(p).copied()))
+    kumite_fs::read(p).map(Some).map_err(|e| format!("{name}: {e}"))
 }
 
 /// The imported game's install (engine addition): the optional second disc's data, in the folder `BR1_DIR` of the data
-/// folder (desktop, Android; the browser keeps it in its own OPFS folder, `platform::game_data::web`). Its
+/// folder. Its
 /// `manifest.json` (from ok_br1_converter's `runtime::Converter`, through the setup's `imports::br1`) names the game
 /// (`BR1_GAME`), its `format`, `source`, `xa`, `cdda` and every file with size and CRC-32; it is its own record. The
 /// main game's record and `quick_check` never look at it: without it, or with it broken, the game is the plain main
 /// game.
-pub use crate::console::platform::game_data::BR1_DIR;
+pub const BR1_DIR: &str = "br1";
 pub const BR1_GAME: &str = "Bloody Roar (USA) SCUS-94199";
 /// The formats of an imported install this build reads (2 adds `engine/tables.okt` and `content_id`; 3 the clips'
 /// ranges and no program file: the engine reads only the tables; 4 the game's text and the default buttons).
@@ -447,19 +412,14 @@ pub async fn install_id(assets: &crate::console::assets::Assets) -> Result<u32, 
 }
 
 /// The content id of the imported game's install beside `assets` (`Assets::br1`) when it is usable (`check_dir_br1`);
-/// None without one (the browser: the one its start found, `Assets::set_br1_opfs`; none for data over HTTP).
+/// None without one.
 pub fn br1_install_id(assets: &crate::console::assets::Assets) -> Option<u32> {
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let dir = assets.br1()?.root().to_path_buf();
         if !check_dir_br1(&dir).usable() {
             return None;
         }
         br1_content_id(&kumite_fs::read(&dir.join("manifest.json")).ok()?)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        assets.br1_opfs_id()
     }
 }
 
@@ -469,55 +429,13 @@ pub fn is_br1_manifest(json: &[u8]) -> bool {
 }
 
 /// `quick_check_br1` of the folder `br1` on disk (`<data folder>/br1`; desktop, Android).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn check_dir_br1(br1: &std::path::Path) -> Br1Verdict {
     let manifest = match read_json(&br1.join("manifest.json")) {
         Ok(m) => m,
         Err(e) => return Br1Verdict::Broken(e),
     };
-    let size = |p: &str| std::fs::metadata(br1.join(p)).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let size = |p: &str| kumite_fs::size(&br1.join(p));
     quick_check_br1(manifest.as_deref(), &size)
-}
-
-/// `quick_check_br1` of the browser's imported-game folder `dir` in OPFS (None: none installed).
-#[cfg(target_arch = "wasm32")]
-pub async fn check_opfs_br1(dir: Option<&str>) -> Br1Verdict {
-    use crate::console::platform::game_data::web;
-    let Some(dir) = dir else { return Br1Verdict::Absent };
-    let Ok(root) = web::root().await else { return Br1Verdict::Absent };
-    let Ok(d) = web::subdir(&root, dir, false).await else { return Br1Verdict::Broken("its folder is gone".into()) };
-    let m = match web::get(&d, "manifest.json").await {
-        Ok(f) if f.size() <= MAX_JSON as f64 => web::read_blob(&f).await.ok(),
-        _ => None,
-    };
-    let mut paths = required_br1();
-    if let Some(Ok(rec)) = m.as_deref().and_then(Record::parse) {
-        paths.extend(rec.files.into_iter().map(|f| f.path));
-    }
-    let mut sizes = std::collections::HashMap::new();
-    for p in paths {
-        if !sizes.contains_key(&p)
-            && let Ok(f) = web::get(&d, &p).await
-        {
-            sizes.insert(p, f.size() as u64);
-        }
-    }
-    quick_check_br1(m.as_deref(), &|p| sizes.get(p).copied())
-}
-
-/// The browser's install of the imported game (engine addition, the import S9): its OPFS folder (`web::BR1`) and content id,
-/// when its quick check finds it usable (`Assets::set_br1_opfs` gives them to the game data's `Assets`).
-#[cfg(target_arch = "wasm32")]
-pub async fn opfs_br1_install() -> Option<(String, u32)> {
-    let dir = crate::console::platform::game_data::web::BR1.pointer()?;
-    let v = check_opfs_br1(Some(&dir)).await;
-    if !v.usable() {
-        log::info!("game data {dir}: the imported game {v:?}");
-        return None;
-    }
-    let id = br1_content_id(&crate::console::platform::game_data::web::read(&dir, "manifest.json").await.ok()?)?;
-    log::info!("game data {dir}: the imported game {v:?}, content id {id:08x}");
-    Some((dir, id))
 }
 
 #[cfg(test)]
@@ -650,7 +568,6 @@ mod tests {
         let rec = |id: &str| Record::parse(m(id).as_bytes()).unwrap().unwrap();
         assert_eq!(rec(r#","content_id":1500574340"#).content_id, Some(1_500_574_340));
         assert_eq!(rec("").content_id, None);
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let d = std::env::temp_dir().join(format!("okb_manifest_id_{}", std::process::id()));
             std::fs::create_dir_all(&d).unwrap();
@@ -696,7 +613,6 @@ mod tests {
         assert_eq!(check(Some(m), &files), Verdict::Ok);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn an_oversized_manifest_is_broken() {
         let d = std::env::temp_dir().join(format!("okb_manifest_big_{}", std::process::id()));
@@ -717,7 +633,6 @@ mod tests {
 
     /// The converted data beside the repo (`../okb_export`, `OKB_EXPORT`; skipped without it) passes, and its
     /// imported game's install too.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_export_passes() {
         let root = crate::console::base::env::var("EXPORT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../okb_export").into());

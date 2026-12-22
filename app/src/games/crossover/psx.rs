@@ -1,7 +1,7 @@
 //! Converted PlayStation skins drawn by the common skinned renderer.
 use super::{load::assets, norm, Context, Path, Renderer, Result, SkinVertex, SkinnedModel, Title};
-use crate::games::bloody_roar::present::br1_fighter::{self, Chains, Rig};
 use anyhow::{anyhow, ensure};
+use bloody_roar_pak::present::br1_fighter::{self, Chains, Rig};
 use glam::Mat4;
 use kumite_game::{
     bloody_roar::{
@@ -96,19 +96,9 @@ impl Body {
             manifest[list].as_array().into_iter().flatten().find(|f| ["name", "code"].iter().any(|&k| f[k].as_str().is_some_and(|s| norm(s) == norm(who)))).context("unknown PlayStation fighter")?;
         let code = f["code"].as_str().context("missing PlayStation fighter code")?;
         ensure!(slot > 0 && f["costumes"].get(usize::from(slot - 1)).is_some(), "unknown costume {slot} for {code}");
-        let mounted = |path: std::path::PathBuf| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                Assets::new(format!("{}/", path.display()))
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                Assets::new(path)
-            }
-        };
-        let br1 = (game == Title::Br1).then(|| mounted(dir));
+        let br1 = (game == Title::Br1).then(|| Assets::new(dir));
         let partner = if code == "ALI" { "YUG" } else { "ALI" };
-        let base = mounted(assets(root, Title::Br2));
+        let base = Assets::new(assets(root, Title::Br2));
         let mut load = std::pin::pin!(fight_data::load_match_with(&base, br1.as_ref(), [code, partner], [slot - 1, 1], "ST0", false, version::SIM_VERSION));
         // Cross-fight uses the mounted pack reader. It must never block the browser event loop on a pending future.
         let std::task::Poll::Ready(data) = std::future::Future::poll(load.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())) else { anyhow::bail!("match data is not mounted") };

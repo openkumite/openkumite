@@ -1,5 +1,6 @@
-| `SHOTDIR=dir` | the ignored `app/replay_menu.rs` `team_arcade_list_shot` (TEAM ARCADE A4): the replay list with TEAM ARCADE entries drawn headless to `replay_list_team_arcade.png` | the working directory |
 # Debug hooks: environment variables, URL parameters and keys
+
+> The game now runs as a game pak on the OpenKumite engine: an `OKB_*` switch is given after the pak's name (`openkumite br2.pak OKB_SEED=7`). File, window and capture switches of the original program are the engine's own options now.
 
 Every switch the code reads, grepped from `src/` (2026-11-02, restructure stage 1; paths and module paths as of stage 4;
 updated 2026-11-07 for the team battle up to simulation v25 and the test-only variables). All are engine

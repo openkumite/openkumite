@@ -91,11 +91,7 @@ pub async fn load(assets: &Assets) -> Result<FrontData, String> {
     let logo = |b: Vec<u8>| crate::bloody_roar::formats::container::read(&b).into_iter().next().flatten();
     let scea = logo(assets.load(&cmn("SCEA.DAT")).await.unwrap_or_default());
     let hudson = logo(assets.load(&cmn("HUD.DAT")).await.unwrap_or_default());
-    // the imported select art (engine addition, the import S9); the browser's only from the install its start
-    // found usable (data over HTTP has none: `manifest::br1_install_id`)
-    #[cfg(target_arch = "wasm32")]
-    let br1_dir = assets.br1().filter(|_| assets.br1_opfs_id().is_some());
-    #[cfg(not(target_arch = "wasm32"))]
+    // the imported select art (engine addition, the import S9)
     let br1_dir = assets.br1();
     let br1 = crate::bloody_roar::assets::br1_art::load(br1_dir.as_ref()).await;
     // its text (its names on the select), when it has tables (none: no install of the imported game)

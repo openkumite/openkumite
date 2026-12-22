@@ -1,6 +1,6 @@
 //! Device policy lives here. File players and generated PCM use the same native sink.
 //! A pull source renders small, fixed blocks without allocating or locking per sample.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native {
     use rodio::{ChannelCount, SampleRate, Source};
 
@@ -92,13 +92,13 @@ mod native {
         assert_eq!(source.next(), Some(2.0));
     }
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use native::*;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub type Stream = cpal::Stream;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn play(mut fill: impl FnMut(&mut [f32], usize, u32) + Send + 'static) -> Option<Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host().default_output_device()?;

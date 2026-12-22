@@ -13,7 +13,7 @@ pub mod driver;
 pub mod group;
 #[cfg(feature = "runtime")]
 pub mod link;
-#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
+#[cfg(feature = "runtime")]
 pub mod lockstep;
 #[cfg(feature = "runtime")]
 pub mod online;

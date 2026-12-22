@@ -50,7 +50,7 @@ impl kumite_sdk::Game for Tekken {
             log::set_max_level(log::LevelFilter::Info);
         }
         kumite_sdk::log_panics();
-        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?));
+        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?), |path| kumite_sdk::file_size(path.to_str()?));
         let args = kumite_sdk::args();
         let t4 = kumite_sdk::id() == "t4";
         match told(start(t4, &args)) {

@@ -288,9 +288,9 @@ async fn load_arena(root: &Assets, files: &crate::bloody_roar::assets::extras::F
 
 /// The costumes of a direct fight: [0, 1], debug OKB_COSTUME=a,b (0..3; a replay records them).
 pub fn direct_costume() -> [u8; 2] {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     return crate::bloody_roar::base::env::var("COSTUME").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]))).unwrap_or([0, 1]);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     return [0, 1];
 }
 

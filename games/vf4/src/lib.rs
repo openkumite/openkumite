@@ -28,7 +28,7 @@ fn told<T>(r: anyhow::Result<T>) -> Option<T> {
 #[cfg(not(feature = "native"))]
 impl kumite_sdk::Game for Vf4 {
     fn new() -> Self {
-        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?));
+        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?), |path| kumite_sdk::file_size(path.to_str()?));
         // the PS2's picture: its textures filtered (the GS's bilinear); smooth silhouettes where the screen is large
         gpu::Renderer { size: [1.; 2] }.look(true, 4);
         Self(told(Play::new(std::path::Path::new("assets"), &kumite_sdk::args())).map(Box::new))

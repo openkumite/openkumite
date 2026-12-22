@@ -756,11 +756,11 @@ coordination in [`crossover`](crates/kumite_game/src/crossover.rs). A fighter's 
 its rules. [Engine services](docs/engine.md) own GPU and audio devices, controller access, asset
 reads and network transports. Bloody Roar uses the same game library as the other families.
 Its original [license](crates/kumite_game/src/bloody_roar/LICENSE) and existing `beast` save directory
-are preserved. The [console tools](app/examples/bloody_roar) run as examples. With `BR3_EXPORT`
+are preserved. The [console tools](games/bloody_roar/examples) run as examples. With `BR3_EXPORT`
 set to the converted BR3 pack, run the arcade demo from the workspace root.
 
 ```sh
-cargo run --release -p openkumite --example br3demo -- "$BR3_EXPORT" crates/kumite_game/tests/bloody_roar/br3/arcade_yugo.demo
+cargo run --release -p bloody_roar_pak --example br3demo -- "$BR3_EXPORT" crates/kumite_game/tests/bloody_roar/br3/arcade_yugo.demo
 ```
 
 Run one suite while editing. The [VF4](docs/vf4_completion.md) and [DOA2 and BR3](docs/doa2-br3-ps2.md)

@@ -11,18 +11,19 @@ publish.workspace = true
 doctest = false
 
 [features]
-default = ["br3-converter", "netplay-webrtc"]
-converter = ["dep:ok_br2_converter", "dep:ok_br1_converter", "dep:ok_q3_converter"]
-br3-converter = ["converter", "dep:ok_br3_converter"]
+default = ["netplay-webrtc"]
 netplay-webrtc = ["kumite_net/netplay-webrtc"]
 
 [dependencies]
+bloody_roar_pak = { workspace = true, features = ["native"] }
+ok_br1_converter = { workspace = true, features = ["logic"] }
+ok_br2_converter = { workspace = true, features = ["logic"] }
+ok_br3_converter = { workspace = true, features = ["logic"] }
 ok_doa2_converter = { workspace = true, features = ["logic"] }
 ok_soulcalibur2_converter = { workspace = true, features = ["logic"] }
 doa2_pak = { workspace = true, features = ["native"] }
 soulcalibur2_pak = { workspace = true, features = ["native"] }
 kumite_catalog.workspace = true
-kumite_br_packs.workspace = true
 ok_tekken3_converter = { workspace = true, features = ["logic"] }
 ok_tekken4_converter = { workspace = true, features = ["logic"] }
 ok_tekken_tag_converter = { workspace = true, features = ["logic"] }
@@ -66,10 +67,7 @@ getrandom = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs = "0.11"
-ok_br2_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br2_converter.git", tag = "v0.1.1", default-features = false, features = ["chd", "threads"], optional = true }
-ok_br1_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_br1_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
-ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
-ok_br3_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br3_converter.git", tag = "v0.1.1", default-features = false, features = ["runtime", "threads"], optional = true }
+kumite_br_packs.workspace = true
 env_logger.workspace = true
 egui-winit = "0.38"
 # replays to video (video.rs): AV1 (rav1e), Opus (pure Rust), MP4 (muxide). rav1e's assembly on ARM only: x86's
@@ -110,10 +108,6 @@ android_logger = "0.15"
 jni = "0.22"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ok_br2_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br2_converter.git", tag = "v0.1.1", default-features = false, features = ["chd"], optional = true }
-ok_br1_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_br1_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
-ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"], optional = true }
-ok_br3_converter = { version = "0.1.1", git = "https://github.com/openkumite/ok_br3_converter.git", tag = "v0.1.1", default-features = false, features = ["runtime"], optional = true }
 getrandom = { version = "0.2", features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -149,47 +143,3 @@ cargo-husky = { version = "1.5.0", default-features = false, features = ["user-h
 [build-dependencies]
 # the Windows .exe's icon (build.rs, openkumite.rc): only for a Windows target
 embed-resource = "3"
-
-[[example]]
-name = "br1test"
-path = "examples/bloody_roar/br1test.rs"
-
-[[example]]
-name = "br3demo"
-path = "examples/bloody_roar/br3demo.rs"
-
-[[example]]
-name = "br3vm"
-path = "examples/bloody_roar/br3vm.rs"
-
-[[example]]
-name = "cliptest"
-path = "examples/bloody_roar/cliptest.rs"
-
-[[example]]
-name = "fetest"
-path = "examples/bloody_roar/fetest.rs"
-
-[[example]]
-name = "fxvmtest"
-path = "examples/bloody_roar/fxvmtest.rs"
-
-[[example]]
-name = "mdectest"
-path = "examples/bloody_roar/mdectest.rs"
-
-[[example]]
-name = "nettest"
-path = "examples/bloody_roar/nettest.rs"
-
-[[example]]
-name = "replay"
-path = "examples/bloody_roar/replay.rs"
-
-[[example]]
-name = "sim"
-path = "examples/bloody_roar/sim.rs"
-
-[[example]]
-name = "sndtest"
-path = "examples/bloody_roar/sndtest.rs"

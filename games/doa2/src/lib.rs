@@ -21,7 +21,7 @@ fn told<T>(r: anyhow::Result<T>) -> Option<T> {
 #[cfg(not(feature = "native"))]
 impl kumite_sdk::Game for Doa2 {
     fn new() -> Self {
-        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?));
+        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?), |path| kumite_sdk::file_size(path.to_str()?));
         // the PS2's picture: its textures filtered as the GS's TEX1 has them for the 3D (MMAG 1 bilinear;
         // measurement M12's stage 38 frame: all but the HUD's 44 vertices)
         gpu::Renderer { size: [1.; 2] }.look(true, 1);

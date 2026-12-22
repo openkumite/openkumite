@@ -20,7 +20,7 @@ audio, input, loading, platform) is ordinary modern code.
 - **Comments describe behaviour.** Comments say what the code does, the data it reads and the invariants it keeps;
   the checks that pin the behaviour down are the unit tests, the replay fixtures and the screenshot baseline
   ([`CONTRIBUTING.md`](CONTRIBUTING.md)).
-- **Assets** come from the converted export (the game data folder beside the save, `platform/game_data.rs`, checked
+- **Assets** come from the converted export (the pak's `assets/`, read through `kumite_fs`, checked
   at start by `assets/manifest.rs`; or `--assets DIR`, e.g. `../okb_export`, made by the converter `ok_br2_converter`:
   the setup screen, or its CLI `okconv-br2 convert IMAGE OUT`): glTF models, PNG / TIM textures, CD-XA music (`.xa`;
   older exports MP3), and the game's own files in `engine/` (`*.ANI`, `*.ACT`, `CMN.ACT`; the game's static tables in
@@ -99,7 +99,7 @@ Each top folder, its purpose and its key files. Every file's own `//!` header sa
 | Folder | Layer | Purpose | Key files |
 |---|---|---|---|
 | `base/` | L0 | what every layer may use | `portable.rs` (the logic's bit-exact f64 math), `libc_rand.rs` (the PS1 libc `rand`), `hash.rs` (FNV-1a, CRC-32), `serde_util.rs`, `decode_limit.rs` (bounded decoding of untrusted bytes), `trace.rs` (the logic's debug-trace mute; `flag`, the debug-trace switches read once), `build.rs` (the build stamp) |
-| `platform/` | L0 | services of the machine | `clock.rs` (`now`, `perf_now`, `clock_seed`), `storage.rs` (save / prefs / replay files, localStorage), `game_data.rs` (the game data folder, the install's swap and recovery; the optional installs' folders `Dirs::sub` (`br1`, `q3`) carried over a new install (`CARRIED`), the browser's slots `web::BR2` / `web::BR1` / `web::Q3`), `support.rs` (logger, crash and support reports, `HELP`), `android.rs` (the activity, app storage, forwarded input) |
+| `platform/` | L0 | services of the machine | `clock.rs` (`now`, `perf_now`, `clock_seed`; the game pak gives it the engine's clock and seed); saves, files, windows and devices are the engine's (`kumite_sdk`) |
 | `formats/` | L1 | readers of the game's and the export's files | `container.rs` (`*.DAT` + LZ), `act_ani.rs`, `br1_anm.rs` (the imported game's fighter file), `vram.rs` (TIM, the effects' VRAM; where the imported game's effect pages go: `BR1_PAGES`, `BR1_CLUT_FROM` / `BR1_CLUT_TO`), `gltf_model.rs`, `gltf_pose.rs`, `movie.rs` (BS / MDEC), `pss.rs` (the PS2 game's `.PSS` movies: program stream, PCM sound) and `mpeg2.rs` (their MPEG-2 video), `vab.rs` (sound banks), `music.rs` (`Music`, MP3), `xa.rs` (CD-XA ADPCM), `pcm.rs` (the imported game's CD-DA track, BR2PCM v1), `q3_map.rs` (a Quake III map from ok_q3_converter and its sky shader: the extra stages Q3DM17, Q3DM6), `tables.rs` (the converted static tables `engine/tables.okt`, by name: the main game data's format 3, the imported game's disc data's 4) |
 | `assets/` | L1 | access to the export, shared tables | `source.rs` (`Assets`: disk or HTTP), `manifest.rs` (the install record, `Verdict`, the quick check, the required set; the imported game's install's `Br1Verdict` and `quick_check_br1`), `roster.rs` (character codes and names; the select's imported cells), `text.rs` (the games' text by key from their converted text tables, `text::get`; placeholders without them), `br1_art.rs` (the imported game's select portraits as the front end's pictures), `extras.rs` (the extra stages' local files, Q3DM17 and Q3DM6: the Quake III install's `Q3Verdict` and quick check, `source` (the install or the older `extras/`), `present`) |
 | `output/` | L1 | what logic and presentation hand the renderer and the mixer | `prim.rs` (512×480 HUD-space quads), `font.rs` (the text renderer), `layout.rs` (window layout, 4:3 / WIDE), `sprite.rs`, `psx_quad.rs`, `gte.rs` (the effects' projection), `backdrop.rs`, `sound.rs` (`Cmd`, `Queue`), `tiny_font.rs` (the engine's bitmap font of the setup screen) |
@@ -111,7 +111,7 @@ Each top folder, its purpose and its key files. Every file's own `//!` header sa
 | `audio/` | L3 | sound output | `mod.rs` (`Audio`: banks, cpal, `apply`), `mixer.rs` (the SPU stand-in) |
 | `net/` | L3 | netplay ([`docs/netplay.md`](reference/netplay.md)) | `mod.rs` (`Netplay`: lockstep), `proto.rs` (packets, `PROTO`), `handshake.rs`, `connect.rs`, `link.rs`, `udp.rs`, `webrtc.rs` |
 | `present/` | L4 | the state on screen | `fight_scene/` (`mod.rs`: `Game`, the team battle's `TeamGame`, `FightView`; `scene.rs` (a frame; `draw_world` its world from a `SceneRef`, shared with the team battle), `team.rs` (the team battle: `draw_team`, the target rings, the markers), `stage_draw.rs`, `stage_cull.rs`, `arena.rs` (the extra stages' maps), `debug_hud.rs`), `front_vram.rs` (`VramView`), `fighter_lighting.rs`, `backdrop.rs`, `drive_grid.rs`, `br1_fighter.rs` (an imported fighter: its pose from its core, toggles, chains), `br1_stage_bg.rs` (an imported stage's background), `br1_props.rs` (its props), `br1_fx.rs` (the imported game's effects) |
-| `app/` | L5 | the program: window, loop, devices, tools | `mod.rs` (`App`, `run`, `web_main`), `events.rs` (winit), `stepping.rs` (a step), `requests.rs`, `draw.rs`, `keys.rs`, `debug_env.rs`, `devices.rs`, `gamepads.rs` + `pad_layout.rs` (gamepads, [`docs/gamepads.md`](reference/gamepads.md)), `tools.rs`, `replays.rs`, `replay_store.rs`, `replay_menu.rs`, `playback.rs`, `netplay.rs`, `net_menu.rs`, `capture.rs`, `overlay.rs`, `perf.rs`, `web_files.rs`, `android.rs` + `touch.rs` (Android: input, lifecycle, touch controls), `video.rs` + `video_ffmpeg.rs` (`replay --video`: a replay drawn and mixed without a window into a video), `setup/` (the setup screen when the game data is missing or unusable: `screen.rs` the pages, `draw.rs` the picture, `pickers.rs` the scan and BROWSE, `job.rs` the check and the copy, `convert.rs` CONVERT DISC IMAGE through `ok_br2_converter`, `q3.rs` QUAKE III ARENA MAPS (the `.pk3` files converted through `imports::q3`, `ok_q3_converter`), `imports.rs` (opens the imported game's disc image and the Quake III paks for `ok_br1_converter` / `ok_q3_converter`), `plan.rs` what a copy takes, `web.rs` the browser's picker and copy, `worker.rs` the browser's conversion worker) |
+| `app/` | L5 | the program as a game pak (`games/bloody_roar`) | `shell.rs` (the pak's entry: start, tick, draw), `mod.rs` (`App`), `br3.rs` (the PS2 game), `input.rs` (keys and pads from the engine), `saves.rs`, `stepping.rs` (a step), `requests.rs`, `draw.rs`, `keys.rs`, `debug_env.rs`, `tools.rs`, `replays.rs`, `replay_store.rs`, `replay_menu.rs`, `playback.rs`, `netplay.rs`, `net_menu.rs`, `overlay.rs`; the window, touch controls, gamepad mapping, video files and setup are the engine's |
 | `bin/` | — | headless tools ([`CONTRIBUTING.md`](CONTRIBUTING.md#tools)) | `sim.rs`, `fetest.rs`, `replay.rs`, `nettest.rs`, `fxvmtest.rs`, `cliptest.rs`, `br1test.rs`, `mdectest.rs`, `sndtest.rs` |
 
 `lib.rs` declares the folders (all `pub` but `app`) and re-exports the app's entry points and the clock; `main.rs`
@@ -226,13 +226,10 @@ screenshot), `app/devices.rs` (`PadSlots` of four), `app/video.rs` (`replay --vi
 
 The app runs the session at a fixed 60 Hz, independent of the display rate; drawing reads the state the steps left.
 
-1. **Wake-up.** winit calls `App::about_to_wait` (`app/events.rs`), which asks for a redraw (or waits for FRAME
-   CAP's next slot, `app/stepping.rs` `next_slot`). The redraw arrives as `WindowEvent::RedrawRequested` in
-   `App::window_event` (`app/events.rs`).
+1. **Wake-up.** The engine calls the pak's `tick` 60 times a second and `draw` for each picture (`app/shell.rs`).
 2. **How many steps.** The redraw adds the elapsed time to an accumulator and runs one step per 1/60 s in it (with
    `OKB_LOCKSTEP=1` exactly one per presented frame; netplay may let one slot pass; a replay's playback, a skip and
-   the debug fast-forward change the count). The pads are read once per redraw (`App::pads` in `app/stepping.rs`; keyboard mapping in `app/devices.rs`, gamepads in
-   `app/gamepads.rs`, [`docs/gamepads.md`](reference/gamepads.md)).
+   the debug fast-forward change the count). The pads are read once per redraw (`App::pads` in `app/stepping.rs`; both from the engine through `app/input.rs`, [`docs/gamepads.md`](reference/gamepads.md)).
 3. **The step's input.** `App::step` (`app/stepping.rs`) builds the `FrameInput` (`frame_input`: both pads, the
    scripted pads of `OKB_SCRIPT` / `OKB_FESCRIPT`, and the flags `LOADED`, `FETCHED`, `CARD_STORED` /
    `CARD_FAILED` for what the app finished since the last step) and the `Cheat`s (debug keys, `env_cheats`). In a
@@ -261,7 +258,7 @@ The app runs the session at a fixed 60 Hz, independent of the display rate; draw
    replay seeking or skipping is silent; the rollback test's and the debug tools' re-simulations throw their `Out`
    away), the gamepad rumble is set, every `Request` is served by `App::request` (`app/requests.rs`: a match load
    starts asynchronously, `start_load`; fetched files; music; the preferences) and the card is stored
-   (`store_card`, `platform::storage`). Completions come back as flags of a later step's `FrameInput`.
+   (`store_card`, `app/saves.rs`). Completions come back as flags of a later step's `FrameInput`.
 6. **Present.** After the steps, `App::draw` (`app/draw.rs`) draws the state as it is now:
    - a fight: `present::fight_scene::Game::of(Option<&Loaded>, Option<&Fight>, Option<&FightView>)` (`None` unless
      all three are there) → `FightView::draw_capture` (`present/fight_scene/scene.rs`): camera, stage
@@ -369,7 +366,7 @@ first sentence still follows the new one-line purpose; when you edit one, merge 
 | character select, VS screen | `frontend/select.rs`, `frontend/vs.rs` |
 | arcade ladder, routing after a fight | `frontend/progress.rs` (TEAM ARCADE's ladder: `frontend/team_arcade.rs`) |
 | OPTIONS / SOUND / CUSTOM / CONTROLLER CONFIG. / GRAPHICS menus | `frontend/menus/` (`mod.rs` `Kind`, `actions.rs`, `draw.rs`, `flow.rs`, `controller.rs`) |
-| the option struct, the save file, the engine's preferences | `frontend/options.rs`; file I/O `platform/storage.rs` |
+| the option struct, the save file, the engine's preferences | `frontend/options.rs`; file I/O `app/saves.rs` |
 | MEMORY CARD screens | `frontend/memcard.rs` |
 | story mode, endings, movies, pictures | `frontend/story_flow.rs`, `frontend/story_screens.rs`, `frontend/movie.rs` |
 | NAME ENTRY, ranking | `frontend/ranking.rs` |
@@ -384,8 +381,8 @@ first sentence still follows the new one-line purpose; when you edit one, merge 
 | PS1 semi-transparency, CLUT sampling | `render/shaders/psx.wgsl`, `render/shaders/sprite.wgsl` |
 | window layout, WIDE / 4:3, HUD scaling | `output/layout.rs` |
 | sound effects, music | `output/sound.rs` (logic's commands), `audio/` (mixer), `formats/vab.rs`, `formats/music.rs`, `formats/xa.rs` (`Assets::load_music`: `.xa` first, else `.mp3`) |
-| keyboard, gamepads, rumble | `app/devices.rs` (keyboard, `PadSlots`), `app/gamepads.rs`, `app/pad_layout.rs`; [`docs/gamepads.md`](reference/gamepads.md) |
-| Android: build, activity, touch controls, lifecycle | [`docs/android.md`](reference/android.md), `android/`, `app/android.rs`, `app/touch.rs`, `platform/android.rs` |
+| keyboard, gamepads, rumble | `app/input.rs`; the devices are the engine's (`app/src/input`); [`docs/gamepads.md`](reference/gamepads.md) |
+| Android: build, activity, touch controls, lifecycle | [`docs/android.md`](reference/android.md), the engine's `packaging/android`, `app/src/android.rs`, `app/src/touchpad.rs`; the pak names its buttons in `app/shell.rs` |
 | a debug key, a `OKB_*` variable | `app/keys.rs` (F-keys), `app/events.rs` (`window_event`: the fight's letter keys), `app/debug_env.rs`; list in [`docs/debug_hooks.md`](reference/debug_hooks.md) |
 | the layer rules | `tests/layering.rs` |
 | the source names no address of the recreated program (and the files allowed to) | `tests/no_original_refs.rs` (`ALLOWED`, `ALLOWED_CODE`) |

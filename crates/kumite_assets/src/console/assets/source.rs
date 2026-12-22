@@ -1,5 +1,4 @@
-//! Asset access: files of the converted export, read from disk on desktop and Android, and in the browser from the
-//! game data installed in its private storage (OPFS, `platform::game_data::web`) or fetched over HTTP (`?assets=URL`).
+//! Asset access: files of the converted export, read through `kumite_fs` (a folder, an installed pack, a game pak).
 
 /// Engine addition (the import S10): the prefix of a fetched file in the imported game's install (`Assets::route`): its
 /// ending movies and pictures.
@@ -16,78 +15,23 @@ const CONTINUE_DIR: &str = "engine/continue/";
 
 #[derive(Clone)]
 pub struct Assets {
-    #[cfg(not(target_arch = "wasm32"))]
     root: std::path::PathBuf,
-    #[cfg(target_arch = "wasm32")]
-    base: String,
-    /// the browser's installed game data: its OPFS folder (`data-<n>`); None: over HTTP from `base`
-    #[cfg(target_arch = "wasm32")]
-    opfs: Option<String>,
-    /// the browser's install of the imported game beside the installed game data: its OPFS folder (`br1-<n>`) and content id
-    /// (`set_br1_opfs`; engine addition, the import S9)
-    #[cfg(target_arch = "wasm32")]
-    br1_opfs: Option<(String, u32)>,
-    /// the browser's Quake III install beside the installed game data: its OPFS folder (`q3-<n>`) and the extra stages
-    /// it has (`set_q3_opfs`; engine addition, `assets::extras`)
-    #[cfg(target_arch = "wasm32")]
-    q3_opfs: Option<(String, u8)>,
 }
 
 impl Assets {
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn new(base: impl Into<String>) -> Self {
-        Self { base: base.into(), opfs: None, br1_opfs: None, q3_opfs: None }
-    }
-
     /// The folder read from.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn root(&self) -> &std::path::Path {
         &self.root
     }
 
-    /// The browser's installed game data in its OPFS folder `dir`.
-    #[cfg(target_arch = "wasm32")]
-    pub fn opfs(dir: impl Into<String>) -> Self {
-        Self { base: String::new(), opfs: Some(dir.into()), br1_opfs: None, q3_opfs: None }
-    }
-
-    /// The OPFS folder read from (None: HTTP).
-    #[cfg(target_arch = "wasm32")]
-    pub fn opfs_dir(&self) -> Option<&str> {
-        self.opfs.as_deref()
-    }
-
-    /// The browser's install of the imported game found at the start (`assets::manifest::opfs_br1_install`: its OPFS folder and
-    /// content id), for `br1` and `assets::manifest::br1_install_id` (engine addition, the import S9).
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_br1_opfs(&mut self, br1: Option<(String, u32)>) {
-        self.br1_opfs = br1;
-    }
-
-    /// The content id of `set_br1_opfs`'s install (None without one, and for data over HTTP).
-    #[cfg(target_arch = "wasm32")]
-    pub fn br1_opfs_id(&self) -> Option<u32> {
-        if self.base == "assets/" {
-            let path = std::path::Path::new("assets/br1/manifest.json");
-            if !kumite_fs::exists(path) {
-                return None;
-            }
-            return super::manifest::br1_content_id(&kumite_fs::read(path).ok()?);
-        }
-        self.opfs.as_ref().and(self.br1_opfs.as_ref()).map(|(_, id)| *id)
-    }
-
     /// The imported game's install beside this game data (engine addition, the import: its folder
-    /// `platform::game_data::BR1_DIR`); in the browser's installed data the folder of its own slot
-    /// (`platform::game_data::web::BR1`) that the start found usable (`set_br1_opfs`), else None.
+    /// `manifest::BR1_DIR`).
     /// Debug (desktop): OKB_BR1=dir names the install instead (e.g. `../okb_export/br1` beside `--assets ../okb_export`).
     pub fn br1(&self) -> Option<Assets> {
-        #[cfg(not(target_arch = "wasm32"))]
         {
             // In OpenKumite the two original discs are independent sibling packs.
             if self.root.ends_with("packs/br2") {
@@ -96,48 +40,17 @@ impl Assets {
             if let Some(d) = crate::console::base::env::var_os("BR1").filter(|d| !d.is_empty()) {
                 return Some(Self { root: d.into() });
             }
-            Some(Self { root: self.root.join(crate::console::platform::game_data::BR1_DIR) })
+            Some(Self { root: self.root.join(super::manifest::BR1_DIR) })
         }
-        #[cfg(target_arch = "wasm32")]
-        return match &self.opfs {
-            None => Some(Self::new(format!("{}{}/", self.base, crate::console::platform::game_data::BR1_DIR))),
-            Some(_) => self.br1_opfs.as_ref().map(|(d, _)| Self::opfs(d.clone())),
-        };
     }
 
     /// The Quake III install beside this game data (engine addition, the extra stages: its folder
-    /// `platform::game_data::Q3_DIR`, checked by `assets::extras`); in the browser's installed data the folder of its
-    /// own slot (`platform::game_data::web::Q3`) that the start found usable (`set_q3_opfs`), else None (also over
-    /// HTTP). Debug (desktop): OKB_Q3=dir names the install instead.
+    /// `extras::Q3_DIR`, checked by `assets::extras`). Debug (desktop): OKB_Q3=dir names the install instead.
     pub fn q3(&self) -> Option<Assets> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = crate::console::base::env::var_os("Q3").filter(|d| !d.is_empty()) {
             return Some(Self { root: d.into() });
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        return Some(Self { root: self.root.join(crate::console::platform::game_data::Q3_DIR) });
-        #[cfg(target_arch = "wasm32")]
-        return self.opfs.as_ref().and(self.q3_opfs.as_ref()).map(|(d, _)| Self::opfs(d.clone()));
-    }
-
-    /// The browser's Quake III install found at the start (`assets::extras::opfs_q3_install`: its OPFS folder and the
-    /// extra stages it has), for `q3` and `assets::extras::present` (engine addition).
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_q3_opfs(&mut self, q3: Option<(String, u8)>) {
-        self.q3_opfs = q3;
-    }
-
-    /// The extra stages of `set_q3_opfs`'s install (bit k = `assets::extras::STAGES[k]`; 0 without one, and for data
-    /// over HTTP).
-    #[cfg(target_arch = "wasm32")]
-    pub fn q3_mask(&self) -> u8 {
-        self.opfs.as_ref().and(self.q3_opfs.as_ref()).map_or(0, |(_, m)| *m)
-    }
-
-    /// Data over HTTP: the folder `dir` under it (an extra stage's older `extras/<map>/`); None for installed data.
-    #[cfg(target_arch = "wasm32")]
-    pub fn legacy_http(&self, dir: &str) -> Option<Assets> {
-        self.opfs.is_none().then(|| Self::new(format!("{}{dir}/", self.base)))
+        Some(Self { root: self.root.join(super::extras::Q3_DIR) })
     }
 
     /// A file of the data by its name in the export; a continue picture from `CONTINUE_DIR`, else (data converted
@@ -151,20 +64,8 @@ impl Assets {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn load_file(&self, rel: &str) -> Result<Vec<u8>, String> {
         kumite_fs::read(&self.root.join(rel)).map_err(|e| format!("{}: {e}", self.root.join(rel).display()))
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    async fn load_file(&self, rel: &str) -> Result<Vec<u8>, String> {
-        if let Some(dir) = &self.opfs {
-            return crate::console::platform::game_data::web::read(dir, rel).await;
-        }
-        if self.base.starts_with("assets/packs/") {
-            return kumite_fs::read(&std::path::Path::new(&self.base).join(rel)).map_err(|e| format!("{rel}: {e}"));
-        }
-        kumite_fs::fetch(format!("{}{}", self.base, rel)).await
     }
 
     /// A music file by its MP3 name (`formats::music::track_file`, a movie's `video/<NAME>.mp3`): the CD-XA `.xa`
@@ -241,7 +142,7 @@ impl Assets {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::Assets;
 
@@ -364,7 +265,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod continue_tests {
     use super::Assets;
 

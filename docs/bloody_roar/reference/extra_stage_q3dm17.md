@@ -10,7 +10,7 @@ Code: `fight/stage/extra.rs` (number, code, stand-in, ring, units), `fight/stage
 `assets/extras.rs` (the files: the Quake III install's check, `source`, `present`), `formats/q3_map.rs` (the map and
 its shaders), `fight/fight_data.rs` (`load_arena`, `Loaded::arena`), `render/lightmapped.rs` +
 `render/shaders/lightmapped.wgsl` (the pipelines), `present/fight_scene/arena.rs` (the map in the fight's space, the
-sky), `app/setup/q3.rs` + `web.rs` / `worker.rs` (the setup's conversion). The second Quake III stage, Q3DM6, shares
+sky), `ok_br2_converter`'s `pak --q3` (the conversion). The second Quake III stage, Q3DM6, shares
 all of it: [`extra_stage_q3dm6.md`](extra_stage_q3dm6.md).
 
 ## The files
@@ -41,7 +41,7 @@ the sky black.
 Install:
 
 ```sh
-OKB_SETUP_Q3="<Quake 3>/baseq3" okbeast # the app's own game data, through the setup screen
+okconv-br2 pak IMAGE br2.pak --q3 "<Quake 3>/baseq3" # the game pak with the stages
 ```
 
 The setup screen offers ADD (REPLACE, REMOVE) QUAKE III ARENA MAPS beside the imported game's disc, after an install at

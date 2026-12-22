@@ -14,7 +14,7 @@ use crate::debug::EguiLayer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gamedata::{Abilities, Part};
 use crate::gamedata::{Command, Screen, Status};
-use crate::games::{Launcher, Session};
+use crate::games::{self, Launcher, Session};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::packs;
 use kumite_render::Renderer;
@@ -65,7 +65,7 @@ impl Root {
     fn switch(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => {
-                let Some(back) = app.return_to_data() else { return };
+                let Some(back) = games::return_to_data(app) else { return };
                 // (a scripted run ends the program)
                 #[cfg(not(target_arch = "wasm32"))]
                 if std::env::args().any(|a| a == "--quit-after") {
@@ -107,8 +107,8 @@ impl Root {
                 let Some(pak) = d.pak.take() else { return };
                 #[cfg(target_arch = "wasm32")]
                 d.host.leave();
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
-                match Session::open(pak, &[], Some(launcher)) {
+                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
+                match games::open(pak, &[], Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.message = Some(format!("The game did not start: {e:#}")),
                 }
@@ -130,10 +130,9 @@ impl Root {
                 };
                 #[cfg(target_arch = "wasm32")]
                 let (title, root) = (kumite_catalog::Game::saved(crate::save::main_game().as_deref()), self.root.clone());
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
-                match Session::start(title, root, &self.args, Some(launcher)) {
-                    Ok(Some(app)) => self.now = Now::Game(app),
-                    Ok(None) => event_loop.exit(),
+                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
+                match games::start(title, root, &self.args, Some(launcher)) {
+                    Ok(app) => self.now = Now::Game(app),
                     Err(e) => {
                         log::error!("{e:#}");
                         d.message = Some(format!("The game did not start: {e:#}"));

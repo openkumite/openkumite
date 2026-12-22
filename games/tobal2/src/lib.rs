@@ -259,7 +259,7 @@ fn told<T>(r: Result<T>) -> Option<T> {
 }
 impl Game for Tobal {
     fn new() -> Self {
-        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?));
+        kumite_fs::set_source(|path| kumite_sdk::file(path.to_str()?), |path| kumite_sdk::file_size(path.to_str()?));
         Self(told(Play::new()).map(Box::new))
     }
     fn tick(&mut self, input: &Input) {

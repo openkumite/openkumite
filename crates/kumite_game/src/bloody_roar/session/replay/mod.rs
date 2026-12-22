@@ -47,10 +47,10 @@ mod inputs;
 mod player;
 mod recorder;
 mod sync;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use headless::simulate;
 pub use headless::{simulate_async, Headless, Summary};
 use inputs::read_run;

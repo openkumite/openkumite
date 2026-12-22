@@ -20,6 +20,12 @@ impl Drawn for UdpSocket {
 /// Another computer: the number the engine gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerId(u32);
+impl std::fmt::Display for PeerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerState {
     Connected,
     Disconnected,
@@ -50,6 +56,13 @@ impl WebRtcSocket {
         }
         self.over.clone().map_or(Ok(changes), Err)
     }
+    /// Known as soon as the engine opened the room.
+    pub fn id(&self) -> Option<u64> {
+        self.over.is_none().then_some(self.token)
+    }
+    pub fn close(&mut self) {
+        net::close();
+    }
     pub fn channel_mut(&mut self, k: usize) -> Channel<'_> {
         Channel { sure: k == 1, got: &mut self.got[k.min(1)] }
     }
@@ -69,7 +82,10 @@ impl Drop for WebRtcSocket {
     }
 }
 pub fn room(server: &str, room: &str) -> WebRtcSocket {
-    let (token, over) = net::open(Meet::Room { server, room }).map_or_else(|e| (1, Some(e)), |token| (token, None));
+    meet(Meet::Room { server, room })
+}
+pub fn meet(meet: Meet) -> WebRtcSocket {
+    let (token, over) = net::open(meet).map_or_else(|e| (1, Some(e)), |token| (token, None));
     WebRtcSocket { token, got: Default::default(), over }
 }
 

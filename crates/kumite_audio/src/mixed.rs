@@ -6,7 +6,7 @@ use std::{
 };
 
 /// How much is kept ahead of the device: two ticks and some, as a tick may come late.
-const AHEAD: f64 = if cfg!(target_arch = "wasm32") { 0.06 } else { 0.04 };
+const AHEAD: f64 = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) { 0.06 } else { 0.04 };
 
 #[derive(Default)]
 struct Queue {

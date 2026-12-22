@@ -247,19 +247,15 @@ const MODULES: &[(&str, &str)] = &[
     ("render", "../kumite_render/src/console"),
     ("audio", "../kumite_audio/src/console"),
     ("net", "../kumite_net/src/lockstep"),
-    ("net/adapter", "../../app/src/netplay/console"),
-    ("present", "../../app/src/games/bloody_roar/present"),
-    ("app", "../../app/src/games/bloody_roar/app"),
-    ("bin", "../../app/examples/bloody_roar"),
+    ("net/adapter", "../../games/bloody_roar/src/net"),
+    ("present", "../../games/bloody_roar/src/present"),
+    ("app", "../../games/bloody_roar/src/app"),
+    ("bin", "../../games/bloody_roar/examples"),
 ];
 
-const INPUT_FILES: &[&str] = &["app/devices.rs", "app/gamepads.rs", "app/pad_layout.rs"];
 pub fn source(root: &Path, rel: &str) -> std::path::PathBuf {
     if let Some(file) = rel.strip_prefix("net/adapter/") {
-        return root.join("../../app/src/netplay/console").join(file);
-    }
-    if INPUT_FILES.contains(&rel) {
-        return root.join("../../app/src/input").join(&rel[4..]);
+        return root.join("../../games/bloody_roar/src/net").join(file);
     }
     if let Some((module, rest)) = rel.split_once('/')
         && let Some((_, dir)) = MODULES.iter().find(|(m, _)| *m == module)
@@ -276,7 +272,6 @@ pub fn sources(root: &Path) -> Vec<String> {
         collect(&dir, &dir, &mut files);
         all.extend(files.into_iter().map(|file| format!("{module}/{file}")));
     }
-    all.extend(INPUT_FILES.iter().map(|s| s.to_string()));
     all.sort();
     all
 }
@@ -307,7 +302,6 @@ pub fn audit_files(root: &Path) -> Vec<(String, std::path::PathBuf)> {
     ] {
         paths.push((name.into(), root.join(path)));
     }
-    paths.extend(INPUT_FILES.iter().map(|rel| (format!("src/{rel}"), source(root, rel))));
     paths.sort();
     paths
 }

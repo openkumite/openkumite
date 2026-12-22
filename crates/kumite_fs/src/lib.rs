@@ -75,18 +75,18 @@ pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
     read(Path::new(&url)).map_err(|e| format!("{url}: {e}"))
 }
 
-type Source = fn(&Path) -> Option<Vec<u8>>;
+type Source = (fn(&Path) -> Option<Vec<u8>>, fn(&Path) -> Option<u64>);
 static SOURCE: std::sync::OnceLock<Source> = std::sync::OnceLock::new();
 
-/// From now on [`read`] and [`exists`] ask `source`: the game runs from its pak.
-pub fn set_source(source: Source) {
-    let _ = SOURCE.set(source);
+/// From now on [`read`] asks `file`, [`size`] and [`exists`] ask `size`: the game runs from its pak.
+pub fn set_source(file: fn(&Path) -> Option<Vec<u8>>, size: fn(&Path) -> Option<u64>) {
+    let _ = SOURCE.set((file, size));
 }
 
 /// The whole file.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    if let Some(source) = SOURCE.get() {
-        return source(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()));
+    if let Some((file, _)) = SOURCE.get() {
+        return file(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()));
     }
     if let Ok(mut r) = RECORDED.lock() {
         if let Some(list) = r.as_mut() {
@@ -120,10 +120,21 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 /// The file is there.
 pub fn exists(path: &Path) -> bool {
-    if let Some(source) = SOURCE.get() {
-        return source(path).is_some();
+    if let Some((_, size)) = SOURCE.get() {
+        return size(path).is_some();
     }
     imp::exists(&resolve(path))
+}
+
+/// How many bytes the file has, if it is there (in a browser: of an installed pack).
+pub fn size(path: &Path) -> Option<u64> {
+    if let Some((_, size)) = SOURCE.get() {
+        return size(path);
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    return imp::packed_size(path);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    std::fs::metadata(resolve(path)).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
 /// Start fetching these files in the background (a browser; natively nothing to do).

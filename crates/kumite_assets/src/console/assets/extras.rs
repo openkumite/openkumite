@@ -17,7 +17,8 @@
 
 use super::manifest::{clip, Record};
 use super::Assets;
-pub use crate::console::platform::game_data::Q3_DIR;
+/// Quake III Arena's maps' install folder in the data folder.
+pub const Q3_DIR: &str = "q3";
 
 /// `manifest.json` `game` of a Quake III install (ok_q3_converter `runtime::GAME`).
 pub const Q3_GAME: &str = "Quake III Arena";
@@ -159,65 +160,18 @@ const SKY_FACES: [&str; 6] = ["rt", "bk", "lf", "ft", "up", "dn"];
 
 /// The quick check of the folder `q3` on disk (`<data folder>/q3`; desktop, Android), every file, and the extra
 /// stages it has when usable.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn check_dir_q3(q3: &std::path::Path) -> (Q3Verdict, u8) {
     let manifest = match super::manifest::read_json(&q3.join("manifest.json")) {
         Ok(m) => m,
         Err(e) => return (Q3Verdict::Broken(e), 0),
     };
-    let size = |p: &str| std::fs::metadata(q3.join(p)).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let size = |p: &str| kumite_fs::size(&q3.join(p));
     check(manifest.as_deref(), &size, false)
 }
 
 /// The extra stages the Quake III install beside `assets` (`Assets::q3`) has, when it is usable (desktop, Android).
-#[cfg(not(target_arch = "wasm32"))]
 fn installed(assets: &Assets) -> u8 {
     assets.q3().map_or(0, |q3| check_dir_q3(q3.root()).1)
-}
-
-/// The quick check of the browser's Quake III folder `dir` in OPFS (None: none installed; `light`: `light_files`
-/// only, the start's) and the extra stages it has when usable. A manifest there but unreadable or too large: Broken.
-#[cfg(target_arch = "wasm32")]
-pub async fn check_opfs_q3(dir: Option<&str>, light: bool) -> (Q3Verdict, u8) {
-    use crate::console::platform::game_data::web;
-    let Some(dir) = dir else { return (Q3Verdict::Absent, 0) };
-    let Ok(root) = web::root().await else { return (Q3Verdict::Absent, 0) };
-    let Ok(d) = web::subdir(&root, dir, false).await else { return (Q3Verdict::Broken("its folder is gone".into()), 0) };
-    let m = match web::get(&d, "manifest.json").await {
-        Err(_) => None,
-        Ok(f) if f.size() > super::manifest::MAX_JSON as f64 => return (Q3Verdict::Broken("manifest.json is too large".into()), 0),
-        Ok(f) => match web::read_blob(&f).await {
-            Ok(b) => Some(b),
-            Err(e) => return (Q3Verdict::Broken(format!("manifest.json: {e}")), 0),
-        },
-    };
-    let rec = m.as_deref().and_then(Record::parse).and_then(Result::ok);
-    // the light check's files hold the required ones (`light_files`)
-    let paths = match &rec {
-        Some(rec) if light => light_files(rec),
-        Some(rec) => required_q3().into_iter().chain(rec.files.iter().map(|f| f.path.clone())).collect(),
-        None => required_q3(),
-    };
-    let mut sizes = std::collections::HashMap::new();
-    for p in paths {
-        if !sizes.contains_key(&p)
-            && let Ok(f) = web::get(&d, &p).await
-        {
-            sizes.insert(p, f.size() as u64);
-        }
-    }
-    check(m.as_deref(), &|p| sizes.get(p).copied(), light)
-}
-
-/// The browser's Quake III install: its OPFS folder (`web::Q3`) and the extra stages it has (`listed`), when its light
-/// check finds it usable (`Assets::set_q3_opfs` gives them to the game data's `Assets`).
-#[cfg(target_arch = "wasm32")]
-pub async fn opfs_q3_install() -> Option<(String, u8)> {
-    let dir = crate::console::platform::game_data::web::Q3.pointer()?;
-    let t = crate::console::perf_now();
-    let (v, mask) = check_opfs_q3(Some(&dir), true).await;
-    log::info!("game data {dir}: Quake III {v:?}, extra stages {mask:#b} ({:.0} ms)", (crate::console::perf_now() - t) * 1000.0);
-    v.usable().then_some((dir, mask))
 }
 
 /// Where extra stage `k`'s files (`STAGES[k]`, paths under it) are read from: the Quake III install when it is usable
@@ -225,7 +179,6 @@ pub async fn opfs_q3_install() -> Option<(String, u8)> {
 /// Android); the browser: its OPFS install (`Assets::set_q3_opfs`), or over HTTP the older folder. None: no files.
 pub fn source(assets: &Assets, k: usize) -> Option<Assets> {
     let f = STAGES.get(k)?;
-    #[cfg(not(target_arch = "wasm32"))]
     {
         if installed(assets) & 1 << k != 0 {
             return assets.q3();
@@ -233,19 +186,11 @@ pub fn source(assets: &Assets, k: usize) -> Option<Assets> {
         let dir = assets.root().join(f.legacy);
         [f.map, f.shaders].iter().all(|p| dir.join(p).is_file()).then(|| Assets::new(dir))
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if assets.q3_mask() & 1 << k != 0 {
-            return assets.q3();
-        }
-        assets.legacy_http(f.legacy)
-    }
 }
 
 /// The extra stages whose files `assets` has (bit k = `STAGES[k]`, `source`), none when debug `OKB_NO_EXTRAS` is set
 /// (the golden baseline: the select as without the files). The browser: those of its OPFS install (none over HTTP).
 pub fn present(assets: &Assets) -> u8 {
-    #[cfg(not(target_arch = "wasm32"))]
     {
         if crate::console::base::env::var_os("NO_EXTRAS").is_some() {
             return 0;
@@ -254,21 +199,17 @@ pub fn present(assets: &Assets) -> u8 {
         let legacy = |f: &Files| [f.map, f.shaders].iter().all(|p| assets.root().join(f.legacy).join(p).is_file());
         STAGES.iter().enumerate().filter(|(k, f)| q3 & 1 << k != 0 || legacy(f)).fold(0, |m, (k, _)| m | 1 << k)
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        assets.q3_mask()
-    }
 }
 
 /// Quake III Arena's paks for the tests that convert them: OKB_Q3_PAKS, else the developer's copy beside the project
 /// (`../../../19_games/PC/Quake 3/baseq3`); None when not there.
-#[cfg(all(any(test, feature = "test-data"), not(target_arch = "wasm32")))]
+#[cfg(any(test, feature = "test-data"))]
 pub fn test_paks() -> Option<std::path::PathBuf> {
     let p = crate::console::base::env::var_os("Q3_PAKS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../19_games/PC/Quake 3/baseq3"));
     p.is_dir().then_some(p)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

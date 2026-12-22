@@ -21,7 +21,6 @@ mod files;
 mod gamedata;
 pub mod games;
 mod input;
-mod netplay;
 #[cfg(not(target_arch = "wasm32"))]
 mod packs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,7 +97,7 @@ pub fn main() -> Result<()> {
             return games::pak::headless(pak, &args);
         }
         let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_default();
-        let session = games::Session::open(pak, &args, None)?;
+        let session = games::open(pak, &args, None)?;
         return datascreen::Root::game(data, args, session).run();
     }
     #[cfg(not(target_os = "android"))]
@@ -143,13 +142,10 @@ pub fn main() -> Result<()> {
         return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
-    if state.game.family() != kumite_catalog::Family::BloodyRoar && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot" | "--export-video")) {
+    if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot" | "--export-video")) {
         return games::pak::headless(games::pak::File::installed(state.game, game_root)?, &args);
     }
     anyhow::ensure!(game_root.is_dir(), "{} data is incomplete. Missing directory {}", state.game.part().name(), game_root.display());
-    if state.game.family() == kumite_catalog::Family::BloodyRoar {
-        anyhow::ensure!(state.ready(), "Please convert the required Bloody Roar discs in Game data");
-    }
     run(state.game, root, game_root, args)
 }
 
@@ -335,11 +331,7 @@ fn page_error(message: &str) {
 
 #[cfg(not(target_os = "android"))]
 fn run(game: kumite_catalog::Game, data: std::path::PathBuf, root: std::path::PathBuf, args: Vec<String>) -> Result<()> {
-    #[allow(unused_mut)] // (a browser's event loop takes it)
-    let Some(mut app) = games::Session::start(game, root, &args, None)?
-    else {
-        return Ok(());
-    };
+    let app = games::start(game, root, &args, None)?;
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     datascreen::Root::game(data, args, app).run()?;
     #[cfg(target_arch = "wasm32")]

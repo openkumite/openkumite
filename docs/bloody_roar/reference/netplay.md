@@ -2,7 +2,7 @@
 
 This reference uses the original command names. For the integrated host, see [engine services](../../engine.md).
 The packet and timing code lives in [kumite_net](../../../crates/kumite_net/src/lockstep).
-The [session adapter](../../../app/src/netplay/console) negotiates the game settings.
+The [session adapter](../../../games/bloody_roar/src/net) negotiates the game settings.
 
 Two players, delay-based lockstep (`src/net/`); the session (memory card, unlocks, options, menus) is the host's, and
 netplay never writes the save. Both builds must be the same (a mismatch is refused with a message). An engine addition.

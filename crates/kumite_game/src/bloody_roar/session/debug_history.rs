@@ -166,7 +166,7 @@ fn snapshot(s: &GameState) -> Vec<u8> {
     b
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::bloody_roar::session::{hash, new_state, step, AssetStore, Cheat, Entry, FrameInput, Out, Request, SessionStart};

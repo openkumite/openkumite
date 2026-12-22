@@ -54,9 +54,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("src/present/fixtures/br1_drop.txt", ".research/", "a fixture recorded from the game: its header"),
     // The imported game's clip tables hold pointers into its program image
     ("src/fight/br1/address_map.rs", "address", "the imported game's data: its clip pointers into the program image"),
-    // the setup tells the two discs apart by their boot file, and removes an older install's program file
-    ("src/app/setup/plan.rs", "SCUS", "the disc check: the boot file names which disc was chosen"),
-    ("src/app/setup/convert.rs", "SCUS", "a test: an older install's program file is removed by a new conversion"),
     // the golden baseline and the determinism scripts live beside the repository
     ("docs/determinism.md", ".research/", "the determinism scripts outside the repository"),
 ];
@@ -77,19 +74,12 @@ const GAME_NAME: (&str, &str) = ("Bloody", "Roar");
 /// (path from the repository root, why).
 const NAMES_IN_LITERALS: &[(&str, &str)] = &[
     // what the player reads to pick the right disc (the user's decision: the disc keeps its name there)
-    ("src/app/setup/draw.rs", "the setup's disc prompts"),
-    ("src/app/setup/pickers.rs", "the file pickers' titles: which disc image or data to choose"),
-    ("src/app/setup/plan.rs", "the setup's disc messages: which disc was chosen, which is wanted"),
-    ("src/app/setup/job.rs", "the setup's message naming the second disc's data a folder lacks"),
-    ("src/app/setup/web.rs", "the browser setup's message naming the second disc's data a folder lacks"),
-    ("src/app/setup/convert.rs", "the setup's free-space message naming the disc data; the disc tests' image paths"),
+    ("src/app/replays.rs", "the file dialogs' name of a replay"),
+    ("src/app/shell.rs", "the messages of a pak without its game data"),
     ("src/assets/manifest.rs", "the setup's state lines of the second disc; the converted data's disc id (`BR1_GAME`)"),
-    ("src/app/host.rs", "the launcher disc prompts for missing PS1 or PS2 data"),
-    ("src/app/br3.rs", "the PS2 game's window title"),
     ("src/assets/br3.rs", "the PS2 game's converted data's id (`GAME`) and its install's state lines"),
     ("src/net/adapter/handshake.rs", "netplay's refusal naming the disc data the other side lacks"),
     ("src/session/replay/mod.rs", "a replay's refusal naming the disc data it was recorded with"),
-    ("src/platform/game_data.rs", "an install error naming the disc data that could not be moved"),
     // test disc paths: the developer's own disc images
     ("src/formats/xa.rs", "the XA test's disc image path"),
     ("docs/debug_hooks.md", "the disc tests' default image paths"),

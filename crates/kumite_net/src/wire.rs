@@ -1,5 +1,6 @@
 //! The real sockets behind a game pak's own network play (`kumite_sdk::net`). The game is not trusted: it reaches the
 //! others in its rooms, those who come to this computer's port, or the one address the player joins.
+use crate::lockstep::webrtc::Room;
 use crate::transport::{PeerId, PeerState, WebRtcSocket};
 use anyhow::{bail, ensure, Context, Result};
 use kumite_sdk::net::{Event, Meet};
@@ -37,6 +38,13 @@ impl Wire {
                 ensure!(server.starts_with("ws://") || server.starts_with("wss://"), "the server's address starts with ws:// or wss://");
                 ensure!((1..=64).contains(&room.len()) && room.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')), "a room's code is letters and digits");
                 Socket::Rtc(Box::new(crate::transport::room(server, &format!("pak-{game}-{room}"))), Vec::new())
+            }
+            Meet::Pair { server, room, stun, turn } => {
+                let room = Room::new(server, room).and_then(|r| r.with_ice(stun, turn)).map_err(anyhow::Error::msg)?;
+                // (an empty list, not none: matchbox has servers of its own)
+                let ice = room.ice.map_or_else(Default::default, |i| (i.urls, i.username, i.credential));
+                let ice = matchbox_socket::RtcIceServerConfig { urls: ice.0, username: ice.1, credential: ice.2 };
+                Socket::Rtc(Box::new(crate::transport::connect(format!("{}/pak-{game}-{}?next=2", room.signal, room.code), Some(ice), true).0), Vec::new())
             }
             #[cfg(not(browser))]
             Meet::Host { port } => {
@@ -171,5 +179,7 @@ mod tests {
         assert!(Wire::open("demo", Meet::Join { address: "127.0.0.1:53" }).is_err());
         assert!(Wire::open("demo", Meet::Room { server: "http://example.com", room: "A" }).is_err());
         assert!(Wire::open("demo", Meet::Room { server: "ws://127.0.0.1:1", room: "../A" }).is_err());
+        assert!(Wire::open("demo", Meet::Pair { server: "ws://127.0.0.1:1", room: "../A", stun: None, turn: None }).is_err());
+        assert!(Wire::open("demo", Meet::Pair { server: "ws://127.0.0.1:1", room: "A", stun: Some("http://example.com"), turn: None }).is_err());
     }
 }

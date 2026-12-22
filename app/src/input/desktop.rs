@@ -2,7 +2,7 @@
 //! the player's KEY CONFIGURATION says ([`crate::controls::PadLayout`]; by default the original's: square LP,
 //! triangle RP, cross LK, circle RK, START, SELECT back); the d-pad or the left stick moves.
 
-use super::LOCAL_PORTS as PORTS;
+use super::{pad_layout::raw_button, LOCAL_PORTS as PORTS};
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
 use gilrs::{Axis, Button, EventType};
 use kumite_settings::Key;
@@ -80,6 +80,26 @@ const BUTTONS: [Button; 17] = [
     Button::Mode,
 ];
 
+/// A pad neither the SDL database, the player's own mappings nor the system know: its buttons count by number.
+fn unknown(pad: &gilrs::Gamepad) -> bool {
+    pad.mapping_source() != gilrs::MappingSource::SdlMappings && !(cfg!(target_os = "windows") && pad.uuid() == [0; 16])
+}
+
+/// The buttons a pad holds now.
+fn held_buttons(pad: &gilrs::Gamepad) -> Vec<PadButton> {
+    let mut held: Vec<PadButton> = if unknown(pad) {
+        let raw = pad.state().buttons().filter(|(_, b)| b.is_pressed()).filter_map(|(code, _)| raw_button(code.into_u32()));
+        raw.chain(BUTTONS[12..16].iter().filter(|&&b| pad.is_pressed(b)).filter_map(|&b| pad_button(b))).collect()
+    } else {
+        BUTTONS.into_iter().filter(|&b| pad.is_pressed(b)).filter_map(pad_button).collect()
+    };
+    // (a hat switch gilrs left as two axes)
+    let (x, y) = (pad.value(Axis::DPadX), pad.value(Axis::DPadY));
+    let hat = [(x < -0.5, PadButton::Left), (x > 0.5, PadButton::Right), (y > 0.5, PadButton::Up), (y < -0.5, PadButton::Down)];
+    held.extend(hat.into_iter().filter_map(|(on, b)| on.then_some(b)));
+    held
+}
+
 impl Gamepads {
     pub fn new() -> Self {
         Self {
@@ -112,8 +132,8 @@ impl Gamepads {
             let Some(player) = slots.player(e.id, super::pad_layout::model_hash(&[&pad.uuid(), pad.name().as_bytes()])) else {
                 continue;
             };
-            if let EventType::ButtonPressed(b, _) = e.event {
-                let Some(b) = pad_button(b) else { continue };
+            if let EventType::ButtonPressed(b, code) = e.event {
+                let Some(b) = (if unknown(&pad) { raw_button(code.into_u32()) } else { pad_button(b) }) else { continue };
                 let layout = controls.pad(player);
                 out.push((player, b, raw_menu_key(b)));
                 let tap = layout.pad(std::iter::once(b), (0.0, 0.0)).0;
@@ -182,7 +202,7 @@ impl Gamepads {
             };
             let pad = g.gamepad(id);
             if pad.is_connected() {
-                *output = Some(BUTTONS.into_iter().filter(|&b| pad.is_pressed(b)).filter_map(pad_button).collect());
+                *output = Some(held_buttons(&pad));
             }
         }
         out
@@ -201,8 +221,8 @@ impl Gamepads {
             if !pad.is_connected() {
                 continue;
             }
-            let held = BUTTONS.into_iter().filter(|&b| pad.is_pressed(b)).filter_map(pad_button);
-            let (state, steps) = controls.pad(player).pad(held, (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)));
+            let stick = (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
+            let (state, steps) = controls.pad(player).pad(held_buttons(&pad).into_iter(), stick);
             *output = Some(self.steps[player].apply(merge(state, self.tapped[player]), steps));
         }
         self.tapped = [Pad::default(); PORTS];

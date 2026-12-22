@@ -34,7 +34,7 @@ pub struct Audio {
     /// (none of the game's tables has one, so the SE are silent)
     pub se_mode: u16,
     /// debug (OKB_SOUNDLOG=file, desktop only): every sound call written there, one line each
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     log: Option<std::fs::File>,
     /// no output device: the samples are taken with `render_offline` (`offline`, engine addition)
     offline: bool,
@@ -50,7 +50,7 @@ impl Audio {
             bgm: 0.8,
             music_scale: 1.0,
             se_mode: 1,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             log: kumite_assets::console::base::env::var("SOUNDLOG").ok().and_then(|p| std::fs::File::create(&p).map_err(|e| log::warn!("OKB_SOUNDLOG: could not create {p}: {e}")).ok()),
             offline: false,
         }
@@ -66,16 +66,16 @@ impl Audio {
 
     /// Debug: OKB_SOUNDLOG is on (the steps' `Queue::mark` lines are worth building).
     pub fn logging(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         return self.log.is_some();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         return false;
     }
 
     /// Debug: a line in the OKB_SOUNDLOG file (the sound calls and the callers' frame marks).
-    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(unused_variables))]
     pub fn log(&self, line: impl FnOnce() -> String) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if let Some(mut f) = self.log.as_ref() {
             use std::io::Write;
             let _ = writeln!(f, "{}", line());

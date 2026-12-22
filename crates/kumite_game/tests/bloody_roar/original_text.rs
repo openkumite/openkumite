@@ -27,9 +27,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("assets/text.rs", "STAGE {}", "the placeholder of a stage name (no game data)"),
     // the default rankings' name: the save's default state, built before any game data may be loaded
     ("frontend/options.rs", "HUD", "the default rankings' name in the save's default state"),
-    // the setup screen: shown before any game data exists
-    ("app/setup/screen.rs", "BACK", "the setup screen, before any game data exists"),
-    ("app/setup/screen.rs", "QUIT", "the setup screen, before any game data exists"),
     // the tools' environment switches and their own match of the mode menu
     ("bin/sim.rs", "STAGE", "an environment variable's name"),
     ("bin/sim.rs", "PRACTICE", "an environment variable's name"),

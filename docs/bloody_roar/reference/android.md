@@ -1,5 +1,7 @@
 # Android
 
+> The game now runs as a game pak on the OpenKumite engine: the app, its touch controls and the disc import are the engine's (`packaging/android`, `app/src/touchpad.rs`). This page describes the original standalone app.
+
 The engine as a native Android app (engine addition): the same crate built as a `cdylib` for Android, started by a small
 `NativeActivity` subclass, drawn by wgpu (Vulkan, GLES as the fallback) at full speed, offline but for the NETWORK menu. The game data is
 not in the APK: at the first start the engine's own setup screen (the same as on desktop, `src/app/setup/`) asks for

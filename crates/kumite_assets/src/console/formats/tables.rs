@@ -463,7 +463,7 @@ pub fn of_layout(layout: &[(&str, Elem, u32)]) -> Tables {
 
 /// The tables of the test data (`OKB_EXPORT` or `../okb_export`): its `engine/tables.okt`; None without one. A
 /// `tables.okt` that does not parse or lacks a table of `BR2` fails the test (a converter regression).
-#[cfg(all(any(test, feature = "test-data"), not(target_arch = "wasm32")))]
+#[cfg(any(test, feature = "test-data"))]
 pub fn export_tables() -> Option<Tables> {
     let root = crate::console::base::env::var("EXPORT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../okb_export").into());
     let b = std::fs::read(std::path::Path::new(&root).join("engine/tables.okt")).ok()?;
@@ -477,7 +477,7 @@ pub fn export_tables() -> Option<Tables> {
 
 /// The imported game's tables of the test install (`BR1_EXPORT` or `../okb_export/br1`): its `engine/tables.okt`; None
 /// without one. A `tables.okt` that does not parse or lacks a table of `BR1`, the clips or their ranges fails the test.
-#[cfg(all(any(test, feature = "test-data"), not(target_arch = "wasm32")))]
+#[cfg(any(test, feature = "test-data"))]
 pub fn br1_export_tables() -> Option<Tables> {
     let root = std::env::var("BR1_EXPORT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../okb_export/br1").into());
     let b = std::fs::read(std::path::Path::new(&root).join("engine/tables.okt")).ok()?;
@@ -618,7 +618,7 @@ mod tests {
 
     /// The imported game's sine, arctangent and square root tables are the main game's (data-gated: both
     /// installs).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn imported_maths_are_the_main_games() {
         let (Some(br1), Some(br2)) = (br1_export_tables(), export_tables()) else {
@@ -633,7 +633,7 @@ mod tests {
     /// The imported game's install (data-gated): its tables apart from the clips' are at RAM origins and resolve to
     /// themselves; the clips (by file offset), their ranges and `image_len` are below `RAM`, inside the image, and no
     /// address resolves into them; the ranges lie in order inside the clips, which hold zeros outside them.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn br1_file_offsets_stay_apart() {
         let Some(t) = br1_export_tables() else {

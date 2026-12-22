@@ -63,6 +63,11 @@ fn matrices(bytes: &[u8], most: usize) -> Option<Vec<glam::Mat4>> {
     list(bytes).filter(|j: &Vec<glam::Mat4>| j.len() <= most)
 }
 
+/// What the call is, for the log.
+pub(super) fn named(op: &[u8]) -> String {
+    postcard::from_bytes::<Op>(op).map_or_else(|e| e.to_string(), |op| super::pak::kind(&op))
+}
+
 impl Loads {
     /// The game draws with these calls.
     pub fn shows(&self) -> bool {

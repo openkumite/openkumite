@@ -40,6 +40,9 @@ pub(crate) fn pak_saves(id: &str) -> Vec<String> {
     if TEKKEN.contains(&id) {
         all.extend(replays::ids().iter().map(|r| format!("{REPLAY}{}", r.replace('-', "_"))));
     }
+    if BEAST.contains(&id) {
+        all.extend(beast::replays().into_iter().map(|(name, _)| name));
+    }
     all.retain(|n| pak_file(id, n).is_some());
     all.sort_unstable();
     all.dedup();
@@ -52,7 +55,107 @@ pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
     if let Some(r) = old_replay(id, name) {
         replays::remove(&r);
     }
+    if BEAST.contains(&id) {
+        beast::remove_replay(name);
+    }
     true
+}
+/// The two Bloody Roar games on one engine, which shared what they saved.
+const BEAST: [&str; 2] = ["br1", "br2"];
+/// What the Bloody Roar games saved before the paks.
+#[cfg(not(target_arch = "wasm32"))]
+mod beast {
+    use std::path::{Path, PathBuf};
+    pub const REPLAY: &str = "r_";
+
+    fn dir() -> PathBuf {
+        super::save_dir().join("beast")
+    }
+
+    pub fn saved(id: &str, name: &str) -> Option<Vec<u8>> {
+        match (id, name) {
+            ("br3", "card") => card(&dir().join("br3/memcard")),
+            ("br3", _) => None,
+            (_, "card") => std::fs::read(dir().join("save.json")).ok(),
+            (_, "prefs") => std::fs::read(dir().join("prefs.json")).ok(),
+            (_, "net") => std::fs::read(dir().join("net.json")).ok(),
+            _ => None,
+        }
+    }
+
+    /// The replays by the names a pak gives them, and where they are.
+    pub fn replays() -> Vec<(String, PathBuf)> {
+        let paths = std::fs::read_dir(dir().join("replays")).into_iter().flatten().flatten().map(|e| e.path());
+        paths.filter(|p| p.extension().is_some_and(|x| x == "okbr" || x == "br2r")).filter_map(|p| Some((super::beast_name(p.file_stem()?.to_str()?), p))).collect()
+    }
+
+    pub fn replay(name: &str) -> Option<Vec<u8>> {
+        std::fs::read(replays().into_iter().find(|(n, _)| n == name)?.1).ok()
+    }
+
+    pub fn remove_replay(name: &str) {
+        for (_, path) in replays().into_iter().filter(|(n, _)| n == name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Bloody Roar 3's memory card, which was a folder, as its pak keeps it.
+    fn card(root: &Path) -> Option<Vec<u8>> {
+        use kumite_game::bloody_roar::fight::br3::memcard::{CardStore, MemoryCard};
+        fn add(card: &mut MemoryCard, root: &Path, at: &str) -> Option<()> {
+            for e in std::fs::read_dir(root.join(at)).ok()?.flatten() {
+                let path = format!("{at}{}{}", if at.is_empty() { "" } else { "/" }, e.file_name().to_str()?);
+                if e.file_type().ok()?.is_dir() {
+                    card.make_dir(&path);
+                    add(card, root, &path)?;
+                } else {
+                    card.write(&path, &std::fs::read(e.path()).ok()?);
+                }
+            }
+            Some(())
+        }
+        let mut card = MemoryCard::default();
+        add(&mut card, root, "")?;
+        serde_json::to_vec(&card).ok()
+    }
+}
+#[cfg(target_arch = "wasm32")]
+mod beast {
+    pub const REPLAY: &str = "r_";
+    const REPLAYS: &str = "br2r/";
+
+    pub fn saved(id: &str, name: &str) -> Option<Vec<u8>> {
+        let key = match (id, name) {
+            ("br3", "card") => return super::read("openkumite_br3_card").map(String::into_bytes),
+            ("br3", _) => return None,
+            (_, "card") => "okb_save",
+            (_, "prefs") => "okb_prefs",
+            (_, "net") => "okb_net",
+            _ => return None,
+        };
+        // (`br2_` in the first builds)
+        super::read(key).or_else(|| super::read(&key.replacen("okb", "br2", 1))).map(String::into_bytes)
+    }
+
+    pub fn replays() -> Vec<(String, String)> {
+        super::files().into_iter().filter_map(|k| Some((super::beast_name(k.strip_prefix(REPLAYS)?.rsplit_once('.')?.0), k))).collect()
+    }
+
+    pub fn replay(name: &str) -> Option<Vec<u8>> {
+        let text = super::read(&replays().into_iter().find(|(n, _)| n == name)?.1)?;
+        Some(web_sys::window()?.atob(&text).ok()?.chars().map(|c| c as u8).collect())
+    }
+
+    pub fn remove_replay(name: &str) {
+        for (_, key) in replays().into_iter().filter(|(n, _)| n == name) {
+            super::remove(&key);
+        }
+    }
+}
+/// A replay file's name as a pak's save (`games/bloody_roar`'s `save_name`).
+fn beast_name(stem: &str) -> String {
+    let name = stem.bytes().filter(u8::is_ascii_alphanumeric).map(|c| char::from(c.to_ascii_lowercase()));
+    beast::REPLAY.chars().chain(name).take(32).collect()
 }
 /// The Tekken games shared their replays, in files of their own; a pak's name for one has `_` for its `-`.
 const TEKKEN: [&str; 3] = ["t3", "ttt", "t4"];
@@ -111,6 +214,8 @@ fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
         ("ttt", "records") => serde_json::to_vec(&load_named(TTT)?).ok(),
         ("t4", "records") => serde_json::to_vec(&load_named(T4)?).ok(),
         ("t3" | "ttt" | "t4", _) => replays::text(&old_replay(id, name)?).map(String::into_bytes),
+        ("br1" | "br2", _) if name.starts_with(beast::REPLAY) => beast::replay(name),
+        ("br1" | "br2" | "br3", _) => beast::saved(id, name),
         _ => None,
     }
 }
@@ -366,8 +471,8 @@ pub fn save_dir() -> std::path::PathBuf {
         return std::env::temp_dir().join(format!("openkumite_test_save_{}", std::process::id()));
     }
     #[cfg(target_os = "android")]
-    if let Some(dir) = kumite_assets::console::platform::android::files_dir() {
-        return dir;
+    if let Some(dir) = crate::android::FILES_DIR.get().filter(|d| !d.as_os_str().is_empty()) {
+        return dir.clone();
     }
     env_dir("OPENKUMITE_SAVE_DIR").or_else(|| system_dir("OpenKumite", "openkumite")).unwrap_or_else(|| ".".into())
 }
@@ -638,6 +743,28 @@ mod tests {
         assert!(pak_save_remove("t3", "replay_5"));
         assert_eq!((replays("t3"), replays::ids()), (vec!["replay_5_1".to_owned()], vec!["5-1".to_owned()]));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_bloody_roar_paks_take_over_the_card_and_the_replays() {
+        use kumite_game::bloody_roar::fight::br3::memcard::{CardStore, MemoryCard};
+        let folder = save_dir().join("beast");
+        std::fs::create_dir_all(folder.join("replays")).unwrap();
+        std::fs::create_dir_all(folder.join("br3/memcard/BASLUS-1/empty")).unwrap();
+        for (file, text) in [("save.json", "card"), ("prefs.json", "{}"), ("replays/20260102-030405_YUG-ALI.okbr", "new"), ("replays/old.br2r", "old"), ("replays/note.txt", "-")] {
+            std::fs::write(folder.join(file), text).unwrap();
+        }
+        std::fs::write(folder.join("br3/memcard/BASLUS-1/icon.sys"), [0, 255]).unwrap();
+        for id in ["br1", "br2"] {
+            assert_eq!((pak_saved(id, "card").unwrap(), pak_saved(id, "prefs").unwrap(), pak_saved(id, "net")), (b"card".to_vec(), b"{}".to_vec(), None));
+            assert_eq!(pak_saves(id).into_iter().filter(|n| n.starts_with(beast::REPLAY)).collect::<Vec<_>>(), ["r_20260102030405yugali", "r_old"]);
+            assert_eq!(pak_saved(id, "r_20260102030405yugali").unwrap(), b"new");
+        }
+        assert!(pak_save_remove("br2", "r_old") && pak_saved("br2", "r_old").is_none());
+        let card: MemoryCard = serde_json::from_slice(&pak_saved("br3", "card").unwrap()).unwrap();
+        assert_eq!(card.read("BASLUS-1/icon.sys").unwrap(), [0, 255]);
+        assert_eq!(card.list("BASLUS-1").unwrap().len(), 2);
+        assert!(pak_saved("br3", "r_old").is_none() && pak_saved("vf4", "card").is_none());
     }
 
     #[test]

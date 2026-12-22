@@ -23,7 +23,7 @@ pub struct Summary {
 /// The replay re-simulated without the app, as the app plays it: the static data loaded as the steps ask for it
 /// (a match when the recorded input says it was loaded, files when they were fetched), every checkpoint compared;
 /// `each` sees the state after every step. Err at the first mismatch, or for a file whose steps cannot run.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn simulate(assets: &crate::bloody_roar::assets::Assets, replay: Replay, each: impl FnMut(&GameState)) -> Result<Summary, String> {
     pollster::block_on(simulate_async(assets, replay, each))
 }
@@ -52,7 +52,7 @@ pub struct Headless<'a> {
 
 /// A `Headless` playback's seek snapshot (as the app's: the state, the data the next step reads, what was asked
 /// for, the file's position).
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(super) struct HeadlessKey {
     pub(super) snap: Vec<u8>,
     pub(super) held: crate::bloody_roar::session::rollback::Held,
@@ -176,14 +176,14 @@ impl<'a> Headless<'a> {
         Summary { frames: self.p.frame(), checks: self.p.checked(), strict: self.p.strict(), hash: hash(&self.s) }
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     pub(super) fn key(&self) -> HeadlessKey {
         let held = crate::bloody_roar::session::rollback::Held::of(&self.store, self.p.prefs());
         HeadlessKey { snap: crate::bloody_roar::session::save_state(&self.s), held, load: self.load, fetch: self.fetch.clone(), pos: self.p.pos() }
     }
 
     /// Back (or on) to a snapshot, as the app's seek: the state loaded with its data, the file's position.
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     pub(super) fn seek(&mut self, k: &HeadlessKey) -> Result<(), String> {
         self.s = crate::bloody_roar::session::load_state(&k.snap, &k.held.assets())?;
         self.store = k.held.clone().into_store();

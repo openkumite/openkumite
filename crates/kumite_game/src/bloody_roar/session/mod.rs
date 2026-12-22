@@ -18,7 +18,7 @@ mod snapshot;
 pub mod start;
 mod state;
 mod step;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;
 
 pub use hash::{hash, section_hashes, HashTrace};

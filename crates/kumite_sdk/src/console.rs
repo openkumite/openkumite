@@ -316,6 +316,10 @@ impl ConsolePass {
         send(&Op::Sky { id, faces: std::array::from_fn(|k| picture(&faces[k])) }).then_some(GpuModel { id, shadow: false })
     }
     pub fn upload_clouds(&self, layers: &[CloudImage], height: f32) -> Option<GpuModel> {
+        // (a sky without clouds)
+        if layers.is_empty() {
+            return None;
+        }
         let id = new_id();
         let layers = layers.iter().take(2).map(|l| (picture(&l.image), [l.scale, l.scroll], l.add)).collect();
         send(&Op::Clouds { id, layers, height }).then_some(GpuModel { id, shadow: false })

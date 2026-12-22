@@ -478,7 +478,7 @@ mod mode_rows_tests {
 
     /// The engine's rows are centred by their text width as the game's table centres its own (data-gated: the fonts
     /// and REPLAY, the game's word, of the test data).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn port_rows_half_widths() {
         if crate::bloody_roar::formats::tables::export_tables().is_none() {
@@ -494,7 +494,7 @@ mod mode_rows_tests {
     /// With the test data's text (data-gated, both games) every name and stage name shown is the one the engine showed
     /// before the text tables (its constants, by a CRC-32 per group of the names joined by newlines: no game text here):
     /// the imported game's `names` in its program image's order and its `stages` by the VS select's index map to the right cells.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn names_as_before() {
         use crate::bloody_roar::assets::roster::{beast, name, BR1_FIRST, SELECTABLE};

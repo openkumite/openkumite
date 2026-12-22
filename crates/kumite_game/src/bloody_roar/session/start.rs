@@ -164,7 +164,7 @@ impl SessionStart {
 
 /// This is the browser build (wasm32): the default of `SessionStart::browser`.
 pub fn browser_build() -> bool {
-    cfg!(target_arch = "wasm32")
+    cfg!(all(target_arch = "wasm32", target_os = "unknown"))
 }
 
 /// Where a session starts.

@@ -267,7 +267,7 @@ fn json_diff(a: &serde_json::Value, b: &serde_json::Value, path: &mut String, ou
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::bloody_roar::session::{step, FrameInput, Out};

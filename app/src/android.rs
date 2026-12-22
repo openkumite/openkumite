@@ -9,7 +9,7 @@
 use crate::dataui::Jobs;
 use crate::debug::EguiLayer;
 use crate::gamedata::{Abilities, Command, Screen};
-use crate::games::{Launcher, Session};
+use crate::games::{self, Launcher, Session};
 use crate::packs::Part;
 use jni::objects::{JObject, JString};
 use jni::{jni_sig, jni_str, JValue};
@@ -27,6 +27,9 @@ use winit::window::{Window, WindowId};
 /// Android's back (the gesture or the button).
 pub const BACK: PhysicalKey = PhysicalKey::Unidentified(NativeKeyCode::Android(4));
 
+/// The app's private files folder: the saves.
+pub static FILES_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 /// The activity's entry.
 #[allow(unsafe_code)] // (no_mangle: the name android-activity calls)
 #[unsafe(no_mangle)]
@@ -35,7 +38,7 @@ fn android_main(android: AndroidApp) {
     // (a panic the game does not catch would otherwise say nothing)
     std::panic::set_hook(Box::new(|p| log::error!("{p}")));
     android.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON | WindowManagerFlags::FULLSCREEN, WindowManagerFlags::empty());
-    kumite_assets::console::platform::android::set_app(android.clone());
+    let _ = FILES_DIR.set(android.internal_data_path().unwrap_or_default());
     let files = android.external_data_path().unwrap_or_default();
     // (a copy cut off when the process ended: nothing copies it now)
     let _ = std::fs::remove_dir_all(files.join("assets.part"));
@@ -64,7 +67,7 @@ fn android_main(android: AndroidApp) {
 /// The game on the assets kept in the app's files folder.
 fn game(data: &Path, title: kumite_catalog::Game, launcher: Option<Launcher<'_>>) -> anyhow::Result<Session> {
     let root = crate::packs::game_root(data, title);
-    Session::start(title, root, &["openkumite".into()], launcher)?.ok_or_else(|| anyhow::anyhow!("the game did not start"))
+    games::start(title, root, &["openkumite".into()], launcher)
 }
 
 struct Root {
@@ -92,7 +95,7 @@ impl Root {
     fn switch(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.now {
             Now::Game(app) => {
-                let Some(back) = app.return_to_data() else { return };
+                let Some(back) = games::return_to_data(app) else { return };
                 let resume = back.renderer.is_none() && !back.suspended;
                 let mut d = Data::new(&self.files, back.window, back.renderer);
                 d.suspended = back.suspended;
@@ -125,8 +128,8 @@ impl Root {
             }
             Now::Data(d) if d.pak.is_some() && !d.suspended => {
                 let Some(pak) = d.pak.take() else { return };
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
-                match Session::open(pak, &[], Some(launcher)) {
+                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
+                match games::open(pak, &[], Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.set_message(format!("The game did not start: {e:#}")),
                 }
@@ -135,7 +138,7 @@ impl Root {
                 d.play = false;
                 let data = self.files.join("assets");
                 let title = crate::packs::activate(&data).game;
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
+                let launcher = Launcher { window: &mut d.window, renderer: &mut d.renderer };
                 match game(&data, title, Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => {

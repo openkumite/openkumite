@@ -608,6 +608,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "bloody_roar_pak"
+version = "0.11.0"
+dependencies = [
+ "bytemuck",
+ "ciborium",
+ "env_logger",
+ "glam",
+ "image",
+ "kumite_assets",
+ "kumite_audio",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_net",
+ "kumite_render",
+ "kumite_sdk",
+ "kumite_settings",
+ "kumite_sim",
+ "log",
+ "pollster",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "built"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3010,7 +3035,6 @@ dependencies = [
  "glam",
  "gltf",
  "image",
- "jni",
  "js-sys",
  "kumite_catalog",
  "kumite_fs",
@@ -3021,10 +3045,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia 0.6.1",
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
- "winit",
 ]
 
 [[package]]
@@ -4317,7 +4338,6 @@ dependencies = [
 [[package]]
 name = "ok_br1_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_br1_converter.git?tag=v0.1.0#e2ddb6710b9db39a1a526a1f1ef468e2da89cfee"
 dependencies = [
  "flate2",
  "png",
@@ -4327,7 +4347,6 @@ dependencies = [
 [[package]]
 name = "ok_br2_converter"
 version = "0.1.1"
-source = "git+https://github.com/openkumite/ok_br2_converter.git?tag=v0.1.1#152f8c16fb101a73607f3636be1be853533e3d3c"
 dependencies = [
  "chd",
  "libm",
@@ -4336,7 +4355,6 @@ dependencies = [
 [[package]]
 name = "ok_br3_converter"
 version = "0.1.1"
-source = "git+https://github.com/openkumite/ok_br3_converter.git?tag=v0.1.1#0199e31a7069ae46fa38b16a8bdb9d7f6568f602"
 dependencies = [
  "anyhow",
  "png",
@@ -4533,6 +4551,7 @@ version = "0.11.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "bloody_roar_pak",
  "bytemuck",
  "cargo-husky",
  "chrono",
@@ -4583,7 +4602,6 @@ dependencies = [
  "ok_converter_common",
  "ok_doa2_converter",
  "ok_hl_cs_converter",
- "ok_q3_converter",
  "ok_soulcalibur2_converter",
  "ok_tekken2_converter",
  "ok_tekken3_arcade_converter",

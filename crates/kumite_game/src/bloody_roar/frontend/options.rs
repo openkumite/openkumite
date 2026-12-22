@@ -214,9 +214,9 @@ impl Prefs {
     /// The stored preferences (`platform::storage::read_prefs`; defaults when missing or unreadable); env
     /// `OKB_ASPECT=4:3` / `wide` overrides.
     pub fn from_stored(text: Option<String>) -> Self {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(unused_mut))]
         let mut p: Self = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         match crate::bloody_roar::base::env::var("ASPECT").as_deref() {
             Ok("4:3" | "43" | "4/3") => p.aspect = Aspect::Four3,
             Ok("wide" | "WIDE") => p.aspect = Aspect::Wide,
@@ -456,7 +456,7 @@ mod tests {
 
     /// An unset button map (the defaults', an old file's explicit map aside) loads as the game data's default map
     /// (data-gated); a map the player set loads unchanged.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn unset_buttons_resolve_to_the_table() {
         let Some(t) = crate::bloody_roar::formats::tables::export_tables() else {

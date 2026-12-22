@@ -935,7 +935,7 @@ pub fn countdown(b2: &mut u16, press: u16) -> i32 {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::{Message, OtherText};
 

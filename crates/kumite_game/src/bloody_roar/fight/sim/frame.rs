@@ -158,7 +158,7 @@ impl Match {
     /// game's order.
     fn frame_step(&mut self, data: &Loaded, mode: Mode) {
         let guest = mode != Mode::Native;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         self.swap_debug();
         if self.challenger_step() {
             return;
@@ -239,7 +239,7 @@ impl Match {
     }
 
     /// Debug trace (OKB_SWAPDBG) of the input swap every 30 frames.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn swap_debug(&self) {
         if (crate::bloody_roar::base::trace::flag("OKB_SWAPDBG") || crate::bloody_roar::base::trace::flag("BR2_SWAPDBG"))
             && !crate::bloody_roar::base::trace::is_muted()

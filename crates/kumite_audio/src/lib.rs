@@ -1,14 +1,14 @@
 //! Sound device and playback services used by all game families.
 pub mod console;
 mod mixed;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;
 mod output;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use native::*;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod web;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::*;
 
 use std::{
@@ -35,7 +35,7 @@ fn kept(path: &Path) -> Option<Arc<[u8]>> {
     KEPT.lock().ok()?.as_ref()?.get(path).cloned()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 /// Decode and resample to interleaved stereo for offline captures.
 pub fn decode_stereo(path: &Path, rate_out: usize) -> anyhow::Result<Vec<f32>> {
     use rodio::Source;
@@ -57,7 +57,7 @@ pub fn decode_stereo(path: &Path, rate_out: usize) -> anyhow::Result<Vec<f32>> {
     Ok(out)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

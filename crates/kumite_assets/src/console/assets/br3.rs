@@ -9,8 +9,8 @@
 
 use serde::Deserialize;
 
-/// The install's folder in the game data (`platform::game_data::Dirs::sub`).
-pub const BR3_DIR: &str = crate::console::platform::game_data::BR3_DIR;
+/// The install's folder in the game data.
+pub const BR3_DIR: &str = "br3";
 /// `manifest.json` `game` of this data.
 pub const GAME: &str = "Bloody Roar 3 (USA) SLUS-20212";
 pub const GAME_EU: &str = "Bloody Roar 3 (Europe) SLES-50203";
@@ -196,18 +196,16 @@ pub fn quick_check(manifest: Option<&[u8]>, size: &dyn Fn(&str) -> Option<u64>) 
 }
 
 /// `quick_check` of the install folder `dir`.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn check_dir(dir: &std::path::Path) -> (Br3Verdict, Option<Br3Data>) {
     let manifest = match super::manifest::read_json(&dir.join("manifest.json")) {
         Ok(m) => m,
         Err(e) => return (Br3Verdict::Broken(e), None),
     };
-    let size = |p: &str| std::fs::metadata(dir.join(p)).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let size = |p: &str| kumite_fs::size(&dir.join(p));
     quick_check(manifest.as_deref(), &size)
 }
 
 /// Read the program selected by a checked install for the desktop demo and VM tools.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_program(dir: &std::path::Path) -> Result<Vec<u8>, String> {
     let (verdict, data) = check_dir(dir);
     let data = data.ok_or_else(|| verdict.note())?;

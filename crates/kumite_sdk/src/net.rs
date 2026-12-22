@@ -12,6 +12,9 @@ pub enum Meet<'a> {
     Host { port: u16 },
     /// To the one at HOST:PORT.
     Join { address: &'a str },
+    /// The first two who say the same room. They reach each other over their own network, or through the STUN and TURN
+    /// (with its user and password) servers named here: no others are asked.
+    Pair { server: &'a str, room: &'a str, stun: Option<&'a str>, turn: Option<(&'a str, &'a str, &'a str)> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

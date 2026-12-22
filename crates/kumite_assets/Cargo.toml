@@ -27,15 +27,9 @@ workspace = true
 ok_q3_converter = { version = "0.1.0", git = "https://github.com/openkumite/ok_q3_converter.git", tag = "v0.1.0", default-features = false, features = ["runtime"] }
 pollster.workspace = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Location", "Document", "Element", "HtmlCanvasElement", "Response", "console", "Navigator", "Performance", "Storage", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlInputElement", "HtmlElement", "CssStyleDeclaration", "FileList", "File", "Node", "HtmlBodyElement", "Gamepad", "GamepadButton", "GamepadMappingType", "StorageManager", "StorageEstimate", "FileSystemHandle", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions", "FileSystemGetFileOptions", "FileSystemRemoveOptions", "FileSystemWritableFileStream", "WritableStream", "Worker", "DedicatedWorkerGlobalScope", "MessageEvent", "FileReaderSync", "FileSystemSyncAccessHandle"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-winit = { workspace = true, features = ["android-native-activity"] }
-jni = "0.22"
+web-sys = { version = "0.3", features = ["Window", "Performance"] }
 
 [features]
 test-data = []

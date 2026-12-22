@@ -1,0 +1,54 @@
+[package]
+name = "bloody_roar_pak"
+description = "Bloody Roar's, Bloody Roar II's and Bloody Roar 3's menus, modes and picture: the logic of their game paks"
+edition = "2024"
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+# Cross-fight draws the fighters, arenas and effects on the renderer itself
+native = ["dep:kumite_render"]
+
+[dependencies]
+bytemuck.workspace = true
+ciborium.workspace = true
+glam.workspace = true
+kumite_assets.workspace = true
+kumite_audio.workspace = true
+kumite_fs.workspace = true
+kumite_game.workspace = true
+kumite_net = { workspace = true, features = ["runtime"] }
+kumite_render = { workspace = true, optional = true }
+kumite_sdk = { workspace = true, features = ["console"] }
+kumite_settings.workspace = true
+kumite_sim.workspace = true
+log.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+image.workspace = true
+kumite_assets = { workspace = true, features = ["test-data"] }
+postcard.workspace = true
+
+[[example]]
+name = "cliptest"
+required-features = ["native"]
+
+[[example]]
+name = "fetest"
+required-features = ["native"]
+
+[[example]]
+name = "sim"
+required-features = ["native"]
+
+[lints]
+workspace = true

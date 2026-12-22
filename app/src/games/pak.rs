@@ -64,7 +64,10 @@ impl File {
             kumite_catalog::Game::T3 => (ok_tekken3_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
             kumite_catalog::Game::Ttt => (ok_tekken_tag_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
             kumite_catalog::Game::T4 => (ok_tekken4_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
-            _ => anyhow::bail!("{game:?} has no pak"),
+            // (and these three)
+            kumite_catalog::Game::Br1 => (ok_br1_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
+            kumite_catalog::Game::Br2 => (ok_br2_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
+            kumite_catalog::Game::Br3 => (ok_br3_converter::pak::MANIFEST, ok_br2_converter::pak::LOGIC),
         };
         Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
     }
@@ -101,25 +104,30 @@ impl File {
         }
     }
 
-    /// The pack's file of a pak's path, kept in `last`.
-    fn load<'a>(root: &std::path::Path, last: &'a mut Option<(String, Vec<u8>)>, path: &str) -> Option<&'a [u8]> {
-        let name = path.strip_prefix("assets/")?;
-        let inside = std::path::Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !inside {
-            return None;
+    /// Where a pak's path is among the packs: the first that is there.
+    fn places(root: &Path, path: &str) -> Vec<PathBuf> {
+        let Some(name) = path.strip_prefix("assets/") else { return Vec::new() };
+        if !Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Vec::new();
         }
+        // (a pack keeps its own list of files beside its assets, a pak among them)
+        // (by the folders' names: a link in between leads elsewhere)
+        let packs = root.parent().and_then(Path::parent);
+        let beside = match name {
+            "manifest.json" => vec![root.parent().map(|p| p.join(name))],
+            "arcade/manifest.json" => vec![Some(root.join("packs/t3arcade/manifest.json")), packs.map(|p| p.join("t3arcade/manifest.json"))],
+            "t4/manifest.json" => vec![packs.map(|p| p.join(name))],
+            // (Bloody Roar's disc is a pack beside Bloody Roar II's)
+            _ if name.starts_with("br1/") => vec![root.parent().map(|p| p.join(name))],
+            _ => Vec::new(),
+        };
+        std::iter::once(root.join(name)).chain(beside.into_iter().flatten()).collect()
+    }
+
+    /// The pack's file of a pak's path, kept in `last`.
+    fn load<'a>(root: &Path, last: &'a mut Option<(String, Vec<u8>)>, path: &str) -> Option<&'a [u8]> {
         if last.as_ref().is_none_or(|l| l.0 != path) {
-            // (a pack keeps its own list of files beside its assets, a pak among them)
-            // (by the folders' names: a link in between leads elsewhere)
-            let packs = root.parent().and_then(Path::parent);
-            let beside = match name {
-                "manifest.json" => vec![root.parent().map(|p| p.join(name))],
-                "arcade/manifest.json" => vec![Some(root.join("packs/t3arcade/manifest.json")), packs.map(|p| p.join("t3arcade/manifest.json"))],
-                "t4/manifest.json" => vec![packs.map(|p| p.join(name))],
-                _ => Vec::new(),
-            };
-            let read = beside.into_iter().flatten().fold(kumite_fs::read(&root.join(name)), |found, at| found.or_else(|_| kumite_fs::read(&at)));
-            *last = Some((path.to_owned(), read.ok()?));
+            *last = Some((path.to_owned(), Self::places(root, path).iter().find_map(|at| kumite_fs::read(at).ok())?));
         }
         last.as_ref().map(|l| &*l.1)
     }
@@ -127,7 +135,7 @@ impl File {
     fn size(&mut self, path: &str) -> Option<u64> {
         match self {
             Self::Pak(p, _) => p.size(path),
-            Self::Pack { root, last, .. } => Self::load(root, last, path).map(|b| b.len() as u64),
+            Self::Pack { root, .. } => Self::places(root, path).iter().find_map(|at| kumite_fs::size(at)),
         }
     }
 
@@ -540,7 +548,7 @@ impl kumite_vm::Host for Engine {
                 return self.gpu.take(op).or_else(|| self.refuse(what)).map(|()| Vec::new());
             }
             Call::Console(op) => {
-                let what = kind(&op);
+                let what = pak_console::named(op);
                 return self.console.take(op).or_else(|| self.refuse(what)).map(|()| Vec::new());
             }
             Call::Stream(samples) => {
@@ -872,7 +880,7 @@ fn play(audio: &mut kumite_audio::Audio, heard: Heard) {
 }
 
 /// An enum's value without what it holds: `Mesh`.
-fn kind(value: &impl std::fmt::Debug) -> String {
+pub(super) fn kind(value: &impl std::fmt::Debug) -> String {
     struct Name(String);
     impl std::fmt::Write for Name {
         fn write_str(&mut self, s: &str) -> std::fmt::Result {

@@ -2,125 +2,77 @@
 //!
 //! Engine addition.
 //!
-//! The pure half of the gamepads (`docs/gamepads.md`; `app::gamepads` reads the devices): a pad that the SDL
-//! database knows comes through gilrs's named buttons; one that it does not know gets the default layout here from
-//! its raw button numbers (`hid_button_bit`, the order of a DualShock 4 / DualSense and most generic HID pads), per
-//! backend (`mac_code_bit`, `linux_code_bit`, `windows_code_bit`); the browser's pads by the Gamepad API's
-//! "standard" layout or by the same raw order (`web_standard_bits`, `web_raw_bits`); and the check of the user's
-//! `gamecontrollerdb.txt` (`UserMappings`).
+//! The pure half of the gamepads: a pad that the SDL database knows comes through gilrs's named buttons; one that it
+//! does not know gets the default layout here from its raw button numbers (`hid_button`, the order of a DualShock 4 /
+//! DualSense and most generic HID pads); a browser's pad without the "standard" layout the same raw order
+//! (`raw_layout`); and the check of the user's `gamecontrollerdb.txt` (`UserMappings`).
 
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+use crate::controls::PadButton;
+#[cfg(any(test, target_arch = "wasm32"))]
 use kumite_sim::input::console::*;
 
-const START: u16 = 0x800;
-const SELECT: u16 = 0x100;
-
-/// A gamepad's raw button number (1-based, HID order) → pad bits in the default layout: 1 □, 2 ×, 3 ○, 4 △, 5 L1,
-/// 6 R1, 7 L2, 8 R2, 9 SELECT, 10 START; the rest (sticks' clicks, the home button…) nothing.
-pub(super) fn hid_button_bit(n: u32) -> u16 {
-    match n {
-        1 => SQUARE,
-        2 => CROSS,
-        3 => CIRCLE,
-        4 => TRIANGLE,
-        5 => L1,
-        6 => R1,
-        7 => L2,
-        8 => R2,
-        9 => SELECT,
-        10 => START,
-        _ => 0,
-    }
+/// A gamepad's raw button number (1-based, HID order) in the default layout.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+fn hid_button(n: u32) -> Option<PadButton> {
+    use PadButton::*;
+    [West, South, East, North, L1, R1, L2, R2, Select, Start, L3, R3, Home].get(n.checked_sub(1)? as usize).copied()
 }
 
-/// macOS (IOKit): a raw code (gilrs `Code::into_u32`, usage page << 16 | usage) → bits; the button page (9) holds the
-/// buttons by number.
+/// macOS (IOKit): a raw code (gilrs `Code::into_u32`, usage page << 16 | usage); the button page (9) holds the buttons
+/// by number.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn mac_code_bit(code: u32) -> u16 {
-    if code >> 16 == 9 {
-        hid_button_bit(code & 0xFFFF)
-    } else {
-        0
-    }
+fn mac_button(code: u32) -> Option<PadButton> {
+    (code >> 16 == 9).then(|| hid_button(code & 0xFFFF)).flatten()
 }
 
-/// Linux (evdev): a raw code (type << 16 | code) → bits. A joystick's buttons (BTN_TRIGGER 0x120…) are numbered as
-/// HID's; a gamepad's (BTN_SOUTH 0x130…) are named by the kernel's driver and taken as named, as SDL does.
+/// Linux (evdev): a raw code (type << 16 | code). A joystick's buttons (BTN_TRIGGER 0x120…) are numbered as HID's; a
+/// gamepad's (BTN_SOUTH 0x130…) are named by the kernel's driver and taken as named, as SDL does.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(super) fn linux_code_bit(code: u32) -> u16 {
+fn linux_button(code: u32) -> Option<PadButton> {
+    use PadButton::*;
     if code >> 16 != 1 {
-        return 0;
+        return None;
     }
-    match code & 0xFFFF {
-        c @ 0x120..=0x12F => hid_button_bit(c - 0x11F),
-        0x130 => CROSS,
-        0x131 => CIRCLE,
-        0x133 => TRIANGLE,
-        0x134 => SQUARE,
+    Some(match code & 0xFFFF {
+        c @ 0x120..=0x12F => return hid_button(c - 0x11F),
+        0x130 => South,
+        0x131 => East,
+        0x133 => North,
+        0x134 => West,
         0x136 => L1,
         0x137 => R1,
         0x138 => L2,
         0x139 => R2,
-        0x13A => SELECT,
-        0x13B => START,
-        _ => 0,
-    }
+        0x13A => Select,
+        0x13B => Start,
+        0x13C => Home,
+        0x13D => L3,
+        0x13E => R3,
+        _ => return None,
+    })
 }
 
-/// Windows (Windows.Gaming.Input `RawGameController`): a raw code (kind << 16 | index, buttons kind 0) → bits; the
-/// buttons by index from 0.
+/// Windows (Windows.Gaming.Input `RawGameController`): a raw code (kind << 16 | index, buttons kind 0), the buttons by
+/// index from 0.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn windows_code_bit(code: u32) -> u16 {
-    if code < 32 {
-        hid_button_bit(code + 1)
+fn windows_button(code: u32) -> Option<PadButton> {
+    hid_button(code.checked_add(1)?)
+}
+
+/// The current system's raw code.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(super) fn raw_button(code: u32) -> Option<PadButton> {
+    if cfg!(target_os = "macos") {
+        mac_button(code)
+    } else if cfg!(target_os = "windows") {
+        windows_button(code)
     } else {
-        0
+        linux_button(code)
     }
-}
-
-/// The current backend's raw code → bits (nothing where gilrs has no backend).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(super) fn raw_code_bit(code: u32) -> u16 {
-    #[cfg(target_os = "macos")]
-    return mac_code_bit(code);
-    #[cfg(target_os = "linux")]
-    return linux_code_bit(code);
-    #[cfg(target_os = "windows")]
-    return windows_code_bit(code);
-    #[allow(unreachable_code)]
-    {
-        let _ = code;
-        0
-    }
-}
-
-/// A stick's x / y (y down, as the Gamepad API's) → d-pad bits past half way.
-fn stick_bits(x: f64, y: f64) -> u16 {
-    let mut v = 0;
-    if x < -0.5 {
-        v |= LEFT;
-    }
-    if x > 0.5 {
-        v |= RIGHT;
-    }
-    if y < -0.5 {
-        v |= UP;
-    }
-    if y > 0.5 {
-        v |= DOWN;
-    }
-    v
-}
-
-/// A browser pad with the Gamepad API's "standard" mapping (buttons pressed, axes) → bits: 0 ×, 1 ○, 2 □, 3 △, 4 L1,
-/// 5 R1, 6 L2, 7 R2, 8 SELECT, 9 START, 12..15 the d-pad; axes 0 / 1 the left stick.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) fn web_standard_bits(buttons: &[bool], axes: &[f64]) -> u16 {
-    const BITS: [u16; 16] = [CROSS, CIRCLE, SQUARE, TRIANGLE, L1, R1, L2, R2, SELECT, START, 0, 0, UP, DOWN, LEFT, RIGHT];
-    let mut v = 0;
-    for (i, _) in buttons.iter().enumerate().filter(|b| *b.1) {
-        v |= BITS.get(i).copied().unwrap_or(0);
-    }
-    v | stick_bits(axes.first().copied().unwrap_or(0.0), axes.get(1).copied().unwrap_or(0.0))
 }
 
 /// Swap rather than duplicate a binding. A short controller may have no
@@ -167,6 +119,7 @@ pub(super) fn raw_layout(buttons: &[bool], axes: &[f64], hats: &mut u32) -> ([bo
 
 /// A browser's hat switch axis (a value -1 + 2·k/7 per direction k from up clockwise; centred outside -1..1) → d-pad
 /// bits.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn hat_bits(v: f64) -> u16 {
     if !(-1.05..=1.05).contains(&v) {
         return 0;
@@ -175,32 +128,14 @@ fn hat_bits(v: f64) -> u16 {
     DIRS[(((v + 1.0) * 3.5).round() as usize).min(7)]
 }
 
-/// A browser's axis with a value outside -1..1 is a hat switch at rest (`web_raw_bits`).
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) fn is_hat_value(v: f64) -> bool {
+/// A browser's axis with a value outside -1..1 is a hat switch at rest.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn is_hat_value(v: f64) -> bool {
     !(-1.05..=1.05).contains(&v)
 }
 
-/// A browser pad without the standard mapping (the raw device: buttons in HID order) → bits by the default layout:
-/// button i as HID number i + 1; axes 0 / 1 the stick, and the axes in `hats` (a bit per axis, seen outside -1..1)
-/// hat switches.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) fn web_raw_bits(buttons: &[bool], axes: &[f64], hats: u32) -> u16 {
-    let mut v = 0;
-    for (i, _) in buttons.iter().enumerate().filter(|b| *b.1) {
-        v |= hid_button_bit(i as u32 + 1);
-    }
-    let axis = |i: usize| if hats >> i & 1 == 0 { axes.get(i).copied().unwrap_or(0.0) } else { 0.0 };
-    v |= stick_bits(axis(0), axis(1));
-    for (i, &a) in axes.iter().enumerate().take(32) {
-        if hats >> i & 1 != 0 {
-            v |= hat_bits(a);
-        }
-    }
-    v
-}
-
 /// 64-bit FNV-1a: a pad's model (its GUID and name) as `PadSlots` compares them.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn model_hash(parts: &[&[u8]]) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
     for p in parts {
@@ -375,16 +310,6 @@ impl UserMappings {
         }
         m
     }
-
-    /// Whether this file holds the mapping named `name` for GUID `guid` (32 lowercase hex digits).
-    pub fn has(&self, guid: &str, name: &str) -> bool {
-        self.pads.iter().any(|(g, n)| g == guid && n == name)
-    }
-
-    /// Whether this file has a line for GUID `guid`.
-    pub fn has_guid(&self, guid: &str) -> bool {
-        self.pads.iter().any(|(g, _)| g == guid)
-    }
 }
 
 #[cfg(test)]
@@ -392,31 +317,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raw_codes_in_hid_order() {
+    fn raw_buttons_in_hid_order() {
+        use PadButton::*;
         // macOS: button page usages 1.. ; other pages (the hat, the triggers' axes) nothing
-        assert_eq!(mac_code_bit(9 << 16 | 1), SQUARE);
-        assert_eq!(mac_code_bit(9 << 16 | 2), CROSS);
-        assert_eq!(mac_code_bit(9 << 16 | 4), TRIANGLE);
-        assert_eq!(mac_code_bit(9 << 16 | 8), R2);
-        assert_eq!(mac_code_bit(9 << 16 | 10), START);
-        assert_eq!(mac_code_bit(9 << 16 | 13), 0);
-        assert_eq!(mac_code_bit(1 << 16 | 0x39), 0);
-        assert_eq!(mac_code_bit(2 << 16 | 0xC4), 0);
+        assert_eq!([1, 2, 3, 4, 8, 10, 13].map(|n| mac_button(9 << 16 | n)), [West, South, East, North, R2, Start, Home].map(Some));
+        assert_eq!([0, 9 << 16, 9 << 16 | 14, 1 << 16 | 0x39, 2 << 16 | 0xC4].map(mac_button), [None; 5]);
         // Linux: a joystick's BTN_TRIGGER.. by number, a gamepad's BTN_SOUTH.. by the kernel's names
-        assert_eq!(linux_code_bit(1 << 16 | 0x120), SQUARE);
-        assert_eq!(linux_code_bit(1 << 16 | 0x123), TRIANGLE);
-        assert_eq!(linux_code_bit(1 << 16 | 0x129), START);
-        assert_eq!(linux_code_bit(1 << 16 | 0x130), CROSS);
-        assert_eq!(linux_code_bit(1 << 16 | 0x134), SQUARE);
-        assert_eq!(linux_code_bit(1 << 16 | 0x13B), START);
-        assert_eq!(linux_code_bit(1 << 16 | 0x220), 0);
-        assert_eq!(linux_code_bit(3 << 16 | 0x120), 0);
+        assert_eq!([0x120, 0x123, 0x129, 0x130, 0x134, 0x13B].map(|c| linux_button(1 << 16 | c)), [West, North, Start, South, West, Start].map(Some));
+        assert_eq!([1 << 16 | 0x220, 3 << 16 | 0x120].map(linux_button), [None; 2]);
         // Windows: raw buttons by index from 0; gilrs's d-pad codes (u32::MAX - 3..) nothing
-        assert_eq!(windows_code_bit(0), SQUARE);
-        assert_eq!(windows_code_bit(5), R1);
-        assert_eq!(windows_code_bit(9), START);
-        assert_eq!(windows_code_bit(u32::MAX - 3), 0);
-        assert_eq!(windows_code_bit(1 << 16), 0);
+        assert_eq!([0, 5, 9].map(windows_button), [West, R1, Start].map(Some));
+        assert_eq!([u32::MAX, u32::MAX - 3, 1 << 16].map(windows_button), [None; 3]);
     }
 
     #[test]
@@ -435,31 +346,6 @@ mod tests {
         let mut short = vec![true, false];
         map_raw_start(&mut short, 0);
         assert!(short[9] && !short[0]);
-    }
-
-    #[test]
-    fn browser_pads() {
-        let mut b = [false; 17];
-        b[0] = true;
-        b[9] = true;
-        b[14] = true;
-        assert_eq!(web_standard_bits(&b, &[0.0, 0.8, 0.0, 0.0]), CROSS | START | LEFT | DOWN);
-        // the same buttons raw: index 0 is HID button 1 (□), 9 is 10 (START), 14 nothing
-        assert_eq!(web_raw_bits(&b, &[0.0, 0.0], 0), SQUARE | START);
-        assert_eq!(web_raw_bits(&[false, true, false, true], &[-0.9, -0.9], 0), CROSS | TRIANGLE | LEFT | UP);
-        // a hat at axis 9: centred (Chrome's 9/7) nothing, -1 up, 3/7 down-right… ; its axes are no stick
-        let mut axes = [0.0; 10];
-        axes[9] = 9.0 / 7.0;
-        assert!(is_hat_value(axes[9]) && !is_hat_value(-1.0));
-        assert_eq!(web_raw_bits(&[], &axes, 1 << 9), 0);
-        axes[9] = -1.0;
-        assert_eq!(web_raw_bits(&[], &axes, 1 << 9), UP);
-        axes[9] = -1.0 + 2.0 * 3.0 / 7.0;
-        assert_eq!(web_raw_bits(&[], &axes, 1 << 9), DOWN | RIGHT);
-        axes[9] = 1.0;
-        assert_eq!(web_raw_bits(&[], &axes, 1 << 9), UP | LEFT);
-        // axis 0 as a hat: up, not the stick's left
-        assert_eq!(web_raw_bits(&[], &[-1.0, 0.0], 1), UP);
     }
 
     #[test]
@@ -496,9 +382,6 @@ mod tests {
         assert_eq!(m.errors.len(), 1);
         assert_eq!(m.errors[0].0, 6);
         assert_eq!(m.pads.len(), 2);
-        assert!(m.has("03000000aaaa0000bbbb000000000000", "Pad A"));
-        assert!(!m.has("03000000aaaa0000bbbb000000000000", "Pad B"));
-        assert!(m.has_guid("03000000cccc0000dddd000000000000"));
         assert_eq!(m.text.lines().count(), 2);
     }
 
