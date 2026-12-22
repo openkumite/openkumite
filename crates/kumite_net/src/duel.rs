@@ -2,7 +2,7 @@
 //! The game owns simulation and checkpoints. GGRS owns pad order and the
 //! prediction window. Only a new display frame may advance audio and effects.
 use anyhow::{bail, ensure, Context, Result};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use web_time::Instant;
 
 /// How a game's match goes back in time.

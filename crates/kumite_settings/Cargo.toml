@@ -13,7 +13,7 @@ engine = ["dep:kumite_render", "dep:web-sys", "dep:wasm-bindgen", "dep:winit"]
 [dependencies]
 anyhow.workspace = true
 kumite_render = { workspace = true, optional = true }
-kumite_sim.workspace = true
+ok_pak_common.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

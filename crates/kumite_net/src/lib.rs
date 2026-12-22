@@ -35,7 +35,7 @@ pub mod peers;
 pub mod recording;
 pub mod reliable;
 
-use kumite_sim::input::{Pad, TAG, TARGET};
+use ok_pak_common::input::{Pad, TAG, TARGET};
 use serde::{Deserialize, Serialize};
 
 /// The room's protocol: computers of another refuse each other. Bump it whenever a message's form changes (the

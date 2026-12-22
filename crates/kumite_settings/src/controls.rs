@@ -6,7 +6,7 @@
 //! gamepads (native and in a browser) are read by their buttons' places, named as on the original pad.
 
 use crate::{Key, KeyCode};
-use kumite_sim::input::{Pad, TAG, TARGET};
+use ok_pak_common::input::{Pad, TAG, TARGET};
 use serde::{Deserialize, Serialize};
 
 /// What an input does.

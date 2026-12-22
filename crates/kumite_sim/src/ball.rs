@@ -60,10 +60,7 @@ pub fn side_of(i: usize) -> usize {
     usize::from(i == 1 || i == 2)
 }
 
-/// sin of a 4096-per-turn angle, 4096 = 1.0 (table 0x8001E8C4).
-pub fn sin12(a: i32) -> i32 {
-    ((a & 0xFFF) as f64 * std::f64::consts::TAU / 4096.0).dsin().mul_add(4096.0, 0.0).round() as i32
-}
+pub use ok_pak_common::detmath::sin12;
 pub fn cos12(a: i32) -> i32 {
     sin12(a + 0x400)
 }

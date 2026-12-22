@@ -4,7 +4,7 @@
 use anyhow::bail;
 use anyhow::{Context, Result};
 use ggrs::{GgrsError, GgrsEvent, GgrsRequest, P2PSession, PlayerType, SessionBuilder, SessionState, SyncTestSession};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use std::net::SocketAddr;
 use web_time::{Duration, Instant};
 

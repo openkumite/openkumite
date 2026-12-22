@@ -2,7 +2,7 @@
 //! covers transit time. An incomplete frame stalls the whole simulation.
 use crate::{link::Link, valid_roster, LobbyMsg as Msg, Member, NetInput};
 use anyhow::{bail, ensure, Result};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use std::collections::BTreeMap;
 use web_time::Instant;
 const LEAD: u32 = 5;

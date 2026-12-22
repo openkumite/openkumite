@@ -3175,9 +3175,9 @@ dependencies = [
  "ggrs",
  "kumite_assets",
  "kumite_sdk",
- "kumite_sim",
  "log",
  "matchbox_socket",
+ "ok_pak_common",
  "pollster",
  "serde",
  "serde_json",
@@ -3252,8 +3252,8 @@ version = "0.11.0"
 dependencies = [
  "anyhow",
  "kumite_render",
- "kumite_sim",
  "log",
+ "ok_pak_common",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3271,6 +3271,7 @@ dependencies = [
  "kumite_fs",
  "libm",
  "log",
+ "ok_pak_common",
  "serde",
  "serde_json",
 ]
@@ -4440,6 +4441,15 @@ dependencies = [
  "png",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "ok_pak_common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "libm",
 ]
 
 [[package]]

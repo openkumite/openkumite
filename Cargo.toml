@@ -46,6 +46,7 @@ kumite_catalog = { path = "crates/kumite_catalog" }
 kumite_br_packs = { path = "crates/kumite_br_packs" }
 kumite_assets = { path = "crates/kumite_assets" }
 kumite_sim = { path = "crates/kumite_sim" }
+ok_pak_common = { path = "../ok_pak_common" }
 kumite_game = { path = "crates/kumite_game" }
 kumite_render = { path = "crates/kumite_render" }
 kumite_fs = { path = "crates/kumite_fs" }

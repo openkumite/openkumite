@@ -12,7 +12,7 @@ web-time = { version = "1", optional = true }
 pollster = { workspace = true, optional = true }
 kumite_assets = { workspace = true, optional = true }
 log.workspace = true
-kumite_sim.workspace = true
+ok_pak_common.workspace = true
 # (a game pak's bytes are carried by the engine)
 kumite_sdk = { workspace = true, optional = true }
 serde.workspace = true

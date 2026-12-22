@@ -17,10 +17,6 @@ pub use crate::{LobbyMsg, Member, Token};
 #[cfg(not(browser))]
 use crate::{TAG_GGRS, TAG_HELLO, TAG_LOBBY, TAG_RELAY};
 
-/// This game build's fingerprint (build.rs: the sources and dependencies of everything a match runs): two computers
-/// of different builds would desync, so they refuse each other at the hello.
-pub const BUILD: &str = env!("OPENKUMITE_BUILD");
-
 /// One UDP peer's reliable channel ([`crate::reliable`]), when its lobby packet was last sent, when it was last heard.
 #[cfg(not(browser))]
 struct Reliable {
@@ -66,6 +62,8 @@ pub struct Link {
     pub host: bool,
     /// The converted assets' fingerprint (said in the hello; a peer with others is refused).
     pub assets: String,
+    /// The game build's, the game's own to set: two computers of different builds would desync, so they refuse each other.
+    pub build: String,
     /// The peers met, and how each is reached (a token stays its first route's: [`crate::peers`]).
     peers: crate::peers::Peers<Route>,
     /// UDP: each directly linked peer's reliable channel (a guest: the host's; the host: each guest's).
@@ -185,6 +183,7 @@ impl Link {
             transport,
             token,
             assets: String::new(),
+            build: String::new(),
             name: name.chars().filter(|c| !c.is_control()).take(crate::MAX_NAME).collect(),
             locals: locals.clamp(1, 2),
             host,
@@ -222,7 +221,7 @@ impl Link {
     }
 
     fn hello(&self) -> LobbyMsg {
-        LobbyMsg::Hello { version: self.version, name: self.name.clone(), locals: self.locals, token: self.token, host: self.host, assets: self.assets.clone(), build: BUILD.to_string() }
+        LobbyMsg::Hello { version: self.version, name: self.name.clone(), locals: self.locals, token: self.token, host: self.host, assets: self.assets.clone(), build: self.build.clone() }
     }
 
     /// Whether a match's packets reach `token` (this one; WebRTC: a link of its own to it; UDP: guests through the
@@ -275,7 +274,7 @@ impl Link {
         }
         let differs = if version != self.version {
             Some("THE OTHER PLAYER HAS ANOTHER VERSION")
-        } else if build.as_str() != BUILD {
+        } else if *build != self.build {
             Some("ANOTHER GAME BUILD: UPDATE OR RELOAD THE GAME")
         } else if *assets != self.assets {
             Some("THE OTHER PLAYER'S GAME FILES DIFFER")

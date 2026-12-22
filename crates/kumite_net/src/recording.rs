@@ -3,7 +3,7 @@
 //! Clients receive only confirmed pad inputs, never game state or assets.
 use crate::NetInput;
 use anyhow::{ensure, Context, Result};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
