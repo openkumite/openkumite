@@ -22,6 +22,7 @@ members = [
     "games/ledge",
     "games/soulcalibur2",
     "games/tobal2",
+    "games/vf4",
 ]
 exclude = ["fuzz"]
 
@@ -52,14 +53,15 @@ emath = "0.38.1"
 ecolor = "0.38.1"
 soulcalibur2_pak = { path = "games/soulcalibur2" }
 tobal2_pak = { path = "games/tobal2" }
+vf4_pak = { path = "games/vf4" }
 kumite_view = { path = "crates/kumite_view" }
 kumite_vm = { path = "crates/kumite_vm" }
 kumite_packs = { path = "crates/kumite_packs" }
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
 # (their local branches `game-paks`, until those are published)
 ok_doa2_converter = { path = "../ok_doa2_converter" }
 ok_soulcalibur2_converter = { path = "../ok_soulcalibur2_converter", default-features = false }
 ok_tobal2_converter = { path = "../ok_tobal2_converter", default-features = false }
+ok_vf4_converter = { path = "../ok_vf4_converter" }
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"

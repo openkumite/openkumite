@@ -12,7 +12,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Rect, TextureHandle, TextureOpti
 use kumite_assets::sound::{Sound, Track};
 use kumite_net::{group, NetInput};
 use kumite_render::Renderer;
-use kumite_sdk::{Align, Call, Draw, Input, Mix, Room};
+use kumite_sdk::{Align, Call, Draw, Input, Mix, Room, Row};
 use kumite_vm::Vm;
 use std::{
     collections::{HashMap, HashSet},
@@ -50,6 +50,7 @@ impl File {
             kumite_catalog::Game::Tobal2 => (ok_tobal2_converter::pak::MANIFEST, ok_tobal2_converter::pak::LOGIC),
             kumite_catalog::Game::Doa2 => (ok_doa2_converter::pak::MANIFEST, ok_doa2_converter::pak::LOGIC),
             kumite_catalog::Game::Sc2 => (ok_soulcalibur2_converter::pak::MANIFEST, ok_soulcalibur2_converter::pak::LOGIC),
+            kumite_catalog::Game::Vf4 => (ok_vf4_converter::pak::MANIFEST, ok_vf4_converter::pak::LOGIC),
             _ => anyhow::bail!("{game:?} has no pak"),
         };
         Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
@@ -521,16 +522,20 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
             None => drop(shown.insert(id, ctx.load_texture(format!("pak {id}"), image, options))),
         }
     }
-    let painter = ctx.layer_painter(egui::LayerId::background());
+    let whole = ctx.layer_painter(egui::LayerId::background());
+    let mut painter = whole.clone();
     if engine.loads.scene.is_none() && !engine.gpu.shows() {
         painter.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
     }
     for d in &engine.picture {
         match d {
             // (a number that is none draws nothing: egui must not see it)
-            Draw::Rect { at, .. } | Draw::Image { at, .. } | Draw::Frame { at, .. } | Draw::Mixed { at, .. } if !at.iter().all(|v| v.is_finite()) => {}
+            Draw::Rect { at, .. } | Draw::Image { at, .. } | Draw::Light { at, .. } | Draw::Clip(Some(at)) | Draw::Frame { at, .. } | Draw::Mixed { at, .. } if !at.iter().all(|v| v.is_finite()) => {}
             Draw::Text { at, size, .. } if !(at.iter().all(|v| v.is_finite()) && (1. ..=1000.).contains(size)) => {}
             Draw::Paragraph { at, size, width, .. } if !(at.iter().all(|v| v.is_finite()) && (1. ..=1000.).contains(size) && *width > 0.) => {}
+            Draw::Quad { corners, .. } if !corners.as_flattened().iter().all(|v| v.is_finite()) => {}
+            Draw::Polygon { corners, .. } if !corners.as_flattened().iter().all(|v| v.is_finite()) => {}
+            Draw::Line { ends, width, .. } if !(ends.as_flattened().iter().all(|v| v.is_finite()) && width.is_finite()) => {}
             Draw::Paragraph { text, at, size, width, color: c } => {
                 let lines = painter.layout(text.clone(), FontId::proportional(*size), color(*c), *width);
                 painter.galley(pos2(at[0], at[1]) - lines.size() * 0.5, lines, color(*c));
@@ -545,6 +550,27 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
                     painter.image(t.id(), area(*at), Rect::from_min_size(pos2(*u, *v), vec2(*w, *h)), color(*tint));
                 }
             }
+            Draw::Light { texture, at, from: [u, v, w, h], tint: [r, g, b] } => {
+                if let Some(t) = shown.get(texture) {
+                    painter.image(t.id(), area(*at), Rect::from_min_size(pos2(*u, *v), vec2(*w, *h)), Color32::from_rgba_premultiplied(*r, *g, *b, 0));
+                }
+            }
+            Draw::Quad { texture, corners, from: [u, v, w, h], tint: [r, g, b, a] } => {
+                if let Some(t) = shown.get(texture) {
+                    let color = Color32::from_rgba_premultiplied(*r, *g, *b, *a);
+                    let mut mesh = egui::Mesh::with_texture(t.id());
+                    for ([x, y], uv) in corners.iter().zip([pos2(*u, *v), pos2(u + w, *v), pos2(u + w, v + h), pos2(*u, v + h)]) {
+                        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(*x, *y), uv, color });
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    painter.add(mesh);
+                }
+            }
+            Draw::Polygon { corners, color: c } => drop(painter.add(egui::Shape::convex_polygon(corners.iter().map(|&[x, y]| pos2(x, y)).collect(), color(*c), egui::Stroke::NONE))),
+            Draw::Line { ends, width, color: c } => drop(painter.line_segment(ends.map(|[x, y]| pos2(x, y)), egui::Stroke::new(*width, color(*c)))),
+            Draw::Clip(Some(at)) => painter = whole.with_clip_rect(area(*at)),
+            Draw::Clip(None) => painter = whole.clone(),
             Draw::Mixed { picture, at, mix } => {
                 if let Some(p) = engine.mixed.get(picture) {
                     let k = match mix {
@@ -554,13 +580,18 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
                     crate::subtract::kept(&painter, area(*at), p.clone(), k);
                 }
             }
-            Draw::Text { text, at, size, align, top, mono, color: c } => {
+            Draw::Text { text, at, size, align, row, mono, color: c } => {
                 let x = match align {
                     Align::Left => egui::Align::Min,
                     Align::Center => egui::Align::Center,
                     Align::Right => egui::Align::Max,
                 };
-                let align = Align2([x, if *top { egui::Align::Min } else { egui::Align::Center }]);
+                let y = match row {
+                    Row::Middle => egui::Align::Center,
+                    Row::Top => egui::Align::Min,
+                    Row::Bottom => egui::Align::Max,
+                };
+                let align = Align2([x, y]);
                 painter.text(pos2(at[0], at[1]), align, text, if *mono { FontId::monospace(*size) } else { FontId::proportional(*size) }, color(*c));
             }
         }

@@ -1,7 +1,7 @@
 //! Ledge: two round fellows on a narrow roof push each other off. Left and right walk, any attack dashes. Player 2 is
 //! the computer until somebody moves there. An original game, and the smallest whole example of a pak: its rules are
 //! in `assets/rules.json`, its wins are saved.
-use kumite_sdk::{button, Align, Draw, Game, Input, Key};
+use kumite_sdk::{button, Align, Draw, Game, Input, Key, Row};
 
 const RADIUS: f32 = 28.;
 const COLORS: [[u8; 4]; 2] = [[255, 176, 59, 255], [92, 200, 190, 255]];
@@ -171,7 +171,7 @@ impl Game for Ledge {
             let [px, py] = at(x, y);
             Draw::Rect { at: [px, py, rw * k, rh * k], round: round * k, color }
         };
-        let text = |x, y, size: f32, align, color, text: String| Draw::Text { text, at: at(x, y), size: size * k, align, top: false, mono: false, color };
+        let text = |x, y, size: f32, align, color, text: String| Draw::Text { text, at: at(x, y), size: size * k, align, row: Row::Middle, mono: false, color };
         let half = self.rules.half_width;
         let mut out = vec![Draw::Rect { at: [0., 0., w, h], round: 0., color: [27, 30, 58, 255] }, rect(110., -200., 90., 90., 45., [246, 239, 210, 255])];
         for i in 0..7 {

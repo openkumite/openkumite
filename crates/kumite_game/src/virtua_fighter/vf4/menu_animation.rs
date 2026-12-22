@@ -162,35 +162,3 @@ mod tests {
         assert_eq!((c.y.value, c.width.value), (0.0, 152.0));
     }
 }
-
-/// Fixed 60 Hz presentation clock. A suspended window does not fast-forward
-/// through a transition when it is brought back to the foreground.
-#[derive(Default)]
-pub struct Clock {
-    last: Option<f64>,
-    fraction: f64,
-}
-
-impl Clock {
-    pub fn ticks(&mut self, now: f64) -> usize {
-        let delta = self.last.replace(now).map_or(0.0, |last| (now - last).clamp(0.0, 0.1));
-        self.fraction += delta * 60.0;
-        let ticks = (self.fraction + 1e-8).floor() as usize;
-        self.fraction = (self.fraction - ticks as f64).max(0.0);
-        ticks
-    }
-}
-
-#[cfg(test)]
-mod clock_tests {
-    use super::Clock;
-    #[test]
-    fn presentation_has_the_same_steps_at_different_refresh_rates() {
-        for hz in [30, 60, 120, 144] {
-            let mut clock = Clock::default();
-            let steps: usize = (0..=hz * 3).map(|frame| clock.ticks(frame as f64 / hz as f64)).sum();
-            assert_eq!(steps, 180);
-            assert_eq!(clock.ticks(100.0), 6, "bounded resume after suspension");
-        }
-    }
-}

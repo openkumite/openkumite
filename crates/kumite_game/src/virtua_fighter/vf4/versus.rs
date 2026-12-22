@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 /// Personal records survive rematches, character reselection and application
 /// restarts. Each local player has a separate record for each character.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Records {
     pub players: [BTreeMap<String, Personal>; 2],

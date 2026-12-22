@@ -40,6 +40,7 @@ fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
         ("sc2", "weapon_master") => read(WEAPON_MASTER).map(String::into_bytes),
         ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.tobal2?).ok(),
         ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
+        ("vf4", "records") => serde_json::to_vec(&load_named(VF4)?).ok(),
         _ => None,
     }
 }
@@ -50,6 +51,7 @@ pub(crate) fn sc2_weapon_master() -> kumite_game::soulcalibur2::master::Progress
 }
 const SC2: &str = "openkumite_save_sc2.json";
 const TOBAL2: &str = "openkumite_save_tobal2.json";
+const VF4: &str = "openkumite_save_vf4.json";
 pub const FILE: &str = "openkumite_save.json";
 /// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
 /// Tournament, "t4" for Tekken 4, "vf4" for Virtua Fighter 4; absent, Tekken 3.
@@ -80,7 +82,7 @@ pub fn file() -> &'static str {
     match main_game().as_deref() {
         Some("ttt") => "openkumite_save_ttt.json",
         Some("t4") => "openkumite_save_t4.json",
-        Some("vf4") => "openkumite_save_vf4.json",
+        Some("vf4") => VF4,
         Some("tobal2") => TOBAL2,
         Some("doa2") => "openkumite_save_doa2.json",
         _ => FILE,

@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 ok_doa2_converter.workspace = true
 kumite_catalog.workspace = true
 kumite_br_packs.workspace = true
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
+ok_vf4_converter.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 kumite_packs.workspace = true

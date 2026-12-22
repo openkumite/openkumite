@@ -11,9 +11,7 @@ mod pak_gpu;
 mod pak_scene;
 pub(crate) mod tekken;
 mod versus;
-pub(crate) mod virtua_fighter;
 
-use crate::gamepad::Gamepads;
 use anyhow::Result;
 use kumite_catalog::{Family, Game};
 use kumite_render::Renderer;
@@ -30,7 +28,6 @@ pub(crate) struct Launcher<'a> {
     pub event_loop: &'a ActiveEventLoop,
     pub window: &'a mut Option<Arc<Window>>,
     pub renderer: &'a mut Option<Renderer>,
-    pub gamepads: &'a mut Option<Gamepads>,
 }
 
 impl Launcher<'_> {
@@ -53,7 +50,6 @@ pub(crate) struct ReturnToData {
 pub(crate) enum Session {
     Tekken(Box<crate::App>),
     BloodyRoar(Box<bloody_roar::Play>),
-    VirtuaFighter(Box<virtua_fighter::vf4front::Play>),
     Pak(Box<pak::Play>),
 }
 
@@ -96,26 +92,7 @@ impl Session {
                 }
                 Self::BloodyRoar(play)
             }
-            Family::VirtuaFighter => {
-                use virtua_fighter::vf4front::Play;
-                let play = if let Some(mut l) = launcher {
-                    let (w, r) = l.surface()?;
-                    // Keep device order and consume the held Play press before the title screen.
-                    let mut pads = l.gamepads.take().unwrap_or_else(Gamepads::new);
-                    pads.frame_pads(&Default::default());
-                    let mut app = Box::new(Play::with_gamepads(&root, args, pads));
-                    if let Err(e) = app.attach(w, r) {
-                        *l.gamepads = Some(app.gamepads);
-                        *l.renderer = app.renderer.take();
-                        return Err(e);
-                    }
-                    app
-                } else {
-                    Box::new(Play::new(&root, args))
-                };
-                Self::VirtuaFighter(play)
-            }
-            Family::DeadOrAlive | Family::Tobal | Family::Soulcalibur => Self::open(pak::File::installed(game, root)?, args, launcher)?,
+            Family::DeadOrAlive | Family::Tobal | Family::Soulcalibur | Family::VirtuaFighter => Self::open(pak::File::installed(game, root)?, args, launcher)?,
         };
         Ok(Some(session))
     }
@@ -141,13 +118,6 @@ impl Session {
                 #[cfg(target_os = "android")]
                 suspended: app.suspended,
             }),
-            Self::VirtuaFighter(app) if app.game_data => Some(ReturnToData {
-                window: app.window.take(),
-                renderer: app.renderer.take(),
-                message: None,
-                #[cfg(target_os = "android")]
-                suspended: app.suspended,
-            }),
             Self::Pak(app) if app.game_data => Some(ReturnToData {
                 window: app.window.take(),
                 renderer: app.renderer.take(),
@@ -162,7 +132,6 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn result(&mut self) -> Result<()> {
         match self {
-            Self::VirtuaFighter(app) => app.result(),
             Self::Pak(app) => app.result(),
             _ => Ok(()),
         }
@@ -172,7 +141,6 @@ impl Session {
         match self {
             Self::Tekken(app) => app.as_mut(),
             Self::BloodyRoar(app) => app.as_mut(),
-            Self::VirtuaFighter(app) => app.as_mut(),
             Self::Pak(app) => app.as_mut(),
         }
     }

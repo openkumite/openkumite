@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 struct Source {
     model: Model,
-    textures: BTreeMap<usize, Arc<kumite_render::Texture>>,
+    textures: BTreeMap<usize, Arc<crate::gpu::Texture>>,
 }
 struct Instance {
     group: u32,
@@ -179,7 +179,6 @@ impl Destruction {
     pub fn meshes(&self) -> impl Iterator<Item = &StaticMesh> {
         self.statue_slots.iter().chain(self.fences.iter().flat_map(|f| &f.pieces)).flatten().flat_map(|i| i.parts.iter().map(|(_, mesh)| mesh))
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({"statue":self.statues.as_ref().and_then(|s| s.active),
             "rubble":self.statues.as_ref().map(|s| &s.broken),

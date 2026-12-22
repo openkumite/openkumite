@@ -1,5 +1,5 @@
 //! The picture as a list of the SDK's shapes, and the small amount of layout the overlays need.
-use kumite_sdk::{Align, Draw};
+use kumite_sdk::{Align, Draw, Row};
 
 pub type Color = [u8; 4];
 pub const WHITE: Color = [255; 4];
@@ -31,10 +31,10 @@ impl Painter {
         self.0.push(Draw::Image { texture, at: [r.x, r.y, r.w, r.h], from: [0., 0., 1., 1.], tint: WHITE });
     }
     pub fn text(&mut self, at: [f32; 2], align: Align, text: impl Into<String>, size: f32, color: Color) {
-        self.0.push(Draw::Text { text: text.into(), at, size, align, top: false, mono: false, color });
+        self.0.push(Draw::Text { text: text.into(), at, size, align, row: Row::Middle, mono: false, color });
     }
     /// `at`: the top left corner.
     pub fn mono(&mut self, at: [f32; 2], text: &str, size: f32, color: Color) {
-        self.0.push(Draw::Text { text: text.into(), at, size, align: Align::Left, top: true, mono: true, color });
+        self.0.push(Draw::Text { text: text.into(), at, size, align: Align::Left, row: Row::Top, mono: true, color });
     }
 }

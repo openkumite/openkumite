@@ -62,6 +62,14 @@ pub enum Align {
     Right,
 }
 
+/// Which height of a line its place names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Row {
+    Middle,
+    Top,
+    Bottom,
+}
+
 /// A part of the picture, drawn in order. Positions are in points, colors are RGBA.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Draw {
@@ -77,13 +85,13 @@ pub enum Draw {
         from: [f32; 4],
         tint: [u8; 4],
     },
-    /// `at` is the line's left, center or right, at its middle height, or at its top.
+    /// `at` is the line's left, center or right, at the height `row` names.
     Text {
         text: String,
         at: [f32; 2],
         size: f32,
         align: Align,
-        top: bool,
+        row: Row,
         mono: bool,
         color: [u8; 4],
     },
@@ -108,6 +116,33 @@ pub enum Draw {
         at: [f32; 4],
         mix: Mix,
     },
+    /// The same as `Image`, its light added to what is below.
+    Light {
+        texture: u32,
+        at: [f32; 4],
+        from: [f32; 4],
+        tint: [u8; 3],
+    },
+    /// A texture between four corners: `from`'s left top, right top, right bottom, left bottom. `tint` is
+    /// premultiplied: with no alpha the picture's light is added.
+    Quad {
+        texture: u32,
+        corners: [[f32; 2]; 4],
+        from: [f32; 4],
+        tint: [u8; 4],
+    },
+    /// Its corners in order, bulging everywhere.
+    Polygon {
+        corners: Vec<[f32; 2]>,
+        color: [u8; 4],
+    },
+    Line {
+        ends: [[f32; 2]; 2],
+        width: f32,
+        color: [u8; 4],
+    },
+    /// What follows shows only here; None: everywhere again.
+    Clip(Option<[f32; 4]>),
 }
 
 /// What the player chose in the launcher for every game.

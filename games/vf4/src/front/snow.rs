@@ -318,7 +318,7 @@ mod tests {
     #[ignore = "requires a converted VF4 pack and a GPU"]
     fn castle_tracks_survive_skipped_draws() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").context("OPENKUMITE_ASSETS")?);
-        let assets = crate::packs::game_root(&root, crate::packs::Game::Vf4);
+        let assets = root.join("packs/vf4/assets");
         let renderer = Renderer::headless(320, 180)?;
         let args = ["--training", "--stage", "CAS", "--player", "LIO", "--opponent", "AKI"].map(String::from);
         let mut scene = Scene::load(&renderer, &assets, &args)?;

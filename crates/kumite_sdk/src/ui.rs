@@ -1,5 +1,5 @@
 //! Menus and gauges drawn with egui's own geometry and colors: a [`Painter`] with the calls of egui's that games use.
-use super::{Align, Draw};
+use super::{Align, Draw, Row};
 pub use ecolor::Color32;
 pub use emath::{pos2, vec2, Align2, Pos2, Rect, Vec2};
 use std::{
@@ -92,15 +92,38 @@ impl Painter {
     pub fn image(&self, texture: TextureId, r: Rect, uv: Rect, tint: Color32) {
         self.list.borrow_mut().push(Draw::Image { texture: texture.0, at: at(r), from: at(uv), tint: tint.to_srgba_unmultiplied() });
     }
+    /// An image whose light, `tint`'s color of it, is added.
+    pub fn light(&self, texture: TextureId, r: Rect, uv: Rect, tint: Color32) {
+        self.list.borrow_mut().push(Draw::Light { texture: texture.0, at: at(r), from: at(uv), tint: [tint.r(), tint.g(), tint.b()] });
+    }
+    /// A texture between four corners, from the left top on clockwise.
+    pub fn quad(&self, texture: TextureId, corners: [Pos2; 4], uv: Rect, tint: Color32) {
+        self.list.borrow_mut().push(Draw::Quad { texture: texture.0, corners: corners.map(Into::into), from: at(uv), tint: tint.to_array() });
+    }
+    pub fn polygon(&self, corners: Vec<Pos2>, color: Color32) {
+        self.list.borrow_mut().push(Draw::Polygon { corners: corners.into_iter().map(Into::into).collect(), color: color.to_srgba_unmultiplied() });
+    }
+    pub fn line(&self, ends: [Pos2; 2], width: f32, color: Color32) {
+        self.list.borrow_mut().push(Draw::Line { ends: ends.map(Into::into), width, color: color.to_srgba_unmultiplied() });
+    }
+    /// What `draw` adds shows only inside `r`.
+    pub fn clipped(&self, r: Rect, draw: impl FnOnce()) {
+        self.list.borrow_mut().push(Draw::Clip(Some(at(r))));
+        draw();
+        self.list.borrow_mut().push(Draw::Clip(None));
+    }
     pub fn text(&self, pos: Pos2, align: Align2, text: impl Into<String>, font: FontId, color: Color32) {
         let across = match align.x() {
             emath::Align::Min => Align::Left,
             emath::Align::Center => Align::Center,
             emath::Align::Max => Align::Right,
         };
-        // (a line by its bottom is asked for by no game yet)
-        let top = align.y() == emath::Align::Min;
-        self.list.borrow_mut().push(Draw::Text { text: text.into(), at: [pos.x, pos.y], size: font.size, align: across, top, mono: font.mono, color: color.to_srgba_unmultiplied() });
+        let row = match align.y() {
+            emath::Align::Min => Row::Top,
+            emath::Align::Center => Row::Middle,
+            emath::Align::Max => Row::Bottom,
+        };
+        self.list.borrow_mut().push(Draw::Text { text: text.into(), at: [pos.x, pos.y], size: font.size, align: across, row, mono: font.mono, color: color.to_srgba_unmultiplied() });
     }
     /// Lines no wider than `width`, their block's middle at `pos`.
     pub fn paragraph(&self, pos: Pos2, text: impl Into<String>, size: f32, width: f32, color: Color32) {

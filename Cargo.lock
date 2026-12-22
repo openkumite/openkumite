@@ -4483,7 +4483,6 @@ dependencies = [
 [[package]]
 name = "ok_vf4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_vf4_converter?rev=8ef28f7830bd010a96452c1d5f06fc62dabc32ff#8ef28f7830bd010a96452c1d5f06fc62dabc32ff"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -4588,6 +4587,7 @@ dependencies = [
  "soulcalibur2_pak",
  "tobal2_pak",
  "tungstenite 0.30.0",
+ "vf4_pak",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -6838,6 +6838,24 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vf4_pak"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "kumite_assets",
+ "kumite_catalog",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_render",
+ "kumite_sdk",
+ "ok_vf4_converter",
+ "png",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "vswhom"

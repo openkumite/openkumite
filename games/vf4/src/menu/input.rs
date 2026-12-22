@@ -4,7 +4,7 @@ use kumite_game::virtua_fighter::vf4;
 use kumite_game::virtua_fighter::vf4::training_input::{direction, Display, History};
 
 impl Front {
-    pub(super) fn draw_training_record_status(&mut self, ctx: &egui::Context, recorder: &vf4::training_record::Recorder) {
+    pub(super) fn draw_training_record_status(&mut self, p: &Painter, recorder: &vf4::training_record::Recorder) {
         use kumite_game::virtua_fighter::vf4::training_record::Mode;
         if recorder.mode == Mode::Idle {
             return;
@@ -13,7 +13,7 @@ impl Front {
         // atlas as the training HUD; original anchor (384, 48).
         if recorder.elapsed & 0x30 != 0 {
             let v = if recorder.mode == Mode::Recording { 0.0 } else { 32.0 };
-            self.image_tint(ctx, "ui/scroll/_tra_free.png", [128.0, v, 208.0, v + 32.0], [384.0, 48.0, 464.0, 80.0], Color32::WHITE);
+            self.image_tint(p, "ui/scroll/_tra_free.png", [128.0, v, 208.0, v + 32.0], [384.0, 48.0, 464.0, 80.0], Color32::WHITE);
         }
         if recorder.mode == Mode::Recording {
             let seconds = 1200u16.saturating_sub(recorder.elapsed) / 60;
@@ -21,12 +21,12 @@ impl Front {
                 let d = d - b'0';
                 let (u, v) = ((d % 8 * 16) as f32, (d / 8 * 16) as f32);
                 let x = 464.0 + i as f32 * 8.0;
-                self.image_tint(ctx, "ui/scroll/_tra_free.png", [u, v, u + 16.0, v + 16.0], [x, 55.0, x + 16.0, 71.0], Color32::WHITE);
+                self.image_tint(p, "ui/scroll/_tra_free.png", [u, v, u + 16.0, v + 16.0], [x, 55.0, x + 16.0, 71.0], Color32::WHITE);
             }
         }
     }
 
-    fn input_sprite(&mut self, ctx: &egui::Context, controller: bool, index: usize, origin: [f32; 2], scale: [f32; 2], tint: Color32) {
+    fn input_sprite(&mut self, p: &Painter, controller: bool, index: usize, origin: [f32; 2], scale: [f32; 2], tint: Color32) {
         let key = if controller { "controller_sprites" } else { "command_sprites" };
         let Some(r) = self.training_input[key][index].as_array().filter(|r| r.len() == 4) else { return };
         let r: [f32; 4] = std::array::from_fn(|i| r[i].as_f64().unwrap_or(0.0) as f32);
@@ -40,10 +40,10 @@ impl Front {
                 uv.swap(i, i + 2);
             }
         }
-        self.image_tint(ctx, path, uv, dst, tint);
+        self.image_tint(p, path, uv, dst, tint);
     }
 
-    pub(super) fn draw_training_input(&mut self, ctx: &egui::Context, display: Display, history: &History, free: bool) {
+    pub(super) fn draw_training_input(&mut self, p: &Painter, display: Display, history: &History, free: bool) {
         if display == Display::Off || self.training_input.is_null() {
             return;
         }
@@ -64,18 +64,18 @@ impl Front {
                 for (i, event) in history.events.iter().enumerate() {
                     let y = bottom - i as f32 * 24.0;
                     if direction(event.pad) != 5 {
-                        self.input_sprite(ctx, false, icon(event.pad), [0.0, y], [1.0; 2], Color32::WHITE);
+                        self.input_sprite(p, false, icon(event.pad), [0.0, y], [1.0; 2], Color32::WHITE);
                     }
                     let mut x = 24.0;
                     for (bit, sprite) in [(2, 0), (4, 1), (1, 2)] {
                         if event.pad & bit != 0 {
-                            self.input_sprite(ctx, false, sprite, [x, y], [1.0; 2], Color32::WHITE);
+                            self.input_sprite(p, false, sprite, [x, y], [1.0; 2], Color32::WHITE);
                             x += 24.0;
                         }
                     }
-                    self.training_frame_number(ctx, event.frames, [96.0, y]);
+                    self.training_frame_number(p, event.frames, [96.0, y]);
                 }
-                self.training_frame_number(ctx, history.elapsed, [96.0, bottom + 24.0]);
+                self.training_frame_number(p, history.elapsed, [96.0, bottom + 24.0]);
             }
             Display::Timeline => {
                 let y = if free { 300.0 } else { 256.0 };
@@ -86,26 +86,26 @@ impl Front {
                             continue;
                         }
                         if before & bit != 0 {
-                            self.input_sprite(ctx, false, 13, [x, y + row + 6.0], [1.25, 0.5], Color32::from_rgb(color[0], color[1], color[2]));
+                            self.input_sprite(p, false, 13, [x, y + row + 6.0], [1.25, 0.5], Color32::from_rgb(color[0], color[1], color[2]));
                         } else {
-                            self.input_sprite(ctx, false, sprite, [x, y + row], [5.0 / 6.0; 2], Color32::WHITE);
+                            self.input_sprite(p, false, sprite, [x, y + row], [5.0 / 6.0; 2], Color32::WHITE);
                         }
                     }
                     if direction(pad) != 5 {
                         if pad & 0xf0 == before & 0xf0 {
-                            self.input_sprite(ctx, false, 13, [x, y + 66.0], [1.25, 0.5], Color32::WHITE);
+                            self.input_sprite(p, false, 13, [x, y + 66.0], [1.25, 0.5], Color32::WHITE);
                         } else {
-                            self.input_sprite(ctx, false, icon(pad), [x, y + 60.0], [5.0 / 6.0; 2], Color32::WHITE);
+                            self.input_sprite(p, false, icon(pad), [x, y + 60.0], [5.0 / 6.0; 2], Color32::WHITE);
                         }
                     }
                 }
             }
-            Display::Controller => self.draw_training_controller(ctx, history, if free { 308.0 } else { 220.0 }),
+            Display::Controller => self.draw_training_controller(p, history, if free { 308.0 } else { 220.0 }),
             Display::Off => {}
         }
     }
 
-    fn training_frame_number(&mut self, ctx: &egui::Context, frames: u16, origin: [f32; 2]) {
+    fn training_frame_number(&mut self, p: &Painter, frames: u16, origin: [f32; 2]) {
         // trnAsciiPrintf uses ASCII font 2 (8 x 16), minimum advance 8,
         // the format ": %d", grey text and a two-pixel black shadow.
         for (offset, tint) in [(2.0, Color32::BLACK), (0.0, Color32::from_gray(192))] {
@@ -115,25 +115,25 @@ impl Front {
                 let (x, y) = (origin[0] + i as f32 * 8.0 + offset, origin[1] + offset);
                 // The PS2 sprite's inclusive far UV is not a texture boundary
                 // for egui. Keep filtering inside this glyph's 8 x 16 cell.
-                self.image_tint(ctx, "ui/scroll/_asc_font.png", [u + 0.5, v + 1.5, u + 7.5, v + 15.5], [x, y + 1.0, x + 8.0, y + 16.0], tint);
+                self.image_tint(p, "ui/scroll/_asc_font.png", [u + 0.5, v + 1.5, u + 7.5, v + 15.5], [x, y + 1.0, x + 8.0, y + 16.0], tint);
             }
         }
     }
 
-    fn draw_training_controller(&mut self, ctx: &egui::Context, h: &History, y: f32) {
-        let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
+    fn draw_training_controller(&mut self, p: &Painter, h: &History, y: f32) {
+        let screen = art::fit(p.screen);
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(Rect::from_min_max(at(20.0, y), at(236.0, y + 120.0)), 0.0, Color32::from_black_alpha(112));
-        let bright = |rgb: [u8; 3], alpha: u8| crate::art::additive(Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(f32::from(alpha) / 128.0));
-        self.input_sprite(ctx, true, 18, [39.0, y + 21.0], [1.0; 2], bright([255; 3], (h.pulse * 128.0) as u8));
+        p.rect_filled(Rect::from_min_max(at(20.0, y), at(236.0, y + 120.0)), 0.0, Color32::from_black_alpha(112));
+        let bright = |rgb: [u8; 3], alpha: u8| art::additive(Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(f32::from(alpha) / 128.0));
+        self.input_sprite(p, true, 18, [39.0, y + 21.0], [1.0; 2], bright([255; 3], (h.pulse * 128.0) as u8));
         let dir = direction(h.pad);
         let offset = |value: &Value, key: &str, dir: usize| -> [f32; 2] { std::array::from_fn(|i| value[key][dir - 1][i].as_f64().unwrap_or(0.0) as f32) };
         let o = offset(&self.training_input, "stick_offsets", dir);
-        self.input_sprite(ctx, true, dir - 1, [60.0 + o[0], y + 42.0 + o[1]], [1.0; 2], Color32::WHITE);
+        self.input_sprite(p, true, dir - 1, [60.0 + o[0], y + 42.0 + o[1]], [1.0; 2], Color32::WHITE);
         if dir != h.previous_direction {
             let a = offset(&self.training_input, "stick_centers", dir);
             let b = offset(&self.training_input, "stick_centers", h.previous_direction);
-            self.input_sprite(ctx, true, 4, [60.0 + (a[0] + b[0]) * 0.5, y + 42.0 + (a[1] + b[1]) * 0.5], [1.0; 2], Color32::from_white_alpha(192));
+            self.input_sprite(p, true, 4, [60.0 + (a[0] + b[0]) * 0.5, y + 42.0 + (a[1] + b[1]) * 0.5], [1.0; 2], Color32::from_white_alpha(192));
         }
         for (i, left) in h.directions.iter().copied().enumerate().filter(|(_, n)| *n > 0) {
             let row = &self.training_input["direction_effects"][i];
@@ -141,7 +141,7 @@ impl Front {
             let radius = 0.75 * (64 - left) as f32 * if i % 2 == 0 { 0.7 } else { 1.0 };
             let alpha = self.training_input["pulse_alpha"][left as usize].as_u64().unwrap_or(0) as u8;
             self.input_sprite(
-                ctx,
+                p,
                 true,
                 v[0] as usize,
                 [77.0 + v[1] * radius + v[3], y + 59.0 + v[2] * radius + v[4]],
@@ -155,15 +155,15 @@ impl Front {
             let sprite = button[if h.pad & bit != 0 { "pressed" } else { "released" }].as_u64().unwrap_or(0) as usize;
             let x = button["x"].as_f64().unwrap_or(0.0) as f32;
             let by = y + [73.0, 36.0, 14.0][i];
-            self.input_sprite(ctx, true, sprite, [x, by], [1.0; 2], Color32::WHITE);
+            self.input_sprite(p, true, sprite, [x, by], [1.0; 2], Color32::WHITE);
             if h.press[i] > 0 {
                 let scale = 0.1 + 0.05 * (16 - h.press[i]) as f32;
                 let alpha = self.training_input["pulse_alpha"][h.press[i] as usize].as_u64().unwrap_or(0) as u8;
-                self.input_sprite(ctx, true, 19, [x + 14.0 - 36.0 * scale, by + 16.0 - 36.0 * scale], [scale; 2], bright([[0, 255, 0], [0, 0, 255], [255, 0, 0]][i], alpha));
+                self.input_sprite(p, true, 19, [x + 14.0 - 36.0 * scale, by + 16.0 - 36.0 * scale], [scale; 2], bright([[0, 255, 0], [0, 0, 255], [255, 0, 0]][i], alpha));
             }
             if h.held[i] > 0 {
                 let alpha = self.training_input["pulse_alpha"][h.held[i] as usize].as_u64().unwrap_or(0) as u8;
-                self.input_sprite(ctx, true, 17, [x, by - 0.75 * h.held[i] as f32], [1.0; 2], bright([255; 3], alpha));
+                self.input_sprite(p, true, 17, [x, by - 0.75 * h.held[i] as f32], [1.0; 2], bright([255; 3], alpha));
             }
         }
     }

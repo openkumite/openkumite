@@ -25,7 +25,7 @@ impl Tunnel {
         }
         let path = root.join("stages/effects/evoef_dur.glb");
         if !kumite_fs::exists(&path) {
-            log::warn!("VF4 pack has no Dural tunnel. Convert the disc again for moving scenery.");
+            crate::note!("VF4 pack has no Dural tunnel. Convert the disc again for moving scenery.");
             return Ok(None);
         }
         let model = Model::from_glb(&kumite_fs::read(&path)?)?;

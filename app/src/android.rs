@@ -203,7 +203,7 @@ impl Root {
             }
             Now::Data(d) if d.pak.is_some() && !d.suspended => {
                 let Some(pak) = d.pak.take() else { return };
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer, gamepads: &mut d.screen.gamepads };
+                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
                 match Session::open(pak, &[], Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => d.set_message(format!("The game did not start: {e:#}")),
@@ -213,7 +213,7 @@ impl Root {
                 d.play = false;
                 let data = self.files.join("assets");
                 let title = crate::packs::activate(&data).game;
-                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer, gamepads: &mut d.screen.gamepads };
+                let launcher = Launcher { event_loop, window: &mut d.window, renderer: &mut d.renderer };
                 match game(&data, title, Some(launcher)) {
                     Ok(app) => self.now = Now::Game(app),
                     Err(e) => {

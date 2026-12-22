@@ -2,9 +2,10 @@
 //! 512 x 448 screen (shown 4:3): the in-game console (`Console_InGame_*` 0x2538b0.., DSP_INGAME_1EVO) in a fight,
 //! Training FREE's COMBO / DAMAGE plates and damage gauge (`frtrTrainingDamageInfo` 0x32eb20) in training.
 
-use egui::{pos2, Color32, Rect, TextureHandle};
+use crate::art;
 use kumite_game::virtua_fighter::vf4;
 use kumite_game::virtua_fighter::vf4::fight::{Fight, Phase, MAX_HP};
+use kumite_sdk::ui::{pos2, vec2, Color32, Painter, Rect, Texture};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -72,12 +73,15 @@ pub struct Hud {
     /// each fighter's `face_ofs` 0x54fea0 frame (by character id)
     faces: [usize; 2],
     char_ids: [usize; 2],
-    tex: HashMap<String, Option<TextureHandle>>,
+    tex: HashMap<String, Option<Texture>>,
 }
 
 /// How far the wide HUD (`wide` window pixels a side) moves what is centred at x of the 512-wide screen `screen`.
 fn side(screen: Rect, wide: f32, x: f32) -> f32 {
-    crate::art::Screen { rect: screen, wide }.side(x * crate::art::SCREEN_W / 512.0).rect.left() - screen.left()
+    let d = (x - 256.0) * 368.0 / 512.0;
+    // (what is within this of the middle, the timer, stays there)
+    let moved = if d.abs() <= 16.0 { 0.0 } else { wide.copysign(d) };
+    screen.translate(vec2(moved, 0.0)).left() - screen.left()
 }
 
 /// `face_ofs` 0x54fea0: the gam_con_face layouts' frame for each character id (AKI SAR LAU SHN JEF PAI JAK KAG LIO WLF
@@ -91,7 +95,7 @@ impl Hud {
     pub fn load(root: &Path, char_ids: [usize; 2], training: bool) -> Option<Self> {
         let ingame = kumite_fs::read(&root.join("ui/dsp_ingame_1evo.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         if ingame.is_none() {
-            log::warn!("no ui/dsp_ingame_1evo.json in the pack: no HUD");
+            crate::note!("no ui/dsp_ingame_1evo.json in the pack: no HUD");
         }
         let message = kumite_fs::read(&root.join("ui/dsp_message.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let hud = kumite_fs::read(&root.join("gameplay/hud.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -124,42 +128,32 @@ impl Hud {
     }
 
     /// The window's room beside the 4:3 screen, each side, the wide HUD's (0: none).
-    fn wide_room(&self, ctx: &egui::Context) -> f32 {
+    fn wide_room(&self, p: &Painter) -> f32 {
         if self.wide {
-            crate::art::Screen::fit_wide(ctx.content_rect()).wide
+            (p.screen.width() - art::fit(p.screen).width()) / 2.0
         } else {
             0.0
         }
     }
 
-    fn texture(&mut self, ctx: &egui::Context, file: &str) -> Option<TextureHandle> {
+    fn texture(&mut self, file: &str) -> Option<Texture> {
         let root = &self.root;
-        self.tex
-            .entry(file.to_string())
-            .or_insert_with(|| match crate::art::load_png(&root.join(file)) {
-                Ok(img) => Some(ctx.load_texture(file, img, egui::TextureOptions::LINEAR)),
-                Err(e) => {
-                    log::warn!("{file}: {e:#}");
-                    None
-                }
-            })
-            .clone()
+        self.tex.entry(file.to_string()).or_insert_with(|| art::texture(&root.join(file), |_| {})).clone()
     }
 
     /// Draw the HUD over the 4:3 picture `screen` of the window.
-    pub fn draw(&mut self, ctx: &egui::Context, fight: &Fight) {
-        self.draw_drinks(ctx, fight, false);
-        let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
-        let painter = ctx.layer_painter(egui::LayerId::background());
+    pub fn draw(&mut self, p: &Painter, fight: &Fight) {
+        self.draw_drinks(p, fight, false);
+        let screen = art::fit(p.screen);
         let at = |x: f32, y: f32| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
         // (the wide HUD: a cel moved out by its middle's side; the round messages stay whole)
-        let wide = std::cell::Cell::new(self.wide_room(ctx));
+        let wide = std::cell::Cell::new(self.wide_room(p));
         let mut put = |hud: &mut Self, file: &str, uv: [f32; 4], xy: [f32; 4], alpha: f32| {
-            let Some(t) = hud.texture(ctx, file) else { return };
-            let [w, h] = t.resolution().map(|s| s.max(1) as f32);
+            let Some(t) = hud.texture(file) else { return };
+            let [w, h] = t.size().map(|s| s.max(1) as f32);
             let (a, b) = (at(xy[0], xy[1]), at(xy[2], xy[3]));
             // (a mirrored cel: its corners the other way round)
-            let rect = Rect::from_two_pos(a, b).translate(egui::vec2(side(screen, wide.get(), (xy[0] + xy[2]) / 2.0), 0.0));
+            let rect = Rect::from_two_pos(a, b).translate(vec2(side(screen, wide.get(), (xy[0] + xy[2]) / 2.0), 0.0));
             let (mut u0, mut v0, mut u1, mut v1) = (uv[0] / w, uv[1] / h, uv[2] / w, uv[3] / h);
             if xy[0] > xy[2] {
                 (u0, u1) = (u1, u0);
@@ -167,9 +161,12 @@ impl Hud {
             if xy[1] > xy[3] {
                 (v0, v1) = (v1, v0);
             }
-            let mut mesh = egui::Mesh::with_texture(t.id());
-            mesh.add_rect_with_uv(rect, Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)), Color32::from_white_alpha((alpha * 255.0) as u8));
-            painter.add(egui::Shape::mesh(mesh));
+            p.quad(
+                t.id(),
+                [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()],
+                Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)),
+                Color32::from_white_alpha((alpha * 255.0) as u8),
+            );
         };
         if let Some(c) = self.training {
             self.draw_training(&mut put, fight, c);
@@ -284,19 +281,18 @@ impl Hud {
 
     /// Console_InGame_Update 0x2561a0: gourd and earned drink count.
     /// Command Training hides Dural's counter and moves Shun's below its panel.
-    pub fn draw_drinks(&mut self, ctx: &egui::Context, fight: &Fight, command: bool) {
+    pub fn draw_drinks(&mut self, p: &Painter, fight: &Fight, command: bool) {
         let char_ids = self.char_ids;
         let training = self.training.is_some();
-        let screen = crate::art::Screen::fit(ctx.content_rect()).rect;
+        let screen = art::fit(p.screen);
         let at = |x, y| pos2(screen.left() + x * screen.width() / 512.0, screen.top() + y * screen.height() / 448.0);
-        let painter = ctx.layer_painter(egui::LayerId::background());
         // (Command Training's counter by its 4:3 panel)
-        let wide = if command { 0.0 } else { self.wide_room(ctx) };
+        let wide = if command { 0.0 } else { self.wide_room(p) };
         let mut put = |file: &str, uv: [f32; 4], xy: [f32; 4], color| {
-            let Some(tex) = self.texture(ctx, file) else { return };
-            let [w, h] = tex.resolution().map(|v| v as f32);
-            let rect = Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])).translate(egui::vec2(side(screen, wide, (xy[0] + xy[2]) / 2.0), 0.0));
-            painter.image(tex.id(), rect, Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
+            let Some(tex) = self.texture(file) else { return };
+            let [w, h] = tex.size().map(|v| v as f32);
+            let rect = Rect::from_min_max(at(xy[0], xy[1]), at(xy[2], xy[3])).translate(vec2(side(screen, wide, (xy[0] + xy[2]) / 2.0), 0.0));
+            p.image(tex.id(), rect, Rect::from_min_max(pos2(uv[0] / w, uv[1] / h), pos2(uv[2] / w, uv[3] / h)), color);
         };
         for (side, id) in char_ids.into_iter().enumerate() {
             if id != 3 && (id != 13 || command) {

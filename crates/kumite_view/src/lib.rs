@@ -32,6 +32,10 @@ pub struct LineVertex {
     pub color: [f32; 4],
 }
 
+/// Tekken Tag's fighters with swaying nodes skin on up to 160 (Law's sleeves: nodes 134-147; Lei's coat: 159), and
+/// the last one is the model's light 2; 10 KB of uniforms, within WebGL2's 16 KB. The shader's `bones` array is as long.
+pub const MAX_BONES: usize = 161;
+
 /// Vertex of a skinned character mesh (see the crate docs).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]

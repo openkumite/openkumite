@@ -101,10 +101,6 @@ use art::Art;
 use debug::{Action, Catalog, Debug, EguiLayer};
 use games::crossover;
 use games::tekken::{forcerun, t4front, t4net, tagrun, ttt};
-use games::virtua_fighter::vf4front;
-#[cfg(target_os = "android")]
-use games::virtua_fighter::vf4touch;
-use games::virtua_fighter::{vf4hud, vf4menu};
 use hud::{Hud, HudInfo};
 use kumite_assets::Assets;
 use kumite_game::tekken;
@@ -116,6 +112,7 @@ use menu::{FightSetup, Key, Mode, Outcome, Roster, Screen};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use vf4_pak::front as vf4front;
 use web_time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -11980,18 +11977,12 @@ pub fn main() -> Result<()> {
         return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
-    if matches!(state.game, packs::Game::Doa2 | packs::Game::Sc2 | packs::Game::Tobal2) && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
+    if matches!(state.game, packs::Game::Doa2 | packs::Game::Sc2 | packs::Game::Tobal2 | packs::Game::Vf4) && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
         return games::pak::headless(games::pak::File::installed(state.game, game_root)?, &args);
     }
     anyhow::ensure!(game_root.is_dir(), "{} data is incomplete. Missing directory {}", state.game.part().name(), game_root.display());
     if state.game.family() == kumite_catalog::Family::BloodyRoar {
         anyhow::ensure!(state.ready(), "Please convert the required Bloody Roar discs in Game data");
-    }
-    // Single-purpose desktop commands can finish without creating a session or event loop.
-    if state.game == packs::Game::Vf4
-        && let Some(out) = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1))
-    {
-        return vf4front::shot(&game_root, &args, Path::new(out));
     }
     run(state.game, root, game_root, args)
 }

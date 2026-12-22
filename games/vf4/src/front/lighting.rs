@@ -9,7 +9,7 @@ pub(super) struct Lighting {
     code: String,
     ticks: u64,
     surfaces: Vec<(usize, kumite_assets::vf4::Part)>,
-    base: Option<kumite_render::StageLight>,
+    base: Option<crate::gpu::StageLight>,
     specular: Vec<(Vec3, Vec3)>,
     fence_group: Option<u64>,
     beams: Vec<Beam>,
@@ -26,7 +26,7 @@ struct Beam {
 }
 
 impl Lighting {
-    pub(super) fn load(r: &Renderer, root: &Path, code: &str, parts: &[&kumite_assets::vf4::Part], base: Option<kumite_render::StageLight>, fence_group: Option<u64>) -> Result<Option<Self>> {
+    pub(super) fn load(r: &Renderer, root: &Path, code: &str, parts: &[&kumite_assets::vf4::Part], base: Option<crate::gpu::StageLight>, fence_group: Option<u64>) -> Result<Option<Self>> {
         if !matches!(code, "NYC" | "SUI" | "ARE" | "ROM" | "YAM") && !parts.iter().any(|p| p.specular.iter().any(|v| *v > 0.0)) {
             return Ok(None);
         }
@@ -172,7 +172,6 @@ impl Lighting {
     pub(super) fn meshes(&self) -> impl Iterator<Item = &StaticMesh> {
         self.beams.iter().map(|b| &b.mesh).chain(self.thunder.iter().flat_map(|t| t.meshes())).chain(self.destruction.iter().flat_map(|d| d.meshes()))
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn status(&self) -> serde_json::Value {
         self.destruction.as_ref().map_or(serde_json::Value::Null, |d| d.status())
     }

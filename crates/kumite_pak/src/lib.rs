@@ -142,8 +142,8 @@ impl<R: Read + Seek> Pak<R> {
         read(&mut self.zip, path)
     }
 
-    pub fn size(&mut self, path: &str) -> Option<u64> {
-        self.zip.by_name(path).ok().map(|f| f.size())
+    pub fn size(&self, path: &str) -> Option<u64> {
+        self.zip.by_index_data(self.zip.index_for_name(path)?).ok().map(|f| f.size())
     }
 
     /// A part of a file.
@@ -159,10 +159,11 @@ impl<R: Read + Seek> Pak<R> {
     }
 
     /// The same for the same files: players online compare it before they play.
-    pub fn fingerprint(&mut self) -> Result<u64> {
+    pub fn fingerprint(&self) -> Result<u64> {
         let mut files = Vec::new();
         for i in 0..self.zip.len() {
-            let f = self.zip.by_index_raw(i)?;
+            // (from the list of files in memory: opening each one reads the pak thousands of times)
+            let f = self.zip.by_index_data(i)?;
             files.push(format!("{} {} {:08x}", f.name()?, f.size(), f.crc32()));
         }
         files.sort();
@@ -246,7 +247,7 @@ mod tests {
         assert!(p.read_part("assets/ui/logo.png", 4, 99).is_err() && p.read_part("assets/ui/logo.png", u64::MAX, 1).is_err());
         let mut w = Writer::new(Cursor::new(vec![]), &manifest(), WASM).unwrap();
         w.add("assets/ui/logo.png", b"another picture").unwrap();
-        let mut other = Pak::open(w.finish().unwrap()).unwrap();
+        let other = Pak::open(w.finish().unwrap()).unwrap();
         assert_ne!(p.fingerprint().unwrap(), other.fingerprint().unwrap());
     }
 

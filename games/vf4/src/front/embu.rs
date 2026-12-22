@@ -8,7 +8,7 @@ use kumite_game::{
 };
 use std::path::Path;
 
-pub(crate) struct Show {
+pub struct Show {
     cast: Cast,
     models: Vec<Model>,
     bodies: Vec<Body>,
@@ -58,7 +58,7 @@ mod tests {
                 let path = root.join(outfit["file"].as_str().context("missing model")?);
                 let raw = super::super::read_model(&path)?;
                 let compact = super::super::costume_model(&path)?;
-                assert!(compact.joints.len() < kumite_render::MAX_BONES);
+                assert!(compact.joints.len() < crate::gpu::MAX_BONES);
                 assert_eq!(compact.joints.first(), raw.joints.first());
                 for (a, b) in raw.parts.iter().zip(&compact.parts) {
                     for (v, w) in a.vertices.iter().zip(&b.vertices) {
