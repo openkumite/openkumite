@@ -75,8 +75,19 @@ pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
     read(Path::new(&url)).map_err(|e| format!("{url}: {e}"))
 }
 
+type Source = fn(&Path) -> Option<Vec<u8>>;
+static SOURCE: std::sync::OnceLock<Source> = std::sync::OnceLock::new();
+
+/// From now on [`read`] and [`exists`] ask `source`: the game runs from its pak.
+pub fn set_source(source: Source) {
+    let _ = SOURCE.set(source);
+}
+
 /// The whole file.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    if let Some(source) = SOURCE.get() {
+        return source(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()));
+    }
     if let Ok(mut r) = RECORDED.lock() {
         if let Some(list) = r.as_mut() {
             if !list.contains(&path.to_path_buf()) {
@@ -109,6 +120,9 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 /// The file is there.
 pub fn exists(path: &Path) -> bool {
+    if let Some(source) = SOURCE.get() {
+        return source(path).is_some();
+    }
     imp::exists(&resolve(path))
 }
 

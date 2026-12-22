@@ -383,3 +383,5 @@ pub fn headless(root: &Path, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity;

@@ -3,7 +3,7 @@
 use super::*;
 use crate::tobal2::quest::Quest;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Rule {
     Free,
     Teams,

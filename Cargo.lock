@@ -6379,6 +6379,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tobal2_pak"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_sdk",
+ "kumite_sim",
+ "ok_tobal2_converter",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tokio"
 version = "1.53.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

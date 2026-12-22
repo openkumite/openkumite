@@ -133,7 +133,7 @@ impl Game for Ledge {
         self.paused |= input.blurred;
         for (_, key) in &input.keys {
             match key {
-                Key::Back => kumite_sdk::exit(),
+                Key::Back => kumite_sdk::exit(""),
                 Key::Start => self.paused = !self.paused,
                 _ => {}
             }
@@ -171,7 +171,7 @@ impl Game for Ledge {
             let [px, py] = at(x, y);
             Draw::Rect { at: [px, py, rw * k, rh * k], round: round * k, color }
         };
-        let text = |x, y, size: f32, align, color, text: String| Draw::Text { text, at: at(x, y), size: size * k, align, mono: false, color };
+        let text = |x, y, size: f32, align, color, text: String| Draw::Text { text, at: at(x, y), size: size * k, align, top: false, mono: false, color };
         let half = self.rules.half_width;
         let mut out = vec![Draw::Rect { at: [0., 0., w, h], round: 0., color: [27, 30, 58, 255] }, rect(110., -200., 90., 90., 45., [246, 239, 210, 255])];
         for i in 0..7 {

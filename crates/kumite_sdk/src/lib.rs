@@ -68,15 +68,25 @@ pub enum Draw {
         from: [f32; 4],
         tint: [u8; 4],
     },
-    /// `at` is the line's left, center or right, at its middle height.
+    /// `at` is the line's left, center or right, at its middle height, or at its top.
     Text {
         text: String,
         at: [f32; 2],
         size: f32,
         align: Align,
+        top: bool,
         mono: bool,
         color: [u8; 4],
     },
+}
+
+/// What the player chose in the launcher for every game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    /// Offer everything a game would have the player earn.
+    pub unlock_all: bool,
+    /// The server that online rooms meet at.
+    pub server: String,
 }
 
 /// How an online room stands.
@@ -103,6 +113,8 @@ pub enum Call<'a> {
     Typing(bool),
     /// Whether two people share the keyboard. Else both its halves move player 1, as at the start.
     ShareKeyboard(bool),
+    /// The keys held now do nothing until they are pressed again: a menu took them, and what follows must not.
+    ReleaseKeys,
     /// Reply: the size, u64.
     FileSize(&'a str),
     FileRead {
@@ -143,8 +155,10 @@ pub enum Call<'a> {
         hash: u32,
     },
     RoomLeave,
-    /// Back to the launcher.
-    Exit,
+    /// Back to the launcher, which shows the text (empty: none).
+    Exit(&'a str),
+    /// Reply: [`Preferences`].
+    Preferences,
 }
 
 pub trait Game: Sized {
@@ -263,6 +277,10 @@ pub fn share_keyboard(on: bool) {
     call(&Call::ShareKeyboard(on));
 }
 
+pub fn release_keys() {
+    call(&Call::ReleaseKeys);
+}
+
 pub fn file_size(path: &str) -> Option<u64> {
     ask(&Call::FileSize(path))
 }
@@ -314,6 +332,11 @@ pub fn room_leave() {
     call(&Call::RoomLeave);
 }
 
-pub fn exit() {
-    call(&Call::Exit);
+/// `message`: why, for the player. Empty: they asked for it.
+pub fn exit(message: &str) {
+    call(&Call::Exit(message));
+}
+
+pub fn preferences() -> Preferences {
+    ask(&Call::Preferences).unwrap_or_default()
 }

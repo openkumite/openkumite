@@ -86,11 +86,13 @@ struct Engine {
     input: Input,
     typing: bool,
     share: bool,
+    release: bool,
     textures: HashMap<u32, Option<Texture>>,
     picture: Vec<Draw>,
     sounds: Vec<Vec<f32>>,
     room: Option<Result<group::Session, String>>,
-    exit: bool,
+    /// The game ended, with what it says.
+    exit: Option<String>,
 }
 
 fn reply(value: &impl serde::Serialize) -> Option<Vec<u8>> {
@@ -106,11 +108,12 @@ impl Engine {
             input: Input::default(),
             typing: false,
             share: false,
+            release: false,
             textures: HashMap::new(),
             picture: Vec::new(),
             sounds: Vec::new(),
             room: None,
-            exit: false,
+            exit: None,
         })
     }
 
@@ -158,6 +161,7 @@ impl kumite_vm::Host for Engine {
             Call::Input => return reply(&std::mem::take(&mut self.input)),
             Call::Typing(on) => self.typing = on,
             Call::ShareKeyboard(on) => self.share = on,
+            Call::ReleaseKeys => self.release = true,
             Call::FileSize(path) => return reply(&self.pak.size(path)?),
             Call::FileRead { path, from: 0, len } if self.pak.size(path) == Some(u64::from(len)) => return self.pak.read(path).map_err(refused).ok(),
             Call::FileRead { path, from, len } => return self.pak.read_part(path, from, len).map_err(refused).ok(),
@@ -194,7 +198,10 @@ impl kumite_vm::Host for Engine {
                 }
             }
             Call::RoomLeave => self.leave_room(),
-            Call::Exit => self.exit = true,
+            Call::Exit(message) => self.exit = Some(message.chars().take(300).collect()),
+            Call::Preferences => {
+                return reply(&kumite_sdk::Preferences { unlock_all: crate::save::unlock_all_characters(), server: kumite_net::online::DEFAULT_SIGNAL.into() });
+            }
         }
         Some(Vec::new())
     }
@@ -255,12 +262,13 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut HashMap<u32, Textu
                     painter.image(t.id(), area(*at), Rect::from_min_size(pos2(*u, *v), vec2(*w, *h)), color(*tint));
                 }
             }
-            Draw::Text { text, at, size, align, mono, color: c } => {
-                let align = match align {
-                    Align::Left => Align2::LEFT_CENTER,
-                    Align::Center => Align2::CENTER_CENTER,
-                    Align::Right => Align2::RIGHT_CENTER,
+            Draw::Text { text, at, size, align, top, mono, color: c } => {
+                let x = match align {
+                    Align::Left => egui::Align::Min,
+                    Align::Center => egui::Align::Center,
+                    Align::Right => egui::Align::Max,
                 };
+                let align = Align2([x, if *top { egui::Align::Min } else { egui::Align::Center }]);
                 painter.text(pos2(at[0], at[1]), align, text, if *mono { FontId::monospace(*size) } else { FontId::proportional(*size) }, color(*c));
             }
         }
@@ -318,13 +326,19 @@ impl Play {
         let input: [u16; 4] = std::array::from_fn(|i| NetInput::of(crate::controls::merge(pads[i].unwrap_or_default(), keys.get(i).copied().unwrap_or_default())).0);
         vm.host(|e| e.input.pads = input);
         vm.tick()?;
-        let (sounds, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), e.exit));
+        let (sounds, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), e.exit.take()));
+        if vm.host(|e| std::mem::take(&mut e.release)) {
+            self.held.clear();
+        }
         if let Some(audio) = &mut self.audio {
             for s in sounds {
                 audio.pcm(&std::sync::Arc::from(s));
             }
         }
-        self.game_data |= exit;
+        if let Some(message) = exit {
+            self.message = (!message.is_empty()).then_some(message);
+            self.game_data = true;
+        }
         Ok(())
     }
 }
@@ -460,4 +474,94 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
         crate::write_png(std::path::Path::new(path), &r.capture()?)?;
     }
     Ok(())
+}
+
+/// A pak played by a test.
+#[cfg(test)]
+pub(crate) struct Probe {
+    vm: Vm<Engine>,
+    shown: HashMap<u32, TextureHandle>,
+}
+#[cfg(test)]
+impl Probe {
+    pub fn new(path: &std::path::Path) -> Self {
+        Self { vm: pollster::block_on(start(open(path).unwrap())).unwrap(), shown: HashMap::new() }
+    }
+    pub fn released(&mut self) -> bool {
+        self.vm.host(|e| std::mem::take(&mut e.release))
+    }
+    pub fn share(&mut self) -> bool {
+        self.vm.host(|e| e.share)
+    }
+    /// One tick. The number of sounds, and whether it ended.
+    pub fn tick(&mut self, pads: [u16; 4], keys: Vec<(u8, Key)>) -> (usize, Option<String>) {
+        self.vm.host(|e| {
+            e.input.pads = pads;
+            e.input.keys = keys.into_iter().map(|(s, k)| (s, sdk_key(k))).collect();
+        });
+        self.vm.tick().unwrap();
+        self.vm.host(|e| (std::mem::take(&mut e.sounds).len(), e.exit.take()))
+    }
+    pub fn shot(&mut self, r: &mut Renderer, layer: &mut EguiLayer) -> kumite_render::Image {
+        picture(r, layer, None, &mut self.vm, &mut self.shown, |_| {}).unwrap();
+        r.capture().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumite_sdk::button;
+
+    /// `matchbox_server 127.0.0.1:3536`, then two copies of Tobal 2's pak fight in a room. A game whose state differs
+    /// from the other's is thrown out of the room, so both must show the same pictures at the end.
+    #[test]
+    #[ignore = "OK_TOBAL2_PAK, a local matchbox_server and a GPU"]
+    fn two_players_fight_online_in_the_same_match() {
+        let pak = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_PAK").expect("OK_TOBAL2_PAK"));
+        let mut r = Renderer::headless(320, 240).unwrap();
+        let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
+        let mut games = [(); 2].map(|_| Probe::new(&pak));
+        // the title: MULTIPLAYER
+        let menu: Vec<Key> = std::iter::repeat_n(Key::Down, 5).chain([Key::Start]).collect();
+        for (i, g) in games.iter_mut().enumerate() {
+            for k in &menu {
+                g.tick([0; 4], vec![(0, *k)]);
+            }
+            // PLAYERS 2, CONNECTION host or join, PLAY
+            let mut pads = vec![button::DOWN, button::RIGHT, button::DOWN, button::DOWN, button::RIGHT];
+            pads.extend(vec![button::RIGHT; i]);
+            pads.extend([button::DOWN, button::DOWN, button::DOWN, button::START]);
+            for p in pads {
+                g.tick([p, 0, 0, 0], vec![]);
+                g.tick([0; 4], vec![]);
+            }
+        }
+        let mut seen = [(); 2].map(|_| std::collections::HashSet::new());
+        let mut hits = [0; 2];
+        for t in 0..2400u32 {
+            for (i, g) in games.iter_mut().enumerate() {
+                // each its own buttons: ready, then walk in and strike
+                let pad = match t {
+                    0..600 => 0,
+                    600..610 => button::START,
+                    2200.. => 0,
+                    _ if (t / 30) % 3 == 0 => [button::RIGHT, button::LEFT][i],
+                    _ => button::ATTACKS[(t as usize / 20 + i) % 3] * u16::from(t % 20 < 4),
+                };
+                hits[i] += g.tick([pad, 0, 0, 0], vec![]).0;
+                if t >= 2360 {
+                    seen[i].insert(g.shot(&mut r, &mut layers[i]).rgba);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        if let Some(out) = std::env::var_os("OK_SHOTS") {
+            for (i, g) in games.iter_mut().enumerate() {
+                crate::write_png(&std::path::Path::new(&out).join(format!("online{i}.png")), &g.shot(&mut r, &mut layers[i])).unwrap();
+            }
+        }
+        assert!(hits[0] > 0 && hits[1] > 0, "{hits:?}");
+        assert!(seen[0].intersection(&seen[1]).count() > 10, "different matches");
+    }
 }
