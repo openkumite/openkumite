@@ -7,5 +7,7 @@ out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 name=$(sed -n 's/^name = "\(.*\)"/\1/p' "games/$1/Cargo.toml" | head -1)
 rustup target add wasm32-wasip1 >/dev/null 2>&1 || true
-cargo build --profile dist --target wasm32-wasip1 -p "$name"
+# (no path of this computer in what is published)
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~" \
+    cargo build --profile dist --target wasm32-wasip1 -p "$name"
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/dist/$name.wasm" "$out"

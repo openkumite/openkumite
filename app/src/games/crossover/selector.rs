@@ -109,7 +109,7 @@ fn roster_menu(root: &Path, all: bool) -> Menu {
                 }
             }
             Title::Doa2 => {
-                for (name, prefix, _, display) in doa2play::ROSTER {
+                for (name, prefix, _, display) in doa2_pak::bout::ROSTER {
                     let choices = manifest["fighters"]
                         .as_array()
                         .into_iter()

@@ -1,25 +1,8 @@
 //! World-space meshes with per-pixel lighting and a shared depth range map.
 //! The map is consumed during the opaque pass. The later skinned pass can
 //! reuse the same allocation for its own shadow picture.
-use super::{depth_format, RenderStats, Renderer, StaticMesh, StaticVertex};
+use super::{depth_format, RenderStats, Renderer, StaticMesh, StaticVertex, Surface};
 use wgpu::*;
-
-/// Material interpretation for [StaticMesh::lit_surface]. Positions and
-/// normals are in world space. StaticVertex.cell contains highlight strength,
-/// highlight exponent, alpha role (0 coverage, 1 gloss, 2 skin gloss) and either local exposure
-/// (actors, 1 for neutral lighting) or planar reflectivity (scenery).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Surface {
-    /// Retain baked vertex lighting and receive shadows on the actual triangles.
-    Scenery,
-    /// Cast and receive shadows. Shade the posed normals with the camera lights.
-    Actor,
-    /// Depth-tested layer with continuous alpha. For layers, cell contains
-    /// atlas columns, rows, ticks per frame and colour multiplier.
-    Translucent,
-    /// As above, adding light to the scene without occluding other geometry.
-    Additive,
-}
 
 pub(super) struct Pipelines {
     shadow: RenderPipeline,

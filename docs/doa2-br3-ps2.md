@@ -8,7 +8,7 @@ These checks cover the standalone games opened from **Game data**. The experimen
 Convert your disc in **Game data**. After a successful conversion, the named **Play** button
 sets the installed game as the main game and starts it. You can change it again with **Main game**.
 
-* **Dead or Alive 2 Hardcore** runs on desktop. The default controller layout passes L1, L2, R1
+* **Dead or Alive 2 Hardcore** runs on desktop, web and Android. The default controller layout passes L1, L2, R1
   and R2 to the PS2 input driver. Assigning an attack or direction to a shoulder button takes
   precedence. A short button tap between simulation ticks reaches the next tick once.
 * **Bloody Roar 3** runs on desktop, web and Android. European data uses 50 ticks per second.
@@ -18,6 +18,15 @@ sets the installed game as the main game and starts it. You can change it again 
   The converter then verifies the boot executable. A cancelled file selection leaves the picker available.
 
 ## Dead or Alive 2 Hardcore
+
+The [standalone converter](https://github.com/openkumite/ok_doa2_converter) can also write the whole game, its data and
+its logic, into one file: `doa2conv pak DISC.iso doa2.pak`. Play it with `openkumite doa2.pak`, or add it in the launcher.
+The logic is built from [games/doa2](../games/doa2/src/lib.rs).
+
+`openkumite doa2.pak --frames 600 --shot fight.png` plays CPU matches without a window. Add `--p1 kas00`, `--p2 aya00`,
+`--stage stage09,stage10`, `--seed S`, `--hash-log N`, `--pad1 SCRIPT`, `--video fight.mp4` or `--size WxH` (640x480
+unless given). With `--pads` it starts at the select screen instead. To compare the drawing with a frame captured from the
+PS2 executable, use `cargo run --release --example doa2_shot -- PACK/assets out.png --ee DUMP.jsonl:LINE`.
 
 The comparison uses the original US executable SLUS-20071 and a locally converted US pack.
 For each CPU match, the test initializes a fight from the first captured state, feeds the recorded
@@ -95,6 +104,6 @@ The CPU recordings cover specific fights and seeds. They cannot establish full v
 gameplay parity. DOA2 still lacks some stage drawings, including the glass fragments and
 spray simulated for timing, some breakable objects and danger-zone sounds. Older packs
 without the stage 13 map and model cannot switch scenery after a stage 12 fall. Some camera
-paths still use the regular fight view. DOA2's other game modes, browser and Android support
+paths still use the regular fight view. DOA2's other game modes
 remain unfinished. The BR3 desktop shot differs in framing, lighting and mist. The US clock
 has automated coverage. Only the European BR3 disc was available for a live PS2 comparison.

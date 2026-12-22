@@ -100,7 +100,6 @@ use anyhow::{Context, Result};
 use art::Art;
 use debug::{Action, Catalog, Debug, EguiLayer};
 use games::crossover;
-use games::dead_or_alive::{doa2front, doa2hud, doa2play};
 use games::tekken::{forcerun, t4front, t4net, tagrun, ttt};
 use games::virtua_fighter::vf4front;
 #[cfg(target_os = "android")]
@@ -11981,7 +11980,7 @@ pub fn main() -> Result<()> {
         return datascreen::Root::data(root, args).run();
     }
     let game_root = packs::game_root(&root, state.game);
-    if matches!(state.game, packs::Game::Sc2 | packs::Game::Tobal2) && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
+    if matches!(state.game, packs::Game::Doa2 | packs::Game::Sc2 | packs::Game::Tobal2) && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
         return games::pak::headless(games::pak::File::installed(state.game, game_root)?, &args);
     }
     anyhow::ensure!(game_root.is_dir(), "{} data is incomplete. Missing directory {}", state.game.part().name(), game_root.display());
@@ -11989,16 +11988,6 @@ pub fn main() -> Result<()> {
         anyhow::ensure!(state.ready(), "Please convert the required Bloody Roar discs in Game data");
     }
     // Single-purpose desktop commands can finish without creating a session or event loop.
-    if state.game == packs::Game::Doa2 {
-        let has = |f: &str| args.iter().any(|a| a == f);
-        if has("--ee") {
-            let out = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1)).context("--ee needs --shot FILE.png")?;
-            return doa2front::shot(&game_root, &args, Path::new(out));
-        }
-        if batch || has("--video") || has("--frames") {
-            return doa2play::headless(&game_root, &args);
-        }
-    }
     if state.game == packs::Game::Vf4
         && let Some(out) = args.iter().position(|a| a == "--shot").and_then(|i| args.get(i + 1))
     {

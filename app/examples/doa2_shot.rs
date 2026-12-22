@@ -1,213 +1,35 @@
-//! Dead or Alive 2 Hardcore's front (alpha): two costumes on a stage, headless (`--shot FILE.png --frames N`).
-//! Options: `--p1 kas00 --p2 aya00 --stage stage12`, `--size WxH` (default 1920x1080: 16:9, the game's vertical view kept); `--ee DUMP.jsonl:K` poses both fighters and the
-//! camera as the game's own code had them on line K of a `doa2conv game --dump` (bone world matrices 0x48C4E0 +
-//! 0x5C0 per player, camera 0x64E480 in SLUS_200.71), to compare our drawing with the game's.
-
-use kumite_game::dead_or_alive::doa2;
-mod notice;
-
-#[cfg(not(target_arch = "wasm32"))]
+//! Two Dead or Alive 2 costumes on a stage in one picture, to compare our drawing with the game's:
+//! `cargo run --release --example doa2_shot -- PACK/assets OUT.png [--p1 kas00] [--p2 aya00] [--stage stage12]
+//! [--frames N] [--size WxH]` (default 1920x1080: 16:9, the game's vertical view kept); `--ee DUMP.jsonl:K` poses both
+//! fighters and the camera as the game's own code had them on line K of a `doa2conv game --dump` (bone world matrices
+//! 0x48C4E0 + 0x5C0 per player, camera 0x64E480 in SLUS_200.71).
 use anyhow::{Context, Result};
-#[cfg(not(target_arch = "wasm32"))]
-use glam::Quat;
-use glam::{Mat4, Vec3};
+use doa2_pak::{bout::ROSTER, front::*};
+use glam::{Mat4, Quat, Vec3};
 use kumite_assets::{Character, Stage};
-use kumite_game::dead_or_alive::doa2::stage::Wall;
-use kumite_game::dead_or_alive::doa2::vmath::Mat;
-use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex};
+use kumite_game::dead_or_alive::doa2::{self, stage::Wall, vmath::Mat};
+use kumite_render::{Camera, Renderer, SkinnedModel};
 use std::path::Path;
 
-#[cfg(not(target_arch = "wasm32"))]
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let [_, root, out, ..] = &args[..] else { anyhow::bail!("doa2_shot PACK/assets OUT.png [options]") };
+    shot(Path::new(root), &args, Path::new(out))
+}
+
+fn write_png(path: &Path, img: &kumite_render::Image) -> Result<()> {
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), img.width, img.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header()?.write_image_data(&img.rgba)?;
+    Ok(())
+}
+
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
-/// A costume as drawn: one skinned model a picture (its primitives' vertices only), whether it is blended, and its
-/// vertices' in the costume's.
-pub(crate) fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel, Vec<u32>)> {
-    // (the costumes' texture coordinates run past 0..1: the face's, v from -0.8, wraps as the GS's REPEAT does)
-    let tex: Vec<_> = ch.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    let mut models = Vec::new();
-    for (k, &[picture, start, end]) in ch.parts.iter().enumerate() {
-        let (Some(t), Some(used)) = (tex.get(picture), ch.indices.get(start..end)) else { continue };
-        let mut at = std::collections::BTreeMap::new();
-        let (mut vertices, mut of): (Vec<SkinVertex>, Vec<u32>) = (Vec::new(), Vec::new());
-        let indices: Vec<u32> = used
-            .iter()
-            .filter_map(|&i| {
-                let v = ch.vertices.get(i as usize)?;
-                let v = SkinVertex { pos: v.pos, uv: v.uv, joints: v.joints, weights: v.weights, normal: v.normal, look: v.look };
-                Some(*at.entry(i).or_insert_with(|| {
-                    vertices.push(v);
-                    of.push(i);
-                    vertices.len() as u32 - 1
-                }))
-            })
-            .collect();
-        // (the pack's materials are all blended: the costume's pictures' alpha cuts its hair and edges)
-        let blended = if start >= ch.blend_from { 0 } else { indices.len() };
-        let model = r.skinned(&vertices, &indices, blended, [blended; 2], t.clone());
-        if let Some(&l) = ch.part_lights.get(k) {
-            r.set_model_doa2(&model, l);
-        }
-        models.push((blended == 0, model, of));
-    }
-    models
-}
-
-/// A costume's face targets (`<id>.face.json` beside its glb; none in packs before them) and the parts of `body` they
-/// move.
-pub(crate) fn face_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (doa2::face::Targets, Vec<usize>) {
-    let v = kumite_fs::read(&glb.with_extension("face.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let t = doa2::face::Targets::from_json(&v.unwrap_or_default());
-    let moved: std::collections::BTreeSet<u32> = t.moved().filter_map(|v| u32::try_from(v).ok()).collect();
-    let parts = body.iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
-    (t, parts)
-}
-
-/// The costume's face, hands and chest drawn with the weights of `faces`, the poses of `hands` and the weight `chest`:
-/// its parts' vertices and normals placed by the targets; the cloths' vertices (`cloth`: per vertex its place and
-/// normal, on its first joint alone; the parts they are in) placed after.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn face(
-    r: &Renderer,
-    ch: &Character,
-    body: &[(bool, SkinnedModel, Vec<u32>)],
-    (targets, parts): &(doa2::face::Targets, Vec<usize>),
-    faces: &[doa2::face::Morph; 2],
-    hands: &[doa2::face::Hand; 2],
-    chest: f32,
-    cloth: (&[(u32, [f32; 3], Option<[f32; 3]>)], &[usize]),
-) {
-    if parts.is_empty() && cloth.1.is_empty() {
-        return;
-    }
-    let mut pos: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.pos).collect();
-    let mut nrm: Vec<[f32; 3]> = ch.vertices.iter().map(|v| v.normal).collect();
-    targets.apply(faces, hands, chest, &mut pos, &mut nrm);
-    let mut alone = vec![false; pos.len()];
-    for &(i, p, n) in cloth.0 {
-        if let (Some(at), Some(was)) = (pos.get_mut(i as usize), nrm.get_mut(i as usize)) {
-            (*at, *was, alone[i as usize]) = (p, n.unwrap_or(*was), true);
-        }
-    }
-    let mut all: Vec<usize> = parts.iter().chain(cloth.1).copied().collect();
-    all.sort_unstable();
-    all.dedup();
-    for (_, m, of) in all.iter().filter_map(|&i| body.get(i)) {
-        let v: Vec<SkinVertex> = of
-            .iter()
-            .filter_map(|&i| {
-                let v = ch.vertices.get(i as usize)?;
-                let (joints, weights) = if alone[i as usize] { ([v.joints[0], 0, 0, 0], [1.0, 0.0, 0.0, 0.0]) } else { (v.joints, v.weights) };
-                Some(SkinVertex { pos: *pos.get(i as usize)?, uv: v.uv, joints, weights, normal: *nrm.get(i as usize)?, look: v.look })
-            })
-            .collect();
-        r.update_vertices(m, 0, &v);
-    }
-}
-
-/// The costume's cloths (`<id>.cloth.json` beside its glb; none in packs before them) and the body's parts their
-/// vertices are in.
-pub(crate) fn cloths_of(glb: &Path, body: &[(bool, SkinnedModel, Vec<u32>)]) -> (doa2::cloth::Cloths, Vec<usize>) {
-    let v = kumite_fs::read(&glb.with_extension("cloth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let c = doa2::cloth::Cloths::from_json(&v.unwrap_or_default());
-    let moved: std::collections::BTreeSet<u32> = c.cloths.iter().flat_map(|c| c.verts.iter().flatten().flatten().copied()).collect();
-    let parts = body.iter().enumerate().filter(|(_, b)| b.2.iter().any(|i| moved.contains(i))).map(|(i, _)| i).collect();
-    (c, parts)
-}
-
-/// 0x22D530: each cloth point (columns 1..C) as its vertices, then 0x22CA50: the normals of the cloth's triangles (each
-/// the sum of its triangles' (b - a) x (c - b), made unit, then copied), all placed in the bind pose so that their first
-/// joint's `skin` matrix puts them where the game has them (it writes them in the bone's space).
-pub(crate) fn cloth_places(c: &doa2::cloth::Cloths, ch: &Character, skin: &[Mat4]) -> Vec<(u32, [f32; 3], Option<[f32; 3]>)> {
-    use std::collections::BTreeMap;
-    let joint = |i: u32| ch.vertices.get(i as usize).and_then(|v| skin.get(usize::from(v.joints[0]))).copied().unwrap_or(Mat4::IDENTITY);
-    let mut world: BTreeMap<u32, Vec3> = BTreeMap::new();
-    for cl in &c.cloths {
-        for (row, verts) in cl.rows.iter().zip(&cl.verts) {
-            for (p, vs) in row.pts.iter().skip(1).zip(verts) {
-                for &i in vs {
-                    world.insert(i, Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
-                }
-            }
-        }
-    }
-    // the others the triangles take where the skin puts them
-    let at = |world: &BTreeMap<u32, Vec3>, i: u32| {
-        world.get(&i).copied().or_else(|| {
-            let v = ch.vertices.get(i as usize)?;
-            Some(v.joints.iter().zip(v.weights).map(|(&j, w)| skin.get(usize::from(j)).map_or(Vec3::ZERO, |m| m.transform_point3(Vec3::from(v.pos)) * w)).sum())
-        })
-    };
-    let mut normal: BTreeMap<u32, Vec3> = BTreeMap::new();
-    for cl in &c.cloths {
-        let [clear, tris, copy] = &cl.normals;
-        let first = |v: &Vec<Vec<u32>>, k: usize| v.get(k).and_then(|g| g.first()).copied();
-        let mut sum: BTreeMap<u32, Vec3> = clear.iter().filter_map(|v| first(v, 0)).map(|i| (i, Vec3::ZERO)).collect();
-        for t in tris {
-            let Some(([a, b, c], [pa, pb, pc])) = (|| {
-                let k = [first(t, 0)?, first(t, 1)?, first(t, 2)?];
-                Some((k, [at(&world, k[0])?, at(&world, k[1])?, at(&world, k[2])?]))
-            })() else {
-                continue;
-            };
-            let n = (pb - pa).cross(pc - pb);
-            for k in [a, b, c] {
-                if let Some(s) = sum.get_mut(&k) {
-                    *s += n;
-                }
-            }
-        }
-        let mut put = |g: &Vec<u32>, n: Vec3| g.iter().for_each(|&i| _ = normal.insert(i, n));
-        for v in clear {
-            if let (Some(g), Some(n)) = (v.first(), first(v, 0).and_then(|i| sum.get(&i))) {
-                put(g, n.normalize_or_zero());
-            }
-        }
-        for v in copy {
-            let Some(n) = first(v, 0).and_then(|i| sum.get(&i)).map(|n| n.normalize_or_zero()) else { continue };
-            v.iter().skip(1).for_each(|g| put(g, n));
-        }
-    }
-    let keys: std::collections::BTreeSet<u32> = world.keys().chain(normal.keys()).copied().collect();
-    keys.into_iter()
-        .filter_map(|i| {
-            let m = joint(i).inverse();
-            let p = at(&world, i)?;
-            Some((i, m.transform_point3(p).to_array(), normal.get(&i).map(|n| m.transform_vector3(*n).normalize_or_zero().to_array())))
-        })
-        .collect()
-}
-
-/// The lights the fighters are drawn with (kumite_game::dead_or_alive::doa2::light) as the renderer's: light 0 the key, 1 and 2 the others,
-/// each towards the light.
-pub(crate) fn fighter_light(l: &doa2::light::Lights) -> kumite_render::StageLight {
-    let [a, b, c] = l.lights.map(|(way, colour)| (Vec3::from(colour), -Vec3::from(way)));
-    kumite_render::StageLight { ambient: Vec3::from(l.ambient), key: a.0, toward: a.1, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: Some([b, c]) }
-}
-
-/// The fighter's `parts` lit by lights 0 and 1 of `own` where they are not the `stage`'s (0x2D3308 turns them after
-/// the stage's draw).
-pub(crate) fn own_lights(r: &Renderer, parts: &[(bool, SkinnedModel, Vec<u32>)], stage: &doa2::light::Lights, own: &doa2::light::Lights) {
-    let l = (own.lights[..2] != stage.lights[..2]).then(|| [0, 1].map(|i| (-Vec3::from(own.lights[i].0), Vec3::from(own.lights[i].1))));
-    for (_, m, _) in parts {
-        r.set_model_doa2_lights(m, l);
-    }
-}
-
-/// The fog of `f`'s stage on `cam` (kumite_game::dead_or_alive::doa2::light::Tables::fog; none in packs before it), after its field of view:
-/// the VU's depth is the eye's times the tangent of half of it (0x48AFE0's w column: 0.3201 at 35.5 degrees).
-pub(crate) fn set_fog(cam: &mut Camera, t: &doa2::light::Tables, f: &doa2::commands::Fight) {
-    if let Some((colour, [a, b, floor], ceiling)) = t.fog(f) {
-        let line = [a, b / (cam.fov_y * 0.5).tan(), floor];
-        (cam.fog, cam.fog_inverse) = (Some((colour, line)), Some(ceiling));
-    }
-}
-
 /// The stage's lights and fog in a fight (common.json "light"; none in packs before it), stage 9's at its clock `x30e8`,
 /// the camera's yaw (`cam`'s eye and target) and its lamp's flash [6530F2], stage 38's / 44's by its storm's flash; the lights.
-#[cfg(not(target_arch = "wasm32"))]
 fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, s38: doa2::camera::Storm, cam: &mut Camera) -> Option<doa2::light::Lights> {
     let t = kumite_fs::read(&root.join("gameplay/common.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|c| doa2::light::Tables::from_json(&c["light"]))?;
     let at = doa2::camera::Camera { e480: cam.eye.to_array(), e490: cam.target.to_array(), e46c: yaw, ..Default::default() };
@@ -221,7 +43,6 @@ fn light_of(root: &Path, number: u8, (x30e8, yaw): (i32, i32), lamp_flash: u16, 
 /// 0x23E370 for a dump's line: both sides' shadow chunks by its bones (`ee_line`), the stage's light 1 as `light_of`
 /// has it and [652D94] eased from 0xFF.
 // shortcut: the level a fight settles at (60 frames' easing), not the dump's own ([652D94] is not in it); upgrade: dump it
-#[cfg(not(target_arch = "wasm32"))]
 fn still_shadows(
     root: &Path,
     number: u8,
@@ -249,204 +70,8 @@ fn still_shadows(
         .collect()
 }
 
-/// The stage as the game draws it: every chunk lifted 1 m (its draw matrix, 0x2A8900 called from 0x32E644, is a
-/// translation by (0, 1, 0)): the fighters' and the camera's floor is at y = 1. The walls its draw code shows by the
-/// eye (`walls`: stage_data's, kumite_game::dead_or_alive::doa2::stage) are kept with their vertices (`Scenery::shown`); a stage whose draw
-/// code places its chunks itself (stage `number` 5's, 9's, 10's, 14's, 18's, 19's, 36's, 37's) keeps them all so, placed each frame (`Scenery::place`).
-// shortcut: the lift is read from stage12's draws only; upgrade: check each stage's in an ee dump
-pub(crate) fn stage(r: &Renderer, st: &Stage, walls: &[Wall], number: u8) -> Scenery {
-    let tex: Vec<_> = st.textures.iter().map(|t| r.texture_tiled(t.width, t.height, &t.rgba)).collect();
-    let mut out = Scenery { board: None, meshes: Vec::new(), walls: Vec::new(), parts: Vec::new(), order: Vec::new(), flips: Vec::new() };
-    for m in st.sky.iter().chain(&st.meshes) {
-        let Some(t) = tex.get(m.texture) else { continue };
-        let pictures = m.frames.and_then(|(n, _)| tex.get(m.texture..m.texture + n)).map(<[_]>::to_vec);
-        // (a lit batch: the shader lights it by the VU1's program (normal.w 128 more), its colour scale in the colour, the
-        // highlight's colour x its scale and the lights' scale in the cell, 128 = 1)
-        // (its program, character.md 12: 4, L328, no highlight and the lights' scale 1; 6, L3C8, the colour scale unlit)
-        let lit = |v: &kumite_assets::Vertex, y: f32| match m.doa2_light {
-            Some([_, _, r, g, b, _, _, _, _, 6.0]) => {
-                StaticVertex { pos: [v.pos[0], v.pos[1] + y, v.pos[2]], uv: v.uv, color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]], cell: v.cell, normal: v.normal }
-            }
-            Some([z, w, r, g, b, _, hr, hg, hb, program]) => {
-                let (z, w) = if program == 4.0 { (0.0, 1.0) } else { (z, w) };
-                StaticVertex {
-                    pos: [v.pos[0], v.pos[1] + y, v.pos[2]],
-                    uv: v.uv,
-                    color: [r / 128.0, g / 128.0, b / 128.0, v.color[3]],
-                    cell: [hr * z / 128.0, hg * z / 128.0, hb * z / 128.0, w],
-                    normal: [v.normal[0], v.normal[1], v.normal[2], v.normal[3] + 128.0],
-                }
-            }
-            None => StaticVertex { pos: [v.pos[0], v.pos[1] + y, v.pos[2]], uv: v.uv, color: v.color, cell: v.cell, normal: v.normal },
-        };
-        let v: Vec<StaticVertex> = m.vertices.iter().map(|v| lit(v, 1.0)).collect();
-        let blend = m.chunk.and_then(|c| doa2::stage::blend(number, c)).unwrap_or(m.blend);
-        // (of stage 20's, the chunks `twenty` places)
-        if let Some(chunk) =
-            m.chunk.filter(|&c| matches!(number, 2 | 5 | 9 | 10 | 13 | 14 | 18 | 19 | 24 | 36 | 37 | 38 | 44) || number == 20 && matches!(c, 48 | 50 | 58 | 59 | 61 | 62 | 63 | 65 | 66))
-        {
-            let v = m.vertices.iter().map(|v| lit(v, 0.0)).collect();
-            // (stage 38's and 44's in their draw code's order, blended ones writing depth, as the GS's ZMSK 0 (M12's stage 44
-            // GS dump); shortcut: 9's, 10's, 14's and 18's not, their listed (draw mode 2) chunks unported; upgrade with them)
-            let in_order = matches!(number, 38 | 44);
-            let list = in_order && m.doa2_list != 0;
-            out.parts.push(Part { chunk, v, indices: m.indices.clone(), texture: t.clone(), blend, in_order, list, copies: Vec::new(), shown: 0 });
-            out.flips.extend(pictures.map(|p| (true, out.parts.len() - 1, chunk, p)));
-            continue;
-        }
-        let wall = m.chunk.and_then(|c| walls.iter().find(|w| w.chunk == c));
-        // (a fading wall drawn through 0x2A9308: blended by its vertices' alpha)
-        let blend = if wall.is_some_and(|w| w.fade) { 3 } else { blend };
-        out.meshes.push(r.sorted_mesh(&v, &m.indices, t.clone()).blended(blend));
-        out.flips.extend(pictures.zip(m.chunk).map(|(p, c)| (false, out.meshes.len() - 1, c, p)));
-        if let Some(w) = wall {
-            out.walls.push((out.meshes.len() - 1, w.clone(), v, 1.0));
-        }
-    }
-    out
-}
-
-/// A stage's meshes and its walls: each wall mesh's index, wall, vertices and the alpha they are drawn with; and the
-/// chunks its draw code moves.
-pub(crate) struct Scenery {
-    board: Option<notice::Notice>,
-    meshes: Vec<StaticMesh>,
-    walls: Vec<(usize, Wall, Vec<StaticVertex>, f32)>,
-    parts: Vec<Part>,
-    /// the parts' copies shown this frame (part, copy), in the draw code's order (blended ones write no depth: it decides)
-    order: Vec<(usize, usize)>,
-    /// the flip-books' (0x30A380) meshes (a part's: true; its index), chunks and pictures
-    flips: Vec<(bool, usize, u32, Vec<std::sync::Arc<kumite_render::Texture>>)>,
-}
-
-/// A chunk's mesh the draw code moves: its vertices in the chunk's frame, and a copy for each time it is drawn
-/// (with the matrix and alpha it was placed by), the first `shown` drawn this frame.
-pub(crate) struct Part {
-    chunk: u32,
-    v: Vec<StaticVertex>,
-    indices: Vec<u32>,
-    texture: std::sync::Arc<kumite_render::Texture>,
-    blend: u8,
-    in_order: bool,
-    /// a list's batches (0x2AA4F0's): drawn after the fighters and their shadows
-    list: bool,
-    copies: Vec<(StaticMesh, Mat, [f32; 4], f32)>,
-    shown: usize,
-}
-
-impl Scenery {
-    /// Each flip-book's picture: the `n(chunk)`th on from its first (`kumite_game::dead_or_alive::doa2::stage::flips`).
-    pub(crate) fn flip(&mut self, n: impl Fn(u32) -> u32) {
-        for (part, k, chunk, p) in &self.flips {
-            let t = &p[n(*chunk) as usize % p.len()];
-            match (part, self.parts.get_mut(*k), self.meshes.get_mut(*k)) {
-                (true, Some(part), _) => {
-                    part.texture = t.clone();
-                    part.copies.iter_mut().for_each(|c| c.0.set_texture(t.clone()));
-                }
-                (false, _, Some(m)) => m.set_texture(t.clone()),
-                _ => {}
-            }
-        }
-    }
-
-    /// The draw code's chunks this frame: (chunk table number, its matrix: the game's rows), each drawn so.
-    pub(crate) fn place(&mut self, r: &Renderer, draws: &[(u32, Mat)]) {
-        self.place_faded(r, draws, &[]);
-    }
-
-    pub(crate) fn place_rig(&mut self, r: &Renderer, storm: &doa2::stage::StormTables, fight: &doa2::commands::Fight, bolts: &[(u16, i32); 6], g: &doa2::ground::Ground) {
-        let mut draws: Vec<_> = doa2::stage::thirty_eight(storm, fight, bolts, g).into_iter().map(|(c, m)| (c, m, 1.0)).collect();
-        draws.extend(doa2::stage::water(fight));
-        if fight.e2e0 == 44 {
-            draws = draws.into_iter().filter_map(|(c, m, a)| Some((doa2::stage::forty_four(c)?, m, a))).collect();
-        }
-        let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
-        let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
-        self.place_scrolled(r, &draws, &tints, fight.rig.cloud_offsets(fight.e2e0));
-    }
-
-    pub(crate) fn notice(&mut self, r: &Renderer, names: [&str; 2], tick: u32) {
-        notice::Notice::update(&mut self.board, r, names, tick, None);
-    }
-
-    pub(crate) fn place_cage(&mut self, r: &Renderer, view: &doa2::stage::ThirtySix) {
-        let draws = doa2::stage::thirty_six(view);
-        let tints: Vec<[f32; 4]> = draws.iter().map(|d| [1.0, 1.0, 1.0, d.2]).collect();
-        let draws: Vec<_> = draws.into_iter().map(|(c, m, _)| (c, m)).collect();
-        self.place_faded(r, &draws, &tints);
-    }
-
-    /// `place`, each draw with its vertices' colour and alpha times its in `tints` (0x2A9308's alpha, 0x32A690's colour; none: 1).
-    pub(crate) fn place_faded(&mut self, r: &Renderer, draws: &[(u32, Mat)], tints: &[[f32; 4]]) {
-        self.place_scrolled(r, draws, tints, [0.; 2]);
-    }
-
-    fn place_scrolled(&mut self, r: &Renderer, draws: &[(u32, Mat)], tints: &[[f32; 4]], sky: [f32; 2]) {
-        let mut order = Vec::new();
-        for (k, p) in self.parts.iter_mut().enumerate() {
-            let scroll = match p.chunk {
-                153 => sky[0],
-                154 => sky[1],
-                _ => 0.,
-            };
-            p.shown = 0;
-            for (d, (_, m)) in draws.iter().enumerate().filter(|d| d.1 .0 == p.chunk) {
-                let a = tints.get(d).copied().unwrap_or([1.0; 4]);
-                order.push((d, k, p.shown));
-                let moved = |p: &Part| -> Vec<StaticVertex> {
-                    p.v.iter()
-                        .map(|v| {
-                            let n = m.apply([v.normal[0], v.normal[1], v.normal[2]], 0.0);
-                            let color = std::array::from_fn(|i| v.color[i] * a[i]);
-                            StaticVertex { pos: m.point(v.pos), uv: [v.uv[0], v.uv[1] + scroll], normal: [n[0], n[1], n[2], v.normal[3]], color, ..*v }
-                        })
-                        .collect()
-                };
-                match p.copies.get_mut(p.shown) {
-                    Some(c) if c.1 == *m && c.2 == a && c.3 == scroll => {}
-                    Some(_) => {
-                        let v = moved(p);
-                        let c = &mut p.copies[p.shown];
-                        r.move_mesh(&mut c.0, &v);
-                        (c.1, c.2, c.3) = (*m, a, scroll);
-                    }
-                    None => {
-                        let mesh = r.sorted_mesh(&moved(p), &p.indices, p.texture.clone()).blended(p.blend);
-                        let mesh = if p.in_order { mesh.in_order() } else { mesh };
-                        let mesh = if p.list { mesh.late() } else { mesh };
-                        p.copies.push((mesh, *m, a, scroll));
-                    }
-                }
-                p.shown += 1;
-            }
-        }
-        order.sort_by_key(|o| o.0);
-        self.order = order.into_iter().map(|o| (o.1, o.2)).collect();
-    }
-
-    /// The meshes the stage's draw code shows from the game's eye `eye` (0x64E480), fading walls faded.
-    pub(crate) fn shown(&mut self, r: &Renderer, eye: [f32; 3]) -> Vec<&StaticMesh> {
-        let mut hidden = vec![false; self.meshes.len()];
-        for (k, w, v, drawn) in &mut self.walls {
-            let Some(a) = w.alpha(eye) else {
-                hidden[*k] = true;
-                continue;
-            };
-            if a != *drawn {
-                let faded: Vec<StaticVertex> = v.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * a], ..*v }).collect();
-                r.move_mesh(&mut self.meshes[*k], &faded);
-                *drawn = a;
-            }
-        }
-        let parts = self.order.iter().filter_map(|&(k, c)| self.parts.get(k)?.copies.get(c).map(|c| &c.0));
-        self.meshes.iter().zip(hidden).filter(|m| !m.1).map(|m| m.0).chain(parts).chain(self.board.iter().map(|b| &b.mesh)).collect()
-    }
-}
-
 /// An ee dump's fight line: both fighters' 23 bone world matrices (the game's rows) and the camera (eye, target, fov
 /// degrees).
-#[cfg(not(target_arch = "wasm32"))]
 fn ee_line(f: &serde_json::Value) -> Option<([[[f32; 16]; 23]; 2], Vec3, Vec3, f32)> {
     let v3 = |v: &serde_json::Value| Vec3::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32, v[2].as_f64().unwrap_or(0.0) as f32);
     let bones = |p: usize| std::array::from_fn(|b| std::array::from_fn(|i| f["bones"][p][b][i].as_f64().unwrap_or(0.0) as f32));
@@ -456,7 +81,6 @@ fn ee_line(f: &serde_json::Value) -> Option<([[[f32; 16]; 23]; 2], Vec3, Vec3, f
 /// Line `k` of an ee dump (its fight lines up to `k` move the costumes' chains: reset on the first, a step each after,
 /// as 0x22B538 does each drawn frame): both fighters' bones and chain joints as the costumes' glb nodes' world
 /// matrices, and the camera.
-#[cfg(not(target_arch = "wasm32"))]
 fn ee_frame(
     spec: &str,
     chains: &mut [doa2::chains::Chains; 2],
@@ -516,7 +140,6 @@ fn ee_frame(
 
 /// The stage's chunks line K of an ee dump drew (`draws3d` of its file: the dump's chunk + 1, the table's number;
 /// none 0) and their matrices.
-#[cfg(not(target_arch = "wasm32"))]
 fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat, f32)>> {
     let (file, k) = spec.rsplit_once(':').context("--ee DUMP.jsonl:LINE")?;
     let k: usize = k.parse().context("--ee: the line number")?;
@@ -536,7 +159,6 @@ fn ee_draws(spec: &str, stage: &str) -> Result<Vec<(u32, Mat, f32)>> {
 
 /// Stage 9's draw inputs from a PINE dump's line (`misc`: RAM 0x6530E0.., the clock at +8, the turn at +0x18; `yaw`,
 /// `pitch`); None for an ee line.
-#[cfg(not(target_arch = "wasm32"))]
 fn pine_nine(spec: &str) -> Option<doa2::stage::Nine> {
     let (file, k) = spec.rsplit_once(':')?;
     let text = kumite_fs::read(Path::new(file)).ok()?;
@@ -550,7 +172,6 @@ fn pine_nine(spec: &str) -> Option<doa2::stage::Nine> {
 /// Stage 38's draws (thirty_eight, then its water with their alphas) from a PINE dump's line with the game's RAM of
 /// that frame (its "s38": 0x5F7A60.. 0x120 bytes, the storm; "rings": 0x5E24C0.. 0x3A0, "splash": 0x5E2830.. 0x1A4;
 /// doa2draw_scratch m12/adds38.py); None without them. The bolts before the frame are taken as the frame's.
-#[cfg(not(target_arch = "wasm32"))]
 fn pine_thirty_eight(spec: &str, storm: &doa2::stage::StormTables, g: &doa2::ground::Ground) -> Option<Vec<(u32, Mat, f32)>> {
     let (file, k) = spec.rsplit_once(':')?;
     let text = kumite_fs::read(Path::new(file)).ok()?;
@@ -602,7 +223,6 @@ fn pine_thirty_eight(spec: &str, storm: &doa2::stage::StormTables, g: &doa2::gro
 }
 
 /// Stage 9's lamp flash [6530F2] in a PINE dump's line (`misc` +0x12); None for an ee line.
-#[cfg(not(target_arch = "wasm32"))]
 fn pine_flash(spec: &str) -> Option<u16> {
     let (file, k) = spec.rsplit_once(':')?;
     let text = kumite_fs::read(Path::new(file)).ok()?;
@@ -612,7 +232,6 @@ fn pine_flash(spec: &str) -> Option<u16> {
 }
 
 /// Stage 38/44's flash and optional cloud counters in a PINE dump (s38 from 0x5F7A60, flicker at 0x650A08).
-#[cfg(not(target_arch = "wasm32"))]
 fn pine_storm(spec: &str) -> Option<(doa2::camera::Storm, doa2::camera::RigMotion)> {
     let (file, k) = spec.rsplit_once(':')?;
     let text = kumite_fs::read(Path::new(file)).ok()?;
@@ -630,7 +249,6 @@ fn pine_storm(spec: &str) -> Option<(doa2::camera::Storm, doa2::camera::RigMotio
 
 /// The fighters' lights in a PINE dump's 0x532EA0 (0x190 bytes; none in older dumps): per light (0x80 each) its way
 /// (+0x30) and colour (+0x70), the ambient at +0x180.
-#[cfg(not(target_arch = "wasm32"))]
 fn pine_lights(spec: &str) -> Option<doa2::light::Lights> {
     let (file, k) = spec.rsplit_once(':')?;
     let text = kumite_fs::read(Path::new(file)).ok()?;
@@ -642,51 +260,12 @@ fn pine_lights(spec: &str) -> Option<doa2::light::Lights> {
     Some(doa2::light::Lights { ambient: v3(0x180)?, lights: [light(0)?, light(1)?, light(2)?] })
 }
 
-/// A costume's shadow chunks: per place of its list's 0xFC the stored vertices and the triangles' corners.
-pub(crate) type Shadows = Vec<Option<(Vec<[f32; 3]>, Vec<u32>)>>;
-
-/// The costume's shadow chunks (`<id>.shadow.json` beside its glb; none in packs before them); a triangle with a corner
-/// past the vertices is left out.
-pub(crate) fn shadows_of(glb: &Path) -> Shadows {
-    let v: Option<serde_json::Value> = kumite_fs::read(&glb.with_extension("shadow.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let chunk = |c: &serde_json::Value| -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
-        let pos: Vec<f32> = c["pos"].as_array()?.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
-        let pos = pos.as_chunks::<3>().0.to_vec();
-        let tris: Vec<u32> = c["tris"].as_array()?.iter().map(|x| x.as_u64().and_then(|i| u32::try_from(i).ok()).unwrap_or(u32::MAX)).collect();
-        let tris = tris.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|&i| (i as usize) < pos.len())).flatten().copied().collect();
-        Some((pos, tris))
-    };
-    v.as_ref().and_then(|v| v.as_array()).map(|a| a.iter().map(chunk).collect()).unwrap_or_default()
-}
-
-/// 0x2A2410 for one side: its chunks at their places (kumite_game::dead_or_alive::doa2::shadow::places, rows as the game's), the frame's
-/// factor (d / 2) / 128 (ALPHA_1 FIX, the frame's bytes) in every vertex.
-pub(crate) fn shadow_chunks(s: &Shadows, places: &[(usize, doa2::vmath::Mat)], d: u8) -> Vec<Vec<kumite_render::LineVertex>> {
-    let k = f32::from(d >> 1) / 128.0;
-    places
-        .iter()
-        .filter_map(|(at, m)| {
-            let (pos, tris) = s.get(*at)?.as_ref()?;
-            Some(tris.iter().filter_map(|&i| pos.get(i as usize)).map(|&p| kumite_render::LineVertex { pos: m.point(p), color: [k, k, k, 1.0] }).collect())
-        })
-        .collect()
-}
-
-/// The costume's chains (`<id>.chains.json` beside its glb; none in packs before them) and the stage's ground
-/// ([64E313] 0: its first).
-pub(crate) fn chains_of(glb: &Path) -> doa2::chains::Chains {
-    let v = kumite_fs::read(&glb.with_extension("chains.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    doa2::chains::Chains::from_json(&v.unwrap_or_default())
-}
-
 /// The stage's walls its draw code shows by the eye (none in packs before them).
-#[cfg(not(target_arch = "wasm32"))]
 fn walls_of(root: &Path, stage: &str) -> Vec<Wall> {
     let index: Option<serde_json::Value> = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
     index.map(|i| doa2::stage::walls(&i[stage]["walls"])).unwrap_or_default()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ground_of(root: &Path, stage: &str) -> Result<doa2::ground::Ground> {
     let flat = || doa2::ground::Ground::new(&serde_json::json!({"flat": 1.0}), &[]);
     let index: Option<serde_json::Value> = kumite_fs::read(&root.join("stage_data/index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -697,13 +276,12 @@ fn ground_of(root: &Path, stage: &str) -> Result<doa2::ground::Ground> {
     g.or_else(flat).context("the stage's ground")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
+fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     let size = arg(args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1920, 1080));
     let (p1, p2, st) = (arg(args, "--p1").unwrap_or("kas00".into()), arg(args, "--p2").unwrap_or("aya00".into()), arg(args, "--stage").unwrap_or("stage12".into()));
     let setup = doa2::setup(root, [&p1, &p2], &st)?;
     let mut r = Renderer::headless(size.0, size.1)?;
-    r.set_settings(crate::doa2play::settings());
+    r.set_settings(kumite_render::RenderSettings { smooth_textures: true, ..Default::default() });
     let chars = [Character::load(&setup.fighters[0])?, Character::load(&setup.fighters[1])?];
     let bodies = [body(&r, &chars[0]), body(&r, &chars[1])];
     let number: u8 = st.trim_start_matches("stage").parse().unwrap_or(0);
@@ -748,8 +326,8 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
         let f: serde_json::Value = line.and_then(|l| serde_json::from_slice(l).ok()).unwrap_or_default();
         let clock = arg(args, "--ee").and_then(|s| pine_nine(&s)).map_or((0x3EF, 0), |n| (n.t, n.yaw));
         if number == 36 {
-            let names = [&p1, &p2].map(|id| crate::doa2play::ROSTER.iter().find(|who| id.starts_with(who.1)).map_or(id.as_str(), |who| who.3));
-            notice::Notice::update(&mut scenery.board, &r, names, frame.saturating_sub(1) as u32, f["notice"].as_str());
+            let names = [&p1, &p2].map(|id| ROSTER.iter().find(|who| id.starts_with(who.1)).map_or(id.as_str(), |who| who.3));
+            scenery.notice(&r, names, frame.saturating_sub(1) as u32, f["notice"].as_str());
         }
         let shadows = setup.fighters.each_ref().map(|f| shadows_of(f));
         r.set_doa2_shadows(still_shadows(root, number, clock, (eye, target), &f, &ground_of(root, &st)?, &shadows));
@@ -866,37 +444,5 @@ pub fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
     models.sort_by_key(|m| m.0);
     let models: Vec<&SkinnedModel> = models.into_iter().map(|m| &m.1).collect();
     r.render_with(&cam, &[], &statics, &models, None, &[], None)?;
-    crate::write_png(out, &r.capture()?)
-}
-
-#[cfg(test)]
-mod tests {
-    use glam::Vec3;
-    use kumite_game::dead_or_alive::doa2;
-    use kumite_game::dead_or_alive::doa2::light::{Director, Record, Tables};
-
-    /// Stage 9's lights at its clock 0x72F against the PS2's (PCSX2's RAM at measurement M5's GS dump, review/doa2draw/
-    /// m5/s09_gs.jsonl): the light table 0x532EA0 + 0x80 i keeps at +0x40 each light's way turned into the camera's space
-    /// (0x2A5B68: 0x3797D0 by the eye's matrix; x right, y down, z ahead), which 0x2A5C70 turns into the drawn chunk's and
-    /// negates for the VU1 program. Our way towards the light, negated and turned so, is the PS2's: the floor lit blue.
-    #[test]
-    fn stage9_lights_point_where_the_ps2s_do() {
-        let r = |pitch, yaw, colour| Record { kind: 1, colour, pitch, yaw, ..Default::default() };
-        let mut stages = vec![[Record::default(); 3]; 10];
-        // (0x5CA3C0 + 0x90 x 9: common.json light.stages[9])
-        stages[9] = [r(0, 0, [0.0; 3]), r(0x1000, 0xEC00, [1.3, 1.2, 1.0]), r(0xEE00, 0x9000, [0.23, 0.2, 0.04])];
-        let t = Tables { stages, ..Default::default() };
-        let f = doa2::commands::Fight { e2e0: 9, x30e8: 0x72F, ..Default::default() };
-        let l = super::fighter_light(&Director::default().frame(&t, &f));
-        let (eye, target) = (Vec3::new(-0.139_165_16, 1.824, 3.976_913_7), Vec3::new(-0.146_592_44, 1.824, 0.0));
-        let ahead = (target - eye).normalize();
-        let right = ahead.cross(Vec3::Y).normalize();
-        let view = |w: Vec3| Vec3::new(w.dot(right), w.dot(ahead.cross(right)), w.dot(ahead));
-        let more = l.more.unwrap_or_default()[0];
-        for (toward, colour, want, want_colour) in [(l.toward, l.key, [-0.001, 0.942, -0.337], [0.0, 0.5, 1.5]), (more.1, more.0, [0.437, 0.383, 0.814], [1.3, 1.2, 1.0])] {
-            let got = view(-toward);
-            assert!(got.abs_diff_eq(want.into(), 0.002), "{got} vs the PS2's {want:?}");
-            assert_eq!(colour, want_colour.into());
-        }
-    }
+    write_png(out, &r.capture()?)
 }

@@ -63,7 +63,7 @@ struct Doa2Body {
     cloths: (doa2::cloth::Cloths, Vec<usize>),
     chains: doa2::chains::Chains,
     chains_on: bool,
-    sounds: Option<doa2play::Sounds>,
+    sounds: Option<doa2_pak::bout::Sounds>,
 }
 
 impl Doa2Body {
@@ -119,8 +119,8 @@ impl Doa2Body {
             r.set_model_doa2_lights(m, own);
         }
         let hands = x.f.hands[0].map(|h| h.shown());
-        let placed = doa2front::cloth_places(&self.cloths.0, &self.ch, &skin);
-        doa2front::face(r, &self.ch, &self.bodies, &self.faces, &x.f.faces[0], &hands, x.f.chests[0].out, (&placed, &self.cloths.1));
+        let placed = doa2_pak::front::cloth_places(&self.cloths.0, &self.ch, &skin);
+        doa2_pak::front::face(r, &self.ch, &self.bodies, &self.faces, &x.f.faces[0], &hands, x.f.chests[0].out, (&placed, &self.cloths.1));
         // opaque parts first
         let mut parts: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().collect();
         parts.sort_by_key(|m| m.0);

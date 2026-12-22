@@ -1,8 +1,8 @@
 //! Stage 36's two-line LED board. The format 5 pack has the unlit board
 //! (chunk 16), but omits 22..74, so light its dots with the engine font.
 
+use crate::gpu::{Renderer, StaticMesh, StaticVertex, Texture};
 use kumite_game::bloody_roar::output::tiny_font;
-use kumite_render::{Renderer, StaticMesh, StaticVertex};
 
 const HEADER: usize = 23;
 const NAME: usize = 16;
@@ -88,7 +88,7 @@ fn vertices(text: &[u8; COUNT], shift: bool) -> [StaticVertex; QUADS * 4] {
     })
 }
 
-fn atlas(r: &Renderer) -> std::sync::Arc<kumite_render::Texture> {
+fn atlas(r: &Renderer) -> std::sync::Arc<Texture> {
     const W: u32 = 95 * 5 * 4;
     const H: u32 = 9 * 4;
     let mut pixels = vec![0; (4 * W * H) as usize];

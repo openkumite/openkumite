@@ -3,11 +3,11 @@
 
 pub mod bloody_roar;
 pub(crate) mod crossover;
-pub(crate) mod dead_or_alive;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) mod mobile;
 mod native;
 pub(crate) mod pak;
+mod pak_gpu;
 mod pak_scene;
 pub(crate) mod tekken;
 mod versus;
@@ -54,7 +54,6 @@ pub(crate) enum Session {
     Tekken(Box<crate::App>),
     BloodyRoar(Box<bloody_roar::Play>),
     VirtuaFighter(Box<virtua_fighter::vf4front::Play>),
-    DeadOrAlive(Box<dead_or_alive::doa2play::Play>),
     Pak(Box<pak::Play>),
 }
 
@@ -116,15 +115,7 @@ impl Session {
                 };
                 Self::VirtuaFighter(play)
             }
-            Family::DeadOrAlive => {
-                let mut app = Box::new(dead_or_alive::doa2play::Play::new(&root, args));
-                if let Some(mut l) = launcher {
-                    let (w, r) = l.surface()?;
-                    app.attach(w, r);
-                }
-                Self::DeadOrAlive(app)
-            }
-            Family::Tobal | Family::Soulcalibur => Self::open(pak::File::installed(game, root)?, args, launcher)?,
+            Family::DeadOrAlive | Family::Tobal | Family::Soulcalibur => Self::open(pak::File::installed(game, root)?, args, launcher)?,
         };
         Ok(Some(session))
     }
@@ -157,13 +148,6 @@ impl Session {
                 #[cfg(target_os = "android")]
                 suspended: app.suspended,
             }),
-            Self::DeadOrAlive(app) if app.game_data => Some(ReturnToData {
-                window: app.window.take(),
-                renderer: app.renderer.take(),
-                message: app.message.take(),
-                #[cfg(target_os = "android")]
-                suspended: app.suspended,
-            }),
             Self::Pak(app) if app.game_data => Some(ReturnToData {
                 window: app.window.take(),
                 renderer: app.renderer.take(),
@@ -179,7 +163,6 @@ impl Session {
     pub fn result(&mut self) -> Result<()> {
         match self {
             Self::VirtuaFighter(app) => app.result(),
-            Self::DeadOrAlive(app) => app.result(),
             Self::Pak(app) => app.result(),
             _ => Ok(()),
         }
@@ -190,7 +173,6 @@ impl Session {
             Self::Tekken(app) => app.as_mut(),
             Self::BloodyRoar(app) => app.as_mut(),
             Self::VirtuaFighter(app) => app.as_mut(),
-            Self::DeadOrAlive(app) => app.as_mut(),
             Self::Pak(app) => app.as_mut(),
         }
     }

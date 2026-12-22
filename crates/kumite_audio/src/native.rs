@@ -9,10 +9,28 @@ use rodio::source::{Buffered, ChannelVolume, Source};
 use rodio::{Decoder, Player};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-type Clip = Buffered<Decoder<BufReader<File>>>;
+pub trait Media: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> Media for T {}
+type Decoded = Decoder<BufReader<Box<dyn Media>>>;
+type Clip = Buffered<Decoded>;
+
+pub(crate) fn open(path: &Path) -> anyhow::Result<Decoded> {
+    let (data, len): (Box<dyn Media>, u64) = match crate::kept(path) {
+        Some(bytes) => {
+            let len = bytes.len() as u64;
+            (Box::new(std::io::Cursor::new(bytes)), len)
+        }
+        None => {
+            let file = File::open(kumite_fs::resolve(path))?;
+            let len = file.metadata()?.len();
+            (Box::new(file), len)
+        }
+    };
+    Ok(Decoder::builder().with_data(BufReader::new(data)).with_byte_len(len).with_seekable(true).build()?)
+}
 
 /// What the game asked to play, in capture.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,7 +146,7 @@ impl Audio {
             return;
         }
         let (Some(t), Some(sink)) = (track, self.sink.as_ref()) else { return };
-        match File::open(kumite_fs::resolve(&t.file)).map_err(anyhow::Error::from).and_then(|f| Decoder::try_from(f).map_err(anyhow::Error::from)) {
+        match open(&t.file) {
             Ok(src) => {
                 let player = Player::connect_new(sink.mixer());
                 player.set_volume(self.level());
@@ -246,7 +264,7 @@ impl Audio {
         if let Some(c) = self.cache.get(path) {
             return Some(c.clone());
         }
-        match File::open(kumite_fs::resolve(path)).map_err(anyhow::Error::from).and_then(|f| Decoder::try_from(f).map_err(anyhow::Error::from)) {
+        match open(path) {
             Ok(d) => {
                 let c = d.buffered();
                 self.cache.insert(path.to_path_buf(), c.clone());

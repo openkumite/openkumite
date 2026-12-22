@@ -1,5 +1,10 @@
 //! Window and input lifecycle shared by native game sessions on all platforms.
-use crate::{controls::Controls, debug::EguiLayer, gamepad::Gamepads, menu::Key};
+use crate::{
+    controls::{Command, Controls, PadButton},
+    debug::EguiLayer,
+    gamepad::Gamepads,
+    menu::Key,
+};
 use anyhow::Result;
 use kumite_render::Renderer;
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -18,6 +23,13 @@ pub(crate) trait Runtime {
     fn pressed(&mut self, code: KeyCode, event: KeyEvent);
     fn command(&mut self, side: usize, key: Key);
     fn redraw(&mut self) -> Result<()>;
+}
+
+/// A shoulder button's bit, if the player gave it nothing else to do.
+pub(crate) fn shoulder(layout: &crate::controls::PadLayout, button: PadButton) -> u16 {
+    let free = matches!(layout.command(button), Command::None | Command::Buttons(kumite_sim::input::TAG));
+    let at = [PadButton::L1, PadButton::L2, PadButton::R1, PadButton::R2].iter().position(|b| *b == button);
+    at.filter(|_| free).map_or(0, |i| kumite_sdk::button::SHOULDERS[i])
 }
 
 pub(crate) struct Host<G> {
@@ -39,6 +51,8 @@ pub(crate) struct Host<G> {
     pub pads: Gamepads,
     pub held: HashSet<KeyCode>,
     pub tapped: HashSet<KeyCode>,
+    /// The shoulder buttons pressed since the last tick (`kumite_sdk::button::SHOULDERS`).
+    pub shoulders: [u16; 4],
     pub clock: web_time::Instant,
     pub elapsed: Duration,
     pub audio: Option<kumite_audio::Audio>,
@@ -74,6 +88,7 @@ where
             pads: Gamepads::new(),
             held: HashSet::new(),
             tapped: HashSet::new(),
+            shoulders: [0; 4],
             clock: web_time::Instant::now(),
             elapsed: Duration::ZERO,
 
@@ -111,6 +126,9 @@ where
                     el.exit();
                 }
                 self.clock = web_time::Instant::now();
+                if let Some(a) = &self.audio {
+                    a.pause(false);
+                }
             }
             #[cfg(not(target_os = "android"))]
             let _ = w;
@@ -155,6 +173,9 @@ where
         self.tapped.clear();
         if let Some(r) = &mut self.renderer {
             let _ = r.set_surface(None, 0, 0);
+        }
+        if let Some(a) = &self.audio {
+            a.pause(true);
         }
     }
 
@@ -236,7 +257,10 @@ where
                 self.game_data = true;
             }
         }
-        for (i, _, key) in self.pads.poll(&self.controls) {
+        for (i, button, key) in self.pads.poll(&self.controls) {
+            if let Some(taps) = self.shoulders.get_mut(i) {
+                *taps |= shoulder(self.controls.pad(i), button);
+            }
             if let Some(key) = key {
                 self.command(i, key);
             }
@@ -245,5 +269,21 @@ where
         if let Some(w) = &self.window {
             w.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::PadLayout;
+
+    #[test]
+    fn a_shoulder_button_with_another_task_is_no_shoulder() {
+        let mut layout = PadLayout::default();
+        let all = |l: &PadLayout| [PadButton::L1, PadButton::L2, PadButton::R1, PadButton::R2].map(|b| shoulder(l, b));
+        assert_eq!(all(&layout), kumite_sdk::button::SHOULDERS);
+        layout.buttons.iter_mut().find(|(b, _)| *b == PadButton::R1).unwrap().1 = Command::Buttons(2);
+        assert_eq!(all(&layout)[2], 0);
+        assert_eq!(shoulder(&layout, PadButton::South), 0);
     }
 }

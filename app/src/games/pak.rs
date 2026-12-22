@@ -2,18 +2,24 @@
 //! Nothing here knows which game it is.
 use super::{
     native::{Host, Runtime},
-    pak_scene, versus,
+    pak_gpu, pak_scene, versus,
 };
 use crate::{debug::EguiLayer, menu::Key};
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::Context;
 use anyhow::Result;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, TextureHandle, TextureOptions};
+use kumite_assets::sound::{Sound, Track};
 use kumite_net::{group, NetInput};
 use kumite_render::Renderer;
-use kumite_sdk::{Align, Call, Draw, Input, Room};
+use kumite_sdk::{Align, Call, Draw, Input, Mix, Room};
 use kumite_vm::Vm;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use winit::{event::KeyEvent, keyboard::KeyCode};
 
 /// Where a pak's bytes come from.
@@ -42,6 +48,7 @@ impl File {
     pub fn installed(game: kumite_catalog::Game, root: std::path::PathBuf) -> Result<Self> {
         let (manifest, logic) = match game {
             kumite_catalog::Game::Tobal2 => (ok_tobal2_converter::pak::MANIFEST, ok_tobal2_converter::pak::LOGIC),
+            kumite_catalog::Game::Doa2 => (ok_doa2_converter::pak::MANIFEST, ok_doa2_converter::pak::LOGIC),
             kumite_catalog::Game::Sc2 => (ok_soulcalibur2_converter::pak::MANIFEST, ok_soulcalibur2_converter::pak::LOGIC),
             _ => anyhow::bail!("{game:?} has no pak"),
         };
@@ -82,7 +89,9 @@ impl File {
             return None;
         }
         if last.as_ref().is_none_or(|l| l.0 != path) {
-            *last = Some((path.to_owned(), kumite_fs::read(&root.join(name)).ok()?));
+            // (a pack keeps its own list of files beside its assets, a pak among them)
+            let read = kumite_fs::read(&root.join(name)).or_else(|e| if name == "manifest.json" { kumite_fs::read(&root.join("../manifest.json")) } else { Err(e) });
+            *last = Some((path.to_owned(), read.ok()?));
         }
         last.as_ref().map(|l| &*l.1)
     }
@@ -175,6 +184,7 @@ const TICK: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const MAX_SIDE: u32 = 4096;
 const MAX_TEXTURES: usize = 4096;
 const MAX_SHAPES: usize = 100_000;
+const SECONDS: std::ops::RangeInclusive<f64> = 0. ..=86_400.;
 
 struct Texture {
     size: [u32; 2],
@@ -187,6 +197,13 @@ enum Heard {
     Sound(Vec<f32>),
     Voice(u8, Vec<f32>),
     Music { rate: u32, loop_at: Option<u32>, gain: f32, samples: Vec<f32> },
+    File(Sound),
+    MusicFile(Track),
+}
+impl Heard {
+    fn is_music(&self) -> bool {
+        matches!(self, Self::Music { .. } | Self::MusicFile(_))
+    }
 }
 
 /// What the game made, as it is on the graphics card.
@@ -194,6 +211,7 @@ enum Heard {
 struct Shown {
     images: HashMap<u32, TextureHandle>,
     space: pak_scene::Space,
+    gpu: pak_gpu::Space,
     /// The graphics are set for a 3D picture.
     deep: bool,
 }
@@ -212,6 +230,12 @@ struct Engine {
     sounds: Vec<Heard>,
     duck: bool,
     loads: pak_scene::Loads,
+    gpu: pak_gpu::Loads,
+    /// The sound files the player has already.
+    files: HashSet<String>,
+    /// The music file that plays.
+    track: Option<String>,
+    mixed: HashMap<u32, Arc<crate::subtract::Kept>>,
     args: Vec<String>,
     /// The picture being drawn: it knows how wide a text is.
     ctx: Option<egui::Context>,
@@ -240,12 +264,38 @@ impl Engine {
             sounds: Vec::new(),
             duck: false,
             loads: Default::default(),
+            gpu: Default::default(),
+            files: HashSet::new(),
+            track: None,
+            mixed: HashMap::new(),
             args,
             ctx: None,
             versus: None,
             room: None,
             exit: None,
         })
+    }
+
+    /// Give the player this sound file of the pak.
+    fn hear(&mut self, path: &str) -> Option<PathBuf> {
+        let name = PathBuf::from(path);
+        if !self.files.contains(path) {
+            let len = u32::try_from(self.pak.size(path)?).ok()?;
+            let bytes = self.pak.read_part(path, 0, len).map_err(|e| log::warn!("{path}: {e:#}")).ok()?;
+            kumite_audio::keep(&name, bytes);
+            self.files.insert(path.to_owned());
+        }
+        Some(name)
+    }
+
+    /// The music that played is not needed any more.
+    fn end_track(&mut self) {
+        // (a video's sound is mixed at its end)
+        let video = self.args.iter().any(|a| a == "--video");
+        if let Some(old) = self.track.take().filter(|_| !video) {
+            self.files.remove(&old);
+            kumite_audio::forget(Path::new(&old));
+        }
     }
 
     fn open_room(&self, host: bool, code: &str, server: Option<&str>, players: u8, setup: &str) -> Result<group::Session> {
@@ -281,6 +331,12 @@ impl Engine {
         if let Some(Ok(mut s)) = self.room.take() {
             s.leave();
         }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.files.iter().for_each(|f| kumite_audio::forget(Path::new(f)));
     }
 }
 
@@ -343,6 +399,7 @@ impl kumite_vm::Host for Engine {
                 if !(1000..=192_000).contains(&rate) || !(0. ..=4.).contains(&gain) {
                     return None;
                 }
+                self.end_track();
                 self.sounds.push(Heard::Music { rate, loop_at, gain, samples: stereo(samples, 32768.) });
             }
             Call::Duck(on) => self.duck = on,
@@ -361,6 +418,33 @@ impl kumite_vm::Host for Engine {
             Call::VersusNext { pads, hash } => return reply(&self.versus.as_mut()?.next(pads.map(|p| p.map(|b| NetInput(b).pad())), hash).map_err(|e| format!("{e:#}"))),
             Call::VersusStatus => return reply(&self.versus.as_ref()?.status()),
             Call::VersusClose => self.versus = None,
+            Call::Gpu(op) => self.gpu.take(op)?,
+            Call::SoundFile(s) => {
+                if !(0. ..=4.).contains(&s.volume) || !(0.01..=100.).contains(&s.speed) || s.loop_at.is_some_and(|t| !SECONDS.contains(&t)) {
+                    return None;
+                }
+                let file = if s.path.is_empty() { PathBuf::new() } else { self.hear(s.path)? };
+                self.sounds.push(Heard::File(Sound { file, volume: s.volume, speed: s.speed, voice: s.voice, loop_at: s.loop_at }));
+            }
+            Call::MusicFile(m) => {
+                if !(0. ..=4.).contains(&m.gain) || !SECONDS.contains(&m.start) || !SECONDS.contains(&m.loop_at) {
+                    return None;
+                }
+                if self.track.as_deref() != Some(m.path) {
+                    self.end_track();
+                }
+                let file = self.hear(m.path)?;
+                self.track = Some(m.path.to_owned());
+                self.sounds.push(Heard::MusicFile(Track { file, looped: m.looped, start: m.start, loop_at: m.loop_at, gain: m.gain }));
+            }
+            Call::Mixed { id, size: [0, _] | [_, 0], .. } => drop(self.mixed.remove(&id)),
+            Call::Mixed { id, size: [w, h], rgba } => {
+                let fits = w <= MAX_SIDE && h <= MAX_SIDE && rgba.len() == w as usize * h as usize * 4;
+                if !fits || self.mixed.len() >= MAX_TEXTURES {
+                    return None;
+                }
+                self.mixed.insert(id, Arc::new(crate::subtract::Kept::new(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba))));
+            }
         }
         Some(Vec::new())
     }
@@ -403,15 +487,20 @@ fn area([x, y, w, h]: [f32; 4]) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
-/// A 3D picture as the command line wants it, else as this graphics card can draw it.
-fn settings(r: &mut Renderer, args: &[String]) -> Result<()> {
+/// A 3D picture as the command line wants it, else as the game was made for, else as this graphics card can draw it.
+fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32)) -> Result<()> {
     let opt = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
     let mut graphics = crate::graphics::Graphics::default().with_args(opt, |k| args.iter().any(|a| a == k))?.render();
     if opt("--aa").is_none() && opt("--look").is_none() {
         let [w, h] = r.size();
         let gpu = crate::graphics::Gpu::of(r.device_type());
         let fast = !cfg!(any(target_os = "android", target_arch = "wasm32")) && w.saturating_mul(h) <= 1920 * 1080 && gpu != crate::graphics::Gpu::Software;
-        graphics.msaa = if fast { 4 } else { gpu.enhanced().msaa.max(1) };
+        graphics.msaa = match samples {
+            0 if fast => 4,
+            0 => gpu.enhanced().msaa.max(1),
+            n => n.min(4),
+        };
+        graphics.smooth_textures |= smooth;
     }
     r.set_settings(graphics);
     Ok(())
@@ -433,13 +522,13 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
         }
     }
     let painter = ctx.layer_painter(egui::LayerId::background());
-    if engine.loads.scene.is_none() {
+    if engine.loads.scene.is_none() && !engine.gpu.shows() {
         painter.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
     }
     for d in &engine.picture {
         match d {
             // (a number that is none draws nothing: egui must not see it)
-            Draw::Rect { at, .. } | Draw::Image { at, .. } | Draw::Frame { at, .. } if !at.iter().all(|v| v.is_finite()) => {}
+            Draw::Rect { at, .. } | Draw::Image { at, .. } | Draw::Frame { at, .. } | Draw::Mixed { at, .. } if !at.iter().all(|v| v.is_finite()) => {}
             Draw::Text { at, size, .. } if !(at.iter().all(|v| v.is_finite()) && (1. ..=1000.).contains(size)) => {}
             Draw::Paragraph { at, size, width, .. } if !(at.iter().all(|v| v.is_finite()) && (1. ..=1000.).contains(size) && *width > 0.) => {}
             Draw::Paragraph { text, at, size, width, color: c } => {
@@ -454,6 +543,15 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
             Draw::Image { texture, at, from: [u, v, w, h], tint } => {
                 if let Some(t) = shown.get(texture) {
                     painter.image(t.id(), area(*at), Rect::from_min_size(pos2(*u, *v), vec2(*w, *h)), color(*tint));
+                }
+            }
+            Draw::Mixed { picture, at, mix } => {
+                if let Some(p) = engine.mixed.get(picture) {
+                    let k = match mix {
+                        Mix::Subtract(k) => Some(*k),
+                        Mix::Double => None,
+                    };
+                    crate::subtract::kept(&painter, area(*at), p.clone(), k);
                 }
             }
             Draw::Text { text, at, size, align, top, mono, color: c } => {
@@ -482,12 +580,32 @@ fn picture(r: &mut Renderer, layer: &mut EguiLayer, window: Option<&winit::windo
     drawn?;
     vm.host(|e| {
         // (before its textures are made)
-        if e.loads.used && !std::mem::replace(&mut shown.deep, true) {
-            settings(r, &e.args)?;
+        if (e.loads.used || e.gpu.used()) && !std::mem::replace(&mut shown.deep, true) {
+            settings(r, &e.args, e.gpu.look)?;
+        }
+        shown.gpu.load(r, &mut e.gpu);
+        if shown.gpu.draw(r, &e.gpu, &mut overlay)? {
+            return Ok(());
         }
         shown.space.load(r, &mut e.loads);
         shown.space.draw(r, e.loads.scene.as_ref(), &mut overlay)
     })
+}
+
+fn play(audio: &mut kumite_audio::Audio, heard: Heard) {
+    match heard {
+        Heard::Sound(s) => audio.pcm(&Arc::from(s)),
+        Heard::Voice(v, s) => audio.pcm_voice(&Arc::from(s), Some(v)),
+        Heard::File(s) => audio.sound(&s),
+        Heard::MusicFile(track) => audio.music(Some(&track)),
+        Heard::Music { samples, .. } if samples.is_empty() => audio.music(None),
+        Heard::Music { rate, loop_at, gain, samples } => {
+            let mut track = Track::plain(Path::new("pak"), loop_at.is_some());
+            track.loop_at = f64::from(loop_at.unwrap_or(0)) / f64::from(rate);
+            track.gain = gain;
+            audio.music_pcm(&track, rate, samples);
+        }
+    }
 }
 
 fn sdk_key(key: Key) -> kumite_sdk::Key {
@@ -524,11 +642,15 @@ impl Play {
         let keys = self.controls.t4_keyboard_pads(share, down);
         self.tapped.clear();
         let pads = self.pads.frame_pads(&self.controls);
-        let input: [u16; 4] = std::array::from_fn(|i| NetInput::of(crate::controls::merge(pads[i].unwrap_or_default(), keys.get(i).copied().unwrap_or_default())).0);
+        let mut input: [u16; 4] = std::array::from_fn(|i| NetInput::of(crate::controls::merge(pads[i].unwrap_or_default(), keys.get(i).copied().unwrap_or_default())).0);
+        let (held, taps) = (self.pads.held(), std::mem::take(&mut self.shoulders));
+        for (i, pad) in input.iter_mut().enumerate() {
+            *pad |= held[i].iter().flatten().fold(taps[i], |bits, b| bits | super::native::shoulder(self.controls.pad(i), *b));
+        }
         vm.host(|e| e.input.pads = input);
         vm.tick()?;
         let (mut sounds, duck, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), e.duck, e.exit.take()));
-        if let Some(i) = sounds.iter().rposition(|s| matches!(s, Heard::Music { .. })) {
+        if let Some(i) = sounds.iter().rposition(|s| s.is_music()) {
             self.game.music = Some(sounds.remove(i));
         }
         if vm.host(|e| std::mem::take(&mut e.release)) {
@@ -536,25 +658,11 @@ impl Play {
         }
         if let Some(audio) = &mut self.audio {
             // (a browser has no sound before the first press: the music waits for it)
-            if let Some(Heard::Music { .. }) = &self.game.music
-                && audio.ready_for_music()
-                && let Some(Heard::Music { rate, loop_at, gain, samples }) = self.game.music.take()
-            {
-                if samples.is_empty() {
-                    audio.music(None);
-                } else {
-                    let mut track = kumite_assets::sound::Track::plain(std::path::Path::new("pak"), loop_at.is_some());
-                    track.loop_at = f64::from(loop_at.unwrap_or(0)) / f64::from(rate);
-                    track.gain = gain;
-                    audio.music_pcm(&track, rate, samples);
-                }
+            if audio.ready_for_music() {
+                sounds.extend(self.game.music.take());
             }
             for s in sounds {
-                match s {
-                    Heard::Sound(s) => audio.pcm(&std::sync::Arc::from(s)),
-                    Heard::Voice(v, s) => audio.pcm_voice(&std::sync::Arc::from(s), Some(v)),
-                    Heard::Music { .. } => {}
-                }
+                play(audio, s);
             }
             audio.duck(duck);
         }
@@ -656,9 +764,9 @@ impl Runtime for Play {
     }
 }
 
-/// `openkumite GAME.pak --shot OUT.png [--frames N] [--size WxH] [--pads BUTTONS,...]`: the picture after N ticks, a
+/// `openkumite GAME.pak --shot OUT.png [--video OUT.mp4] [--frames N] [--size WxH] [--pads BUTTONS,...]`: the picture after N ticks, a
 /// second of each of the buttons (`kumite_sdk::button`'s bits) for player 1.
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     crate::save::set_read_only();
     let arg = |key: &str| args.windows(2).find(|a| a[0] == key).map(|a| a[1].as_str());
@@ -668,6 +776,11 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
     let mut vm = pollster::block_on(start(file, args.to_vec()))?;
     let mut r = Renderer::headless(w.parse()?, h.parse()?)?;
     let mut layer = EguiLayer::new(r.device(), r.overlay_format(), None);
+    let mut shown = Shown::default();
+    let size = r.size();
+    let mut video = arg("--video").map(|v| crate::video::Writer::new(Path::new(v), size[0], size[1])).transpose()?;
+    // (a video's sound: what plays noted by step and mixed at the end)
+    let mut audio = video.is_some().then(kumite_audio::Audio::capture);
     let mut last = 0;
     for i in 0..frames {
         let pad = pads[i / 60 % pads.len()];
@@ -689,9 +802,9 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
             e.input.keys.extend(keys.into_iter().filter(|(bit, _)| new & bit != 0).map(|(_, k)| (0, k)));
         });
         vm.tick()?;
-        let (waits, exit) = vm.host(|e| {
-            e.sounds.clear();
-            (e.room.is_some() || e.versus.as_ref().is_some_and(versus::PakMatch::apart), e.exit.take())
+        let (sounds, waits, exit) = vm.host(|e| {
+            let sounds = std::mem::take(&mut e.sounds);
+            (sounds, e.room.is_some() || e.versus.as_ref().is_some_and(versus::PakMatch::apart), e.exit.take())
         });
         if let Some(message) = exit {
             anyhow::ensure!(message.is_empty(), message);
@@ -700,8 +813,21 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
         if waits {
             std::thread::sleep(TICK);
         }
+        if let (Some(v), Some(a)) = (&mut video, &mut audio) {
+            if let Some(c) = &mut a.capture {
+                c.step = i as u64;
+            }
+            for s in sounds {
+                play(a, s);
+            }
+            picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
+            v.frame(r.capture()?.rgba)?;
+        }
     }
-    let mut shown = Shown::default();
+    if let Some(v) = video {
+        let sound = audio.as_ref().and_then(|a| a.capture.as_ref().map(|c| crate::video::mix(&c.events, frames as u64, a.music_volume))).unwrap_or_default();
+        v.finish(&sound)?;
+    }
     if let Some(path) = arg("--shot") {
         picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
         crate::write_png(std::path::Path::new(path), &r.capture()?)?;

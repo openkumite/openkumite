@@ -46,7 +46,29 @@ pub struct Audio {
 }
 
 fn url(path: &Path) -> String {
-    kumite_fs::src(path)
+    thread_local! {
+        /// The address of each file on no disk, and the bytes it was made of.
+        static BLOBS: std::cell::RefCell<HashMap<std::path::PathBuf, (std::sync::Arc<[u8]>, String)>> = Default::default();
+    }
+    BLOBS.with_borrow_mut(|blobs| {
+        blobs.retain(|p, (_, url)| {
+            let used = super::kept(p).is_some();
+            if !used {
+                let _ = web_sys::Url::revoke_object_url(url);
+            }
+            used
+        });
+        let Some(bytes) = super::kept(path) else { return kumite_fs::src(path) };
+        if let Some((_, url)) = blobs.get(path).filter(|(b, _)| std::sync::Arc::ptr_eq(b, &bytes)) {
+            return url.clone();
+        }
+        let part = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
+        let url = web_sys::Blob::new_with_u8_array_sequence(&part).and_then(|b| web_sys::Url::create_object_url_with_blob(&b)).unwrap_or_default();
+        if let Some((_, old)) = blobs.insert(path.to_path_buf(), (bytes, url.clone())) {
+            let _ = web_sys::Url::revoke_object_url(&old);
+        }
+        url
+    })
 }
 
 /// The page may play sound: the player has clicked, touched or pressed a key (browsers block sound before that):

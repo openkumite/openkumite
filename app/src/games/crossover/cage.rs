@@ -1,5 +1,5 @@
 //! Dead or Alive 2's enclosed cage and the two storm rigs.
-use super::{doa2front, Camera, Match, Renderer, Vec3};
+use super::{Camera, Match, Renderer, Vec3};
 use anyhow::{Context, Result};
 use kumite_assets::Stage;
 use kumite_game::dead_or_alive::doa2;
@@ -19,7 +19,7 @@ pub(super) fn night_rig_available(root: &Path) -> bool {
 }
 
 pub(super) struct Arena {
-    scenery: doa2front::Scenery,
+    scenery: doa2_pak::front::Scenery,
     lights: light::Tables,
     ground: Arc<Ground>,
     fight: Box<Fight>,
@@ -79,7 +79,7 @@ impl Arena {
         let fight = stage_fight(number);
         let storm = if number == 36 { None } else { Some(stage::StormTables::from_json(&st["storm"]).context("missing DOA2 storm tables")?) };
         let model = Stage::load(&root.join(format!("models/stage/stage{number}.glb")))?;
-        let scenery = doa2front::stage(r, &model, &stage::walls(&st["walls"]), number);
+        let scenery = doa2_pak::front::stage(r, &model, &stage::walls(&st["walls"]), number);
         let common: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("gameplay/common.json"))?)?;
         let lights = light::Tables::from_json(&common["light"]).context("missing DOA2 lights")?;
         Ok(Self { scenery, lights, ground, fight, storm, bolts: [(0, 0); 6], tick: 0, history: VecDeque::new(), replaying: false })
@@ -173,14 +173,14 @@ impl Arena {
     }
     pub(super) fn camera(&self, cam: &mut Camera, pair: [Vec3; 2], focus: Vec3) {
         let l = light::stage(&self.lights, &self.fight);
-        let mut light = doa2front::fighter_light(&l);
+        let mut light = doa2_pak::front::fighter_light(&l);
         if self.fight.e2e0 == 38 {
             // The sunset key comes from behind. Foreign materials need a
             // little warm fill to keep the shaded side of a move legible.
             light.ambient = light.ambient.max(Vec3::new(0.68, 0.60, 0.55));
         }
         cam.light = Some(light);
-        doa2front::set_fog(cam, &self.lights, &self.fight);
+        doa2_pak::front::set_fog(cam, &self.lights, &self.fight);
         let floor = |p: Vec3| self.ground.height(p.x, p.z);
         if self.storm.is_some() {
             clear_deck(cam, focus, floor(cam.eye) + 0.35);
@@ -216,7 +216,7 @@ impl Arena {
                 // Use simulation time for the closing gate, including skipped draws and pauses.
                 door: (tick as f32 * 0.75).min(90.0),
             };
-            self.scenery.notice(r, names, tick.saturating_sub(age.unwrap_or(0) as u32));
+            self.scenery.notice(r, names, tick.saturating_sub(age.unwrap_or(0) as u32), None);
             self.scenery.place_cage(r, &view);
         }
         self.scenery.flip(|c| stage::flips(self.fight.e2e0, tick, c));

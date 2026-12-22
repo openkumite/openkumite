@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod scene;
 #[cfg(feature = "ui")]
 pub mod ui;
@@ -25,6 +27,8 @@ pub mod button {
     pub const START: u16 = 1 << 8;
     pub const TAG: u16 = 1 << 9;
     pub const TARGET: u16 = 1 << 10;
+    /// L1, L2, R1, R2, those the player gave nothing else to do.
+    pub const SHOULDERS: [u16; 4] = [1 << 11, 1 << 12, 1 << 13, 1 << 14];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +101,12 @@ pub enum Draw {
         round: f32,
         width: f32,
         color: [u8; 4],
+    },
+    /// A whole picture of [`Call::Mixed`].
+    Mixed {
+        picture: u32,
+        at: [f32; 4],
+        mix: Mix,
     },
 }
 
@@ -255,6 +265,52 @@ pub enum Call<'a> {
     /// Reply: [`versus::Status`].
     VersusStatus,
     VersusClose,
+    /// Play a sound file of the pak.
+    SoundFile(SoundFile<'a>),
+    /// Play a file of the pak in place of the music that plays; the one that plays goes on. [`Call::Music`] with no
+    /// samples stops it.
+    MusicFile(MusicFile<'a>),
+    /// Make or replace a picture for [`Draw::Mixed`]. An empty size removes it.
+    Mixed {
+        id: u32,
+        size: [u32; 2],
+        #[serde(serialize_with = "block")]
+        rgba: &'a [u8],
+    },
+    /// The renderer itself ([`gpu`]). (the last: a game built without it must number the others alike)
+    #[cfg(feature = "gpu")]
+    Gpu(gpu::Op<'a>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundFile<'a> {
+    pub path: &'a str,
+    pub volume: f32,
+    /// 1: its own rate; its pitch goes with it.
+    pub speed: f32,
+    /// In place of what this voice still plays. With an empty path: only stop it.
+    pub voice: Option<u8>,
+    /// It goes on from here (seconds) until its voice stops.
+    pub loop_at: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MusicFile<'a> {
+    pub path: &'a str,
+    pub gain: f32,
+    pub looped: bool,
+    /// Where it starts and where it goes back to (seconds).
+    pub start: f64,
+    pub loop_at: f64,
+}
+
+/// How a picture is mixed with what is behind it, where covering it is not enough.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Mix {
+    /// Taken off it, this much of it.
+    Subtract(f32),
+    /// At twice its alpha: past the whole, what is behind it shows inverted.
+    Double,
 }
 
 pub trait Game: Sized {
@@ -424,6 +480,22 @@ pub fn voice(voice: u8, samples: &[f32]) {
 pub fn music(rate: u32, loop_at: Option<u32>, gain: f32, samples: &[i16]) {
     let samples: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     call(&Call::Music { rate, loop_at, gain, samples: &samples });
+}
+
+pub fn sound_file(sound: SoundFile) {
+    call(&Call::SoundFile(sound));
+}
+
+/// None: silence.
+pub fn music_file(music: Option<MusicFile>) {
+    match music {
+        Some(m) => call(&Call::MusicFile(m)),
+        None => call(&Call::Music { rate: 48_000, loop_at: None, gain: 1., samples: &[] }),
+    };
+}
+
+pub fn mixed(id: u32, size: [u32; 2], rgba: &[u8]) -> bool {
+    call(&Call::Mixed { id, size, rgba }).is_some()
 }
 
 pub fn duck(on: bool) {

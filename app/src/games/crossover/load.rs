@@ -98,7 +98,7 @@ impl Loader<'_> {
             Title::Doa2 => {
                 let doa2_root = dir;
                 let (who, nn) = name.split_once(':').unwrap_or((name, "00"));
-                let (fighter, prefix, chr, display) = *doa2play::ROSTER.iter().find(|r| norm(r.0) == norm(who) || norm(r.3) == norm(who)).with_context(|| format!("no DOA2 fighter {who}"))?;
+                let (fighter, prefix, chr, display) = *doa2_pak::bout::ROSTER.iter().find(|r| norm(r.0) == norm(who) || norm(r.3) == norm(who)).with_context(|| format!("no DOA2 fighter {who}"))?;
                 let nn: u8 = nn.parse().context("DOA2 costume number")?;
                 let folder = format!("{prefix}{nn:02}");
                 let setup = doa2::setup(&doa2_root, [&folder, &folder], "stage05").or_else(|_| -> Result<_> {
@@ -111,7 +111,7 @@ impl Loader<'_> {
                 let load = if self.br3 { Cross::load_for_br3 } else { Cross::load };
                 let cross = load(&doa2_root, fighter, chr, nn, self.floor_y, ai)?;
                 let ch = Arc::new(kumite_assets::Character::load(&setup.fighters[0])?);
-                let mut bodies = doa2front::body(renderer, &ch);
+                let mut bodies = doa2_pak::front::body(renderer, &ch);
                 // her drop shadow as the VF4 fighters' (make_shadow_mesh 0x2b4d20): her opaque triangles on the floor,
                 // on her first part (all her parts share one skin)
                 if let (Some((_, m, _)), Some(opaque)) = (bodies.first_mut(), ch.indices.get(..ch.blend_from)) {
@@ -130,11 +130,11 @@ impl Loader<'_> {
                         renderer.set_model_doa2(m, l);
                     }
                 }
-                let faces = doa2front::face_of(&setup.fighters[0], &bodies);
-                let cloths = doa2front::cloths_of(&setup.fighters[0], &bodies);
-                let chains = doa2front::chains_of(&setup.fighters[0]);
+                let faces = doa2_pak::front::face_of(&setup.fighters[0], &bodies);
+                let cloths = doa2_pak::front::cloths_of(&setup.fighters[0], &bodies);
+                let chains = doa2_pak::front::chains_of(&setup.fighters[0]);
 
-                let sounds = if self.audio { doa2play::Sounds::load(&doa2_root) } else { None };
+                let sounds = if self.audio { doa2_pak::bout::Sounds::load(&doa2_root) } else { None };
                 let controller = Fighter::Doa(Box::new(cross), ch.clone());
                 let body = Doa2Body { ch, bodies, faces, cloths, chains, chains_on: false, sounds };
                 Ok((controller, Body::Doa(Box::new(body)), display.into()))
@@ -264,7 +264,7 @@ impl Runtime {
                     _ => bail!("DOA2 crossover stages are doa2:stage36, doa2:stage38 and doa2:stage44"),
                 };
                 cage_number = Some(number);
-                (None, doa2play::Sounds::load(&doa_root).and_then(|s| s.crossover_music()), format!("DOA2 Stage {number}"))
+                (None, doa2_pak::bout::Sounds::load(&doa_root).and_then(|s| s.crossover_music()), format!("DOA2 Stage {number}"))
             }
             Title::Vf4 => {
                 let manifest: serde_json::Value = serde_json::from_slice(&kumite_fs::read(&root.join("packs/vf4/manifest.json"))?)?;

@@ -1,0 +1,18 @@
+[package]
+name = "kumite_view"
+description = "What a 3D picture is made of: vertices, the camera, lights, for the renderer and for game paks"
+edition = "2024"
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true
+
+[lints]
+workspace = true

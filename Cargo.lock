@@ -1544,6 +1544,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "doa2_pak"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "kumite_assets",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_render",
+ "kumite_sdk",
+ "kumite_sim",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1630,7 +1646,6 @@ dependencies = [
 [[package]]
 name = "ee"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_doa2_converter?rev=49a0222d7dc746271476db5540c9cccf0fbd2d6b#49a0222d7dc746271476db5540c9cccf0fbd2d6b"
 
 [[package]]
 name = "egui"
@@ -3159,6 +3174,7 @@ dependencies = [
  "glam",
  "image",
  "kumite_assets",
+ "kumite_view",
  "log",
  "png",
  "pollster",
@@ -3173,6 +3189,8 @@ dependencies = [
  "bytemuck",
  "ecolor",
  "emath",
+ "glam",
+ "kumite_view",
  "postcard",
  "serde",
 ]
@@ -3189,6 +3207,16 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kumite_view"
+version = "0.11.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
@@ -4321,7 +4349,6 @@ dependencies = [
 [[package]]
 name = "ok_doa2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_doa2_converter?rev=49a0222d7dc746271476db5540c9cccf0fbd2d6b#49a0222d7dc746271476db5540c9cccf0fbd2d6b"
 dependencies = [
  "anyhow",
  "ee",
@@ -4498,6 +4525,7 @@ dependencies = [
  "ciborium",
  "console_error_panic_hook",
  "console_log",
+ "doa2_pak",
  "egui",
  "egui-wgpu",
  "egui-winit",

@@ -10,10 +10,14 @@ publish.workspace = true
 bytemuck.workspace = true
 ecolor = { workspace = true, optional = true }
 emath = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
+kumite_view = { workspace = true, optional = true }
 postcard.workspace = true
 serde.workspace = true
 
 [features]
+# skinned models and everything else the renderer can do
+gpu = ["dep:glam", "dep:kumite_view"]
 # menus and gauges with egui's geometry
 ui = ["dep:ecolor", "dep:emath"]
 

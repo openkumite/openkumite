@@ -77,6 +77,10 @@ impl Painter {
     pub fn show(self) {
         super::draw(self.list.into_inner());
     }
+    /// What has no call of its own here.
+    pub fn add(&self, draw: Draw) {
+        self.list.borrow_mut().push(draw);
+    }
     pub fn rect_filled(&self, r: Rect, round: f32, color: Color32) {
         self.list.borrow_mut().push(Draw::Rect { at: at(r), round, color: color.to_srgba_unmultiplied() });
     }
