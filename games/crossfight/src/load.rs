@@ -130,7 +130,7 @@ impl Loader<'_> {
                         for i in [2, 3, 4, 6, 7, 8] {
                             l[i] *= AMBIENT_SHARE;
                         }
-                        renderer.set_model_doa2(m, l);
+                        renderer.set_model_specular(m, l);
                     }
                 }
                 let faces = doa2_pak::front::face_of(&setup.fighters[0], &bodies);

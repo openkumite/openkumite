@@ -12,6 +12,7 @@
 //! job (its progress, time left, cancel), its outcome, the log. Back goes up; the job's pages come by themselves.
 
 pub mod progress;
+pub mod settings;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -181,6 +182,16 @@ pub enum Command {
     Copy(String),
     /// Make this game the main one (then start it, when it can).
     MainGame(Part),
+    /// Open the settings: the host knows the display ([`Screen::open_settings`]).
+    Settings,
+    /// The settings were changed and saved.
+    Changed {
+        picture: bool,
+    },
+    /// Move the on-screen pad's buttons.
+    Touch,
+    /// Back to the game.
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,6 +204,7 @@ enum Page {
     Game(Part),
     /// The removal's question: of the part, or of its optional part (an index of [`optional`]).
     Remove(Part, Option<usize>),
+    Settings(settings::Part),
 }
 
 /// A row's action.
@@ -224,6 +236,10 @@ enum Act {
     Seen,
     MainGame,
     ChooseMain(Part),
+    OpenSettings,
+    Settings(settings::Part),
+    Set(settings::Item),
+    Touch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -420,12 +436,16 @@ pub struct Screen {
     /// "Copied", for a moment.
     toast: Option<(String, Instant)>,
     commands: Vec<Command>,
+    shared: settings::Shared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Nav {
     Up,
     Down,
+    /// A setting's value; elsewhere as up and down.
+    Left,
+    Right,
     Go,
     Back,
     PageUp,
@@ -470,6 +490,7 @@ impl Screen {
             progress: None,
             toast: None,
             commands: Vec::new(),
+            shared: Default::default(),
         }
     }
 
@@ -578,6 +599,11 @@ impl Screen {
 
     /// A key pressed (or repeating); true when the screen took it.
     pub fn key(&mut self, physical: &PhysicalKey) -> bool {
+        if let PhysicalKey::Code(k) = physical
+            && self.bind(*k)
+        {
+            return true;
+        }
         let Some(mut n) = key_nav(physical) else { return false };
         if self.shift && *physical == PhysicalKey::Code(KeyCode::Tab) {
             n = Nav::Up;
@@ -652,7 +678,7 @@ impl Screen {
             let page = match self.page {
                 Page::Game(p) | Page::Remove(p, _) => Some(p),
                 Page::MainGame => rows.get(self.focus).and_then(|r| if let Act::ChooseMain(p) = r.act { Some(p) } else { None }),
-                Page::Paks | Page::Pak(..) => None,
+                Page::Paks | Page::Pak(..) | Page::Settings(_) => None,
                 Page::Home => rows.get(self.focus).and_then(|r| if let Act::Part(p) = r.act { Some(p) } else { None }),
             };
             // (a disc image's: not the arcade ROM set's part)
@@ -705,28 +731,38 @@ impl Screen {
     fn pads(&mut self) {
         let Some(g) = self.gamepads.as_mut() else { return };
         for (_, b, _) in g.poll(&self.controls) {
-            self.device = Device::Pad;
-            self.nav.push(match b {
-                PadButton::Up => Nav::Up,
-                PadButton::Down => Nav::Down,
-                PadButton::Left => Nav::Up,
-                PadButton::Right => Nav::Down,
-                PadButton::South | PadButton::Start => Nav::Go,
-                PadButton::East | PadButton::Select | PadButton::Home => Nav::Back,
-                PadButton::L1 | PadButton::L2 => Nav::PageUp,
-                PadButton::R1 | PadButton::R2 => Nav::PageDown,
-                _ => continue,
-            });
+            self.button(b);
         }
+    }
+
+    /// A gamepad's button pressed.
+    pub fn button(&mut self, b: PadButton) {
+        self.device = Device::Pad;
+        self.nav.push(match b {
+            PadButton::Up => Nav::Up,
+            PadButton::Down => Nav::Down,
+            PadButton::Left => Nav::Left,
+            PadButton::Right => Nav::Right,
+            PadButton::South | PadButton::Start => Nav::Go,
+            PadButton::East | PadButton::Select | PadButton::Home => Nav::Back,
+            PadButton::L1 | PadButton::L2 => Nav::PageUp,
+            PadButton::R1 | PadButton::R2 => Nav::PageDown,
+            _ => return,
+        });
     }
 
     fn navigate(&mut self, n: Nav, rows: &[Row], status: &Status) {
         let enabled: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.on).map(|(k, _)| k).collect();
         let at = enabled.iter().position(|&k| k == self.focus);
         match n {
-            Nav::Up | Nav::Down if enabled.is_empty() => {}
-            Nav::Up => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
-            Nav::Down => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
+            Nav::Left | Nav::Right if matches!(rows.get(self.focus), Some(Row { act: Act::Set(_), .. })) => {
+                if let Some(Row { act: Act::Set(item), .. }) = rows.get(self.focus) {
+                    self.set(*item, n == Nav::Right);
+                }
+            }
+            Nav::Up | Nav::Down | Nav::Left | Nav::Right if enabled.is_empty() => {}
+            Nav::Up | Nav::Left => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
+            Nav::Down | Nav::Right => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
             Nav::Go => {
                 if let Some(r) = rows.get(self.focus).filter(|r| r.on) {
                     self.act(r.act, status);
@@ -746,6 +782,7 @@ impl Screen {
                         Page::Paks | Page::Pak(..) => self.back_pak(status),
                         Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
                         Page::Remove(p, _) => self.go(Page::Game(p), None, status),
+                        Page::Settings(part) => self.back_setting(part, status),
                     }
                 }
             }
@@ -772,6 +809,12 @@ impl Screen {
             Page::Pak(i, true) => self.go(Page::Pak(i, false), Some(Act::AskRemovePak(i)), status),
             Page::Pak(i, false) => self.go(Page::Paks, Some(Act::Pak(i)), status),
             _ => self.go(Page::Home, Some(Act::Paks), status),
+        }
+    }
+
+    fn back_setting(&mut self, part: settings::Part, status: &Status) {
+        if let Some((page, on)) = self.settings_up(part) {
+            self.go(page, Some(on), status);
         }
     }
 
@@ -803,7 +846,12 @@ impl Screen {
                 Page::Home => {}
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
                 Page::Paks | Page::Pak(..) => self.back_pak(status),
+                Page::Settings(part) => self.back_setting(part, status),
             },
+            Act::OpenSettings => self.commands.push(Command::Settings),
+            Act::Settings(part) => self.go(Page::Settings(part), None, status),
+            Act::Set(item) => self.set(item, true),
+            Act::Touch => self.commands.push(Command::Touch),
             Act::Cross => self.commands.push(Command::Cross),
             Act::UnlockCharacters => crate::save::toggle_characters(),
             Act::Play => self.commands.push(Command::Play),
@@ -932,6 +980,7 @@ impl Screen {
                 }
                 let unlock = if crate::save::unlock_all_characters() { "ON" } else { "OFF" };
                 v.push(row(&format!("UNLOCK ALL CHARACTERS    {unlock}"), !busy && !picking && !status.loading, Act::UnlockCharacters));
+                v.push(row("SETTINGS", !busy && !picking, Act::OpenSettings));
                 v.push(row("CROSS-FIGHT", !busy && !picking && !status.loading, Act::Cross));
                 v.push(row("PLAY", status.decision(status.main).playable() && !busy && !status.loading, Act::Play));
                 if status.can.quit {
@@ -1002,6 +1051,7 @@ impl Screen {
                 v
             }
             Page::Remove(p, k) => vec![row("REMOVE", !busy, Act::Remove(p, k)), row("KEEP IT", true, Act::Back)],
+            Page::Settings(part) => self.shared.rows(part),
         }
     }
 
@@ -1042,6 +1092,7 @@ impl Screen {
                 Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
                 Page::Game(p) => part_title(p),
                 Page::Remove(..) => "REMOVE?".into(),
+                Page::Settings(part) => settings::Shared::title(part).into(),
             }
         };
         let r = painter.text(pos2(cx, y), Align2::CENTER_TOP, head, display(46.0 * u), GOLD);
@@ -1149,6 +1200,7 @@ impl Screen {
                         say(&painter, &mut y, &text, small, GREY);
                     }
                 }
+                Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),
                 Page::MainGame => {
                     say(&painter, &mut y, "Choose the game to play or convert. Select a game without converted data to choose its disc.", small, GREY);
                 }
@@ -1260,6 +1312,7 @@ impl Screen {
             Device::Pointer => "CLICK TO SELECT",
             Device::Touch => "",
         };
+        let hint = if matches!(self.page, Page::Settings(_)) && matches!(self.device, Device::Keys | Device::Pad) { "↑ ↓  CHOOSE     LEFT RIGHT  CHANGE     ESC / B / CIRCLE  BACK" } else { hint };
         let hint = if self.log { "↑ ↓ / WHEEL / DRAG  SCROLL" } else { hint };
         painter.text(pos2(cx, screen.bottom() - 14.0 * u), Align2::CENTER_BOTTOM, hint, text(small * 0.9), DIM);
         if let Some((s, at)) = &self.toast {
@@ -1320,16 +1373,18 @@ fn key_nav(physical: &PhysicalKey) -> Option<Nav> {
         return match code {
             19 => Some(Nav::Up),
             20 => Some(Nav::Down),
-            21 => Some(Nav::Up),
-            22 => Some(Nav::Down),
+            21 => Some(Nav::Left),
+            22 => Some(Nav::Right),
             23 | 66 | 96 | 108 => Some(Nav::Go),
             4 | 97 | 109 => Some(Nav::Back),
             _ => None,
         };
     }
     Some(match physical {
-        PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowLeft | KeyCode::KeyA) => Nav::Up,
-        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::KeyS | KeyCode::ArrowRight | KeyCode::KeyD | KeyCode::Tab) => Nav::Down,
+        PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::KeyW) => Nav::Up,
+        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::KeyS | KeyCode::Tab) => Nav::Down,
+        PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::KeyA) => Nav::Left,
+        PhysicalKey::Code(KeyCode::ArrowRight | KeyCode::KeyD) => Nav::Right,
         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => Nav::Go,
         PhysicalKey::Code(KeyCode::Escape | KeyCode::Backspace | KeyCode::BrowserBack) => Nav::Back,
         PhysicalKey::Code(KeyCode::PageUp) => Nav::PageUp,

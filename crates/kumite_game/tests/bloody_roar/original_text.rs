@@ -16,7 +16,6 @@ use std::path::Path;
 const ALLOWED: &[(&str, &str, &str)] = &[
     // Independent controls and tools also run with only a PS2 pack installed.
     ("app/br3.rs", "BEAST", "model viewer's form indicator"),
-    ("app/host.rs", "SELECT", "Android's controller overlay"),
     ("fight/br3/menu.rs", "SELECT", "scripted pad button"),
     ("fight/br3/menu.rs", "LEFT", "scripted pad direction"),
     ("fight/br3/menu.rs", "RIGHT", "scripted pad direction"),

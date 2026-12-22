@@ -406,6 +406,12 @@ impl Data {
                     }
                     None
                 }
+                Some(Command::Settings) => {
+                    if let Some(w) = &self.window {
+                        self.screen.open_settings(crate::gamedata::settings::display(w, r), false);
+                    }
+                    None
+                }
                 Some(Command::Play) if self.jobs.state.playable() && !self.jobs.busy() => {
                     self.play = true;
                     None

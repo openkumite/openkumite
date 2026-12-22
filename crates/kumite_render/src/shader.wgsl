@@ -127,11 +127,11 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     if (look.y > 4.5 && look.x < 0.0) { o.single_sided = select(1u, 2u, determinant(g.view_proj) > 0.0); }
     if (look.y > 4.5 && look.w > 0.0) { o.alpha_depth = look.w; }
     if (g.key_color.w > 1.5) {
-        o.color = vec4(ttt_light(o, look), select(1.0, model_light.ambient.a, look.y > 6.5));
+        o.color = vec4(vertex_lights(o, look), select(1.0, model_light.ambient.a, look.y > 6.5));
         // (Dead or Alive 2's fighters: every strip fogged as the stage's (FGE; M10 GS dump, F 225 at the near clamp))
         if (look.y > 6.5) { o.fog = fog_of(vec4(0.0, 0.0, 0.0, 16.0), o.clip.w); }
         if (look.y > 1.5 && look.y < 2.5) {
-            o.env = vec4(ttt_env(o.normal), look.zw);
+            o.env = vec4(sphere_env(o.normal), look.zw);
         }
         // (the programs divide the depth by w less the bias: the vertex's depth as if it lay that many mm farther along the
         // view's axis, w being its distance along it)
@@ -144,7 +144,7 @@ fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
 }
 
 // The way to the eye from the fighter's root (VU0 word 11: the eye less player +0x590, normalised).
-fn ttt_to_eye() -> vec3<f32> {
+fn way_to_eye() -> vec3<f32> {
     return normalize(g.eye.xyz - bones[3].xyz);
 }
 
@@ -153,15 +153,15 @@ fn ttt_to_eye() -> vec3<f32> {
 // light 0's highlight added to light 0 (0x04A), 4 the highlight alone (0x0EA): (R . L0)^(2^n) x strength, R the
 // way to the eye reflected about the normal, 5 Virtua Fighter 4's, 7 Dead or Alive 2's; the hit light as in Tekken 3's.
 // Saturating at 255.
-fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
+fn vertex_lights(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let mode = look.y;
-    if (mode > 6.5) { return doa2_light(o.normal); }
+    if (mode > 6.5) { return specular_light(o.normal); }
     if (mode > 0.5 && mode < 2.5) { return vec3(1.0); }
     var n = o.normal;
     var s = 0.0;
     if (mode > 2.5) {
         n = normalize(n);
-        let v = ttt_to_eye();
+        let v = way_to_eye();
         s = dot(2.0 * n * dot(n, v) - v, g.light_dir.xyz);
         for (var k = 0; k < min(i32(look.w), 32); k++) { s = s * s; }
         s = s * look.z;
@@ -193,19 +193,19 @@ fn ttt_light(o: VsOut, look: vec4<f32>) -> vec3<f32> {
 // A Dead or Alive 2 fighter's vertex colour (128 = 1), as its VU1 program's loop (L011..L0CC) makes it: per light
 // (0..2: towards each, its colour) d = max(0, n . L x the lights' scale) and s = max(0, R . E)^power x the highlight's scale,
 // R = 2 (n . L) n - L, E the way to the eye from the target (0x5330B0); the colour scale x (ambient + sum of colour x
-// d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_doa2).
-// Lights 0 and 1 the model's own when set (set_model_doa2_lights: 0x2D3308's for the fighters). (program 6, L3C8:
+// d) + the highlight's colour x sum of colour x s, at most 255. The part's values in model_light (set_model_specular).
+// Lights 0 and 1 the model's own when set (set_model_two_lights: 0x2D3308's for the fighters). (program 6, L3C8:
 // the colour scale unlit)
-fn doa2_light(n: vec3<f32>) -> vec3<f32> {
+fn specular_light(n: vec3<f32>) -> vec3<f32> {
     if (model_light.lights[1].w > 0.5) { return min(model_light.ambient.rgb, vec3(255.0 / 128.0)); }
     var l = mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1]);
     if (model_light.lights[2].w > 0.5) { l = mat4x4<f32>(model_light.lights[2], model_light.lights[3], model_light.lights[4], model_light.lights[5]); }
-    return doa2_lit(n, model_light.lights[1].xyz, model_light.ambient.rgb, model_light.lights[0].rgb, l);
+    return specular_lit(n, model_light.lights[1].xyz, model_light.ambient.rgb, model_light.lights[0].rgb, l);
 }
 
-// `doa2_light` by the values given: the highlight's and the lights' scales and its power, the colour scale, the highlight's
+// `specular_light` by the values given: the highlight's and the lights' scales and its power, the colour scale, the highlight's
 // colour, lights 0 and 1 (towards each, its colour; light 2 the stage's).
-fn doa2_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f32>, l01: mat4x4<f32>) -> vec3<f32> {
+fn specular_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f32>, l01: mat4x4<f32>) -> vec3<f32> {
     let e = -g.forward.xyz;
     var d = vec3(0.0);
     var s = vec3(0.0);
@@ -223,14 +223,14 @@ fn doa2_lit(n: vec3<f32>, scale: vec3<f32>, colour: vec3<f32>, highlight: vec3<f
 // A Dead or Alive 2 stage's lit batch's vertex colour (normal.w 128 more): its colour scale in the colour, the
 // highlight's colour times its scale and the lights' scale in the cell; lit as the fighters' parts (character.md 12:
 // 0x2A5C70 turns the lights for an unmoved chunk as 0x2A6180 for a fighter).
-fn doa2_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
-    return vec4(doa2_lit(normal.xyz, vec3(1.0, cell.w, 1.0), color.rgb, cell.rgb, mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1])), color.a);
+fn specular_stage(color: vec4<f32>, cell: vec4<f32>, normal: vec4<f32>) -> vec4<f32> {
+    return vec4(specular_lit(normal.xyz, vec3(1.0, cell.w, 1.0), color.rgb, cell.rgb, mat4x4<f32>(g.light_dir, g.key_color, g.lights[0], g.lights[1])), color.a);
 }
 
 // A Tekken Tag fighter's environment map's coordinates (program 0x186): half of one plus the camera's x and y (down)
 // of the way to the eye plus the normalised normal.
-fn ttt_env(normal: vec3<f32>) -> vec2<f32> {
-    let h = ttt_to_eye() + normalize(normal);
+fn sphere_env(normal: vec3<f32>) -> vec2<f32> {
+    let h = way_to_eye() + normalize(normal);
     return 0.5 * (1.0 + vec2(dot(h, g.view_x.xyz), -dot(h, g.view_y.xyz)));
 }
 
@@ -566,7 +566,7 @@ fn static_vertex(pos: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, cell: vec4<f32
     o.normal = normal.xyz;
     o.env = cell;
     if (normal.w > 127.5) {
-        o.color = doa2_stage(color, cell, normal);
+        o.color = specular_stage(color, cell, normal);
         o.env = vec4(0.0);
     }
     // Tekken 3's floor: the colour of its grid's vertex here (the nearest edge's beyond the grid)
@@ -615,7 +615,7 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
     if (normal.w > 63.5 && normal.w < 127.5) { o.clip.z = o.clip.w; }
     o.uv = env_uv(uv, normal, pos, g.sky_eye.xyz);
     o.fog = fog_of(normal, o.clip.w);
-    o.color = select(color, doa2_stage(color, cell, normal), normal.w > 127.5);
+    o.color = select(color, specular_stage(color, cell, normal), normal.w > 127.5);
     // (where it lies, in the sky's place: a Tekken 4 arena's and the Force wall's are the world's; a drum's, none)
     o.world = select(pos, vec3(0.0), g.sky_eye.w > 0.5);
     o.normal = vec3(0.0);

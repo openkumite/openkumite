@@ -2,7 +2,7 @@
 //! kumite_game::tekken's.
 //!
 //! Debug and testing (see `debug.rs`): F1 debug panel (timings, fighter/camera state, hit log, move browser, fight
-//! setup), F2 pause, F3 step a frame, F4 hit volumes, F5 reset round, F6 record P1, F7 P2 mode, F8 free camera, F9
+//! setup), F2 pause, F3 step a frame, F4 hit volumes, F5 reset round, F6 record P1, F11 P2 mode, F8 free camera, F9
 //! infinite health, F10 video statistics, - / = speed. The options are in the engine's `--help`.
 // (linked into the engine for Cross-fight, which uses a part)
 #![cfg_attr(not(all(target_os = "wasi", feature = "game")), allow(dead_code))]
@@ -2222,7 +2222,7 @@ impl SceneSource<'_> {
                 // (an arcade stage's helicopter, `ko_flight_K`, behind the floor and the stage)
                 let heli = |m: &kumite_assets::Mesh| matches!(&m.motion, Some(kumite_assets::Motion::Track(c)) if c.first().is_some_and(|j| j.name.starts_with("ko_flight_")));
                 let mesh = |m: &kumite_assets::Mesh| r.sorted_mesh(&conv(m), if blank(m) { &[0, 0, 0] } else { &m.indices }, tex[m.texture].clone());
-                scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).t4(ttt::t4_file(stage).is_some())).collect();
+                scene.sky = (st.sky.iter()).map(|m| mesh(m).blended(m.blend).first(heli(m)).ordered(ttt::t4_file(stage).is_some())).collect();
                 // (a Tekken 4 arena's floors as drawn (`Stage::ground`, what the feet stand on) take the fighters' shadows,
                 // on every arena alike, drawn again only as the shadows' darkening: the solid ones (6) first, their depth
                 // written (a layer over them darkened once), the blended ones (9) after, theirs not (what is drawn
@@ -2253,7 +2253,7 @@ impl SceneSource<'_> {
                         }
                         let vertices = conv(m);
                         let faded: Vec<StaticVertex> = vertices.iter().map(|v| StaticVertex { color: [v.color[0], v.color[1], v.color[2], v.color[3] * GHOST], ..*v }).collect();
-                        let mut faint = r.sorted_mesh(&faded, &m.indices, tex[m.texture].clone()).blended(3).t4(true);
+                        let mut faint = r.sorted_mesh(&faded, &m.indices, tex[m.texture].clone()).blended(3).ordered(true);
                         faint.set_hidden(true);
                         scene.sky.push(faint);
                         scene.ghosts.push(Ghost { opaque: k, faint: scene.sky.len() - 1, bounds, triangles, on: false });
@@ -2304,7 +2304,7 @@ impl SceneSource<'_> {
                     let copies = (0..copies(id))
                         .map(|_| {
                             let copy = (meshes.iter()).filter_map(|(m, local)| {
-                                let mut mesh = r.sorted_mesh(local, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend).t4(true);
+                                let mut mesh = r.sorted_mesh(local, &m.indices, tex.get(m.texture)?.clone()).blended(m.blend).ordered(true);
                                 mesh.set_hidden(true);
                                 scene.sky.push(mesh);
                                 Some((scene.sky.len() - 1, local.clone()))
@@ -9209,7 +9209,8 @@ impl App {
             KeyCode::F4 => d.toggle_hit_volumes(),
             KeyCode::F5 => d.actions.push(Action::ResetRound),
             KeyCode::F6 => d.toggle_recording(),
-            KeyCode::F7 => d.cycle_p2(),
+            // (F7 is the engine's: its settings)
+            KeyCode::F11 => d.cycle_p2(),
             KeyCode::Minus => {
                 d.speed = (d.speed * 0.5).max(0.05);
                 d.say(format!("speed {:.2}x", d.speed));

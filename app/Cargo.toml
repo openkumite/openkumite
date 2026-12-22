@@ -44,11 +44,9 @@ kumite_assets.workspace = true
 kumite_sim.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-kumite_game.workspace = true
 kumite_audio.workspace = true
 image.workspace = true
 bytemuck.workspace = true
-ciborium.workspace = true
 pollster.workspace = true
 # (its own fonts for the debug panel and the Game data screen: no longer on by default)
 egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
@@ -127,6 +125,8 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = ["
 workspace = true
 
 [dev-dependencies]
+# (the installed packs' tests play them)
+kumite_game.workspace = true
 kumite_sdk = { workspace = true, features = ["egui"] }
 kumite_net={ workspace=true,features=["test-support"] }
 ggrs="=0.13.0"

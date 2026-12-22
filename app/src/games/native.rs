@@ -24,6 +24,9 @@ pub(crate) trait Runtime {
     fn hear(&mut self, _: &WindowEvent) -> bool {
         false
     }
+    /// A menu takes the fingers: the on-screen pad rests.
+    #[cfg(target_os = "android")]
+    fn covered(&self) -> bool;
     fn pressed(&mut self, code: KeyCode, event: KeyEvent);
     /// A pad's button pressed. True: the game takes its input itself.
     fn button(&mut self, _side: usize, _: PadButton) -> bool {
@@ -195,10 +198,12 @@ where
             if self.suspended && !matches!(event, WindowEvent::CloseRequested) {
                 return;
             }
-            if crate::games::mobile::input(&mut self.pads, self.layer.as_mut(), self.window.as_deref(), &event) {
+            if !self.covered() && crate::games::mobile::input(&mut self.pads, self.layer.as_mut(), self.window.as_deref(), &event) {
                 return;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let event = crate::games::mobile::placed(event, self.window.as_deref(), self.page[0]);
         let raw = self.hear(&event);
         match event {
             WindowEvent::CloseRequested => el.exit(),

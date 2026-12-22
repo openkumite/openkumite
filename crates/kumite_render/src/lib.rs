@@ -180,7 +180,7 @@ struct Pipes {
     /// Dead or Alive 2's shadow chunks (0x2A2410), each in turn: its triangles facing the screen mark (stencil 1) the
     /// pixels they are nearer than, the others unmark them, then the marked ones are darkened and done (0x80; the
     /// PS2's alpha 0x5E, FBA); drawn after the fighters, not on their pixels (0x80). None without stencil bits.
-    doa2_shadow: Option<[wgpu::RenderPipeline; 3]>,
+    shadow_volume: Option<[wgpu::RenderPipeline; 3]>,
     /// [`Camera::strips_depth`]: a strip's depth only.
     strips_depth: wgpu::RenderPipeline,
     /// [`StaticMesh::in_order`]: the stage's added, multiplying and blended strips (vs_static) writing depth.
@@ -332,7 +332,7 @@ pub struct StaticMesh {
     shadowed: bool,
     /// A Tekken 4 arena's: its strips drawn with a depth bias (passes over the faces they cover), its triangles in
     /// their own order (as t4conv's gallery draws a mesh; sorted, near-coplanar layers swap places as the camera moves).
-    t4: bool,
+    ordered: bool,
     /// Level (its height under a hundredth of its width): an added one is light cast on a floor, not a lamp, and
     /// does not glow.
     flat: bool,
@@ -417,9 +417,9 @@ impl StaticMesh {
         Self { shadowed, ..self }
     }
 
-    /// A Tekken 4 arena's mesh (`t4`).
-    pub fn t4(self, t4: bool) -> Self {
-        Self { t4, ..self }
+    /// A Tekken 4 arena's mesh (`ordered`).
+    pub fn ordered(self, ordered: bool) -> Self {
+        Self { ordered, ..self }
     }
 
     /// The mesh drawn in the statics' order (`in_order`).
@@ -559,8 +559,8 @@ pub struct Renderer {
     shadow_map_pipelines: Vec<wgpu::RenderPipeline>,
     /// This frame's blob shadows ([`Renderer::set_blob_shadows`]).
     blobs: Vec<StaticVertex>,
-    /// This frame's Dead or Alive 2 shadow chunks ([`Renderer::set_doa2_shadows`]).
-    doa2_shadows: Vec<Vec<LineVertex>>,
+    /// This frame's Dead or Alive 2 shadow chunks ([`Renderer::set_shadow_volumes`]).
+    shadow_volumes: Vec<Vec<LineVertex>>,
     /// 2D pictures behind everything in the next frames, drawn first in this order (an arcade stage's sky): triangles
     /// in the original's 4:3 picture's own space (x and y -1..1 across it, y up; a wider window shows more of x),
     /// each with its texture.
@@ -1014,15 +1014,15 @@ impl Renderer {
             let negative_pipeline = make("negative", &static_layout, "vs_backdrop", "fs_unlit", &static_vb, false, Always, tri, Some(wgpu::BlendState { color: sub, alpha: keep }));
             let line_pipeline = make("lines", &line_layout, "vs_line", "fs_line", &line_vb, false, Always, wgpu::PrimitiveTopology::LineList, None);
             let strips_depth = make("strips depth", &static_layout, "vs_static", "fs_static", &static_vb, true, LessEqual, tri, Some(wgpu::BlendState { color: keep, alpha: keep }));
-            let doa2_shadow = depth_format(device).has_stencil_aspect().then(|| {
+            let shadow_volume = depth_format(device).has_stencil_aspect().then(|| {
                 // (TEST 0x74000: not where done (DATE), nearer than the depth, depth not written; then the sprite:
                 // where marked, the frame x the vertices' colour, done)
                 let times = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
                 let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
                 [
-                    ("doa2 shadow mark", Some(wgpu::Face::Back), Less, Equal, 0x80, wgpu::StencilOperation::Replace, 0x01, wgpu::ColorWrites::empty()),
-                    ("doa2 shadow unmark", Some(wgpu::Face::Front), Less, Equal, 0x80, wgpu::StencilOperation::Zero, 0x01, wgpu::ColorWrites::empty()),
-                    ("doa2 shadow", None, Always, Equal, 0x81, wgpu::StencilOperation::Invert, 0x80, wgpu::ColorWrites::ALL),
+                    ("shadow volume mark", Some(wgpu::Face::Back), Less, Equal, 0x80, wgpu::StencilOperation::Replace, 0x01, wgpu::ColorWrites::empty()),
+                    ("shadow volume unmark", Some(wgpu::Face::Front), Less, Equal, 0x80, wgpu::StencilOperation::Zero, 0x01, wgpu::ColorWrites::empty()),
+                    ("shadow volume", None, Always, Equal, 0x81, wgpu::StencilOperation::Invert, 0x80, wgpu::ColorWrites::ALL),
                 ]
                 .map(|(label, cull_mode, depth, compare, read_mask, pass_op, write_mask, colour)| {
                     let face = wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
@@ -1155,7 +1155,7 @@ impl Renderer {
                 backdrop_pipeline,
                 negative_pipeline,
                 line_pipeline,
-                doa2_shadow,
+                shadow_volume,
                 strips_depth,
                 strips_in_order,
                 particle_alpha,
@@ -1228,7 +1228,7 @@ impl Renderer {
             shadow_map_group,
             shadow_map_pipelines,
             blobs: Vec::new(),
-            doa2_shadows: Vec::new(),
+            shadow_volumes: Vec::new(),
             backdrop: Vec::new(),
             negative: None,
             previous: None,
@@ -1725,7 +1725,7 @@ impl Renderer {
     /// (with the alpha), its highlight's colour (128 = 1), the highlight's and the lights' scales and the highlight's power
     /// by the variant (L043: 4 and 6 none, 8 squared, 10 twice, 12 three times), by its program (character.md 12: 4,
     /// L328, no highlight and the lights' scale 1; 6, L3C8, the colour scale unlit).
-    pub fn set_model_doa2(&self, model: &SkinnedModel, l: [f32; 11]) {
+    pub fn set_model_specular(&self, model: &SkinnedModel, l: [f32; 11]) {
         let power = 2f32.powf(((l[9] - 6.0) * 0.5).max(0.0));
         let (z, w) = if l[10] == 4.0 { (0.0, 1.0) } else { (l[0], l[1]) };
         let unlit = if l[10] == 6.0 { 1.0 } else { 0.0 };
@@ -1735,7 +1735,7 @@ impl Renderer {
 
     /// Dead or Alive 2's fighters' lights 0 and 1 (each towards the light, its colour) when they are not the stage's: 0x2D3308
     /// turns them after the stage's draw (an intro's or a win's camera light). None: the stage's.
-    pub fn set_model_doa2_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
+    pub fn set_model_two_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
         let values = lights.map_or([[0.0; 4]; 4], |[a, b]| [a.0.extend(1.0), a.1.extend(0.0), b.0.extend(0.0), b.1.extend(0.0)].map(|v| v.to_array()));
         self.queue.write_buffer(&model.light, 3 * 16, bytemuck::cast_slice(&values));
     }
@@ -1774,8 +1774,8 @@ impl Renderer {
 
     /// The next frame's Dead or Alive 2 shadow chunks (0x2A2410), drawn in turn before the fighters: each its
     /// triangles in the world (closed, wound outward), every vertex's colour the frame's factor where it is inside.
-    pub fn set_doa2_shadows(&mut self, chunks: Vec<Vec<LineVertex>>) {
-        self.doa2_shadows = chunks;
+    pub fn set_shadow_volumes(&mut self, chunks: Vec<Vec<LineVertex>>) {
+        self.shadow_volumes = chunks;
     }
 
     /// A Tekken Tag model's own light 2 (towards it, its colour, 128 = 1), or the camera's: kept in its last bone.
@@ -1852,7 +1852,7 @@ impl Renderer {
             first: false,
             surface: None,
             shadowed: false,
-            t4: false,
+            ordered: false,
             flat: level(vertices),
             bounds: bounds(vertices),
             in_order: false,
@@ -1892,7 +1892,7 @@ impl Renderer {
             first: false,
             surface: None,
             shadowed: false,
-            t4: false,
+            ordered: false,
             flat: level(vertices),
             bounds: bounds(vertices),
             in_order: false,
@@ -1919,7 +1919,7 @@ impl Renderer {
         let Some((pos, tris)) = &m.sorted else { return };
         // Tekken 4 preserves strip order. Test the eye against the face
         // in world space, including triangles that cross the near plane.
-        if m.t4 {
+        if m.ordered {
             let mut indices = Vec::with_capacity(m.count as usize);
             for t in tris {
                 let [a, b, c] = t.map(|i| pos[i as usize]);
@@ -1985,8 +1985,8 @@ impl Renderer {
         let planes = arena_planes(sky_view_proj);
         let paints_glow = sky.iter().any(|m| !m.hidden && m.blend == 1 && !m.flat);
         let active;
-        let sky = if sky.iter().any(|m| m.hidden || m.t4) {
-            active = sky.iter().copied().filter(|m| !m.hidden && (!m.t4 || cam.sky_rows || m.shadowed || m.blend == 5 || !outside_arena_view(m.bounds, &planes))).collect::<Vec<_>>();
+        let sky = if sky.iter().any(|m| m.hidden || m.ordered) {
+            active = sky.iter().copied().filter(|m| !m.hidden && (!m.ordered || cam.sky_rows || m.shadowed || m.blend == 5 || !outside_arena_view(m.bounds, &planes))).collect::<Vec<_>>();
             active.as_slice()
         } else {
             sky
@@ -2155,8 +2155,8 @@ impl Renderer {
         let line_buf = (!lines.is_empty()).then(|| self.buffer(bytemuck::cast_slice(lines), wgpu::BufferUsages::VERTEX));
         let blobs = std::mem::take(&mut self.blobs);
         let blob_buf = (!blobs.is_empty()).then(|| (self.buffer(bytemuck::cast_slice(&blobs), wgpu::BufferUsages::VERTEX), blobs.len() as u32));
-        let chunks = std::mem::take(&mut self.doa2_shadows);
-        let doa2_shadow_buf = (!chunks.is_empty()).then(|| {
+        let chunks = std::mem::take(&mut self.shadow_volumes);
+        let shadow_volume_buf = (!chunks.is_empty()).then(|| {
             let ranges: Vec<std::ops::Range<u32>> = chunks
                 .iter()
                 .scan(0u32, |at, c| {
@@ -2359,7 +2359,7 @@ impl Renderer {
         let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).chain(masked).collect();
         // (a Tekken 4 arena's strips after the fighters: the PS2 draws the fighters first, then the arena over them by
         // depth, Jungle's stream over the feet in it, GS dump t4fx23)
-        let (t4_strips, strips): (Vec<(usize, &StaticMesh)>, Vec<(usize, &StaticMesh)>) = strips.into_iter().partition(|(_, m)| m.t4);
+        let (ordered_strips, strips): (Vec<(usize, &StaticMesh)>, Vec<(usize, &StaticMesh)>) = strips.into_iter().partition(|(_, m)| m.ordered);
         let draw_strips = |pass: &mut wgpu::RenderPass<'static>, strips: &[(usize, &StaticMesh)], stats: &mut RenderStats| {
             for &(base, m) in strips {
                 let opaque = if sky_depth { &pipes.sky_depth_pipeline } else { &pipes.sky_pipeline };
@@ -2369,7 +2369,7 @@ impl Renderer {
                     (0, 4) => Some(&pipes.static_fringe_pipeline),
                     (_, 4) => None,
                     (9, _) => pipes.stage_blends.get(8),
-                    (3, 1..=3) if m.t4 => pipes.stage_blends.get(8 + usize::from(m.blend)),
+                    (3, 1..=3) if m.ordered => pipes.stage_blends.get(8 + usize::from(m.blend)),
                     (_, 10 | 11) => pipes.stage_blends.get(usize::from(m.blend) - 4),
                     (_, 13) => pipes.stage_blends.get(12),
                     _ => pipes.stage_blends.get(base + usize::from(m.blend) - 1),
@@ -2455,7 +2455,7 @@ impl Renderer {
             Ok(())
         };
         // (a Tekken 4 arena's: after its strips, below)
-        if t4_strips.is_empty() {
+        if ordered_strips.is_empty() {
             under(&mut enc)?;
         }
         if map_shadow.is_some() && (surfaces.is_none() || !models.is_empty()) {
@@ -2529,9 +2529,9 @@ impl Renderer {
             }
             pass.set_stencil_reference(0x80);
             draw_skinned(&mut pass, &front, &mut stats);
-            draw_strips(&mut pass, &t4_strips, &mut stats);
+            draw_strips(&mut pass, &ordered_strips, &mut stats);
             // Dead or Alive 2's shadows after the fighters, as the GS draws them (M12): not on the fighters' marked pixels
-            if let (Some(pipelines), Some((buf, ranges))) = (&pipes.doa2_shadow, &doa2_shadow_buf) {
+            if let (Some(pipelines), Some((buf, ranges))) = (&pipes.shadow_volume, &shadow_volume_buf) {
                 pass.set_stencil_reference(1);
                 pass.set_vertex_buffer(0, buf.slice(..));
                 for r in ranges {
@@ -2544,7 +2544,7 @@ impl Renderer {
             }
             // a Tekken 4 arena's strips (trees, fences, lights) would cover the 2D behind the fighters: it goes over them
             // shortcut: the fighters no longer cover that 2D on these arenas; upgrade: a depth-tested 2D (ttt.rs's HUD)
-            if !t4_strips.is_empty() {
+            if !ordered_strips.is_empty() {
                 drop(pass);
                 under(&mut enc)?;
                 pass = begin(&mut enc, pass_desc("characters", false));
@@ -3020,7 +3020,7 @@ mod tests {
     fn inactive_stage_copies_skip_draws_and_return_when_moved() {
         let Ok(mut renderer) = Renderer::headless(32, 32) else { return };
         let vertices = [[-2.0, -2.0], [2.0, -2.0], [0.0, 2.0]].map(|[x, y]| StaticVertex { pos: [x, y, -2.0], uv: [0.0; 2], color: [1.0; 4], cell: [0.0; 4], normal: [0.0; 4] });
-        let mut mesh = renderer.sorted_mesh(&vertices, &[0, 1, 2], renderer.texture(1, 1, &[255; 4])).t4(true);
+        let mut mesh = renderer.sorted_mesh(&vertices, &[0, 1, 2], renderer.texture(1, 1, &[255; 4])).ordered(true);
         let camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
         let draw = |r: &mut Renderer, sky: &[&StaticMesh]| {
             let stats = r.render_with(&camera, sky, &[], &[], None, &[], None).unwrap();

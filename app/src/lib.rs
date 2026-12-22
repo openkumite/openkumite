@@ -99,23 +99,17 @@ pub fn main() -> Result<()> {
         let session = games::open(pak, &args, None)?;
         return datascreen::Root::game(data, args, session).run();
     }
-    #[cfg(not(target_os = "android"))]
-    if let Some([_, id, dir]) = args.windows(3).find(|a| a[0] == "--installed") {
-        return games::pak::headless(games::pak::File::installed_id(id, Path::new(dir))?, &args);
-    }
-    if let Some(dir) = args.windows(2).find(|pair| pair[0] == "--sc2").map(|pair| std::path::PathBuf::from(&pair[1])) {
-        if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-            return games::pak::headless(games::pak::File::installed(kumite_catalog::Game::Sc2, dir)?, &args);
+    // (`--sc2 DIR` and `--tobal2 DIR`: the short forms)
+    let short = |a: &[String]| Some((a[0].strip_prefix("--").filter(|id| matches!(*id, "sc2" | "tobal2"))?.to_string(), a[1].clone()));
+    let installed = args.windows(3).find(|a| a[0] == "--installed").map(|a| (a[1].clone(), a[2].clone())).or_else(|| args.windows(2).find_map(short));
+    if let Some((id, dir)) = installed {
+        let file = games::pak::File::installed_id(&id, Path::new(&dir))?;
+        if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot" | "--export-video")) {
+            return games::pak::headless(file, &args);
         }
-        let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_else(|| dir.clone());
-        return run(kumite_catalog::Game::Sc2, data, dir, args);
-    }
-    if let Some(dir) = args.windows(2).find(|pair| pair[0] == "--tobal2").map(|pair| std::path::PathBuf::from(&pair[1])) {
-        if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-            return games::pak::headless(games::pak::File::installed(kumite_catalog::Game::Tobal2, dir)?, &args);
-        }
-        let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_else(|| dir.clone());
-        return run(kumite_catalog::Game::Tobal2, data, dir, args);
+        let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_else(|| dir.into());
+        let session = games::open(file, &args, None)?;
+        return datascreen::Root::game(data, args, session).run();
     }
     let found = assetdir::find(&args, &env, std::env::current_exe().ok().as_deref(), std::env::consts::OS);
     // a command line that does its work and ends (a screenshot, a video, a scripted run) takes the game data as it is;
@@ -157,7 +151,8 @@ pub fn main() -> Result<()> {
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 const HELP: &str = "\
 OpenKumite, a 3D fighting game engine that plays the data converted from your own game discs. Usage: openkumite [OPTIONS]
-       openkumite GAME.pak    play a game pak
+       openkumite GAME.pak    play a game pak (its own options follow it; F7 in any game: the picture, the sound's
+                              volume, the keys and the gamepads)
 The game data (converted in the game from your own copies: its Game data screen) comes from the first of: --assets DIR;
 OPENKUMITE_ASSETS; assets/ next to
 the executable; macOS: the .app's Contents/Resources/assets, ~/Library/Application Support/OpenKumite/assets;
@@ -243,7 +238,7 @@ Sandbox (straight into a free fight):
 
 Debug and testing:
   --debug                      the debug tools (F1 panel, F2 pause, F3 step, F4 hit volumes, F5 reset round,
-                               F6/F7 recording and P2 modes, F8 free camera, F9 god mode)
+                               F6/F11 recording and P2 modes, F8 free camera, F9 god mode)
   --paused                     start paused
   --speed X                    game speed 0.05..4
   --free-cam YAW,PITCH,DIST[,X,Y,Z]

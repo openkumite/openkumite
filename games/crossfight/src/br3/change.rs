@@ -2,7 +2,7 @@
 //! Place the camera-facing meshes in the new view and the third on the
 //! actual arena floor. All timings are relative to motion 26, including
 //! the residual electricity after control returns to the fighter.
-use super::{Br3Model, Context, Fighter, Path, Renderer, Result};
+use super::{Context, Fighter, PaletteModel, Path, Renderer, Result};
 use glam::{Mat4, Vec3};
 use kumite_game::tekken::vfx::{Blend, Sprite};
 use kumite_sdk::gpu::{Camera, StaticVertex, Texture};
@@ -15,7 +15,7 @@ struct Mesh(Vec<(Arc<Texture>, Vec<StaticVertex>)>);
 impl Mesh {
     fn load(r: &Renderer, root: &Path, id: u32) -> Result<Self> {
         let file = root.join(format!("models/CHR/CMN/{id}.glb"));
-        let m = Br3Model::from_glb(&kumite_fs::read(&file)?).map_err(anyhow::Error::msg)?;
+        let m = PaletteModel::from_glb(&kumite_fs::read(&file)?).map_err(anyhow::Error::msg)?;
         let mut layers = vec![];
         for draw in &m.draws {
             let im = draw.image.and_then(|i| m.images.get(i)).context("missing BR3 effect image")?;

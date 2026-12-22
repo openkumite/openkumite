@@ -3,7 +3,6 @@
 pub mod act_ani;
 pub mod adp;
 pub mod br1_anm;
-pub mod br3_model;
 pub mod br3_snd;
 pub mod br3_ti;
 pub mod container;
@@ -12,6 +11,7 @@ pub mod gltf_pose;
 pub mod movie;
 pub mod mpeg2;
 pub mod music;
+pub mod palette_model;
 pub mod pcm;
 pub mod pss;
 pub mod q3_map;

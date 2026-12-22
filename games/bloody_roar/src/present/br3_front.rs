@@ -14,9 +14,9 @@
 
 use crate::fight::br3::draw::TexRef;
 use crate::fight::br3::Machine;
-use crate::formats::br3_model::{Blend, Br3Model, Draw};
 use crate::formats::br3_ti;
 use crate::formats::gltf_model::{Image, Vertex};
+use crate::formats::palette_model::{Blend, Draw, PaletteModel};
 use crate::render::ps2::{Ps2Instance, Ps2Light, Ps2Model, Ps2Texture, Quad2, QuadBlend, Rect, MAX_JOINTS};
 use crate::render::ConsolePass;
 use glam::Mat4;
@@ -72,7 +72,7 @@ impl FrontView {
     /// A model's part as a mesh: its triangles (from the RAM) with their textures decoded, a joint per vertex (the
     /// game's matrix it uses), the PS2's modulation (0x80 = 1.0) in the vertex colour; draws by texture, alpha
     /// tested (the GS's test the models use), unlit.
-    fn part_mesh(m: &Machine, model: u32, set: u32, part: u32, blend: u32) -> Option<(Br3Model, Vec<u32>)> {
+    fn part_mesh(m: &Machine, model: u32, set: u32, part: u32, blend: u32) -> Option<(PaletteModel, Vec<u32>)> {
         let tris: Vec<_> = m.model_triangles(model).into_iter().filter(|t| t.part == part).collect();
         if tris.is_empty() {
             return None;
@@ -139,7 +139,7 @@ impl FrontView {
         if palette.len() > MAX_JOINTS {
             log::warn!("br3: model {model:#x} part {part}: {} matrices, past the GPU's palette", palette.len());
         }
-        Some((Br3Model { vertices, indices, draws, images, nodes: Vec::new(), skins: Vec::new(), clips: HashMap::new(), clip_names: Vec::new(), palette: 0 }, palette))
+        Some((PaletteModel { vertices, indices, draws, images, nodes: Vec::new(), skins: Vec::new(), clips: HashMap::new(), clip_names: Vec::new(), palette: 0 }, palette))
     }
 
     /// The game's view × projection (rows, to the GS's screen: x, y about 2048, Z / W in [z min, z max] the near end

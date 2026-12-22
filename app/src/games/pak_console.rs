@@ -3,8 +3,8 @@
 use super::pak_gpu::{list, triangles, MAX_KEPT, MAX_SIDE};
 use kumite_assets::console::{
     formats::{
-        br3_model::{self, Br3Model},
         gltf_model::{self, ModelData},
+        palette_model::{self, PaletteModel},
     },
     output::layout::Split,
 };
@@ -198,7 +198,7 @@ impl Loads {
                         Way::Floor { sub, depth, cull } => r.set_instance_floor(i, view_proj, model, sub, depth, cull),
                         Way::Semi(sub) => r.set_instance_semi(i, view_proj, sub),
                         Way::Shadow { floor, shear, hide } => r.set_instance_shadow(i, view_proj, model, &joints, floor, shear, hide),
-                        Way::ShadowBr1 { floor, shear, hide, all, colour } => r.set_instance_shadow_br1(i, view_proj, model, &joints, floor, shear, hide, all, colour),
+                        Way::ShadowProxies { floor, shear, hide, all, colour } => r.set_instance_shadow_proxies(i, view_proj, model, &joints, floor, shear, hide, all, colour),
                         Way::LitMesh { sub, t } => r.set_instance_lit_mesh(i, view_proj, model, sub, t),
                     }
                 });
@@ -241,11 +241,11 @@ impl Loads {
                 let vertices: Vec<gltf_model::Vertex> = list(vertices)?;
                 let indices = triangles(indices, vertices.len())?;
                 let images = images.iter().map(image).collect::<Option<Vec<_>>>()?;
-                if !draws.iter().all(|d: &br3_model::Draw| within(d.first, d.count, indices.len())) {
+                if !draws.iter().all(|d: &palette_model::Draw| within(d.first, d.count, indices.len())) {
                     return None;
                 }
                 self.keep(PS2_MODEL, id)?;
-                let model = Br3Model { vertices, indices, draws, images, ..Br3Model::default() };
+                let model = PaletteModel { vertices, indices, draws, images, ..PaletteModel::default() };
                 self.later(move |r, s| drop(s.ps2_models.insert(id, r.upload_ps2(&model))));
             }
             Op::Ps2ModelDrop(id) => {

@@ -510,7 +510,7 @@ impl Rig {
 #[ignore = "uses the three converted Bloody Roar packs in OPENKUMITE_ASSETS"]
 fn ps1_standing_hips_share_the_arena_metre_with_br3() {
     use super::Title;
-    use crate::bloody_roar::formats::{br3_model::Br3Model, gltf_model::ModelData};
+    use crate::bloody_roar::formats::{gltf_model::ModelData, palette_model::PaletteModel};
     let packs = std::path::PathBuf::from(std::env::var_os("OPENKUMITE_ASSETS").unwrap()).join("packs");
     let hip = |file: &str, title| {
         let model = ModelData::from_glb(&std::fs::read(packs.join(file)).unwrap()).unwrap();
@@ -524,7 +524,7 @@ fn ps1_standing_hips_share_the_arena_metre_with_br3() {
     for code in ["ALI", "BAK", "BUS", "GAD", "JEN", "LON", "MAR", "RON", "STU", "ULI", "YUG"] {
         let y = hip(&format!("br2/characters/{code}_1P_human.glb"), Title::Br2);
         let file = packs.join(format!("br3/models/CHR/{code}/0000.glb"));
-        let model = Br3Model::from_glb(&std::fs::read(file).unwrap()).unwrap();
+        let model = PaletteModel::from_glb(&std::fs::read(file).unwrap()).unwrap();
         let skin = &model.skins[0];
         let index = skin.joints.iter().position(|&i| model.nodes[i].name.ends_with("_slot1")).unwrap();
         let reference = skin.inverse_bind[index].inverse().w_axis.y;

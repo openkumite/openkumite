@@ -36,7 +36,7 @@ pub fn body(r: &Renderer, ch: &Character) -> Vec<(bool, SkinnedModel, Vec<u32>)>
         let blended = if start >= ch.blend_from { 0 } else { indices.len() };
         let model = r.skinned(&vertices, &indices, blended, [blended; 2], t.clone());
         if let Some(&l) = ch.part_lights.get(k) {
-            r.set_model_doa2(&model, l);
+            r.set_model_specular(&model, l);
         }
         models.push((blended == 0, model, of));
     }
@@ -180,7 +180,7 @@ pub fn fighter_light(l: &doa2::light::Lights) -> StageLight {
 pub fn own_lights(r: &Renderer, parts: &[(bool, SkinnedModel, Vec<u32>)], stage: &doa2::light::Lights, own: &doa2::light::Lights) {
     let l = (own.lights[..2] != stage.lights[..2]).then(|| [0, 1].map(|i| (-Vec3::from(own.lights[i].0), Vec3::from(own.lights[i].1))));
     for (_, m, _) in parts {
-        r.set_model_doa2_lights(m, l);
+        r.set_model_two_lights(m, l);
     }
 }
 

@@ -109,7 +109,7 @@ const FILES: &[(&str, Dir)] = &[
     ("formats/pcm.rs", Formats),
     ("formats/q3_map.rs", Formats),
     ("formats/adp.rs", Formats),
-    ("formats/br3_model.rs", Formats),
+    ("formats/palette_model.rs", Formats),
     ("formats/br3_snd.rs", Formats),
     ("formats/br3_ti.rs", Formats),
     ("formats/tables.rs", Formats),

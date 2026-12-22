@@ -591,6 +591,12 @@ impl App {
                 self.keys.clear();
                 self.debug.rewinding = false;
             }
+            Event::Settings => {
+                let new = save::settings();
+                self.records.controls = new.controls;
+                self.records.graphics = new.graphics.clone();
+                self.graphics = self.display.fit(new.graphics);
+            }
             Event::PointerButton { at, right, down } => {
                 self.cursor = at.into();
                 self.drag = (down && !ui_pointer && self.debug.free_cam.is_some()).then_some(self.cursor);

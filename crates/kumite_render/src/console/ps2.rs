@@ -1,4 +1,4 @@
-//! The PS2 game's models (engine addition, `formats::br3_model`): a pipeline family of its own, so
+//! The PS2 game's models (engine addition, `formats::palette_model`): a pipeline family of its own, so
 //! every draw of the main game keeps its shaders bit for bit.
 //!
 //! State: presentation (reads the state, never writes it)
@@ -12,11 +12,11 @@
 
 use super::{ConsolePass, Target};
 use glam::Mat4;
-use kumite_assets::console::formats::br3_model::{Blend, Br3Model};
+use kumite_assets::console::formats::palette_model::{Blend, PaletteModel};
 pub use kumite_assets::console::output::gpu::{Ps2Light, Quad2, QuadBlend, Rect};
 use wgpu::util::DeviceExt;
 
-/// The joint palette's size (`shaders/ps2.wgsl`, `formats::br3_model::MAX_PALETTE`): 192 × 64 bytes keeps an
+/// The joint palette's size (`shaders/ps2.wgsl`, `formats::palette_model::MAX_PALETTE`): 192 × 64 bytes keeps an
 /// instance's uniform under WebGL2's 16 KiB.
 pub const MAX_JOINTS: usize = 192;
 
@@ -307,7 +307,7 @@ impl ConsolePass {
     }
 
     /// A BR3 model on the GPU (module header).
-    pub fn upload_ps2(&mut self, m: &Br3Model) -> Ps2Model {
+    pub fn upload_ps2(&mut self, m: &PaletteModel) -> Ps2Model {
         self.ps2();
         let p = self.ps2.as_ref().expect("made above");
         let vbuf =

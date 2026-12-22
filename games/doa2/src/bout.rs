@@ -580,7 +580,7 @@ impl Bout {
                 .flat_map(|p| doa2::shadow::places(&self.f.sides[p].sk.bones, way, g, self.f.e2e0).map(|at| crate::front::shadow_chunks(&self.shadows[p], &at, d)).unwrap_or_default())
                 .collect()
         });
-        r.set_doa2_shadows(chunks);
+        r.set_shadow_volumes(chunks);
         // both fighters' opaque parts before any blended one
         let on = |p: &usize| self.f.sides[*p].b53 != 0;
         let mut models: Vec<&(bool, SkinnedModel, Vec<u32>)> = self.bodies.iter().enumerate().filter(|(p, _)| on(p)).flat_map(|(_, b)| b).collect();

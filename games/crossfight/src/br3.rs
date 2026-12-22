@@ -9,7 +9,7 @@ mod change;
 use super::{norm, Context, Path, Renderer, Result, SkinVertex, SkinnedModel};
 use anyhow::ensure;
 use glam::{Mat4, Vec3};
-use kumite_game::bloody_roar::formats::br3_model::{Blend, Br3Model};
+use kumite_game::bloody_roar::formats::palette_model::{Blend, PaletteModel};
 use kumite_game::crossover::br3::{Bone, Fighter, Pose};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -29,7 +29,7 @@ pub(super) struct Body {
 struct Pack {
     name: String,
     code: String,
-    models: [Br3Model; 2],
+    models: [PaletteModel; 2],
     fighter: Fighter,
     height: f32,
 }
@@ -44,9 +44,9 @@ fn load_pack(root: &Path, choice: &str, cage: bool) -> Result<Pack> {
     let f = data.fighters.iter().find(|f| norm(&f.code) == wanted || f.name.as_deref().is_some_and(|name| norm(name) == wanted)).with_context(|| format!("no BR3 fighter {who}"))?;
     let name = f.name.as_ref().unwrap_or(&f.code).to_uppercase();
     ensure!(f.code.len() == 3 && f.code.bytes().all(|c| c.is_ascii_uppercase()), "invalid BR3 fighter code");
-    let load = |beast| -> Result<Br3Model> {
+    let load = |beast| -> Result<PaletteModel> {
         let path = root.join(f.model(n - 1, beast).with_context(|| format!("no costume {n} for {name}"))?);
-        let model = Br3Model::from_glb(&kumite_fs::read(&path).with_context(|| format!("missing {name} model {}", path.display()))?).map_err(anyhow::Error::msg)?;
+        let model = PaletteModel::from_glb(&kumite_fs::read(&path).with_context(|| format!("missing {name} model {}", path.display()))?).map_err(anyhow::Error::msg)?;
         ensure!(model.palette < kumite_sdk::gpu::MAX_BONES && model.skins.len() == 1, "unsupported {name} skeleton");
         Ok(model)
     };
@@ -67,7 +67,7 @@ fn load_pack(root: &Path, choice: &str, cage: bool) -> Result<Pack> {
     Ok(Pack { name, code: f.code.clone(), models, fighter, height: top })
 }
 
-fn skeleton(model: &Br3Model) -> Vec<Bone> {
+fn skeleton(model: &PaletteModel) -> Vec<Bone> {
     let skin = &model.skins[0];
     let mut bones = vec![Bone::default(); model.palette];
     for (j, &node) in skin.joints.iter().enumerate() {
@@ -88,7 +88,7 @@ fn body_slots(bones: &[Bone]) -> Result<[(usize, Mat4); 21]> {
     Ok(joints)
 }
 
-fn samples(model: &Br3Model, joints: &[(usize, Mat4); 21], beast: bool, id: u16) -> Result<Vec<Pose>> {
+fn samples(model: &PaletteModel, joints: &[(usize, Mat4); 21], beast: bool, id: u16) -> Result<Vec<Pose>> {
     // Own clips override the common bank. BR3 has distinct beast locomotion.
     let clip = |id: u16| {
         ["mot", "cmn"].iter().find_map(|prefix| {
@@ -111,7 +111,7 @@ fn samples(model: &Br3Model, joints: &[(usize, Mat4); 21], beast: bool, id: u16)
 
 // Measure the upper silhouette once across both forms so long limbs,
 // wings and horns clear the HUD without pumping the camera on every kick.
-fn height(model: &Br3Model, poses: &[Pose]) -> f32 {
+fn height(model: &PaletteModel, poses: &[Pose]) -> f32 {
     let mut top = 0.0f32;
     for pose in poses.iter().step_by(4) {
         for v in &model.vertices {
@@ -128,7 +128,7 @@ fn height(model: &Br3Model, poses: &[Pose]) -> f32 {
     top
 }
 
-fn upload(r: &Renderer, model: &Br3Model, look: [f32; 4]) -> Result<Vec<SkinnedModel>> {
+fn upload(r: &Renderer, model: &PaletteModel, look: [f32; 4]) -> Result<Vec<SkinnedModel>> {
     let vertices: Vec<_> = model.vertices.iter().map(|v| SkinVertex { pos: v.pos, normal: v.normal, uv: v.uv, joints: v.joints.map(|j| j as u16), weights: v.weights, look }).collect();
     let textures: Vec<_> = model.images.iter().map(|i| r.texture_smooth_clamped(i.width, i.height, &i.rgba)).collect();
     let white = r.texture(1, 1, &[255; 4]);

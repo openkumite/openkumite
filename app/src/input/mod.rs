@@ -1,11 +1,13 @@
 //! Controller access shared by the launcher and the games.
-// (a browser numbers its gamepads itself)
-#[cfg(not(target_arch = "wasm32"))]
+// (a browser and Android number their gamepads themselves)
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) mod devices;
 #[cfg_attr(target_arch = "wasm32", path = "web.rs")]
 #[cfg_attr(target_os = "android", path = "android.rs")]
 #[cfg_attr(not(any(target_arch = "wasm32", target_os = "android")), path = "desktop.rs")]
 pub(crate) mod gamepad;
+// (Android has the desktop's and the browser's own layouts, not used)
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod pad_layout;
 
 /// Physical ports exposed by the current local modes. Network rosters use the negotiated size.
@@ -38,17 +40,17 @@ fn browser_buttons(pad: &web_sys::Gamepad) -> Vec<bool> {
     buttons
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 type Hub = std::rc::Rc<std::cell::RefCell<Controllers>>;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 struct Controllers {
     gilrs: Option<gilrs::Gilrs>,
     slots: devices::PadSlots<gilrs::GamepadId>,
 }
 
 /// The user's SDL gamepad mappings, `gamecontrollerdb.txt`: beside the saves, else where OpenKumiteBeast had it.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn mappings_path() -> std::path::PathBuf {
     const NAME: &str = "gamecontrollerdb.txt";
     let ours = crate::save::save_dir().join(NAME);
@@ -59,7 +61,7 @@ fn mappings_path() -> std::path::PathBuf {
 
 // The active screen drains the event queue. Keep assignments while switching screens,
 // and release the OS handle as soon as the last screen closes.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn controllers() -> Hub {
     thread_local! {
         static HUB: std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Controllers>>> = Default::default();

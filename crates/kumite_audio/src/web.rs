@@ -34,6 +34,8 @@ pub struct Audio {
     current: Option<Track>,
     started: bool,
     pub muted: bool,
+    /// The player's, over all of it (0..1).
+    volume: f32,
     pub music_volume: f32,
     pub sfx_volume: f32,
     /// shortcut: kept but not played by (the page's elements play their channels as they are); upgrade: a Web Audio
@@ -95,6 +97,7 @@ impl Audio {
             current: None,
             started: false,
             muted: false,
+            volume: 1.,
             music_volume: 0.55,
             sfx_volume: 0.9,
             mono: false,
@@ -128,7 +131,7 @@ impl Audio {
         if self.muted {
             0.0
         } else {
-            (self.music_volume * gain * self.ducking).clamp(0.0, 1.0) as f64
+            (self.music_volume * gain * self.ducking * self.volume).clamp(0.0, 1.0) as f64
         }
     }
 
@@ -206,7 +209,7 @@ impl Audio {
     }
     pub fn mixed(&mut self, rate: u32, samples: Vec<f32>) {
         if allowed() {
-            self.mixed.play(rate, &if self.muted { vec![0.; samples.len()] } else { samples });
+            self.mixed.play(rate, &samples.iter().map(|s| if self.muted { 0. } else { s * self.volume }).collect::<Vec<_>>());
         }
     }
 
@@ -227,7 +230,7 @@ impl Audio {
         if let Ok(play) = js_sys::Reflect::get(&window, &"__okpcm".into())
             && let Some(f) = play.dyn_ref::<js_sys::Function>()
         {
-            let played = f.call2(&window, &js_sys::Float32Array::from(samples), &self.sfx_volume.into());
+            let played = f.call2(&window, &js_sys::Float32Array::from(samples), &self.effects().into());
             if let (Some(v), Ok(handle)) = (voice, played) {
                 self.voices.insert(v, handle);
             }
@@ -256,7 +259,7 @@ impl Audio {
                 Err(_) => return,
             },
         };
-        s.set_volume((volume * self.sfx_volume).clamp(0.0, 1.0) as f64);
+        s.set_volume((volume * self.effects()).clamp(0.0, 1.0) as f64);
         // (an element keeps the pitch at another rate unless told; a new source resets the rate to the default)
         let _ = js_sys::Reflect::set(&s, &"preservesPitch".into(), &false.into());
         s.set_default_playback_rate(speed as f64);
@@ -273,7 +276,7 @@ impl Audio {
             return;
         }
         let Some((f, a)) = page_loop() else { return self.sfx(&s.file, s.volume, s.speed) };
-        let level = (s.volume * self.sfx_volume).clamp(0.0, 1.0) as f64;
+        let level = (s.volume * self.effects()).clamp(0.0, 1.0) as f64;
         let args: [wasm_bindgen::JsValue; 7] =
             [url(&s.file).into(), 0.0.into(), s.loop_at.unwrap_or(0.0).max(0.0).into(), s.loop_at.is_some().into(), level.into(), (s.speed as f64).into(), true.into()];
         if let Ok(h) = f.apply(&a, &args.iter().collect()) {
@@ -296,6 +299,16 @@ impl Audio {
         for v in off {
             self.key_off(v);
         }
+    }
+
+    /// The effects' loudness.
+    fn effects(&self) -> f32 {
+        self.sfx_volume * self.volume
+    }
+    /// The player's volume, over what the game says (0..1).
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        self.set_level(self.level());
     }
 
     pub fn toggle_mute(&mut self) -> bool {

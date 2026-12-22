@@ -36,7 +36,7 @@ pub enum Blend {
 pub struct Draw {
     pub first: u32,
     pub count: u32,
-    /// index into `Br3Model::images`; None: white
+    /// index into `PaletteModel::images`; None: white
     pub image: Option<usize>,
     pub blend: Blend,
     /// sampled nearest (else bilinear)
@@ -53,7 +53,7 @@ pub struct Skin {
 }
 
 #[derive(Default)]
-pub struct Br3Model {
+pub struct PaletteModel {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     /// opaque and masked draws first, then the blended and added ones (file order within each)
@@ -68,8 +68,8 @@ pub struct Br3Model {
     pub palette: usize,
 }
 
-impl Br3Model {
-    pub fn from_glb(bytes: &[u8]) -> Result<Br3Model, String> {
+impl PaletteModel {
+    pub fn from_glb(bytes: &[u8]) -> Result<PaletteModel, String> {
         let g = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
         let blob = g.blob.as_deref().ok_or("glb without binary chunk")?;
         let get = |_: gltf::Buffer| Some(blob);
@@ -213,7 +213,7 @@ impl Br3Model {
             clip_names.push(name.clone());
             clips.insert(name, Clip { duration, channels });
         }
-        Ok(Br3Model { vertices, indices, draws, images, nodes, skins, clips, clip_names, palette })
+        Ok(PaletteModel { vertices, indices, draws, images, nodes, skins, clips, clip_names, palette })
     }
 
     /// The joint palette with `clips` applied over the rest pose, each at its time in seconds (looped over its
@@ -294,7 +294,7 @@ mod tests {
         assert!(!files.is_empty());
         let mut most = 0;
         for f in &files {
-            let m = Br3Model::from_glb(&std::fs::read(f).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            let m = PaletteModel::from_glb(&std::fs::read(f).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
             assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()), "{}", f.display());
             assert_eq!(m.pose(&[]).len(), m.palette);
             most = most.max(m.palette);
@@ -304,14 +304,14 @@ mod tests {
 
     #[test]
     fn not_a_glb() {
-        assert!(Br3Model::from_glb(b"nope").is_err());
+        assert!(PaletteModel::from_glb(b"nope").is_err());
     }
 
     #[test]
     fn a_rotation_clip_poses_a_two_joint_skin() {
         let nodes =
             vec![Node { name: "root".into(), parent: None, t: Vec3::ZERO, r: Quat::IDENTITY, s: Vec3::ONE }, Node { name: "arm".into(), parent: Some(0), t: Vec3::Y, r: Quat::IDENTITY, s: Vec3::ONE }];
-        let m = Br3Model {
+        let m = PaletteModel {
             vertices: vec![],
             indices: vec![],
             draws: vec![],

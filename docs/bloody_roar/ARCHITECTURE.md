@@ -59,7 +59,7 @@ audio, input, loading, platform) is ordinary modern code.
   the menus or fight. `multi.rs` adds the team and free-for-all rules. `present/br3_front.rs` draws the game through
   a pipeline family of its own (`render/ps2.rs`, `shaders/ps2.wgsl`: up to 192 joints, bilinear / nearest textures,
   masked, blended and added materials), so the main game's draws keep their shaders bit for bit. Its models
-  (`formats/br3_model.rs`: every skin of a file in one joint palette) and music (`formats/adp.rs`: SPU ADPCM, `.adp`)
+  (`formats/palette_model.rs`: every skin of a file in one joint palette) and music (`formats/adp.rs`: SPU ADPCM, `.adp`)
   have readers of their own; `present/br3_scene.rs` places and poses them.
 
 ## Layers

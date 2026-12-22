@@ -14,6 +14,21 @@ pub fn page(window: Option<&Window>, previous: &mut [f64; 2]) {
     }
 }
 
+/// A pointer's place in the canvas's own pixels: the browser gives it in the screen's, which are finer when the canvas
+/// has the page's.
+#[cfg(target_arch = "wasm32")]
+pub fn placed(mut event: winit::event::WindowEvent, window: Option<&Window>, page_width: f64) -> winit::event::WindowEvent {
+    use winit::event::WindowEvent;
+    let Some(w) = window.filter(|_| page_width > 0.) else { return event };
+    let k = f64::from(w.inner_size().width) / (page_width * w.scale_factor());
+    match &mut event {
+        WindowEvent::CursorMoved { position: p, .. } => (p.x, p.y) = (p.x * k, p.y * k),
+        WindowEvent::Touch(winit::event::Touch { location: p, .. }) => (p.x, p.y) = (p.x * k, p.y * k),
+        _ => {}
+    }
+    event
+}
+
 /// True: the event was the on-screen pad's, or its editor's (`ui`), and not the game's.
 #[cfg(target_os = "android")]
 pub fn input(pads: &mut crate::gamepad::Gamepads, ui: Option<&mut crate::debug::EguiLayer>, w: Option<&Window>, event: &winit::event::WindowEvent) -> bool {

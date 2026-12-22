@@ -32,6 +32,8 @@ struct Crossfight {
     screen: kumite_sdk::egui::Screen,
     pads: Gamepads,
     keys: HashSet<KeyCode>,
+    /// Whether the choice of a match, all of it buttons, has the fingers.
+    touch_menu: bool,
     /// The ticks so far.
     ticks: u32,
     /// `--report [TICK]`: when to tell how the match stands (0: at the first picture, a run without a window's last).
@@ -86,7 +88,7 @@ impl kumite_sdk::Game for Crossfight {
         let report = args.iter().any(|a| a == "--report").then(|| number(&args, "--report", 0).unwrap_or(0));
         let direct = ["--player", "--opponent"].iter().any(|a| args.iter().any(|b| a == b));
         let menu = (!direct && show.is_none()).then(|| selector::menu(&root));
-        let mut game = Self { show, root, args, menu, run: None, message: None, screen: Default::default(), pads: Gamepads::new(), keys: HashSet::new(), ticks: 0, report };
+        let mut game = Self { show, root, args, menu, run: None, message: None, screen: Default::default(), pads: Gamepads::new(), keys: HashSet::new(), touch_menu: false, ticks: 0, report };
         if direct {
             let args = game.args.clone();
             game.start(&args);
@@ -97,6 +99,11 @@ impl kumite_sdk::Game for Crossfight {
     fn tick(&mut self, input: &kumite_sdk::Input) {
         if let Some(show) = &mut self.show {
             return show.tick(input);
+        }
+        let choosing = self.run.is_none() && self.menu.is_some();
+        if self.touch_menu != choosing {
+            self.touch_menu = choosing;
+            kumite_sdk::touch_menu(choosing);
         }
         let devices = kumite_sdk::devices();
         let mut pressed = Vec::new();

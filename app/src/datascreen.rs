@@ -394,6 +394,11 @@ impl Data {
                     Err(e) => self.message = Some(format!("{e:#}")),
                 },
                 Some(Command::Play) if self.host.playable() && !self.host.busy() => self.play = true,
+                Some(Command::Settings) => {
+                    if let Some(w) = &self.window {
+                        self.screen.open_settings(crate::gamedata::settings::display(w, r), false);
+                    }
+                }
                 Some(Command::Quit) if !self.host.busy() => event_loop.exit(),
                 _ => {}
             }

@@ -35,6 +35,7 @@
   #pad { display: none; position: fixed; z-index: 2; pointer-events: none;
          top: env(safe-area-inset-top); right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom); left: env(safe-area-inset-left); }
   body.touch #pad { display: block; }
+  body.touch[data-menu] #pad { display: none; }
   #pad .zone { position: absolute; top: 0; bottom: 0; pointer-events: auto; touch-action: none; }
   #pad .left { left: 0; width: 45%; }
   #pad .right { right: 0; width: 55%; }
@@ -155,7 +156,7 @@
 <body>
 <div id="error"></div>
 <div id="foot">
-  <div id="hint">Click the picture for keyboard and sound · arrows / WASD, U I J K (1 2 3 4), Enter = START, Esc = back · gamepads · OPTION &gt; KEY CONFIGURATION / KEYBOARD</div>
+  <div id="hint">Click the picture for keyboard and sound · Enter = START · Esc = back · F7 = settings and keys · gamepads</div>
 </div>
 <div id="pad">
   <div class="zone left"><div class="ring" hidden></div><div class="knob" hidden></div></div>
@@ -343,28 +344,19 @@
     const pad = document.getElementById('pad');
     const left = pad.querySelector('.left'), right = pad.querySelector('.right');
     const ring = pad.querySelector('.ring'), knob = pad.querySelector('.knob');
-    // the face buttons (the original pad's places), the two pairs the game uses most (and Tekken Tag's TAG), START and SELECT
-    const vf4 = localStorage.getItem('openkumite_game') === 'vf4';
+    // the face buttons (the original pad's places), the two pairs the game uses most, START and SELECT
     const faces = [
       { label: '△', b: [B.triangle], dx: 0, dy: -1, color: '#5fdc8b' },
       { label: '□', b: [B.square], dx: -1, dy: 0, color: '#f08cd8' },
       { label: '○', b: [B.circle], dx: 1, dy: 0, color: '#ff7a6b' },
       { label: '✕', b: [B.cross], dx: 0, dy: 1, color: '#86a8ff' },
     ];
-    if (vf4) for (const f of faces) f.label = ({ '△': 'P+K', '□': 'G', '○': 'K', '✕': 'P' })[f.label];
     const pairs = [
       { label: '1+2', b: [B.square, B.triangle], dx: -1.15, dy: -1.15 },
       { label: '3+4', b: [B.cross, B.circle], dx: 1.15, dy: 1.15 },
     ];
-    if (vf4) {
-      // Use the PS2 shoulder shortcuts so a chord generates one selector event.
-      faces[0].b = [B.r1];
-      pairs[0].label = 'G+P'; pairs[0].b = [B.l1];
-      pairs[1].label = 'G+K'; pairs[1].b = [B.r2];
-      pairs.push({ label: 'G+P+K', b: [B.l2], dx: 1.15, dy: -1.15 });
-    }
     // the two corners between the pairs are the game's (window.__okbuttons, below)
-    if (!vf4) pairs.push({ label: '', b: [], dx: 1.15, dy: -1.15, off: true });
+    pairs.push({ label: '', b: [], dx: 1.15, dy: -1.15, off: true });
     pairs.push({ label: '', b: [], dx: -1.15, dy: 1.15, off: true });
     const els = [];
     const make = (spec, cls) => {
@@ -399,6 +391,12 @@
       e.style[k ? 'right' : 'left'] = `max(10px, env(safe-area-inset-${k ? 'right' : 'left'}))`;
       pad.appendChild(e); return { e, b };
     });
+    // the engine's settings (gamedata/web.rs settings_asked)
+    const gear = document.createElement('div');
+    gear.className = 'sys'; gear.textContent = '⚙';
+    gear.style.left = 'calc(max(10px, env(safe-area-inset-left)) + 84px)';
+    gear.addEventListener('pointerdown', (e) => { e.preventDefault(); window.__oksettings = true; });
+    pad.appendChild(gear);
     // the face buttons' diamond in the right margin, sized to the screen
     function layout() {
       const r = right.getBoundingClientRect();
@@ -1211,11 +1209,6 @@
   await okData.refresh();
   const mountedGame = mainGame(okData.state);
   const bloodyRoar = ['br1', 'br2', 'br3'].includes(mountedGame);
-  if (bloodyRoar) document.getElementById('hint').textContent = 'Click for keyboard and sound · WASD to move · J K L I to fight · Enter to start · F10 for Game data';
-  if (mountedGame === 'vf4') document.getElementById('hint').textContent = 'Click the picture for keyboard and sound · arrows = move, J = guard, K = punch, L = kick, Enter = START, Esc = back · gamepads';
-  if (mountedGame === 'sc2') $('hint').textContent = 'WASD move · Enter confirm or pause · F horizontal · G vertical · V kick · B guard · Esc back';
-  if (mountedGame === 'tobal2') $('hint').textContent = 'WASD move · Enter confirm or pause · F mid · G high · V low · B guard · B + V Quest stone · Esc back';
-  if (mountedGame === 'doa2') $('hint').textContent = 'Arrows or pad to select · Enter to fight · Escape to go back';
   const kept = await stored(okData.state);
   if (kept) { local = kept.files; $('data-btn').hidden = false; }
   // The legacy folder and server mounts contain only Tekken 3. They cannot satisfy another selection.

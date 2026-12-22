@@ -89,7 +89,7 @@ fn palette(r: &Ram, f: u32, bones: &[Bone], axis: Mat4) -> Pose {
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            // Palette zero is reserved by Br3Model for unskinned vertices.
+            // Palette zero is reserved by PaletteModel for unskinned vertices.
             let Some(joint) = i.checked_sub(1) else {
                 return Mat4::IDENTITY;
             };

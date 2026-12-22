@@ -99,22 +99,23 @@ mod beast {
 
     /// Bloody Roar 3's memory card, which was a folder, as its pak keeps it.
     fn card(root: &Path) -> Option<Vec<u8>> {
-        use kumite_game::bloody_roar::fight::br3::memcard::{CardStore, MemoryCard};
-        fn add(card: &mut MemoryCard, root: &Path, at: &str) -> Option<()> {
+        // by path: None a folder
+        type Card = std::collections::BTreeMap<String, Option<Vec<u8>>>;
+        fn add(card: &mut Card, root: &Path, at: &str) -> Option<()> {
             for e in std::fs::read_dir(root.join(at)).ok()?.flatten() {
                 let path = format!("{at}{}{}", if at.is_empty() { "" } else { "/" }, e.file_name().to_str()?);
                 if e.file_type().ok()?.is_dir() {
-                    card.make_dir(&path);
+                    card.insert(path.clone(), None);
                     add(card, root, &path)?;
                 } else {
-                    card.write(&path, &std::fs::read(e.path()).ok()?);
+                    card.insert(path, Some(std::fs::read(e.path()).ok()?));
                 }
             }
             Some(())
         }
-        let mut card = MemoryCard::default();
+        let mut card = Card::new();
         add(&mut card, root, "")?;
-        serde_json::to_vec(&card).ok()
+        serde_json::to_vec(&serde_json::json!({ "nodes": card })).ok()
     }
 }
 #[cfg(target_arch = "wasm32")]
@@ -273,9 +274,21 @@ pub struct Records {
     /// OpenKumite's controls (OPTION > KEY CONFIG); one that does not read is the defaults (the records stay).
     #[serde(default, deserialize_with = "lenient")]
     pub controls: crate::controls::Controls,
+    /// Over everything a game plays (0..1).
+    #[serde(deserialize_with = "lenient")]
+    pub volume: Volume,
     /// What the games kept here before their paks did, for those to take over.
     #[serde(flatten)]
     games: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Volume(pub f32);
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self(1.)
+    }
 }
 
 impl Records {
@@ -284,6 +297,7 @@ impl Records {
         let mut r = load_text().unwrap_or_default();
         r.controls = std::mem::take(&mut r.controls).complete();
         r.graphics = std::mem::take(&mut r.graphics).sane();
+        r.volume.0 = r.volume.0.clamp(0., 1.);
         r
     }
 

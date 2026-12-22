@@ -7,6 +7,7 @@ use crate::art::{additive, int, modulate, num, pair, Art, Screen as View, Tex};
 use egui::Rect;
 use egui::{Color32, Pos2};
 use kumite_game::tekken;
+use kumite_settings::graphics::Setting;
 use serde_json::Value;
 
 /// The menus' system sounds (SePlay codes, bank 1; all through 0x800753BC(0, code, 0)), by their role (screens.json
@@ -2086,63 +2087,17 @@ pub struct GraphicsMenu {
 const GRAPHICS_ROWS: usize = 16;
 /// The rows shown at once.
 const GRAPHICS_SHOWN: usize = 10;
-/// The TEXTURES row's values.
-const TEXTURES: [&str; 3] = ["SHARP", "SMOOTH", "FILTERED"];
-
-/// The texture filter (a [`TEXTURES`] index).
-fn texture_filter(g: &kumite_settings::graphics::Graphics) -> usize {
-    if g.enhance.mipmaps {
-        2
-    } else {
-        usize::from(g.smooth_textures)
-    }
-}
-
 impl GraphicsMenu {
     pub fn new(settings: kumite_settings::graphics::Graphics, display: kumite_settings::graphics::Display, difficulty: usize) -> Self {
         Self { frame: 0, cursor: 0, settings, display, difficulty, done: false }
     }
 
     pub fn rows(&self) -> [(&'static str, Option<String>); GRAPHICS_ROWS] {
-        use kumite_settings::graphics::DisplayMode;
-        let g = &self.settings;
-        let res = match (g.display, self.display.screen) {
-            (DisplayMode::Borderless, Some([w, h])) => format!("{w}X{h}"),
-            (DisplayMode::Borderless, None) => "DESKTOP".to_string(),
-            _ => format!("{}X{}", g.resolution[0], g.resolution[1]),
-        };
-        // (in a browser the browser's own)
-        let vsync = if self.display.browser {
-            "AUTO"
-        } else if g.vsync {
-            "ON"
-        } else {
-            "OFF"
-        };
-        [
-            ("DISPLAY", Some(g.display.label(self.display.browser).to_string())),
-            ("RESOLUTION", Some(res)),
-            ("3D SCALE", Some(format!("{}X", g.scale))),
-            ("VSYNC", Some(vsync.to_string())),
-            // (the arcade game's stages, where the Game data has them)
-            ("STAGES", Some(if g.arcade_stages { "ARCADE" } else { "PLAYSTATION" }.to_string())),
-            ("STATS", Some(if g.stats { "ON" } else { "OFF" }.to_string())),
-            ("LOOK", Some(g.enhance.look(self.display.gpu.enhanced()).label().to_string())),
-            ("ANTI-ALIASING", Some(if g.enhance.msaa > 1 { format!("{}X", g.enhance.msaa) } else { "OFF".to_string() })),
-            ("TEXTURES", Some(TEXTURES[texture_filter(g)].to_string())),
-            ("SHADOWS", Some(if g.enhance.soft_shadows { "SOFT" } else { "ORIGINAL" }.to_string())),
-            ("GLOW", Some(if g.enhance.glow { "ON" } else { "OFF" }.to_string())),
-            ("MOTION", Some(if g.enhance.smooth_motion { "SMOOTH" } else { "ORIGINAL" }.to_string())),
-            ("SCREEN", Some(if g.enhance.wide_hud { "WIDE" } else { "4:3" }.to_string())),
-            ("RECOMMENDED", None),
-            ("DEFAULT", None),
-            ("EXIT", None),
-        ]
+        std::array::from_fn(|k| Setting::ALL.get(k).map_or(("EXIT", None), |s| (s.label(), s.value(&self.settings, &self.display))))
     }
 
     /// A key: the setting changed (to apply), or None.
     pub fn key(&mut self, key: Key) -> Option<Outcome> {
-        use kumite_settings::graphics::SCALES;
         let step = |i: usize, n: usize, right: bool| if right { (i + 1) % n } else { (i + n - 1) % n };
         match key {
             Key::Up => {
@@ -2161,61 +2116,13 @@ impl GraphicsMenu {
                 sfx::play(sfx::back());
                 self.done = true;
             }
-            // RECOMMENDED / DEFAULT: the settings chosen for the screen and the GPU, or the defaults
-            Key::Start | Key::Button(_) if matches!(self.cursor, 13 | 14) => {
-                let p = if self.cursor == 13 { kumite_settings::graphics::Preset::Recommended } else { kumite_settings::graphics::Preset::Default };
-                self.settings = self.display.preset_over(p, &self.settings);
-                sfx::play(sfx::confirm());
-                return Some(Outcome::Graphics(self.settings.clone()));
-            }
             Key::Left | Key::Right | Key::Start | Key::Button(_) => {
-                use kumite_settings::graphics::Enhance;
-                let right = key != Key::Left;
-                let g = &mut self.settings;
-                match self.cursor {
-                    0 => {
-                        let modes = self.display.display_modes();
-                        let i = modes.iter().position(|d| *d == g.display).unwrap_or(0);
-                        g.display = modes[step(i, modes.len(), right)];
-                        // a resolution and a render scale the new mode can show
-                        *g = self.display.fit(g.clone());
-                    }
-                    1 => {
-                        let list = self.display.resolutions(g.display);
-                        if list.len() < 2 {
-                            return None;
-                        }
-                        let i = list.iter().position(|r| *r == g.resolution).unwrap_or(0);
-                        g.resolution = list[step(i, list.len(), right)];
-                        *g = self.display.fit(g.clone());
-                    }
-                    2 => {
-                        let scales: Vec<f32> = SCALES.iter().copied().filter(|&s| self.display.scale_fits(g, s)).collect();
-                        if scales.len() < 2 {
-                            return None;
-                        }
-                        let i = scales.iter().position(|s| (s - g.scale).abs() < 1e-3).unwrap_or(0);
-                        g.scale = scales[step(i, scales.len(), right)];
-                    }
-                    3 if self.display.browser => return None,
-                    3 => g.vsync = !g.vsync,
-                    4 => g.arcade_stages = !g.arcade_stages,
-                    5 => g.stats = !g.stats,
-                    // (CUSTOM: from its rows)
-                    6 => g.enhance = if g.enhance == Enhance::default() { self.display.gpu.enhanced() } else { Enhance::default() },
-                    7 => {
-                        let counts = [0, 2, 4];
-                        let i = counts.iter().position(|&n| n == g.enhance.msaa).unwrap_or(0);
-                        g.enhance.msaa = counts[step(i, counts.len(), right)];
-                    }
-                    8 => (g.smooth_textures, g.enhance.mipmaps) = [(false, false), (true, false), (false, true)][step(texture_filter(g), 3, right)],
-                    9 => g.enhance.soft_shadows = !g.enhance.soft_shadows,
-                    10 => g.enhance.glow = !g.enhance.glow,
-                    11 => g.enhance.smooth_motion = !g.enhance.smooth_motion,
-                    12 => g.enhance.wide_hud = !g.enhance.wide_hud,
-                    _ => return None,
+                let action = self.cursor >= GRAPHICS_ROWS - 3;
+                let setting = Setting::ALL.get(self.cursor).filter(|_| !action || !matches!(key, Key::Left | Key::Right))?;
+                if !setting.change(&mut self.settings, &self.display, key != Key::Left) {
+                    return None;
                 }
-                sfx::play(sfx::cursor());
+                sfx::play(if action { sfx::confirm() } else { sfx::cursor() });
                 return Some(Outcome::Graphics(self.settings.clone()));
             }
         }

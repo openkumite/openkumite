@@ -110,7 +110,7 @@ impl ConsolePass {
     /// `_shadow_proxy` mesh, the shadow lists +0x50 / +0x54), or with `all` every draw of the model (an export without
     /// them), drawn opaque in `colour` (the stage's shadow colour, frame-buffer values 0..1).
     #[allow(clippy::too_many_arguments)]
-    pub fn set_instance_shadow_br1(&self, inst: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
+    pub fn set_instance_shadow_proxies(&self, inst: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
         self.set_instance_shadow(inst, view_proj, model, joints, floor, shear, hide);
         inst.shadow_all.set(all);
         // light row 1 carries the colour (fs_shadow)

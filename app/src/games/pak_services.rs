@@ -26,6 +26,9 @@ pub(super) struct Services {
     pub rumble: [(f32, f32); 4],
     /// The on-screen pad's buttons, newly named by the game.
     pub touch: Option<Vec<kumite_sdk::TouchButton>>,
+    /// The game's own menu takes the fingers.
+    #[cfg_attr(not(any(target_arch = "wasm32", target_os = "android")), allow(dead_code))]
+    pub touch_menu: bool,
     pub muted: bool,
     /// Nobody is at the window: a tool's run.
     pub unattended: bool,
@@ -46,6 +49,11 @@ impl Services {
         if self.raw && self.events.len() < MAX_EVENTS {
             self.events.push(e);
         }
+    }
+
+    /// Between this game and another computer's.
+    pub fn online(&self) -> bool {
+        self.wire.is_some()
     }
 
     /// Videos are made by the program run once more.
@@ -90,6 +98,7 @@ impl Services {
                 *self.rumble.get_mut(usize::from(player))? = (share(heavy), share(light));
             }
             Call::TouchPad(buttons) => self.touch = (buttons.len() <= 8).then_some(buttons),
+            Call::TouchMenu(on) => self.touch_menu = on,
             Call::Mute => {
                 self.muted = !self.muted;
                 return reply(&self.muted);
@@ -200,6 +209,11 @@ pub(super) fn event(e: &winit::event::WindowEvent, scale: f32, pointer: &mut [f3
     use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent as W};
     let down = |s: ElementState| s == ElementState::Pressed;
     match e {
+        // (a phone's back is every game's Esc)
+        #[cfg(target_os = "android")]
+        W::KeyboardInput { event: k, .. } if k.physical_key == crate::android::BACK => {
+            vec![Event::Key { key: winit::keyboard::KeyCode::Escape as u32, down: down(k.state), repeat: k.repeat }]
+        }
         W::KeyboardInput { event: k, .. } => {
             let winit::keyboard::PhysicalKey::Code(code) = k.physical_key else { return Vec::new() };
             let text = k.text.as_ref().filter(|t| down(k.state) && !t.chars().any(char::is_control)).map(|t| Event::Text(t.chars().take(16).collect()));

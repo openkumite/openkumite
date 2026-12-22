@@ -176,8 +176,8 @@ impl Loads {
                     let Some(m) = s.models.get(&id) else { return };
                     match look {
                         ModelLook::Light(l) => r.set_model_light(m, l),
-                        ModelLook::Doa2(l) => r.set_model_doa2(m, l),
-                        ModelLook::Doa2Lights(l) => r.set_model_doa2_lights(m, l),
+                        ModelLook::Specular(l) => r.set_model_specular(m, l),
+                        ModelLook::TwoLights(l) => r.set_model_two_lights(m, l),
                         ModelLook::ShadowToward(v) => r.set_model_shadow(m, v),
                         ModelLook::Fill(f) => r.set_fill(m, f),
                         ModelLook::Early(on) => m.set_early(on),
@@ -223,7 +223,7 @@ impl Loads {
                     let mut m = match look {
                         MeshLook::Blended(b) => m.blended(b),
                         MeshLook::Shadowed(on) => m.shadowed(on),
-                        MeshLook::T4(on) => m.t4(on),
+                        MeshLook::Ordered(on) => m.ordered(on),
                         MeshLook::InOrder => m.in_order(),
                         MeshLook::Late => m.late(),
                         MeshLook::First(on) => m.first(on),
@@ -256,7 +256,7 @@ impl Loads {
                     chunks.push(chunk.to_vec());
                     rest = after;
                 }
-                self.later(move |r, _| r.set_doa2_shadows(chunks));
+                self.later(move |r, _| r.set_shadow_volumes(chunks));
             }
             Op::Blobs(vertices) => {
                 let vertices = corners(vertices)?;

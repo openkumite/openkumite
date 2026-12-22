@@ -76,6 +76,8 @@ pub struct Audio {
     /// Tekken 3's sounds playing by their voice (no player in capture).
     voices: HashMap<u8, Option<Player>>,
     pub muted: bool,
+    /// The player's, over all of it (0..1).
+    volume: f32,
     pub music_volume: f32,
     pub sfx_volume: f32,
     /// Both speakers the same (Tekken Tag's SPEAKER OUT: MONO), from the next sound or track on.
@@ -99,6 +101,7 @@ impl Audio {
                 cache: HashMap::new(),
                 voices: HashMap::new(),
                 muted: false,
+                volume: 1.,
                 music_volume: 0.55,
                 sfx_volume: 0.9,
                 mono: false,
@@ -123,6 +126,7 @@ impl Audio {
             cache: HashMap::new(),
             voices: HashMap::new(),
             muted: false,
+            volume: 1.,
             music_volume: 0.55,
             sfx_volume: 0.9,
             mono: false,
@@ -203,7 +207,7 @@ impl Audio {
         if self.muted {
             0.0
         } else {
-            self.music_volume * gain * self.ducking
+            self.music_volume * gain * self.ducking * self.volume
         }
     }
 
@@ -213,11 +217,11 @@ impl Audio {
             return;
         }
         if let Some(c) = self.capture.as_mut() {
-            c.note(Event::Sfx(path.to_path_buf(), volume * self.sfx_volume, speed, None, None));
+            c.note(Event::Sfx(path.to_path_buf(), volume * self.sfx_volume * self.volume, speed, None, None));
             return;
         }
         let (Some(clip), Some(sink)) = (self.clip(path), self.sink.as_ref()) else { return };
-        let clip = clip.amplify(volume * self.sfx_volume).speed(speed);
+        let clip = clip.amplify(volume * self.effects()).speed(speed);
         if self.mono {
             sink.mixer().add(ChannelVolume::new(clip, vec![1.0; 2]));
         } else {
@@ -239,13 +243,13 @@ impl Audio {
         }
         if let Some(c) = &mut self.capture {
             // Keep the sample data out of the debug event log.
-            c.events.push((c.step, Event::Pcm(samples.clone(), self.sfx_volume, voice)));
+            c.events.push((c.step, Event::Pcm(samples.clone(), self.sfx_volume * self.volume, voice)));
             if let Some(v) = voice {
                 self.voices.insert(v, None);
             }
         } else if let Some(sink) = &self.sink {
             let (Some(stereo), Some(rate)) = (rodio::ChannelCount::new(2), rodio::SampleRate::new(48_000)) else { return };
-            let clip = rodio::buffer::SamplesBuffer::new(stereo, rate, samples.to_vec()).amplify(self.sfx_volume);
+            let clip = rodio::buffer::SamplesBuffer::new(stereo, rate, samples.to_vec()).amplify(self.effects());
             if let Some(v) = voice {
                 let player = Player::connect_new(sink.mixer());
                 if self.mono {
@@ -270,7 +274,7 @@ impl Audio {
         if let Some(c) = &mut self.capture {
             c.events.push((c.step, Event::Pcm(samples.into(), 1., None)));
         } else if self.sink.is_some() {
-            self.mixed.play(rate, &if self.muted { vec![0.; samples.len()] } else { samples });
+            self.mixed.play(rate, &samples.iter().map(|s| if self.muted { 0. } else { s * self.volume }).collect::<Vec<_>>());
         }
     }
 
@@ -301,13 +305,13 @@ impl Audio {
             return;
         }
         if let Some(c) = self.capture.as_mut() {
-            c.note(Event::Sfx(s.file.clone(), s.volume * self.sfx_volume, s.speed, Some(v), s.loop_at));
+            c.note(Event::Sfx(s.file.clone(), s.volume * self.sfx_volume * self.volume, s.speed, Some(v), s.loop_at));
             self.voices.insert(v, None);
             return;
         }
         let (Some(clip), Some(sink)) = (self.clip(&s.file), self.sink.as_ref()) else { return };
         let player = Player::connect_new(sink.mixer());
-        let level = s.volume * self.sfx_volume;
+        let level = s.volume * self.effects();
         let looped = s.loop_at.map(|at| clip.clone().skip_duration(std::time::Duration::from_secs_f64(at.max(0.0))).repeat_infinite());
         // (the samples are mono: both speakers alike)
         player.append(ChannelVolume::new(clip.amplify(level).speed(s.speed), vec![1.0; 2]));
@@ -335,6 +339,18 @@ impl Audio {
         let off: Vec<u8> = self.voices.keys().copied().filter(|&v| !keep(v)).collect();
         for v in off {
             self.key_off(v);
+        }
+    }
+
+    /// The effects' loudness.
+    fn effects(&self) -> f32 {
+        self.sfx_volume * self.volume
+    }
+    /// The player's volume, over what the game says (0..1).
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        if let Some(p) = &self.music {
+            p.set_volume(self.level());
         }
     }
 

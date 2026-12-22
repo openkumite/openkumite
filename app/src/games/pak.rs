@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     debug::EguiLayer,
+    gamedata::{Command, Screen, Status},
     graphics::{Display, DisplayMode, Graphics},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -585,6 +586,7 @@ impl kumite_vm::Host for Engine {
             | Call::SaveRemove(_)
             | Call::Rumble { .. }
             | Call::TouchPad(_)
+            | Call::TouchMenu(_)
             | Call::Mute
             | Call::ShareFile { .. }
             | Call::ChooseFiles { .. }
@@ -632,6 +634,11 @@ pub(crate) struct Game {
     muted: bool,
     /// Where the pointer is, in points.
     pointer: [f32; 2],
+    /// The engine's settings, open over the game.
+    settings: Option<Box<(Screen, EguiLayer)>>,
+    /// Whether the on-screen pad rests. None: not told yet.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    rests: Option<bool>,
     /// The screen, looked at when the picture had this size.
     display: Display,
     seen: [u32; 2],
@@ -669,12 +676,13 @@ fn area([x, y, w, h]: [f32; 4]) -> Rect {
 /// A 3D picture as the command line wants it, else as the game was made for, else as this graphics card can draw it.
 fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32), player: Option<&Graphics>) -> Result<()> {
     let opt = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
-    let mut graphics = player.cloned().unwrap_or_default().with_args(opt, |k| args.iter().any(|a| a == k))?.render();
+    let mut graphics = player.cloned().unwrap_or_else(|| crate::save::Records::load().graphics).with_args(opt, |k| args.iter().any(|a| a == k))?.render();
     if player.is_none() && opt("--aa").is_none() && opt("--look").is_none() {
         let [w, h] = r.size();
         let gpu = crate::graphics::Gpu::of(r.device_type());
         let fast = !cfg!(any(target_os = "android", target_arch = "wasm32")) && w.saturating_mul(h) <= 1920 * 1080 && gpu != crate::graphics::Gpu::Software;
         graphics.msaa = match samples {
+            _ if graphics.msaa > 1 => graphics.msaa,
             0 if fast => 4,
             0 => gpu.enhanced().msaa.max(1),
             n => n.min(4),
@@ -937,6 +945,9 @@ impl Play {
             shown: Shown::default(),
             muted: false,
             pointer: [0.; 2],
+            settings: None,
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            rests: None,
             display: Display::default(),
             seen: [0; 2],
             graphics: None,
@@ -968,7 +979,10 @@ impl Play {
         for (i, pad) in input.iter_mut().enumerate() {
             *pad |= held[i].iter().flatten().fold(taps[i], |bits, b| bits | super::native::shoulder(self.controls.pad(i), *b));
         }
-        let states = pak_services::pad_states(&input, &held);
+        let mut states = pak_services::pad_states(&input, &held);
+        if self.game.settings.is_some() {
+            (input, states) = Default::default();
+        }
         let picked = crate::files::take_opened();
         let stream = self.audio.as_ref().and_then(kumite_audio::Audio::mixed_wanted).map_or(STREAM, |(rate, wanted)| kumite_sdk::Stream { rate, wanted });
         vm.host(|e| {
@@ -1029,9 +1043,7 @@ impl Play {
         let (Some(w), Some(r)) = (&self.window, &self.renderer) else { return };
         let size = r.size();
         if std::mem::replace(&mut self.game.seen, size) != size {
-            let mut display = Display::query(w.current_monitor().or_else(|| w.primary_monitor()), r.max_texture());
-            display.gpu = crate::graphics::Gpu::of(r.device_type());
-            self.game.display = display;
+            self.game.display = crate::gamedata::settings::display(w, r);
         }
         if let Some(vm) = &mut self.game.vm {
             vm.host(|e| {
@@ -1069,6 +1081,86 @@ impl Play {
     }
 }
 
+/// The engine's settings over the game.
+impl Play {
+    fn open_settings(&mut self) {
+        let (Some(r), Some(_)) = (&self.renderer, &self.game.vm) else { return };
+        let layer = EguiLayer::new(r.device(), r.overlay_format(), self.window.as_deref());
+        let mut screen = Screen::new();
+        screen.open_settings(self.game.display.clone(), true);
+        self.game.settings = Some(Box::new((screen, layer)));
+        self.held.clear();
+        self.tapped.clear();
+        self.blur();
+        if let Some(vm) = &mut self.game.vm {
+            vm.host(|e| e.services.hear(kumite_sdk::Event::Blurred));
+        }
+    }
+
+    fn close_settings(&mut self) {
+        self.game.settings = None;
+        self.shoulders = [0; 4];
+    }
+
+    /// The on-screen pad rests while the settings or a menu of the game's own take the fingers.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    fn rest(&mut self) {
+        let rests = self.game.settings.is_some() || self.game.vm.as_mut().is_some_and(|vm| vm.host(|e| e.services.touch_menu));
+        if self.game.rests.replace(rests) != Some(rests) {
+            #[cfg(target_arch = "wasm32")]
+            crate::gamedata::web::pad_rests(rests);
+            #[cfg(target_os = "android")]
+            self.pads.touch.get_mut().lift();
+        }
+    }
+
+    /// The settings drawn, and what the player did there.
+    fn settings(&mut self) {
+        let (Some(open), Some(r)) = (&mut self.game.settings, &mut self.renderer) else { return };
+        let (screen, layer) = &mut **open;
+        let mut commands = Vec::new();
+        let mut frame = layer.run(None, r.size(), |ctx| commands = screen.frame(ctx, &Status::default()));
+        if let Err(e) = r.render_with(&crate::gamedata::camera(), &[], &[], &[], None, &[], Some(&mut frame)) {
+            log::error!("render: {e:#}");
+        }
+        drop(frame);
+        for c in commands {
+            match c {
+                Command::Close => self.close_settings(),
+                Command::Changed { picture } => self.changed(picture),
+                #[cfg(target_os = "android")]
+                Command::Touch => {
+                    self.close_settings();
+                    self.pads.touch.get_mut().edit = Some(Default::default());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn changed(&mut self, picture: bool) {
+        let was = self.controls.clone();
+        let saved = crate::save::Records::load();
+        self.controls = saved.controls;
+        if let Some(a) = &mut self.audio {
+            a.set_volume(saved.volume.0);
+        }
+        if picture {
+            self.show_as(saved.graphics.clone());
+            // (the game's own look over it, at its next picture)
+            self.game.shown.deep = false;
+        }
+        if let Some(vm) = &mut self.game.vm.as_mut().filter(|_| picture || was != self.controls) {
+            vm.host(|e| {
+                if let Some(g) = &mut e.services.graphics {
+                    *g = saved.graphics;
+                }
+                e.services.hear(kumite_sdk::Event::Settings);
+            });
+        }
+    }
+}
+
 impl Runtime for Play {
     const TITLE: &'static str = "OpenKumite";
 
@@ -1091,7 +1183,27 @@ impl Runtime for Play {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn covered(&self) -> bool {
+        self.game.rests == Some(true)
+    }
+
     fn hear(&mut self, event: &WindowEvent) -> bool {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && !event.repeat
+            && event.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::F7)
+        {
+            match self.game.settings {
+                Some(_) => self.close_settings(),
+                None => self.open_settings(),
+            }
+            return true;
+        }
+        if let Some(open) = &mut self.game.settings {
+            open.0.event(event);
+            return true;
+        }
         let press = matches!(event, WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed()) || matches!(event, WindowEvent::MouseInput { state, .. } if state.is_pressed());
         let full = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
         if let (WindowEvent::KeyboardInput { event, .. }, Some(r)) = (event, &mut self.renderer)
@@ -1150,6 +1262,10 @@ impl Runtime for Play {
     }
 
     fn button(&mut self, side: usize, button: crate::controls::PadButton) -> bool {
+        if let Some(open) = &mut self.game.settings {
+            open.0.button(button);
+            return true;
+        }
         let Some(vm) = &mut self.game.vm else { return false };
         vm.host(|e| {
             e.services.hear(kumite_sdk::Event::Button { player: side as u8, button: button as u8 });
@@ -1170,6 +1286,13 @@ impl Runtime for Play {
             Some(Ok(vm)) => {
                 self.game.vm = Some(vm);
                 self.clock = web_time::Instant::now();
+                let saved = crate::save::Records::load();
+                if let Some(a) = &mut self.audio {
+                    a.set_volume(saved.volume.0);
+                }
+                if saved.graphics != Graphics::default() {
+                    self.show_as(saved.graphics);
+                }
                 if let Some(w) = &self.window {
                     w.set_title(&format!("OpenKumite · {}", self.game.name));
                 }
@@ -1181,11 +1304,30 @@ impl Runtime for Play {
         let now = web_time::Instant::now();
         self.elapsed += (now - self.clock).min(TICK * 6);
         self.clock = now;
+        #[cfg(target_arch = "wasm32")]
+        let asked = crate::gamedata::web::settings_asked();
+        #[cfg(target_os = "android")]
+        let asked = std::mem::take(&mut self.pads.touch.get_mut().asked);
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        {
+            if asked {
+                self.open_settings();
+            }
+            self.rest();
+        }
+        // (a match with another computer goes on without this player)
+        if self.game.settings.is_some() && !self.game.vm.as_mut().is_some_and(|vm| vm.host(|e| e.versus.is_some() || e.room.is_some() || e.services.online())) {
+            self.elapsed = Duration::ZERO;
+        }
         while self.elapsed >= TICK {
             self.elapsed -= TICK;
             if let Err(e) = self.tick() {
                 self.stop(&e);
             }
+        }
+        if self.game.settings.is_some() {
+            self.settings();
+            return Ok(());
         }
         self.game.shown.ahead = self.elapsed.as_secs_f32() / TICK.as_secs_f32();
         let shown = &mut self.game.shown;
@@ -1201,10 +1343,12 @@ impl Runtime for Play {
         let notice = self.game.notice.as_ref().map(|(text, _)| text.as_str());
         let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
         #[cfg(target_os = "android")]
-        let (pads, size) = (&self.pads, r.size());
+        let (pads, size, rests) = (&self.pads, r.size(), self.game.rests == Some(true));
         let over = |ctx: &egui::Context| {
             #[cfg(target_os = "android")]
-            crate::games::mobile::draw(pads, ctx, size);
+            if !rests {
+                crate::games::mobile::draw(pads, ctx, size);
+            }
             if let Some(text) = notice {
                 egui::Area::new(egui::Id::unique("notice")).anchor(Align2::CENTER_TOP, [0., 12.]).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_black_alpha(215)).corner_radius(6).inner_margin(10).show(ui, |ui| ui.colored_label(Color32::WHITE, text));

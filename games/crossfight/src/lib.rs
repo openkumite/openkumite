@@ -119,7 +119,7 @@ impl Doa2Body {
         let own = light.map(|l| [(l.toward, l.key / AMBIENT_SHARE), l.more.map_or((l.toward, Vec3::ZERO), |m| (m[0].1, m[0].0 / AMBIENT_SHARE))]);
         for (_, m, _) in &self.bodies {
             r.update_bones(m, &skin);
-            r.set_model_doa2_lights(m, own);
+            r.set_model_two_lights(m, own);
         }
         let hands = x.f.hands[0].map(|h| h.shown());
         let placed = doa2_pak::front::cloth_places(&self.cloths.0, &self.ch, &skin);

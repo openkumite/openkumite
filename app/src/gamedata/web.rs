@@ -53,6 +53,23 @@ pub fn open_asked() -> bool {
     call("takeOpen", &[]).is_some_and(|v| v.is_truthy())
 }
 
+/// The page's settings button pressed since the last ask (`window.__oksettings`).
+pub fn settings_asked() -> bool {
+    let Some(w) = web_sys::window() else { return false };
+    let asked = js_sys::Reflect::get(&w, &"__oksettings".into()).is_ok_and(|v| v.is_truthy());
+    if asked {
+        let _ = js_sys::Reflect::set(&w, &"__oksettings".into(), &false.into());
+    }
+    asked
+}
+
+/// A menu takes the fingers or not: the on-screen pad rests meanwhile.
+pub fn pad_rests(on: bool) {
+    if let Some(body) = web_sys::window().and_then(|w| w.document()?.body()) {
+        let _ = body.toggle_attribute_with_force("data-menu", on);
+    }
+}
+
 /// Whether the page started without game data (`window.okNoData`): the Game data screen first.
 pub fn no_data() -> bool {
     web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"okNoData".into()).ok()).is_some_and(|v| v.is_truthy())

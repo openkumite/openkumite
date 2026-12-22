@@ -410,6 +410,147 @@ impl Look {
     }
 }
 
+/// One row of a graphics menu: what it says, and what a step on it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Display,
+    Resolution,
+    Scale,
+    Vsync,
+    /// Tekken 3's stages, the arcade game's or the PlayStation's.
+    Stages,
+    Stats,
+    Look,
+    Msaa,
+    Textures,
+    Shadows,
+    Glow,
+    Motion,
+    Screen,
+    /// The settings chosen for the screen and the GPU.
+    Recommended,
+    Default,
+}
+
+const TEXTURES: [(&str, bool, bool); 3] = [("SHARP", false, false), ("SMOOTH", true, false), ("FILTERED", false, true)];
+
+fn textures(g: &Graphics) -> usize {
+    if g.enhance.mipmaps {
+        2
+    } else {
+        usize::from(g.smooth_textures)
+    }
+}
+
+impl Setting {
+    pub const ALL: [Setting; 15] = {
+        use Setting::*;
+        [Display, Resolution, Scale, Vsync, Stages, Stats, Look, Msaa, Textures, Shadows, Glow, Motion, Screen, Recommended, Default]
+    };
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Display => "DISPLAY",
+            Self::Resolution => "RESOLUTION",
+            Self::Scale => "3D SCALE",
+            Self::Vsync => "VSYNC",
+            Self::Stages => "STAGES",
+            Self::Stats => "STATS",
+            Self::Look => "LOOK",
+            Self::Msaa => "ANTI-ALIASING",
+            Self::Textures => "TEXTURES",
+            Self::Shadows => "SHADOWS",
+            Self::Glow => "GLOW",
+            Self::Motion => "MOTION",
+            Self::Screen => "SCREEN",
+            Self::Recommended => "RECOMMENDED",
+            Self::Default => "DEFAULT",
+        }
+    }
+
+    /// None: the row is an action.
+    pub fn value(self, g: &Graphics, display: &Display) -> Option<String> {
+        let on = |b| if b { "ON" } else { "OFF" };
+        let or = |b, yes, no| if b { yes } else { no };
+        Some(
+            match self {
+                Self::Display => g.display.label(display.browser),
+                Self::Resolution => match (g.display, display.screen) {
+                    (DisplayMode::Borderless, Some([w, h])) => return Some(format!("{w}X{h}")),
+                    (DisplayMode::Borderless, None) => "DESKTOP",
+                    _ => return Some(format!("{}X{}", g.resolution[0], g.resolution[1])),
+                },
+                Self::Scale => return Some(format!("{}X", g.scale)),
+                // (in a browser the browser's own)
+                Self::Vsync if display.browser => "AUTO",
+                Self::Vsync => on(g.vsync),
+                Self::Stages => or(g.arcade_stages, "ARCADE", "PLAYSTATION"),
+                Self::Stats => on(g.stats),
+                Self::Look => g.enhance.look(display.gpu.enhanced()).label(),
+                Self::Msaa if g.enhance.msaa > 1 => return Some(format!("{}X", g.enhance.msaa)),
+                Self::Msaa => "OFF",
+                Self::Textures => TEXTURES[textures(g)].0,
+                Self::Shadows => or(g.enhance.soft_shadows, "SOFT", "ORIGINAL"),
+                Self::Glow => on(g.enhance.glow),
+                Self::Motion => or(g.enhance.smooth_motion, "SMOOTH", "ORIGINAL"),
+                Self::Screen => or(g.enhance.wide_hud, "WIDE", "4:3"),
+                Self::Recommended | Self::Default => return None,
+            }
+            .into(),
+        )
+    }
+
+    /// To the next value, or (`right` false) the one before. False: there is no other here.
+    pub fn change(self, g: &mut Graphics, display: &Display, right: bool) -> bool {
+        let step = |i: usize, n: usize| if right { (i + 1) % n } else { (i + n - 1) % n };
+        let e = &mut g.enhance;
+        match self {
+            Self::Display => {
+                let modes = display.display_modes();
+                let i = modes.iter().position(|d| *d == g.display).unwrap_or(0);
+                g.display = modes[step(i, modes.len())];
+                // a resolution and a render scale the new mode can show
+                *g = display.fit(g.clone());
+            }
+            Self::Resolution => {
+                let list = display.resolutions(g.display);
+                if list.len() < 2 {
+                    return false;
+                }
+                let i = list.iter().position(|r| *r == g.resolution).unwrap_or(0);
+                g.resolution = list[step(i, list.len())];
+                *g = display.fit(g.clone());
+            }
+            Self::Scale => {
+                let scales: Vec<f32> = SCALES.iter().copied().filter(|&s| display.scale_fits(g, s)).collect();
+                if scales.len() < 2 {
+                    return false;
+                }
+                let i = scales.iter().position(|s| (s - g.scale).abs() < 1e-3).unwrap_or(0);
+                g.scale = scales[step(i, scales.len())];
+            }
+            Self::Vsync if display.browser => return false,
+            Self::Vsync => g.vsync = !g.vsync,
+            Self::Stages => g.arcade_stages = !g.arcade_stages,
+            Self::Stats => g.stats = !g.stats,
+            // (CUSTOM: from its rows)
+            Self::Look => *e = if *e == Enhance::default() { display.gpu.enhanced() } else { Enhance::default() },
+            Self::Msaa => {
+                let counts = [0, 2, 4];
+                e.msaa = counts[step(counts.iter().position(|&n| n == e.msaa).unwrap_or(0), counts.len())];
+            }
+            Self::Textures => (_, g.smooth_textures, g.enhance.mipmaps) = TEXTURES[step(textures(g), TEXTURES.len())],
+            Self::Shadows => e.soft_shadows = !e.soft_shadows,
+            Self::Glow => e.glow = !e.glow,
+            Self::Motion => e.smooth_motion = !e.smooth_motion,
+            Self::Screen => e.wide_hud = !e.wide_hud,
+            Self::Recommended => *g = display.preset_over(Preset::Recommended, g),
+            Self::Default => *g = display.preset_over(Preset::Default, g),
+        }
+        true
+    }
+}
+
 /// A window's (or video mode's) smallest and largest side, in pixels.
 pub const MIN_SIDE: u32 = 240;
 pub const MAX_SIDE: u32 = 16384;

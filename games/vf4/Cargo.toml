@@ -23,6 +23,7 @@ kumite_catalog.workspace = true
 kumite_fs.workspace = true
 kumite_game.workspace = true
 kumite_sdk = { workspace = true, features = ["ui"] }
+kumite_settings.workspace = true
 ok_vf4_converter.workspace = true
 png = "0.18"
 serde.workspace = true

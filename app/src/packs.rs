@@ -29,9 +29,9 @@
 //! then the arcade pack's and the Tekken 4 pack's `assets/` ([`ttt_layers`]).
 
 use anyhow::{bail, Context, Result};
+use kumite_assets::console::assets as disc_assets;
 use kumite_catalog::{Decision, Inventory};
 pub use kumite_catalog::{Game, Part};
-use kumite_game::bloody_roar;
 use kumite_packs::Pack;
 use ok_converter_common::disc::Disc;
 use ok_converter_common::io::{Ctx, DiscFile, StdFs, Vfs};
@@ -82,9 +82,9 @@ pub struct State {
 fn checked_manifest(p: Part, path: &Path) -> Option<Value> {
     let manifest = p.manifest(&StdFs(path.to_owned()))?;
     match p {
-        Part::Br1 if !bloody_roar::assets::manifest::check_dir_br1(path).usable() => None,
-        Part::Br2 if !bloody_roar::assets::manifest::check_dir(path).usable() => None,
-        Part::Br3 if !bloody_roar::assets::br3::check_dir(path).0.usable() => None,
+        Part::Br1 if !disc_assets::manifest::check_dir_br1(path).usable() => None,
+        Part::Br2 if !disc_assets::manifest::check_dir(path).usable() => None,
+        Part::Br3 if !disc_assets::br3::check_dir(path).0.usable() => None,
         _ => Some(manifest),
     }
 }

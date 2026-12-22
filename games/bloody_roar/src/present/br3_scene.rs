@@ -3,13 +3,13 @@
 //!
 //! State: presentation (reads the state, never writes it)
 //!
-//! A `Shown` model is the file's `Br3Model` (its clips, for the pose), its GPU copy and an instance. `Br3Scene::draw`
+//! A `Shown` model is the file's `PaletteModel` (its clips, for the pose), its GPU copy and an instance. `Br3Scene::draw`
 //! places the stage at the origin and the fighters at `FIGHTER_X` either side (P1 on the left facing +X, P2 on the
 //! right facing −X; the converter's models face +Z), poses each with its clip at its time (the stage with all its
 //! "ambient:" clips), and draws them with the 2D layer through `ConsolePass::frame_ps2`. `text` lays out the engine's
 //! bitmap font as rectangles.
 
-use crate::formats::br3_model::Br3Model;
+use crate::formats::palette_model::PaletteModel;
 use crate::output::tiny_font;
 use crate::render::ps2::{Ps2Instance, Ps2Light, Ps2Model, Rect};
 use crate::render::ConsolePass;
@@ -19,7 +19,7 @@ use glam::{Mat4, Quat, Vec3};
 pub const FIGHTER_X: f32 = 0.95;
 
 pub struct Shown {
-    pub model: Br3Model,
+    pub model: PaletteModel,
     gpu: Ps2Model,
     inst: Ps2Instance,
 }
@@ -27,7 +27,7 @@ pub struct Shown {
 impl Shown {
     /// A glb's model on the GPU with an instance of its own.
     pub fn load(r: &mut ConsolePass, bytes: &[u8]) -> Result<Shown, String> {
-        let model = Br3Model::from_glb(bytes)?;
+        let model = PaletteModel::from_glb(bytes)?;
         let gpu = r.upload_ps2(&model);
         let inst = r.ps2_instance();
         Ok(Shown { model, gpu, inst })

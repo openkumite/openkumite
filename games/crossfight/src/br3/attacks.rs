@@ -1,13 +1,13 @@
 //! Native BR3 attacks can draw the same model several times with different
 //! animated parts. Keep immutable geometry and textures per fight and rebuild
 //! the triangles from the displayed sample, including during KO replay.
-use super::{change::Sheet, skeleton, Blend, Br3Model, Fighter, Mat4, Path, Renderer, Result, Vec3};
+use super::{change::Sheet, skeleton, Blend, Fighter, Mat4, PaletteModel, Path, Renderer, Result, Vec3};
 use kumite_game::crossover::br3::{AttackEffect, Bone};
 use kumite_sdk::gpu::{StaticVertex, Texture};
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::Arc};
 
 struct Model {
-    data: Br3Model,
+    data: PaletteModel,
     bones: Vec<Bone>,
     textures: Vec<Arc<Texture>>,
     white: Arc<Texture>,
@@ -15,7 +15,7 @@ struct Model {
 
 impl Model {
     fn load(renderer: &Renderer, path: &Path) -> Result<Self> {
-        let data = Br3Model::from_glb(&kumite_fs::read(path)?).map_err(anyhow::Error::msg)?;
+        let data = PaletteModel::from_glb(&kumite_fs::read(path)?).map_err(anyhow::Error::msg)?;
         anyhow::ensure!(data.skins.len() == 1, "unexpected BR3 effect skin");
         let bones = skeleton(&data);
         let textures = data.images.iter().map(|im| renderer.texture_smooth_clamped(im.width, im.height, &im.rgba)).collect();

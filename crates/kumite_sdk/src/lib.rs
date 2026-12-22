@@ -455,6 +455,8 @@ pub enum Call<'a> {
     /// The game's own mix goes on: interleaved stereo, 16 bits, little-endian, at the rate of the reply. Reply:
     /// [`Stream`]. The first one is empty.
     Stream(#[serde(serialize_with = "block")] &'a [u8]),
+    /// The game's own menu takes the fingers ([`Event::Finger`]): the on-screen pad rests, or is back.
+    TouchMenu(bool),
 }
 
 /// A button of the on-screen pad ([`Call::TouchPad`]).
@@ -553,6 +555,8 @@ pub enum Event {
         at: [f32; 2],
         touch: Touch,
     },
+    /// The player changed the engine's settings while the game waited: [`Call::Settings`] has them.
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -840,6 +844,11 @@ pub fn remove_save(name: &str) {
 /// [`Call::Rumble`]
 pub fn rumble(player: u8, heavy: f32, light: f32) {
     call(&Call::Rumble { player, heavy, light });
+}
+
+/// [`Call::TouchMenu`]
+pub fn touch_menu(on: bool) {
+    call(&Call::TouchMenu(on));
 }
 
 /// [`Call::TouchPad`]

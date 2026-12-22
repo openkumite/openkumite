@@ -8,8 +8,8 @@ use glam::{Mat4, Vec3};
 pub use kumite_assets::console::output::gpu::*;
 use kumite_assets::console::{
     formats::{
-        br3_model::{self, Br3Model},
         gltf_model::{self, ModelData},
+        palette_model::{self, PaletteModel},
     },
     output::{
         backdrop::Backdrop,
@@ -39,7 +39,7 @@ pub enum Way {
     Floor { sub: f32, depth: [f32; 4], cull: bool },
     Semi(f32),
     Shadow { floor: f32, shear: [f32; 2], hide: [u32; 2] },
-    ShadowBr1 { floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3] },
+    ShadowProxies { floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3] },
     LitMesh { sub: f32, t: f32 },
 }
 
@@ -135,7 +135,7 @@ pub enum Op<'a> {
         vertices: &'a [u8],
         #[serde(serialize_with = "block")]
         indices: &'a [u8],
-        draws: Vec<br3_model::Draw>,
+        draws: Vec<palette_model::Draw>,
         images: Vec<Picture<'a>>,
     },
     Ps2ModelDrop(u32),
@@ -365,8 +365,8 @@ impl ConsolePass {
         self.place(i, view_proj, model, joints, Way::Shadow { floor, shear, hide });
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn set_instance_shadow_br1(&self, i: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
-        self.place(i, view_proj, model, joints, Way::ShadowBr1 { floor, shear, hide, all, colour });
+    pub fn set_instance_shadow_proxies(&self, i: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
+        self.place(i, view_proj, model, joints, Way::ShadowProxies { floor, shear, hide, all, colour });
     }
     pub fn set_instance_lit_mesh(&self, i: &Instance, view_proj: Mat4, model: Mat4, sub: f32, t: f32) {
         self.place(i, view_proj, model, &[], Way::LitMesh { sub, t });
@@ -397,7 +397,7 @@ impl ConsolePass {
         None
     }
 
-    pub fn upload_ps2(&mut self, m: &Br3Model) -> Ps2Model {
+    pub fn upload_ps2(&mut self, m: &PaletteModel) -> Ps2Model {
         let id = new_id();
         send(&Op::Ps2Model { id, vertices: bytemuck::cast_slice(&m.vertices), indices: bytemuck::cast_slice(&m.indices), draws: m.draws.clone(), images: pictures(&m.images) });
         Ps2Model(id)
@@ -411,7 +411,7 @@ impl ConsolePass {
         Ps2Instance(new_id())
     }
     pub fn set_ps2_instance(&self, i: &Ps2Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], light: Ps2Light) {
-        let joints = bytemuck::cast_slice(&joints[..joints.len().min(br3_model::MAX_PALETTE)]);
+        let joints = bytemuck::cast_slice(&joints[..joints.len().min(palette_model::MAX_PALETTE)]);
         send(&Op::Ps2Instance { id: i.0, view_proj, model, light, joints });
     }
     pub fn frame_ps2(&mut self, items: &[(&Ps2Model, &Ps2Instance)], rects: &[Rect], clear: [f64; 3]) -> bool {

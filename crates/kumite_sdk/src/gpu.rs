@@ -38,7 +38,7 @@ pub enum MeshKind {
 pub enum MeshLook {
     Blended(u8),
     Shadowed(bool),
-    T4(bool),
+    Ordered(bool),
     InOrder,
     Late,
     First(bool),
@@ -52,8 +52,8 @@ pub enum MeshLook {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModelLook {
     Light(Option<StageLight>),
-    Doa2([f32; 11]),
-    Doa2Lights(Option<[(Vec3, Vec3); 2]>),
+    Specular([f32; 11]),
+    TwoLights(Option<[(Vec3, Vec3); 2]>),
     ShadowToward(Option<Vec3>),
     Fill(Option<(Vec3, Vec3)>),
     Early(bool),
@@ -242,8 +242,8 @@ impl StaticMesh {
     pub fn shadowed(self, on: bool) -> Self {
         self.look(MeshLook::Shadowed(on))
     }
-    pub fn t4(self, on: bool) -> Self {
-        self.look(MeshLook::T4(on))
+    pub fn ordered(self, on: bool) -> Self {
+        self.look(MeshLook::Ordered(on))
     }
     pub fn in_order(self) -> Self {
         self.look(MeshLook::InOrder)
@@ -377,11 +377,11 @@ impl Renderer {
     pub fn set_model_light(&self, model: &SkinnedModel, light: Option<StageLight>) {
         send(Op::ModelLook(model.id, ModelLook::Light(light)));
     }
-    pub fn set_model_doa2(&self, model: &SkinnedModel, light: [f32; 11]) {
-        send(Op::ModelLook(model.id, ModelLook::Doa2(light)));
+    pub fn set_model_specular(&self, model: &SkinnedModel, light: [f32; 11]) {
+        send(Op::ModelLook(model.id, ModelLook::Specular(light)));
     }
-    pub fn set_model_doa2_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
-        send(Op::ModelLook(model.id, ModelLook::Doa2Lights(lights)));
+    pub fn set_model_two_lights(&self, model: &SkinnedModel, lights: Option<[(Vec3, Vec3); 2]>) {
+        send(Op::ModelLook(model.id, ModelLook::TwoLights(lights)));
     }
     pub fn set_model_shadow(&self, model: &SkinnedModel, toward: Option<Vec3>) {
         send(Op::ModelLook(model.id, ModelLook::ShadowToward(toward)));
@@ -414,7 +414,7 @@ impl Renderer {
     pub fn set_blob_shadows(&mut self, vertices: Vec<StaticVertex>) {
         send(Op::Blobs(bytemuck::cast_slice(&vertices)));
     }
-    pub fn set_doa2_shadows(&mut self, chunks: Vec<Vec<LineVertex>>) {
+    pub fn set_shadow_volumes(&mut self, chunks: Vec<Vec<LineVertex>>) {
         send(Op::Volumes { counts: chunks.iter().map(|c| c.len() as u32).collect(), vertices: bytemuck::cast_slice(&chunks.concat()) });
     }
 

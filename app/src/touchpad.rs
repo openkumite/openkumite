@@ -31,7 +31,7 @@ pub enum Control {
     Target,
     Select,
     Start,
-    /// This editor.
+    /// The settings, this editor among them.
     Gear,
 }
 
@@ -372,12 +372,14 @@ pub struct TouchPad {
     pub settings: Settings,
     pub shown: bool,
     pub buttons: Vec<TouchButton>,
+    /// The gear was touched.
+    pub asked: bool,
     pub edit: Option<Edit>,
 }
 
 impl Default for TouchPad {
     fn default() -> Self {
-        Self { fingers: BTreeMap::new(), settings: Settings::default(), shown: true, buttons: Vec::new(), edit: None }
+        Self { fingers: BTreeMap::new(), settings: Settings::default(), shown: true, buttons: Vec::new(), asked: false, edit: None }
     }
 }
 
@@ -412,7 +414,7 @@ impl TouchPad {
         match phase {
             TouchPhase::Started if self.shown && l.at(x, y).is_some_and(|i| i.control == Control::Gear) => {
                 self.lift();
-                self.edit = Some(Edit::default());
+                self.asked = true;
                 true
             }
             TouchPhase::Started => {
@@ -685,7 +687,7 @@ mod tests {
         assert!(l.item(Control::Stick).is_none(), "the D-pad is the default");
         let gear = item(Control::Gear);
         let mut opened = pad.clone();
-        assert!(opened.touch(1, TouchPhase::Started, gear.x, gear.y, w, h, dp) && opened.edit.is_some() && opened.held(w, h, dp).is_empty());
+        assert!(opened.touch(1, TouchPhase::Started, gear.x, gear.y, w, h, dp) && opened.asked && opened.held(w, h, dp).is_empty());
         assert!(dp_.x < w / 2.0 && square.x > w / 2.0);
         assert_eq!(l.under(square.x, square.y), [West]);
         assert_eq!(l.under(pair.x, pair.y), [South, East]);

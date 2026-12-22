@@ -1,6 +1,6 @@
 //! A travelling camera for the guest on foreign stages. Measure the animated
 //! silhouette once, including claws, wings and hair beyond the body joints.
-use super::{BTreeMap, Br3Model, Fighter, Pose, Vec3};
+use super::{BTreeMap, Fighter, PaletteModel, Pose, Vec3};
 use kumite_sdk::gpu::Camera;
 
 const FOV: f32 = 40f32.to_radians();
@@ -24,13 +24,13 @@ impl Frame {
 pub(crate) struct Shots(BTreeMap<u16, Vec<Frame>>);
 
 struct Sample<'a> {
-    model: &'a Br3Model,
+    model: &'a PaletteModel,
     pose: &'a Pose,
     origin: Vec3,
 }
 
 impl Shots {
-    pub(super) fn new(fighter: &Fighter, models: &[Br3Model; 2]) -> Self {
+    pub(super) fn new(fighter: &Fighter, models: &[PaletteModel; 2]) -> Self {
         let mut clips = BTreeMap::new();
         fighter.scene_samples(|id, intro, beast, origin, pose| {
             let (_, frames) = clips.entry(id).or_insert_with(|| (intro, Vec::new()));

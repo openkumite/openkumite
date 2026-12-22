@@ -255,7 +255,7 @@ impl FightView {
                     // load (none on a main-game stage: black)
                     let gpu = &self.fighter_gpu[i][form];
                     let colour = data.br1_light.map_or([0.0; 3], |rec| [0, 1, 2].map(|k| rec[0x10 + k] as f32 / 255.0));
-                    r.set_instance_shadow_br1(&self.shadow_inst[i], vp, Mat4::IDENTITY, &joints, floor, shear, [mask, mask], !gpu.has_shadow_proxy(), colour);
+                    r.set_instance_shadow_proxies(&self.shadow_inst[i], vp, Mat4::IDENTITY, &joints, floor, shear, [mask, mask], !gpu.has_shadow_proxy(), colour);
                     items.push((&self.fighter_gpu[i][form], &self.shadow_inst[i]));
                 }
                 continue;

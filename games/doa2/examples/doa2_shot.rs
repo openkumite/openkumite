@@ -330,7 +330,7 @@ fn shot(root: &Path, args: &[String], out: &Path) -> Result<()> {
             scenery.notice(&r, names, frame.saturating_sub(1) as u32, f["notice"].as_str());
         }
         let shadows = setup.fighters.each_ref().map(|f| shadows_of(f));
-        r.set_doa2_shadows(still_shadows(root, number, clock, (eye, target), &f, &ground_of(root, &st)?, &shadows));
+        r.set_shadow_volumes(still_shadows(root, number, clock, (eye, target), &f, &ground_of(root, &st)?, &shadows));
         for k in 0..2 {
             let mut m = [doa2::face::Morph::default(); 2];
             for (c, m) in m.iter_mut().enumerate() {
