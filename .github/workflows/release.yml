@@ -72,6 +72,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.arch }}-unknown-linux-gnu, ${{ matrix.arch }}-unknown-linux-musl
@@ -138,7 +141,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - run: docker run --rm -v "$PWD:/src" -w /src alpine:3.20 sh packaging/linux/alpine.sh
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
+      - run: docker run --rm -v "$PWD/..:/src" -w "/src/$(basename "$PWD")" alpine:3.20 sh packaging/linux/alpine.sh
       - uses: ./.github/actions/nfpm
       - name: apk
         env:
@@ -168,6 +174,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -211,6 +220,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -243,6 +255,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -272,6 +287,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

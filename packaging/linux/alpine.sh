@@ -2,7 +2,7 @@
 # The Alpine build (.github/workflows/release.yml), in an Alpine container on a runner of the same architecture:
 # openkumite linked dynamically to musl (a static program could not load the GPU and display libraries), so it is
 # Alpine's own. Writes target/<arch>-unknown-linux-musl/dist/openkumite.
-# usage: docker run --rm -v "$PWD:/src" -w /src alpine:3.20 sh packaging/linux/alpine.sh
+# usage: docker run --rm -v "$PWD/..:/src" -w "/src/$(basename "$PWD")" alpine:3.20 sh packaging/linux/alpine.sh
 set -e
 apk add -q build-base pkgconf alsa-lib-dev eudev-dev curl
 curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal

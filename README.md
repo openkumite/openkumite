@@ -80,6 +80,7 @@ On desktop, paks are kept in the folder `paks` of the first of these:
 ## Running natively
 
 ```sh
+sh packaging/siblings.sh                         # once: the pak builders and converters, beside this folder
 cargo run --release --bin openkumite
 cargo run --release --bin openkumite -- --help     # the full command line
 ```
