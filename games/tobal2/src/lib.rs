@@ -1,7 +1,7 @@
 //! Tobal 2 as a game pak: menus, matches, Quest, the party modes and the picture. The match's rules are
 //! `kumite_game::tobal2`; the disc's data is the pak's `assets`.
 mod art;
-mod backdrop;
+pub mod backdrop;
 pub mod frame;
 mod hud;
 mod menu;
@@ -253,7 +253,7 @@ impl Play {
 }
 
 /// None: it could not start, and said so.
-struct Tobal(Option<Box<Play>>);
+pub struct Tobal(Option<Box<Play>>);
 fn told<T>(r: Result<T>) -> Option<T> {
     r.map_err(|e| kumite_sdk::exit(&format!("Tobal 2 stopped. {e:#}"))).ok()
 }
@@ -273,4 +273,6 @@ impl Game for Tobal {
         }
     }
 }
+// (the engine also links this crate, for Cross-fight: only a pak exports the game)
+#[cfg(target_os = "wasi")]
 kumite_sdk::game!(Tobal);

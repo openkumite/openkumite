@@ -3,22 +3,22 @@
 use glam::{Vec2, Vec3};
 use ok_tobal2_converter::vram::Vram;
 
-pub(super) const W: usize = 512;
-pub(super) const H: usize = 480;
-pub(super) type Pixel = [u8; 4];
+pub const W: usize = 512;
+pub const H: usize = 480;
+pub type Pixel = [u8; 4];
 #[derive(Clone, Copy)]
-pub(super) struct Page {
+pub struct Page {
     pub page: u16,
     pub clut: u16,
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Vertex {
+pub struct Vertex {
     pub pos: Vec3,
     pub uv: Vec2,
     pub color: Vec3,
 }
-pub(super) struct Frame {
+pub struct Frame {
     pub pixels: Vec<Pixel>,
     z: Vec<f32>,
 }
@@ -32,11 +32,12 @@ const DITHER: [[i32; 4]; 4] = [[-4, 0, -3, 1], [2, -2, 3, -1], [-3, 1, -4, 0], [
 fn quantize(channel: i32, offset: i32) -> u8 {
     expand((channel + offset).clamp(0, 255) as u32 >> 3)
 }
-pub(super) fn shade(word: u16, tint: [u8; 3], offset: i32) -> Pixel {
+pub fn shade(word: u16, tint: [u8; 3], offset: i32) -> Pixel {
     let channel = |shift: u32, light: u8| quantize((((i32::from(word) >> shift) & 31) * i32::from(light)) >> 4, offset);
     [channel(0, tint[0]), channel(5, tint[1]), channel(10, tint[2]), 255]
 }
 impl Frame {
+    #[allow(clippy::new_without_default)] // (a megabyte: never by accident)
     pub fn new() -> Self {
         Self { pixels: vec![[0, 0, 0, 255]; W * H], z: vec![f32::INFINITY; W * H] }
     }

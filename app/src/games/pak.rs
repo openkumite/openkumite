@@ -16,19 +16,114 @@ use winit::{event::KeyEvent, keyboard::KeyCode};
 /// Where a pak's bytes come from.
 pub(crate) trait Source: std::io::Read + std::io::Seek {}
 impl<T: std::io::Read + std::io::Seek> Source for T {}
-pub(crate) type File = kumite_pak::Pak<Box<dyn Source>>;
+
+/// A whole game: in its pak, or a converted pack in the game data's folder with the logic its converter would put in
+/// the pak.
+/// shortcut: the packs stay while Cross-fight reads them; when it has a pak too, the launcher converts to paks alone.
+pub(crate) enum File {
+    Pak(kumite_pak::Pak<Box<dyn Source>>),
+    Pack {
+        manifest: kumite_pak::Manifest,
+        logic: &'static [u8],
+        root: std::path::PathBuf,
+        /// The last file read: a game asks for its size first.
+        last: Option<(String, Vec<u8>)>,
+    },
+}
+
+impl File {
+    pub fn installed(game: kumite_catalog::Game, root: std::path::PathBuf) -> Result<Self> {
+        let (manifest, logic) = match game {
+            kumite_catalog::Game::Tobal2 => (ok_tobal2_converter::pak::MANIFEST, ok_tobal2_converter::pak::LOGIC),
+            _ => anyhow::bail!("{game:?} has no pak"),
+        };
+        Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
+    }
+
+    pub fn manifest(&self) -> &kumite_pak::Manifest {
+        match self {
+            Self::Pak(p) => p.manifest(),
+            Self::Pack { manifest, .. } => manifest,
+        }
+    }
+
+    fn logic(&mut self) -> Result<Vec<u8>> {
+        match self {
+            Self::Pak(p) => p.logic(),
+            Self::Pack { logic, .. } => Ok(logic.to_vec()),
+        }
+    }
+
+    /// The same for two players whose games are the same.
+    fn fingerprint(&mut self) -> Result<u64> {
+        match self {
+            Self::Pak(p) => p.fingerprint(),
+            Self::Pack { logic, root, .. } => {
+                let pack = kumite_fs::read(&root.join("manifest.json"))?;
+                Ok(logic.iter().chain(&pack).fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)))
+            }
+        }
+    }
+
+    /// The pack's file of a pak's path, kept in `last`.
+    fn load<'a>(root: &std::path::Path, last: &'a mut Option<(String, Vec<u8>)>, path: &str) -> Option<&'a [u8]> {
+        let name = path.strip_prefix("assets/")?;
+        let inside = std::path::Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside {
+            return None;
+        }
+        if last.as_ref().is_none_or(|l| l.0 != path) {
+            *last = Some((path.to_owned(), kumite_fs::read(&root.join(name)).ok()?));
+        }
+        last.as_ref().map(|l| &*l.1)
+    }
+
+    fn size(&mut self, path: &str) -> Option<u64> {
+        match self {
+            Self::Pak(p) => p.size(path),
+            Self::Pack { root, last, .. } => Self::load(root, last, path).map(|b| b.len() as u64),
+        }
+    }
+
+    fn read_part(&mut self, path: &str, from: u64, len: u32) -> Result<Vec<u8>> {
+        match self {
+            Self::Pak(p) => {
+                // (a whole file is checked too)
+                let whole = from == 0 && p.size(path) == Some(u64::from(len));
+                if whole {
+                    p.read(path)
+                } else {
+                    p.read_part(path, from, len)
+                }
+            }
+            Self::Pack { root, last, .. } => {
+                let end = from.checked_add(u64::from(len)).map(|e| from as usize..e as usize);
+                let part = Self::load(root, last, path).zip(end).and_then(|(b, r)| b.get(r));
+                part.map(<[u8]>::to_vec).ok_or_else(|| anyhow::anyhow!("{path}: no such part"))
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn verify(&mut self) -> Result<()> {
+        match self {
+            Self::Pak(p) => p.verify(),
+            Self::Pack { .. } => Ok(()),
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(path: &std::path::Path) -> Result<File> {
     let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).with_context(|| path.display().to_string())
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).map(File::Pak).with_context(|| path.display().to_string())
 }
 
 /// A pak the page keeps, by its blob: URL. It is read in parts: a large one never loads whole.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_blob(url: &str, size: u64) -> Result<File> {
     let blob = Blob { url: url.to_owned(), size, at: 0 };
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>)
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(File::Pak)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -163,7 +258,6 @@ impl kumite_vm::Host for Engine {
             Call::ShareKeyboard(on) => self.share = on,
             Call::ReleaseKeys => self.release = true,
             Call::FileSize(path) => return reply(&self.pak.size(path)?),
-            Call::FileRead { path, from: 0, len } if self.pak.size(path) == Some(u64::from(len)) => return self.pak.read(path).map_err(refused).ok(),
             Call::FileRead { path, from, len } => return self.pak.read_part(path, from, len).map_err(refused).ok(),
             Call::SaveRead(name) => return crate::save::pak_saved(&self.id, name),
             Call::SaveWrite { name, data } => return crate::save::pak_save(&self.id, name, data).then(Vec::new),
@@ -484,14 +578,8 @@ pub(crate) struct Probe {
 }
 #[cfg(test)]
 impl Probe {
-    pub fn new(path: &std::path::Path) -> Self {
-        Self { vm: pollster::block_on(start(open(path).unwrap())).unwrap(), shown: HashMap::new() }
-    }
-    pub fn released(&mut self) -> bool {
-        self.vm.host(|e| std::mem::take(&mut e.release))
-    }
-    pub fn share(&mut self) -> bool {
-        self.vm.host(|e| e.share)
+    pub fn new(file: File) -> Self {
+        Self { vm: pollster::block_on(start(file)).unwrap(), shown: HashMap::new() }
     }
     /// One tick. The number of sounds, and whether it ended.
     pub fn tick(&mut self, pads: [u16; 4], keys: Vec<(u8, Key)>) -> (usize, Option<String>) {
@@ -513,6 +601,31 @@ mod tests {
     use super::*;
     use kumite_sdk::button;
 
+    /// The pack the launcher converted and the pak its converter wrote are the same game.
+    #[test]
+    #[ignore = "OK_TOBAL2_PAK, OK_TOBAL2_EXPORT and a GPU"]
+    fn an_installed_pack_plays_as_its_pak() {
+        let path = |k: &str| std::path::PathBuf::from(std::env::var_os(k).expect(k));
+        let mut pack = File::installed(kumite_catalog::Game::Tobal2, path("OK_TOBAL2_EXPORT")).unwrap();
+        assert!(pack.size("assets/raw/0632.bin").is_some() && pack.size("assets/../manifest.json").is_none() && pack.size("manifest.json").is_none());
+        assert!(pack.read_part("assets/raw/0632.bin", u64::MAX, 2).is_err());
+        let mut r = Renderer::headless(320, 240).unwrap();
+        let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
+        let mut games = [pack, open(&path("OK_TOBAL2_PAK")).unwrap()].map(Probe::new);
+        // the title left alone shows the recorded fights
+        for t in 0..3000 {
+            let shots: Vec<_> = games
+                .iter_mut()
+                .zip(&mut layers)
+                .map(|(g, layer)| {
+                    g.tick([0; 4], vec![]);
+                    (t % 100 == 99).then(|| g.shot(&mut r, layer).rgba)
+                })
+                .collect();
+            assert!(shots[0] == shots[1], "tick {t}");
+        }
+    }
+
     /// `matchbox_server 127.0.0.1:3536`, then two copies of Tobal 2's pak fight in a room. A game whose state differs
     /// from the other's is thrown out of the room, so both must show the same pictures at the end.
     #[test]
@@ -521,7 +634,7 @@ mod tests {
         let pak = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_PAK").expect("OK_TOBAL2_PAK"));
         let mut r = Renderer::headless(320, 240).unwrap();
         let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
-        let mut games = [(); 2].map(|_| Probe::new(&pak));
+        let mut games = [(); 2].map(|_| Probe::new(open(&pak).unwrap()));
         // the title: MULTIPLAYER
         let menu: Vec<Key> = std::iter::repeat_n(Key::Down, 5).chain([Key::Start]).collect();
         for (i, g) in games.iter_mut().enumerate() {

@@ -46,7 +46,7 @@ fn roster_menu(root: &Path, all: bool) -> Menu {
             }
             Title::Tobal2 => {
                 let Ok(roster) = kumite_game::tobal2::fight::catalog(&dir) else { continue };
-                let progress = crate::save::Records::load_tobal2().tobal2.unwrap_or_default();
+                let progress = crate::save::pak_saved("tobal2", "progress").and_then(|b| serde_json::from_slice::<kumite_game::tobal2::quest::Progress>(&b).ok()).unwrap_or_default();
                 for (slot, ch) in roster.iter().enumerate() {
                     if all || progress.available(slot) {
                         let last = if ch.models[0] == ch.models[1] { 1 } else { 2 };

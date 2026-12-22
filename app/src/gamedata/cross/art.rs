@@ -98,7 +98,7 @@ impl Art {
         let base = root.join("packs").join(id);
         let dir = base.join("assets");
         match id {
-            "tobal2" => crate::games::tobal2::frame::portrait(&base, code.parse().ok()?, fields.next() == Some("2")).ok(),
+            "tobal2" => crate::games::crossover::tobal2::portrait(&base, code.parse().ok()?, fields.next() == Some("2")).ok(),
             "t3" => {
                 let f = format!("pictures/portraits/{index:02}.png");
                 png(&dir, &f).or_else(|| png(root, &f))
@@ -153,7 +153,7 @@ impl Art {
         let image = if let Some((i, _)) = slot {
             self.fighter(root, key, i, alt)
         } else if let Some(id) = key.strip_prefix("tobal2:") {
-            crate::games::tobal2::frame::arena_card(&root.join("packs/tobal2"), id.parse().ok()?).ok()
+            crate::games::crossover::tobal2::arena_card(&root.join("packs/tobal2"), id.parse().ok()?).ok()
         } else if let Some(code) = key.strip_prefix("vf4:") {
             let file = if let Some(old) = code.strip_suffix("_OLD") {
                 format!("old_{}", if old == "GDN" { "han".into() } else { old.to_lowercase() })

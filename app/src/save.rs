@@ -17,12 +17,6 @@
 use kumite_game::virtua_fighter::vf4;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn party_progress(players: usize, online: bool) -> Option<String> {
-    read(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }))
-}
-pub(crate) fn save_party(players: usize, online: bool, data: &str) {
-    write(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }), data);
-}
 /// The file of a pak's save. Both names come from the game, so only plain ones are taken.
 fn pak_file(id: &str, name: &str) -> Option<String> {
     let plain = |s: &str| (1..=32).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
@@ -35,9 +29,17 @@ pub(crate) fn pak_save(id: &str, name: &str, data: &[u8]) -> bool {
     true
 }
 pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
-    let text = read(&pak_file(id, name)?)?;
+    let Some(text) = read(&pak_file(id, name)?) else { return before_paks(id, name) };
     let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
     pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
+}
+/// What a game saved while the engine still played it itself, in the files it had then.
+fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
+    match (id, name) {
+        ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.tobal2?).ok(),
+        ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
+        _ => None,
+    }
 }
 const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
 pub(crate) fn load_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
@@ -102,15 +104,6 @@ impl Records {
             write(SC2, &text);
         }
     }
-    // A direct --tobal2 launch can have a different default game.
-    pub fn load_tobal2() -> Self {
-        load_named(TOBAL2).unwrap_or_default().completed(&[], &[])
-    }
-    pub fn save_tobal2(&self) {
-        if let Ok(data) = serde_json::to_string(self) {
-            write(TOBAL2, &data);
-        }
-    }
 }
 
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
@@ -130,7 +123,7 @@ pub enum NewRecord {
 #[serde(default)]
 pub struct Records {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tobal2: Option<kumite_game::tobal2::quest::Progress>,
+    pub tobal2: Option<serde_json::Value>,
     /// Per character id: best total frames and the name.
     pub time_attack: Vec<(u32, String)>,
     /// Top ten: character id, wins, name.
@@ -227,9 +220,6 @@ impl Records {
     /// what reads it must not meet a number it cannot use (on the web a panic cannot be caught).
     fn sanitize(&mut self) {
         let name = |n: &mut String, max: usize| *n = n.chars().filter(|c| !c.is_control()).take(max).collect();
-        if let Some(p) = &mut self.tobal2 {
-            p.sanitize();
-        }
         self.difficulty = self.difficulty.min(crate::menu::DIFFICULTIES.len() - 1);
         self.rules = self.rules.map(|[c, t]| [c.min(crate::menu::FIGHT_COUNTS.len() - 1), t.min(crate::menu::ROUND_TIMES.len() - 1)]);
         self.page %= 3;
@@ -604,6 +594,20 @@ mod tests {
         assert_eq!(loaded.vf4.get(1, "LAU").losses, 1);
         assert_eq!(loaded.vf4_command, records.vf4_command);
         assert!(choose(Some("{}"), None).0.unwrap().vf4_command.is_empty());
+    }
+
+    #[test]
+    fn a_pak_takes_over_what_its_game_saved_in_the_engine() {
+        write("openkumite_save_tobal2.json", r#"{"difficulty":2,"tobal2":{"mono":true}}"#);
+        write("openkumite_tobal2_local_3.json", "[1]");
+        let progress = pak_saved("tobal2", "progress").unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&progress).unwrap()["mono"], true);
+        assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[1]");
+        assert_eq!(pak_saved("tobal2", "party_local_4"), None);
+        assert_eq!(pak_saved("ledge", "party_local_3"), None);
+        // its own save comes first from then on
+        assert!(pak_save("tobal2", "party_local_3", b"[2]"));
+        assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[2]");
     }
 
     #[test]

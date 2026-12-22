@@ -19,13 +19,13 @@ fn vector(p: [i32; 3]) -> Vec3 {
 }
 // Arena block zero contains three directional lights and an ambient
 // term. Directions and RGB weights are separate padded triplets.
-struct Lights {
-    directions: Mat3,
-    colors: Mat3,
-    ambient: Vec3,
+pub struct Lights {
+    pub directions: Mat3,
+    pub colors: Mat3,
+    pub ambient: Vec3,
 }
 impl Lights {
-    fn read(data: &[u8]) -> Result<Self> {
+    pub fn read(data: &[u8]) -> Result<Self> {
         ensure!(data.len() >= 168, "Incomplete Tobal 2 arena lights");
         let at = |byte: usize| {
             let mut a = [0; 3];
@@ -39,7 +39,7 @@ impl Lights {
         Ok(Self { directions, colors, ambient: at(156) / 4096. })
     }
 }
-struct ActorLight<'a> {
+pub struct ActorLight<'a> {
     stage: &'a Lights,
     local: [Mat3; 65],
 }
@@ -50,21 +50,21 @@ impl ActorLight<'_> {
     }
 }
 
-struct Corner {
-    index: usize,
-    uv: Vec2,
-    normal: Option<Vec3>,
-    color: Vec3,
+pub struct Corner {
+    pub index: usize,
+    pub uv: Vec2,
+    pub normal: Option<Vec3>,
+    pub color: Vec3,
 }
-struct Polygon {
-    corners: Vec<Corner>,
-    page: Option<Page>,
+pub struct Polygon {
+    pub corners: Vec<Corner>,
+    pub page: Option<Page>,
 }
-struct Model {
-    vertices: Vec<(usize, Vec3)>,
-    faces: Vec<Polygon>,
-    mem: std::sync::Arc<Vram>,
-    projected: Vec<Vec3>,
+pub struct Model {
+    pub vertices: Vec<(usize, Vec3)>,
+    pub faces: Vec<Polygon>,
+    pub mem: std::sync::Arc<Vram>,
+    pub projected: Vec<Vec3>,
 }
 impl Model {
     fn new(g: Geometry<'_>, mem: impl Into<std::sync::Arc<Vram>>) -> Self {
@@ -130,12 +130,12 @@ impl Model {
         }
     }
 }
-struct Body {
-    model: Model,
-    dimensions: Dimensions,
+pub struct Body {
+    pub model: Model,
+    pub dimensions: Dimensions,
 }
 impl Body {
-    fn load(root: &Path, id: usize) -> Result<Self> {
+    pub fn load(root: &Path, id: usize) -> Result<Self> {
         let read = |j| kumite_fs::read(&root.join(format!("parts/{id:04}_{j:03}.bin")));
         let bytes = read(0)?;
         let (dimensions, g) = Geometry::fighter(&bytes).context("Invalid Tobal 2 fighter mesh")?;
@@ -150,7 +150,7 @@ impl Body {
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
         self.draw_pose(out, p, stage, |point| camera.actor(point));
     }
-    fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
+    pub fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let joints = rig::solve(p, &self.dimensions);
         let light = ActorLight { stage, local: joints.map(|j| stage.directions * Mat3::from(j.matrix3)) };
         for shadow in [true, false] {
@@ -171,10 +171,10 @@ impl Body {
     }
 }
 
-struct Camera {
-    center: Vec2,
-    right: Vec2,
-    distance: f32,
+pub struct Camera {
+    pub center: Vec2,
+    pub right: Vec2,
+    pub distance: f32,
 }
 impl Camera {
     fn new(f: &Fight) -> Self {
@@ -198,14 +198,14 @@ impl Camera {
         self.project(p, scale, scale * 1.25, 310.)
     }
 }
-struct Stage {
-    lights: Lights,
-    mesh: Model,
-    sky: super::backdrop::Backdrop,
-    id: usize,
+pub struct Stage {
+    pub lights: Lights,
+    pub mesh: Model,
+    pub sky: super::backdrop::Backdrop,
+    pub id: usize,
 }
 impl Stage {
-    fn load(root: &Path, id: usize) -> Result<Self> {
+    pub fn load(root: &Path, id: usize) -> Result<Self> {
         let data = kumite_fs::read(&root.join(format!("raw/{id:04}.bin")))?;
         let blocks = parts(&data);
         let header = blocks.first().context("Missing arena settings")?;
@@ -219,7 +219,7 @@ impl Stage {
         let sky = super::backdrop::Backdrop::new(id, header, &maps)?;
         Ok(Self { id, lights, mesh: Model::new(g, mem), sky })
     }
-    fn draw(&mut self, out: &mut Frame, cam: &Camera) {
+    pub fn draw(&mut self, out: &mut Frame, cam: &Camera) {
         self.sky.draw(out, cam.right.to_angle());
         for (dst, &(_, p)) in self.mesh.projected.iter_mut().zip(&self.mesh.vertices) {
             // The spires use a longer camera distance than the ring plane.

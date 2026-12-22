@@ -10,7 +10,6 @@ mod native;
 pub(crate) mod pak;
 pub(crate) mod soulcalibur2;
 pub(crate) mod tekken;
-pub(crate) mod tobal2;
 mod versus;
 pub(crate) mod virtua_fighter;
 
@@ -56,7 +55,6 @@ pub(crate) enum Session {
     BloodyRoar(Box<bloody_roar::Play>),
     VirtuaFighter(Box<virtua_fighter::vf4front::Play>),
     DeadOrAlive(Box<dead_or_alive::doa2play::Play>),
-    Tobal(Box<tobal2::Play>),
     Soulcalibur(Box<soulcalibur2::Play>),
     Pak(Box<pak::Play>),
 }
@@ -127,7 +125,7 @@ impl Session {
                 }
                 Self::DeadOrAlive(app)
             }
-            Family::Tobal => Self::Tobal(start_native(launcher, || tobal2::Play::new(&root, args))?),
+            Family::Tobal => Self::open(pak::File::installed(game, root)?, launcher)?,
             Family::Soulcalibur => Self::Soulcalibur(start_native(launcher, || soulcalibur2::Play::new(&root, args))?),
         };
         Ok(Some(session))
@@ -168,14 +166,6 @@ impl Session {
                 #[cfg(target_os = "android")]
                 suspended: app.suspended,
             }),
-            Self::Tobal(app) if app.game_data => Some(ReturnToData {
-                window: app.window.take(),
-                renderer: app.renderer.take(),
-                message: app.message.take(),
-                #[cfg(target_os = "android")]
-                suspended: app.suspended,
-            }),
-
             Self::Soulcalibur(app) if app.game_data => Some(ReturnToData {
                 window: app.window.take(),
                 renderer: app.renderer.take(),
@@ -199,7 +189,6 @@ impl Session {
         match self {
             Self::VirtuaFighter(app) => app.result(),
             Self::DeadOrAlive(app) => app.result(),
-            Self::Tobal(app) => app.result(),
             Self::Soulcalibur(app) => app.result(),
             Self::Pak(app) => app.result(),
             _ => Ok(()),
@@ -212,7 +201,6 @@ impl Session {
             Self::BloodyRoar(app) => app.as_mut(),
             Self::VirtuaFighter(app) => app.as_mut(),
             Self::DeadOrAlive(app) => app.as_mut(),
-            Self::Tobal(app) => app.as_mut(),
             Self::Soulcalibur(app) => app.as_mut(),
             Self::Pak(app) => app.as_mut(),
         }

@@ -46,7 +46,7 @@ impl Loader<'_> {
                 let entry = roster.get(slot).context("Tobal 2 fighter outside roster")?;
                 ensure!(matches!(outfit, "1" | "2") && (outfit == "1" || entry.models[0] != entry.models[1]), "missing Tobal 2 outfit");
                 let guest = Guest::load(&dir, Pick { slot, alternate: outfit == "2" })?;
-                let model = super::super::tobal2::frame::gpu::skin(renderer, &dir, guest.actor.model)?;
+                let model = super::tobal2::skin(renderer, &dir, guest.actor.model)?;
                 Ok((Fighter::Tobal(Box::new(guest)), Body::Tobal(Box::new(model)), entry.name.clone()))
             }
             Title::T3 | Title::Ttt => {
@@ -253,7 +253,7 @@ impl Runtime {
                 (None, None, format!("Soulcalibur II · {stage}"))
             }
             Title::Tobal2 => {
-                let scene = super::super::tobal2::frame::gpu::arena(&renderer, &assets(root, title_id), stage_name.parse()?)?;
+                let scene = super::tobal2::arena(&renderer, &assets(root, title_id), stage_name.parse()?)?;
                 (Some(scene), None, format!("Tobal 2 · {stage_name}"))
             }
             Title::Doa2 => {

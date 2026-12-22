@@ -58,8 +58,9 @@ own HP, items, gold, equipment, learned skills and capture record. Only the
 hero who lands a successful capture earns that creature. P1's hero determines
 the Mine 1 mirror opponent. The party shares cleared rooms and dungeon keys.
 
-Local saves use `openkumite_tobal2_local_N.json`, online campaigns use
-`openkumite_tobal2_host_N.json` on the host, with N equal to the party size.
+Local saves use `openkumite_pak_tobal2-party_local_N`, online campaigns use
+`openkumite_pak_tobal2-party_host_N` on the host, with N equal to the party size.
+Saves from before the game pak are read until the first new one.
 They are separate from solo Quest. Online guests do not import the host's
 progress. The game checkpoints before an encounter and after its result.
 Restarting a session resumes exploration or retries a pending encounter.
@@ -115,20 +116,17 @@ attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
 
 On desktop you can also open a current full gallery export or a match pack
-directly. Add `--vs` to open two-player selection. The screenshot commands
-show the title, a VS selection and a CPU match. Match screenshots default
-to Chuji against Epon. Use quotes around `"Doctor V"` on the command line.
+directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.
 
 ```sh
 openkumite --tobal2 /path/to/export
-openkumite --tobal2 /path/to/export --title --shot title.png
-openkumite --tobal2 /path/to/export --vs --select --p2 Gren --shot select.png
-openkumite --tobal2 /path/to/export --arena 645 --p1 Mary --p1-alt --p2 Chaco --frames 23 --shot contact.png
+openkumite --tobal2 /path/to/export --frames 1 --shot title.png
+openkumite tobal2.pak
 ```
 
 ## Title and character select
 
-The [menu renderer](../app/src/games/tobal2/art.rs) combines the logo
+The [menu renderer](../games/tobal2/src/art.rs) combines the logo
 and portraits with geometry and textures from backdrops 635 and 636.
 Separate texture memory keeps the portraits from overwriting the logo.
 The native renderer draws the small English labels and the selection
@@ -225,7 +223,7 @@ different contacts, movement and winners. Completed demonstrations count
 toward Black Chocobo. Interrupting one returns to the title. The Green and Gray monster
 features and their special rewards are still missing. The earned roster uses native play. The global switch does not import a PS1 save or award completion credit.
 
-The save is `openkumite_save_tobal2.json` in the normal save directory
+The save is `openkumite_pak_tobal2-progress` in the normal save directory
 or browser storage. The [progress rules](../crates/kumite_game/src/tobal2/quest.rs)
 use the disc tables, the [Quest guide](https://gamefaqs.gamespot.com/ps/199026-tobal-2/faqs/4654),
 the [monster list](https://gamefaqs.gamespot.com/ps/199026-tobal-2/faqs/4651)
@@ -235,17 +233,15 @@ take precedence.
 
 ## Match graphics
 
-The [match view](../app/src/games/tobal2/frame.rs) projects the models from
+The [match view](../games/tobal2/src/frame.rs) projects the models from
 your pack into a 512×480 frame. OpenKumite scales that frame to 4:3 with
 nearest sampling and adds black borders when necessary. The original
 pixel aspect matters for the apparent height of the fighters.
 
 Tournament uses the disc's 13-stage sequence. VS chooses from 15 arenas
 and tries to avoid the last 11. Training uses 635. A saved VS round keeps
-its original stage. Use `--arena` with one of the archive numbers 632,
-633, 635, 636, 637, 639, 641, 642, 645, 646, 647, 648, 649, 651 or 653
-for a comparison shot. Packs missing the extra scenery fall back to 632.
-The [panorama reader](../app/src/games/tobal2/backdrop.rs) places the sky
+its original stage. Packs missing the extra scenery fall back to 632.
+The [panorama reader](../games/tobal2/src/backdrop.rs) places the sky
 tiles separately from the arena mesh and scrolls them with the camera.
 
 Arena 632 combines three rows of panorama tiles, the ring and the spires.
@@ -265,7 +261,7 @@ The local graphics tests check framing, both gauges, the READY overlay
 and a change at contact. Run them with a local pack or gallery export.
 
 ```sh
-OK_TOBAL2_EXPORT=/path/to/export cargo test --release -p openkumite --lib games::tobal2 -- --include-ignored
+OK_TOBAL2_EXPORT=/path/to/export cargo test --release -p tobal2_pak -- --include-ignored
 ```
 
 ## Scope

@@ -18,13 +18,14 @@ netplay-webrtc = ["kumite_net/netplay-webrtc"]
 
 [dependencies]
 ok_soulcalibur2_converter.workspace = true
-ok_tobal2_converter.workspace = true
 kumite_catalog.workspace = true
 kumite_br_packs.workspace = true
 ok_vf4_converter.workspace = true
 kumite_fs.workspace = true
 kumite_pak.workspace = true
 kumite_sdk.workspace = true
+ok_tobal2_converter = { workspace = true, features = ["logic"] }
+tobal2_pak.workspace = true
 kumite_vm.workspace = true
 postcard.workspace = true
 kumite_net.workspace = true

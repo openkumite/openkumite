@@ -24,7 +24,7 @@ impl Backdrop {
                 ensure!(kumite_game::soulcalibur2::STAGES.contains(&n), "invalid Soulcalibur II arena");
                 (Stage::Soul(Box::new(sc2::view::Preview::load(&dir, r, n, true)?)), Vec3::ZERO)
             }
-            Title::Tobal2 => (Stage::Tekken(Box::new(super::super::tobal2::frame::gpu::arena(r, &dir, id.name.parse()?)?)), Vec3::ZERO),
+            Title::Tobal2 => (Stage::Tekken(Box::new(super::tobal2::arena(r, &dir, id.name.parse()?)?)), Vec3::ZERO),
             Title::Ttt | Title::T4 => {
                 let n = id.name.parse()?;
                 let scene = load::load_scene(r, &dir, n);

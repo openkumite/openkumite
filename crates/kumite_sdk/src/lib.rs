@@ -205,7 +205,7 @@ macro_rules! game {
     };
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_os = "wasi")]
 mod host {
     #[link(wasm_import_module = "kumite")]
     extern "C" {
@@ -226,7 +226,7 @@ mod host {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_os = "wasi"))]
 mod host {
     //! The game's code running natively (its tests): the calls go to a function of the thread's.
     pub type Handler = Box<dyn FnMut(super::Call) -> Option<Vec<u8>>>;
@@ -240,7 +240,7 @@ mod host {
 }
 
 /// Take this thread's calls when the game's code runs outside the engine.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_os = "wasi"))]
 pub fn set_handler(handler: impl FnMut(Call) -> Option<Vec<u8>> + 'static) {
     host::HANDLER.with(|h| *h.borrow_mut() = Some(Box::new(handler)));
 }
@@ -260,7 +260,7 @@ pub fn log(text: &str) {
 
 #[doc(hidden)]
 pub fn log_panics() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_os = "wasi")]
     std::panic::set_hook(Box::new(|info| log(&info.to_string())));
 }
 

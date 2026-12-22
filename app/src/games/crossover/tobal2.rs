@@ -1,10 +1,19 @@
-//! Upload the same decoded PS1 packets used by the native view. Each
+//! Tobal 2's fighters and arenas in Cross-fight. Upload the same decoded PS1 packets used by the game's own view. Each
 //! (texture page, palette) pair has its own tile, including indexed skins.
-use super::*;
 use crate::Scene;
-use kumite_game::tobal2::{fight::EDGE, quest::STAGES};
+use anyhow::{ensure, Context, Result};
+use glam::{Mat3, Vec2, Vec3};
+use kumite_game::tobal2::{
+    fight::{Fight, Pick, EDGE},
+    quest::STAGES,
+};
 use kumite_render::{Renderer, SkinVertex, SkinnedModel, StaticVertex, Texture};
-use std::sync::Arc;
+use ok_tobal2_converter::blocks::parts;
+use std::{path::Path, sync::Arc};
+use tobal2_pak::{
+    frame::{Body, Camera, Corner, Lights, Model, Polygon, Stage},
+    raster::{shade, Frame, H, W},
+};
 
 struct Atlas {
     pixels: Vec<u8>,
@@ -31,7 +40,7 @@ impl Atlas {
                 for u in 0..256 {
                     let word = model.mem.texel(page, clut, u as u8, v as u8);
                     let at = ((y + v) * side + x + u) * 4;
-                    let pixel = if word == 0 { [0; 4] } else { super::super::raster::shade(word, [128; 3], 0) };
+                    let pixel = if word == 0 { [0; 4] } else { shade(word, [128; 3], 0) };
                     atlas.pixels[at..at + 4].copy_from_slice(&pixel);
                 }
             }
@@ -153,4 +162,30 @@ pub(crate) fn arena(r: &Renderer, root: &Path, id: usize) -> Result<Scene> {
     }
     scene.sky.push(r.static_mesh(&vertices, &indices, r.texture((W * 4) as u32, H as u32, &pano)));
     Ok(scene)
+}
+
+/// Static arena card. The highlighted stage has an independent live camera.
+pub(crate) fn arena_card(root: &Path, id: usize) -> Result<image::RgbaImage> {
+    let mut stage = Stage::load(root, id)?;
+    let mut out = Frame::new();
+    stage.draw(&mut out, &Camera { center: Vec2::ZERO, right: Vec2::X, distance: 1072. });
+    let pic = image::RgbaImage::from_raw(W as u32, H as u32, out.pixels.into_flattened()).context("stage card dimensions")?;
+    Ok(image::imageops::resize(&pic, 256, 192, image::imageops::FilterType::Triangle))
+}
+
+/// Cacheable picker portrait from the selected model. Bosses and Quest
+/// creatures have no starter portrait on the disc.
+pub(crate) fn portrait(root: &Path, slot: usize, alternate: bool) -> Result<image::RgbaImage> {
+    let [mut actor, _] = Fight::matchup(root, [Pick { slot, alternate }, Pick::first(0)])?.players;
+    let mut body = Body::load(root, actor.model)?;
+    actor.pos = Vec2::ZERO;
+    actor.face = Vec2::new(0.56, 0.83).normalize();
+    let mut out = Frame::new();
+    out.pixels.fill([0; 4]);
+    let lights = Lights { directions: Mat3::from_cols(Vec3::X, Vec3::Y, Vec3::Z), colors: Mat3::from_cols(Vec3::splat(0.11), Vec3::splat(0.55), Vec3::splat(0.44)), ambient: Vec3::splat(0.63) };
+    let head = actor.target(3);
+    let scale = if slot < 10 { 780. } else { 330. } / head.y.max(700.);
+    body.draw_pose(&mut out, &actor, &lights, |p| Vec3::new(256. + (p.x - head.x) * scale, 148. - (p.y - head.y) * scale, 8000. - p.z));
+    let pic = image::RgbaImage::from_raw(W as u32, H as u32, out.pixels.into_flattened()).context("portrait dimensions")?;
+    Ok(image::imageops::resize(&pic, 256, 240, image::imageops::FilterType::Triangle))
 }

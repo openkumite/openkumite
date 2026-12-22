@@ -11948,7 +11948,7 @@ pub fn main() -> Result<()> {
     }
     if let Some(dir) = args.windows(2).find(|pair| pair[0] == "--tobal2").map(|pair| std::path::PathBuf::from(&pair[1])) {
         if args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-            return games::tobal2::headless(&dir, &args);
+            return games::pak::headless(games::pak::File::installed(kumite_catalog::Game::Tobal2, dir)?, &args);
         }
         let data = env("OPENKUMITE_ASSETS").map(std::path::PathBuf::from).or_else(|| assetdir::user_place(&env, std::env::consts::OS)).unwrap_or_else(|| dir.clone());
         return run(kumite_catalog::Game::Tobal2, data, dir, args);
@@ -11984,7 +11984,7 @@ pub fn main() -> Result<()> {
         return games::soulcalibur2::headless(&game_root, &args);
     }
     if state.game == packs::Game::Tobal2 && args.iter().any(|s| matches!(s.as_str(), "--frames" | "--shot")) {
-        return games::tobal2::headless(&game_root, &args);
+        return games::pak::headless(games::pak::File::installed(state.game, game_root)?, &args);
     }
     anyhow::ensure!(game_root.is_dir(), "{} data is incomplete. Missing directory {}", state.game.part().name(), game_root.display());
     if state.game.family() == kumite_catalog::Family::BloodyRoar {
@@ -12152,10 +12152,7 @@ Headless (no window; the save is not written):
   --vs --online CODE           play Soulcalibur II Versus. One peer also supplies --host-room
   --vs --save-replay FILE      record Versus pads. Replay with --play-replay FILE and the same lineup
   --vs --spectator-bind IP:PORT  share with trusted spectators. Watch with --spectate IP:PORT
-  --tobal2 DIR                 open Tournament and VS from a Tobal 2 match pack or full export
-  --vs                         open Tobal 2 two-player character select
-  --title, --select            render a Tobal 2 menu with --shot
-  --p1 NAME, --p2 NAME         choose Tobal 2 fighters for --shot (use --p1-alt or --p2-alt for costume 2)
+  --tobal2 DIR                 play Tobal 2 from a match pack or full export
   --shot FILE.png              render to a PNG and quit
   --shots K                    with --shot: K more frames, each to FILE.k.png
   --frames N                   ... after N frames
