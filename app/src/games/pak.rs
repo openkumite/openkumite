@@ -12,7 +12,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Rect, TextureHandle, TextureOpti
 use kumite_assets::sound::{Sound, Track};
 use kumite_net::{group, NetInput};
 use kumite_render::Renderer;
-use kumite_sdk::{Align, Call, Draw, Input, Mix, Room, Row};
+use kumite_sdk::{Align, Call, Draw, Input, Mix, Room, Row, Wrap};
 use kumite_vm::Vm;
 use std::{
     collections::{HashMap, HashSet},
@@ -187,6 +187,12 @@ const MAX_TEXTURES: usize = 4096;
 const MAX_SHAPES: usize = 100_000;
 const SECONDS: std::ops::RangeInclusive<f64> = 0. ..=86_400.;
 
+/// A sheet or its part from a place on; none: it goes.
+struct SheetChange {
+    id: u64,
+    new: Option<(Option<[usize; 2]>, egui::ColorImage, TextureOptions)>,
+}
+
 struct Texture {
     size: [u32; 2],
     smooth: bool,
@@ -211,6 +217,7 @@ impl Heard {
 #[derive(Default)]
 struct Shown {
     images: HashMap<u32, TextureHandle>,
+    sheets: HashMap<u64, TextureHandle>,
     space: pak_scene::Space,
     gpu: pak_gpu::Space,
     /// The graphics are set for a 3D picture.
@@ -227,6 +234,9 @@ struct Engine {
     share: bool,
     release: bool,
     textures: HashMap<u32, Option<Texture>>,
+    /// The size of each sheet, and what is new in them since the last picture.
+    sheets: HashMap<u64, [u32; 2]>,
+    sheet_changes: Vec<SheetChange>,
     picture: Vec<Draw>,
     sounds: Vec<Heard>,
     duck: bool,
@@ -261,6 +271,8 @@ impl Engine {
             share: false,
             release: false,
             textures: HashMap::new(),
+            sheets: HashMap::new(),
+            sheet_changes: Vec::new(),
             picture: Vec::new(),
             sounds: Vec::new(),
             duck: false,
@@ -362,6 +374,24 @@ impl kumite_vm::Host for Engine {
                 }
                 self.textures.insert(id, Some(Texture { size, smooth, rgba: rgba.to_vec() }));
             }
+            Call::Sheet { id, size: [0, _] | [_, 0], .. } => {
+                self.sheets.remove(&id);
+                self.sheet_changes.push(SheetChange { id, new: None });
+            }
+            Call::Sheet { id, at, size: [w, h], look, rgba } => {
+                let [x, y] = at.unwrap_or_default();
+                let [fw, fh] = if at.is_some() { *self.sheets.get(&id)? } else { [MAX_SIDE; 2] };
+                let fits = x.checked_add(w)? <= fw && y.checked_add(h)? <= fh && rgba.len() == w as usize * h as usize * 4;
+                if !fits || self.sheet_changes.len() >= MAX_TEXTURES || (self.sheets.len() >= MAX_TEXTURES && !self.sheets.contains_key(&id)) {
+                    return None;
+                }
+                if at.is_none() {
+                    self.sheets.insert(id, [w, h]);
+                }
+                let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], rgba);
+                self.sheet_changes.push(SheetChange { id, new: Some((at.map(|p| p.map(|n| n as usize)), image, sheet_options(look))) });
+            }
+            Call::Scale => return reply(&self.ctx.as_ref().map_or(1., egui::Context::pixels_per_point)),
             Call::Draw(picture) if picture.len() <= MAX_SHAPES => self.picture = picture,
             Call::Draw(_) => return None,
             Call::Sound(bytes) => {
@@ -507,9 +537,45 @@ fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32)) -
     Ok(())
 }
 
+fn sheet_options(look: kumite_sdk::SheetLook) -> TextureOptions {
+    let [magnification, minification] = look.smooth.map(|on| if on { egui::TextureFilter::Linear } else { egui::TextureFilter::Nearest });
+    let wrap_mode = match look.wrap {
+        Wrap::Clamp => egui::TextureWrapMode::ClampToEdge,
+        Wrap::Repeat => egui::TextureWrapMode::Repeat,
+        Wrap::Mirror => egui::TextureWrapMode::MirroredRepeat,
+    };
+    TextureOptions { magnification, minification, wrap_mode, mipmap_mode: None }
+}
+
+/// None: these are no triangles.
+fn mesh(texture_id: egui::TextureId, vertices: &[u8], indices: &[u8]) -> Option<egui::Mesh> {
+    const VERTEX: usize = 20;
+    let (vertices, []) = vertices.as_chunks::<VERTEX>() else { return None };
+    let (indices, []) = indices.as_chunks::<4>() else { return None };
+    let vertices: Vec<_> = vertices
+        .iter()
+        .map(|v| {
+            let [x, y, u, w] = std::array::from_fn(|i| f32::from_le_bytes(std::array::from_fn(|b| v[i * 4 + b])));
+            egui::epaint::Vertex { pos: pos2(x, y), uv: pos2(u, w), color: Color32::from_rgba_premultiplied(v[16], v[17], v[18], v[19]) }
+        })
+        .collect();
+    let indices: Vec<u32> = indices.iter().map(|i| u32::from_le_bytes(*i)).collect();
+    let good = indices.len().is_multiple_of(3) && indices.iter().all(|i| (*i as usize) < vertices.len()) && vertices.iter().all(|v| v.pos.is_finite() && v.uv.is_finite());
+    good.then_some(egui::Mesh { indices, vertices, texture_id })
+}
+
 /// Take the game's new textures and draw its picture.
 fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
-    let shown = &mut shown.images;
+    let Shown { images: shown, sheets, .. } = shown;
+    for SheetChange { id, new } in engine.sheet_changes.drain(..) {
+        match (new, sheets.get_mut(&id)) {
+            (None, _) => drop(sheets.remove(&id)),
+            (Some((Some(at), image, options)), Some(sheet)) => sheet.set_partial(at, image, options),
+            (Some((Some(_), ..)), None) => {}
+            (Some((None, image, options)), Some(sheet)) => sheet.set(image, options),
+            (Some((None, image, options)), None) => drop(sheets.insert(id, ctx.load_texture(format!("pak sheet {id}"), image, options))),
+        }
+    }
     for (id, new) in engine.textures.drain() {
         let Some(t) = new else {
             shown.remove(&id);
@@ -571,6 +637,12 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
             Draw::Line { ends, width, color: c } => drop(painter.line_segment(ends.map(|[x, y]| pos2(x, y)), egui::Stroke::new(*width, color(*c)))),
             Draw::Clip(Some(at)) => painter = whole.with_clip_rect(area(*at)),
             Draw::Clip(None) => painter = whole.clone(),
+            Draw::Mesh { sheet, vertices, indices } => {
+                if let Some(mesh) = sheets.get(sheet).and_then(|t| mesh(t.id(), vertices, indices)) {
+                    painter.add(mesh);
+                }
+            }
+            Draw::Behind => crate::debug::mark_under(&whole),
             Draw::Mixed { picture, at, mix } => {
                 if let Some(p) = engine.mixed.get(picture) {
                     let k = match mix {
@@ -899,6 +971,73 @@ impl Probe {
 mod tests {
     use super::*;
     use kumite_sdk::button;
+
+    fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
+        let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API };
+        let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
+        let pak = File::Pak(kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap());
+        std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))
+    }
+
+    #[test]
+    fn a_games_wrong_triangles_are_refused() {
+        use kumite_vm::Host;
+        let engine = engine();
+        let mut e = engine.borrow_mut();
+        let look = kumite_sdk::SheetLook { smooth: [true; 2], wrap: Wrap::Clamp };
+        let mut sheet = |at, size, texels: usize| e.call(Call::Sheet { id: 3, at, size, look, rgba: &vec![0u8; texels * 4] }).is_some();
+        assert!(!sheet(Some([0, 0]), [1, 1], 1), "no such sheet");
+        assert!(!sheet(None, [2, 2], 3) && !sheet(None, [5000, 1], 5000) && sheet(None, [2, 2], 4));
+        assert!(!sheet(Some([1, 1]), [2, 1], 2) && !sheet(Some([u32::MAX, 1]), [1, 1], 1) && sheet(Some([1, 1]), [1, 1], 1));
+        assert!(sheet(None, [0, 0], 0) && !sheet(Some([0, 0]), [1, 1], 1), "it is gone");
+        let points = |x: f32| [[x, 0., 0., 0.].map(f32::to_le_bytes).concat(), vec![255; 4]].concat().repeat(3);
+        let index = |i: [u32; 3]| i.map(u32::to_le_bytes).concat();
+        let good = |v: &[u8], i: &[u8]| mesh(egui::TextureId::Managed(0), v, i).is_some();
+        assert!(good(&points(1.), &index([0, 1, 2])) && !good(&points(f32::NAN), &index([0, 1, 2])));
+        assert!(!good(&points(1.), &index([0, 1, 3])) && !good(&points(1.)[1..], &index([0, 1, 2])) && !good(&points(1.), &index([0, 1, 2])[..8]));
+    }
+
+    /// The same menu by egui in the engine and in a game is the same picture, its letters added one picture after another.
+    #[test]
+    #[ignore = "a GPU"]
+    fn a_games_egui_draws_as_the_engines() {
+        use kumite_vm::Host;
+        let ui = |ctx: &egui::Context, n: usize| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            p.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
+            p.with_clip_rect(area([10.5, 10., 200., 60.])).text(
+                pos2(20., 20.),
+                Align2::LEFT_TOP,
+                &"Quick jumps vex 0123456789"[..6 + n * 8],
+                FontId::proportional(33.),
+                Color32::from_rgba_unmultiplied(250, 90, 10, 130),
+            );
+            p.circle(pos2(150., 150.), 40., Color32::from_rgba_premultiplied(40, 80, 20, 0), egui::Stroke::new(3., Color32::WHITE));
+        };
+        let mut r = Renderer::headless(320, 240).unwrap();
+        let mut layers = [(); 2].map(|_| EguiLayer::new(r.device(), r.overlay_format(), None));
+        let (engine, mut screen, mut shown) = (engine(), kumite_sdk::egui::Screen::default(), Shown::default());
+        let calls = engine.clone();
+        kumite_sdk::set_handler(move |c| calls.borrow_mut().call(c));
+        for n in 0..3 {
+            let mut shot = |layer: &mut EguiLayer, game: bool| {
+                let mut overlay = layer.run(None, [320, 240], |ctx| {
+                    if game {
+                        engine.borrow_mut().ctx = Some(ctx.clone());
+                        screen.run([320., 240.], |ctx| ui(ctx, n));
+                        show(ctx, &mut engine.borrow_mut(), &mut shown);
+                    } else {
+                        ui(ctx, n);
+                    }
+                });
+                let camera = kumite_render::Camera::new(glam::Vec3::X, glam::Vec3::ZERO, 1.);
+                r.render_with(&camera, &[], &[], &[], None, &[], Some(&mut overlay)).unwrap();
+                r.capture().unwrap().rgba
+            };
+            let [ours, theirs] = &mut layers;
+            assert!(shot(ours, false) == shot(theirs, true), "picture {n}");
+        }
+    }
 
     /// The pack the launcher converted and the pak its converter wrote are the same game.
     #[test]

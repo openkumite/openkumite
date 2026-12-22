@@ -3188,6 +3188,7 @@ version = "0.11.0"
 dependencies = [
  "bytemuck",
  "ecolor",
+ "egui",
  "emath",
  "glam",
  "kumite_view",

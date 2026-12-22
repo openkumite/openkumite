@@ -7,7 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "egui")]
+pub mod egui;
 pub mod gpu;
 pub mod scene;
 #[cfg(feature = "ui")]
@@ -143,6 +144,33 @@ pub enum Draw {
     },
     /// What follows shows only here; None: everywhere again.
     Clip(Option<[f32; 4]>),
+    /// Triangles over a texture of [`Call::Sheet`]. A vertex is its place and its place in the texture (0 to 1), four
+    /// f32, and its premultiplied color, four bytes; an index is a u32.
+    Mesh {
+        sheet: u64,
+        #[serde(with = "whole")]
+        vertices: Vec<u8>,
+        #[serde(with = "whole")]
+        indices: Vec<u8>,
+    },
+    /// What came before is behind the 3D models, the rest over them.
+    Behind,
+}
+
+/// How a [`Call::Sheet`] is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetLook {
+    /// Smooth where it is drawn larger, and where smaller.
+    pub smooth: [bool; 2],
+    pub wrap: Wrap,
+}
+
+/// What is outside a texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wrap {
+    Clamp,
+    Repeat,
+    Mirror,
 }
 
 /// What the player chose in the launcher for every game.
@@ -173,6 +201,27 @@ pub enum Room {
 /// Bytes as one block, not one by one: the same encoding, much sooner.
 fn block<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
     s.serialize_bytes(bytes)
+}
+
+/// [`block`] for bytes of its own.
+mod whole {
+    use serde::{de, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(bytes)
+    }
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<u8>, D::Error> {
+        struct Bytes;
+        impl de::Visitor<'_> for Bytes {
+            type Value = Vec<u8>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(v.to_vec())
+            }
+        }
+        d.deserialize_bytes(Bytes)
+    }
 }
 
 /// (a call is known by its place here: once paks are out, new ones go at the end)
@@ -312,9 +361,20 @@ pub enum Call<'a> {
         #[serde(serialize_with = "block")]
         rgba: &'a [u8],
     },
-    /// The renderer itself ([`gpu`]). (the last: a game built without it must number the others alike)
-    #[cfg(feature = "gpu")]
+    /// The renderer itself ([`gpu`]).
     Gpu(gpu::Op<'a>),
+    /// Make or replace a texture of [`Draw::Mesh`], or its part from `at` on. An empty size removes it. `rgba` is
+    /// premultiplied.
+    Sheet {
+        id: u64,
+        at: Option<[u32; 2]>,
+        size: [u32; 2],
+        look: SheetLook,
+        #[serde(serialize_with = "block")]
+        rgba: &'a [u8],
+    },
+    /// Reply: how many pixels a point has, f32.
+    Scale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -535,6 +595,11 @@ pub fn mixed(id: u32, size: [u32; 2], rgba: &[u8]) -> bool {
 
 pub fn duck(on: bool) {
     call(&Call::Duck(on));
+}
+
+/// How many pixels a point has.
+pub fn scale() -> f32 {
+    ask(&Call::Scale).unwrap_or(1.)
 }
 
 pub fn args() -> Vec<String> {

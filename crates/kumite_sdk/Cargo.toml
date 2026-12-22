@@ -10,14 +10,15 @@ publish.workspace = true
 bytemuck.workspace = true
 ecolor = { workspace = true, optional = true }
 emath = { workspace = true, optional = true }
-glam = { workspace = true, optional = true }
-kumite_view = { workspace = true, optional = true }
+egui = { workspace = true, optional = true, features = ["bytemuck"] }
+glam.workspace = true
+kumite_view.workspace = true
 postcard.workspace = true
 serde.workspace = true
 
 [features]
-# skinned models and everything else the renderer can do
-gpu = ["dep:glam", "dep:kumite_view"]
+# menus drawn by egui itself, inside the game
+egui = ["dep:egui"]
 # menus and gauges with egui's geometry
 ui = ["dep:ecolor", "dep:emath"]
 

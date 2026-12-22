@@ -27,7 +27,7 @@ ok_vf4_converter = { workspace = true, features = ["logic"] }
 vf4_pak = { workspace = true, features = ["native"] }
 kumite_fs.workspace = true
 kumite_pak.workspace = true
-kumite_sdk = { workspace = true, features = ["gpu"] }
+kumite_sdk.workspace = true
 ok_tobal2_converter = { workspace = true, features = ["logic"] }
 tobal2_pak.workspace = true
 kumite_vm.workspace = true
@@ -136,6 +136,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = ["
 workspace = true
 
 [dev-dependencies]
+kumite_sdk = { workspace = true, features = ["egui"] }
 kumite_net={ workspace=true,features=["test-support"] }
 ggrs="=0.13.0"
 kumite_assets = {workspace=true, features=["test-data"]}

@@ -21,7 +21,7 @@ kumite_assets.workspace = true
 kumite_fs.workspace = true
 kumite_game.workspace = true
 kumite_render = { workspace = true, optional = true }
-kumite_sdk = { workspace = true, features = ["gpu", "ui"] }
+kumite_sdk = { workspace = true, features = ["ui"] }
 kumite_sim.workspace = true
 png = "0.18"
 serde_json.workspace = true

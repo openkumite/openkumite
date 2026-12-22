@@ -49,6 +49,7 @@ kumite_net = { path = "crates/kumite_net" }
 kumite_pak = { path = "crates/kumite_pak" }
 doa2_pak = { path = "games/doa2" }
 kumite_sdk = { path = "crates/kumite_sdk" }
+egui = { version = "0.38.1", default-features = false }
 emath = "0.38.1"
 ecolor = "0.38.1"
 soulcalibur2_pak = { path = "games/soulcalibur2" }
