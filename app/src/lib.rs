@@ -45,7 +45,7 @@ use kumite_audio as audio;
 mod ballview;
 mod blobshadow;
 mod commands;
-mod controls;
+use kumite_settings::{controls, graphics};
 #[cfg(not(target_os = "android"))]
 mod datascreen;
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,7 +59,6 @@ mod gamedata;
 mod input;
 use input::gamepad;
 pub mod games;
-mod graphics;
 mod grid;
 mod hud;
 mod keyconfig;
@@ -8675,7 +8674,7 @@ impl App {
                         frame: size,
                         scene,
                         scale: g.scale,
-                        display: if page_full { "BROWSER FULLSCREEN" } else { g.display.label() },
+                        display: if page_full { "BROWSER FULLSCREEN" } else { g.display.label(self.display.browser) },
                         refresh: self.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0),
                         vsync: if cfg!(target_arch = "wasm32") {
                             "browser"

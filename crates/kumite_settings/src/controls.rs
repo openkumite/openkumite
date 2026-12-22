@@ -5,10 +5,9 @@
 //! lock on to the next foe), a sidestep (STEP up / down), START or BACK. The
 //! gamepads (native and in a browser) are read by their buttons' places, named as on the original pad.
 
-use crate::menu::Key;
+use crate::{Key, KeyCode};
 use kumite_sim::input::{Pad, TAG, TARGET};
 use serde::{Deserialize, Serialize};
-use winit::keyboard::KeyCode;
 
 /// What an input does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,8 +151,7 @@ pub const DEAD_ZONE: f32 = 0.5;
 
 /// The player of pad `id`: its seat, else the first whose pad is gone (a new pad after P1's leaves plays P1),
 /// else the next.
-#[cfg(any(target_arch = "wasm32", all(test, not(target_os = "android"))))]
-pub(crate) fn seat<T: Copy + PartialEq + std::fmt::Display>(order: &mut Vec<T>, id: T, connected: impl Fn(T) -> bool) -> usize {
+pub fn seat<T: Copy + PartialEq + std::fmt::Display>(order: &mut Vec<T>, id: T, connected: impl Fn(T) -> bool) -> usize {
     if let Some(p) = order.iter().position(|&g| g == id) {
         return p;
     }

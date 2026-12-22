@@ -201,7 +201,7 @@ impl App {
         let Some(window) = self.window.clone() else { return };
         let proxy = self.proxy.clone();
         let fut = async move {
-            let ev = match crate::graphics::console_pass(window).await {
+            let ev = match crate::games::bloody_roar::app::host::console_pass(window).await {
                 Ok(r) => UserEvent::SetupReady(Box::new(r)),
                 Err(e) => UserEvent::Failed(e),
             };

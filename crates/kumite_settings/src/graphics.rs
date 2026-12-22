@@ -18,8 +18,11 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use winit::dpi::PhysicalSize;
-use winit::window::{Fullscreen, Window, WindowAttributes};
+#[cfg(feature = "engine")]
+use winit::{
+    dpi::PhysicalSize,
+    window::{Fullscreen, Window, WindowAttributes},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayMode {
@@ -34,11 +37,11 @@ pub enum DisplayMode {
 impl DisplayMode {
     pub const ALL: [DisplayMode; 3] = [DisplayMode::Window, DisplayMode::Borderless, DisplayMode::Fullscreen];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, browser: bool) -> &'static str {
         match self {
             DisplayMode::Window => "WINDOW",
             // (in a browser the only full screen: the browser's)
-            DisplayMode::Borderless if cfg!(target_arch = "wasm32") => "FULLSCREEN",
+            DisplayMode::Borderless if browser => "FULLSCREEN",
             DisplayMode::Borderless => "BORDERLESS",
             DisplayMode::Fullscreen => "FULLSCREEN",
         }
@@ -70,11 +73,13 @@ const WINDOW_SIZES: [[u32; 2]; 19] = [
     [3840, 2160],
 ];
 /// Room kept for the window's frame and the desktop's bars (logical pixels).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "engine", not(target_arch = "wasm32")))]
 const FRAME_MARGIN: [u32; 2] = [0, 96];
 
+const BROWSER: bool = cfg!(all(feature = "engine", target_arch = "wasm32"));
+
 /// What the display and the GPU allow: the screen, the room for a window, the video modes, the largest texture.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     /// The screen's size (physical pixels), when known.
     pub screen: Option<[u32; 2]>,
@@ -88,6 +93,8 @@ pub struct Display {
     pub max_texture: u32,
     /// The GPU's kind (for the recommended settings).
     pub gpu: Gpu,
+    /// The engine runs in a browser.
+    pub browser: bool,
 }
 
 /// A set of settings to start from: chosen for the screen and the GPU, or the defaults.
@@ -108,7 +115,7 @@ impl Preset {
 }
 
 /// The GPU's kind, for the recommended 3D scale.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Gpu {
     Discrete,
     Integrated,
@@ -120,6 +127,7 @@ pub enum Gpu {
 }
 
 impl Gpu {
+    #[cfg(feature = "engine")]
     pub fn of(t: kumite_render::wgpu::DeviceType) -> Self {
         use kumite_render::wgpu::DeviceType;
         match t {
@@ -155,14 +163,14 @@ impl Gpu {
 impl Display {
     /// Before the display is known: everything allowed.
     pub fn unknown() -> Self {
-        Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture: u32::MAX, gpu: Gpu::Unknown }
+        Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture: u32::MAX, gpu: Gpu::Unknown, browser: BROWSER }
     }
 
     /// The display a window is on (or would open on) and the GPU's texture limit (u32::MAX before the GPU is known).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "engine", not(target_arch = "wasm32")))]
     pub fn query(monitor: Option<winit::monitor::MonitorHandle>, max_texture: u32) -> Self {
         let Some(m) = monitor else {
-            return Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture, gpu: Gpu::Unknown };
+            return Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER };
         };
         let sf = m.scale_factor().max(0.1);
         let size = m.size();
@@ -177,18 +185,19 @@ impl Display {
             modes,
             max_texture,
             gpu: Gpu::Unknown,
+            browser: false,
         }
     }
 
     /// In a browser: the screen (full screen) and the page's view (the canvas's room); no video modes.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(feature = "engine", target_arch = "wasm32"))]
     pub fn query(_monitor: Option<winit::monitor::MonitorHandle>, max_texture: u32) -> Self {
         let w = web_sys::window();
         let sf = w.as_ref().map_or(1.0, |w| w.device_pixel_ratio()).max(0.1);
         let num = |v: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
         let room = w.as_ref().map(|w| [num(w.inner_width()) as u32, num(w.inner_height()) as u32]).filter(|r| r[0] > 0 && r[1] > 0);
         let screen = w.as_ref().and_then(|w| w.screen().ok()).and_then(|s| Some([(s.width().ok()? as f64 * sf) as u32, (s.height().ok()? as f64 * sf) as u32]));
-        Self { screen, room, scale_factor: sf, modes: Vec::new(), max_texture, gpu: Gpu::Unknown }
+        Self { screen, room, scale_factor: sf, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER }
     }
 
     /// The settings recommended for this screen and GPU: full screen at the screen's own resolution (its video
@@ -197,7 +206,7 @@ impl Display {
     /// GPU ([`Gpu::enhanced`]).
     pub fn recommended(&self) -> Graphics {
         let mut g = Graphics::default();
-        if cfg!(target_arch = "wasm32") {
+        if self.browser {
             g.display = DisplayMode::Window;
             if let Some(&largest) = self.resolutions(DisplayMode::Window).iter().max_by_key(|r| r[0] as u64 * r[1] as u64) {
                 g.resolution = largest;
@@ -238,7 +247,7 @@ impl Display {
 
     /// The display modes offered: in a browser a window in the page or full screen (the browser's: borderless).
     pub fn display_modes(&self) -> &'static [DisplayMode] {
-        if cfg!(target_arch = "wasm32") || self.modes.is_empty() {
+        if self.browser || self.modes.is_empty() {
             &[DisplayMode::Window, DisplayMode::Borderless]
         } else {
             &DisplayMode::ALL
@@ -408,6 +417,7 @@ impl Graphics {
         self
     }
 
+    #[cfg(feature = "engine")]
     pub fn render(&self) -> kumite_render::RenderSettings {
         kumite_render::RenderSettings {
             scale: self.scale,
@@ -501,6 +511,7 @@ impl Graphics {
 
     /// The full-screen state: the exclusive video mode at the resolution (the best refresh rate), or a borderless one
     /// (in a browser: the canvas full screen).
+    #[cfg(feature = "engine")]
     fn fullscreen(&self, monitor: Option<winit::monitor::MonitorHandle>) -> Option<Fullscreen> {
         match self.display {
             DisplayMode::Window => None,
@@ -514,12 +525,14 @@ impl Graphics {
     }
 
     /// The new window's attributes (on `monitor`).
+    #[cfg(feature = "engine")]
     pub fn window_attributes(&self, attrs: WindowAttributes, monitor: Option<winit::monitor::MonitorHandle>) -> WindowAttributes {
         let [w, h] = self.resolution;
         attrs.with_inner_size(winit::dpi::LogicalSize::new(w as f64, h as f64)).with_fullscreen(self.fullscreen(monitor))
     }
 
     /// Apply to a running window: full screen or not, and the window's size.
+    #[cfg(feature = "engine")]
     pub fn apply(&self, window: &Window) {
         let fs = self.fullscreen(window.current_monitor());
         let windowed = fs.is_none();
@@ -534,16 +547,6 @@ impl Graphics {
     }
 }
 
-/// Cold starts only. A running launcher lends its renderer to the console pass.
-pub(crate) async fn console_pass(window: std::sync::Arc<Window>) -> Result<kumite_render::console::ConsolePass, String> {
-    let size = window.inner_size();
-    #[cfg(target_os = "android")]
-    let renderer = kumite_render::Renderer::new(window, size.width, size.height);
-    #[cfg(not(target_os = "android"))]
-    let renderer = kumite_render::Renderer::new_async(window, size.width, size.height).await;
-    renderer.map(kumite_render::console::ConsolePass::attach).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +554,7 @@ mod tests {
     /// A 2880x1800 Retina screen (1440x900 logical), its modes; a GPU's texture limit.
     fn retina(max_texture: u32) -> Display {
         Display {
+            browser: false,
             screen: Some([2880, 1800]),
             room: Some([1440, 900 - FRAME_MARGIN[1]]),
             scale_factor: 2.0,

@@ -74,18 +74,7 @@ pub mod sfx {
     }
 }
 
-/// A menu key, from either player's controls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Up,
-    Down,
-    Left,
-    Right,
-    /// Buttons 1..4 (0..3): confirm, and the costume when picking a character.
-    Button(usize),
-    Start,
-    Back,
-}
+pub use kumite_settings::Key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
@@ -2131,7 +2120,7 @@ impl GraphicsMenu {
             "OFF"
         };
         [
-            ("DISPLAY", Some(g.display.label().to_string())),
+            ("DISPLAY", Some(g.display.label(self.display.browser).to_string())),
             ("RESOLUTION", Some(res)),
             ("3D SCALE", Some(format!("{}X", g.scale))),
             ("VSYNC", Some(vsync.to_string())),
@@ -2961,7 +2950,8 @@ mod tests {
     #[test]
     fn every_graphics_row_changes_and_is_saved() {
         use crate::graphics::{Display, Gpu, Look};
-        let display = Display { screen: Some([1920, 1080]), room: Some([1920, 984]), scale_factor: 1.0, modes: vec![[1280, 720], [1920, 1080]], max_texture: 16384, gpu: Gpu::Discrete };
+        let display =
+            Display { browser: false, screen: Some([1920, 1080]), room: Some([1920, 984]), scale_factor: 1.0, modes: vec![[1280, 720], [1920, 1080]], max_texture: 16384, gpu: Gpu::Discrete };
         for row in 0..13 {
             let mut m = GraphicsMenu::new(display.defaults(), display.clone(), 1);
             m.cursor = row;

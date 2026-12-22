@@ -28,6 +28,7 @@ vf4_pak = { workspace = true, features = ["native"] }
 kumite_fs.workspace = true
 kumite_pak.workspace = true
 kumite_sdk.workspace = true
+kumite_settings = { workspace = true, features = ["engine"] }
 ok_tobal2_converter = { workspace = true, features = ["logic"] }
 tobal2_pak.workspace = true
 kumite_vm.workspace = true

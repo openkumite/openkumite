@@ -726,7 +726,7 @@ impl App {
                     (Some(frontend::load(&assets).await.map_err(|e| (e, true))?), None)
                 };
                 let _ = proxy.send_event(UserEvent::Content(content));
-                let r = if have { None } else { Some(crate::graphics::console_pass(window).await.map_err(|e| (e, false))?) };
+                let r = if have { None } else { Some(super::host::console_pass(window).await.map_err(|e| (e, false))?) };
                 Ok::<_, (String, bool)>((r, front, loaded))
             }
             .await

@@ -75,7 +75,7 @@ impl Player {
                 let (tx, rx) = mpsc::channel();
                 let w = window.clone();
                 let fut = async move {
-                    let _ = tx.send(crate::graphics::console_pass(w.clone()).await);
+                    let _ = tx.send(console_pass(w.clone()).await);
                     w.request_redraw();
                 };
                 #[cfg(not(target_arch = "wasm32"))]
@@ -426,3 +426,13 @@ mod android {
 }
 #[cfg(target_os = "android")]
 pub(super) use android::Mobile;
+
+/// Cold starts only. A running launcher lends its renderer to the console pass.
+pub(crate) async fn console_pass(window: std::sync::Arc<winit::window::Window>) -> Result<kumite_render::console::ConsolePass, String> {
+    let size = window.inner_size();
+    #[cfg(target_os = "android")]
+    let renderer = kumite_render::Renderer::new(window, size.width, size.height);
+    #[cfg(not(target_os = "android"))]
+    let renderer = kumite_render::Renderer::new_async(window, size.width, size.height).await;
+    renderer.map(kumite_render::console::ConsolePass::attach).map_err(|e| e.to_string())
+}

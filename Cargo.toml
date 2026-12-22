@@ -14,6 +14,7 @@ members = [
     "crates/kumite_pak",
     "crates/kumite_render",
     "crates/kumite_sdk",
+    "crates/kumite_settings",
     "crates/kumite_sim",
     "crates/kumite_view",
     "crates/kumite_vm",
@@ -49,6 +50,7 @@ kumite_net = { path = "crates/kumite_net" }
 kumite_pak = { path = "crates/kumite_pak" }
 doa2_pak = { path = "games/doa2" }
 kumite_sdk = { path = "crates/kumite_sdk" }
+kumite_settings = { path = "crates/kumite_settings" }
 egui = { version = "0.38.1", default-features = false }
 emath = "0.38.1"
 ecolor = "0.38.1"

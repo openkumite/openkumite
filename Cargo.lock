@@ -3197,6 +3197,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumite_settings"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "kumite_render",
+ "kumite_sim",
+ "log",
+ "postcard",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+ "winit",
+]
+
+[[package]]
 name = "kumite_sim"
 version = "0.11.0"
 dependencies = [
@@ -4550,6 +4566,7 @@ dependencies = [
  "kumite_pak",
  "kumite_render",
  "kumite_sdk",
+ "kumite_settings",
  "kumite_sim",
  "kumite_vm",
  "log",
