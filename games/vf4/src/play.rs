@@ -215,6 +215,8 @@ impl Play {
         kumite_sdk::share_keyboard(self.versus);
         kumite_sdk::release_keys();
         self.menu_active = false;
+        // (the character select stays in the picture until here)
+        self.menu.selection = None;
         self.steps = 0;
         Ok(())
     }
