@@ -81,7 +81,7 @@ fn roster_menu(root: &Path, all: bool) -> Menu {
             Title::T4 => {
                 for f in manifest["fighters"].as_array().into_iter().flatten() {
                     if let (Some(name), Some(index)) = (f["name"].as_str(), f["id"].as_u64()) {
-                        if !all && !crate::t4front::cross_selectable(name, t4_earned) {
+                        if !all && !tekken_pak::t4front::cross_selectable(name, t4_earned) {
                             continue;
                         }
                         let Ok(bytes) = kumite_fs::read(&dir.join(format!("t4/fighters/{index:02}.json"))) else { continue };

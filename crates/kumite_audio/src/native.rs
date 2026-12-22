@@ -84,6 +84,7 @@ pub struct Audio {
     /// Tekken 3's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), Tekken Tag's set by the app.
     pub pause_level: (f32, u32),
     ducking: f32,
+    mixed: crate::mixed::Mixed,
 }
 
 impl Audio {
@@ -103,6 +104,7 @@ impl Audio {
                 mono: false,
                 pause_level: (30.0 / 127.0, 20),
                 ducking: 1.0,
+                mixed: Default::default(),
             }),
             Err(e) => {
                 log::warn!("no audio output: {e}");
@@ -126,6 +128,7 @@ impl Audio {
             mono: false,
             pause_level: (30.0 / 127.0, 20),
             ducking: 1.0,
+            mixed: Default::default(),
         }
     }
 
@@ -256,6 +259,18 @@ impl Audio {
             } else {
                 sink.mixer().add(clip);
             }
+        }
+    }
+
+    /// What a game that mixes its sound itself gives next: frames a second, and how many. None: nothing plays.
+    pub fn mixed_wanted(&self) -> Option<(u32, u32)> {
+        self.mixed.wanted()
+    }
+    pub fn mixed(&mut self, rate: u32, samples: Vec<f32>) {
+        if let Some(c) = &mut self.capture {
+            c.events.push((c.step, Event::Pcm(samples.into(), 1., None)));
+        } else if self.sink.is_some() {
+            self.mixed.play(rate, &if self.muted { vec![0.; samples.len()] } else { samples });
         }
     }
 

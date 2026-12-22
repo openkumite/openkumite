@@ -125,7 +125,7 @@ volume byte, the music's loop point. Tests: `kumite_game --test tekken_tag`. A v
 
 ## Front end
 
-With a pack whose roster.json has `front_end` (converter format 8; `app/src/games/tekken/ttt.rs`), Tekken Tag gets its own front
+With a pack whose roster.json has `front_end` (converter format 8; `games/tekken/src/ttt.rs`), Tekken Tag gets its own front
 end in place of the `--fight` sandbox; an older pack keeps the plain one. Title (`134_003`, PRESS P1 START), the main
 menu 0x51EFE0 (ARCADE, VS BATTLE, TEAM BATTLE, TIME ATTACK, SURVIVAL, 1 ON 1, 1 ON 1 VS, PRACTICE, OPTIONS; THEATER
 once an ending was seen; TEKKEN BOWL once the unlock stage reaches the schedule's kind 5, 10; the locked GALLERY not

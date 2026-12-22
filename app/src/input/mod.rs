@@ -10,6 +10,14 @@ mod pad_layout;
 /// Physical ports exposed by the current local modes. Network rosters use the negotiated size.
 pub(crate) use kumite_catalog::MAX_PLAYERS as LOCAL_PORTS;
 
+/// Whether the on-screen pad shows. (in a browser from the first tap, which can come mid-fight)
+pub(crate) fn touch() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &"__oktouch".into()).unwrap_or(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    cfg!(target_os = "android")
+}
+
 #[cfg(target_arch = "wasm32")]
 fn browser_pads() -> Option<js_sys::Array> {
     web_sys::window()?.navigator().get_gamepads().ok()

@@ -390,7 +390,7 @@ impl Runtime {
             None
         };
 
-        let ui = debug::EguiLayer::new(renderer.device(), renderer.overlay_format(), window);
+        let ui = EguiLayer::new(renderer.device(), renderer.overlay_format(), window);
         let (overlay, announcer) = overlay::Overlay::load(&ui.ctx, root, args, &names, br3)?;
         if let Some(music) = arg(args, "--music") {
             ensure!(music == "t3:jin", "currently supported music override: t3:jin");

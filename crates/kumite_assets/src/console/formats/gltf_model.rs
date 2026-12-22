@@ -16,7 +16,7 @@ pub struct Vertex {
     pub weights: [f32; 4],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Prim {
     pub first_index: u32,
     pub count: u32,

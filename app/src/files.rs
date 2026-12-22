@@ -3,16 +3,15 @@
 //! file picker, whose files arrive a moment later ([`take_opened`]).
 
 /// What the files are, for the dialogs: its name, and its files' extension.
-pub struct Kind {
+pub struct Kind<'a> {
     /// (a browser's picker filters by the extension alone; Android has none)
     #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
-    pub name: &'static str,
-    pub ext: &'static str,
+    pub name: &'a str,
+    pub ext: &'a str,
 }
 
-pub const REPLAY: Kind = Kind { name: "OpenKumite replay", ext: "okreplay" };
-#[cfg(not(target_arch = "wasm32"))]
-pub const VIDEO: Kind = Kind { name: "MP4 video", ext: "mp4" };
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub const VIDEO: Kind<'static> = Kind { name: "MP4 video", ext: "mp4" };
 
 /// Where the player wants a new file `name` of `kind` (None: cancelled). Native only: a browser downloads.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]

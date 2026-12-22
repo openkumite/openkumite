@@ -7,10 +7,10 @@
 //! Every change applies at once and is kept in the save.
 
 use crate::art::{int as u, num, pair, Art, Screen as View, Tex};
-use crate::controls::{key_label, reserved, Command, Controls, PadButton, KEYS_PER_COMMAND, KEY_COMMANDS};
 use crate::menu::{sfx, triangle, Key, Outcome};
 use egui::Color32;
-use winit::keyboard::KeyCode;
+use kumite_settings::controls::{key_label, reserved, Command, Controls, PadButton, KEYS_PER_COMMAND, KEY_COMMANDS};
+use kumite_settings::KeyCode;
 
 /// The configurable buttons in the game's order (L2 R2 L1 R1 triangle circle cross square). Their places on the
 /// panel come from screens.json `key_config` (0x800EAF0C: the closed label box, the open list's column, the leader's

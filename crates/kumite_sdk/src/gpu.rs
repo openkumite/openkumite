@@ -143,6 +143,37 @@ pub enum Op<'a> {
         smooth: bool,
         samples: u32,
     },
+    /// The tick this picture shows: with the player's smooth motion, fighters and camera are drawn between it and the
+    /// one before. `still`: the game waits, so as it is.
+    Motion {
+        step: u64,
+        still: bool,
+    },
+    /// The next [`Op::View`]'s particles.
+    Particles(Box<Effects<'a>>),
+    /// The pictures behind the next views, in order: triangles across a 4:3 picture (x and y -1..1, y up).
+    Backdrop(Vec<Sheet<'a>>),
+    /// A colour the next views' pictures are taken from.
+    Negative(Option<[f32; 3]>),
+}
+
+/// Triangles of [`StaticVertex`] in a texture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sheet<'a> {
+    pub texture: u32,
+    #[serde(serialize_with = "block")]
+    pub vertices: &'a [u8],
+}
+
+/// [`Particles`], as bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effects<'a> {
+    /// `alpha`, `additive`, `flat_alpha`, `flat_add`, `soft_alpha`, `soft_add`, all of one texture.
+    #[serde(borrow)]
+    pub main: [Sheet<'a>; 6],
+    /// Three of each picture: blended, added, taken off.
+    pub sheets: Vec<Sheet<'a>>,
+    pub under: Vec<Sheet<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -240,8 +271,27 @@ impl StaticMesh {
 
 /// Drawn over the finished picture by the engine itself: a game has none.
 pub type Overlay = Infallible;
-/// shortcut: no particles yet, until a game that has them moves into a pak.
-pub type Particles = Infallible;
+
+/// One picture's effects, as `kumite_render::Particles` has them.
+pub struct Particles<'a> {
+    pub texture: &'a Texture,
+    pub alpha: &'a [StaticVertex],
+    pub additive: &'a [StaticVertex],
+    /// Without a texture, drawn first, in this order.
+    pub flat_alpha: &'a [StaticVertex],
+    pub flat_add: &'a [StaticVertex],
+    /// Blended by the texture's alpha, nothing cut away, drawn last.
+    pub soft_alpha: &'a [StaticVertex],
+    pub soft_add: &'a [StaticVertex],
+    /// More pictures: each one's blended, added and taken-off triangles.
+    pub sheets: &'a [(Arc<Texture>, Vec<StaticVertex>, Vec<StaticVertex>, Vec<StaticVertex>)],
+    /// Blended before the fighters.
+    pub under: &'a [(Arc<Texture>, Vec<StaticVertex>)],
+}
+
+fn sheet<'a>(texture: &Texture, vertices: &'a [StaticVertex]) -> Sheet<'a> {
+    Sheet { texture: texture.0, vertices: bytemuck::cast_slice(vertices) }
+}
 
 pub struct Renderer {
     /// The window, in points.
@@ -251,6 +301,24 @@ pub struct Renderer {
 impl Renderer {
     pub fn aspect(&self) -> f32 {
         self.size[0] / self.size[1]
+    }
+    /// `k`: 1 while the game waits. (how much of the next tick is gone is otherwise the engine's to know)
+    pub fn set_motion(&self, step: u64, k: f32) {
+        send(Op::Motion { step, still: k >= 1. });
+    }
+    /// The window, in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        self.size.map(|v| (v * super::scale()).round() as u32)
+    }
+    /// The longest side of a texture.
+    pub fn max_texture(&self) -> u32 {
+        4096
+    }
+    pub fn set_negative(&mut self, from: Option<[f32; 3]>) {
+        send(Op::Negative(from));
+    }
+    pub fn set_backdrop(&mut self, pictures: Vec<(Arc<Texture>, Vec<StaticVertex>)>) {
+        send(Op::Backdrop(pictures.iter().map(|(t, v)| sheet(t, v)).collect()));
     }
     pub fn look(&self, smooth: bool, samples: u32) {
         send(Op::Look { smooth, samples });
@@ -357,10 +425,15 @@ impl Renderer {
         sky: &[&StaticMesh],
         meshes: &[&StaticMesh],
         models: &[&SkinnedModel],
-        _particles: Option<&Particles>,
+        particles: Option<&Particles>,
         lines: &[LineVertex],
         _overlay: Option<&mut Overlay>,
     ) -> Result<(), Infallible> {
+        if let Some(p) = particles {
+            let main = [p.alpha, p.additive, p.flat_alpha, p.flat_add, p.soft_alpha, p.soft_add].map(|v| sheet(p.texture, v));
+            let sheets = p.sheets.iter().flat_map(|(t, over, add, off)| [over, add, off].map(|v| sheet(t, v))).collect();
+            send(Op::Particles(Box::new(Effects { main, sheets, under: p.under.iter().map(|(t, v)| sheet(t, v)).collect() })));
+        }
         let ids = |m: &[&StaticMesh]| m.iter().map(|m| m.id).collect();
         send(Op::View(Box::new(View { camera: *camera, sky: ids(sky), meshes: ids(meshes), models: models.iter().map(|m| m.id).collect(), lines: bytemuck::cast_slice(lines) })));
         Ok(())

@@ -4,8 +4,8 @@
 //! the original hardware's ordering table draws them.
 
 use crate::art::num;
+use crate::gpu::{Camera, StaticVertex};
 use glam::{Mat3, Vec3};
-use kumite_render::{Camera, StaticVertex};
 use kumite_sim::ball::{to_sim, Ball, BallData};
 
 const UNITS: f32 = kumite_game::tekken::UNITS;

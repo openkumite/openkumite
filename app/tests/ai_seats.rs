@@ -3,6 +3,9 @@
 //! On the converted assets (OPENKUMITE_ASSETS, default the repository's assets/) and a GPU; skipped without either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
+mod common;
+
+use common::replays;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,7 +16,7 @@ fn assets() -> Option<PathBuf> {
 
 /// The game run headless (`--shot`) with its own save folder; its log.
 fn run(assets: &Path, save: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).arg("--keep-saves").args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
@@ -27,15 +30,13 @@ fn an_ai_match_replays_as_recorded(mode: &[&str], frames: &str, seats: &str, nam
     let mut args = mode.to_vec();
     args.extend(["--round-time", "20", "--shot", &shot, "--frames", frames]);
     let log = run(&assets, &save, &args);
-    let Some(path) = std::fs::read_dir(save.join("replays")).ok().into_iter().flatten().flatten().map(|e| e.path()).next() else {
+    let Some((id, file)) = replays(&save).pop() else {
         // (no GPU here: nothing ran)
         assert!(!log.contains("replay"), "a match was played but no replay saved:\n{log}");
         eprintln!("skipping: no match ran (a GPU?):\n{log}");
         return;
     };
-    let file = std::fs::read_to_string(&path).unwrap();
     assert!(file.contains(seats), "{name}: the replay keeps the AI's seats ({seats}):\n{file}");
-    let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let log = run(&assets, &save, &["--replay", &id, "--shot", &shot, "--frames", frames]);
     assert!(log.contains("replay at step"), "{name}: the replay played:\n{log}");
     assert!(!log.contains("the replay's run-through ended in another state than recorded"), "{name}: the replay ends as recorded:\n{log}");
@@ -140,7 +141,7 @@ fn a_co_op_boss_fight_with_a_throw_cut_short_ends() {
         return;
     }
     let id = log.lines().find_map(|l| l.split_once("replay ").and_then(|(_, r)| r.split_once(" saved: ")).map(|(id, _)| id.to_string())).expect("the stage ended and its replay was saved");
-    let file = std::fs::read_to_string(save.join("replays").join(format!("{id}.okreplay"))).unwrap();
+    let (_, file) = replays(&save).into_iter().find(|r| r.0 == id).unwrap();
     assert!(file.contains(r#""result":"STAGE CLEAR""#), "the stage is cleared");
     let log = run(&assets, &save, &["--replay", &id, "--shot", &shot, "--frames", "10300"]);
     assert!(log.contains("the state as recorded: Some(true)"), "its replay plays to the state recorded:\n{log}");

@@ -11,71 +11,8 @@
 //! (`ConsolePass::set_instance_lit_clip`: pipelines of their own, so every other draw keeps its shaders bit for bit).
 
 use super::{ConsolePass, GpuModel, Instance};
+pub use kumite_assets::console::output::gpu::{CloudImage, LitBlend, LitDraw, LitImage, LitMesh, LitVertex};
 use wgpu::util::DeviceExt;
-
-/// A vertex: position (the model's space), texture and lightmap coordinates, colour (gamma, 1 = as the texture), the
-/// texture's scroll per second.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct LitVertex {
-    pub pos: [f32; 3],
-    pub uv: [f32; 2],
-    pub lm: [f32; 2],
-    pub color: [f32; 4],
-    pub scroll: [f32; 2],
-}
-
-/// How a surface goes over what is behind it (`LitDraw::blend`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LitBlend {
-    Opaque,
-    /// alpha under ½ not drawn
-    Mask,
-    /// alpha blended, no depth write
-    Alpha,
-    /// added, no depth write
-    Add,
-}
-
-/// A run of triangles: indices `first..first + count`, the base and glow textures (indices into `LitMesh::images`;
-/// None: grey / none), lit by the lightmap or not.
-#[derive(Clone, Copy, Debug)]
-pub struct LitDraw {
-    pub first: u32,
-    pub count: u32,
-    pub base: Option<usize>,
-    pub glow: Option<usize>,
-    pub lightmap: bool,
-    pub blend: LitBlend,
-    pub cull: bool,
-}
-
-/// An RGBA8 image.
-#[derive(Clone, Copy)]
-pub struct LitImage<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: &'a [u8],
-}
-
-/// What `upload_lit` takes.
-pub struct LitMesh<'a> {
-    pub vertices: &'a [LitVertex],
-    pub indices: &'a [u32],
-    /// drawn in this order within each pass (opaque and masked first, then the blended)
-    pub draws: &'a [LitDraw],
-    pub images: &'a [Option<LitImage<'a>>],
-    pub lightmap: Option<LitImage<'a>>,
-}
-
-/// One cloud layer of a sky (`ConsolePass::upload_clouds`): its image, its coordinates st · `scale` + t · `scroll`
-/// (`formats::q3_map::CloudLayer`), added or replacing what is under it.
-pub struct CloudImage<'a> {
-    pub image: LitImage<'a>,
-    pub scale: [f32; 2],
-    pub scroll: [f32; 2],
-    pub add: bool,
-}
 
 /// The GPU side of a `LitMesh`, a sky box or a cloud sky (`GpuModel::lit`); the clouds' first layer added or not.
 pub(super) enum LitParts {

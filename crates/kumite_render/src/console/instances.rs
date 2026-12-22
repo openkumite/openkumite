@@ -7,6 +7,7 @@
 
 use super::{ConsolePass, Instance, MAX_JOINTS};
 use glam::Mat4;
+use kumite_assets::console::output::gpu::Lighting;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -25,15 +26,6 @@ struct InstUniform {
     /// hidden-joint bit masks per vertex group (0 = main mesh, 1 = open hands); z: the floor's CLUT row mode
     hide: [u32; 4],
     joints: [[[f32; 4]; 4]; MAX_JOINTS],
-}
-
-/// A lit model's light set (`fighter_lighting::Lights` in glTF space, 1.0 = 0x1000): the GTE's light matrix (rows: the
-/// directions of lights 1..3), colour matrix (rows R, G, B; columns lights 1..3) and back colour.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Lighting {
-    pub dir: [[f32; 3]; 3],
-    pub colour: [[f32; 3]; 3],
-    pub back: [f32; 3],
 }
 
 impl ConsolePass {

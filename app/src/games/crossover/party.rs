@@ -31,7 +31,7 @@ pub(super) fn camera(cam: &mut Camera, party: &Party, g: &Match, aspect: f32) {
     cam.cutaway_all = true;
 }
 pub(super) fn hud(ctx: &egui::Context, g: &Match, party: &Party, names: &[String; 2], guests: &[(Body, String)], paused: bool) {
-    let screen = crate::hud::play_area(ctx);
+    let screen = tekken_pak::hud::play_area(ctx);
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("party-bars")));
     let s = (screen.width() / 640.).min(screen.height() / 360.);
     let center = screen.center().x;

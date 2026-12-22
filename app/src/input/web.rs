@@ -5,7 +5,7 @@
 
 use super::LOCAL_PORTS as PORTS;
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
-use crate::menu::Key;
+use kumite_settings::Key;
 use kumite_sim::input::Pad;
 use wasm_bindgen::JsCast;
 
@@ -97,14 +97,21 @@ fn touch_pad() -> Option<Vec<PadButton>> {
     Some(STANDARD.iter().enumerate().filter(|(i, _)| a.get(*i as u32).as_bool() == Some(true)).map(|(_, b)| *b).collect())
 }
 
-/// The page's on-screen pad shows TARGET (more than two on the stage): `window.__oktarget`.
-pub fn show_target(on: bool) {
-    if let Some(w) = web_sys::window() {
-        let _ = js_sys::Reflect::set(&w, &"__oktarget".into(), &on.into());
-    }
-}
-
 impl Gamepads {
+    /// The page's on-screen pad has these: `window.__okbuttons`, each a place, a label and the standard layout's buttons.
+    pub fn touch_buttons(&mut self, buttons: Vec<kumite_sdk::TouchButton>) {
+        let list: Vec<_> = buttons
+            .iter()
+            .map(|b| {
+                let held: Vec<usize> = STANDARD.iter().enumerate().filter(|(_, s)| b.buttons >> **s as u32 & 1 != 0).map(|(i, _)| i).collect();
+                serde_json::json!({ "place": format!("{:?}", b.place), "label": b.label, "b": held })
+            })
+            .collect();
+        if let (Some(w), Ok(list)) = (web_sys::window(), js_sys::JSON::parse(&serde_json::Value::from(list).to_string())) {
+            let _ = js_sys::Reflect::set(&w, &"__okbuttons".into(), &list);
+        }
+    }
+
     pub fn new() -> Self {
         Self { hats: Default::default(), order: Vec::new(), last: Default::default(), tapped: [Pad::default(); PORTS], steps: [Step::default(); PORTS], rumble: [(0, 0.0, None); PORTS] }
     }

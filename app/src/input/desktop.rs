@@ -4,8 +4,8 @@
 
 use super::LOCAL_PORTS as PORTS;
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
-use crate::menu::Key;
 use gilrs::{Axis, Button, EventType};
+use kumite_settings::Key;
 use kumite_sim::input::Pad;
 
 pub struct Gamepads {

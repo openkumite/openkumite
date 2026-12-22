@@ -7,9 +7,10 @@ pub(crate) mod crossover;
 pub(crate) mod mobile;
 mod native;
 pub(crate) mod pak;
+mod pak_console;
 mod pak_gpu;
 mod pak_scene;
-pub(crate) mod tekken;
+mod pak_services;
 mod versus;
 
 use anyhow::Result;
@@ -48,13 +49,12 @@ pub(crate) struct ReturnToData {
 }
 
 pub(crate) enum Session {
-    Tekken(Box<crate::App>),
     BloodyRoar(Box<bloody_roar::Play>),
     Pak(Box<pak::Play>),
 }
 
 // Keep each game's large temporary values out of the other games' startup
-// stacks. Tekken's first render also needs room for the shader compiler.
+// stacks.
 #[inline(never)]
 fn start_native<G>(launcher: Option<Launcher<'_>>, create: impl FnOnce() -> Result<native::Host<G>>) -> Result<Box<native::Host<G>>>
 where
@@ -72,16 +72,6 @@ impl Session {
     /// Cold start and Play use the same selection. A completed batch command returns None.
     pub fn start(game: Game, root: PathBuf, args: &[String], launcher: Option<Launcher<'_>>) -> Result<Option<Self>> {
         let session = match game.family() {
-            Family::Tekken => {
-                let Some(mut app) = crate::new_tekken(game, root, args.to_vec())? else { return Ok(None) };
-                if let Some(mut l) = launcher {
-                    let (w, r) = l.surface()?;
-                    w.set_title("OpenKumite");
-                    app.start(l.event_loop, w, r);
-                    app.take_window();
-                }
-                Self::Tekken(app)
-            }
             Family::BloodyRoar => {
                 let mut play = Box::new(bloody_roar::Play::new(game, root, args.to_vec()));
                 if let Some(mut l) = launcher {
@@ -92,7 +82,7 @@ impl Session {
                 }
                 Self::BloodyRoar(play)
             }
-            Family::DeadOrAlive | Family::Tobal | Family::Soulcalibur | Family::VirtuaFighter => Self::open(pak::File::installed(game, root)?, args, launcher)?,
+            Family::Tekken | Family::DeadOrAlive | Family::Tobal | Family::Soulcalibur | Family::VirtuaFighter => Self::open(pak::File::installed(game, root)?, args, launcher)?,
         };
         Ok(Some(session))
     }
@@ -104,13 +94,6 @@ impl Session {
 
     pub fn return_to_data(&mut self) -> Option<ReturnToData> {
         match self {
-            Self::Tekken(app) if app.game_data => Some(ReturnToData {
-                window: app.window.take(),
-                renderer: app.renderer.take(),
-                message: app.data_message.take(),
-                #[cfg(target_os = "android")]
-                suspended: app.suspended,
-            }),
             Self::BloodyRoar(app) if app.game_data => Some(ReturnToData {
                 window: app.window.take(),
                 renderer: app.take_renderer(),
@@ -129,7 +112,7 @@ impl Session {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn result(&mut self) -> Result<()> {
         match self {
             Self::Pak(app) => app.result(),
@@ -139,7 +122,6 @@ impl Session {
 
     fn handler(&mut self) -> &mut dyn ApplicationHandler {
         match self {
-            Self::Tekken(app) => app.as_mut(),
             Self::BloodyRoar(app) => app.as_mut(),
             Self::Pak(app) => app.as_mut(),
         }
@@ -165,19 +147,5 @@ impl ApplicationHandler for Session {
 
     fn exiting(&mut self, el: &ActiveEventLoop) {
         self.handler().exiting(el);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_tekken_entries_finish_batch_commands_without_opening_a_window() -> Result<()> {
-        let args = ["openkumite".into(), "--help".into()];
-        for game in [Game::T3, Game::Ttt, Game::T4] {
-            assert!(Session::start(game, PathBuf::new(), &args, None)?.is_none());
-        }
-        Ok(())
     }
 }

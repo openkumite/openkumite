@@ -14,14 +14,18 @@ pub mod tag;
 
 // Keep life bars clear of the virtual pad's Start and Select controls.
 // In a browser the pad can first appear mid-fight, after the first tap.
-pub(crate) fn touch_controls() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    return web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &"__oktouch".into()).unwrap_or(false));
-    #[cfg(not(target_arch = "wasm32"))]
-    cfg!(target_os = "android")
+pub fn touch_controls() -> bool {
+    #[cfg(feature = "native")]
+    return TOUCH.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "native"))]
+    kumite_sdk::preferences().touch
 }
 
-pub(crate) fn play_area(ctx: &egui::Context) -> egui::Rect {
+/// Whether the player plays by touch, told by the program this is linked into.
+#[cfg(feature = "native")]
+pub static TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn play_area(ctx: &egui::Context) -> egui::Rect {
     let mut rect = ctx.content_rect();
     if touch_controls() {
         rect.min.y += 28_f32.min(rect.height() * 0.08);
@@ -523,7 +527,7 @@ impl Hud {
         }
         // VF4 stages can place foreground geometry in front of the camera.
         if !game.vf4_walls && game.doa2_cage.is_none() {
-            crate::debug::mark_under(&painter);
+            kumite_sdk::egui::behind(&painter);
         }
         if paused {
             return;
@@ -853,7 +857,7 @@ impl Hud {
         }
         under(&painter, &scene);
         // everything above is drawn behind the fighters (the game's 2D list B); the round texts are in front
-        crate::debug::mark_under(&painter);
+        kumite_sdk::egui::behind(&painter);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hud_front"))).with_clip_rect(v.rect);
         if info.demo {
             d.demo.draw(&painter, &v, art);

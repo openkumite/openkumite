@@ -56,6 +56,15 @@ pub enum Match {
     Bowl(Box<tekken::bowl::BowlScene>, usize),
 }
 
+/// A run-through of a replay's match under way.
+#[derive(Default)]
+pub struct Preparing {
+    /// The round it is in.
+    pub round: u32,
+    /// Where the match was when it began.
+    pub back: Option<Snapshot>,
+}
+
 pub struct View {
     pub id: String,
     pub file: ReplayFile,
@@ -65,6 +74,8 @@ pub struct View {
     pub snapshots: Vec<(usize, Snapshot)>,
     /// The step each round's call began at, and its number.
     pub rounds: Vec<(usize, u32)>,
+    /// The run-through, still to do or under way.
+    pub preparing: Option<Preparing>,
     /// The run-through ended in the recorded state.
     pub verified: bool,
     pub hud: bool,
@@ -89,6 +100,7 @@ impl View {
             total,
             snapshots: Vec::new(),
             rounds: Vec::new(),
+            preparing: None,
             verified: false,
             hud: true,
             inputs: false,
@@ -108,6 +120,13 @@ impl View {
     /// The bar at the bottom: what plays, the controls, the timeline; each player's inputs at the sides.
     /// `at`: the steps played; `inputs`: each player's name and input history.
     pub fn ui(&mut self, ctx: &egui::Context, at: usize, inputs: &[(String, &kumite_sim::input::InputState)], paused: bool, speed: f32, free_cam: bool) {
+        if self.preparing.is_some() {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("replay_preparing")));
+            painter.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
+            let text = format!("Preparing the replay… {}%", 100 * self.snapshots.last().map_or(0, |s| s.0) / self.total.max(1));
+            painter.text(ctx.content_rect().center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(20.), Color32::WHITE);
+            return;
+        }
         if !self.bar {
             return;
         }
@@ -205,7 +224,7 @@ impl View {
                     if toggle(ui, self.file.kept, "★ Keep", "Keep this replay: it is never deleted to make room (K)") {
                         req.push(Request::Keep(!self.file.kept));
                     }
-                    if cfg!(not(any(target_arch = "wasm32", target_os = "android"))) && ui.button("Video…").on_hover_text("Make it an MP4 video (V)").clicked() {
+                    if kumite_sdk::preferences().films && ui.button("Video…").on_hover_text("Make it an MP4 video (V)").clicked() {
                         req.push(Request::Video);
                     }
                     if ui.button("Exit").on_hover_text("Back to the replays (Esc)").clicked() {
@@ -338,7 +357,7 @@ impl Browser {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Replays").size(24.0).strong().color(Color32::WHITE));
-                    ui.label(RichText::new(format!("every match is recorded · the newest {} are kept, and any you keep", replay::KEEP)).small().color(Color32::GRAY));
+                    ui.label(RichText::new(format!("every match is recorded · the newest {} are kept, and any you keep", replay::keep())).small().color(Color32::GRAY));
                 });
                 ui.add_space(8.0);
                 if self.entries.is_empty() {
@@ -400,7 +419,7 @@ impl Browser {
                         action = Some(BrowserAction::Import);
                     }
                     let playable = self.entries.get(self.cursor).is_some_and(|e| self.playable(e));
-                    if cfg!(not(any(target_arch = "wasm32", target_os = "android"))) && ui.add_enabled(playable, egui::Button::new("Video…")).on_hover_text("Make it an MP4 video").clicked() {
+                    if kumite_sdk::preferences().films && ui.add_enabled(playable, egui::Button::new("Video…")).on_hover_text("Make it an MP4 video").clicked() {
                         action = self.entries.get(self.cursor).map(|e| BrowserAction::Video(Box::new(e.clone())));
                     }
                     if ui.add_enabled(has, egui::Button::new("Delete")).on_hover_text("Button 2, twice").clicked() {

@@ -33,6 +33,72 @@ pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
     let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
     pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
+/// The names of what a pak saved.
+pub(crate) fn pak_saves(id: &str) -> Vec<String> {
+    let Some(start) = pak_file(id, "x").map(|f| f[..f.len() - 1].to_owned()) else { return Vec::new() };
+    let mut all: Vec<String> = files().into_iter().filter_map(|f| f.strip_prefix(&start).map(str::to_owned)).collect();
+    if TEKKEN.contains(&id) {
+        all.extend(replays::ids().iter().map(|r| format!("{REPLAY}{}", r.replace('-', "_"))));
+    }
+    all.retain(|n| pak_file(id, n).is_some());
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
+    let Some(file) = pak_file(id, name).filter(|_| !read_only()) else { return false };
+    remove(&file);
+    remove(&format!("{file}.bak"));
+    if let Some(r) = old_replay(id, name) {
+        replays::remove(&r);
+    }
+    true
+}
+/// The Tekken games shared their replays, in files of their own; a pak's name for one has `_` for its `-`.
+const TEKKEN: [&str; 3] = ["t3", "ttt", "t4"];
+const REPLAY: &str = "replay_";
+fn old_replay(id: &str, name: &str) -> Option<String> {
+    let r = name.strip_prefix(REPLAY).filter(|_| TEKKEN.contains(&id))?;
+    replays::ids().into_iter().find(|i| i.replace('-', "_") == r)
+}
+/// The Tekken games' replays from before the paks.
+#[cfg(not(target_arch = "wasm32"))]
+mod replays {
+    fn file(id: &str) -> std::path::PathBuf {
+        super::save_dir().join("replays").join(format!("{id}.okreplay"))
+    }
+
+    pub fn ids() -> Vec<String> {
+        let paths = std::fs::read_dir(super::save_dir().join("replays")).into_iter().flatten().flatten().map(|e| e.path());
+        paths.filter(|p| p.extension().is_some_and(|x| x == "okreplay")).filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned())).collect()
+    }
+
+    pub fn text(id: &str) -> Option<String> {
+        std::fs::read_to_string(file(id)).ok()
+    }
+
+    pub fn remove(id: &str) {
+        let _ = std::fs::remove_file(file(id));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod replays {
+    const PREFIX: &str = "openkumite_replay:";
+
+    pub fn ids() -> Vec<String> {
+        super::files().iter().filter_map(|k| k.strip_prefix(PREFIX).map(str::to_owned)).collect()
+    }
+
+    pub fn text(id: &str) -> Option<String> {
+        super::read(&format!("{PREFIX}{id}"))
+    }
+
+    pub fn remove(id: &str) {
+        super::remove(&format!("{PREFIX}{id}"));
+    }
+}
+
 /// What a game saved while the engine still played it itself, in the files it had then.
 fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
     match (id, name) {
@@ -41,6 +107,10 @@ fn before_paks(id: &str, name: &str) -> Option<Vec<u8>> {
         ("tobal2", "progress") => serde_json::to_vec(&load_named(TOBAL2)?.tobal2?).ok(),
         ("tobal2", _) => read(&format!("openkumite_tobal2_{}.json", name.strip_prefix("party_")?)).map(String::into_bytes),
         ("vf4", "records") => serde_json::to_vec(&load_named(VF4)?).ok(),
+        ("t3", "records") => serde_json::to_vec(&load_named(FILE)?).ok(),
+        ("ttt", "records") => serde_json::to_vec(&load_named(TTT)?).ok(),
+        ("t4", "records") => serde_json::to_vec(&load_named(T4)?).ok(),
+        ("t3" | "ttt" | "t4", _) => replays::text(&old_replay(id, name)?).map(String::into_bytes),
         _ => None,
     }
 }
@@ -52,6 +122,8 @@ pub(crate) fn sc2_weapon_master() -> kumite_game::soulcalibur2::master::Progress
 const SC2: &str = "openkumite_save_sc2.json";
 const TOBAL2: &str = "openkumite_save_tobal2.json";
 const VF4: &str = "openkumite_save_vf4.json";
+const TTT: &str = "openkumite_save_ttt.json";
+const T4: &str = "openkumite_save_t4.json";
 pub const FILE: &str = "openkumite_save.json";
 /// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
 /// Tournament, "t4" for Tekken 4, "vf4" for Virtua Fighter 4; absent, Tekken 3.
@@ -80,8 +152,8 @@ pub fn main_game() -> Option<String> {
 /// The save's file: the main game's own (Tekken 3's [`FILE`]).
 pub fn file() -> &'static str {
     match main_game().as_deref() {
-        Some("ttt") => "openkumite_save_ttt.json",
-        Some("t4") => "openkumite_save_t4.json",
+        Some("ttt") => TTT,
+        Some("t4") => T4,
         Some("vf4") => VF4,
         Some("tobal2") => TOBAL2,
         Some("doa2") => "openkumite_save_doa2.json",
@@ -91,8 +163,9 @@ pub fn file() -> &'static str {
 
 impl Records {
     pub(crate) fn cross_tekken_unlocks() -> (u32, u32) {
-        let stage = load_named("openkumite_save_ttt.json").map_or(0, |s| s.ttt.stage);
-        let earned = load_named("openkumite_save_t4.json").and_then(|s| s.t4).map_or(0, |p| p.earned);
+        let saved = |id| pak_saved(id, "records").and_then(|b| serde_json::from_slice::<Records>(&b).ok());
+        let stage = saved("ttt").map_or(0, |s| s.ttt.stage);
+        let earned = saved("t4").and_then(|s| s.t4).map_or(0, |p| p.earned);
         (stage, earned)
     }
 }
@@ -100,15 +173,6 @@ impl Records {
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
 #[cfg(test)]
 pub static GAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// A new entry waiting for its name (the records screen's name entry).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewRecord {
-    /// Time Attack: the character id's row.
-    TimeAttack(usize),
-    /// Survival: the row 0..9.
-    Survival(usize),
-}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -165,10 +229,10 @@ pub struct Records {
     pub name_unlock: bool,
     /// Tekken Tag: its unlock stage, play points, endings seen and options.
     #[serde(default)]
-    pub ttt: crate::ttt::Progress,
+    pub ttt: tekken_pak::ttt::Progress,
     /// Tekken 4: its difficulty and unlocks (None: a fresh save, the first boot's SET GAME DIFFICULTY to come).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t4: Option<crate::t4front::Progress>,
+    pub t4: Option<tekken_pak::t4front::Progress>,
     /// Evolution's per-player, per-character VS personal records.
     #[serde(default)]
     pub vf4: vf4::versus::Records,
@@ -177,42 +241,23 @@ pub struct Records {
     pub vf4_command: std::collections::BTreeMap<String, vf4::command::Record>,
     #[serde(default)]
     pub vf4_actions: Vec<vf4::training_files::ActionFile>,
-    #[serde(skip)]
-    pub new: Vec<NewRecord>,
 }
 
 impl Records {
-    /// The rows of the per-character tables (the time-attack records by character id, the usage counters): the
-    /// time-attack table's (its defaults, screens.json `modes.records.time_attack`, hold a row per character).
-    pub fn characters(&self) -> usize {
-        self.time_attack.len().max(1)
-    }
-
-    /// The saved records, or the game's defaults.
-    pub fn load(ta: &[(u32, String)], survival: &[(usize, u32, String)]) -> Self {
-        load_text().unwrap_or_else(|| Records { difficulty: 1, ..Default::default() }).completed(ta, survival)
-    }
-
-    /// The tables' rows past the saved ones from the defaults; the controls whole; every value in range.
-    fn completed(mut self, ta: &[(u32, String)], survival: &[(usize, u32, String)]) -> Self {
-        if let Some(rest) = ta.get(self.time_attack.len()..) {
-            self.time_attack.extend_from_slice(rest);
-        }
-        if let Some(rest) = survival.get(self.survival.len()..) {
-            self.survival.extend_from_slice(rest);
-            self.survival.sort_by_key(|e| std::cmp::Reverse(e.1)); // (most wins first; a stable sort keeps ties' order)
-        }
-        self.controls = std::mem::take(&mut self.controls).complete();
-        self.sanitize();
-        self
+    /// The saved records, or a new player's.
+    pub fn load() -> Self {
+        let mut r = load_text().unwrap_or_else(|| Records { difficulty: 1, ..Default::default() });
+        r.controls = std::mem::take(&mut r.controls).complete();
+        r.sanitize();
+        r
     }
 
     /// Every value in range: the save is the player's file (or the browser's storage), edited or broken any way;
     /// what reads it must not meet a number it cannot use (on the web a panic cannot be caught).
     fn sanitize(&mut self) {
         let name = |n: &mut String, max: usize| *n = n.chars().filter(|c| !c.is_control()).take(max).collect();
-        self.difficulty = self.difficulty.min(crate::menu::DIFFICULTIES.len() - 1);
-        self.rules = self.rules.map(|[c, t]| [c.min(crate::menu::FIGHT_COUNTS.len() - 1), t.min(crate::menu::ROUND_TIMES.len() - 1)]);
+        self.difficulty = self.difficulty.min(tekken_pak::menu::DIFFICULTIES.len() - 1);
+        self.rules = self.rules.map(|[c, t]| [c.min(tekken_pak::menu::FIGHT_COUNTS.len() - 1), t.min(tekken_pak::menu::ROUND_TIMES.len() - 1)]);
         self.page %= 3;
         self.time_attack.truncate(MAX_ROWS);
         self.survival.truncate(MAX_ROWS);
@@ -226,73 +271,14 @@ impl Records {
             name(n, MAX_NAME);
         }
         self.usage.truncate(MAX_ROWS);
-        name(&mut self.online_name, crate::room::MAX_NAME);
+        name(&mut self.online_name, tekken_pak::room::MAX_NAME);
         self.graphics = std::mem::take(&mut self.graphics).sane();
-    }
-
-    /// (every fighter by its id: the imported ones, past Tekken 3's table, too)
-    fn count(&mut self, id: usize, k: usize) {
-        if id >= MAX_ROWS {
-            return;
-        }
-        let n = self.characters().max(id + 1);
-        if self.usage.len() < n {
-            self.usage.resize(n, [0; 4]);
-        }
-        let c = &mut self.usage[id][k];
-        *c = c.saturating_add(1);
-    }
-
-    /// A one-player session ended with this character (0x800513B4).
-    pub fn played(&mut self, id: usize) {
-        self.count(id, 0);
-    }
-
-    /// A two-player match: the winner's and the loser's characters (0x80051458), or a draw (0x80051550).
-    pub fn two_player(&mut self, ids: [usize; 2], winner: Option<usize>) {
-        match winner {
-            Some(w) => {
-                self.count(ids[w], 1);
-                self.count(ids[1 - w], 2);
-            }
-            None => {
-                self.count(ids[0], 3);
-                self.count(ids[1], 3);
-            }
-        }
     }
 
     pub fn save(&self) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
             write(file(), &t);
         }
-    }
-
-    /// A Time Attack total for character `id`: a new best when below the record (0x800B46B8), with a blank name.
-    pub fn time_attack(&mut self, id: usize, frames: u32) -> bool {
-        match self.time_attack.get_mut(id) {
-            Some(r) if frames < r.0 => {
-                *r = (frames, "   ".into());
-                self.new.push(NewRecord::TimeAttack(id));
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The rank `wins` would take (0x800B467C): the first entry with fewer wins, 1-based; 0 = none.
-    pub fn survival_rank(&self, wins: u32) -> u32 {
-        self.survival.iter().position(|e| e.1 < wins).map_or(0, |i| i as u32 + 1)
-    }
-
-    /// A Survival run's wins: into the top ten when above an entry (0x800B47CC), with a blank name.
-    pub fn survival(&mut self, id: usize, wins: u32) -> bool {
-        let Some(i) = self.survival.iter().position(|e| e.1 < wins) else { return false };
-        self.survival.insert(i, (id, wins, "   ".into()));
-        self.survival.truncate(10);
-        self.new.push(NewRecord::Survival(i));
-        self.page = 1;
-        true
     }
 }
 
@@ -415,6 +401,19 @@ fn read(name: &str) -> Option<String> {
     std::fs::read_to_string(at(name)).ok()
 }
 
+/// The names in the save's folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn files() -> Vec<String> {
+    std::fs::read_dir(save_dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove(name: &str) {
+    if let Err(e) = std::fs::remove_file(at(name)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+        failed(format!("{name} could not be removed: {e}"));
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn present(name: &str) -> bool {
     at(name).exists()
@@ -523,6 +522,18 @@ fn read(name: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn files() -> Vec<String> {
+    storage().map(|s| (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).collect()).unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn remove(name: &str) {
+    if let Some(s) = storage() {
+        let _ = s.remove_item(name);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn present(name: &str) -> bool {
     read(name).is_some()
 }
@@ -601,9 +612,32 @@ mod tests {
         let records: serde_json::Value = serde_json::from_slice(&pak_saved("sc2", "records").unwrap()).unwrap();
         assert!(records["time_attack"][0][0] == 616 && records["survival"][0][1] == 4);
         assert_eq!(sc2_weapon_master().gold, 77);
+        write(TTT, r#"{"difficulty":2,"ttt":{"stage":3}}"#);
+        assert_eq!(Records::cross_tekken_unlocks().0, 3);
+        assert!(pak_save("ttt", "records", br#"{"difficulty":2,"ttt":{"stage":5}}"#));
+        assert_eq!(Records::cross_tekken_unlocks().0, 5);
         // its own save comes first from then on
         assert!(pak_save("tobal2", "party_local_3", b"[2]"));
         assert_eq!(pak_saved("tobal2", "party_local_3").unwrap(), b"[2]");
+    }
+
+    #[test]
+    fn a_pak_lists_reads_and_removes_the_engines_replays() {
+        let folder = save_dir().join("replays");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["5", "5-1"] {
+            std::fs::write(folder.join(format!("{name}.okreplay")), name).unwrap();
+        }
+        let replays = |id| pak_saves(id).into_iter().filter(|n| n.starts_with(REPLAY)).collect::<Vec<_>>();
+        assert_eq!(replays("t3"), ["replay_5", "replay_5_1"]);
+        assert!(replays("vf4").is_empty() && pak_saved("vf4", "replay_5").is_none());
+        assert_eq!(pak_saved("ttt", "replay_5_1").unwrap(), b"5-1");
+        // one the pak wrote again is listed once, and gone when removed
+        assert!(pak_save("t3", "replay_5", b"{}"));
+        assert_eq!((replays("t3").len(), pak_saved("t3", "replay_5").unwrap()), (2, b"{}".to_vec()));
+        assert!(pak_save_remove("t3", "replay_5"));
+        assert_eq!((replays("t3"), replays::ids()), (vec!["replay_5_1".to_owned()], vec!["5-1".to_owned()]));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -649,7 +683,7 @@ mod tests {
         r.sanitize();
         assert_eq!((r.page, r.difficulty, r.usage.len()), (0, 2, MAX_ROWS));
         assert_eq!(r.survival[0].0, 0);
-        assert!(r.survival[0].2.len() <= MAX_NAME && r.time_attack[0].1.len() <= MAX_NAME && r.online_name.len() <= crate::room::MAX_NAME);
+        assert!(r.survival[0].2.len() <= MAX_NAME && r.time_attack[0].1.len() <= MAX_NAME && r.online_name.len() <= tekken_pak::room::MAX_NAME);
         assert!((0.25..=2.0).contains(&r.graphics.scale));
         assert!(r.graphics.resolution.iter().all(|&d| (crate::graphics::MIN_SIDE..=crate::graphics::MAX_SIDE).contains(&d)));
         let mut nan = Records::default();
@@ -672,15 +706,6 @@ mod tests {
         assert_eq!(read(&dir.join("save.json.bak")), 0, "the last save kept");
         assert!(!dir.join("save.json.tmp").exists() && !dir.join("save.json.bak.tmp").exists(), "no temporary files left");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A save from before a table grew keeps its rows; the defaults fill the rest.
-    #[test]
-    fn short_tables_keep_their_rows() {
-        let saved = Records { time_attack: vec![(5, "AAA".into())], survival: vec![(1, 1, "BBB".into())], ..Default::default() };
-        let r = saved.completed(&[(100, "X".into()), (200, "Y".into())], &[(0, 3, "C".into()), (0, 2, "D".into())]);
-        assert_eq!(r.time_attack, [(5, "AAA".to_string()), (200, "Y".to_string())]);
-        assert_eq!(r.survival, [(0, 2, "D".to_string()), (1, 1, "BBB".to_string())], "by wins");
     }
 
     /// A save there that is not text is kept aside, byte for byte, before anything is written over it.
@@ -706,17 +731,5 @@ mod tests {
         assert!(lock().is_none() && !read_only());
         let other = std::fs::OpenOptions::new().write(true).open(at(LOCK)).unwrap();
         assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-    }
-
-    #[test]
-    fn survival_top_ten() {
-        let mut r = Records { time_attack: vec![(100, "AAA".into())], survival: (0..10).map(|i| (i, 10 - i as u32, "X".into())).collect(), ..Default::default() };
-        assert_eq!(r.survival_rank(11), 1);
-        assert_eq!(r.survival_rank(1), 0);
-        assert!(r.survival(3, 5));
-        assert_eq!(r.survival[6], (3, 5, "   ".to_string()), "inserted after the entries with as many wins or more");
-        assert_eq!(r.survival.len(), 10);
-        assert!(r.time_attack(0, 99));
-        assert!(!r.time_attack(0, 99));
     }
 }

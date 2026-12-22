@@ -14,9 +14,12 @@ pub(crate) use preview::Preview;
 pub(crate) use selector::menu;
 mod overlay;
 mod party;
-use crate::*;
-use anyhow::{bail, ensure};
+use crate::debug::EguiLayer;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use crate::{video, write_png};
+use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
+use kumite_audio as audio;
 use kumite_game::crossover::party::{Party, Rules, MAX};
 use kumite_game::crossover::{
     action_pad,
@@ -25,14 +28,22 @@ use kumite_game::crossover::{
 };
 use kumite_game::crossover::{Match, Phase as CrossPhase};
 use kumite_game::virtua_fighter::vf4::fight::Buttons;
-use std::{collections::HashSet, path::PathBuf};
+use kumite_render::{Camera, Renderer, SkinVertex, SkinnedModel};
+use kumite_sim::input::Pad;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tekken_pak::{art, effect_atlas, effect_quads, hud, launch, menu::Roster, scene_lighting, scene_lights, skinned_character, stage_lights, stage_view, ttt, Scene, SceneSource};
+use vf4_pak::front as vf4front;
 use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
-    window::WindowId,
+    window::{Window, WindowId},
 };
 
 fn arg(args: &[String], n: &str) -> Option<String> {
@@ -162,7 +173,7 @@ struct Runtime {
     vf_stage: Option<vf4front::Arena>,
 
     renderer: Renderer,
-    ui: debug::EguiLayer,
+    ui: EguiLayer,
     names: [String; 2],
     stage_name: String,
     ai: [bool; MAX],
@@ -638,6 +649,7 @@ impl Runtime {
         if let Some(seat) = self.game.grappling().filter(|_| self.game.action_camera.is_some() && self.game.phase == CrossPhase::Fight) {
             self.grapple_camera_frames[seat] += 1;
         }
+        hud::TOUCH.store(crate::input::touch(), std::sync::atomic::Ordering::Relaxed);
         let r = &mut self.renderer;
         let game = &self.game;
         let mut scene = self.scene.as_mut();
@@ -1061,7 +1073,7 @@ pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
         run: None,
         window: None,
         keys: HashSet::new(),
-        controls: crate::save::Records::load(&[], &[]).controls,
+        controls: crate::save::Records::load().controls,
         pads: crate::gamepad::Gamepads::new(),
         #[cfg(target_os = "android")]
         suspended: false,
@@ -1118,7 +1130,7 @@ impl Play {
             run: Some(run),
             window: Some(window),
             keys: HashSet::new(),
-            controls: crate::save::Records::load(&[], &[]).controls,
+            controls: crate::save::Records::load().controls,
             pads: pads.take().unwrap_or_else(crate::gamepad::Gamepads::new),
             #[cfg(target_os = "android")]
             suspended: false,
@@ -1207,7 +1219,7 @@ impl ApplicationHandler for Play {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         #[cfg(target_os = "android")]
         {
-            if self.suspended || crate::games::mobile::input(&mut self.pads, self.window.as_deref(), &event) {
+            if self.suspended || crate::games::mobile::input(&mut self.pads, self.run.as_mut().map(|r| &mut r.ui), self.window.as_deref(), &event) {
                 return;
             }
             if let WindowEvent::KeyboardInput { event, .. } = &event
@@ -1350,14 +1362,14 @@ impl ApplicationHandler for Play {
             }
         }
         for (_, _, key) in self.pads.poll(&self.controls) {
-            if key == Some(crate::menu::Key::Back) {
+            if key == Some(tekken_pak::menu::Key::Back) {
                 if self.embedded {
                     self.back = true;
                 } else {
                     el.exit();
                 }
             }
-            if key == Some(crate::menu::Key::Start)
+            if key == Some(tekken_pak::menu::Key::Start)
                 && let Some(r) = self.run.as_mut()
                 && !r.request_skip()
                 && r.net.is_none()

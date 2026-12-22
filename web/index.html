@@ -365,11 +365,9 @@
       pairs[1].label = 'G+K'; pairs[1].b = [B.r2];
       pairs.push({ label: 'G+P+K', b: [B.l2], dx: 1.15, dy: -1.15 });
     }
-    // Tekken Tag Tournament the main game (the page reloads into it): its TAG, R1 (controls.rs), in the free corner
-    try { if (localStorage.getItem('openkumite_game') === 'ttt') pairs.push({ label: 'TAG', b: [B.r1], dx: 1.15, dy: -1.15 }); } catch {}
-    // TARGET, R3 (controls.rs), in the last corner: shown while the game has more than two on the stage (window.__oktarget)
-    const target = { label: 'TARGET', b: [B.r3], dx: -1.15, dy: 1.15, off: true };
-    pairs.push(target);
+    // the two corners between the pairs are the game's (window.__okbuttons, below)
+    if (!vf4) pairs.push({ label: '', b: [], dx: 1.15, dy: -1.15, off: true });
+    pairs.push({ label: '', b: [], dx: -1.15, dy: 1.15, off: true });
     const els = [];
     const make = (spec, cls) => {
       const e = document.createElement('div');
@@ -379,9 +377,23 @@
     };
     faces.forEach((f) => make(f, ''));
     pairs.forEach((p) => make(p, 'small'));
-    const targetEl = els[els.length - 1].e;
-    targetEl.style.fontSize = '10px';
-    setInterval(() => { targetEl.style.display = window.__oktarget ? '' : 'none'; target.off = !window.__oktarget; }, 250);
+    // what the game says its buttons are (input/web.rs): the places it does not name are as the page has them
+    const places = ['Top', 'Left', 'Right', 'Bottom', 'TopLeft', 'BottomRight', 'TopRight', 'BottomLeft'];
+    const plain = els.map(({ spec }) => ({ label: spec.label, b: spec.b, off: !!spec.off }));
+    let named = null;
+    const name = () => {
+      if (window.__okbuttons === named) return;
+      named = window.__okbuttons;
+      els.forEach(({ e, spec }, i) => {
+        const g = named?.find((n) => n.place === places[i]);
+        Object.assign(spec, plain[i], g && { label: g.label || plain[i].label, b: g.b, off: false });
+        e.textContent = spec.label;
+        e.style.display = spec.off ? 'none' : '';
+        e.style.fontSize = spec.label.length > 4 ? '10px' : '';
+      });
+    };
+    for (const { e, spec } of els) e.style.display = spec.off ? 'none' : '';
+    setInterval(name, 250);
     const sys = [['SELECT', B.select], ['START', B.start]].map(([label, b], k) => {
       const e = document.createElement('div');
       // SELECT top left, START top right: in the margins beside the picture, clear of the HUD's timer
@@ -412,6 +424,8 @@
     };
     vv?.addEventListener('resize', fitPad); vv?.addEventListener('scroll', fitPad);
     addEventListener('resize', fitPad); fitPad();
+    // (hidden by the Game data screen it has no size: laid out again when it shows)
+    new ResizeObserver(layout).observe(right);
     // the browser's own bars away: full screen on the first touch where the page may ask (Android); on an iPhone,
     // which has none for a page, the way that has (the home screen icon)
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;

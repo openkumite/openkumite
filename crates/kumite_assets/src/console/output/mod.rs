@@ -7,6 +7,7 @@
 pub mod backdrop;
 pub mod br3_sound;
 pub mod font;
+pub mod gpu;
 pub mod gte;
 pub mod layout;
 pub mod prim;

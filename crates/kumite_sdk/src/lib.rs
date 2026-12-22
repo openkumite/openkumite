@@ -7,9 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "console")]
+pub mod console;
 #[cfg(feature = "egui")]
 pub mod egui;
 pub mod gpu;
+pub mod net;
 pub mod scene;
 #[cfg(feature = "ui")]
 pub mod ui;
@@ -182,6 +185,8 @@ pub struct Preferences {
     pub server: String,
     /// The controls are drawn on the screen: leave them room.
     pub touch: bool,
+    /// [`Call::Film`] makes videos here.
+    pub films: bool,
 }
 
 /// How an online room stands.
@@ -375,6 +380,173 @@ pub enum Call<'a> {
     },
     /// Reply: how many pixels a point has, f32.
     Scale,
+    /// Reply: [`Devices`], what they did since the last time. A game that asks reads the keyboard itself: from then on
+    /// the engine makes neither menu presses nor pads of its keys.
+    Devices,
+    /// Every game's controls and graphics, and what the display can show. Reply: JSON (`kumite_settings::Settings`).
+    Settings,
+    /// The player changed them in the game: the same JSON, `display` aside.
+    SettingsWrite(&'a str),
+    /// Reply: seconds since 1970, u64. Nothing that players must compute alike may depend on it.
+    Now,
+    /// How loud the music and the effects are, both speakers alike, and what [`Call::Duck`] brings the music down to
+    /// over how many ticks.
+    Levels {
+        music: f32,
+        effects: f32,
+        mono: bool,
+        pause: (f32, u32),
+    },
+    /// Reply: the pak's id: one logic can be several games'.
+    Id,
+    /// Reply: a u64 nobody can guess, for what [`Call::Now`] may be used for.
+    Random,
+    /// Reply: the names of the game's saved files, `Vec<String>`.
+    Saves,
+    SaveRemove(&'a str),
+    /// A pad's two motors, 0 to 1, until the next one.
+    Rumble {
+        player: u8,
+        heavy: f32,
+        light: f32,
+    },
+    /// The sound off or on again. Reply: whether it is off.
+    Mute,
+    /// The player chooses where a copy of this file goes. Reply: `Result<Option<String>, String>`, where (none: they
+    /// changed their mind).
+    ShareFile {
+        name: &'a str,
+        kind: &'a str,
+        ext: &'a str,
+        #[serde(serialize_with = "block")]
+        data: &'a [u8],
+    },
+    /// The player picks files, which come as [`Event::File`].
+    ChooseFiles {
+        kind: &'a str,
+        ext: &'a str,
+    },
+    /// Make a video: the game runs once more beside this one with `args`, `frames` ticks long or until it exits. The
+    /// engine asks where it goes and shows how far it is.
+    Film {
+        name: &'a str,
+        size: [u32; 2],
+        frames: u64,
+        args: Vec<&'a str>,
+    },
+    /// Players' computers joined for the game's own messages. Reply: `Result<u64, String>`, a
+    /// number no other computer drew.
+    NetOpen(net::Meet<'a>),
+    /// To one of them ([`net::Event::Joined`]). `sure`: it arrives, and in order; else it may be lost.
+    NetSend {
+        peer: u32,
+        sure: bool,
+        #[serde(serialize_with = "block")]
+        data: &'a [u8],
+    },
+    /// Reply: `Vec<net::Event>`, in order.
+    NetTake,
+    NetClose,
+    /// The console renderer (`console`): one of its calls, encoded by itself.
+    Console(#[serde(serialize_with = "block")] &'a [u8]),
+    /// What the on-screen pad has in this game, instead of what it had: the places not named are as on a plain pad, whose
+    /// two spare corners are empty.
+    TouchPad(Vec<TouchButton>),
+    /// The game's own mix goes on: interleaved stereo, 16 bits, little-endian, at the rate of the reply. Reply:
+    /// [`Stream`]. The first one is empty.
+    Stream(#[serde(serialize_with = "block")] &'a [u8]),
+}
+
+/// A button of the on-screen pad ([`Call::TouchPad`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TouchButton {
+    pub place: TouchPlace,
+    /// Empty: the pad's own sign.
+    pub label: String,
+    /// What it holds, a bit each: `kumite_settings::controls::PadButton` in order.
+    pub buttons: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TouchPlace {
+    /// Triangle.
+    Top,
+    /// Square.
+    Left,
+    /// Circle.
+    Right,
+    /// Cross.
+    Bottom,
+    /// Square and triangle.
+    TopLeft,
+    /// Cross and circle.
+    BottomRight,
+    /// Empty on a plain pad.
+    TopRight,
+    /// Empty on a plain pad.
+    BottomLeft,
+}
+
+/// The game's own mix ([`Call::Stream`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stream {
+    /// Frames a second.
+    pub rate: u32,
+    /// How many frames to send next, once a tick.
+    pub wanted: u32,
+}
+
+/// What the keyboard, the mouse and the pads did ([`Call::Devices`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Devices {
+    /// In order.
+    pub events: Vec<Event>,
+    /// Each player's pad. None: they have none.
+    pub pads: [Option<PadState>; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadState {
+    /// [`button`]'s bits, as the player set the pad up; a press shorter than a tick included.
+    pub pad: u16,
+    /// The buttons down now, a bit each: `kumite_settings::controls::PadButton` in order.
+    pub held: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// `key`: its number in `kumite_settings::KeyCode`.
+    Key {
+        key: u32,
+        down: bool,
+        repeat: bool,
+    },
+    /// What the key pressed just before types.
+    Text(String),
+    /// A pad's button pressed: its number in `kumite_settings::controls::PadButton`.
+    Button {
+        player: u8,
+        button: u8,
+    },
+    /// The mouse or a finger, in points.
+    Pointer([f32; 2]),
+    PointerButton {
+        at: [f32; 2],
+        right: bool,
+        down: bool,
+    },
+    /// The mouse left the window, the finger the screen.
+    PointerGone,
+    /// In points: right, down.
+    Wheel([f32; 2]),
+    /// A file the player picked or dropped on the window.
+    File {
+        name: String,
+        #[serde(with = "whole")]
+        data: Vec<u8>,
+    },
+    /// The window lost the players' attention: nothing is held any more.
+    Blurred,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -577,6 +749,12 @@ pub fn music(rate: u32, loop_at: Option<u32>, gain: f32, samples: &[i16]) {
     call(&Call::Music { rate, loop_at, gain, samples: &samples });
 }
 
+/// The game's own mix goes on by these, as many as the last reply wanted (none before the first).
+pub fn stream(samples: &[f32]) -> Stream {
+    let samples: Vec<u8> = samples.iter().flat_map(|s| ((s * 32768.) as i16).to_le_bytes()).collect();
+    ask(&Call::Stream(&samples)).unwrap_or(Stream { rate: 48_000, wanted: 800 })
+}
+
 pub fn sound_file(sound: SoundFile) {
     call(&Call::SoundFile(sound));
 }
@@ -600,6 +778,77 @@ pub fn duck(on: bool) {
 /// How many pixels a point has.
 pub fn scale() -> f32 {
     ask(&Call::Scale).unwrap_or(1.)
+}
+
+/// [`Call::Devices`]
+pub fn devices() -> Devices {
+    ask(&Call::Devices).unwrap_or_default()
+}
+
+/// [`Call::Settings`]
+pub fn settings() -> String {
+    call(&Call::Settings).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+/// [`Call::SettingsWrite`]
+pub fn set_settings(json: &str) {
+    call(&Call::SettingsWrite(json));
+}
+
+/// [`Call::Now`]
+pub fn now() -> u64 {
+    ask(&Call::Now).unwrap_or(0)
+}
+
+/// [`Call::Levels`]
+pub fn levels(music: f32, effects: f32, mono: bool, pause: (f32, u32)) {
+    call(&Call::Levels { music, effects, mono, pause });
+}
+
+/// [`Call::Id`]
+pub fn id() -> String {
+    ask(&Call::Id).unwrap_or_default()
+}
+
+/// [`Call::Random`]
+pub fn random() -> u64 {
+    ask(&Call::Random).unwrap_or(1)
+}
+
+/// The names of what was saved with [`save`].
+pub fn saves() -> Vec<String> {
+    ask(&Call::Saves).unwrap_or_default()
+}
+pub fn remove_save(name: &str) {
+    call(&Call::SaveRemove(name));
+}
+
+/// [`Call::Rumble`]
+pub fn rumble(player: u8, heavy: f32, light: f32) {
+    call(&Call::Rumble { player, heavy, light });
+}
+
+/// [`Call::TouchPad`]
+pub fn touch_pad(buttons: Vec<TouchButton>) {
+    call(&Call::TouchPad(buttons));
+}
+
+/// [`Call::Mute`]
+pub fn mute() -> bool {
+    ask(&Call::Mute).unwrap_or(false)
+}
+
+/// [`Call::ShareFile`]
+pub fn share_file(name: &str, kind: &str, ext: &str, data: &[u8]) -> Result<Option<String>, String> {
+    ask(&Call::ShareFile { name, kind, ext, data }).unwrap_or_else(|| Err("not possible here".into()))
+}
+/// [`Call::ChooseFiles`]
+pub fn choose_files(kind: &str, ext: &str) {
+    call(&Call::ChooseFiles { kind, ext });
+}
+
+/// [`Call::Film`]. False: this computer makes none.
+pub fn film(name: &str, size: [u32; 2], frames: u64, args: Vec<&str>) -> bool {
+    call(&Call::Film { name, size, frames, args }).is_some()
 }
 
 pub fn args() -> Vec<String> {

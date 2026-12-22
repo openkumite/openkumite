@@ -22,7 +22,7 @@ pub const MAX_ASPECT_HUD: f32 = 16.0 / 9.0;
 pub const REACH: i32 = 1024;
 
 /// How the game's 4:3 screen fills the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fit {
     /// The game's 4:3 picture in the centred 4:3 rectangle, black bars around it (viewport + scissor).
     Classic,
@@ -129,7 +129,7 @@ pub fn mirror_tiles(out: &mut Vec<Prim>, start: usize, size: [f32; 2], n: [i32; 
 /// The renderer's ambient fill for one frame: after the quads before `at` are drawn, the window outside `rect`
 /// (pixels x, y, w, h) gets a blurred, darkened copy of what `rect` shows, scaled to cover the window. `scene`:
 /// those quads are the capped 3D view, drawn with `rect` as viewport and scissor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Split {
     pub at: usize,
     pub rect: [u32; 4],

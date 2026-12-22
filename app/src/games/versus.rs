@@ -250,7 +250,7 @@ impl PakMatch {
     }
 
     /// Another computer plays or sends it: it takes its time.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn apart(&self) -> bool {
         match &self.link {
             With::Net(n) => n.peer,

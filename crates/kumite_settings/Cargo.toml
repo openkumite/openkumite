@@ -19,9 +19,6 @@ serde.workspace = true
 serde_json.workspace = true
 winit = { workspace = true, optional = true }
 
-[dev-dependencies]
-postcard.workspace = true
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", features = ["Screen", "Window"], optional = true }

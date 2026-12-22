@@ -57,13 +57,13 @@ impl Overlay {
     }
     pub fn draw(&self, ctx: &egui::Context, g: &Match, names: &[String; 2], paused: bool) {
         if matches!(g.phase, CrossPhase::Fight | CrossPhase::Ready | CrossPhase::Ko) {
-            let area = crate::hud::play_area(ctx);
+            let area = tekken_pak::hud::play_area(ctx);
             let scale = (area.width() / 640.).min(area.height() / 360.);
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("psx_gauge")));
             for (i, fighter) in g.fighters.iter().enumerate() {
                 let Fighter::Psx(b) = fighter else { continue };
                 let sign = if i == 0 { 1. } else { -1. };
-                let y = if crate::hud::touch_controls() { area.top() + 91. * scale } else { area.bottom() - 32. * scale };
+                let y = if tekken_pak::hud::touch_controls() { area.top() + 91. * scale } else { area.bottom() - 32. * scale };
                 let edge = pos2(if i == 0 { area.left() } else { area.right() } + sign * 32. * scale, y);
                 let rect = |part: f32| Rect::from_two_pos(edge, edge + vec2(sign * 146. * part, 8.) * scale);
                 p.rect_filled(rect(1.).expand(scale), 1., Color32::from_black_alpha(210));
@@ -86,7 +86,7 @@ impl Overlay {
             Self::Standard(gauge) => gauge,
         };
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cross_hud")));
-        let area = crate::hud::play_area(ctx);
+        let area = tekken_pak::hud::play_area(ctx);
         let scale = (area.width() / 640.).min(area.height() / 360.);
         let mid = area.center().x;
         let y = area.top() + 20. * scale;

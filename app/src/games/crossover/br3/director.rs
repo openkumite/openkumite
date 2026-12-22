@@ -1,7 +1,7 @@
 //! A travelling camera for the guest on foreign stages. Measure the animated
 //! silhouette once, including claws, wings and hair beyond the body joints.
 use super::{BTreeMap, Br3Model, Fighter, Pose, Vec3};
-use crate::Camera;
+use kumite_render::Camera;
 
 const FOV: f32 = 40f32.to_radians();
 const TOP: f32 = 0.88;

@@ -5,21 +5,25 @@
 //! - one frame's pad ([`NetInput`]);
 //! - a UDP link's reliable channel ([`reliable::Reliable`]).
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "runtime")]
 pub mod direct;
 #[cfg(feature = "runtime")]
 pub mod driver;
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 pub mod group;
 #[cfg(feature = "runtime")]
 pub mod link;
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 pub mod lockstep;
 #[cfg(feature = "runtime")]
 pub mod online;
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 mod transport;
+#[cfg(all(feature = "runtime", target_os = "wasi"))]
+#[path = "pak.rs"]
+mod transport;
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
+pub mod wire;
 
 /// The maximum number of Unicode characters in a lobby name.
 pub const MAX_NAME: usize = 16;

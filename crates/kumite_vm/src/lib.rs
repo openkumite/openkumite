@@ -1,8 +1,9 @@
 //! Runs a game pak's logic. The game is not trusted: it has its own memory and reaches the engine only through
 //! [`Host::call`]. `kumite_sdk` is the other side of this.
 //!
-//! A game is built for WASI because Rust's library needs somewhere to go, but gets nothing from it: its clock stands
-//! still, its random numbers are fixed (each computer online must play the same game) and it has no files.
+//! A game is built for WASI because Rust's library needs somewhere to go, but gets nothing from it: its clock is
+//! the ticks it has played ([`clock`]), its random numbers are fixed (each computer online must play the same game) and
+//! it has no files.
 
 use anyhow::{ensure, Result};
 use kumite_sdk::{Call, API};
@@ -13,6 +14,11 @@ mod imp;
 #[cfg(target_arch = "wasm32")]
 #[path = "web.rs"]
 mod imp;
+
+/// A game's clock after so many ticks, in nanoseconds: from an hour on, as code may ask what was a while ago.
+fn clock(ticks: u64) -> u64 {
+    3_600_000_000_000 + ticks * 1_000_000_000 / 60
+}
 
 /// What the engine does for a game.
 pub trait Host: 'static {
@@ -26,6 +32,8 @@ const MAX_MEMORY: usize = 1 << 30;
 /// WASI's error numbers.
 const OK: i32 = 0;
 const UNSUPPORTED: i32 = 52;
+/// The game has no folders (another answer, and its library ends it at its first file).
+const NO_FOLDER: i32 = 8;
 
 /// The bytes at `ptr` of the game's memory.
 fn range(ptr: i32, len: usize, memory: usize) -> Option<std::ops::Range<usize>> {
@@ -67,6 +75,7 @@ impl<H: Host> Vm<H> {
     }
     /// One 60th of a second.
     pub fn tick(&mut self) -> Result<()> {
+        self.0.ticked();
         self.0.run("kumite_tick", None)
     }
     pub fn draw(&mut self, size: [f32; 2]) -> Result<()> {

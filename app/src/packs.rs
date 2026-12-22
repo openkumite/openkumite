@@ -243,6 +243,9 @@ pub fn is_cancelled(e: &anyhow::Error) -> bool {
 /// next read or write ([`CANCELLED`]): Tekken 3 goes on from its last finished step next time, a pack cut off is
 /// removed.
 pub fn run(root: &Path, job: &Job, log: &(dyn Fn(&str) + Sync), cancel: &AtomicBool) -> Result<()> {
+    // (a job whose screen closed may still run: two at once would write the same files)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(root).with_context(|| format!("cannot make {}", root.display()))?;
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
     match job {
@@ -399,6 +402,27 @@ pub fn size_of(dir: &Path) -> u64 {
 mod tests {
     use super::*;
     use kumite_game::tekken;
+
+    #[test]
+    fn jobs_run_one_at_a_time() {
+        let root = std::env::temp_dir().join(format!("ok_one_job_{}", std::process::id()));
+        let (now, most) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let tag = game_root(&root, Game::Ttt);
+        std::fs::create_dir_all(&tag).unwrap();
+        std::fs::write(tag.join("manifest.json"), "{}").unwrap();
+        let say = |_: &str| {
+            most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            now.fetch_sub(1, Ordering::SeqCst);
+        };
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| run(&root, &Job::Install, &say, &AtomicBool::new(false)).unwrap());
+            }
+        });
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(most.into_inner(), 1);
+    }
 
     #[test]
     fn bloody_roar_game_dependencies() {

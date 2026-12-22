@@ -13,7 +13,7 @@ fn assets() -> Option<PathBuf> {
 
 /// The game run headless with its own save folder; its log and stdout.
 fn run(assets: &Path, save: &Path, args: &[&str]) -> (String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).arg("--keep-saves").args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
     (String::from_utf8_lossy(&out.stderr).into_owned(), String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

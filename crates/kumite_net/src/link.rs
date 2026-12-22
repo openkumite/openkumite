@@ -14,7 +14,7 @@ use std::rc::Rc;
 use web_time::{Duration, Instant};
 
 pub use crate::{LobbyMsg, Member, Token};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 use crate::{TAG_GGRS, TAG_HELLO, TAG_LOBBY, TAG_RELAY};
 
 /// This game build's fingerprint (build.rs: the sources and dependencies of everything a match runs): two computers
@@ -22,7 +22,7 @@ use crate::{TAG_GGRS, TAG_HELLO, TAG_LOBBY, TAG_RELAY};
 pub const BUILD: &str = env!("OPENKUMITE_BUILD");
 
 /// One UDP peer's reliable channel ([`crate::reliable`]), when its lobby packet was last sent, when it was last heard.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 struct Reliable {
     addr: std::net::SocketAddr,
     channel: crate::reliable::Reliable,
@@ -31,16 +31,16 @@ struct Reliable {
 }
 
 /// The most UDP peers a host keeps a channel for (the room's guests, and a few more saying hello meanwhile).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 const MAX_UDP_PEERS: usize = 8;
 
 enum Transport {
     Rtc {
-        socket: matchbox_socket::WebRtcSocket,
+        socket: crate::transport::WebRtcSocket,
     },
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     Udp {
-        socket: std::net::UdpSocket,
+        socket: crate::transport::UdpSocket,
         /// The host (a guest's only peer), when this one is a guest.
         host: Option<std::net::SocketAddr>,
     },
@@ -49,11 +49,11 @@ enum Transport {
 /// How to reach a peer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Route {
-    Rtc(matchbox_socket::PeerId),
-    #[cfg(not(target_arch = "wasm32"))]
+    Rtc(crate::transport::PeerId),
+    #[cfg(not(browser))]
     Udp(std::net::SocketAddr),
     /// A guest reaching another guest (UDP): through the host.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(browser, allow(dead_code))]
     ViaHost,
 }
 
@@ -69,17 +69,17 @@ pub struct Link {
     /// The peers met, and how each is reached (a token stays its first route's: [`crate::peers`]).
     peers: crate::peers::Peers<Route>,
     /// UDP: each directly linked peer's reliable channel (a guest: the host's; the host: each guest's).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     reliable: Vec<Reliable>,
     /// UDP: where a datagram is received (one big message goes alone: room for any).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     udp_buf: Vec<u8>,
     /// WebRTC peers connected that have not said hello yet (ours is sent).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    greeted: Vec<matchbox_socket::PeerId>,
+    #[cfg_attr(browser, allow(dead_code))]
+    greeted: Vec<crate::transport::PeerId>,
     inbox: Vec<(Token, LobbyMsg)>,
     /// UDP host: when it last answered another version's hello.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     answered: Option<Instant>,
     /// Seated in the room (the host met listed this one): from then on a second claim to host is ignored; before, it
     /// ends the join (who hosts cannot be told).
@@ -108,7 +108,7 @@ pub struct Link {
 const SESSIONS_AHEAD: u32 = 32;
 
 /// UDP datagrams read a frame at most.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 const MAX_READS: usize = 1024;
 
 /// A rollback packet's largest kept (bytes).
@@ -118,25 +118,26 @@ const MAX_GGRS_PACKET: usize = 8 * 1024;
 const MAX_GGRS_IN: usize = 512;
 
 /// A UDP peer refused stays this long at most (its refusal unacknowledged) before it is forgotten.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(browser, allow(dead_code))]
 const REFUSED_FOR: Duration = Duration::from_secs(2);
 
 /// A UDP peer with this many room messages unacknowledged counts as gone (an honest one acknowledges each within a
 /// second; one that never does would hold them all).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(browser, allow(dead_code))]
 const MAX_UNACKED: usize = 4096;
 
 /// How long a UDP peer may stay silent before it counts as gone.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(browser, allow(dead_code))]
 const SILENCE: Duration = Duration::from_secs(8);
 /// How often a UDP link sends its lobby packet (again) when it has something unacknowledged, or to keep alive.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(browser, allow(dead_code))]
 const RESEND: Duration = Duration::from_millis(150);
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(browser, allow(dead_code))]
 const KEEPALIVE: Duration = Duration::from_millis(1000);
 
 /// Different processes start at random offsets. Links created in one process
 /// must stay distinct even when the clock and stack address are identical.
+#[cfg(not(target_os = "wasi"))]
 pub fn new_token() -> Token {
     use std::sync::{
         atomic::{AtomicU64, Ordering},
@@ -168,24 +169,34 @@ fn rapid_peer_creation_keeps_distinct_odd_tokens() {
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
+fn token<S>(_: &S) -> Token {
+    new_token()
+}
+/// (a pak has no random numbers of its own: the engine drew this one)
+#[cfg(target_os = "wasi")]
+fn token(socket: &impl crate::transport::Drawn) -> Token {
+    socket.token()
+}
+
 impl Link {
-    fn with(transport: Transport, version: u32, name: &str, locals: u8, host: bool) -> Self {
+    fn with(token: Token, transport: Transport, version: u32, name: &str, locals: u8, host: bool) -> Self {
         Self {
             transport,
-            token: new_token(),
+            token,
             assets: String::new(),
             name: name.chars().filter(|c| !c.is_control()).take(crate::MAX_NAME).collect(),
             locals: locals.clamp(1, 2),
             host,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             udp_buf: vec![0; 65536],
             peers: Default::default(),
             input_guards: Vec::new(),
             sessions: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             answered: None,
             seated: false,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             reliable: Vec::new(),
             greeted: Vec::new(),
             inbox: Vec::new(),
@@ -199,15 +210,15 @@ impl Link {
     }
 
     /// A WebRTC room's link (every peer greeted as it connects).
-    pub(crate) fn rtc(socket: matchbox_socket::WebRtcSocket, version: u32, name: &str, locals: u8, host: bool) -> Self {
-        Self::with(Transport::Rtc { socket }, version, name, locals, host)
+    pub(crate) fn rtc(socket: crate::transport::WebRtcSocket, version: u32, name: &str, locals: u8, host: bool) -> Self {
+        Self::with(token(&socket), Transport::Rtc { socket }, version, name, locals, host)
     }
 
     /// A UDP link: the host's (guests come to it), or a guest's (to the host at `host`).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn udp(socket: std::net::UdpSocket, host: Option<std::net::SocketAddr>, version: u32, name: &str, locals: u8) -> Self {
+    #[cfg(not(browser))]
+    pub(crate) fn udp(socket: crate::transport::UdpSocket, host: Option<std::net::SocketAddr>, version: u32, name: &str, locals: u8) -> Self {
         let is_host = host.is_none();
-        Self::with(Transport::Udp { socket, host }, version, name, locals, is_host)
+        Self::with(token(&socket), Transport::Udp { socket, host }, version, name, locals, is_host)
     }
 
     fn hello(&self) -> LobbyMsg {
@@ -242,7 +253,7 @@ impl Link {
                     let _ = socket.channel_mut(1).try_send(b.into(), peer);
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             (Transport::Udp { .. }, Route::Udp(addr)) => {
                 if let Some(r) = self.reliable.iter_mut().find(|r| r.addr == addr) {
                     r.channel.push(msg.clone());
@@ -312,11 +323,11 @@ impl Link {
     /// A UDP guest learns of the other guests from the room (reached through the host).
     pub fn know(&mut self, members: &[Member]) {
         let udp_guest = {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             {
                 matches!(self.transport, Transport::Udp { host: Some(_), .. })
             }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(browser)]
             {
                 false
             }
@@ -342,7 +353,7 @@ impl Link {
     /// The refused peers told (WebRTC: at once; UDP: acknowledged, or long enough ago), forgotten.
     fn forget_refused(&mut self) {
         let told = |l: &Self, refused: (Token, Instant)| match l.peers.route_of(refused.0) {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             Some(Route::Udp(addr)) => refused.1.elapsed() >= REFUSED_FOR || l.reliable.iter().find(|r| r.addr == addr).is_none_or(|r| !r.channel.pending()),
             _ => true,
         };
@@ -355,11 +366,11 @@ impl Link {
 
     pub fn forget(&mut self, token: Token) {
         let route = self.peers.remove_token(token);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(browser))]
         if let Some(Route::Udp(addr)) = route {
             self.reliable.retain(|r| r.addr != addr);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(browser)]
         let _ = route;
     }
 
@@ -382,7 +393,7 @@ impl Link {
                 };
                 for (id, state) in changes {
                     match state {
-                        matchbox_socket::PeerState::Connected => {
+                        crate::transport::PeerState::Connected => {
                             if !self.greeted.contains(&id) {
                                 if let Ok(b) = serde_json::to_vec(&hello) {
                                     let _ = socket.channel_mut(1).try_send(b.into(), id);
@@ -390,7 +401,7 @@ impl Link {
                                 self.greeted.push(id);
                             }
                         }
-                        matchbox_socket::PeerState::Disconnected => {
+                        crate::transport::PeerState::Disconnected => {
                             self.greeted.retain(|p| *p != id);
                             if let Some(token) = self.peers.remove_route(Route::Rtc(id)) {
                                 self.gone.push(token);
@@ -411,7 +422,7 @@ impl Link {
                     }
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             Transport::Udp { socket, host } => {
                 let buf = &mut self.udp_buf;
                 let mut relay: Vec<(Token, Token, Vec<u8>)> = Vec::new();
@@ -545,7 +556,7 @@ impl Link {
             }
         }
         // (a UDP slot is made for each hello that reads: one not met, another version's or a token taken, goes)
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(browser))]
         {
             let peers = &self.peers;
             self.reliable.retain(|r| peers.token_of(Route::Udp(r.addr)).is_some());
@@ -554,8 +565,8 @@ impl Link {
     }
 
     /// A UDP guest asks the host for its hello (twice a second until answered).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn ask_host(&mut self) {
+        #[cfg(not(browser))]
         if let Transport::Udp { socket, host: Some(h) } = &self.transport {
             let mut b = vec![TAG_HELLO];
             b.extend(serde_json::to_vec(&self.hello()).unwrap_or_default());
@@ -620,14 +631,14 @@ impl Link {
             (Transport::Rtc { socket }, Route::Rtc(peer)) => {
                 let _ = socket.channel_mut(0).try_send(b.into(), peer);
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             (Transport::Udp { socket, .. }, Route::Udp(addr)) => {
                 let mut p = Vec::with_capacity(b.len() + 1);
                 p.push(TAG_GGRS);
                 p.extend_from_slice(&b);
                 let _ = socket.send_to(&p, addr);
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             (Transport::Udp { socket, host: Some(h) }, Route::ViaHost) => {
                 let mut p = vec![TAG_RELAY];
                 p.extend(to.to_le_bytes());
@@ -684,7 +695,7 @@ impl Link {
     }
     /// Tests: the peers met, and the UDP slots held.
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn test_peers(&self) -> (usize, usize) {
         (self.peers.iter().count(), self.reliable.len())
     }

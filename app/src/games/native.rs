@@ -3,10 +3,10 @@ use crate::{
     controls::{Command, Controls, PadButton},
     debug::EguiLayer,
     gamepad::Gamepads,
-    menu::Key,
 };
 use anyhow::Result;
 use kumite_render::Renderer;
+use kumite_settings::Key;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use winit::{
     application::ApplicationHandler,
@@ -20,7 +20,15 @@ pub(crate) trait Runtime {
     const TITLE: &'static str;
     fn prepare(&mut self);
     fn blur(&mut self);
+    /// What happens to the window. True: the game takes its input itself.
+    fn hear(&mut self, _: &WindowEvent) -> bool {
+        false
+    }
     fn pressed(&mut self, code: KeyCode, event: KeyEvent);
+    /// A pad's button pressed. True: the game takes its input itself.
+    fn button(&mut self, _side: usize, _: PadButton) -> bool {
+        false
+    }
     fn command(&mut self, side: usize, key: Key);
     fn redraw(&mut self) -> Result<()>;
 }
@@ -105,7 +113,7 @@ where
         self.renderer = Some(r);
         self.clock = web_time::Instant::now();
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn result(&mut self) -> Result<()> {
         self.error.take().map_or(Ok(()), Err)
     }
@@ -187,10 +195,11 @@ where
             if self.suspended && !matches!(event, WindowEvent::CloseRequested) {
                 return;
             }
-            if crate::games::mobile::input(&mut self.pads, self.window.as_deref(), &event) {
+            if crate::games::mobile::input(&mut self.pads, self.layer.as_mut(), self.window.as_deref(), &event) {
                 return;
             }
         }
+        let raw = self.hear(&event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(s) => {
@@ -203,7 +212,7 @@ where
                 self.tapped.clear();
                 self.blur();
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, .. } if !raw => {
                 #[cfg(target_os = "android")]
                 if event.physical_key == crate::android::BACK {
                     if event.state == ElementState::Pressed && !event.repeat {
@@ -261,7 +270,8 @@ where
             if let Some(taps) = self.shoulders.get_mut(i) {
                 *taps |= shoulder(self.controls.pad(i), button);
             }
-            if let Some(key) = key {
+            let taken = self.button(i, button);
+            if let Some(key) = key.filter(|_| !taken) {
                 self.command(i, key);
             }
         }

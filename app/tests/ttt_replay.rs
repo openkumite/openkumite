@@ -4,6 +4,9 @@
 //! menu plays one and deletes one. On a Tekken Tag `assets/` (OK_TTT_ASSETS) and a GPU; skipped without either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
+mod common;
+
+use common::replays;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,19 +19,13 @@ fn assets() -> Option<PathBuf> {
 }
 
 fn run(assets: &Path, save: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).arg("--keep-saves").args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 /// The `--hash-log 1` lines: (step, hash).
 fn hashes(log: &str) -> Vec<&str> {
     log.lines().filter_map(|l| l.find("HASH ").map(|i| &l[i..])).collect()
-}
-
-fn replays(save: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = std::fs::read_dir(save.join("replays")).into_iter().flatten().flatten().filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned())).collect();
-    ids.sort();
-    ids
 }
 
 fn save_dir(name: &str) -> PathBuf {
@@ -45,7 +42,7 @@ fn recorded_and_replayed(assets: &Path, name: &str, args: &[&str]) -> Option<Pat
     let mut a = args.to_vec();
     a.extend(["--hash-log", "1", "--shot", &rec]);
     let log = run(assets, &save, &a);
-    let Some(id) = replays(&save).pop() else {
+    let Some((id, _)) = replays(&save).pop() else {
         assert!(!log.contains("loaded in"), "{name}: a match was played but no replay saved:\n{log}");
         eprintln!("skipping: no match ran (a GPU?)");
         return None;
@@ -116,7 +113,7 @@ fn a_ttt_vs_tag_battle_of_the_ai_replays() {
     let Some(assets) = assets() else { return };
     let args = ["--mode", "ttt-vs", "--fighters", "jin,paul,xiaoyu,king", "--ai", "1,2", "--round-time", "20", "--rounds", "1", "--frames", "6000"];
     if let Some(save) = recorded_and_replayed(&assets, "ttt-vs", &args) {
-        let file = std::fs::read_to_string(save.join("replays").join(format!("{}.okreplay", replays(&save).pop().unwrap()))).unwrap();
+        let (_, file) = replays(&save).pop().unwrap();
         assert!(file.contains("VS · Jin & Xiaoyu vs Paul & King"), "{}", &file[..300.min(file.len())]);
         let _ = std::fs::remove_dir_all(&save);
     }
@@ -139,7 +136,7 @@ fn a_tekken_bowl_game_replays() {
     let save = save_dir("bowl");
     let shot = save.join("rec.png").to_string_lossy().into_owned();
     let log = run(&assets, &save, &["--screen", "bowl", "--shot", &shot, "--frames", "30000"]);
-    let Some(id) = replays(&save).pop() else {
+    let Some((id, _)) = replays(&save).pop() else {
         eprintln!("skipping: no game was bowled (a GPU?):\n{log}");
         return;
     };
@@ -158,7 +155,7 @@ fn the_menu_plays_and_deletes_a_replay() {
     let save = save_dir("menu");
     let shot = save.join("x.png").to_string_lossy().into_owned();
     let log = run(&assets, &save, &["--mode", "tag-teams", "--ai", "1,2,3,4", "--round-time", "10", "--shot", &shot, "--frames", "6000"]);
-    let Some(id) = replays(&save).pop() else {
+    let Some((id, _)) = replays(&save).pop() else {
         eprintln!("skipping: no match ran (a GPU?):\n{log}");
         return;
     };
@@ -166,6 +163,6 @@ fn the_menu_plays_and_deletes_a_replay() {
     let watched = menu("10:up,40:up,70:up,100:start,130:start");
     assert!(watched.contains("replay run through"), "START on the list plays it:\n{watched}");
     menu("10:up,40:up,70:up,100:start,130:b2,140:b2");
-    assert!(!replays(&save).contains(&id), "deleted");
+    assert!(!replays(&save).iter().any(|r| r.0 == id), "deleted");
     let _ = std::fs::remove_dir_all(&save);
 }

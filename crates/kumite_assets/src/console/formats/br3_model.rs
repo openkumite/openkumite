@@ -18,7 +18,7 @@ use std::collections::HashMap;
 pub const MAX_PALETTE: usize = 192;
 
 /// How a draw goes over what is behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Blend {
     Opaque,
     /// alpha under ½ not drawn
@@ -32,7 +32,7 @@ pub enum Blend {
 }
 
 /// A run of triangles with one material.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Draw {
     pub first: u32,
     pub count: u32,
@@ -52,6 +52,7 @@ pub struct Skin {
     pub base: usize,
 }
 
+#[derive(Default)]
 pub struct Br3Model {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,

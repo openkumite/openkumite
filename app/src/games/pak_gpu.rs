@@ -1,12 +1,13 @@
 //! A pak's calls to the renderer (`kumite_sdk::gpu`): checked when they come, done when the next picture is drawn.
 use anyhow::Result;
-use kumite_render::{Camera, LineVertex, Overlay, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex, Texture};
-use kumite_sdk::gpu::{MeshKind, MeshLook, ModelLook, Op, Sampling, View};
+use kumite_render::{Camera, LineVertex, Overlay, Particles, RenderStats, Renderer, SkinVertex, SkinnedModel, StaticMesh, StaticVertex, Texture};
+use kumite_sdk::gpu::{Effects, MeshKind, MeshLook, ModelLook, Op, Sampling, Sheet, View};
 use std::{collections::HashMap, sync::Arc};
 
 /// A game may ask for this much.
-const MAX_SIDE: u32 = 4096;
-const MAX_KEPT: usize = 16384;
+pub(super) const MAX_SIDE: u32 = 4096;
+/// (Tekken 4's Mall has 49,480 meshes, its debris)
+pub(super) const MAX_KEPT: usize = 1 << 17;
 
 type Work = Box<dyn FnOnce(&mut Renderer, &mut Space)>;
 
@@ -17,6 +18,15 @@ struct Seen {
     meshes: Vec<u32>,
     models: Vec<u32>,
     lines: Vec<LineVertex>,
+    particles: Option<Sprites>,
+}
+
+/// A picture's particles, by the game's numbers.
+struct Sprites {
+    texture: u32,
+    main: [Vec<StaticVertex>; 6],
+    sheets: Vec<(u32, Vec<StaticVertex>)>,
+    under: Vec<(u32, Vec<StaticVertex>)>,
 }
 
 #[derive(Default)]
@@ -27,18 +37,29 @@ pub(super) struct Loads {
     meshes: HashMap<u32, usize>,
     models: HashMap<u32, [usize; 2]>,
     view: Option<Seen>,
+    /// The next view's.
+    particles: Option<Sprites>,
     /// Smooth textures and the samples of a pixel, as the game was made for.
     pub look: (bool, u32),
+    /// The tick shown, for motion between it and the one before; whether the game stands still.
+    pub motion: Option<(u64, bool)>,
 }
 
-fn list<T: bytemuck::Pod>(bytes: &[u8]) -> Option<Vec<T>> {
+pub(super) fn list<T: bytemuck::Pod>(bytes: &[u8]) -> Option<Vec<T>> {
     let whole = bytes.len().is_multiple_of(size_of::<T>());
     whole.then(|| bytes.chunks_exact(size_of::<T>()).map(bytemuck::pod_read_unaligned).collect())
 }
 
 /// Triangles of these vertices.
-fn triangles(bytes: &[u8], vertices: usize) -> Option<Vec<u32>> {
+pub(super) fn triangles(bytes: &[u8], vertices: usize) -> Option<Vec<u32>> {
     list::<u32>(bytes).filter(|i| i.len().is_multiple_of(3) && i.iter().all(|i| (*i as usize) < vertices))
+}
+
+fn corners(bytes: &[u8]) -> Option<Vec<StaticVertex>> {
+    list(bytes).filter(|v: &Vec<StaticVertex>| v.len().is_multiple_of(3))
+}
+fn sheets(all: &[Sheet]) -> Option<Vec<(u32, Vec<StaticVertex>)>> {
+    (all.len() <= MAX_KEPT).then(|| all.iter().map(|s| Some((s.texture, corners(s.vertices)?))).collect())?
 }
 
 fn room<T>(kept: &HashMap<u32, T>, id: u32) -> bool {
@@ -238,7 +259,7 @@ impl Loads {
                 self.later(move |r, _| r.set_doa2_shadows(chunks));
             }
             Op::Blobs(vertices) => {
-                let vertices = list(vertices).filter(|v: &Vec<StaticVertex>| v.len().is_multiple_of(3))?;
+                let vertices = corners(vertices)?;
                 self.later(move |r, _| r.set_blob_shadows(vertices));
             }
             Op::View(view) => {
@@ -247,9 +268,24 @@ impl Loads {
                 if !sees(&camera) || [&sky, &meshes, &models].iter().any(|v| v.len() > MAX_KEPT) {
                     return None;
                 }
-                self.view = Some(Seen { camera, sky, meshes, models, lines });
+                self.view = Some(Seen { camera, sky, meshes, models, lines, particles: self.particles.take() });
             }
             Op::Look { smooth, samples } => self.look = (smooth, samples),
+            Op::Motion { step, still } => self.motion = Some((step, still)),
+            Op::Particles(p) => {
+                let Effects { main, sheets: more, under } = *p;
+                let texture = main[0].texture;
+                let main = main.map(|s| corners(s.vertices));
+                if main.iter().any(Option::is_none) || !more.len().is_multiple_of(3) {
+                    return None;
+                }
+                self.particles = Some(Sprites { texture, main: main.map(Option::unwrap_or_default), sheets: sheets(&more)?, under: sheets(&under)? });
+            }
+            Op::Backdrop(pictures) => {
+                let pictures = sheets(&pictures)?;
+                self.later(move |r, s| r.set_backdrop(pictures.into_iter().filter_map(|(t, v)| Some((s.textures.get(&t)?.clone(), v))).collect()));
+            }
+            Op::Negative(from) => self.later(move |r, _| r.set_negative(from)),
         }
         Some(())
     }
@@ -270,13 +306,31 @@ impl Space {
         }
     }
 
-    /// False: the game shows nothing this way.
-    pub fn draw(&self, r: &mut Renderer, loads: &Loads, overlay: &mut dyn Overlay) -> Result<bool> {
-        let Some(v) = &loads.view else { return Ok(false) };
+    /// None: the game shows nothing this way.
+    pub fn draw(&self, r: &mut Renderer, loads: &Loads, overlay: &mut dyn Overlay) -> Result<Option<RenderStats>> {
+        let Some(v) = &loads.view else { return Ok(None) };
         let meshes = |ids: &[u32]| -> Vec<&StaticMesh> { ids.iter().filter_map(|id| Some(&self.meshes.get(id)?.1)).collect() };
         let models: Vec<&SkinnedModel> = v.models.iter().filter_map(|id| self.models.get(id)).collect();
-        r.render_with(&v.camera, &meshes(&v.sky), &meshes(&v.meshes), &models, None, &v.lines, Some(overlay))?;
-        Ok(true)
+        let texture = |id: u32| self.textures.get(&id).cloned();
+        // shortcut: a picture's particles are copied once more here, until a game has so many that it shows
+        let (mut more, mut under, mut main) = (Vec::new(), Vec::new(), None);
+        if let Some(p) = &v.particles {
+            more.extend(p.sheets.as_chunks::<3>().0.iter().filter_map(|[a, b, c]| Some((texture(a.0)?, a.1.clone(), b.1.clone(), c.1.clone()))));
+            under.extend(p.under.iter().filter_map(|(t, v)| Some((texture(*t)?, v.clone()))));
+            main = texture(p.texture).map(|t| (t, &p.main));
+        }
+        let particles = main.as_ref().map(|(texture, [alpha, additive, flat_alpha, flat_add, soft_alpha, soft_add])| Particles {
+            texture,
+            alpha,
+            additive,
+            flat_alpha,
+            flat_add,
+            soft_alpha,
+            soft_add,
+            sheets: &more,
+            under: &under,
+        });
+        r.render_with(&v.camera, &meshes(&v.sky), &meshes(&v.meshes), &models, particles.as_ref(), &v.lines, Some(overlay)).map(Some)
     }
 }
 
@@ -301,6 +355,10 @@ mod tests {
         assert!(model(&mut l, vertices, [0, 1, 2]).is_some());
         let part = |l: &mut Loads, first, shadow| l.take(Op::ModelVertices { id: 1, shadow, first, vertices });
         assert!(part(&mut l, 0, false).is_some() && part(&mut l, 1, false).is_none() && part(&mut l, 0, true).is_none(), "it has no shadow");
+        let sheet = Sheet { texture: 7, vertices: &[] };
+        let particles = |sheets| Op::Particles(Box::new(Effects { main: [sheet; 6], sheets, under: vec![] }));
+        assert!(l.take(particles(vec![sheet; 2])).is_none() && l.take(particles(vec![sheet; 3])).is_some());
+        assert!(l.take(Op::Backdrop(vec![Sheet { texture: 7, vertices: &[0; 5] }])).is_none());
         assert!(l.take(Op::Volumes { counts: vec![3], vertices: &[] }).is_none());
         let view = |camera| Op::View(Box::new(View { camera, sky: vec![], meshes: vec![], models: vec![1], lines: &[] }));
         assert!(l.take(view(Camera::new(Vec3::NAN, Vec3::ZERO, 1.))).is_none() && l.take(view(Camera::new(Vec3::X, Vec3::X, 1.))).is_none() && !l.shows());

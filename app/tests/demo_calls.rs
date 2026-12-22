@@ -31,7 +31,7 @@ fn the_attract_demo_calls_no_round_and_no_ko() {
         eprintln!("skipping: no fight ran (a GPU?):\n{log}");
         return;
     }
-    assert!(log.lines().any(|l| l.contains("Sfx(")), "the fight's own sounds play:\n{log}");
-    let calls: Vec<&str> = log.lines().filter(|l| l.contains("Sfx(") && l.contains("/ann/")).collect();
+    assert!(log.lines().any(|l| l.contains("Sound {") && l.contains("/sfx/")), "the fight's own sounds play:\n{log}");
+    let calls: Vec<&str> = log.lines().filter(|l| l.contains("Sound {") && l.contains("/ann/")).collect();
     assert!(calls.is_empty(), "the announcer: {calls:?}");
 }

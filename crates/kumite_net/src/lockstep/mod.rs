@@ -40,7 +40,7 @@
 
 pub mod link;
 pub mod proto;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub mod udp;
 #[cfg(feature = "netplay-webrtc")]
 pub mod webrtc;
@@ -59,7 +59,7 @@ pub trait Simulation {
     fn progress(state: &Self::State, out: &Self::Output) -> Progress;
     fn checksum(state: &Self::State) -> u64;
     fn sections(state: &Self::State) -> Vec<(&'static str, u64)>;
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     fn encode(state: &Self::State) -> Vec<u8>;
 }
 pub struct Progress {
@@ -612,7 +612,7 @@ impl<S: Simulation> Netplay<S> {
     /// A desync's evidence written to `dir`: this side's state at the checkpoint as `desync_<frame>_p<port>.okbs`
     /// (a save-state file) and `.json` (one field per line, to diff with the other side's), its section hashes and
     /// the other side's as `.txt`, and `replay` (the session so far) as `.okbr`. The paths written.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn write_desync(&self, dir: &std::path::Path, replay: Option<&[u8]>) -> Vec<String> {
         let Some(d) = &self.desync else { return Vec::new() };
         let base = dir.join(format!("desync_{}_p{}", d.frame, self.port + 1));

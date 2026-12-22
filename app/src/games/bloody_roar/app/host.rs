@@ -133,7 +133,7 @@ impl Player {
             Runtime::Ps1(app, _) => app.renderer.take(),
             Runtime::Ps2(app, _) => app.renderer.take(),
         };
-        pass.map(ConsolePass::into_renderer)
+        pass.and_then(ConsolePass::into_renderer)
     }
     pub fn returning(&self) -> bool {
         self.leave || self.error.is_some()

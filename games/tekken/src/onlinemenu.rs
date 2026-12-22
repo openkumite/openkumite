@@ -31,7 +31,7 @@ impl Method {
 
     /// The ways this build has (a browser has no raw UDP).
     fn all() -> Vec<Method> {
-        if cfg!(target_arch = "wasm32") {
+        if crate::save::settings().display.browser {
             vec![Method::CreateRoom, Method::JoinRoom]
         } else {
             vec![Method::CreateRoom, Method::JoinRoom, Method::HostIp, Method::JoinIp]
@@ -97,14 +97,9 @@ const ROWS: usize = 5;
 
 impl OnlineMenu {
     pub fn new(seed: u32, difficulty: usize) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let host_address = crate::direct::local_ip().map_or("THIS COMPUTER".to_string(), |ip| format!("{ip}:{}", crate::direct::DEFAULT_PORT));
-        #[cfg(target_arch = "wasm32")]
-        let host_address = String::new();
-        // the room code from the system's randomness (anyone guessing it walks into the room); the seed if there is
-        // none
-        let mut bytes = [0; 4];
-        let mut s = getrandom::getrandom(&mut bytes).map_or(seed, |()| u32::from_le_bytes(bytes)) | 1;
+        let host_address = crate::save::settings().address.unwrap_or_else(|| "THIS COMPUTER".to_string());
+        // the room code from the system's randomness (anyone guessing it walks into the room)
+        let mut s = (kumite_sdk::random() >> 16) as u32 ^ seed | 1;
         let mut room = String::new();
         for _ in 0..CODE_LEN {
             s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);

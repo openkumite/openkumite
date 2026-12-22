@@ -16,6 +16,12 @@ impl ConsolePass {
             engine.config.usage |= wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
         }
         engine.configure_surface();
+        let mut pass = Self::with(super::beside::Gpu { device: engine.device.clone(), queue: engine.queue.clone(), config: engine.config.clone(), owner: Some(Box::new(engine)) });
+        pass.previous = Some(previous);
+        pass
+    }
+
+    pub(super) fn with(engine: super::beside::Gpu) -> Self {
         let device = engine.device.clone();
         let queue = engine.queue.clone();
         let config = engine.config.clone();
@@ -388,8 +394,9 @@ impl ConsolePass {
             period: queue.get_timestamp_period(),
         });
         Self {
-            engine: Box::new(engine),
-            previous,
+            engine,
+            previous: None,
+            shot: None,
             depth,
             pipeline,
             pal_pipe,

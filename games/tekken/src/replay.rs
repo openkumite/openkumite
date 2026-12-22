@@ -1,7 +1,7 @@
 //! Replays: every match recorded as the inputs its steps took (`kumite_game::tekken::bout::Tape`), with what made the match
 //! (its setup and the parameters the mode gave it), so it plays again exactly, as PC action games keep their demos.
 //! Saved when the match ends: natively `replays/` in the save folder ([`crate::save::save_dir`]), in a browser the
-//! page's local storage. The newest [`KEEP`] are kept, and any marked kept; older ones go.
+//! page's local storage. The newest [`keep`] are kept, and any marked kept; older ones go.
 //!
 //! A replay plays only on the game data it was recorded on (the conversion's fingerprint), and checks itself: the
 //! state at its end is the one recorded ([`ReplayFile::hash`]).
@@ -15,13 +15,16 @@ use serde::{Deserialize, Serialize};
 /// (2: the tag brawl and Force too, the match's kind in `game`; 3: the AI seats, `ai`; 4: a Tekken Tag match's
 /// run, its teams; 5: Tekken Bowl. An older one plays as one without)
 pub const VERSION: u32 = 5;
-/// The newest replays kept (natively; a browser's storage keeps fewer).
-pub const KEEP: usize = if cfg!(target_arch = "wasm32") { 15 } else { 50 };
+/// The newest replays kept (a browser's storage keeps fewer).
+pub fn keep() -> usize {
+    if crate::save::settings().display.browser {
+        15
+    } else {
+        50
+    }
+}
 /// The longest match a replay holds (an hour): a longer one is a damaged file.
 pub const MAX_STEPS: u64 = 60 * 60 * 60;
-/// Native files' extension.
-#[cfg(not(target_arch = "wasm32"))]
-pub const EXT: &str = "okreplay";
 
 /// What the mode gave the match besides its setup (`App::load`): rebuilt from these, not from the mode's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,7 +222,7 @@ pub fn decode(runs: &[(u32, u64, u64)]) -> Vec<StepInput> {
 
 /// Unix seconds now.
 pub fn now() -> u64 {
-    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    kumite_sdk::now()
 }
 
 /// The match's length as "m:ss".
@@ -235,10 +238,10 @@ pub fn list() -> Vec<Entry> {
     all
 }
 
-/// Save a replay, then let the oldest beyond [`KEEP`] go (not the ones kept). Its id, or the error.
+/// Save a replay, then let the oldest beyond [`keep`] go (not the ones kept). Its id, or the error.
 pub fn save(file: &ReplayFile) -> anyhow::Result<String> {
     let id = store::save(file)?;
-    for old in list().into_iter().filter(|e| !e.file.kept).skip(KEEP) {
+    for old in list().into_iter().filter(|e| !e.file.kept).skip(keep()) {
         store::remove(&old.id);
     }
     Ok(id)
@@ -296,89 +299,31 @@ pub fn import(bytes: &[u8]) -> anyhow::Result<String> {
     store::save(&file)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod store {
-    use super::{Entry, ReplayFile, EXT};
-    use std::path::PathBuf;
+    use super::{Entry, ReplayFile};
 
-    fn dir() -> PathBuf {
-        crate::save::save_dir().join("replays")
-    }
+    const PREFIX: &str = "replay_";
 
     pub fn list() -> Vec<Entry> {
-        let Ok(rd) = std::fs::read_dir(dir()) else { return Vec::new() };
-        rd.flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == EXT))
-            .filter_map(|p| {
-                let file = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<ReplayFile>(&b).ok())?;
-                Some(Entry { id: p.file_stem()?.to_string_lossy().into_owned(), file })
-            })
-            .collect()
+        let file = |name: &str| serde_json::from_slice::<ReplayFile>(&kumite_sdk::saved(name)?).ok();
+        kumite_sdk::saves().iter().filter_map(|n| Some(Entry { id: n.strip_prefix(PREFIX)?.to_owned(), file: file(n)? })).collect()
     }
 
     pub fn save(file: &ReplayFile) -> anyhow::Result<String> {
-        std::fs::create_dir_all(dir())?;
         // (two in one second: a suffix)
-        let id = (0..).map(|n| if n == 0 { file.recorded.to_string() } else { format!("{}-{n}", file.recorded) }).find(|id| !dir().join(format!("{id}.{EXT}")).exists()).unwrap_or_default();
+        let taken = kumite_sdk::saves();
+        let id = (0..).map(|n| if n == 0 { file.recorded.to_string() } else { format!("{}_{n}", file.recorded) }).find(|id| !taken.contains(&format!("{PREFIX}{id}"))).unwrap_or_default();
         write(&id, file)?;
         Ok(id)
     }
 
-    /// Written whole: a temporary file renamed over it.
     pub fn write(id: &str, file: &ReplayFile) -> anyhow::Result<()> {
-        let path = dir().join(format!("{id}.{EXT}"));
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(file)?)?;
-        std::fs::rename(&tmp, &path)?;
+        anyhow::ensure!(kumite_sdk::save(&format!("{PREFIX}{id}"), &serde_json::to_vec(file)?), "the replay could not be saved");
         Ok(())
     }
 
     pub fn remove(id: &str) {
-        let _ = std::fs::remove_file(dir().join(format!("{id}.{EXT}")));
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod store {
-    use super::{Entry, ReplayFile};
-
-    const PREFIX: &str = "openkumite_replay:";
-
-    fn storage() -> Option<web_sys::Storage> {
-        web_sys::window()?.local_storage().ok().flatten()
-    }
-
-    pub fn list() -> Vec<Entry> {
-        let Some(s) = storage() else { return Vec::new() };
-        let n = s.length().unwrap_or(0);
-        (0..n)
-            .filter_map(|i| s.key(i).ok().flatten())
-            .filter_map(|k| k.strip_prefix(PREFIX).map(str::to_string))
-            .filter_map(|id| {
-                let text = s.get_item(&format!("{PREFIX}{id}")).ok().flatten()?;
-                Some(Entry { file: serde_json::from_str(&text).ok()?, id })
-            })
-            .collect()
-    }
-
-    pub fn save(file: &ReplayFile) -> anyhow::Result<String> {
-        let id = file.recorded.to_string();
-        let id =
-            (0..).map(|n| if n == 0 { id.clone() } else { format!("{id}-{n}") }).find(|id| storage().and_then(|s| s.get_item(&format!("{PREFIX}{id}")).ok().flatten()).is_none()).unwrap_or_default();
-        write(&id, file)?;
-        Ok(id)
-    }
-
-    pub fn write(id: &str, file: &ReplayFile) -> anyhow::Result<()> {
-        let s = storage().ok_or_else(|| anyhow::anyhow!("no storage"))?;
-        s.set_item(&format!("{PREFIX}{id}"), &serde_json::to_string(file)?).map_err(|_| anyhow::anyhow!("the browser's storage is full"))
-    }
-
-    pub fn remove(id: &str) {
-        if let Some(s) = storage() {
-            let _ = s.remove_item(&format!("{PREFIX}{id}"));
-        }
+        kumite_sdk::remove_save(&format!("{PREFIX}{id}"));
     }
 }
 
@@ -541,9 +486,6 @@ mod tests {
         eprintln!("{read} damaged files still read, {passed} passed the checks");
     }
 
-    /// The tests that use the replays' folder, one at a time.
-    static FOLDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn file(recorded: u64) -> ReplayFile {
         let setup = FightSetup { mode: crate::menu::Mode::Versus, players: [(0, 0), (1, 0)], stage: 0, difficulty: 1, level: 0, handicap: [100; 2], ball: None, partners: None };
         let params = MatchParams { rounds: 2, round_frames: 3600, max_health: [None; 2], start_health: [None; 2], cpu: [false; 2], interlude_check: false, counters: [0; 3], copy_seed: 0 };
@@ -622,10 +564,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn an_exported_replay_imports_once_and_kept() {
-        let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_dir_all(crate::save::save_dir().join("replays"));
+        crate::save::tests::keep_in_memory();
         let bytes = to_bytes(&file(5)).unwrap();
         let id = import(&bytes).unwrap();
         assert_eq!(import(&bytes).unwrap(), id, "the same one twice: not again");
@@ -641,26 +581,22 @@ mod tests {
         huge.inputs = vec![(u32::MAX, 0, 0); 1000];
         huge.steps = u64::from(u32::MAX) * 1000;
         assert!(import(&to_bytes(&huge).unwrap()).unwrap_err().to_string().contains("damaged"));
-        let _ = std::fs::remove_dir_all(crate::save::save_dir().join("replays"));
     }
 
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn the_newest_are_kept_and_the_kept_ones() {
-        let _one = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_dir_all(crate::save::save_dir().join("replays"));
+        crate::save::tests::keep_in_memory();
         let first = save(&file(1)).unwrap();
         set_kept(&first, true).unwrap();
-        for t in 2..=(KEEP as u64 + 10) {
+        for t in 2..=(keep() as u64 + 10) {
             save(&file(t)).unwrap();
         }
         let all = list();
-        // the newest KEEP, and the first: kept
-        assert_eq!(all.len(), KEEP + 1);
+        // the newest, and the first: kept
+        assert_eq!(all.len(), keep() + 1);
         assert!(all.iter().any(|e| e.id == first && e.file.kept));
         assert_eq!(all.iter().filter(|e| !e.file.kept).map(|e| e.file.recorded).min(), Some(11));
         remove(&first);
-        assert_eq!(list().len(), KEEP);
-        let _ = std::fs::remove_dir_all(crate::save::save_dir().join("replays"));
+        assert_eq!(list().len(), keep());
     }
 }

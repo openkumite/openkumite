@@ -3,6 +3,9 @@
 //! On the converted assets (OPENKUMITE_ASSETS, default the repository's assets/) and a GPU; skipped without either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // tests: a failure stops them
 
+mod common;
+
+use common::replays;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,7 +16,7 @@ fn assets() -> Option<PathBuf> {
 
 /// The game run headless (`--shot`) with its own save folder; its log.
 fn run(assets: &Path, save: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_openkumite")).arg("--assets").arg(assets).arg("--keep-saves").args(args).env("OPENKUMITE_SAVE_DIR", save).env("RUST_LOG", "info").output().unwrap();
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
@@ -36,7 +39,7 @@ fn seeks_show_what_playing_straight_shows(mode: &[&str], name: &str) {
     let rec = shot("rec");
     args.extend(["--round-time", "20", "--shot", &rec, "--frames", "20000"]);
     let log = run(&assets, &save, &args);
-    let Some(id) = std::fs::read_dir(save.join("replays")).ok().into_iter().flatten().flatten().find_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned())) else {
+    let Some((id, _)) = replays(&save).pop() else {
         // (no GPU here: nothing ran)
         assert!(!log.contains("replay"), "a match was played but no replay saved:\n{log}");
         eprintln!("skipping: no match ran (a GPU?):\n{log}");

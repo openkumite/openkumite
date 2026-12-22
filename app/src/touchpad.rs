@@ -1,14 +1,14 @@
 //! Android: the on-screen pad on a touch screen, a DualShock to the game (gamepad_android.rs: the menus, KEY
 //! CONFIGURATION, all), laid out and behaving as the browser's (web/index.html) by default: the face buttons'
 //! diamond (□ △ ○ ✕ in the original pad's places, and the 1+2 and 3+4 pairs) in the margin beside the picture on the
-//! right, Tekken Tag's TAG (R1) above the 3+4 pair when it is the main game, TARGET (R3) below the 1+2 pair with more
-//! than two on the stage, SELECT and START small at the top corners. On the left a fixed 8-way D-pad (the default: a thumb slides
+//! right, what the game puts in the two corners between them (`kumite_sdk::TouchButton`), SELECT and START small at the top corners. On the left a fixed 8-way D-pad (the default: a thumb slides
 //! across it without lifting, the diagonals' zones wider), or the browser's stick (the left 45% of the screen: where
 //! the finger lands is its centre; 8 ways past a dead zone). The player chooses which, and moves and sizes every
 //! control ([`Edit`], saved per device: [`Settings`]). Sizes are the page's CSS pixels as Android's dp; places in the
 //! window's physical pixels.
 
 use crate::controls::PadButton;
+use kumite_sdk::{TouchButton, TouchPlace};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use winit::event::TouchPhase;
@@ -25,17 +25,20 @@ pub enum Control {
     Cross,
     Pair12,
     Pair34,
-    /// Tekken Tag's TAG (R1: controls.rs).
+    /// The top right corner, a game's own (the name is from the saved settings: Tekken Tag's TAG was the first).
     Tag,
-    /// TARGET (R3), with more than two on the stage.
+    /// The bottom left corner, a game's own.
     Target,
     Select,
     Start,
+    /// This editor.
+    Gear,
 }
 
 impl Control {
     /// Drawn last to first, hit first to last: the small ones over the large ones.
-    const ALL: [Control; 12] = [
+    const ALL: [Control; 13] = [
+        Control::Gear,
         Control::Select,
         Control::Start,
         Control::Triangle,
@@ -60,12 +63,26 @@ impl Control {
             Control::Cross => &[South],
             Control::Pair12 => &[West, North],
             Control::Pair34 => &[South, East],
-            Control::Tag => &[R1],
-            Control::Target => &[R3],
             Control::Select => &[Select],
             Control::Start => &[Start],
-            Control::Dpad | Control::Stick => &[],
+            Control::Dpad | Control::Stick | Control::Tag | Control::Target | Control::Gear => &[],
         }
+    }
+
+    /// What the game says of it.
+    fn given(self, buttons: &[TouchButton]) -> Option<&TouchButton> {
+        let place = match self {
+            Control::Triangle => TouchPlace::Top,
+            Control::Square => TouchPlace::Left,
+            Control::Circle => TouchPlace::Right,
+            Control::Cross => TouchPlace::Bottom,
+            Control::Pair12 => TouchPlace::TopLeft,
+            Control::Pair34 => TouchPlace::BottomRight,
+            Control::Tag => TouchPlace::TopRight,
+            Control::Target => TouchPlace::BottomLeft,
+            _ => return None,
+        };
+        buttons.iter().rev().find(|b| b.place == place)
     }
 
     fn round(self) -> bool {
@@ -83,10 +100,11 @@ impl Control {
             Control::Cross => "cross",
             Control::Pair12 => "1+2",
             Control::Pair34 => "3+4",
-            Control::Tag => "TAG",
-            Control::Target => "TARGET",
+            Control::Tag => "top right",
+            Control::Target => "bottom left",
             Control::Select => "SELECT",
             Control::Start => "START",
+            Control::Gear => "⚙",
         }
     }
 }
@@ -154,6 +172,8 @@ impl Settings {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Item {
     pub control: Control,
+    /// What it holds, a bit each: `PadButton` in order.
+    pub buttons: u16,
     pub x: f32,
     pub y: f32,
     pub hw: f32,
@@ -202,6 +222,7 @@ fn default_place(c: Control, cw: f32, ch: f32) -> (f32, f32, f32, f32) {
         Control::Target => face(-1.15, 1.15, r * 0.72),
         Control::Select => (46.0, 22.0, 36.0, 14.0),
         Control::Start => (cw - 46.0, 22.0, 36.0, 14.0),
+        Control::Gear => (104.0, 22.0, 14.0, 14.0),
         Control::Dpad => (12.0 + gap * 1.6, cy, gap * 1.4, gap * 1.4),
         Control::Stick => (cw * 0.225, ch / 2.0, cw * 0.225, ch / 2.0),
     }
@@ -214,27 +235,31 @@ pub fn clamp(x: f32, y: f32, hw: f32, hh: f32, w: f32, h: f32) -> (f32, f32) {
     (fit(x, hw, w), fit(y, hh, h))
 }
 
-/// The pad for `settings` on a screen of `w` x `h` physical pixels, `dp` of them to a dp; TAG with `tag`, TARGET with
-/// `target`. (The window
-/// is the safe area: the activity is not laid out into a display cutout.)
-pub fn layout(w: f32, h: f32, dp: f32, settings: &Settings, tag: bool, target: bool) -> Layout {
+/// The pad for `settings` on a screen of `w` x `h` physical pixels, `dp` of them to a dp; with what the
+/// game says of its `buttons`. (The window is the safe area: the activity is not laid out into a display cutout.)
+pub fn layout(w: f32, h: f32, dp: f32, settings: &Settings, buttons: &[TouchButton]) -> Layout {
     let (cw, ch) = (w / dp, h / dp);
     let items = Control::ALL
         .iter()
-        .filter(|&&c| c != if settings.stick { Control::Dpad } else { Control::Stick } && (tag || c != Control::Tag) && (target || c != Control::Target))
+        .filter(|&&c| c != if settings.stick { Control::Dpad } else { Control::Stick } && (!matches!(c, Control::Tag | Control::Target) || c.given(buttons).is_some()))
         .map(|&c| {
             let (x, y, hw, hh) = default_place(c, cw, ch);
             // (the global size: the buttons and the D-pad)
-            let global = if matches!(c, Control::Stick | Control::Select | Control::Start) { 1.0 } else { settings.size };
+            let global = if matches!(c, Control::Stick | Control::Select | Control::Start | Control::Gear) { 1.0 } else { settings.size };
             let p = settings.placed(c);
             let k = global * p.map_or(1.0, |p| p.size);
             let (hw, hh) = (hw * dp * k, hh * dp * k);
             let (x, y) = p.map_or((x * dp, y * dp), |p| (p.x * w, p.y * h));
             let (x, y) = clamp(x, y, hw, hh, w, h);
-            Item { control: c, x, y, hw, hh }
+            let buttons = c.given(buttons).map_or_else(|| bits(c.buttons()), |b| b.buttons);
+            Item { control: c, buttons, x, y, hw, hh }
         })
         .collect();
     Layout { items }
+}
+
+fn bits(buttons: &[PadButton]) -> u16 {
+    buttons.iter().fold(0, |b, p| b | 1 << *p as u16)
 }
 
 impl Layout {
@@ -251,11 +276,16 @@ impl Layout {
     pub fn under(&self, x: f32, y: f32) -> Vec<PadButton> {
         let mut out = Vec::new();
         for i in self.items.iter().filter(|i| i.control.round() && i.control != Control::Dpad && i.takes(x, y)) {
-            add(&mut out, i.control.buttons());
+            add(&mut out, &PADS.into_iter().filter(|p| i.buttons & bits(&[*p]) != 0).collect::<Vec<_>>());
         }
         out
     }
 }
+
+const PADS: [PadButton; 16] = {
+    use PadButton::*;
+    [South, East, West, North, L1, R1, L2, R2, Select, Start, L3, R3, Up, Down, Left, Right]
+};
 
 /// `more` added to `out`, each once.
 fn add(out: &mut Vec<PadButton>, more: &[PadButton]) {
@@ -335,21 +365,19 @@ pub struct Edit {
 }
 
 /// The fingers on the pad, the player's settings, whether it is shown (a gamepad in use hides it; the next touch
-/// brings it back), whether it has TAG (Tekken Tag the main game) and TARGET (more than two on the stage), and the
-/// editor when open.
+/// brings it back), what the game says of its buttons, and the editor when open.
 #[derive(Clone, Debug)]
 pub struct TouchPad {
     fingers: BTreeMap<u64, Finger>,
     pub settings: Settings,
     pub shown: bool,
-    pub tag: bool,
-    pub target: bool,
+    pub buttons: Vec<TouchButton>,
     pub edit: Option<Edit>,
 }
 
 impl Default for TouchPad {
     fn default() -> Self {
-        Self { fingers: BTreeMap::new(), settings: Settings::default(), shown: true, tag: false, target: false, edit: None }
+        Self { fingers: BTreeMap::new(), settings: Settings::default(), shown: true, buttons: Vec::new(), edit: None }
     }
 }
 
@@ -358,7 +386,7 @@ impl TouchPad {
     /// editor's: every finger).
     #[allow(clippy::too_many_arguments)] // one touch, and the screen it is on
     pub fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, w: f32, h: f32, dp: f32) -> bool {
-        let l = layout(w, h, dp, &self.settings, self.tag, self.target);
+        let l = layout(w, h, dp, &self.settings, &self.buttons);
         // (the editor: the fingers that grab a control; the others are the panel's)
         if let Some(e) = self.edit.as_mut() {
             return match phase {
@@ -382,6 +410,11 @@ impl TouchPad {
             };
         }
         match phase {
+            TouchPhase::Started if self.shown && l.at(x, y).is_some_and(|i| i.control == Control::Gear) => {
+                self.lift();
+                self.edit = Some(Edit::default());
+                true
+            }
             TouchPhase::Started => {
                 self.shown = true;
                 let f = match l.at(x, y) {
@@ -420,7 +453,7 @@ impl TouchPad {
     /// The buttons the fingers hold on a `w` x `h` screen.
     pub fn held(&self, w: f32, h: f32, dp: f32) -> Vec<PadButton> {
         let mut out = Vec::new();
-        let pad = layout(w, h, dp, &self.settings, self.tag, self.target).item(Control::Dpad).copied();
+        let pad = layout(w, h, dp, &self.settings, &self.buttons).item(Control::Dpad).copied();
         for f in self.fingers.values() {
             match f {
                 Finger::Stick { x0, y0, x, y } => add(&mut out, stick(x - x0, y - y0, dp)),
@@ -435,7 +468,7 @@ impl TouchPad {
     /// The control chosen in the editor resized to `size` times its default.
     pub fn size_chosen(&mut self, size: f32, w: f32, h: f32, dp: f32) {
         let Some(c) = self.edit.as_ref().and_then(|e| e.chosen) else { return };
-        let Some(i) = layout(w, h, dp, &self.settings, self.tag, self.target).item(c).copied() else { return };
+        let Some(i) = layout(w, h, dp, &self.settings, &self.buttons).item(c).copied() else { return };
         self.settings.place(c, i.x, i.y, w, h);
         if let Some(p) = self.settings.placed.iter_mut().find(|p| p.control == c) {
             p.size = size.clamp(0.5, 2.0);
@@ -446,7 +479,7 @@ impl TouchPad {
     pub fn draw(&self, ctx: &egui::Context, w: f32, h: f32) {
         use egui::{Color32, Stroke};
         let dp = ctx.pixels_per_point();
-        let l = layout(w, h, dp, &self.settings, self.tag, self.target);
+        let l = layout(w, h, dp, &self.settings, &self.buttons);
         let held = self.held(w, h, dp);
         let a = self.settings.opacity;
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("touch_pad")));
@@ -492,9 +525,13 @@ impl TouchPad {
                         Control::Cross => rgb(0x86a8ff),
                         _ => white(217),
                     };
-                    p.circle(c, r, fill(face.buttons().iter().all(|b| held.contains(b))), Stroke::new(2.0, colour));
+                    p.circle(c, r, fill(i.buttons != 0 && i.buttons & !bits(&held) == 0), Stroke::new(2.0, colour));
                     let g = r * 0.42;
+                    let label = face.given(&self.buttons).map_or("", |b| &b.label);
                     match face {
+                        _ if !label.is_empty() => {
+                            p.text(c, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), colour);
+                        }
                         Control::Triangle => {
                             p.add(egui::Shape::closed_line(vec![c + egui::vec2(0.0, -g), c + egui::vec2(g * 0.87, g * 0.5), c + egui::vec2(-g * 0.87, g * 0.5)], line(colour)));
                         }
@@ -537,17 +574,10 @@ impl TouchPad {
     }
 }
 
-/// What the editor's panel asked.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PanelAction {
-    Done,
-    Reset,
-}
-
 /// The editor's panel (top centre): D-pad or stick, the size of all and of the control chosen, the opacity, Reset
-/// and Done. `size_chosen` is set when the chosen control's size slider moved.
-pub fn panel(ctx: &egui::Context, pad: &mut TouchPad, chosen_size: &mut Option<f32>) -> Option<PanelAction> {
-    let mut action = None;
+/// and Done, on a `w` x `h` screen. True: the player is done, their settings to be saved.
+pub fn panel(ctx: &egui::Context, pad: &mut TouchPad, w: f32, h: f32) -> bool {
+    let mut done = false;
     let chosen = pad.edit.as_ref().and_then(|e| e.chosen);
     let current = chosen.and_then(|c| pad.settings.placed(c)).map_or(1.0, |p| p.size);
     egui::Area::new(egui::Id::unique("touch_controls_panel")).anchor(egui::Align2::CENTER_TOP, [0.0, 50.0]).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -564,22 +594,20 @@ pub fn panel(ctx: &egui::Context, pad: &mut TouchPad, chosen_size: &mut Option<f
             ui.add(egui::Slider::new(&mut pad.settings.size, 0.5..=2.0).text("size of all"));
             if let Some(c) = chosen {
                 let mut s = current;
-                if ui.add(egui::Slider::new(&mut s, 0.5..=2.0).text(format!("size of {}", c.name()))).changed() {
-                    *chosen_size = Some(s);
+                if ui.add(egui::Slider::new(&mut s, 0.5..=2.0).text(format!("size of {}", c.given(&pad.buttons).map(|b| &b.label[..]).filter(|l| !l.is_empty()).unwrap_or(c.name())))).changed() {
+                    pad.size_chosen(s, w, h, ctx.pixels_per_point());
                 }
             }
             ui.add(egui::Slider::new(&mut pad.settings.opacity, 0.2..=1.0).text("opacity"));
             ui.horizontal(|ui| {
                 if ui.button("Reset to default").clicked() {
-                    action = Some(PanelAction::Reset);
+                    pad.settings = Settings { stick: pad.settings.stick, ..Settings::default() };
                 }
-                if ui.button("Done").clicked() {
-                    action = Some(PanelAction::Done);
-                }
+                done = ui.button("Done").clicked();
             });
         });
     });
-    action
+    done
 }
 
 #[cfg(test)]
@@ -629,7 +657,7 @@ mod tests {
         // a control placed off the screen (a smaller screen than it was placed on) comes back in
         let mut s = Settings::default();
         s.placed.push(Placed { control: Control::Cross, x: 1.5, y: -0.2, size: 1.0 });
-        let l = layout(2400.0, 1080.0, 2.625, &s, true, false);
+        let l = layout(2400.0, 1080.0, 2.625, &s, &[TouchButton { place: TouchPlace::TopRight, label: String::new(), buttons: 0 }]);
         for i in &l.items {
             assert!(i.x - i.hw >= 0.0 && i.x + i.hw <= 2400.0 && i.y - i.hh >= 0.0 && i.y + i.hh <= 1080.0, "{i:?}");
         }
@@ -651,10 +679,13 @@ mod tests {
         // a 2400 x 1080 phone at 2.625 pixels to the dp; the D-pad by default
         let (w, h, dp) = (2400.0, 1080.0, 2.625);
         let mut pad = TouchPad::default();
-        let l = layout(w, h, dp, &pad.settings, false, false);
+        let l = layout(w, h, dp, &pad.settings, &[]);
         let item = |c: Control| *l.item(c).unwrap();
         let (dp_, square, cross, pair) = (item(Control::Dpad), item(Control::Square), item(Control::Cross), item(Control::Pair34));
         assert!(l.item(Control::Stick).is_none(), "the D-pad is the default");
+        let gear = item(Control::Gear);
+        let mut opened = pad.clone();
+        assert!(opened.touch(1, TouchPhase::Started, gear.x, gear.y, w, h, dp) && opened.edit.is_some() && opened.held(w, h, dp).is_empty());
         assert!(dp_.x < w / 2.0 && square.x > w / 2.0);
         assert_eq!(l.under(square.x, square.y), [West]);
         assert_eq!(l.under(pair.x, pair.y), [South, East]);
@@ -686,7 +717,7 @@ mod tests {
     fn the_editor_moves_and_sizes_controls() {
         let (w, h, dp) = (2400.0, 1080.0, 2.625);
         let mut pad = TouchPad { edit: Some(Edit::default()), ..TouchPad::default() };
-        let cross = *layout(w, h, dp, &pad.settings, false, false).item(Control::Cross).unwrap();
+        let cross = *layout(w, h, dp, &pad.settings, &[]).item(Control::Cross).unwrap();
         // a finger on no control (the panel's slider) is not the editor's, nor are its moves
         assert!(!pad.touch(5, TouchPhase::Started, 1200.0, 300.0, w, h, dp));
         assert!(!pad.touch(5, TouchPhase::Moved, 1300.0, 300.0, w, h, dp));
@@ -694,15 +725,15 @@ mod tests {
         // grabbed off its centre, dragged: it keeps the finger's offset; then off the screen: kept on it
         assert!(pad.touch(1, TouchPhase::Started, cross.x + 10.0, cross.y, w, h, dp));
         pad.touch(1, TouchPhase::Moved, 1210.0, 500.0, w, h, dp);
-        let moved = *layout(w, h, dp, &pad.settings, false, false).item(Control::Cross).unwrap();
+        let moved = *layout(w, h, dp, &pad.settings, &[]).item(Control::Cross).unwrap();
         assert_eq!((moved.x, moved.y), (1200.0, 500.0));
         pad.touch(1, TouchPhase::Moved, 5000.0, 500.0, w, h, dp);
-        let edge = *layout(w, h, dp, &pad.settings, false, false).item(Control::Cross).unwrap();
+        let edge = *layout(w, h, dp, &pad.settings, &[]).item(Control::Cross).unwrap();
         assert_eq!(edge.x, w - edge.hw);
         pad.touch(1, TouchPhase::Ended, 5000.0, 500.0, w, h, dp);
         assert!(pad.fingers.is_empty(), "the editor's fingers press nothing");
         pad.size_chosen(1.5, w, h, dp);
-        let big = *layout(w, h, dp, &pad.settings, false, false).item(Control::Cross).unwrap();
+        let big = *layout(w, h, dp, &pad.settings, &[]).item(Control::Cross).unwrap();
         assert!((big.hw - cross.hw * 1.5).abs() < 0.01);
         // pressed where it now is (the editor closed)
         pad.edit = None;
@@ -711,12 +742,12 @@ mod tests {
     }
 
     #[test]
-    fn tag_only_with_tekken_tag() {
+    fn a_corner_only_when_the_game_has_it() {
         let (w, h, dp) = (2400.0, 1080.0, 2.625);
         let mut pad = TouchPad::default();
-        assert!(layout(w, h, dp, &pad.settings, false, false).item(Control::Tag).is_none(), "Tekken 3's pad as it was");
-        pad.tag = true;
-        let l = layout(w, h, dp, &pad.settings, true, false);
+        assert!(layout(w, h, dp, &pad.settings, &[]).item(Control::Tag).is_none(), "a plain pad");
+        pad.buttons = vec![TouchButton { place: TouchPlace::TopRight, label: "TAG".into(), buttons: bits(&[R1]) }];
+        let l = layout(w, h, dp, &pad.settings, &pad.buttons);
         let (tag, circle, pair) = (*l.item(Control::Tag).unwrap(), *l.item(Control::Circle).unwrap(), *l.item(Control::Pair34).unwrap());
         // above the 3+4 pair, the pairs' size, clear of the faces
         assert!(tag.x == pair.x && tag.y < circle.y && tag.hw == pair.hw);
@@ -731,20 +762,23 @@ mod tests {
         pad.size_chosen(1.5, w, h, dp);
         let s = Settings::from_json(&pad.settings.to_json());
         assert_eq!(s.placed(Control::Tag).map(|p| p.size), Some(1.5));
-        let moved = *layout(w, h, dp, &s, true, false).item(Control::Tag).unwrap();
+        let moved = *layout(w, h, dp, &s, &pad.buttons).item(Control::Tag).unwrap();
         assert!((moved.x - 1200.0).abs() < 0.5 && (moved.y - 500.0).abs() < 0.5);
     }
 
     #[test]
-    fn target_only_with_more_than_two() {
+    fn a_game_names_the_places() {
         let (w, h, dp) = (2400.0, 1080.0, 2.625);
-        let mut pad = TouchPad::default();
-        assert!(layout(w, h, dp, &pad.settings, true, false).item(Control::Target).is_none());
-        pad.target = true;
-        let l = layout(w, h, dp, &pad.settings, true, true);
-        let (target, square, cross) = (*l.item(Control::Target).unwrap(), *l.item(Control::Square).unwrap(), *l.item(Control::Cross).unwrap());
+        let button = |place, label: &str, held: &[PadButton]| TouchButton { place, label: label.into(), buttons: bits(held) };
+        let buttons = [button(TouchPlace::BottomLeft, "TARGET", &[R3]), button(TouchPlace::Left, "G", &[L1, West])];
+        let l = layout(w, h, dp, &Settings::default(), &buttons);
+        let (corner, square, cross) = (*l.item(Control::Target).unwrap(), *l.item(Control::Square).unwrap(), *l.item(Control::Cross).unwrap());
         // between square and cross, clear of both
-        assert!(target.x < cross.x && target.y > square.y);
-        assert_eq!(l.under(target.x, target.y), [R3]);
+        assert!(corner.x < cross.x && corner.y > square.y);
+        assert_eq!(l.under(corner.x, corner.y), [R3]);
+        assert_eq!(l.under(square.x, square.y), [West, L1]);
+        assert_eq!(l.under(cross.x, cross.y), [South]);
+        assert!(l.item(Control::Tag).is_none());
+        assert!(PADS.iter().enumerate().all(|(i, p)| *p as usize == i));
     }
 }

@@ -46,7 +46,7 @@ const PROBE_LEN: usize = 18;
 /// Datagrams kept for the handshake while the sides are decided, and between two polls.
 const INBOX: usize = 256;
 /// Seconds between the desktop watcher's looks at the socket (until the peer's data channel is open).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 const WATCH_EVERY: f64 = 0.002;
 
 /// An ICE server (`--stun` / `--turn`): one entry of the peer connection's configuration.
@@ -192,7 +192,7 @@ impl WebRtc {
         let opened_perf = kumite_assets::console::perf_now();
         let sh = Arc::new(Mutex::new(Shared { socket, changes: Vec::new(), closed: false, connected: false }));
         // the desktop's watcher: the peer's data channel taken when it opens, whatever the frame loop does meanwhile
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(browser))]
         {
             let watched = Arc::downgrade(&sh);
             std::thread::Builder::new()

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use web_time::Instant;
+use std::time::Instant;
 
 /// Most players in a room.
 pub use kumite_catalog::MAX_PLAYERS;
@@ -363,7 +363,7 @@ impl Room {
         // fall outside the notes' window and the new match's packets; the notes of earlier matches go
         let session = self.matches.wrapping_add(READY_AHEAD);
         self.ready.clear();
-        let seed = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() | 1);
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() | 1);
         if let Ok(s) = serde_json::to_string(&setup) {
             self.link.borrow_mut().send(None, LobbyMsg::Start { setup: s, seed, session });
         }
@@ -422,7 +422,6 @@ impl Room {
         let mut out = Vec::new();
         let host = self.host();
         // a UDP guest's hello, twice a second until the host answers
-        #[cfg(not(target_arch = "wasm32"))]
         if !host && self.link.borrow().host_token().is_none() && self.asked.is_none_or(|t| t.elapsed().as_millis() >= 500) {
             self.link.borrow_mut().ask_host();
             self.asked = Some(Instant::now());
@@ -843,7 +842,6 @@ mod setup_tests {
 
 /// Rooms over UDP on this computer (host and guests in one process, real sockets).
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod udp_tests {
     use super::*;
     use crate::netplay::NetAddr;

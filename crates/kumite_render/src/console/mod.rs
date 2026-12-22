@@ -3,6 +3,7 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod atlas_cache;
+mod beside;
 mod frame;
 mod gpu_timer;
 mod instances;
@@ -18,8 +19,9 @@ use atlas_cache::Atlas;
 use kumite_assets::console::output::layout::{Fit, Split, Viewport};
 use std::sync::Arc;
 
+pub use beside::{Shot, Under};
 pub use gpu_timer::FrameStats;
-pub use instances::Lighting;
+pub use kumite_assets::console::output::gpu::Lighting;
 pub use kumite_assets::console::output::psx_quad::PsxQuad;
 pub use models::Palette;
 
@@ -111,8 +113,11 @@ impl Instance {
 }
 
 pub struct ConsolePass {
-    engine: Box<crate::Renderer>,
-    previous: wgpu::SurfaceConfiguration,
+    engine: beside::Gpu,
+    /// the renderer's own configuration (`into_renderer`)
+    previous: Option<wgpu::SurfaceConfiguration>,
+    /// the pass's own picture (`beside`); None with a renderer of its own
+    shot: Option<Shot>,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     /// the model pipeline for paletted textures (`set_paletted`)
@@ -263,7 +268,10 @@ impl ConsolePass {
             return;
         }
         self.out = None;
-        self.engine.resize(w, h);
+        if self.engine.own(|r| r.resize(w, h)).is_none() {
+            let max = self.engine.device.limits().max_texture_dimension_2d;
+            (self.engine.config.width, self.engine.config.height) = (w.min(max), h.min(max));
+        }
         self.resize_targets();
     }
 
@@ -271,6 +279,9 @@ impl ConsolePass {
         self.vp = self.layout(self.size(), self.vp.fit);
         self.depth = Self::make_depth(&self.engine.device, &self.engine.config);
         self.persist = None;
+        if let Some(s) = &mut self.shot {
+            s.resize(&self.engine.device, &self.engine.config);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(o) = &mut self.offscreen {
             o.resize(&self.engine.device, &self.engine.config);
@@ -278,32 +289,34 @@ impl ConsolePass {
     }
 
     pub fn size(&self) -> [u32; 2] {
-        self.engine.size()
+        [self.engine.config.width, self.engine.config.height]
     }
 
     pub fn suspend(&mut self) {
         self.out = None;
-        let _ = self.engine.set_surface(None, 0, 0);
+        let _ = self.engine.own(|r| r.set_surface(None, 0, 0));
     }
 
     pub fn resume_surface(&mut self, target: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Result<(), String> {
-        self.engine.set_surface(Some(target.into()), width.max(1), height.max(1)).map_err(|e| e.to_string())?;
+        self.engine.own(|r| r.set_surface(Some(target.into()), width.max(1), height.max(1))).ok_or("no renderer of its own")?.map_err(|e| e.to_string())?;
         self.resize_targets();
         Ok(())
     }
 
     pub fn set_vsync(&mut self, on: bool) {
         self.out = None;
-        self.engine.set_vsync(on);
+        self.engine.own(|r| r.set_vsync(on));
     }
 
     /// Return the same GPU and surface to the launcher, including any resize since launch.
-    pub fn into_renderer(mut self) -> crate::Renderer {
-        self.out = None;
+    /// None: it was beside another.
+    pub fn into_renderer(self) -> Option<crate::Renderer> {
         let [w, h] = self.size();
-        self.engine.config = self.previous;
-        self.engine.resize(w, h);
-        *self.engine
+        drop(self.out);
+        let mut r = *self.engine.owner?;
+        r.config = self.previous?;
+        r.resize(w, h);
+        Some(r)
     }
 
     /// Classic: every frame is drawn into the centred 4:3 rectangle (viewport + scissor), the bars stay black.
@@ -386,7 +399,7 @@ mod tests {
         let mut pass = ConsolePass::attach(engine);
         pass.resize(80, 60);
         pass.set_vsync(false);
-        let engine = pass.into_renderer();
+        let engine = pass.into_renderer().ok_or("no renderer")?;
         assert_eq!(engine.device, device);
         assert_eq!(engine.config.format, format);
         assert_eq!(engine.size(), [80, 60]);

@@ -1,6 +1,5 @@
 //! Tobal 2's fighters and arenas in Cross-fight. Upload the same decoded PS1 packets used by the game's own view. Each
 //! (texture page, palette) pair has its own tile, including indexed skins.
-use crate::Scene;
 use anyhow::{ensure, Context, Result};
 use glam::{Mat3, Vec2, Vec3};
 use kumite_game::tobal2::{
@@ -10,6 +9,7 @@ use kumite_game::tobal2::{
 use kumite_render::{Renderer, SkinVertex, SkinnedModel, StaticVertex, Texture};
 use ok_tobal2_converter::blocks::parts;
 use std::{path::Path, sync::Arc};
+use tekken_pak::Scene;
 use tobal2_pak::{
     frame::{Body, Camera, Corner, Lights, Model, Polygon, Stage},
     raster::{shade, Frame, H, W},

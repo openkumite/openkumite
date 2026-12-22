@@ -5,7 +5,7 @@
 //! The fight backdrop as the renderer takes it (`present/backdrop.rs` builds it): two flat colours behind the
 //! stage model, split at the horizon row.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Backdrop {
     pub top: [u8; 3],
     pub bottom: [u8; 3],

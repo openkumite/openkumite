@@ -1,8 +1,6 @@
-//! A replay made a video from inside the game (native): the options asked (size, HUD, camera), where to save it, then
-//! `--export-video` in a process of its own (video.rs: the game goes on meanwhile), its progress shown, and Cancel.
+//! A video made from inside a game (native): the program once more in a process of its own (video.rs: the game goes on
+//! meanwhile), its progress shown, and Cancel.
 
-use crate::debug::FreeCam;
-use crate::replay::Entry;
 use egui::{Align2, Color32, RichText};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -10,62 +8,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
 
-/// The options, asked before.
-pub struct Dialog {
-    pub entry: Box<Entry>,
-    pub size: usize,
-    pub hud: bool,
-    /// The viewer's free camera when the video was asked for there (None: the game's camera only).
-    pub free_cam: Option<FreeCam>,
-    pub use_free_cam: bool,
-}
-
-pub enum DialogAction {
-    Export,
-    Cancel,
-}
-
-impl Dialog {
-    pub fn new(entry: Entry, hud: bool, free_cam: Option<FreeCam>) -> Self {
-        Self { entry: Box::new(entry), size: 1, hud, use_free_cam: free_cam.is_some(), free_cam }
-    }
-
-    pub fn ui(&mut self, ctx: &egui::Context) -> Option<DialogAction> {
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("video_dialog")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(16, 16, 22, 245)).corner_radius(14).inner_margin(18).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(35))).show(ui, |ui| {
-                ui.set_width(420.0);
-                ui.label(RichText::new("Make a video").size(22.0).strong().color(Color32::WHITE));
-                ui.label(RichText::new(&self.entry.file.title).color(Color32::GRAY));
-                ui.add_space(10.0);
-                ui.label(RichText::new("Size").strong().color(Color32::WHITE));
-                ui.horizontal(|ui| {
-                    for (k, (name, _, _)) in crate::video::SIZES.iter().enumerate() {
-                        ui.radio_value(&mut self.size, k, *name);
-                    }
-                });
-                ui.label(RichText::new("Larger sizes take longer: 4K several times as long as 1080p.").small().color(Color32::GRAY));
-                ui.add_space(8.0);
-                ui.checkbox(&mut self.hud, "Show the HUD (health, timer, names)");
-                ui.add_space(4.0);
-                ui.label(RichText::new("Camera").strong().color(Color32::WHITE));
-                ui.radio_value(&mut self.use_free_cam, false, "The game's camera");
-                ui.add_enabled_ui(self.free_cam.is_some(), |ui| {
-                    ui.radio_value(&mut self.use_free_cam, true, "The free camera, where it is now").on_disabled_hover_text("Turn on the free camera in the replay first");
-                });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Save video…").strong()).clicked() {
-                        action = Some(DialogAction::Export);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(DialogAction::Cancel);
-                    }
-                });
-            });
-        });
-        action
-    }
+/// "m:ss".
+fn minutes(s: u64) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// How the export goes: frames done of all, then its end.
@@ -92,22 +37,14 @@ pub enum StatusAction {
 }
 
 impl Export {
-    /// Start it: this game's program again, `--export-video`, on the same game data and save folder.
-    pub fn start(d: &Dialog, out: PathBuf, assets: &std::path::Path) -> anyhow::Result<Self> {
-        // shortcut: Android has no program to run again (the game is a library in its activity); upgrade by
-        // exporting on a thread of this process
-        if cfg!(target_os = "android") {
-            anyhow::bail!("videos are not made on Android yet");
-        }
-        let (_, w, h) = crate::video::SIZES[d.size.min(crate::video::SIZES.len() - 1)];
+    /// Start it: this program again, with `args`.
+    pub fn run(title: String, args: &[std::ffi::OsString], out: PathBuf) -> anyhow::Result<Self> {
         let mut cmd = Command::new(std::env::current_exe()?);
-        cmd.args(["--assets"]).arg(assets).args(["--export-video", &d.entry.id, "--out"]).arg(&out).args(["--size", &format!("{w}x{h}")]);
-        if !d.hud {
-            cmd.arg("--no-hud");
-        }
-        if let (true, Some(c)) = (d.use_free_cam, d.free_cam) {
-            cmd.args(["--free-cam", &format!("{},{},{},{},{},{}", c.yaw, c.pitch, c.distance, c.pan.x, c.pan.y, c.pan.z)]);
-        }
+        cmd.args(args);
+        Self::start_command(title, cmd, out)
+    }
+
+    fn start_command(title: String, mut cmd: Command, out: PathBuf) -> anyhow::Result<Self> {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
         #[cfg(windows)]
         {
@@ -154,7 +91,7 @@ impl Export {
                 Err(why)
             });
         });
-        Ok(Self { child: Some(child), progress, out, title: d.entry.file.title.clone(), started: Instant::now() })
+        Ok(Self { child: Some(child), progress, out, title, started: Instant::now() })
     }
 
     pub fn running(&self) -> bool {
@@ -185,7 +122,7 @@ impl Export {
                         ui.label(RichText::new(&self.title).small().color(Color32::GRAY));
                         let frac = if all > 0 { done as f32 / all as f32 } else { 0.0 };
                         let secs = self.started.elapsed().as_secs_f32();
-                        let left = if done > 30 && frac > 0.0 { format!(" · about {} left", crate::replay::duration((secs / frac - secs) as u64 * 60)) } else { String::new() };
+                        let left = if done > 30 && frac > 0.0 { format!(" · about {} left", minutes((secs / frac - secs) as u64)) } else { String::new() };
                         ui.add(egui::ProgressBar::new(frac).text(format!("{:.0}%{left}", frac * 100.0)));
                         if ui.button("Cancel").clicked() {
                             action = Some(StatusAction::Cancel);

@@ -8,41 +8,6 @@ Open [Game data](../README.md#assets) in OpenKumite, or run `openkumite --game-d
 Convert your chosen games and arena into the same asset root. For example, a DOA2 fighter
 against a BR3 fighter on the DOA2 rig only needs the DOA2 and BR3 packs. Tekken 4 arenas load directly from the Tekken 4 pack.
 
-## Tekken 3 EMBU with VF4 Evolution
-
-After installing Tekken 3 and Virtua Fighter 4 Evolution in Game data, run this desktop command.
-
-```sh
-openkumite --vf4-embu
-```
-
-The show plays once and exits. Add `--loop` for continuous playback. Press Start or Escape to leave early. The command leaves your launcher selection and unlocks alone.
-
-Tekken 3 supplies the 22 choreography clips, camera, stage, music, effects and fade. The cast follows the cuts so all 16 VF4 fighters appear, even when a Tekken actor returns later. Sarah opens with the high kicks, Wolf and Aoi perform the wrestling sequence and Akira closes the show. The fighters keep their VF4 builds, costumes, hair and cloth. The new proportions can change hand and foot contacts in paired shots.
-
-For separate exports, pass the Tekken 3 directory containing `gamedata` and the VF4 pack or its `assets` directory. The normal combined installation uses `packs/vf4/assets` under the Tekken 3 root.
-
-```sh
-openkumite --vf4-embu --assets "$OK_T3" --vf4-pack "$OK_VF4" --loop
-openkumite --vf4-embu --shot embu.png --frames 600 --size 1280x960
-```
-
-Use `--variant 0`, `1` or `2` to select the source Tekken 3 script. The VF4 roles are the same in all three. The standard attract loop and `--screen embu` still use the Tekken 3 cast when `--vf4-embu` is absent.
-
-### Tag Theater stages and 4K recording
-
-With a Tekken Tag Tournament pack installed, choose either of its two Theater sets. The first uses the EMBU arena and the second uses the EMBU2 arena with its background cast. Both keep the Tekken 3 music, choreography and camera cuts. The Tag pack supplies the scene lighting, shadows, weather and dust at the scripted landings. The camera selects one detail level per floor tile as it moves. Move sparks still use the Tekken 3 effects sheet. The first set follows Theater’s lighting cues with the fight-only lightning disabled.
-
-```sh
-openkumite --vf4-embu --embu-stage ttt
-openkumite --vf4-embu --embu-stage ttt2 --loop
-openkumite --vf4-embu --embu-stage ttt --export-video embu --out show.mp4 --size 3840x2160
-```
-
-The Tag sets use the enhanced look by default. Use `--look original` or an individual graphics option to override it. For a separate Tag export, add `--ttt-pack "$OK_TTT"` pointing at the pack or its `assets` directory. Omit `--embu-stage` to keep the Tekken 3 arena.
-
-Video export records one performance at 60 fps, including the music and the final fade. Use `--frames N` to record a shorter excerpt from the beginning. The example uses 4K. Without `--size` the export uses 1920×1080.
-
 ## Soulcalibur II
 
 Install the [US PS2 pack](soulcalibur2.md). The picker reads the 24 roster slots, available costumes and Weapon Master unlocks. It lists 41 arena records including variants. In a mixed fight the common guard, punch, kick and fourth buttons map to G, A, K and B. The adapter uses the discipline's attack windows, animated weapon volumes and paired throw poses. Astaroth and Berserker can grab crouching opponents with [low throws](soulcalibur2.md). Standing throws still miss a crouching fighter. The arena supplies the floor, walls, lighting and music. Cross-fight keeps its shared health rules and contains fighters at open SCII edges.

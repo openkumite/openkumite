@@ -89,6 +89,15 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// An install nobody watches any more stops: the next screen starts it again.
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        if self.running.as_ref().is_some_and(|r| matches!(r.job, Job::Install)) {
+            self.cancel();
+        }
+    }
+}
+
 impl Jobs {
     /// The game data in `root`; packs found uninstalled (their Tekken 3 pack changed, or a game before this one) are
     /// installed at once, Tekken Tag Tournament's extras too (made on the games' data as it was before: web/index.html's

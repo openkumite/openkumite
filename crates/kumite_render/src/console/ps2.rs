@@ -11,8 +11,9 @@
 //! coloured rectangles (`Rect`, window pixels: text and panels), and presents. Shaders: `shaders/ps2.wgsl`.
 
 use super::{ConsolePass, Target};
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use kumite_assets::console::formats::br3_model::{Blend, Br3Model};
+pub use kumite_assets::console::output::gpu::{Ps2Light, Quad2, QuadBlend, Rect};
 use wgpu::util::DeviceExt;
 
 /// The joint palette's size (`shaders/ps2.wgsl`, `formats::br3_model::MAX_PALETTE`): 192 × 64 bytes keeps an
@@ -37,36 +38,6 @@ struct FlatVertex {
     col: [f32; 4],
 }
 
-/// A rectangle of the 2D layer: x0, y0, x1, y1 in window pixels from the top left, and its colour (gamma, alpha).
-#[derive(Clone, Copy, Debug)]
-pub struct Rect {
-    pub r: [f32; 4],
-    pub col: [f32; 4],
-}
-
-/// How a 2D quad goes over what is behind it (the GS's ALPHA forms the game uses).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuadBlend {
-    Opaque,
-    /// (Cs − Cd)·As + Cd
-    Alpha,
-    /// Cs·As + Cd
-    Add,
-}
-
-/// A textured 2D quad (the PS2 game's sprites): corners in window pixels (top left, top right, bottom left, bottom
-/// right), UVs 0..1, the colour it modulates the texture with (1.0 = the GS's 0x80), its texture (an index into the
-/// frame's textures; None: white), its blend.
-#[derive(Clone, Copy, Debug)]
-pub struct Quad2 {
-    pub xy: [[f32; 2]; 4],
-    pub uv: [[f32; 2]; 4],
-    /// each corner's colour (in `xy`'s order; 1.0 = the GS's 0x80)
-    pub col: [[f32; 4]; 4],
-    pub tex: Option<usize>,
-    pub blend: QuadBlend,
-}
-
 /// A 2D quad's texture on the GS (`ConsolePass::ps2_texture`).
 pub struct Ps2Texture {
     bind: wgpu::BindGroup,
@@ -79,25 +50,6 @@ struct QuadVertex {
     pos: [f32; 2],
     uv: [f32; 2],
     col: [f32; 4],
-}
-
-/// A model's light: the direction towards it (world space), the ambient and diffuse terms, a brightness over all.
-#[derive(Clone, Copy, Debug)]
-pub struct Ps2Light {
-    pub dir: Vec3,
-    pub ambient: f32,
-    pub diffuse: f32,
-    pub bright: f32,
-    /// the BR3 game's own vertex lighting (`fight::br3::draw::Draw3d::lights`), done per vertex from the normals
-    /// turned by their joint: rows 0..2 the directions towards the lights, 3..5 their colours, 6 the ambient, 7 (x:
-    /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off
-    pub game: [[f32; 4]; 8],
-}
-
-impl Default for Ps2Light {
-    fn default() -> Self {
-        Ps2Light { dir: Vec3::new(-0.35, 0.8, 0.5).normalize(), ambient: 0.62, diffuse: 0.55, bright: 1.0, game: [[0.0; 4]; 8] }
-    }
 }
 
 #[derive(Clone, Copy)]

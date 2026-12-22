@@ -3126,6 +3126,7 @@ dependencies = [
  "getrandom 0.2.17",
  "ggrs",
  "kumite_assets",
+ "kumite_sdk",
  "kumite_sim",
  "log",
  "matchbox_socket",
@@ -3191,6 +3192,7 @@ dependencies = [
  "egui",
  "emath",
  "glam",
+ "kumite_assets",
  "kumite_view",
  "postcard",
  "serde",
@@ -3204,7 +3206,6 @@ dependencies = [
  "kumite_render",
  "kumite_sim",
  "log",
- "postcard",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -4444,7 +4445,6 @@ dependencies = [
 [[package]]
 name = "ok_tekken3_converter"
 version = "0.3.0"
-source = "git+https://github.com/openkumite/ok_tekken3_converter?branch=main#97dc107fef38d0b9097bb173ad30e9fdbc3ec06b"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4461,7 +4461,6 @@ dependencies = [
 [[package]]
 name = "ok_tekken4_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken4_converter?rev=2b482b1699627d45a1b68109a3c9683e38741816#2b482b1699627d45a1b68109a3c9683e38741816"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -4475,7 +4474,6 @@ dependencies = [
 [[package]]
 name = "ok_tekken_tag_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tekken_tag_converter?branch=main#1688077689ae9292b65082b9412a56d48b816323"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -4603,8 +4601,8 @@ dependencies = [
  "serde",
  "serde_json",
  "soulcalibur2_pak",
+ "tekken_pak",
  "tobal2_pak",
- "tungstenite 0.30.0",
  "vf4_pak",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6307,6 +6305,36 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
+name = "tekken_pak"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "egui",
+ "ggrs",
+ "glam",
+ "image",
+ "kumite_assets",
+ "kumite_catalog",
+ "kumite_fs",
+ "kumite_game",
+ "kumite_net",
+ "kumite_packs",
+ "kumite_render",
+ "kumite_sdk",
+ "kumite_settings",
+ "kumite_sim",
+ "log",
+ "ok_converter_common",
+ "png",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tungstenite 0.30.0",
+ "zune-core",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "termcolor"

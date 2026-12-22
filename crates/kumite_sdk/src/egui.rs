@@ -34,12 +34,42 @@ pub fn mixed(painter: &egui::Painter, rect: egui::Rect, picture: u32, mix: Mix) 
 #[derive(Default)]
 pub struct Screen {
     pub ctx: Context,
+    /// What the next picture answers ([`Screen::hear`]).
+    events: Vec<egui::Event>,
 }
 
 impl Screen {
+    /// The mouse's or a finger's event, for buttons and lists. True: egui's, not the game's.
+    pub fn hear(&mut self, e: &super::Event) -> bool {
+        use super::Event as E;
+        self.events.push(match e {
+            E::Pointer(at) => egui::Event::PointerMoved((*at).into()),
+            E::PointerButton { at, right, down } => {
+                let button = if *right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                egui::Event::PointerButton { pos: (*at).into(), button, pressed: *down, modifiers: Default::default() }
+            }
+            E::PointerGone => egui::Event::PointerGone,
+            E::Wheel(by) => egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: -egui::Vec2::from(*by),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            },
+            E::Text(t) if self.ctx.egui_wants_keyboard_input() => egui::Event::Text(t.clone()),
+            _ => return false,
+        });
+        self.ctx.egui_wants_pointer_input()
+    }
+
     /// Draw one picture. `size`: the window, in points ([`super::Game::draw`]'s).
     pub fn run(&mut self, size: [f32; 2], mut ui: impl FnMut(&Context)) {
-        let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())), max_texture_side: Some(4096), ..Default::default() };
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+            max_texture_side: Some(4096),
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
+        };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(super::scale());
         let mut out = self.ctx.run_ui(raw, |root| ui(&root.ctx().clone()));
         for (id, deltas) in out.textures_delta.set.drain() {

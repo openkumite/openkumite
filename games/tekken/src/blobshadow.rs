@@ -3,7 +3,7 @@
 //! nothing at the rim. Lying down (posture 0x204, the head under 500 units), it stretches from the head instead.
 //! Fixed size; straight down on the floor y = 0 (not along the light), whatever the fighter's height.
 
-use kumite_render::StaticVertex;
+use crate::gpu::StaticVertex;
 
 const UNITS: f32 = kumite_game::tekken::UNITS;
 

@@ -160,6 +160,12 @@ impl Gpu {
     }
 }
 
+impl Default for Display {
+    fn default() -> Self {
+        Self::unknown()
+    }
+}
+
 impl Display {
     /// Before the display is known: everything allowed.
     pub fn unknown() -> Self {

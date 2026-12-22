@@ -1408,6 +1408,16 @@ impl Renderer {
         self.queue.present(frame);
     }
 
+    /// Take the picture from this colour ([`Self::negative`]).
+    pub fn set_negative(&mut self, from: Option<[f32; 3]>) {
+        self.negative = from;
+    }
+
+    /// The pictures behind everything ([`Self::backdrop`]).
+    pub fn set_backdrop(&mut self, pictures: Vec<(Arc<Texture>, Vec<StaticVertex>)>) {
+        self.backdrop = pictures;
+    }
+
     /// The GPU's largest texture side: frames and the 3D scene's target are at most this.
     pub fn max_texture(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
@@ -2074,7 +2084,9 @@ impl Renderer {
         let gamma_format = self.gamma_format;
         let scene = self.scene_target(if gamma { gamma_format } else { self.frame_format }).map(|t| {
             let ov = wgpu::TextureViewDescriptor { format: Some(gamma_format), ..Default::default() };
-            (t.colour.create_view(&Default::default()), t.colour.create_view(&ov), t.depth.clone(), t.size)
+            // (the overlay's part in the overlay's own format: not the plain one where the screen has no plain view)
+            let under = wgpu::TextureViewDescriptor { format: Some(overlay_format), ..Default::default() };
+            (t.colour.create_view(&Default::default()), t.colour.create_view(&ov), t.depth.clone(), t.size, t.colour.create_view(&under))
         });
         // the frame before, wanted by a mesh: what the 3D is drawn in, its 4:3 middle (the original's picture) copied
         // after it
@@ -2431,7 +2443,7 @@ impl Renderer {
             let Some(o) = overlay.as_deref_mut() else { return Ok(()) };
             resolve(enc);
             match &scene {
-                Some((_, ov, _, size)) => o.draw_under(&self.device, &self.queue, enc, ov, *size, size[0] as f32 / self.config.width as f32),
+                Some((.., size, ov)) => o.draw_under(&self.device, &self.queue, enc, ov, *size, size[0] as f32 / self.config.width as f32),
                 None => o.draw_under(&self.device, &self.queue, enc, &overlay_view()?, [self.config.width, self.config.height], 1.0),
             }
             if let Some((_, _, group)) = &msaa {
@@ -2930,6 +2942,31 @@ mod tests {
         assert!(!outside(-Vec3::ONE, Vec3::ONE));
         assert!(!outside(-Vec3::Z * 201.0, -Vec3::Z * 200.0));
         assert!(!outside(Vec3::new(-50.0, -1.0, -4.0), Vec3::new(50.0, 1.0, -2.0)));
+    }
+
+    /// A screen with an sRGB surface only (some Android ones): the 3D goes through a picture of its own, and the part
+    /// of the overlay under the fighters is drawn there in the overlay's format.
+    #[test]
+    fn the_under_part_keeps_the_overlay_format() {
+        struct Under(wgpu::RenderPipeline, u32);
+        impl super::Overlay for Under {
+            fn draw_under(&mut self, _: &wgpu::Device, _: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, _: [u32; 2], _: f32) {
+                let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
+                let colour = wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops };
+                // (a pipeline of another format than its target's stops the program)
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(colour)], ..Default::default() }).set_pipeline(&self.0);
+                self.1 += 1;
+            }
+            fn draw(&mut self, _: &wgpu::Device, _: &wgpu::Queue, _: &mut wgpu::CommandEncoder, _: &wgpu::TextureView, _: [u32; 2]) {}
+        }
+        let Ok(mut r) = super::Renderer::headless(64, 48) else { return eprintln!("skipping: no GPU") };
+        r.config.view_formats.clear();
+        assert_eq!(r.overlay_format(), r.frame_format);
+        for gamma in [true, false] {
+            let mut under = Under(r.blit_pipeline.clone(), 0);
+            r.render_with(&super::Camera { gamma, ..super::Camera::new(Vec3::Z, Vec3::ZERO, 0.8) }, &[], &[], &[], None, &[], Some(&mut under)).unwrap();
+            assert!(under.1 > 0);
+        }
     }
 
     #[test]

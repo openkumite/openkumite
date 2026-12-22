@@ -1,4 +1,4 @@
-use super::{dispatch, range, Host, MAX_MEMORY, OK, UNSUPPORTED};
+use super::{dispatch, range, Host, MAX_MEMORY, NO_FOLDER, OK, UNSUPPORTED};
 use anyhow::{anyhow, Context, Result};
 use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
 use std::{cell::RefCell, rc::Rc};
@@ -8,6 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 struct State<H> {
     host: H,
     reply: Vec<u8>,
+    ticks: u64,
     memory: Option<WebAssembly::Memory>,
 }
 
@@ -47,7 +48,7 @@ type Clock = dyn Fn(i32, JsValue, i32) -> Result<i32, JsValue>;
 
 impl<H: Host> Vm<H> {
     pub async fn new(logic: &[u8], host: H) -> Result<Self> {
-        let state = Rc::new(RefCell::new(State { host, reply: Vec::new(), memory: None }));
+        let state = Rc::new(RefCell::new(State { host, reply: Vec::new(), ticks: 0, memory: None }));
         // (a big module may only be compiled off the page's thread)
         let module: WebAssembly::Module = JsFuture::from(WebAssembly::compile(&Uint8Array::from(logic))).await.map_err(error)?.unchecked_into();
         let mut keep = Vec::new();
@@ -82,7 +83,8 @@ impl<H: Host> Vm<H> {
         }
         let s = state.clone();
         let clock = Closure::<Clock>::new(move |_, _, at| {
-            s.borrow().view(at, 8)?.fill(0, 0, 8);
+            let s = s.borrow();
+            s.view(at, 8)?.copy_from(&super::clock(s.ticks).to_le_bytes());
             Ok(OK)
         });
         let s = state.clone();
@@ -100,6 +102,7 @@ impl<H: Host> Vm<H> {
         });
         let exit = Closure::<F1>::new(|code| Err(format!("the game stopped itself ({code})").into()));
         let ok = Function::new_no_args("return 0");
+        let no_folder = Function::new_no_args(&format!("return {NO_FOLDER}"));
         for (name, f) in [
             ("clock_time_get", clock.as_ref()),
             ("random_get", random.as_ref()),
@@ -107,6 +110,7 @@ impl<H: Host> Vm<H> {
             ("args_sizes_get", sizes.as_ref()),
             ("environ_get", ok.as_ref()),
             ("args_get", ok.as_ref()),
+            ("fd_prestat_get", no_folder.as_ref()),
             ("proc_exit", exit.as_ref()),
         ] {
             set(&wasi, name, f)?;
@@ -138,6 +142,10 @@ impl<H: Host> Vm<H> {
     pub fn run(&self, name: &str, size: Option<[f32; 2]>) -> Result<()> {
         let args: Array = size.iter().flatten().map(|v| JsValue::from(*v)).collect();
         self.export(name)?.apply(&JsValue::NULL, &args).map(drop).map_err(error)
+    }
+
+    pub fn ticked(&self) {
+        self.state.borrow_mut().ticks += 1;
     }
 
     pub fn host<R>(&self, f: impl FnOnce(&mut H) -> R) -> R {

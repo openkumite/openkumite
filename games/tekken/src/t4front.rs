@@ -9,10 +9,10 @@
 //! are estimated from the PCSX2 VS session.
 
 use crate::art::{self, Art};
-use crate::controls::{Command, Controls, PadButton};
 use egui::{epaint::Vertex, Color32, Mesh, Pos2};
 use kumite_game::tekken;
 use kumite_game::tekken::sound::{Sound, Track};
+use kumite_settings::controls::{Command, Controls, PadButton};
 use kumite_sim::input::Pad;
 use serde::Deserialize;
 use serde_json::Value;
@@ -959,7 +959,7 @@ const CELL_ROSTER: [Option<usize>; 20] =
 /// Xiaoyu, Yoshimitsu; the other nine cells show the grey "?", picture 23).
 const START: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 8 | 1 << 9 | 1 << 12 | 1 << 18 | 1 << 19 | 1 << 20;
 /// The roster open with the save's earned fighters `earned` (all: every one the pack has, `fighters`).
-pub(crate) fn cross_selectable(name: &str, earned: u32) -> bool {
+pub fn cross_selectable(name: &str, earned: u32) -> bool {
     ROSTER.iter().position(|&n| n == name).is_some_and(|i| (START | earned) & (1 << i) != 0)
 }
 fn opened(fighters: &[Option<usize>], earned: u32) -> u32 {
@@ -1885,6 +1885,29 @@ const ROW_HELP: [(usize, usize); 5] = [(0, 0), (1, 1), (2, 2), (8, 20), (9, 21)]
 /// The values' green (PCSX2, by eye) and the COMMAND LIST page's rows on it.
 const VALUE: [f32; 4] = [0.08, 0.75, 0.08, 0.5];
 const LIST_ROWS: usize = 4;
+
+/// Subtract picture `file` (a PNG) times `k` over `rect`, which egui's own blends cannot.
+fn subtract(painter: &egui::Painter, rect: egui::Rect, file: &Path, k: f32) {
+    thread_local! {
+        static SENT: std::cell::RefCell<HashMap<std::path::PathBuf, u32>> = std::cell::RefCell::default();
+    }
+    let id = SENT.with_borrow_mut(|sent| {
+        let next = sent.len() as u32;
+        *sent.entry(file.to_path_buf()).or_insert_with(|| {
+            match art::load_png(file) {
+                Ok(image) => {
+                    let texels: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                    kumite_sdk::mixed(next, image.resolution().map(|n| n as u32), &texels);
+                }
+                Err(e) => log::warn!("{}: {e:#}", file.display()),
+            }
+            next
+        })
+    });
+    if k > 0.0 {
+        kumite_sdk::egui::mixed(painter, rect, id, kumite_sdk::Mix::Subtract(k));
+    }
+}
 
 impl Front {
     /// Where the CPU's parameters are read from (0x1C30E8): the game's mode (0x2A9878: the attract demo 1, STORY BATTLE
@@ -5278,7 +5301,7 @@ impl Front {
             let k = if self.wide && w >= 640.0 { stretch(painter, v) } else { 1.0 };
             let (x0, x1) = (320.0 + (x0 - 320.0) * k, 320.0 + (x1 - 320.0) * k);
             if blend == "subtract" {
-                crate::subtract::quad(painter, egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), self.a.root.join(&f), strength * alpha);
+                subtract(painter, egui::Rect::from_min_max(at(v, x0, y0), at(v, x1, y1)), &self.a.root.join(&f), strength * alpha);
             } else {
                 quad(&p, v, art, &self.a.root, Some((&f, [w, h])), [[x0, y0], [x1, y0], [x0, y1], [x1, y1]], [0.0, 0.0, w, h], [128.0; 3], strength, blend);
             }
@@ -6400,14 +6423,14 @@ mod tests {
         press(&mut f, Pad { buttons: 1, ..Pad::default() });
         assert!(matches!(f.screen, Screen::Brawl(_)));
         assert!(!f.brawl_p2());
-        let keys = |k, split| crate::controls::Controls::default().t4_keyboard_pads(split, |code| code == k);
-        f.step(keys(winit::keyboard::KeyCode::ShiftRight, f.brawl_p2()), true);
+        let keys = |k, split| kumite_settings::controls::Controls::default().t4_keyboard_pads(split, |code| code == k);
+        f.step(keys(kumite_settings::KeyCode::ShiftRight, f.brawl_p2()), true);
         assert!(f.brawl_p2());
         rest(&mut f, 1);
         f.more = [Pad { start: true, ..Pad::default() }, Pad::default()];
         rest(&mut f, 1);
         f.more = [Pad::default(); 2];
-        f.step(keys(winit::keyboard::KeyCode::Space, f.brawl_p2()), false);
+        f.step(keys(kumite_settings::KeyCode::Space, f.brawl_p2()), false);
         let setup = f.brawl.take().expect("the match");
         // P2 gets the opposing team's first seat, P3 joins P1.
         assert_eq!(setup.slots.map(|s| s.player), [Some(0), Some(2), Some(1), None]);

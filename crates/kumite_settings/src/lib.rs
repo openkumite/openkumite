@@ -9,6 +9,28 @@ pub use keys::KeyCode;
 #[cfg(feature = "engine")]
 pub use winit::keyboard::KeyCode;
 
+use serde::{de::value, Deserialize, Serialize};
+
+/// Both sets of settings, and what there is to choose from.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub controls: controls::Controls,
+    pub graphics: graphics::Graphics,
+    pub display: graphics::Display,
+    /// The players reach this computer here (HOST:PORT), when that is known.
+    pub address: Option<String>,
+}
+
+/// The one of `T`'s plain values with this number.
+fn numbered<'a, T: Deserialize<'a>>(n: u32) -> Option<T> {
+    T::deserialize(value::U32Deserializer::<value::Error>::new(n)).ok()
+}
+/// The key with this number (`key as u32`).
+pub fn key_numbered(n: u32) -> Option<KeyCode> {
+    numbered(n)
+}
+
 /// A menu key, from either player's controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -29,8 +51,9 @@ mod tests {
     fn a_paks_keys_are_the_engines() {
         let last = super::keys::KeyCode::F35 as u32;
         for k in 0..=last {
-            let ours: super::keys::KeyCode = postcard::from_bytes(&postcard::to_allocvec(&k).unwrap()).unwrap_or_else(|e| panic!("key {k}: {e}"));
-            let theirs: super::KeyCode = postcard::from_bytes(&postcard::to_allocvec(&k).unwrap()).unwrap();
+            let ours: super::keys::KeyCode = super::numbered(k).unwrap();
+            let theirs = super::key_numbered(k).unwrap();
+            assert_eq!((ours as u32, theirs as u32), (k, k));
             assert_eq!(serde_json::to_string(&ours).unwrap(), serde_json::to_string(&theirs).unwrap());
         }
         assert_eq!(last, super::KeyCode::F35 as u32);

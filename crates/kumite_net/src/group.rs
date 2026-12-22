@@ -59,7 +59,7 @@ impl Session {
     }
     pub fn poll(&mut self) -> Result<Option<&str>> {
         if self.poll.is_multiple_of(30) && !self.link.host && self.link.host_token().is_none() {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             self.link.ask_host();
         }
         self.poll = self.poll.wrapping_add(1);
@@ -149,7 +149,7 @@ impl Session {
         Ok(Some(pads))
     }
 }
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(browser)))]
 mod tests {
     use super::*;
     #[test]

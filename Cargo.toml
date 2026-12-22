@@ -22,6 +22,7 @@ members = [
     "games/doa2",
     "games/ledge",
     "games/soulcalibur2",
+    "games/tekken",
     "games/tobal2",
     "games/vf4",
 ]
@@ -56,6 +57,7 @@ emath = "0.38.1"
 ecolor = "0.38.1"
 soulcalibur2_pak = { path = "games/soulcalibur2" }
 tobal2_pak = { path = "games/tobal2" }
+tekken_pak = { path = "games/tekken" }
 vf4_pak = { path = "games/vf4" }
 kumite_view = { path = "crates/kumite_view" }
 kumite_vm = { path = "crates/kumite_vm" }
@@ -63,6 +65,9 @@ kumite_packs = { path = "crates/kumite_packs" }
 # (their local branches `game-paks`, until those are published)
 ok_doa2_converter = { path = "../ok_doa2_converter" }
 ok_soulcalibur2_converter = { path = "../ok_soulcalibur2_converter", default-features = false }
+ok_tekken3_converter = { path = "../ok_tekken3_converter" }
+ok_tekken4_converter = { path = "../ok_tekken4_converter" }
+ok_tekken_tag_converter = { path = "../ok_tekken_tag_converter" }
 ok_tobal2_converter = { path = "../ok_tobal2_converter", default-features = false }
 ok_vf4_converter = { path = "../ok_vf4_converter" }
 anyhow = "1"

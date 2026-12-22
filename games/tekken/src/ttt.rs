@@ -1533,9 +1533,7 @@ impl Front {
         items.insert(items.iter().position(|i| i.0 == OPTIONS).unwrap_or(items.len()), (TAG_BRAWL, "TAG BRAWL".into()));
         items.insert(items.iter().position(|i| i.0 == OPTIONS).unwrap_or(items.len()), (ONLINE, "ONLINE".into()));
         items.insert(items.iter().position(|i| i.0 == OPTIONS).unwrap_or(items.len()), (REPLAYS, "REPLAYS".into()));
-        if cfg!(not(target_arch = "wasm32")) {
-            items.push((u32::MAX, "EXIT".into()));
-        }
+        items.push((u32::MAX, "EXIT".into()));
         items
     }
 
@@ -3154,7 +3152,7 @@ fn draw_select(painter: &egui::Painter, v: &View, art: &Art, d: &Data, roster: &
     let picked = |q: (usize, usize)| model(q).map_or(body(q.0), |m| d.body(m, body(q.0)));
     let shown = |k: usize| -> Vec<usize> { s.shown(d, roster, p, k).into_iter().map(|(i, c)| c.map_or(first_body(d, body(i)), |c| picked((i, c)))).collect() };
     // (the 3D characters stand in front of the lightning, behind the rest)
-    crate::debug::mark_under(painter);
+    kumite_sdk::egui::behind(painter);
     let frame = sel["frame"]["picture"].as_str().unwrap_or_default();
     let [fw, fh] = [num(&sel["frame"]["size"][0]), num(&sel["frame"]["size"][1])];
     if !quick {
@@ -5227,7 +5225,7 @@ pub fn hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, bout: &Bout, 
     // ZTST GEQUAL), so what is nearer, the fighters and their effects, covers them; the round's texts are in front
     // shortcut: drawn behind all the fighters, over the arena's people farther than it (by their roots); upgrade: a
     // depth-tested 2D
-    crate::debug::mark_under(painter);
+    kumite_sdk::egui::behind(painter);
     // (Force: FIGHT! and K.O. only, OpenKumite's; its stage card instead of the round, STAGE CLEAR!! instead of the
     // result)
     if info.no_result {
@@ -5371,7 +5369,7 @@ pub fn tag_brawl_hud(painter: &egui::Painter, v: &View, art: &Art, d: &Data, g: 
     }
     // (the fights' timer, 0x3C6738)
     timer(painter, v, art, h, (g.round_frames <= 100 * 70).then(|| (g.melee.clock * 6 / 7).saturating_sub(1) / 60));
-    crate::debug::mark_under(painter);
+    kumite_sdk::egui::behind(painter);
     // the round's texts at the fight's frames (rounds.json: the banner 5 after the call, READY! 44 before the fight)
     let [round, _, fight] = if g.round == 1 { tekken::bout::CALL_FIRST } else { tekken::bout::CALL_OTHER };
     let f = g.phase_frame;

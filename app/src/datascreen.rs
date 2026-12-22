@@ -66,6 +66,12 @@ impl Root {
         match &mut self.now {
             Now::Game(app) => {
                 let Some(back) = app.return_to_data() else { return };
+                // (a scripted run ends the program)
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::env::args().any(|a| a == "--quit-after") {
+                    event_loop.exit();
+                    return;
+                }
                 let resume = back.renderer.is_none();
                 let mut d = Data::new(&self.root, back.window, back.renderer);
                 d.message = back.message;
@@ -488,11 +494,4 @@ fn choose(part: Part) -> Option<PathBuf> {
         Part::Arcade => d.add_filter("ROM set (.zip)", &["zip", "ZIP"]).pick_file(),
         _ => d.add_filter("Disc image (.cue, .bin, .iso, .chd, .ccd, .img, .mds, .mdf, .ecm, .pbp; .zip, .7z, .tar, .gz, .xz, .zst)", &IMAGES).pick_file(),
     }
-}
-
-/// The title screen's Game data button (top right); pressed. (A browser's is the page's: egui has no input there.)
-#[cfg(not(target_arch = "wasm32"))]
-pub fn game_data_button(ctx: &egui::Context) -> bool {
-    let area = egui::Area::new(egui::Id::unique("game_data_button")).anchor(egui::Align2::RIGHT_TOP, [-10.0, 10.0]);
-    area.show(ctx, |ui| ui.button("Game data").clicked()).inner
 }

@@ -1,15 +1,16 @@
-use super::{dispatch, range, Host, MAX_MEMORY, OK, UNSUPPORTED};
+use super::{dispatch, range, Host, MAX_MEMORY, NO_FOLDER, OK, UNSUPPORTED};
 use anyhow::{anyhow, Result};
 use std::time::Duration;
 use wasmtime::{Caller, Config, Engine, Extern, ExternType, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Val};
 
 /// A game stuck in one call is stopped after this many beats. Loading a match may take a while on a phone.
-const BEATS: u64 = if cfg!(test) { 5 } else { 100 };
+const BEATS: u64 = if cfg!(test) { 5 } else { 600 };
 const BEAT: Duration = Duration::from_millis(100);
 
 struct State<H> {
     host: H,
     reply: Vec<u8>,
+    ticks: u64,
     limits: StoreLimits,
 }
 
@@ -63,7 +64,10 @@ fn link<H: Host>(engine: &Engine, module: &Module) -> wasmtime::Result<Linker<St
             })?;
         }
     }
-    l.func_wrap(wasi, "clock_time_get", |mut c: Caller<'_, State<H>>, _: i32, _: i64, at: i32| put(&mut c, at, &[0; 8]))?;
+    l.func_wrap(wasi, "clock_time_get", |mut c: Caller<'_, State<H>>, _: i32, _: i64, at: i32| {
+        let now = super::clock(c.data().ticks);
+        put(&mut c, at, &now.to_le_bytes())
+    })?;
     l.func_wrap(wasi, "random_get", |mut c: Caller<'_, State<H>>, at: i32, len: i32| -> wasmtime::Result<i32> {
         let bytes = memory(&mut c)?.data_mut(&mut c);
         let r = range(at, len as u32 as usize, bytes.len()).ok_or_else(outside)?;
@@ -79,6 +83,7 @@ fn link<H: Host>(engine: &Engine, module: &Module) -> wasmtime::Result<Linker<St
     for name in ["environ_get", "args_get"] {
         l.func_wrap(wasi, name, |_: i32, _: i32| OK)?;
     }
+    l.func_wrap(wasi, "fd_prestat_get", |_: i32, _: i32| NO_FOLDER)?;
     l.func_wrap(wasi, "proc_exit", |code: i32| -> wasmtime::Result<()> { Err(wasmtime::Error::msg(format!("the game stopped itself ({code})"))) })?;
     Ok(l)
 }
@@ -92,7 +97,7 @@ impl<H: Host> Vm<H> {
         config.cranelift_nan_canonicalization(true).epoch_interruption(true);
         let engine = Engine::new(&config).map_err(error)?;
         let module = Module::new(&engine, logic).map_err(error)?;
-        let state = State { host, reply: Vec::new(), limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build() };
+        let state = State { host, reply: Vec::new(), ticks: 0, limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build() };
         let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(BEATS);
@@ -127,6 +132,10 @@ impl<H: Host> Vm<H> {
         run.map_err(error)
     }
 
+    pub fn ticked(&mut self) {
+        self.store.data_mut().ticks += 1;
+    }
+
     pub fn host<R>(&mut self, f: impl FnOnce(&mut H) -> R) -> R {
         f(&mut self.store.data_mut().host)
     }
@@ -158,6 +167,8 @@ mod tests {
             (import "kumite" "call" (func $call (param i32 i32) (result i32)))
             (import "kumite" "reply" (func $reply (param i32)))
             (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
+            (import "wasi_snapshot_preview1" "fd_prestat_get" (func $folder (param i32 i32) (result i32)))
             (import "wasi_snapshot_preview1" "random_get" (func $random (param i32 i32) (result i32)))
             (memory (export "memory") 1)
             (func (export "kumite_start"))
@@ -195,6 +206,15 @@ mod tests {
             size[0]
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn a_games_clock_is_its_ticks() {
+        // (the first tick asks for the time again: it stands still; an hour and a tick, in nanoseconds)
+        let now = "(drop (call $clock (i32.const 1) (i64.const 0) (i32.const 32))) (if (i64.ne (i64.load (i32.const 32)) (i64.const 3600016666666)) (then unreachable))";
+        tick(&format!("{now} {now}")).unwrap();
+        // asked for a folder, there is none: the library goes on, its file calls fail
+        tick("(if (i32.ne (call $folder (i32.const 3) (i32.const 32)) (i32.const 8)) (then unreachable))").unwrap();
     }
 
     #[test]

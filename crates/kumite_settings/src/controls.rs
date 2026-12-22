@@ -123,6 +123,10 @@ pub enum PadButton {
 }
 
 impl PadButton {
+    /// The button with this number (`button as u8`).
+    pub fn numbered(n: u8) -> Option<Self> {
+        crate::numbered(n.into())
+    }
     /// The buttons KEY CONFIGURATION sets, in the game's order (raw pad bits 0..7); the others are fixed:
     /// SELECT back, START, the d-pad (0x800B94EC).
     pub const CONFIGURABLE: [PadButton; 8] = [PadButton::L2, PadButton::R2, PadButton::L1, PadButton::R1, PadButton::North, PadButton::East, PadButton::South, PadButton::West];

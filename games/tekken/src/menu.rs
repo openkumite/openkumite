@@ -1214,9 +1214,9 @@ pub enum Outcome {
     /// OPTION's FIGHT COUNT or ROUND TIME changed: kept.
     Rules([usize; 2]),
     /// The controls changed (KEY CONFIG): applied and kept.
-    Controls(crate::controls::Controls),
+    Controls(kumite_settings::controls::Controls),
     /// A graphics setting changed: apply and keep it.
-    Graphics(crate::graphics::Graphics),
+    Graphics(kumite_settings::graphics::Graphics),
     /// Tekken Tag: a run's next fight.
     TttFight(Box<crate::ttt::Run>),
     /// Tekken Tag: its options changed (kept in the save).
@@ -1298,7 +1298,7 @@ fn shown_items(roster: &Roster) -> Vec<(MenuItem, Entry)> {
         let at = items.iter().position(|i| i.1 == Entry::Options).unwrap_or(items.len());
         items.insert(at, (MenuItem { name: "REPLAYS".into(), mode: u32::MAX - 4, colour: 26 }, Entry::Replays));
     }
-    if cfg!(not(target_arch = "wasm32")) && !items.is_empty() {
+    if !items.is_empty() {
         items.push((MenuItem { name: "EXIT".into(), mode: u32::MAX, colour: 17 }, Entry::Exit));
     }
     if items.is_empty() {
@@ -2076,9 +2076,9 @@ fn draw_list(painter: &egui::Painter, v: &View, art: &Art, head: &str, entries: 
 pub struct GraphicsMenu {
     pub frame: u32,
     pub cursor: usize,
-    pub settings: crate::graphics::Graphics,
+    pub settings: kumite_settings::graphics::Graphics,
     /// What the display and the GPU allow: the resolutions and render scales offered.
-    pub display: crate::graphics::Display,
+    pub display: kumite_settings::graphics::Display,
     pub difficulty: usize,
     done: bool,
 }
@@ -2090,7 +2090,7 @@ const GRAPHICS_SHOWN: usize = 10;
 const TEXTURES: [&str; 3] = ["SHARP", "SMOOTH", "FILTERED"];
 
 /// The texture filter (a [`TEXTURES`] index).
-fn texture_filter(g: &crate::graphics::Graphics) -> usize {
+fn texture_filter(g: &kumite_settings::graphics::Graphics) -> usize {
     if g.enhance.mipmaps {
         2
     } else {
@@ -2099,12 +2099,12 @@ fn texture_filter(g: &crate::graphics::Graphics) -> usize {
 }
 
 impl GraphicsMenu {
-    pub fn new(settings: crate::graphics::Graphics, display: crate::graphics::Display, difficulty: usize) -> Self {
+    pub fn new(settings: kumite_settings::graphics::Graphics, display: kumite_settings::graphics::Display, difficulty: usize) -> Self {
         Self { frame: 0, cursor: 0, settings, display, difficulty, done: false }
     }
 
     pub fn rows(&self) -> [(&'static str, Option<String>); GRAPHICS_ROWS] {
-        use crate::graphics::DisplayMode;
+        use kumite_settings::graphics::DisplayMode;
         let g = &self.settings;
         let res = match (g.display, self.display.screen) {
             (DisplayMode::Borderless, Some([w, h])) => format!("{w}X{h}"),
@@ -2112,7 +2112,7 @@ impl GraphicsMenu {
             _ => format!("{}X{}", g.resolution[0], g.resolution[1]),
         };
         // (in a browser the browser's own)
-        let vsync = if cfg!(target_arch = "wasm32") {
+        let vsync = if self.display.browser {
             "AUTO"
         } else if g.vsync {
             "ON"
@@ -2142,7 +2142,7 @@ impl GraphicsMenu {
 
     /// A key: the setting changed (to apply), or None.
     pub fn key(&mut self, key: Key) -> Option<Outcome> {
-        use crate::graphics::SCALES;
+        use kumite_settings::graphics::SCALES;
         let step = |i: usize, n: usize, right: bool| if right { (i + 1) % n } else { (i + n - 1) % n };
         match key {
             Key::Up => {
@@ -2163,13 +2163,13 @@ impl GraphicsMenu {
             }
             // RECOMMENDED / DEFAULT: the settings chosen for the screen and the GPU, or the defaults
             Key::Start | Key::Button(_) if matches!(self.cursor, 13 | 14) => {
-                let p = if self.cursor == 13 { crate::graphics::Preset::Recommended } else { crate::graphics::Preset::Default };
+                let p = if self.cursor == 13 { kumite_settings::graphics::Preset::Recommended } else { kumite_settings::graphics::Preset::Default };
                 self.settings = self.display.preset_over(p, &self.settings);
                 sfx::play(sfx::confirm());
                 return Some(Outcome::Graphics(self.settings.clone()));
             }
             Key::Left | Key::Right | Key::Start | Key::Button(_) => {
-                use crate::graphics::Enhance;
+                use kumite_settings::graphics::Enhance;
                 let right = key != Key::Left;
                 let g = &mut self.settings;
                 match self.cursor {
@@ -2197,7 +2197,7 @@ impl GraphicsMenu {
                         let i = scales.iter().position(|s| (s - g.scale).abs() < 1e-3).unwrap_or(0);
                         g.scale = scales[step(i, scales.len(), right)];
                     }
-                    3 if cfg!(target_arch = "wasm32") => return None,
+                    3 if self.display.browser => return None,
                     3 => g.vsync = !g.vsync,
                     4 => g.arcade_stages = !g.arcade_stages,
                     5 => g.stats = !g.stats,
@@ -2949,9 +2949,9 @@ mod tests {
     /// save keeps it; a LOOK row's change makes it CUSTOM.
     #[test]
     fn every_graphics_row_changes_and_is_saved() {
-        use crate::graphics::{Display, Gpu, Look};
+        use kumite_settings::graphics::{Display, Gpu, Look};
         let display =
-            Display { browser: false, screen: Some([1920, 1080]), room: Some([1920, 984]), scale_factor: 1.0, modes: vec![[1280, 720], [1920, 1080]], max_texture: 16384, gpu: Gpu::Discrete };
+            Display { screen: Some([1920, 1080]), room: Some([1920, 984]), scale_factor: 1.0, modes: vec![[1280, 720], [1920, 1080]], max_texture: 16384, gpu: Gpu::Discrete, browser: false };
         for row in 0..13 {
             let mut m = GraphicsMenu::new(display.defaults(), display.clone(), 1);
             m.cursor = row;
@@ -2962,8 +2962,8 @@ mod tests {
             if !matches!(row, 0 | 1 | 4 | 5 | 12) {
                 assert_ne!(g.render(), before.render(), "row {row}");
             }
-            let saved = serde_json::to_string(&crate::save::Records { graphics: g.clone(), ..Default::default() }).unwrap();
-            assert_eq!(serde_json::from_str::<crate::save::Records>(&saved).unwrap().graphics, g, "row {row}");
+            let saved = serde_json::to_string(&kumite_settings::Settings { graphics: g.clone(), ..Default::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<kumite_settings::Settings>(&saved).unwrap().graphics, g, "row {row}");
         }
         let mut m = GraphicsMenu::new(display.defaults(), display.clone(), 1);
         m.cursor = 6;

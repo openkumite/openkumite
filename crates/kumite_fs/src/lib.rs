@@ -217,7 +217,8 @@ mod imp {
     }
 
     pub fn stream_open(path: &Path) -> io::Result<Stream> {
-        let data = std::fs::read(path)?;
+        // (a pak's files too: whatever `read` reads)
+        let data = super::read(path)?;
         Ok(Stream { path: path.to_path_buf(), pos: 0, done: true, total: Some(data.len()), rate: f64::INFINITY, data: Some(data) })
     }
 

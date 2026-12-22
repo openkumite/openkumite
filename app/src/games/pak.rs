@@ -2,9 +2,12 @@
 //! Nothing here knows which game it is.
 use super::{
     native::{Host, Runtime},
-    pak_gpu, pak_scene, versus,
+    pak_console, pak_gpu, pak_scene, pak_services, versus,
 };
-use crate::{debug::EguiLayer, menu::Key};
+use crate::{
+    debug::EguiLayer,
+    graphics::{Display, DisplayMode, Graphics},
+};
 #[cfg(not(target_arch = "wasm32"))]
 use anyhow::Context;
 use anyhow::Result;
@@ -13,6 +16,7 @@ use kumite_assets::sound::{Sound, Track};
 use kumite_net::{group, NetInput};
 use kumite_render::Renderer;
 use kumite_sdk::{Align, Call, Draw, Input, Mix, Room, Row, Wrap};
+use kumite_settings::Key;
 use kumite_vm::Vm;
 use std::{
     collections::{HashMap, HashSet},
@@ -20,7 +24,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use winit::{event::KeyEvent, keyboard::KeyCode};
+use winit::{
+    event::{KeyEvent, WindowEvent},
+    keyboard::KeyCode,
+};
 
 /// Where a pak's bytes come from.
 pub(crate) trait Source: std::io::Read + std::io::Seek {}
@@ -34,7 +41,9 @@ fn fnv(seed: u64, bytes: &[u8]) -> u64 {
 /// the pak.
 /// shortcut: the packs stay while Cross-fight reads them; when it has a pak too, the launcher converts to paks alone.
 pub(crate) enum File {
-    Pak(kumite_pak::Pak<Box<dyn Source>>),
+    /// (and where it is: nowhere in a browser)
+    /// (its path: to start the program again on it, for a video)
+    Pak(kumite_pak::Pak<Box<dyn Source>>, #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))] PathBuf),
     Pack {
         manifest: kumite_pak::Manifest,
         logic: &'static [u8],
@@ -51,21 +60,31 @@ impl File {
             kumite_catalog::Game::Doa2 => (ok_doa2_converter::pak::MANIFEST, ok_doa2_converter::pak::LOGIC),
             kumite_catalog::Game::Sc2 => (ok_soulcalibur2_converter::pak::MANIFEST, ok_soulcalibur2_converter::pak::LOGIC),
             kumite_catalog::Game::Vf4 => (ok_vf4_converter::pak::MANIFEST, ok_vf4_converter::pak::LOGIC),
+            // (one logic, which the three games' converters each hold)
+            kumite_catalog::Game::T3 => (ok_tekken3_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
+            kumite_catalog::Game::Ttt => (ok_tekken_tag_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
+            kumite_catalog::Game::T4 => (ok_tekken4_converter::pak::MANIFEST, ok_tekken3_converter::pak::LOGIC),
             _ => anyhow::bail!("{game:?} has no pak"),
         };
         Ok(Self::Pack { manifest: serde_json::from_str(manifest)?, logic, root, last: None })
     }
 
+    /// The installed game whose pak would have this id.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn installed_id(id: &str, root: &Path) -> Result<Self> {
+        kumite_catalog::Game::ALL.into_iter().filter_map(|g| Self::installed(g, root.into()).ok()).find(|f| f.manifest().id == id).with_context(|| format!("no installed game is called {id}"))
+    }
+
     pub fn manifest(&self) -> &kumite_pak::Manifest {
         match self {
-            Self::Pak(p) => p.manifest(),
+            Self::Pak(p, _) => p.manifest(),
             Self::Pack { manifest, .. } => manifest,
         }
     }
 
     fn logic(&mut self) -> Result<Vec<u8>> {
         match self {
-            Self::Pak(p) => p.logic(),
+            Self::Pak(p, _) => p.logic(),
             Self::Pack { logic, .. } => Ok(logic.to_vec()),
         }
     }
@@ -73,7 +92,7 @@ impl File {
     /// The same for two players whose games are the same.
     fn fingerprint(&mut self) -> Result<u64> {
         match self {
-            Self::Pak(p) => p.fingerprint(),
+            Self::Pak(p, _) => p.fingerprint(),
             Self::Pack { logic, root, .. } => {
                 // (a folder straight from the converter has none)
                 let pack = kumite_fs::read(&root.join("manifest.json")).unwrap_or_default();
@@ -91,7 +110,15 @@ impl File {
         }
         if last.as_ref().is_none_or(|l| l.0 != path) {
             // (a pack keeps its own list of files beside its assets, a pak among them)
-            let read = kumite_fs::read(&root.join(name)).or_else(|e| if name == "manifest.json" { kumite_fs::read(&root.join("../manifest.json")) } else { Err(e) });
+            // (by the folders' names: a link in between leads elsewhere)
+            let packs = root.parent().and_then(Path::parent);
+            let beside = match name {
+                "manifest.json" => vec![root.parent().map(|p| p.join(name))],
+                "arcade/manifest.json" => vec![Some(root.join("packs/t3arcade/manifest.json")), packs.map(|p| p.join("t3arcade/manifest.json"))],
+                "t4/manifest.json" => vec![packs.map(|p| p.join(name))],
+                _ => Vec::new(),
+            };
+            let read = beside.into_iter().flatten().fold(kumite_fs::read(&root.join(name)), |found, at| found.or_else(|_| kumite_fs::read(&at)));
             *last = Some((path.to_owned(), read.ok()?));
         }
         last.as_ref().map(|l| &*l.1)
@@ -99,14 +126,14 @@ impl File {
 
     fn size(&mut self, path: &str) -> Option<u64> {
         match self {
-            Self::Pak(p) => p.size(path),
+            Self::Pak(p, _) => p.size(path),
             Self::Pack { root, last, .. } => Self::load(root, last, path).map(|b| b.len() as u64),
         }
     }
 
     fn read_part(&mut self, path: &str, from: u64, len: u32) -> Result<Vec<u8>> {
         match self {
-            Self::Pak(p) => {
+            Self::Pak(p, _) => {
                 // (a whole file is checked too)
                 let whole = from == 0 && p.size(path) == Some(u64::from(len));
                 if whole {
@@ -123,10 +150,19 @@ impl File {
         }
     }
 
+    /// The command line that plays it.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn command(&self) -> Vec<std::ffi::OsString> {
+        match self {
+            Self::Pak(_, path) => vec![path.into()],
+            Self::Pack { manifest, root, .. } => vec!["--installed".into(), manifest.id.clone().into(), root.into()],
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn verify(&mut self) -> Result<()> {
         match self {
-            Self::Pak(p) => p.verify(),
+            Self::Pak(p, _) => p.verify(),
             Self::Pack { .. } => Ok(()),
         }
     }
@@ -135,14 +171,14 @@ impl File {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(path: &std::path::Path) -> Result<File> {
     let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).map(File::Pak).with_context(|| path.display().to_string())
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::new(file)) as Box<dyn Source>).map(|p| File::Pak(p, path.into())).with_context(|| path.display().to_string())
 }
 
 /// A pak the page keeps, by its blob: URL. It is read in parts: a large one never loads whole.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_blob(url: &str, size: u64) -> Result<File> {
     let blob = Blob { url: url.to_owned(), size, at: 0 };
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(File::Pak)
+    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(|p| File::Pak(p, PathBuf::new()))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -203,9 +239,16 @@ struct Texture {
 enum Heard {
     Sound(Vec<f32>),
     Voice(u8, Vec<f32>),
-    Music { rate: u32, loop_at: Option<u32>, gain: f32, samples: Vec<f32> },
+    Music {
+        rate: u32,
+        loop_at: Option<u32>,
+        gain: f32,
+        samples: Vec<f32>,
+    },
     File(Sound),
     MusicFile(Track),
+    /// The game's own mix goes on, at this rate.
+    Mixed(u32, Vec<f32>),
 }
 impl Heard {
     fn is_music(&self) -> bool {
@@ -220,8 +263,14 @@ struct Shown {
     sheets: HashMap<u64, TextureHandle>,
     space: pak_scene::Space,
     gpu: pak_gpu::Space,
+    console: pak_console::Console,
     /// The graphics are set for a 3D picture.
     deep: bool,
+    /// How much of the next tick is gone, for a game that moves smoothly between two.
+    ahead: f32,
+    /// The statistics in the corner, when the player's graphics have them.
+    debug: Option<Box<crate::debug::Stats>>,
+    info: Option<crate::debug::VideoInfo>,
 }
 
 /// The engine as the game sees it. What it asks for waits here for the session.
@@ -231,6 +280,7 @@ struct Engine {
     fingerprint: u64,
     input: Input,
     typing: bool,
+    refused: Vec<String>,
     share: bool,
     release: bool,
     textures: HashMap<u32, Option<Texture>>,
@@ -239,9 +289,14 @@ struct Engine {
     sheet_changes: Vec<SheetChange>,
     picture: Vec<Draw>,
     sounds: Vec<Heard>,
+    /// What the game's own mix gives next.
+    stream: kumite_sdk::Stream,
     duck: bool,
+    /// The music's and the effects' loudness, one channel, and the pause's.
+    levels: Option<Levels>,
     loads: pak_scene::Loads,
     gpu: pak_gpu::Loads,
+    console: pak_console::Loads,
     /// The sound files the player has already.
     files: HashSet<String>,
     /// The music file that plays.
@@ -252,22 +307,30 @@ struct Engine {
     ctx: Option<egui::Context>,
     versus: Option<versus::PakMatch>,
     room: Option<Result<group::Session, String>>,
+    services: pak_services::Services,
     /// The game ended, with what it says.
     exit: Option<String>,
 }
 
-fn reply(value: &impl serde::Serialize) -> Option<Vec<u8>> {
+pub(super) fn reply(value: &impl serde::Serialize) -> Option<Vec<u8>> {
     postcard::to_allocvec(value).ok()
 }
 
 impl Engine {
     fn new(mut pak: File, args: Vec<String>) -> Result<Self> {
+        #[allow(unused_mut)] // (only a computer makes videos)
+        let mut services = pak_services::Services::default();
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        {
+            services.again = pak.command();
+        }
         Ok(Self {
             id: pak.manifest().id.clone(),
             fingerprint: pak.fingerprint()?,
             pak,
             input: Input::default(),
             typing: false,
+            refused: Vec::new(),
             share: false,
             release: false,
             textures: HashMap::new(),
@@ -275,9 +338,12 @@ impl Engine {
             sheet_changes: Vec::new(),
             picture: Vec::new(),
             sounds: Vec::new(),
+            stream: STREAM,
+            levels: None,
             duck: false,
             loads: Default::default(),
             gpu: Default::default(),
+            console: Default::default(),
             files: HashSet::new(),
             track: None,
             mixed: HashMap::new(),
@@ -285,6 +351,7 @@ impl Engine {
             ctx: None,
             versus: None,
             room: None,
+            services,
             exit: None,
         })
     }
@@ -309,6 +376,15 @@ impl Engine {
             self.files.remove(&old);
             kumite_audio::forget(Path::new(&old));
         }
+    }
+
+    /// Said once of each kind.
+    fn refuse<T>(&mut self, what: String) -> Option<T> {
+        if !self.refused.contains(&what) {
+            log::warn!("{}: a renderer call with bad data was refused: {what}", self.id);
+            self.refused.push(what);
+        }
+        None
     }
 
     fn open_room(&self, host: bool, code: &str, server: Option<&str>, players: u8, setup: &str) -> Result<group::Session> {
@@ -358,6 +434,7 @@ impl kumite_vm::Host for Engine {
         let refused = |e: anyhow::Error| log::warn!("The game's call failed: {e:#}");
         match call {
             Call::Log(s) => log::info!("{}: {}", self.id, s.chars().take(2000).collect::<String>()),
+            Call::Id => return reply(&self.id),
             Call::Input => return reply(&std::mem::take(&mut self.input)),
             Call::Typing(on) => self.typing = on,
             Call::ShareKeyboard(on) => self.share = on,
@@ -415,7 +492,12 @@ impl kumite_vm::Host for Engine {
             Call::RoomLeave => self.leave_room(),
             Call::Exit(message) => self.exit = Some(message.chars().take(300).collect()),
             Call::Preferences => {
-                return reply(&kumite_sdk::Preferences { unlock_all: crate::save::unlock_all_characters(), server: kumite_net::online::DEFAULT_SIGNAL.into(), touch: crate::hud::touch_controls() });
+                return reply(&kumite_sdk::Preferences {
+                    unlock_all: crate::save::unlock_all_characters(),
+                    server: kumite_net::online::DEFAULT_SIGNAL.into(),
+                    touch: crate::input::touch(),
+                    films: self.services.films(),
+                });
             }
             Call::Args => return reply(&self.args),
             Call::TextWidth { text, size } => {
@@ -434,6 +516,10 @@ impl kumite_vm::Host for Engine {
                 self.sounds.push(Heard::Music { rate, loop_at, gain, samples: stereo(samples, 32768.) });
             }
             Call::Duck(on) => self.duck = on,
+            Call::Levels { music, effects, mono, pause: (level, ticks) } => {
+                let share = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
+                self.levels = Some((share(music), share(effects), mono, (share(level), ticks)));
+            }
             Call::Voice { voice, samples } => self.sounds.push(Heard::Voice(voice, stereo(samples, 32767.))),
             Call::VersusOpen { key } => {
                 let seed = fnv(self.fingerprint, key.as_bytes());
@@ -449,7 +535,20 @@ impl kumite_vm::Host for Engine {
             Call::VersusNext { pads, hash } => return reply(&self.versus.as_mut()?.next(pads.map(|p| p.map(|b| NetInput(b).pad())), hash).map_err(|e| format!("{e:#}"))),
             Call::VersusStatus => return reply(&self.versus.as_ref()?.status()),
             Call::VersusClose => self.versus = None,
-            Call::Gpu(op) => self.gpu.take(op)?,
+            Call::Gpu(op) => {
+                let what = kind(&op);
+                return self.gpu.take(op).or_else(|| self.refuse(what)).map(|()| Vec::new());
+            }
+            Call::Console(op) => {
+                let what = kind(&op);
+                return self.console.take(op).or_else(|| self.refuse(what)).map(|()| Vec::new());
+            }
+            Call::Stream(samples) => {
+                if !samples.is_empty() {
+                    self.sounds.push(Heard::Mixed(self.stream.rate, stereo(samples, 32768.)));
+                }
+                return reply(&self.stream);
+            }
             Call::SoundFile(s) => {
                 if !(0. ..=4.).contains(&s.volume) || !(0.01..=100.).contains(&s.speed) || s.loop_at.is_some_and(|t| !SECONDS.contains(&t)) {
                     return None;
@@ -457,6 +556,23 @@ impl kumite_vm::Host for Engine {
                 let file = if s.path.is_empty() { PathBuf::new() } else { self.hear(s.path)? };
                 self.sounds.push(Heard::File(Sound { file, volume: s.volume, speed: s.speed, voice: s.voice, loop_at: s.loop_at }));
             }
+            Call::Devices
+            | Call::Settings
+            | Call::SettingsWrite(_)
+            | Call::Now
+            | Call::Random
+            | Call::Saves
+            | Call::SaveRemove(_)
+            | Call::Rumble { .. }
+            | Call::TouchPad(_)
+            | Call::Mute
+            | Call::ShareFile { .. }
+            | Call::ChooseFiles { .. }
+            | Call::Film { .. }
+            | Call::NetOpen(_)
+            | Call::NetSend { .. }
+            | Call::NetTake
+            | Call::NetClose => return self.services.call(&self.id, call),
             Call::MusicFile(m) => {
                 if !(0. ..=4.).contains(&m.gain) || !SECONDS.contains(&m.start) || !SECONDS.contains(&m.loop_at) {
                     return None;
@@ -493,6 +609,18 @@ pub(crate) struct Game {
     starting: Started,
     vm: Option<Vm<Engine>>,
     shown: Shown,
+    muted: bool,
+    /// Where the pointer is, in points.
+    pointer: [f32; 2],
+    /// The screen, looked at when the picture had this size.
+    display: Display,
+    seen: [u32; 2],
+    /// As the window is, once the game showed the player's graphics.
+    graphics: Option<Graphics>,
+    /// A browser enters full screen at a press only.
+    full_screen_waits: bool,
+    /// What the player is told for a while: the save cannot be kept.
+    notice: Option<(String, web_time::Instant)>,
 }
 
 pub(crate) type Play = Host<Game>;
@@ -519,10 +647,10 @@ fn area([x, y, w, h]: [f32; 4]) -> Rect {
 }
 
 /// A 3D picture as the command line wants it, else as the game was made for, else as this graphics card can draw it.
-fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32)) -> Result<()> {
+fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32), player: Option<&Graphics>) -> Result<()> {
     let opt = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
-    let mut graphics = crate::graphics::Graphics::default().with_args(opt, |k| args.iter().any(|a| a == k))?.render();
-    if opt("--aa").is_none() && opt("--look").is_none() {
+    let mut graphics = player.cloned().unwrap_or_default().with_args(opt, |k| args.iter().any(|a| a == k))?.render();
+    if player.is_none() && opt("--aa").is_none() && opt("--look").is_none() {
         let [w, h] = r.size();
         let gpu = crate::graphics::Gpu::of(r.device_type());
         let fast = !cfg!(any(target_os = "android", target_arch = "wasm32")) && w.saturating_mul(h) <= 1920 * 1080 && gpu != crate::graphics::Gpu::Software;
@@ -535,6 +663,19 @@ fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32)) -
     }
     r.set_settings(graphics);
     Ok(())
+}
+
+/// Without a device: a tick's worth.
+const STREAM: kumite_sdk::Stream = kumite_sdk::Stream { rate: 48_000, wanted: 800 };
+
+type Levels = (f32, f32, bool, (f32, u32));
+
+/// The game's loudness, once a tick.
+fn hush(audio: &mut kumite_audio::Audio, (levels, duck): (Option<Levels>, bool)) {
+    if let Some(l) = levels {
+        (audio.music_volume, audio.sfx_volume, audio.mono, audio.pause_level) = l;
+    }
+    audio.duck(duck);
 }
 
 fn sheet_options(look: kumite_sdk::SheetLook) -> TextureOptions {
@@ -590,7 +731,7 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
     }
     let whole = ctx.layer_painter(egui::LayerId::background());
     let mut painter = whole.clone();
-    if engine.loads.scene.is_none() && !engine.gpu.shows() {
+    if engine.loads.scene.is_none() && !engine.gpu.shows() && !engine.console.shows() {
         painter.rect_filled(ctx.content_rect(), 0., Color32::BLACK);
     }
     for d in &engine.picture {
@@ -642,7 +783,7 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
                     painter.add(mesh);
                 }
             }
-            Draw::Behind => crate::debug::mark_under(&whole),
+            Draw::Behind => kumite_sdk::egui::behind(&whole),
             Draw::Mixed { picture, at, mix } => {
                 if let Some(p) = engine.mixed.get(picture) {
                     let k = match mix {
@@ -672,26 +813,44 @@ fn show(ctx: &egui::Context, engine: &mut Engine, shown: &mut Shown) {
 
 fn picture(r: &mut Renderer, layer: &mut EguiLayer, window: Option<&winit::window::Window>, vm: &mut Vm<Engine>, shown: &mut Shown, over: impl Fn(&egui::Context)) -> Result<()> {
     let size = r.size();
+    let began = web_time::Instant::now();
     let mut drawn = Ok(());
     let mut overlay = layer.run(window, size, |ctx| {
         let view = ctx.content_rect();
         vm.host(|e| e.ctx = Some(ctx.clone()));
         drawn = vm.draw([view.width(), view.height()]);
-        vm.host(|e| show(ctx, e, shown));
+        vm.host(|e| {
+            show(ctx, e, shown);
+            e.services.show_film(ctx);
+        });
+        if let (Some(d), Some(info)) = (&shown.debug, &shown.info) {
+            d.ui(ctx, info);
+        }
         over(ctx);
     });
     drawn?;
+    let ui = began.elapsed();
     vm.host(|e| {
         // (before its textures are made)
         if (e.loads.used || e.gpu.used()) && !std::mem::replace(&mut shown.deep, true) {
-            settings(r, &e.args, e.gpu.look)?;
+            settings(r, &e.args, e.gpu.look, e.services.graphics.as_ref())?;
+        }
+        if let Some(step) = e.gpu.motion {
+            r.set_motion(step.0, if step.1 { 1. } else { shown.ahead });
         }
         shown.gpu.load(r, &mut e.gpu);
-        if shown.gpu.draw(r, &e.gpu, &mut overlay)? {
+        if let Some(stats) = shown.gpu.draw(r, &e.gpu, &mut overlay)? {
+            if let Some(d) = &mut shown.debug {
+                (d.drawn, d.ui_ms, d.render_ms) = (stats, ui.as_secs_f32() * 1000., (began.elapsed() - ui).as_secs_f32() * 1000.);
+            }
             return Ok(());
         }
         shown.space.load(r, &mut e.loads);
-        shown.space.draw(r, e.loads.scene.as_ref(), &mut overlay)
+        shown.console.draw(r, &mut e.console);
+        match shown.console.shot().filter(|_| e.console.shows()) {
+            Some(shot) => shown.space.draw(r, e.loads.scene.as_ref(), &mut kumite_render::console::Under { shot, over: &mut overlay }),
+            None => shown.space.draw(r, e.loads.scene.as_ref(), &mut overlay),
+        }
     })
 }
 
@@ -701,6 +860,7 @@ fn play(audio: &mut kumite_audio::Audio, heard: Heard) {
         Heard::Voice(v, s) => audio.pcm_voice(&Arc::from(s), Some(v)),
         Heard::File(s) => audio.sound(&s),
         Heard::MusicFile(track) => audio.music(Some(&track)),
+        Heard::Mixed(rate, s) => audio.mixed(rate, s),
         Heard::Music { samples, .. } if samples.is_empty() => audio.music(None),
         Heard::Music { rate, loop_at, gain, samples } => {
             let mut track = Track::plain(Path::new("pak"), loop_at.is_some());
@@ -709,6 +869,26 @@ fn play(audio: &mut kumite_audio::Audio, heard: Heard) {
             audio.music_pcm(&track, rate, samples);
         }
     }
+}
+
+/// An enum's value without what it holds: `Mesh`.
+fn kind(value: &impl std::fmt::Debug) -> String {
+    struct Name(String);
+    impl std::fmt::Write for Name {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let word = s.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+            self.0.push_str(word);
+            // (an error: the rest, which can be megabytes, is not written)
+            if word.len() == s.len() && self.0.len() < 32 {
+                Ok(())
+            } else {
+                Err(std::fmt::Error)
+            }
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{value:?}"));
+    name.0
 }
 
 fn sdk_key(key: Key) -> kumite_sdk::Key {
@@ -726,8 +906,26 @@ fn sdk_key(key: Key) -> kumite_sdk::Key {
 
 impl Play {
     pub fn new(file: File, args: &[String]) -> Result<Self> {
-        let controls = crate::save::Records::load(&[], &[]).controls;
-        let game = Game { name: file.manifest().name.clone(), file: Some(file), args: args.to_vec(), music: None, starting: Started::default(), vm: None, shown: Shown::default() };
+        let controls = crate::save::Records::load().controls;
+        let game = Game {
+            name: file.manifest().name.clone(),
+            file: Some(file),
+            args: args.to_vec(),
+            music: None,
+            starting: Started::default(),
+            vm: None,
+            shown: Shown::default(),
+            muted: false,
+            pointer: [0.; 2],
+            display: Display::default(),
+            seen: [0; 2],
+            graphics: None,
+            full_screen_waits: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            notice: crate::save::lock().map(|m| (m.to_owned(), web_time::Instant::now())),
+            #[cfg(target_arch = "wasm32")]
+            notice: None,
+        };
         Ok(Host::create(game, controls))
     }
 
@@ -750,30 +948,104 @@ impl Play {
         for (i, pad) in input.iter_mut().enumerate() {
             *pad |= held[i].iter().flatten().fold(taps[i], |bits, b| bits | super::native::shoulder(self.controls.pad(i), *b));
         }
-        vm.host(|e| e.input.pads = input);
+        let states = pak_services::pad_states(&input, &held);
+        let picked = crate::files::take_opened();
+        let stream = self.audio.as_ref().and_then(kumite_audio::Audio::mixed_wanted).map_or(STREAM, |(rate, wanted)| kumite_sdk::Stream { rate, wanted });
+        vm.host(|e| {
+            e.stream = stream;
+            e.input.pads = input;
+            e.services.pads = states;
+            e.services.files(picked);
+        });
+        let began = web_time::Instant::now();
         vm.tick()?;
-        let (mut sounds, duck, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), e.duck, e.exit.take()));
+        if let Some(d) = &mut self.game.shown.debug {
+            d.stepped(began.elapsed().as_secs_f32() * 1000.);
+        }
+        let (mut sounds, duck, exit) = vm.host(|e| (std::mem::take(&mut e.sounds), (e.levels, e.duck), e.exit.take()));
         if let Some(i) = sounds.iter().rposition(|s| s.is_music()) {
             self.game.music = Some(sounds.remove(i));
         }
         if vm.host(|e| std::mem::take(&mut e.release)) {
             self.held.clear();
         }
+        let (rumble, muted, changed) = vm.host(|e| (e.services.rumble, e.services.muted, e.services.changed.take()));
+        for (p, (heavy, light)) in rumble.into_iter().enumerate() {
+            self.pads.rumble(p, (heavy * 255.) as u8, light);
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        if let Some(buttons) = vm.host(|e| e.services.touch.take()) {
+            self.pads.touch_buttons(buttons);
+        }
+        if let Some((controls, graphics)) = changed {
+            self.controls = controls;
+            self.show_as(graphics);
+        }
         if let Some(audio) = &mut self.audio {
             // (a browser has no sound before the first press: the music waits for it)
             if audio.ready_for_music() {
                 sounds.extend(self.game.music.take());
             }
+            hush(audio, duck);
             for s in sounds {
                 play(audio, s);
             }
-            audio.duck(duck);
+            if muted != std::mem::replace(&mut self.game.muted, muted) {
+                audio.toggle_mute();
+            }
         }
         if let Some(message) = exit {
             self.message = (!message.is_empty()).then_some(message);
             self.game_data = true;
         }
         Ok(())
+    }
+}
+
+/// The window as the player set it in a game.
+impl Play {
+    /// The screen and the graphics card as they are now (the window may have moved, the page resized).
+    fn look_around(&mut self) {
+        let (Some(w), Some(r)) = (&self.window, &self.renderer) else { return };
+        let size = r.size();
+        if std::mem::replace(&mut self.game.seen, size) != size {
+            let mut display = Display::query(w.current_monitor().or_else(|| w.primary_monitor()), r.max_texture());
+            display.gpu = crate::graphics::Gpu::of(r.device_type());
+            self.game.display = display;
+        }
+        if let Some(vm) = &mut self.game.vm {
+            vm.host(|e| {
+                if e.services.display != self.game.display {
+                    e.services.display = self.game.display.clone();
+                }
+            });
+        }
+    }
+
+    fn show_as(&mut self, g: Graphics) {
+        let args = &self.game.args;
+        let opt = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
+        let g = match &self.game.graphics {
+            Some(_) => g,
+            None => g.clone().with_args(opt, |k| args.iter().any(|a| a == k)).unwrap_or(g),
+        };
+        let g = self.game.display.fit(g);
+        let frame = |g: &Graphics| (g.display, g.resolution);
+        if let Some(w) = self.window.as_ref().filter(|_| self.game.graphics.as_ref().map(frame) != Some(frame(&g))) {
+            // (a page's canvas fills it; its full screen waits for the player's next press)
+            if cfg!(target_arch = "wasm32") {
+                self.game.full_screen_waits = g.display != DisplayMode::Window;
+                if !self.game.full_screen_waits && w.fullscreen().is_some() {
+                    w.set_fullscreen(None);
+                }
+            } else {
+                g.apply(w);
+            }
+        }
+        if let Some(r) = self.renderer.as_mut().filter(|_| self.game.graphics.is_some()) {
+            r.set_settings(g.render());
+        }
+        self.game.graphics = Some(g);
     }
 }
 
@@ -797,6 +1069,39 @@ impl Runtime for Play {
         if let Some(vm) = &mut self.game.vm {
             vm.host(|e| e.input.blurred = true);
         }
+    }
+
+    fn hear(&mut self, event: &WindowEvent) -> bool {
+        let press = matches!(event, WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed()) || matches!(event, WindowEvent::MouseInput { state, .. } if state.is_pressed());
+        let full = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+        if let (WindowEvent::KeyboardInput { event, .. }, Some(r)) = (event, &mut self.renderer)
+            && press
+            && event.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::F12)
+        {
+            r.request_capture();
+        }
+        if let Some(w) = self.window.as_ref().filter(|_| press && self.game.full_screen_waits) {
+            w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            self.game.full_screen_waits = false;
+        } else if cfg!(target_arch = "wasm32")
+            && matches!(event, WindowEvent::Resized(_))
+            && !full
+            && !self.game.full_screen_waits
+            && let Some(g) = self.game.graphics.as_mut().filter(|g| g.display != DisplayMode::Window)
+        {
+            // (the browser left it, with Esc: the player's choice from now on)
+            g.display = DisplayMode::Window;
+            let mut r = crate::save::Records::load();
+            r.graphics.display = DisplayMode::Window;
+            r.save();
+        }
+        let Some(vm) = &mut self.game.vm else { return false };
+        let scale = self.layer.as_ref().map_or(1., |l| l.ctx.pixels_per_point());
+        let events = pak_services::event(event, scale, &mut self.game.pointer);
+        vm.host(|e| {
+            events.into_iter().for_each(|x| e.services.hear(x));
+            e.services.raw
+        })
     }
 
     fn pressed(&mut self, code: KeyCode, event: KeyEvent) {
@@ -824,6 +1129,14 @@ impl Runtime for Play {
         }
     }
 
+    fn button(&mut self, side: usize, button: crate::controls::PadButton) -> bool {
+        let Some(vm) = &mut self.game.vm else { return false };
+        vm.host(|e| {
+            e.services.hear(kumite_sdk::Event::Button { player: side as u8, button: button as u8 });
+            e.services.raw
+        })
+    }
+
     fn command(&mut self, side: usize, key: Key) {
         match &mut self.game.vm {
             Some(vm) => vm.host(|e| e.input.keys.push((side as u8, sdk_key(key)))),
@@ -844,6 +1157,7 @@ impl Runtime for Play {
             Some(Err(e)) => self.stop(&e),
             None => {}
         }
+        self.look_around();
         let now = web_time::Instant::now();
         self.elapsed += (now - self.clock).min(TICK * 6);
         self.clock = now;
@@ -853,39 +1167,91 @@ impl Runtime for Play {
                 self.stop(&e);
             }
         }
+        self.game.shown.ahead = self.elapsed.as_secs_f32() / TICK.as_secs_f32();
+        let shown = &mut self.game.shown;
+        shown.info = self.game.graphics.as_ref().filter(|g| g.stats).zip(self.renderer.as_ref()).map(|(g, r)| crate::debug::VideoInfo::of(r, g, self.window.as_deref(), false));
+        match &shown.info {
+            Some(_) => shown.debug.get_or_insert_default().frame_tick(),
+            None => shown.debug = None,
+        }
+        if let Some(why) = crate::save::take_failure() {
+            self.game.notice = Some((why, now));
+        }
+        self.game.notice.take_if(|(_, since)| now.duration_since(*since).as_secs() >= 8);
+        let notice = self.game.notice.as_ref().map(|(text, _)| text.as_str());
         let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
         #[cfg(target_os = "android")]
         let (pads, size) = (&self.pads, r.size());
-        let over = |_ctx: &egui::Context| {
+        let over = |ctx: &egui::Context| {
             #[cfg(target_os = "android")]
-            crate::games::mobile::draw(pads, _ctx, size);
+            crate::games::mobile::draw(pads, ctx, size);
+            if let Some(text) = notice {
+                egui::Area::new(egui::Id::unique("notice")).anchor(Align2::CENTER_TOP, [0., 12.]).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
+                    egui::Frame::new().fill(Color32::from_black_alpha(215)).corner_radius(6).inner_margin(10).show(ui, |ui| ui.colored_label(Color32::WHITE, text));
+                });
+            }
         };
-        if let Err(e) = picture(r, layer, self.window.as_deref(), vm, &mut self.game.shown, over) {
+        let drawn = picture(r, layer, self.window.as_deref(), vm, &mut self.game.shown, over);
+        match r.take_capture().map(|image| image.and_then(|i| crate::save_screenshot(&i))) {
+            Some(Ok(path)) => log::info!("screenshot: {}", path.display()),
+            Some(Err(e)) => log::warn!("screenshot: {e:#}"),
+            None => {}
+        }
+        if let Err(e) = drawn {
             self.stop(&e);
         }
         Ok(())
     }
 }
 
-/// `openkumite GAME.pak --shot OUT.png [--video OUT.mp4] [--frames N] [--size WxH] [--pads BUTTONS,...]`: the picture after N ticks, a
+/// `openkumite GAME.pak --shot OUT.png [--video OUT.mp4] [--frames N] [--size WxH] [--pads BUTTONS,...]
+/// [--keep-saves]`: the picture after N ticks, a
 /// second of each of the buttons (`kumite_sdk::button`'s bits) for player 1.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
-    crate::save::set_read_only();
+    use crate::video::PART;
+    if !args.iter().any(|a| a == "--keep-saves") {
+        crate::save::set_read_only();
+    }
     let arg = |key: &str| args.windows(2).find(|a| a[0] == key).map(|a| a[1].as_str());
-    let frames: usize = arg("--frames").unwrap_or("0").parse()?;
+    // (a replay's video ends with the replay)
+    let film = arg("--export-video");
+    let frames: usize = arg("--frames").unwrap_or(if film.is_some() { "216000" } else { "0" }).parse()?;
     let pads: Vec<u16> = arg("--pads").unwrap_or("0").split(',').map(str::parse).collect::<Result<_, _>>()?;
-    let (w, h) = arg("--size").unwrap_or("640x480").split_once('x').context("--size WxH")?;
+    let (w, h) = arg("--size").unwrap_or(if film.is_some() { "1920x1080" } else { "640x480" }).split_once('x').context("--size WxH")?;
+    // (what a browser should fetch ahead: web/make_preload.sh)
+    let reads = match (&file, arg("--record-reads")) {
+        (File::Pack { root, .. }, Some(list)) => {
+            kumite_fs::record();
+            Some((root.clone(), list))
+        }
+        _ => None,
+    };
     let mut vm = pollster::block_on(start(file, args.to_vec()))?;
     let mut r = Renderer::headless(w.parse()?, h.parse()?)?;
     let mut layer = EguiLayer::new(r.device(), r.overlay_format(), None);
     let mut shown = Shown::default();
     let size = r.size();
-    let mut video = arg("--video").map(|v| crate::video::Writer::new(Path::new(v), size[0], size[1])).transpose()?;
+    // (a long video in parts, `NAME_partK.mp4`: an MP4 file stays under 4 GB)
+    let out = Path::new(arg("--video").or(film.and(arg("--out"))).unwrap_or_default());
+    let part = |n: u64| out.with_file_name(format!("{}_part{n}.mp4", out.file_stem().unwrap_or_default().to_string_lossy()));
+    anyhow::ensure!(film.is_none() || out.file_name().is_some(), "--export-video needs --out FILE.mp4");
+    let mut video = out.file_name().map(|_| crate::video::Writer::new(out, size[0], size[1])).transpose()?;
+    // (a part's sound is cut from the whole mix so far: what rings over the cut goes on in the next)
+    let sound = |audio: &Option<kumite_audio::Audio>, frames: u64| {
+        let mix = audio.as_ref().and_then(|a| a.capture.as_ref().map(|c| crate::video::mix(&c.events, frames, a.music_volume))).unwrap_or_default();
+        let from = crate::video::sample_of(frames.saturating_sub(1) / PART * PART).min(mix.len());
+        mix[from..].to_vec()
+    };
     // (a video's sound: what plays noted by step and mixed at the end)
     let mut audio = video.is_some().then(kumite_audio::Audio::capture);
-    let mut last = 0;
+    vm.host(|e| e.services.unattended = true);
+    let progress = film.is_some() || args.iter().any(|a| a == "--progress");
+    let (mut last, mut made) = (0, 0);
     for i in 0..frames {
+        if progress && i % 10 == 0 {
+            println!("PROGRESS {i} {frames}");
+        }
         let pad = pads[i / 60 % pads.len()];
         vm.host(|e| {
             e.input.pads[0] = pad;
@@ -905,9 +1271,9 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
             e.input.keys.extend(keys.into_iter().filter(|(bit, _)| new & bit != 0).map(|(_, k)| (0, k)));
         });
         vm.tick()?;
-        let (sounds, waits, exit) = vm.host(|e| {
+        let (sounds, duck, waits, exit) = vm.host(|e| {
             let sounds = std::mem::take(&mut e.sounds);
-            (sounds, e.room.is_some() || e.versus.as_ref().is_some_and(versus::PakMatch::apart), e.exit.take())
+            (sounds, (e.levels, e.duck), e.room.is_some() || e.versus.as_ref().is_some_and(versus::PakMatch::apart), e.exit.take())
         });
         if let Some(message) = exit {
             anyhow::ensure!(message.is_empty(), message);
@@ -920,20 +1286,36 @@ pub(crate) fn headless(file: File, args: &[String]) -> Result<()> {
             if let Some(c) = &mut a.capture {
                 c.step = i as u64;
             }
+            hush(a, duck);
             for s in sounds {
                 play(a, s);
             }
             picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
+            let step = i as u64;
+            if step > 0 && step.is_multiple_of(PART) {
+                let next = crate::video::Writer::new(&part(step / PART + 1), size[0], size[1])?;
+                std::mem::replace(v, next).finish(&sound(&audio, step))?;
+                if step == PART {
+                    std::fs::rename(out, part(1))?;
+                }
+            }
             v.frame(r.capture()?.rgba)?;
+            made = step + 1;
         }
     }
     if let Some(v) = video {
-        let sound = audio.as_ref().and_then(|a| a.capture.as_ref().map(|c| crate::video::mix(&c.events, frames as u64, a.music_volume))).unwrap_or_default();
-        v.finish(&sound)?;
+        v.finish(&sound(&audio, made))?;
+    }
+    if progress {
+        println!("DONE");
     }
     if let Some(path) = arg("--shot") {
         picture(&mut r, &mut layer, None, &mut vm, &mut shown, |_| {})?;
         crate::write_png(std::path::Path::new(path), &r.capture()?)?;
+    }
+    if let Some((root, list)) = reads {
+        let file = |p: &PathBuf| Some((format!("assets/{}", p.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/")), std::fs::metadata(p).ok()?.len()));
+        std::fs::write(list, serde_json::to_vec(&kumite_fs::recorded().iter().filter_map(file).collect::<Vec<_>>())?)?;
     }
     Ok(())
 }
@@ -975,8 +1357,15 @@ mod tests {
     fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
         let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API };
         let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
-        let pak = File::Pak(kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap());
+        let pak = File::Pak(kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), PathBuf::new());
         std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))
+    }
+
+    #[test]
+    fn a_call_is_named_without_its_data() {
+        use kumite_sdk::gpu::Op;
+        assert_eq!(super::kind(&Op::TextureDrop(3)), "TextureDrop");
+        assert_eq!(super::kind(&Op::Look { smooth: true, samples: 4 }), "Look");
     }
 
     #[test]
@@ -1037,6 +1426,26 @@ mod tests {
             let [ours, theirs] = &mut layers;
             assert!(shot(ours, false) == shot(theirs, true), "picture {n}");
         }
+    }
+
+    /// #592: Tekken 3's first load, a fight and its picture fit in half of Windows' 1 MB main stack (the window, its
+    /// event loop and the GPU driver take more there).
+    #[test]
+    #[cfg(not(debug_assertions))] // (unoptimised frames are many times larger)
+    fn tekken_3_starts_on_a_small_stack() {
+        let root = crate::test_assets();
+        if !root.join("gamedata/roster.json").is_file() {
+            return;
+        }
+        let shot = std::env::temp_dir().join(format!("openkumite_stack_{}.png", std::process::id()));
+        // (`--keep-saves`: the other tests of this process save)
+        let args = ["openkumite", "--keep-saves", "--shot", &shot.to_string_lossy(), "--frames", "60"].map(String::from);
+        let run = move || headless(File::installed(kumite_catalog::Game::T3, root)?, &args);
+        // (an overflow aborts the test run)
+        let run = std::thread::Builder::new().stack_size(512 << 10).spawn(move || run().map_err(|e| format!("{e:#}"))).unwrap();
+        assert_eq!(run.join().unwrap(), Ok(()));
+        assert!(shot.is_file());
+        let _ = std::fs::remove_file(shot);
     }
 
     /// The pack the launcher converted and the pak its converter wrote are the same game.

@@ -23,11 +23,15 @@ doa2_pak = { workspace = true, features = ["native"] }
 soulcalibur2_pak = { workspace = true, features = ["native"] }
 kumite_catalog.workspace = true
 kumite_br_packs.workspace = true
+ok_tekken3_converter = { workspace = true, features = ["logic"] }
+ok_tekken4_converter = { workspace = true, features = ["logic"] }
+ok_tekken_tag_converter = { workspace = true, features = ["logic"] }
 ok_vf4_converter = { workspace = true, features = ["logic"] }
+tekken_pak = { workspace = true, features = ["native"] }
 vf4_pak = { workspace = true, features = ["native"] }
 kumite_fs.workspace = true
 kumite_pak.workspace = true
-kumite_sdk.workspace = true
+kumite_sdk = { workspace = true, features = ["console"] }
 kumite_settings = { workspace = true, features = ["engine"] }
 ok_tobal2_converter = { workspace = true, features = ["logic"] }
 tobal2_pak.workspace = true
@@ -79,12 +83,9 @@ muxide = { version = "0.5", default-features = false }
 # bit, none once made f32, as everything the engine takes from them is.)
 kumite_packs.workspace = true
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
-ok_tekken3_converter = { git = "https://github.com/openkumite/ok_tekken3_converter", branch = "main" }
 ok_tekken2_converter = { git = "https://github.com/openkumite/ok_tekken2_converter", branch = "main" }
 ok_hl_cs_converter = { git = "https://github.com/openkumite/ok_hl_cs_converter", branch = "main" }
 ok_tekken3_arcade_converter = { git = "https://github.com/openkumite/ok_tekken3_arcade_converter", branch = "main" }
-ok_tekken_tag_converter = { git = "https://github.com/openkumite/ok_tekken_tag_converter", branch = "main" }
-ok_tekken4_converter = { git = "https://github.com/openkumite/ok_tekken4_converter", rev = "2b482b1699627d45a1b68109a3c9683e38741816" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fs4 = "1"
 
@@ -143,7 +144,6 @@ ggrs="=0.13.0"
 kumite_assets = {workspace=true, features=["test-data"]}
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # (a peer on a bare websocket, in online.rs's tests: already in the tree under matchbox's)
-tungstenite = "0.30"
 cargo-husky = { version = "1.5.0", default-features = false, features = ["user-hooks"] }
 
 [build-dependencies]

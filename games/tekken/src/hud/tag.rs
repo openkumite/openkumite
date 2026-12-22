@@ -192,7 +192,7 @@ mod tests {
         let art = Art::load(&ctx, &root);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| TagHud::default().draw(ui.ctx(), &art, &d, &g, &TagInfo::default(), false));
         out.textures_delta.clear();
-        let behind = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Callback(c) if c.callback.is::<crate::debug::UnderMarker>()));
+        let behind = out.shapes.iter().any(|s| kumite_sdk::egui::is_behind(&s.shape));
         assert!(!behind, "a part of the tag HUD is drawn behind the fighters");
     }
 }

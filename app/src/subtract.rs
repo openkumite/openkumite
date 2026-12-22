@@ -3,14 +3,7 @@
 //! callbacks drawing a picture (or a part of it) over its rect with their own pipelines.
 
 use kumite_render::wgpu;
-use std::{collections::BTreeMap, path::PathBuf};
-
-/// A picture file, or a game pak's picture (each its own number).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    File(PathBuf),
-    Kept(u64),
-}
+use std::{collections::BTreeMap, sync::Arc};
 
 /// A game pak's picture, whose texels the callbacks upload when they first draw it.
 pub struct Kept {
@@ -24,7 +17,7 @@ impl Kept {
     }
 }
 
-/// The pipeline and each picture's texture (by file), kept in the egui renderers' callback resources.
+/// The pipeline and each picture's texture (by its number), kept in the egui renderers' callback resources.
 pub struct Subtract {
     pipe: wgpu::RenderPipeline,
     /// the GS alpha blend at As = 1.995 x the texel's alpha: where As <= 1 blended over, else As x Cs - (As - 1) x Cd
@@ -32,7 +25,7 @@ pub struct Subtract {
     neg: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    groups: BTreeMap<Key, wgpu::BindGroup>,
+    groups: BTreeMap<u64, wgpu::BindGroup>,
 }
 
 const SHADER: &str = "
@@ -103,20 +96,15 @@ impl Subtract {
 
 /// One picture subtracted over a rect (`k` > 0), or blended at As up to 2 (`k` 0).
 struct Quad {
-    key: Key,
-    kept: Option<std::sync::Arc<Kept>>,
+    kept: Arc<Kept>,
     k: f32,
 }
 
 impl egui_wgpu::CallbackTrait for Quad {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, _: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         let Some(s) = res.get_mut::<Subtract>() else { return vec![] };
-        if !s.groups.contains_key(&self.key) {
-            let loaded = match &self.key {
-                Key::File(file) => crate::art::load_png(file).map_err(|e| log::warn!("{}: {e:#}", file.display())).ok(),
-                Key::Kept(_) => None,
-            };
-            let Some(image) = loaded.as_ref().or(self.kept.as_deref().map(|k| &k.image)) else { return vec![] };
+        if !s.groups.contains_key(&self.kept.number) {
+            let image = &self.kept.image;
             let [w, h] = image.resolution().map(|n| n as u32);
             let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -142,14 +130,14 @@ impl egui_wgpu::CallbackTrait for Quad {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s.sampler) },
                 ],
             });
-            s.groups.insert(self.key.clone(), group);
+            s.groups.insert(self.kept.number, group);
         }
         vec![]
     }
 
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
         let Some(s) = res.get::<Subtract>() else { return };
-        let Some(group) = s.groups.get(&self.key) else { return };
+        let Some(group) = s.groups.get(&self.kept.number) else { return };
         pass.set_bind_group(0, group, &[]);
         if self.k > 0.0 {
             pass.set_pipeline(&s.pipe);
@@ -165,18 +153,10 @@ impl egui_wgpu::CallbackTrait for Quad {
     }
 }
 
-/// Subtract picture `file` (a PNG already fetched: [`crate::art::Art::pic`] has it) times `k` over `rect` (screen
-/// points).
-pub fn quad(painter: &egui::Painter, rect: egui::Rect, file: PathBuf, k: f32) {
-    if k > 0.0 {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, Quad { key: Key::File(file), kept: None, k }));
-    }
-}
-
 /// A game pak's picture over `rect`: `k` of it subtracted, or none: blended as the GS does at As = 1.995 x At.
-pub fn kept(painter: &egui::Painter, rect: egui::Rect, picture: std::sync::Arc<Kept>, k: Option<f32>) {
+pub fn kept(painter: &egui::Painter, rect: egui::Rect, picture: Arc<Kept>, k: Option<f32>) {
     if k.is_none_or(|k| k > 0.0) {
-        let quad = Quad { key: Key::Kept(picture.number), kept: Some(picture), k: k.unwrap_or(0.0) };
+        let quad = Quad { kept: picture, k: k.unwrap_or(0.0) };
         painter.add(egui_wgpu::Callback::new_paint_callback(rect, quad));
     }
 }
