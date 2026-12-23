@@ -50,9 +50,15 @@ fn order(version: &str) -> (Vec<u64>, bool) {
     (numbers.split('.').map(|n| n.parse().unwrap_or(0)).collect(), !pre)
 }
 
+/// An address nobody on the way can change: https, or this device's own http.
 fn web(s: &str) -> bool {
-    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
-    s.len() <= 500 && rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && s.bytes().all(|b| b.is_ascii_graphic())
+    let local = |r: &str| {
+        let host = r.split(['/', '?', '#']).next().unwrap_or_default();
+        ["localhost", "127.0.0.1", "[::1]"].iter().any(|l| host.strip_prefix(l).is_some_and(|p| p.is_empty() || p.strip_prefix(':').is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()))))
+    };
+    let named = |r: &str| !r.is_empty() && !r.starts_with(['/', '?', '#']);
+    let good = s.strip_prefix("https://").is_some_and(named) || s.strip_prefix("http://").is_some_and(local);
+    good && s.len() <= 500 && s.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
 /// The address of an index as a player writes one.
@@ -202,6 +208,21 @@ mod tests {
         assert_eq!(read_hash(&format!(" sha256:{}\n", sum.to_uppercase())), Some(sum));
         assert!(["", "abababab", "../x"].iter().all(|s| read_hash(s).is_none()));
         assert_eq!(read_url(" https://a.b/index.json\n").as_deref(), Some("https://a.b/index.json"));
-        assert!(["", "a.b/c", "https://", "https:///x", "ftp://a.b", "https://a b"].iter().all(|s| read_url(s).is_none()));
+        assert!(["http://localhost/i", "http://127.0.0.1:8791/index.json", "http://[::1]:1/"].iter().all(|s| read_url(s).is_some()));
+        assert!([
+            "",
+            "a.b/c",
+            "https://",
+            "https:///x",
+            "ftp://a.b",
+            "https://a b",
+            "http://a.b/c",
+            "http://localhost.a.b",
+            "http://localhost@a.b",
+            "http://localhost:1@a.b",
+            "http://127.0.0.1\\@a.b"
+        ]
+        .iter()
+        .all(|s| read_url(s).is_none()));
     }
 }

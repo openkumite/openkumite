@@ -20,9 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: ok_pak_common, beside this project
-        shell: bash
-        run: git clone -q --depth 1 -c core.autocrlf=false https://github.com/openkumite/ok_pak_common ../ok_pak_common
+      - uses: ./.github/actions/ok_pak_common
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

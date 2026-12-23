@@ -140,10 +140,18 @@ pub fn main_pak() -> Option<Result<File>> {
     Some(open_blob(&pak.url, pak.size))
 }
 
+/// [`kumite_builders::takes_no_other`], of the builders the page keeps.
+pub(crate) fn takes_no_other(new: &Manifest) -> Result<()> {
+    let kept = snapshot().context("the page does not answer")?.builders;
+    let here: Vec<Manifest> = kept.iter().filter_map(|k| kumite_builders::manifest(blob(&k.url, k.size)).ok()).collect();
+    kumite_builders::takes_no_other(new, &here)
+}
+
 /// Have a builder just copied in say what its games saved before they were paks (`okData.before`), which also shows
 /// that its code runs; its id.
 fn add_builder(new: &Kept) -> Result<String> {
     let about = kumite_builders::manifest(blob(&new.url, new.size))?;
+    takes_no_other(&about)?;
     let code = kumite_pak::builder::code(blob(&new.url, new.size))?;
     let games: Vec<&str> = about.games.iter().map(|g| g.id).filter(|id| !crate::save::taken_over(id)).collect();
     call("askBefore", &[js_sys::Uint8Array::from(&code[..]).into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()]);

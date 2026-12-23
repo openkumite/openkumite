@@ -19,16 +19,28 @@ jobs:
     concurrency:
       group: builders
       cancel-in-progress: false
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v7
+      # (without the CDN's keys: the index comes from another repository)
+      - id: get
+        name: Get what is new
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl -fsS --retry 3 https://raw.githubusercontent.com/openkumite/ok_pak_index/main/index.json > "$RUNNER_TEMP/index.json"
+          bash packaging/cdn/builders.sh get "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/new" | tee -a "$GITHUB_STEP_SUMMARY"
       # (the browser build reads the CDN from another address)
       - name: Who may read the CDN
         if: github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4.163.0 r2 bucket cors set openkumite-releases --file packaging/cdn/cors.json --force
       - name: Publish
-        run: |
-          curl -fsS --retry 3 https://raw.githubusercontent.com/openkumite/ok_pak_index/main/index.json > index.json
-          bash packaging/cdn/builders.sh index.json | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash packaging/cdn/builders.sh put "$RUNNER_TEMP/new"
+      - name: A builder that could not be read
+        if: steps.get.outcome == 'failure'
+        run: exit 1

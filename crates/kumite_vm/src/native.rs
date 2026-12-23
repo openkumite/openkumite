@@ -97,7 +97,7 @@ impl<H: Host> Vm<H> {
         config.cranelift_nan_canonicalization(true).epoch_interruption(true);
         let engine = Engine::new(&config).map_err(error)?;
         let module = Module::new(&engine, logic).map_err(error)?;
-        let state = State { host, reply: Vec::new(), ticks: 0, limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build() };
+        let state = State { host, reply: Vec::new(), ticks: 0, limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY).memories(1).tables(1).table_elements(1 << 20).build() };
         let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(BEATS);

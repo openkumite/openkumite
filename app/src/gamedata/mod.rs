@@ -738,7 +738,7 @@ impl Screen {
         if self.page == Page::Index {
             match read_url(text) {
                 Some(url) => self.address = url,
-                None => self.toast = Some(("NO ADDRESS ON THE CLIPBOARD".into(), Instant::now())),
+                None => self.toast = Some(("NO HTTPS ADDRESS ON THE CLIPBOARD".into(), Instant::now())),
             }
             return;
         }
@@ -1523,7 +1523,7 @@ impl Screen {
                     say(&painter, &mut y, if shown.is_empty() { "—" } else { &shown }, small + 2.0, WHITE);
                 }
                 Page::Index => {
-                    say(&painter, &mut y, "The list of pak builders is read from this address, in the place of the official one: type or paste it.", small, GREY);
+                    say(&painter, &mut y, "Pak builders and their updates come from the list at this address. Use only an address you trust: type or paste it.", small, GREY);
                     say(&painter, &mut y, if self.address.is_empty() { "—" } else { &self.address }, small + 2.0, WHITE);
                 }
                 Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),

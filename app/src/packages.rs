@@ -33,10 +33,10 @@ pub struct Settings {
 }
 impl Settings {
     pub fn index_url(&self) -> &str {
-        if self.index.is_empty() {
-            packages::INDEX
-        } else {
+        if packages::read_url(&self.index).is_some() {
             &self.index
+        } else {
+            packages::INDEX
         }
     }
 }
@@ -493,9 +493,11 @@ mod web {
 
         async fn keep(&self, id: &str, file: &[u8], _: bool) -> Result<()> {
             let about = kumite_builders::manifest(Cursor::new(file))?;
+            crate::gamedata::web::takes_no_other(&about)?;
             let (at, len) = kumite_pak::builder::packed_code(Cursor::new(file))?;
             let games: Vec<&str> = about.games.iter().map(|g| g.id).filter(|id| !crate::save::taken_over(id)).collect();
-            let args = [id.into(), Uint8Array::from(file).into(), (at as f64).into(), (len as f64).into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()];
+            let most = kumite_pak::builder::MAX_CODE as f64;
+            let args = [id.into(), Uint8Array::from(file).into(), (at as f64).into(), (len as f64).into(), most.into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()];
             let saves: BTreeMap<String, Vec<Moved>> = serde_json::from_str(&page("keepBuilder", &args).await?.as_string().unwrap_or_default())?;
             saves.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
             Ok(())

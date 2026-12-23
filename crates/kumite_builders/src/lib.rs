@@ -12,6 +12,8 @@ use std::io::{Read, Seek};
 pub mod packages;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod beside;
+#[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{build, old_saves, Copy, MadeOf};
@@ -35,6 +37,16 @@ pub fn manifest<R: Read + Seek>(from: R) -> Result<Manifest> {
         }
     }
     Ok(m)
+}
+
+/// Refuse a builder with a game of another one that is here: that game's pak and saves are not its.
+pub fn takes_no_other<'a>(new: &Manifest, here: impl IntoIterator<Item = &'a Manifest>) -> Result<()> {
+    for other in here.into_iter().filter(|o| o.id != new.id) {
+        if let Some(g) = other.games.iter().find(|g| new.games.iter().any(|n| n.id == g.id)) {
+            anyhow::bail!("{} is the game of the builder {}, which is here: remove that one first", g.name, other.id);
+        }
+    }
+    Ok(())
 }
 
 /// Every game these builders make a pak of. (a game of two builders: the first's)

@@ -631,11 +631,14 @@
     },
     oldSaves(code, games, kept) {
       const w = new Worker('build_worker.js');
+      let late;
       return new Promise((ok, no) => {
+        // (asked unattended, as an update is added)
+        late = setTimeout(() => no(new Error('the builder did not answer in time')), 30000);
         w.onmessage = ({ data: d }) => { if (d.done) ok(d.saves); else if (d.error) no(new Error(d.error)); };
         w.onerror = (e) => no(new Error(e.message || 'its code does not run'));
         w.postMessage({ code, games: JSON.parse(games), kept: JSON.parse(kept) }, [code.buffer]);
-      }).finally(() => w.terminate());
+      }).finally(() => { clearTimeout(late); w.terminate(); });
     },
     // ---- the pak builders' downloads (app/src/packages.rs), also while a game plays: nothing long on this thread
     // a file of at most `max` bytes, `got` told how many came
@@ -680,11 +683,17 @@
       }
       return JSON.stringify(all);
     },
-    // keep a builder's file, its code (`len` bytes at `at`, raw deflate) asked first what `games` saved before
-    async keepBuilder(id, file, at, len, games, kept) {
+    // keep a builder's file, its code (`len` bytes at `at`, raw deflate, at most `most` unpacked) asked first what `games`
+    // saved before
+    async keepBuilder(id, file, at, len, most, games, kept) {
       if (!storable) throw new Error('this browser can’t keep game data here');
-      const raw = new Blob([file.subarray(at, at + len)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      const saves = await this.oldSaves(new Uint8Array(await new Response(raw).arrayBuffer()), games, kept);
+      const raw = new Blob([file.subarray(at, at + len)]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+      const code = [];
+      for (let n = 0, part; !(part = await raw.read()).done; code.push(part.value)) {
+        n += part.value.length;
+        if (n > most) { raw.cancel().catch(() => {}); throw new Error('the builder’s code is too large'); }
+      }
+      const saves = await this.oldSaves(new Uint8Array(await new Blob(code).arrayBuffer()), games, kept);
       // (the old file stays until the new one is whole)
       const out = await (await (await builderDir()).getFileHandle(`${id}.builder`, { create: true })).createWritable();
       await out.write(file);
