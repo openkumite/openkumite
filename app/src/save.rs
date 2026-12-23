@@ -61,28 +61,34 @@ const TAKEN: &str = "openkumite_taken_over_";
 pub(crate) fn taken_over(id: &str) -> bool {
     present(&format!("{TAKEN}{id}"))
 }
-/// The most saves taken over of one game, and their text: a page keeps some 5 MB for everything.
-const MOST: (usize, usize) = (1000, if cfg!(target_arch = "wasm32") { 3 << 20 } else { 64 << 20 });
-/// Those of them that fit.
-fn fitting(saves: &[kumite_builders::Moved]) -> &[kumite_builders::Moved] {
-    let mut size = 0;
-    let n = saves.iter().take(MOST.0).take_while(|s| {
-        size += s.data.len();
-        size <= MOST.1
-    });
-    let n = n.count();
+/// The most saves taken over from one builder, and their text: a page keeps some 5 MB for everything.
+const MOST: (usize, usize) = (1000, if cfg!(target_arch = "wasm32") { 2 << 20 } else { 64 << 20 });
+/// Those of them that fit in what is `left`.
+fn fitting<'a>(saves: &'a [kumite_builders::Moved], left: &mut (usize, usize)) -> &'a [kumite_builders::Moved] {
+    let fits = |s: &&kumite_builders::Moved| {
+        let after = left.0.checked_sub(1).zip(left.1.checked_sub(s.data.len()));
+        after.inspect(|a| *left = *a).is_some()
+    };
+    let n = saves.iter().take_while(fits).count();
     if n < saves.len() {
         log::warn!("{} old saves are too many or too large, and stay where they are", saves.len() - n);
     }
     &saves[..n]
 }
+/// [`take_over`], of all a builder's games.
+pub(crate) fn take_over_all<'a>(games: impl IntoIterator<Item = (&'a String, &'a Vec<kumite_builders::Moved>)>) {
+    let mut left = MOST;
+    for (game, saves) in games {
+        take_over(game, fitting(saves, &mut left));
+    }
+}
 /// Give a pak what its game saved before it (its builder knew where that lies, which stays there): once, and never over
 /// what the pak itself saved.
-pub(crate) fn take_over(id: &str, saves: &[kumite_builders::Moved]) {
+fn take_over(id: &str, saves: &[kumite_builders::Moved]) {
     if read_only() || taken_over(id) {
         return;
     }
-    let files = fitting(saves).iter().filter_map(|s| Some((pak_file(id, &s.name)?, &s.data)));
+    let files = saves.iter().filter_map(|s| Some((pak_file(id, &s.name)?, &s.data)));
     let mut all = true;
     for (file, data) in files {
         if !present(&file) {
@@ -515,7 +521,11 @@ mod tests {
         assert!(Kept.list("openkumite_").iter().chain(&Kept.list("")).all(|f| !f.starts_with("openkumite_pak_")));
         assert!(Kept.list("old_").contains(&"old_records.json".to_owned()));
         let saves = |n: usize, len: usize| (0..n).map(|k| Moved { name: format!("s{k}"), data: "0".repeat(len) }).collect::<Vec<_>>();
-        assert_eq!((fitting(&saves(3, 10)).len(), fitting(&saves(MOST.0 + 5, 2)).len(), fitting(&saves(3, MOST.1 / 2)).len()), (3, MOST.0, 2));
+        let fit = |n, len| fitting(&saves(n, len), &mut MOST.clone()).len();
+        assert_eq!((fit(3, 10), fit(MOST.0 + 5, 2), fit(3, MOST.1 / 2)), (3, MOST.0, 2));
+        // (one limit for all the games of a builder)
+        let mut left = MOST;
+        assert_eq!([(); 3].map(|()| fitting(&saves(2, MOST.1 / 4), &mut left).len()), [2, 2, 0]);
         remove("old_records.json");
     }
 

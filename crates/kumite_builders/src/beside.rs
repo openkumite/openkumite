@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// Those of an image: a sheet reaches no other file.
-const DISC: [&str; 12] = ["cue", "bin", "iso", "chd", "ccd", "img", "sub", "mds", "mdf", "ecm", "pbp", "wav"];
+const DISC: [&str; 15] = ["cue", "bin", "iso", "chd", "ccd", "img", "sub", "mds", "mdf", "ecm", "pbp", "wav", "raw", "dat", "cdda"];
 
 fn ext(name: &str) -> String {
     name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
@@ -23,9 +23,10 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
-/// A split image's name without its track's number.
-fn split(stem: &str) -> &str {
-    stem.rfind(" (track ").filter(|_| stem.ends_with(')')).map_or(stem, |at| &stem[..at])
+/// The names a split image's other tracks have, `name` that of its first.
+fn split(name: &str) -> BTreeSet<String> {
+    let track = |n: u8| name.replace("track 1)", &format!("track {n})")).replace("track 01)", &format!("track {n:02})"));
+    (2..=99).map(track).collect()
 }
 
 /// The files a `.cue` names.
@@ -68,13 +69,12 @@ pub fn of(dir: &Path, chosen: &str) -> BTreeSet<String> {
             wanted.extend(names);
         }
     }
-    let whole = stem(&me);
+    let (whole, tracks) = (stem(&me), split(&me));
     for n in files {
         let other = loose(&n);
         // (an .mds may name an .mdf of another name)
         let same = stem(&other) == whole && ext(&n) != "cue";
-        let track = split(whole) != whole && split(stem(&other)) == split(whole) && ext(&n) != "cue";
-        if wanted.contains(&other) || same || track || (kind == "mds" && ext(&n) == "mdf") {
+        if wanted.contains(&other) || same || tracks.contains(&other) || (kind == "mds" && ext(&n) == "mdf") {
             out.insert(n);
         }
     }
@@ -99,6 +99,10 @@ mod tests {
         for n in ["Clone.ccd", "Clone.img", "Clone.sub", "Alone (Track 01).bin", "Alone (Track 02).bin", "Alone.txt", "Al.mds", "Other.mdf", "pak0.pk3", "pak1.pk3"] {
             put(n, "x");
         }
+        for n in ["Odd(Track 1) [v1].bin", "Odd(Track 2) [v1].bin", "Old.raw", "Old.cdda"] {
+            put(n, "x");
+        }
+        put("Old.sheet.cue", "FILE Old.raw BINARY\nFILE Old.cdda BINARY");
         put("Bad.cue", "FILE \"taxes.pdf\" BINARY\nFILE \"notes.txt\" BINARY");
         let of = |chosen: &str| of(&dir, chosen).into_iter().collect::<Vec<_>>();
         let two = ["Coded.bin.ecm", "Music.WAV", "Two Tracks (Track 1).bin", "Two Tracks.cue"];
@@ -110,6 +114,8 @@ mod tests {
         assert_eq!(of("Clone.img"), ["Clone.ccd", "Clone.img", "Clone.sub"]);
         assert_eq!(of("Al.mds"), ["Al.mds", "Other.mdf"]);
         assert_eq!(of("Alone (Track 01).bin"), ["Alone (Track 01).bin", "Alone (Track 02).bin"]);
+        assert_eq!(of("Odd(Track 1) [v1].bin"), ["Odd(Track 1) [v1].bin", "Odd(Track 2) [v1].bin"]);
+        assert_eq!(of("Old.sheet.cue"), ["Old.cdda", "Old.raw", "Old.sheet.cue"]);
         assert_eq!(of("pak0.pk3"), ["pak0.pk3", "pak1.pk3"]);
         for alone in ["holiday.iso", "wallet.bin", "taxes.zip", "notes.txt", "Bad.cue"] {
             assert_eq!(of(alone), [alone]);

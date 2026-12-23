@@ -140,11 +140,12 @@ pub fn main_pak() -> Option<Result<File>> {
     Some(open_blob(&pak.url, pak.size))
 }
 
-/// [`kumite_builders::takes_no_other`], of the builders the page keeps.
+/// [`kumite_builders::takes_no_other`], of the builders and paks the page keeps.
 pub(crate) fn takes_no_other(new: &Manifest) -> Result<()> {
-    let kept = snapshot().context("the page does not answer")?.builders;
-    let here: Vec<Manifest> = kept.iter().filter_map(|k| kumite_builders::manifest(blob(&k.url, k.size)).ok()).collect();
-    kumite_builders::takes_no_other(new, &here)
+    let page = snapshot().context("the page does not answer")?;
+    let paks: Vec<String> = page.paks.into_iter().map(|p| p.id).collect();
+    let here: Vec<Manifest> = page.builders.iter().filter_map(|k| kumite_builders::manifest(blob(&k.url, k.size)).ok()).collect();
+    kumite_builders::takes_no_other(new, &here, &paks)
 }
 
 /// Have a builder just copied in say what its games saved before they were paks (`okData.before`), which also shows
@@ -215,7 +216,7 @@ impl WebHost {
             match (self.adding.take(), error) {
                 (_, Some(e)) => drop(call("refusePak", &[format!("It was not added. {e}").into()])),
                 (Some(id), None) => {
-                    saves.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
+                    crate::save::take_over_all(&saves);
                     call("keepPak", &[id.into(), JsValue::TRUE]);
                 }
                 (None, None) => {}

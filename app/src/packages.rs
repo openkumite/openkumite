@@ -439,7 +439,7 @@ mod native {
             let new = dir.join(format!("{id}.new"));
             let added = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&new, file)).map_err(anyhow::Error::from).and_then(|()| crate::paks::add(&self.root, &new, quiet));
             let _ = std::fs::remove_file(&new);
-            added?.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
+            crate::save::take_over_all(added?.iter().map(|(game, saves)| (game, saves)));
             Ok(())
         }
     }
@@ -499,7 +499,7 @@ mod web {
             let most = kumite_pak::builder::MAX_CODE as f64;
             let args = [id.into(), Uint8Array::from(file).into(), (at as f64).into(), (len as f64).into(), most.into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()];
             let saves: BTreeMap<String, Vec<Moved>> = serde_json::from_str(&page("keepBuilder", &args).await?.as_string().unwrap_or_default())?;
-            saves.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
+            crate::save::take_over_all(&saves);
             Ok(())
         }
     }

@@ -87,7 +87,7 @@ pub fn add(root: &Path, from: &Path, quiet: bool) -> Result<Before> {
     let builder = if kumite_pak::builder::is(open(from)?) { Some(about(from)?) } else { None };
     if let Some(new) = &builder {
         let here: Vec<Manifest> = builder_files(root).iter().filter_map(|p| about(p).ok()).collect();
-        kumite_builders::takes_no_other(new, &here)?;
+        kumite_builders::takes_no_other(new, &here, &list(root).into_iter().map(|p| p.id).collect::<Vec<_>>())?;
     }
     let to = match &builder {
         Some(b) => builder_path(root, &b.id),
@@ -182,7 +182,7 @@ impl Paks {
         let added = done.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The copy stopped")));
         self.list = list(&self.root);
         self.builders = builders(&self.root);
-        Some(added.map(|before| before.iter().for_each(|(game, saves)| crate::save::take_over(game, saves))))
+        Some(added.map(|before| crate::save::take_over_all(before.iter().map(|(game, saves)| (game, saves)))))
     }
 
     pub fn remove(&mut self, id: &str) -> Option<String> {
@@ -206,9 +206,9 @@ pub(crate) mod tests {
 
     /// A builder of the game `demo`: from its disc it makes a pak, or says it is not its disc. Its game had one save.
     pub(crate) fn builder_file(at: &Path, version: &str, works: bool) {
-        builder_named(at, "demos", version, works);
+        builder_named(at, "demos", "demo", version, works);
     }
-    fn builder_named(at: &Path, id: &str, version: &str, works: bool) {
+    fn builder_named(at: &Path, id: &str, game: &str, version: &str, works: bool) {
         pak_file(&at.with_extension("made"), "Made", version);
         let pak = std::fs::read(at.with_extension("made")).unwrap();
         std::fs::remove_file(at.with_extension("made")).unwrap();
@@ -235,7 +235,7 @@ pub(crate) mod tests {
             save.len()
         );
         let disc = serde_json::json!({ "id": "disc", "name": "Disc", "about": "", "choose": "", "required": true, "kind": "Image", "types": [], "bytes": 9, "optional": [] });
-        let about = serde_json::json!({ "api": 1, "id": id, "version": version, "games": [{ "id": "demo", "name": "Demo", "version": version, "data": 0, "stage": null, "inputs": [disc] }] });
+        let about = serde_json::json!({ "api": 1, "id": id, "version": version, "games": [{ "id": game, "name": "Demo", "version": version, "data": 0, "stage": null, "inputs": [disc] }] });
         kumite_pak::builder::write(std::fs::File::create(at).unwrap(), &serde_json::to_vec(&about).unwrap(), &wat::parse_str(code).unwrap()).unwrap();
     }
 
@@ -264,7 +264,7 @@ pub(crate) mod tests {
         add(&mut p, "two").unwrap();
         assert_eq!((p.builders().len(), &*p.builders()[0].version), (1, "2"));
         // another builder does not take its game, whatever its name
-        builder_named(&root.join("thief"), "another", "9", true);
+        builder_named(&root.join("thief"), "another", "demo", "9", true);
         let said = add(&mut p, "thief").unwrap_err().to_string();
         assert!(said.contains("demos") && p.builders().len() == 1, "{said}");
         // one whose code is no code changes nothing
