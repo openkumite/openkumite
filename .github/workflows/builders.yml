@@ -1,0 +1,36 @@
+# The pak builders on the download CDN, for OpenKumite's package manager: packaging/cdn/builders.sh copies the releases of
+# the repositories that ok_pak_common's builders.json names. Every half hour, or by hand (Actions, builders, Run
+# workflow) right after a release.
+name: builders
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: cloudflare
+      url: https://download.openkumiteengine.dev/builders/api-1.json
+    concurrency:
+      group: builders
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      # (the browser build reads the CDN from another address)
+      - name: Who may read the CDN
+        if: github.event_name == 'workflow_dispatch'
+        run: npx --yes wrangler@4.163.0 r2 bucket cors set openkumite-releases --file packaging/cdn/cors.json --force
+      - name: Publish
+        run: |
+          gh api repos/openkumite/ok_pak_common/contents/builders.json -H 'Accept: application/vnd.github.raw' > list.json
+          bash packaging/cdn/builders.sh list.json | tee -a "$GITHUB_STEP_SUMMARY"

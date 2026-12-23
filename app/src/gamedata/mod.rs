@@ -183,6 +183,8 @@ impl Status {
     fn launch_hint(&self) -> Option<&'static str> {
         match (self.playable(), self.paks.is_empty()) {
             (true, _) => None,
+            _ if self.paks.is_empty() && self.games.is_empty() && !self.store.packages.is_empty() => Some("Choose your game: what makes its pak is downloaded, then it asks for your own copy."),
+            _ if self.paks.is_empty() && self.games.is_empty() && self.store.checking => Some("Looking for games…"),
             _ if self.paks.is_empty() && self.games.is_empty() => Some("Get the builder of your game in PAK BUILDERS to begin, or add a game pak in GAME PAKS."),
             (_, true) => Some("Choose a game to add it from your own copy."),
             _ => Some("Choose the MAIN GAME to play."),
@@ -231,7 +233,9 @@ pub enum Command {
     CheckBuilders,
     /// Download a builder: its newest release, or this version.
     GetBuilder(String, Option<String>),
-    /// Download the release with this hash.
+    /// Read all versions of a builder.
+    ReadReleases(String),
+    /// Download the file with this hash.
     GetHash(String),
     /// The builder stays at its version, or is updated again.
     PinBuilder(String, bool),
@@ -315,6 +319,8 @@ enum Act {
     AskRemoveBuilder(usize),
     RemoveBuilder(usize),
     GetBuilder(usize),
+    /// A game of a builder that is not here.
+    Offer(usize, usize),
     Versions(usize),
     /// A release of a builder.
     Version(usize, usize),
@@ -363,6 +369,11 @@ struct Row {
     on: bool,
     act: Act,
     right: Option<(String, Color32)>,
+}
+
+/// Rows of a list that may be long: they scroll over the page's other rows.
+fn listed(a: Act) -> bool {
+    matches!(a, Act::Game(_) | Act::Offer(..) | Act::Pak(_) | Act::Builder(_) | Act::Version(..) | Act::ChooseMain(_))
 }
 
 const GOLD: Color32 = Color32::from_rgb(242, 193, 78);
@@ -461,6 +472,12 @@ pub struct Screen {
     /// The log page open (over the job or its outcome), and its scroll: lines up from the end.
     log: bool,
     scroll: f32,
+    /// A long list: its first row shown, the focus it was moved for, and a row's height.
+    first: f32,
+    first_for: usize,
+    row_h: f32,
+    /// The game whose builder is being downloaded, by name: its page opens once it is here.
+    wanted: Option<String>,
     /// Window pixels per point (input positions come in pixels), and the host's own scale from input positions to the
     /// screen's points when it knows better (a browser: its canvas's pixels are not always the events' pixels).
     ppp: f32,
@@ -532,6 +549,10 @@ impl Screen {
             drop_targets: Vec::new(),
             log: false,
             scroll: 0.0,
+            first: 0.0,
+            first_for: 0,
+            row_h: 40.0,
+            wanted: None,
             ppp: 1.0,
             input_scale: None,
             // (a phone starts with touch: no key hints until a key or a pad is used)
@@ -592,6 +613,7 @@ impl Screen {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * self.input_scale() / 18.0,
                 };
                 self.scroll = (self.scroll + lines * 3.0).max(0.0);
+                self.first -= lines;
             }
             WindowEvent::Touch(t) => {
                 let p = pos2(t.location.x as f32, t.location.y as f32) * self.input_scale();
@@ -610,6 +632,8 @@ impl Screen {
                             }
                             if self.log {
                                 self.scroll = (self.scroll + (p.y - y) / 16.0).max(0.0);
+                            } else {
+                                self.first -= (p.y - y) / self.row_h;
                             }
                             self.drag = Some((id, p.y));
                         }
@@ -802,6 +826,12 @@ impl Screen {
             self.go(Page::Builders, None, status);
         }
         self.builders = status.builders.len();
+        // the builder of the game the player chose is here (or they went elsewhere)
+        self.wanted.take_if(|_| !matches!(self.page, Page::Builder(..)));
+        if let Some(g) = self.wanted.as_ref().and_then(|name| status.games.iter().position(|g| g.name == name)) {
+            self.wanted = None;
+            self.go(Page::Game(g), None, status);
+        }
         // the lists changed under a page (a builder was updated or came in): to where its game or builder is now
         let known = [status.games.iter().map(|g| g.id.to_string()).collect(), status.all_builders().iter().map(|b| b.id.to_string()).collect()];
         if known != self.known {
@@ -900,6 +930,10 @@ impl Screen {
                     }
                 }
             }
+            Nav::PageUp | Nav::PageDown if !self.log => {
+                let to = at.map_or(0, |a| if n == Nav::PageUp { a.saturating_sub(8) } else { (a + 8).min(enabled.len() - 1) });
+                self.focus = enabled.get(to).copied().unwrap_or(0);
+            }
             Nav::PageUp => self.scroll += 12.0,
             Nav::PageDown => self.scroll = (self.scroll - 12.0).max(0.0),
             Nav::Top => self.scroll = f32::MAX,
@@ -961,7 +995,15 @@ impl Screen {
                 self.commands.push(Command::CheckBuilders);
             }
             Act::GetBuilder(i) => self.commands.extend(builder(i).map(|id| Command::GetBuilder(id, None))),
-            Act::Versions(i) => self.go(Page::Versions(i), None, status),
+            Act::Offer(i, k) => {
+                self.wanted = status.all_builders().get(i).and_then(|b| b.package?.newest()?.games.get(k).cloned());
+                self.go(Page::Builder(i, false), None, status);
+                self.act(Act::GetBuilder(i), status);
+            }
+            Act::Versions(i) => {
+                self.go(Page::Versions(i), None, status);
+                self.commands.extend(builder(i).map(Command::ReadReleases));
+            }
             Act::Version(i, k) => {
                 let version = status.all_builders().get(i).and_then(|b| Some(b.package?.releases.get(k)?.version.clone()));
                 self.commands.extend(builder(i).zip(version).map(|(id, v)| Command::GetBuilder(id, Some(v))));
@@ -1100,6 +1142,18 @@ impl Screen {
                     Row { text: title(g), on: !status.loading, act: Act::Game(k), right: Some(right) }
                 };
                 let mut v: Vec<Row> = status.games.iter().enumerate().map(of).collect();
+                // (none here yet: what there is to begin with)
+                if status.builders.is_empty() {
+                    for (i, b) in status.all_builders().iter().enumerate() {
+                        let Some(r) = b.package.and_then(|p| p.newest()) else { continue };
+                        v.extend(r.games.iter().enumerate().map(|(k, name)| Row {
+                            text: name.to_uppercase(),
+                            on: !busy && !status.loading && !status.store.busy,
+                            act: Act::Offer(i, k),
+                            right: Some((format!("GET · {}", pak_size(r.size)), WHITE)),
+                        }));
+                    }
+                }
                 let right = if status.all_builders().iter().any(|b| b.newer().is_some() && !status.pinned(b.id)) {
                     Some(("UPDATE READY".into(), ORANGE))
                 } else {
@@ -1150,7 +1204,7 @@ impl Screen {
                 v
             }
             Page::Hash => {
-                vec![row("PASTE", true, Act::Paste), row("DOWNLOAD", self.hash.len() >= 8 && !status.store.busy, Act::GetHash), row("BACK", true, Act::Back)]
+                vec![row("PASTE", true, Act::Paste), row("DOWNLOAD", self.hash.len() == 64 && !status.store.busy, Act::GetHash), row("BACK", true, Act::Back)]
             }
             Page::Versions(i) => {
                 let all = status.all_builders();
@@ -1164,8 +1218,7 @@ impl Screen {
                     };
                     Row { text: format!("VERSION {}", r.version), on: !status.store.busy && !here && r.api == kumite_builders::API, act: Act::Version(i, k), right: Some((note, colour)) }
                 };
-                // shortcut: the newest 12, as many as fit; older ones by their hash. A list that scrolls when one is missed.
-                let mut v: Vec<Row> = p.releases.iter().take(12).enumerate().map(of).collect();
+                let mut v: Vec<Row> = p.releases.iter().enumerate().map(of).collect();
                 v.push(row("BACK", true, Act::Back));
                 v
             }
@@ -1432,7 +1485,7 @@ impl Screen {
                 }
                 Page::Versions(_) => say(&painter, &mut y, "An older version that you choose is kept, until you choose the newest again.", small, GREY),
                 Page::Hash => {
-                    say(&painter, &mut y, "The SHA-256 of one version of a builder, or its first 8 digits: type or paste it.", small, GREY);
+                    say(&painter, &mut y, "The SHA-256 of one version of a builder, 64 digits: type or paste it.", small, GREY);
                     let shown = self.hash.as_bytes().chunks(8).map(String::from_utf8_lossy).collect::<Vec<_>>().join(" ");
                     say(&painter, &mut y, if shown.is_empty() { "—" } else { &shown }, small + 2.0, WHITE);
                 }
@@ -1482,14 +1535,40 @@ impl Screen {
         if matches!(self.page, Page::Home) && status.job.is_none() && status.outcome.is_none() && status.pending.is_none() && !self.log {
             top = y + 8.0 * u;
         }
-        // (rows that would run under the hints: closer together)
-        let row_h = ((screen.bottom() - 38.0 * u - top) / n.max(1.0)).clamp(row_h * 0.35, row_h);
+        // (rows that would run under the hints: closer together, and a long list scrolls over the rows after it)
+        let room = screen.bottom() - 38.0 * u - top;
+        let list = rows.iter().take_while(|r| listed(r.act)).count();
+        let after = rows.len() - list;
+        let fit = (room / (row_h * 0.5)) as usize;
+        let shown = if rows.len() > fit { fit.saturating_sub(after).clamp(list.min(3), list) } else { list };
+        if shown < list {
+            top = y + 8.0 * u;
+        }
+        let room = screen.bottom() - 38.0 * u - top;
+        let row_h = (room / ((shown + after) as f32).max(1.0)).clamp(row_h * 0.35, row_h);
+        if std::mem::replace(&mut self.first_for, self.focus) != self.focus && self.focus < list {
+            self.first = self.first.clamp((self.focus + 1).saturating_sub(shown) as f32, self.focus as f32);
+        }
+        self.first = self.first.clamp(0.0, (list - shown) as f32);
+        self.row_h = row_h;
+        let first = self.first as usize;
+        if shown < list {
+            let track = Rect::from_min_size(pos2(left + col + 4.0 * u, top), vec2(3.0 * u, shown as f32 * row_h));
+            painter.rect_filled(track, 0.0, DIM);
+            let part = |k: usize| track.top() + track.height() * k as f32 / list as f32;
+            painter.rect_filled(Rect::from_min_max(pos2(track.left(), part(first)), pos2(track.right(), part(first + shown).max(part(first) + 6.0 * u))), 0.0, GOLD);
+        }
         self.hits.clear();
         let label_size = (28.0 * u).min(row_h * 0.86);
         let small = small.min(row_h * 0.86);
         let pulse = 0.75 + 0.25 * (t * 3.0).sin();
         for (k, r) in rows.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(screen.left(), top + k as f32 * row_h), vec2(screen.width(), row_h));
+            if k < list && !(first..first + shown).contains(&k) {
+                self.hits.push(Rect::NOTHING);
+                continue;
+            }
+            let line = if k < list { k - first } else { k - list + shown };
+            let rect = Rect::from_min_size(pos2(screen.left(), top + line as f32 * row_h), vec2(screen.width(), row_h));
             self.hits.push(Rect::from_center_size(rect.center(), vec2(col.max(300.0 * u), row_h)));
             let chosen = k == self.focus && r.on;
             if chosen {
@@ -1829,7 +1908,7 @@ mod tests {
     #[test]
     fn a_builder_is_downloaded_updated_pinned_and_got_by_version_or_hash() {
         let release = |v: &str, api: u32| Release { version: v.into(), api, sha256: format!("{:0>64}", v.replace('.', "")), size: 3_200_000, games: vec!["Old Fighter".into()] };
-        let package = |id: &str, releases| Package { repo: format!("x/{id}"), id: id.into(), releases };
+        let package = |id: &str, releases| Package { id: id.into(), releases };
         let mut st = status();
         st.builders = vec![pak("own", "7"), pak("two", "0.1.0")];
         st.store.packages = vec![package("new", vec![release("9.0.0", 99)]), package("one", vec![release("0.1.0", 1)]), package("two", vec![release("0.2.0", 1), release("0.1.0", 1)])];
@@ -1852,6 +1931,7 @@ mod tests {
         assert_eq!(row(&s.rows(&st), Act::GetBuilder(2)).text, "UPDATE TO 0.2.0");
         s.act(Act::PinBuilder(2), &st);
         s.act(Act::Versions(2), &st);
+        assert_eq!(s.commands.pop(), Some(Command::ReadReleases("two".into())));
         assert!(row(&s.rows(&st), Act::Version(2, 0)).on && !row(&s.rows(&st), Act::Version(2, 1)).on);
         s.act(Act::Version(2, 0), &st);
         assert_eq!(run(&mut s, &st), [Command::PinBuilder("two".into(), true), Command::GetBuilder("two".into(), Some("0.2.0".into()))]);
@@ -1877,6 +1957,46 @@ mod tests {
         st.store.getting = Some(("one".into(), 0.45));
         assert_eq!(row(&s.rows(&st), Act::Builder(0)).right.as_ref().unwrap().0, "DOWNLOADING 45%");
         assert!(!row(&s.rows(&st), Act::CheckBuilders).on);
+    }
+
+    /// The first start: the games there are, then the chosen one's own page once its builder is here.
+    #[test]
+    fn a_game_chosen_before_its_builder_is_here_opens_when_it_is() {
+        let release = Release { version: "1.0.0".into(), api: kumite_builders::API, sha256: "a".repeat(64), size: 3_200_000, games: vec!["Old Fighter".into(), "Old Fighter 2".into()] };
+        let mut st = Status { games: vec![], ..status() };
+        st.store.packages = vec![Package { id: "old".into(), releases: vec![release] }];
+        let mut s = Screen::new();
+        assert_eq!(s.rows(&st).iter().filter(|r| listed(r.act)).count(), 2);
+        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::GetBuilder("old".into(), None)]);
+        run(&mut s, &st);
+        assert_eq!(s.page, Page::Builder(0, false));
+        (st.games, st.builders) = (vec![&ONE, &TWO], vec![pak("old", "1.0.0")]);
+        run(&mut s, &st);
+        assert_eq!(s.page, Page::Game(1));
+        // (the player went elsewhere meanwhile: they stay there)
+        (s.page, s.wanted) = (Page::Paks, Some("Old Fighter".into()));
+        run(&mut s, &st);
+        assert!(s.page == Page::Paks && s.wanted.is_none());
+    }
+
+    #[test]
+    fn a_long_list_scrolls_and_the_rows_after_it_stay() {
+        let mut st = status();
+        st.builders = (0..500).map(|k| pak(&format!("b{k:03}"), "1")).collect();
+        let mut s = Screen::new();
+        s.go(Page::Builders, None, &st);
+        run(&mut s, &st);
+        let seen = |s: &Screen| (0..500).filter(|&k| s.hits[k] != Rect::NOTHING).collect::<Vec<_>>();
+        let top = seen(&s);
+        assert!(top[0] == 0 && top.len() > 5 && s.hits[500..].iter().all(|r| r.is_positive() && r.bottom() < 720.0));
+        go(&mut s, &st, &[Nav::PageDown, Nav::PageDown, Nav::Down]);
+        assert!(s.focus == 17 && seen(&s).contains(&17) && !seen(&s).contains(&0));
+        // the wheel moves the list alone, to its end and no further
+        s.first += 9999.0;
+        run(&mut s, &st);
+        assert!(s.focus == 17 && *seen(&s).last().unwrap() == 499);
+        go(&mut s, &st, &[Nav::Up]);
+        assert!(seen(&s).contains(&16));
     }
 
     /// The keys reach a game of one disc and pick it: choosing it is all there is to do (the host converts).
@@ -2093,16 +2213,23 @@ mod tests {
         // the package manager: what it says of each, from a list of its own
         let release =
             |v: &str, sum: &str| Release { version: v.into(), api: kumite_builders::API, sha256: sum.repeat(8), size: 3_200_000, games: vec!["Some Fighter".into(), "Some Fighter 2".into()] };
-        let package = |id: &str, releases| Package { repo: format!("x/{id}"), id: id.into(), releases };
+        let package = |id: &str, releases| Package { id: id.into(), releases };
         let mut store = full.clone();
         store.builders = ["alpha", "beta", "delta"].map(|id| PakView { name: builder_name(id), size: 3_200_000, ..pak(id, "0.1.0") }).into();
         store.store.packages = ["alpha", "beta", "delta", "gamma", "omega"].map(|id| package(id, vec![release("0.2.0", "5e1f00d9"), release("0.1.0", "a3b1c2d4")])).into();
         store.store.packages[0].releases.remove(0);
         store.store.settings.pinned.insert("delta".into());
         store.store.getting = Some(("omega".into(), 0.45));
+        let mut first_start = status();
+        first_start.games.clear();
+        first_start.store.packages = store.store.packages.clone();
+        let mut many = store.clone();
+        many.store.packages.extend((0..500).map(|k| package(&format!("fighter_{k:03}"), vec![release("1.0.0", "5e1f00d9")])));
         let shots = shots
             .into_iter()
             .chain([
+                ("18-first-start", first_start, Page::Home),
+                ("19-many-builders", many, Page::Builders),
                 ("13-builders", store.clone(), Page::Builders),
                 ("14-builder", store.clone(), Page::Builder(1, false)),
                 ("14-builder-downloading", store.clone(), Page::Builder(4, false)),

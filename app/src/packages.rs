@@ -53,8 +53,10 @@ enum Ask {
     Check,
     /// The newest release, or this one.
     Get(String, Option<String>),
-    /// The release with this hash, of any builder.
+    /// The file with this hash, of any builder.
     Hash(String),
+    /// Read all releases of a builder.
+    Releases(String),
 }
 
 struct State {
@@ -102,6 +104,7 @@ pub fn command(c: Command) -> Option<Command> {
         Command::CheckBuilders => Ask::Check,
         Command::GetBuilder(id, version) => Ask::Get(id, version),
         Command::GetHash(hash) => Ask::Hash(hash),
+        Command::ReadReleases(id) => Ask::Releases(id),
         Command::PinBuilder(id, on) => {
             set(|s| if on { s.pinned.insert(id) } else { s.pinned.remove(&id) });
             // (no longer kept: its update is due)
@@ -191,46 +194,62 @@ async fn work(host: &impl Host, asks: Vec<Ask>) {
 
 async fn answer(host: &impl Host, ask: Ask) -> Result<()> {
     let packages = catalogue(host).await?;
-    let (package, release) = match &ask {
+    let of = |id: &str| packages.iter().find(|p| p.id == id).context("That builder can no longer be downloaded");
+    let (id, release) = match ask {
         Ask::Check if state().view.settings.auto => return update(host).await,
         Ask::Check => return Ok(()),
-        Ask::Get(id, version) => {
-            let p = packages.iter().find(|p| p.id == *id).context("That builder can no longer be downloaded")?;
-            let r = version.as_ref().map_or_else(|| p.newest(), |v| p.find(v));
-            (p, r.context("That version can no longer be downloaded")?)
+        Ask::Releases(id) => return releases(host, &id).await.map(drop),
+        Ask::Get(id, None) => {
+            let release = of(&id)?.newest().context("That builder can no longer be downloaded")?.clone();
+            (id, release)
+        }
+        Ask::Get(id, Some(version)) => {
+            let release = releases(host, &id).await?.find(&version).context("That version can no longer be downloaded")?.clone();
+            (id, release)
         }
         Ask::Hash(hash) => {
-            let mut of = packages.iter().filter_map(|p| Some((p, p.find_hash(hash)?)));
-            of.next().filter(|_| of.next().is_none()).context("No version of a builder has this hash, or more than one has")?
+            let hash = packages::read_hash(&hash).context("That is no SHA-256: it has 64 digits")?;
+            // (what it is, the file itself says)
+            state().size = 0;
+            let file = host.get(&packages::file_url(&hash), packages::MAX_BUILDER, |_| {}).await.context("No version of a builder with this hash could be downloaded")?;
+            let m = kumite_builders::manifest(std::io::Cursor::new(&file))?;
+            let release = releases(host, &m.id).await?.releases.into_iter().find(|r| r.sha256 == hash).context("No version of a builder has this hash")?;
+            (m.id, release)
         }
     };
     anyhow::ensure!(release.api == kumite_builders::API, "Version {} needs another version of OpenKumite", release.version);
-    get(host, package, release, false).await?;
+    get(host, &id, &release, false).await?;
     // (an older one was chosen to be kept)
-    let old = package.newest().is_some_and(|n| n.sha256 != release.sha256);
-    set(|s| if old { s.pinned.insert(package.id.clone()) } else { s.pinned.remove(&package.id) });
+    let old = of(&id).is_ok_and(|p| p.newest().is_some_and(|n| n.sha256 != release.sha256));
+    set(|s| if old { s.pinned.insert(id) } else { s.pinned.remove(&id) });
     Ok(())
 }
 
 /// Add the updates there are.
 async fn update(host: &impl Host) -> Result<()> {
-    // (nothing kept: nothing is asked of the network)
-    if host.kept().await?.is_empty() {
-        return Ok(());
-    }
     for package in catalogue(host).await? {
         // (looked at again each time: the player may have removed or pinned one meanwhile)
         let kept = host.kept().await?;
         let Some((_, sha256)) = kept.iter().find(|k| k.0 == package.id) else { continue };
-        if let Some(release) = package.update(sha256).filter(|_| !state().view.settings.pinned.contains(&package.id))
-            && let Err(e) = get(host, &package, release, true).await
-        {
-            log::warn!("{} {}: {e:#}", package.id, release.version);
+        if state().view.settings.pinned.contains(&package.id) || package.newest().is_none_or(|r| r.sha256 == *sha256) {
+            continue;
+        }
+        let added = async {
+            // (whether the file here was published, its releases say)
+            match releases(host, &package.id).await?.update(sha256) {
+                Some(release) => get(host, &package.id, release, true).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(e) = added.await {
+            log::warn!("updating the pak builder {}: {e:#}", package.id);
         }
     }
     Ok(())
 }
 
+/// The builders there are, each with its newest release: one file, however many they are.
+/// shortcut: read whole every hour (about 300 bytes a builder), ask with its ETag once there are thousands.
 async fn catalogue(host: &impl Host) -> Result<Vec<Package>> {
     {
         let mut s = state();
@@ -239,56 +258,48 @@ async fn catalogue(host: &impl Host) -> Result<Vec<Package>> {
         }
         s.view.checking = true;
     }
-    let read = read(host).await;
+    let read = host.get(&packages::catalogue_url(), packages::MAX_INDEX, |_| {}).await.and_then(|file| packages::catalogue(&file));
     let mut s = state();
     s.view.checking = false;
-    s.view.packages = read.context("The list of pak builders could not be read")?;
+    let mut new = read.context("The list of pak builders could not be read")?;
+    // (the versions read before are still a builder's when its newest is)
+    for p in &mut new {
+        if let Some(old) = s.view.packages.iter().find(|o| o.id == p.id && p.releases.iter().all(|r| o.newest() == Some(r))) {
+            p.releases.clone_from(&old.releases);
+        }
+    }
+    s.view.packages = new;
     s.read = Some(Instant::now());
     Ok(s.view.packages.clone())
 }
 
-async fn read(host: &impl Host) -> Result<Vec<Package>> {
-    let list = host.get(&packages::list_url(), packages::MAX_INDEX, |_| {}).await?;
-    let mut all: Vec<Package> = Vec::new();
-    let mut failed = None;
-    for repo in packages::repos(&list)? {
-        let index = host.get(&packages::index_url(&repo), packages::MAX_INDEX, |_| {}).await;
-        match index.and_then(|index| Package::read(&repo, &index)) {
-            Ok(p) if all.iter().any(|o| o.id == p.id) => log::warn!("{repo}: there is a builder {} already", p.id),
-            Ok(p) => all.push(p),
-            // (one that fails does not take the others with it)
-            Err(e) => {
-                log::warn!("{repo}: {e:#}");
-                failed = Some(e);
-            }
-        }
+/// A builder with all its releases, which the screen shows from then on.
+async fn releases(host: &impl Host, id: &str) -> Result<Package> {
+    let file = host.get(&packages::releases_url(id), packages::MAX_INDEX, |_| {}).await;
+    let all = file.and_then(|file| Package::read(id, &file)).context("The builder's versions could not be read")?;
+    if let Some(p) = state().view.packages.iter_mut().find(|p| p.id == id) {
+        p.releases.clone_from(&all.releases);
     }
-    match failed {
-        Some(e) if all.is_empty() => Err(e),
-        _ => {
-            all.sort_by(|a, b| a.id.cmp(&b.id));
-            Ok(all)
-        }
-    }
+    Ok(all)
 }
 
-async fn get(host: &impl Host, package: &Package, release: &Release, quiet: bool) -> Result<()> {
+async fn get(host: &impl Host, id: &str, release: &Release, quiet: bool) -> Result<()> {
     {
         let mut s = state();
-        (s.view.getting, s.size) = (Some((package.id.clone(), 0.0)), release.size);
+        (s.view.getting, s.size) = (Some((id.to_string(), 0.0)), release.size);
     }
     let kept = async {
-        let file = host.get(&package.url(release), release.size, got).await?;
-        package.check(release, &host.sha256(&file).await?, &file)?;
+        let file = host.get(&packages::file_url(&release.sha256), release.size, got).await?;
+        release.check(id, &host.sha256(&file).await?, &file)?;
         // (removed or pinned while it came: not brought back)
         if quiet {
-            let here = host.kept().await?.iter().any(|k| k.0 == package.id);
-            if !here || state().view.settings.pinned.contains(&package.id) {
+            let here = host.kept().await?.iter().any(|k| k.0 == id);
+            if !here || state().view.settings.pinned.contains(id) {
                 return Ok(());
             }
         }
-        host.keep(&package.id, &file, quiet).await?;
-        log::info!("the pak builder {} {} was added", package.id, release.version);
+        host.keep(id, &file, quiet).await?;
+        log::info!("the pak builder {} {} was added", id, release.version);
         state().added += 1;
         Ok(())
     }
@@ -321,7 +332,7 @@ mod native {
         pub fn new(root: &Path) -> Self {
             let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider())).build();
             let config = ureq::Agent::config_builder()
-                .https_only(packages::list_url().starts_with("https"))
+                .https_only(packages::catalogue_url().starts_with("https"))
                 .timeout_connect(Some(Duration::from_secs(20)))
                 .timeout_recv_response(Some(Duration::from_secs(30)))
                 .timeout_recv_body(Some(Duration::from_secs(900)))
@@ -447,7 +458,7 @@ mod tests {
         }
     }
 
-    /// `x/demo` has published these versions of the builder `demos`; `x/gone` cannot be read.
+    /// These versions of the builder `demos` are published.
     fn publish(f: &mut Fake, versions: &[&str]) -> Vec<Vec<u8>> {
         let at = std::env::temp_dir().join(format!("openkumite_test_packages_{}", std::process::id()));
         let made: Vec<Vec<u8>> = versions
@@ -459,11 +470,12 @@ mod tests {
             .collect();
         std::fs::remove_file(&at).unwrap();
         let releases: Vec<_> = made.iter().zip(versions).map(|(f, v)| serde_json::json!({ "version": v, "api": 1, "sha256": packages::sha256(f), "size": f.len(), "games": ["Demo"] })).collect();
-        f.files.insert(packages::list_url(), br#"{"builders":["x/gone","x/demo"]}"#.into());
-        f.files.insert(packages::index_url("x/demo"), serde_json::json!({ "id": "demos", "releases": releases }).to_string().into());
-        let p = Package::read("x/demo", &f.files[&packages::index_url("x/demo")]).unwrap();
-        for (r, file) in p.releases.iter().rev().zip(&made) {
-            f.files.insert(p.url(r), file.clone());
+        f.files.insert(packages::releases_url("demos"), serde_json::json!({ "id": "demos", "releases": releases }).to_string().into());
+        let mut newest = releases.last().unwrap().clone();
+        newest["id"] = "demos".into();
+        f.files.insert(packages::catalogue_url(), serde_json::json!({ "builders": [newest] }).to_string().into());
+        for file in &made {
+            f.files.insert(packages::file_url(&packages::sha256(file)), file.clone());
         }
         state().read = None;
         made
@@ -480,9 +492,9 @@ mod tests {
         let here = |f: &Fake| f.kept.borrow().get("demos").cloned();
         let mut f = Fake::default();
         let one = publish(&mut f, &["0.1.0"]).remove(0);
-        // nothing here: nothing is asked of the network
+        // nothing here: what there is is read, one file, and nothing is added
         run(&f, vec![]);
-        assert!(f.asked.borrow().is_empty());
+        assert_eq!((f.asked.borrow().clone(), here(&f)), (vec![packages::catalogue_url()], None));
         let v = run(&f, vec![Ask::Get("demos".into(), None)]);
         assert_eq!((v.error, v.getting, here(&f), *f.quiet.borrow()), (None, None, Some(one.clone()), false));
         // a newer one comes by itself, quietly
@@ -490,7 +502,7 @@ mod tests {
         run(&f, vec![]);
         assert_eq!((here(&f), *f.quiet.borrow()), (Some(two.clone()), true));
         // the older one, by its hash, stays
-        let v = run(&f, vec![Ask::Hash(packages::sha256(&one)[..12].into())]);
+        let v = run(&f, vec![Ask::Hash(packages::sha256(&one))]);
         assert!(v.settings.pinned.contains("demos") && v.error.is_none());
         run(&f, vec![]);
         assert_eq!(here(&f), Some(one.clone()));
@@ -504,8 +516,9 @@ mod tests {
         }
         let said = |f: &Fake, ask| run(f, vec![ask]).error.unwrap();
         assert!(said(&f, Ask::Get("demos".into(), None)).contains("damaged"));
-        assert!(said(&f, Ask::Hash("12345678".into())).contains("hash"));
+        assert!(said(&f, Ask::Hash("12345678".into())).contains("64 digits") && said(&f, Ask::Hash("12".repeat(32))).contains("hash"));
         run(&f, vec![]);
+        assert_eq!(here(&f), Some(two));
         // one added by hand is left alone
         f.kept.borrow_mut().insert("demos".into(), b"made at home".to_vec());
         publish(&mut f, &["0.4.0"]);

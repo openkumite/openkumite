@@ -46,7 +46,7 @@ jobs:
       - name: ok_pak_common, beside this project
         if: steps.docs.outputs.only != 'true'
         shell: bash
-        run: sh packaging/siblings.sh
+        run: git clone -q --depth 1 -c core.autocrlf=false https://github.com/openkumite/ok_pak_common ../ok_pak_common
       - uses: dtolnay/rust-toolchain@stable
         if: steps.docs.outputs.only != 'true'
         with:
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: ok_pak_common, beside this project
         shell: bash
-        run: sh packaging/siblings.sh
+        run: git clone -q --depth 1 -c core.autocrlf=false https://github.com/openkumite/ok_pak_common ../ok_pak_common
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

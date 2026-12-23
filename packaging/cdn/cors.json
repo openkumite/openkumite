@@ -2,7 +2,7 @@
   "rules": [
     {
       "allowed": {
-        "origins": ["https://openkumiteengine.dev", "https://*.openkumiteengine.pages.dev", "http://localhost:8091"],
+        "origins": ["*"],
         "methods": ["GET", "HEAD"],
         "headers": ["*"]
       },
