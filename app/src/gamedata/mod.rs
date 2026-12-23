@@ -19,7 +19,7 @@ pub mod web;
 
 use crate::controls::{Controls, PadButton};
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke};
-use kumite_builders::packages::{Package, Release};
+use kumite_builders::packages::{read_url, Package, Release};
 use kumite_builders::{Game, Input, InputKind, NOTE};
 use progress::clock;
 use std::collections::BTreeMap;
@@ -233,14 +233,14 @@ pub enum Command {
     CheckBuilders,
     /// Download a builder: its newest release, or this version.
     GetBuilder(String, Option<String>),
-    /// Read all versions of a builder.
-    ReadReleases(String),
     /// Download the file with this hash.
     GetHash(String),
     /// The builder stays at its version, or is updated again.
     PinBuilder(String, bool),
     /// Update the builders unasked.
     AutoUpdate(bool),
+    /// Read the index of the builders from this address; empty: from OpenKumite's own.
+    SetIndex(String),
     /// Tell the clipboard's text ([`Screen::paste`], [`Status::pasted`]).
     Paste,
     /// Open the system's picker for an input (`zip`: a .zip of it, where disc images are chosen by their folder).
@@ -297,6 +297,8 @@ enum Page {
     Versions(usize),
     /// A release by its hash.
     Hash,
+    /// The address of the builders' index.
+    Index,
     /// A game of the list.
     Game(usize),
     /// An input of it.
@@ -330,6 +332,9 @@ enum Act {
     Hash,
     Paste,
     GetHash,
+    Index,
+    SetIndex,
+    OwnIndex,
     Game(usize),
     Input(usize, usize),
     Pick(usize, usize, bool),
@@ -500,6 +505,8 @@ pub struct Screen {
     ctrl: bool,
     /// The hash typed or pasted.
     hash: String,
+    /// The index's address typed or pasted.
+    address: String,
     /// The games and the builders at the last frame, by id: a page keeps to its own when they change.
     known: [Vec<String>; 2],
     /// How many builders were here at the last frame.
@@ -567,6 +574,7 @@ impl Screen {
             shift: false,
             ctrl: false,
             hash: String::new(),
+            address: String::new(),
             known: Default::default(),
             builders: 0,
             gamepads: None,
@@ -656,7 +664,7 @@ impl Screen {
                 return false;
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.page == Page::Hash && self.typed(&event.physical_key, event.text.as_deref().unwrap_or_default()) {
+                if matches!(self.page, Page::Hash | Page::Index) && self.typed(&event.physical_key, event.text.as_deref().unwrap_or_default()) {
                     return true;
                 }
                 return self.key(&event.physical_key);
@@ -704,12 +712,16 @@ impl Screen {
         true
     }
 
-    /// A key on the hash's page: a digit of it, Backspace, or Ctrl+V.
+    /// A key on the hash's or the address's page: a character of it, Backspace, or Ctrl+V.
     fn typed(&mut self, key: &PhysicalKey, text: &str) -> bool {
+        let address = self.page == Page::Index;
+        let field = if address { &mut self.address } else { &mut self.hash };
+        let part = |c: char| if address { c.is_ascii_graphic() } else { c.is_ascii_hexdigit() };
         match key {
             PhysicalKey::Code(KeyCode::KeyV) if self.ctrl => self.commands.push(Command::Paste),
-            PhysicalKey::Code(KeyCode::Backspace) if !self.hash.is_empty() => drop(self.hash.pop()),
-            _ if self.ctrl || text.is_empty() || !text.chars().all(|c| c.is_ascii_hexdigit()) => return false,
+            PhysicalKey::Code(KeyCode::Backspace) if !field.is_empty() => drop(field.pop()),
+            _ if self.ctrl || text.is_empty() || !text.chars().all(part) => return false,
+            _ if address => field.push_str(text),
             _ => self.add_hash(text),
         }
         true
@@ -720,9 +732,16 @@ impl Screen {
         self.hash.extend(text.chars().filter(char::is_ascii_hexdigit).take(room).map(|c| c.to_ascii_lowercase()));
     }
 
-    /// The clipboard's text, asked for: the whole hash.
+    /// The clipboard's text, asked for: the whole hash, or the whole address.
     pub fn paste(&mut self, text: &str) {
         let text = text.trim();
+        if self.page == Page::Index {
+            match read_url(text) {
+                Some(url) => self.address = url,
+                None => self.toast = Some(("NO ADDRESS ON THE CLIPBOARD".into(), Instant::now())),
+            }
+            return;
+        }
         self.hash.clear();
         self.add_hash(text.strip_prefix("sha256:").unwrap_or(text));
         if self.hash.is_empty() {
@@ -923,7 +942,7 @@ impl Screen {
                     match self.page {
                         Page::Home => {}
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                        Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash => self.back_pak(status),
+                        Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash | Page::Index => self.back_pak(status),
                         Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
                         Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                         Page::Settings(part) => self.back_setting(part, status),
@@ -960,6 +979,7 @@ impl Screen {
             Page::Builder(i, false) => self.go(Page::Builders, Some(Act::Builder(i)), status),
             Page::Versions(i) => self.go(Page::Builder(i, false), Some(Act::Versions(i)), status),
             Page::Hash => self.go(Page::Builders, Some(Act::Hash), status),
+            Page::Index => self.go(Page::Builders, Some(Act::Index), status),
             Page::Builders => self.go(Page::Home, Some(Act::Builders), status),
             _ => self.go(Page::Home, Some(Act::Paks), status),
         }
@@ -1000,10 +1020,7 @@ impl Screen {
                 self.go(Page::Builder(i, false), None, status);
                 self.act(Act::GetBuilder(i), status);
             }
-            Act::Versions(i) => {
-                self.go(Page::Versions(i), None, status);
-                self.commands.extend(builder(i).map(Command::ReadReleases));
-            }
+            Act::Versions(i) => self.go(Page::Versions(i), None, status),
             Act::Version(i, k) => {
                 let version = status.all_builders().get(i).and_then(|b| Some(b.package?.releases.get(k)?.version.clone()));
                 self.commands.extend(builder(i).zip(version).map(|(id, v)| Command::GetBuilder(id, Some(v))));
@@ -1016,6 +1033,15 @@ impl Screen {
             Act::Paste => self.commands.push(Command::Paste),
             Act::GetHash => {
                 self.commands.push(Command::GetHash(std::mem::take(&mut self.hash)));
+                self.go(Page::Builders, None, status);
+            }
+            Act::Index => {
+                self.address = status.store.settings.index_url().into();
+                self.go(Page::Index, None, status);
+            }
+            Act::SetIndex | Act::OwnIndex => {
+                let address = std::mem::take(&mut self.address);
+                self.commands.push(Command::SetIndex(if a == Act::SetIndex { address } else { String::new() }));
                 self.go(Page::Builders, None, status);
             }
             Act::Game(g) => self.go(Page::Game(g), None, status),
@@ -1037,7 +1063,7 @@ impl Screen {
                 Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                 Page::Home => {}
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash => self.back_pak(status),
+                Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash | Page::Index => self.back_pak(status),
                 Page::Settings(part) => self.back_setting(part, status),
             },
             Act::OpenSettings => self.commands.push(Command::Settings),
@@ -1198,6 +1224,7 @@ impl Screen {
                 let mut v: Vec<Row> = status.all_builders().iter().enumerate().map(of).collect();
                 v.push(row(if status.store.checking { "CHECKING FOR UPDATES" } else { "CHECK FOR UPDATES" }, !status.store.busy, Act::CheckBuilders));
                 v.push(row(&format!("AUTOMATIC UPDATES    {}", if status.store.settings.auto { "ON" } else { "OFF" }), true, Act::AutoUpdate));
+                v.push(row("INDEX URL", free, Act::Index));
                 v.push(row("GET ONE BY ITS HASH", free, Act::Hash));
                 v.push(row("ADD ONE FROM A FILE", free, Act::PickPak));
                 v.push(row("BACK", true, Act::Back));
@@ -1205,6 +1232,11 @@ impl Screen {
             }
             Page::Hash => {
                 vec![row("PASTE", true, Act::Paste), row("DOWNLOAD", self.hash.len() == 64 && !status.store.busy, Act::GetHash), row("BACK", true, Act::Back)]
+            }
+            Page::Index => {
+                let new = self.address != status.store.settings.index_url() && (self.address.is_empty() || read_url(&self.address).is_some());
+                let own = status.store.settings.index.is_empty();
+                vec![row("PASTE", true, Act::Paste), row("SAVE", new, Act::SetIndex), row("USE THE OFFICIAL ONE", !own, Act::OwnIndex), row("BACK", true, Act::Back)]
             }
             Page::Versions(i) => {
                 let all = status.all_builders();
@@ -1361,6 +1393,7 @@ impl Screen {
                 Page::Pak(_, true) | Page::Builder(_, true) => "REMOVE?".into(),
                 Page::Builders => "PAK BUILDERS".into(),
                 Page::Hash => "GET BY HASH".into(),
+                Page::Index => "INDEX URL".into(),
                 Page::Builder(i, false) | Page::Versions(i) => status.all_builders().get(i).map(|b| builder_name(b.id)).unwrap_or_default(),
                 Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
                 Page::Game(g) => status.games.get(g).map(|g| title(g)).unwrap_or_default(),
@@ -1488,6 +1521,10 @@ impl Screen {
                     say(&painter, &mut y, "The SHA-256 of one version of a builder, 64 digits: type or paste it.", small, GREY);
                     let shown = self.hash.as_bytes().chunks(8).map(String::from_utf8_lossy).collect::<Vec<_>>().join(" ");
                     say(&painter, &mut y, if shown.is_empty() { "—" } else { &shown }, small + 2.0, WHITE);
+                }
+                Page::Index => {
+                    say(&painter, &mut y, "The list of pak builders is read from this address, in the place of the official one: type or paste it.", small, GREY);
+                    say(&painter, &mut y, if self.address.is_empty() { "—" } else { &self.address }, small + 2.0, WHITE);
                 }
                 Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),
                 Page::MainGame => {
@@ -1907,7 +1944,15 @@ mod tests {
 
     #[test]
     fn a_builder_is_downloaded_updated_pinned_and_got_by_version_or_hash() {
-        let release = |v: &str, api: u32| Release { version: v.into(), api, sha256: format!("{:0>64}", v.replace('.', "")), size: 3_200_000, games: vec!["Old Fighter".into()] };
+        let release = |v: &str, api: u32| Release {
+            version: v.into(),
+            api,
+            sha256: format!("{:0>64}", v.replace('.', "")),
+            size: 3_200_000,
+            games: vec!["Old Fighter".into()],
+            url: String::new(),
+            web: String::new(),
+        };
         let package = |id: &str, releases| Package { id: id.into(), releases };
         let mut st = status();
         st.builders = vec![pak("own", "7"), pak("two", "0.1.0")];
@@ -1931,7 +1976,6 @@ mod tests {
         assert_eq!(row(&s.rows(&st), Act::GetBuilder(2)).text, "UPDATE TO 0.2.0");
         s.act(Act::PinBuilder(2), &st);
         s.act(Act::Versions(2), &st);
-        assert_eq!(s.commands.pop(), Some(Command::ReadReleases("two".into())));
         assert!(row(&s.rows(&st), Act::Version(2, 0)).on && !row(&s.rows(&st), Act::Version(2, 1)).on);
         s.act(Act::Version(2, 0), &st);
         assert_eq!(run(&mut s, &st), [Command::PinBuilder("two".into(), true), Command::GetBuilder("two".into(), Some("0.2.0".into()))]);
@@ -1952,6 +1996,24 @@ mod tests {
         st.pasted = None;
         s.act(Act::GetHash, &st);
         assert_eq!((run(&mut s, &st), s.page), (vec![Command::GetHash("ab".repeat(32))], Page::Builders));
+        // another index: only an address is taken, and the official one comes back
+        s.act(Act::Index, &st);
+        run(&mut s, &st);
+        assert!(s.address.starts_with("https://") && !row(&s.rows(&st), Act::SetIndex).on && !row(&s.rows(&st), Act::OwnIndex).on);
+        assert!(s.typed(&PhysicalKey::Code(KeyCode::KeyW), "w") && row(&s.rows(&st), Act::SetIndex).on);
+        st.pasted = Some("no address".into());
+        run(&mut s, &st);
+        assert!(s.address.ends_with("jsonw"));
+        st.pasted = Some(" https://a.b/index.json\n".into());
+        run(&mut s, &st);
+        st.pasted = None;
+        s.act(Act::SetIndex, &st);
+        assert_eq!((run(&mut s, &st), s.page), (vec![Command::SetIndex("https://a.b/index.json".into())], Page::Builders));
+        st.store.settings.index = "https://a.b/index.json".into();
+        s.act(Act::Index, &st);
+        assert_eq!(s.address, "https://a.b/index.json");
+        s.act(Act::OwnIndex, &st);
+        assert_eq!(run(&mut s, &st), [Command::SetIndex(String::new())]);
         // while something is downloaded no other is asked for
         st.store.busy = true;
         st.store.getting = Some(("one".into(), 0.45));
@@ -1962,7 +2024,15 @@ mod tests {
     /// The first start: the games there are, then the chosen one's own page once its builder is here.
     #[test]
     fn a_game_chosen_before_its_builder_is_here_opens_when_it_is() {
-        let release = Release { version: "1.0.0".into(), api: kumite_builders::API, sha256: "a".repeat(64), size: 3_200_000, games: vec!["Old Fighter".into(), "Old Fighter 2".into()] };
+        let release = Release {
+            version: "1.0.0".into(),
+            api: kumite_builders::API,
+            sha256: "a".repeat(64),
+            size: 3_200_000,
+            games: vec!["Old Fighter".into(), "Old Fighter 2".into()],
+            url: String::new(),
+            web: String::new(),
+        };
         let mut st = Status { games: vec![], ..status() };
         st.store.packages = vec![Package { id: "old".into(), releases: vec![release] }];
         let mut s = Screen::new();
@@ -2219,8 +2289,15 @@ mod tests {
             ("12-failed", Status { outcome: Some(outcome(first, Err((false, "this is another game's disc".into())), log)), ..full.clone() }, Page::Home),
         ];
         // the package manager: what it says of each, from a list of its own
-        let release =
-            |v: &str, sum: &str| Release { version: v.into(), api: kumite_builders::API, sha256: sum.repeat(8), size: 3_200_000, games: vec!["Some Fighter".into(), "Some Fighter 2".into()] };
+        let release = |v: &str, sum: &str| Release {
+            version: v.into(),
+            api: kumite_builders::API,
+            sha256: sum.repeat(8),
+            size: 3_200_000,
+            games: vec!["Some Fighter".into(), "Some Fighter 2".into()],
+            url: String::new(),
+            web: String::new(),
+        };
         let package = |id: &str, releases| Package { id: id.into(), releases };
         let mut store = full.clone();
         store.builders = ["alpha", "beta", "delta"].map(|id| PakView { name: builder_name(id), size: 3_200_000, ..pak(id, "0.1.0") }).into();
@@ -2243,6 +2320,7 @@ mod tests {
                 ("14-builder-downloading", store.clone(), Page::Builder(4, false)),
                 ("15-versions", store.clone(), Page::Versions(1)),
                 ("16-hash", store.clone(), Page::Hash),
+                ("20-index", store.clone(), Page::Index),
                 (
                     "17-builders-offline",
                     Status { store: crate::packages::View { error: Some("the list of pak builders could not be read: no connection".into()), ..Default::default() }, ..status() },
@@ -2258,6 +2336,7 @@ mod tests {
                 let mut s = Screen::new();
                 s.page = *page;
                 s.hash = "a3b1c2d4a3b1".into();
+                s.address = kumite_builders::packages::INDEX.into();
                 let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
                 for _ in 0..2 {
                     let mut frame = egui.run(None, [w, h], |ctx| {

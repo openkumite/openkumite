@@ -643,7 +643,7 @@
       const stop = new AbortController();
       let still = setTimeout(() => stop.abort(new Error('the connection is too slow')), 30000);
       try {
-        const r = await fetch(url, { signal: stop.signal, credentials: 'omit' });
+        const r = await fetch(url, { signal: stop.signal, credentials: 'omit', cache: 'no-cache' });
         if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
         const parts = [], from = r.body.getReader();
         let n = 0;
@@ -660,6 +660,16 @@
     },
     async sha256(file) {
       return [...new Uint8Array(await crypto.subtle.digest('SHA-256', file))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    },
+    // the copy of the builders' index
+    async keptIndex() {
+      return storable ? (await (await (await builderDir()).getFileHandle('index.json')).getFile()).text() : null;
+    },
+    async keepIndex(text) {
+      if (!storable) return;
+      const out = await (await (await builderDir()).getFileHandle('index.json', { create: true })).createWritable();
+      await out.write(text);
+      await out.close();
     },
     // the builders kept, as JSON: [[id, SHA-256]]
     async builderSums() {

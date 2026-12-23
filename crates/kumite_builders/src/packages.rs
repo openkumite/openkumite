@@ -1,33 +1,17 @@
-//! The pak builders published for download. Their files are GitHub releases; the download CDN has them for every
-//! platform (packaging/cdn/builders.sh; a browser may not read GitHub's): each file named by its SHA-256, every
-//! builder's releases, and one catalogue with the newest release of each, all that is read to look for updates.
-//! Here is only what is decided about them; the host fetches and keeps the files.
+//! The pak builders published for download, as the index names them: one file of text (openkumite/ok_pak_index, or one the
+//! player chose) with every version of each, where its file is and its SHA-256. The files are GitHub releases; the
+//! download CDN has them for browsers, which may not read GitHub's. Here is only what is decided about them; the host
+//! fetches and keeps the files.
 
 use crate::{manifest, API};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use std::io::Cursor;
 
-/// Where the files are. (a build of OpenKumite may be given another place, to try one out)
-const SITE: &str = match option_env!("OPENKUMITE_BUILDERS_SITE") {
-    Some(site) => site,
-    None => "https://download.openkumiteengine.dev",
-};
-
-/// The newest release of every builder that runs here.
-pub fn catalogue_url() -> String {
-    format!("{SITE}/builders/api-{API}.json")
-}
-/// All releases of one.
-pub fn releases_url(id: &str) -> String {
-    format!("{SITE}/builders/{id}.json")
-}
-/// The file with this SHA-256.
-pub fn file_url(sha256: &str) -> String {
-    format!("{SITE}/builders/{sha256}.builder")
-}
-/// The most a list or an index, and a builder, may have.
-pub const MAX_INDEX: u64 = 1 << 20;
+/// Where the index is, unless the player chose another.
+pub const INDEX: &str = "https://raw.githubusercontent.com/openkumite/ok_pak_index/main/index.json";
+/// The most the index, and a builder, may have.
+pub const MAX_INDEX: u64 = 16 << 20;
 pub const MAX_BUILDER: u64 = 100 << 20;
 
 /// One published version of a builder.
@@ -40,9 +24,12 @@ pub struct Release {
     pub size: u64,
     /// The names of the games it makes paks of.
     pub games: Vec<String>,
+    /// Where its file is, and where a browser finds it.
+    pub url: String,
+    pub web: String,
 }
 
-/// A builder that can be downloaded, its releases the newest first (the newest alone until the others are read).
+/// A builder that can be downloaded, its releases the newest first.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Package {
     pub id: String,
@@ -63,6 +50,16 @@ fn order(version: &str) -> (Vec<u64>, bool) {
     (numbers.split('.').map(|n| n.parse().unwrap_or(0)).collect(), !pre)
 }
 
+fn web(s: &str) -> bool {
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
+    s.len() <= 500 && rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The address of an index as a player writes one.
+pub fn read_url(s: &str) -> Option<String> {
+    Some(s.trim().to_string()).filter(|s| web(s))
+}
+
 /// A whole SHA-256 as a player writes one.
 pub fn read_hash(s: &str) -> Option<String> {
     let s = s.trim();
@@ -70,10 +67,19 @@ pub fn read_hash(s: &str) -> Option<String> {
 }
 
 impl Release {
-    /// What is shown, and what goes into an address, can be.
+    /// What is shown, and what is asked of the network, can be.
     fn sound(&self) -> bool {
         let text = |s: &String| (1..=100).contains(&s.len()) && !s.contains(char::is_control);
-        hash(&self.sha256) && self.size <= MAX_BUILDER && text(&self.version) && self.games.iter().all(text)
+        hash(&self.sha256) && self.size <= MAX_BUILDER && web(&self.url) && web(&self.web) && text(&self.version) && self.games.iter().all(text)
+    }
+
+    /// Where this platform downloads it.
+    pub fn address(&self) -> &str {
+        if cfg!(target_arch = "wasm32") {
+            &self.web
+        } else {
+            &self.url
+        }
     }
 
     /// Whether what was downloaded is this release of the builder `id`; `sha256`: the file's.
@@ -85,35 +91,24 @@ impl Release {
     }
 }
 
-/// The builders of the catalogue, each with its newest release. (a bad entry is left out: the others still work)
-pub fn catalogue(file: &[u8]) -> Result<Vec<Package>> {
+/// The builders of the index. (a bad entry is left out: the others still work)
+pub fn index(file: &[u8]) -> Result<Vec<Package>> {
     #[derive(Deserialize)]
-    struct Entry {
-        id: String,
-        #[serde(flatten)]
-        release: Release,
+    struct Index {
+        builders: Vec<Package>,
     }
-    #[derive(Deserialize)]
-    struct List {
-        builders: Vec<Entry>,
+    let Index { mut builders } = serde_json::from_slice(file).context("the index of the pak builders is damaged")?;
+    for b in &mut builders {
+        b.releases.retain(Release::sound);
+        b.releases.sort_by_key(|r| std::cmp::Reverse(order(&r.version)));
     }
-    let List { mut builders } = serde_json::from_slice(file).context("the list of builders is damaged")?;
-    builders.retain(|b| id(&b.id) && b.release.sound());
+    builders.retain(|b| id(&b.id) && !b.releases.is_empty());
     builders.sort_by(|a, b| a.id.cmp(&b.id));
     builders.dedup_by(|a, b| a.id == b.id);
-    Ok(builders.into_iter().map(|b| Package { id: b.id, releases: vec![b.release] }).collect())
+    Ok(builders)
 }
 
 impl Package {
-    /// The file of its releases, checked.
-    pub fn read(want: &str, file: &[u8]) -> Result<Self> {
-        let Self { id, mut releases } = serde_json::from_slice(file).with_context(|| format!("{want}: its list of versions is damaged"))?;
-        ensure!(id == want, "{want}: its list of versions is another builder's");
-        releases.retain(Release::sound);
-        releases.sort_by_key(|r| std::cmp::Reverse(order(&r.version)));
-        Ok(Self { id, releases })
-    }
-
     /// The newest release this OpenKumite can run, no pre-release.
     pub fn newest(&self) -> Option<&Release> {
         self.releases.iter().find(|r| r.api == API && order(&r.version).1)
@@ -135,7 +130,7 @@ impl Package {
     }
 }
 
-/// A file's SHA-256, as an index has it. (a browser's page has its own)
+/// A file's SHA-256, as the index has it. (a browser's page has its own)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sha256(file: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -152,8 +147,9 @@ mod tests {
         kumite_pak::builder::write(Cursor::new(vec![]), &serde_json::to_vec(&m).unwrap(), b"\0asm\x01\0\0\0").unwrap().into_inner()
     }
     fn package(versions: &[(&str, u32)]) -> Package {
-        let releases: Vec<_> = versions.iter().map(|(v, api)| serde_json::json!({ "version": v, "api": api, "sha256": sha256(&file(v)), "size": file(v).len(), "games": ["Demo"] })).collect();
-        Package::read("demo", &serde_json::to_vec(&serde_json::json!({ "id": "demo", "repo": "x/y", "releases": releases })).unwrap()).unwrap()
+        let of = |(v, api): &(&str, u32)| serde_json::json!({ "version": v, "api": api, "sha256": sha256(&file(v)), "size": file(v).len(), "games": ["Demo"], "url": "https://a.b/demo", "web": "https://c.d/demo" });
+        let releases: Vec<_> = versions.iter().map(of).collect();
+        index(serde_json::json!({ "builders": [{ "id": "demo", "repo": "x/y", "releases": releases }] }).to_string().as_bytes()).unwrap().remove(0)
     }
 
     #[test]
@@ -174,28 +170,38 @@ mod tests {
     }
 
     #[test]
-    fn a_download_must_be_the_file_and_the_builder_its_list_names() {
+    fn a_download_must_be_the_file_and_the_builder_the_index_names() {
         let p = package(&[("0.1.0", API), ("0.2.0", API)]);
         let r = p.find("0.1.0").unwrap();
         r.check("demo", &r.sha256, &file("0.1.0")).unwrap();
         let said = |r: &Release, f: &[u8]| r.check("demo", &sha256(f), f).unwrap_err().to_string();
         assert!(said(r, &file("0.2.0")).contains("damaged") && said(r, b"").contains("damaged"));
-        // a list that names another builder's file
+        // an index that names another builder's file
         let lie = Release { version: "0.3.0".into(), ..r.clone() };
         assert!(said(&lie, &file("0.1.0")).contains("not demo 0.3.0"));
     }
 
     #[test]
-    fn a_bad_list_reaches_no_other_address_or_file() {
+    fn a_bad_index_reaches_no_other_address_or_file() {
         let sum = "ab".repeat(32);
-        let entry = |id: &str, sha256: &str, size: u64| serde_json::json!({ "id": id, "version": "1.0.0", "api": API, "sha256": sha256, "size": size, "games": ["Demo"] });
-        let list = serde_json::json!({ "builders": [entry("two", &sum, 1), entry("one", &sum, 1), entry("one", &sum, 2), entry("../x", &sum, 1), entry("", &sum, 1), entry("three", "../../x", 1), entry("four", &sum, MAX_BUILDER + 1)] });
-        let all = catalogue(list.to_string().as_bytes()).unwrap();
+        let entry = |id: &str, sha256: &str, size: u64, url: &str| serde_json::json!({ "id": id, "repo": "x/y", "releases": [{ "version": "1.0.0", "api": API, "sha256": sha256, "size": size, "games": ["Demo"], "url": url, "web": "https://c.d/e" }] });
+        let good = "https://a.b/c";
+        let all = [
+            entry("two", &sum, 1, good),
+            entry("one", &sum, 1, good),
+            entry("one", &sum, 2, good),
+            entry("../x", &sum, 1, good),
+            entry("", &sum, 1, good),
+            entry("three", "../../x", 1, good),
+            entry("four", &sum, MAX_BUILDER + 1, good),
+            entry("five", &sum, 1, "file:///etc/passwd"),
+        ];
+        let all = index(serde_json::json!({ "builders": all }).to_string().as_bytes()).unwrap();
         assert_eq!(all.iter().map(|p| (&*p.id, p.releases.len())).collect::<Vec<_>>(), [("one", 1), ("two", 1)]);
-        assert!(catalogue(b"<html>").is_err() && Package::read("demo", b"404").is_err());
-        assert!(Package::read("demo", br#"{"id":"other","releases":[]}"#).is_err());
-        assert!(Package::read("demo", br#"{"id":"demo","releases":[{"version":"1","api":1,"sha256":"../x","size":1,"games":[]}]}"#).unwrap().releases.is_empty());
+        assert!(index(b"<html>").is_err() && index(b"404").is_err());
         assert_eq!(read_hash(&format!(" sha256:{}\n", sum.to_uppercase())), Some(sum));
         assert!(["", "abababab", "../x"].iter().all(|s| read_hash(s).is_none()));
+        assert_eq!(read_url(" https://a.b/index.json\n").as_deref(), Some("https://a.b/index.json"));
+        assert!(["", "a.b/c", "https://", "https:///x", "ftp://a.b", "https://a b"].iter().all(|s| read_url(s).is_none()));
     }
 }
