@@ -44,6 +44,8 @@ pub struct Jobs {
     pub pending: Option<Pending>,
     /// What went wrong outside a job (a pick), until the next command.
     pub message: Option<String>,
+    /// The builders the package manager had added when the paks were last looked at.
+    added: u32,
 }
 
 /// The space free where `path` is (its nearest folder that exists).
@@ -60,8 +62,10 @@ impl Drop for Jobs {
 impl Jobs {
     /// The paks kept in `root`.
     pub fn new(root: &Path) -> Self {
+        // (before the look: one added meanwhile is looked for again)
+        let added = crate::packages::added();
         let paks = crate::paks::Paks::new(root);
-        Self { games: paks.games(), paks, chosen: BTreeMap::new(), skip: BTreeMap::new(), running: None, outcome: None, pending: None, message: None }
+        Self { games: paks.games(), paks, chosen: BTreeMap::new(), skip: BTreeMap::new(), running: None, outcome: None, pending: None, message: None, added }
     }
 
     pub fn busy(&self) -> bool {
@@ -158,6 +162,13 @@ impl Jobs {
             self.message = failed.err().map(|e| format!("It was not added. {e:#}"));
             self.games = self.paks.games();
         }
+        // (not under a job: its game stays the one it began with)
+        let added = crate::packages::added();
+        if added != self.added && self.running.is_none() {
+            self.added = added;
+            self.paks.refresh();
+            self.games = self.paks.games();
+        }
         let Some(r) = self.running.take_if(|r| r.thread.as_ref().is_some_and(|t| t.is_finished())) else { return };
         let log = r.log.lock().map(|l| l.clone()).unwrap_or_default();
         self.paks.refresh();
@@ -216,6 +227,7 @@ impl Jobs {
             builders: self.paks.builders(),
             adding_pak: self.paks.busy(),
             message: self.message.clone(),
+            store: crate::packages::view(),
             can,
             ..Default::default()
         }
@@ -224,7 +236,7 @@ impl Jobs {
     /// The screen's commands every platform does alike; the others back (picking, playing, quitting: the
     /// platform's).
     pub fn command(&mut self, c: Command) -> Option<Command> {
-        match c {
+        match crate::packages::command(c)? {
             Command::RemovePak(id) if !self.busy() => self.message = self.paks.remove(&id),
             Command::RemoveBuilder(id) if !self.busy() => {
                 self.message = self.paks.remove_builder(&id);

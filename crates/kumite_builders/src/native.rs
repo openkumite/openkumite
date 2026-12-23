@@ -9,13 +9,15 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::{Caller, Config, Engine, Extern, ExternType, Instance, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline, Val};
 
 /// How soon a cancelled job stops.
 const BEAT: Duration = Duration::from_millis(50);
 /// The most memory a builder may take: whole movies and sounds are in it while they are converted.
 const MAX_MEMORY: usize = 2 << 30;
+/// How long a builder may take to say what its games saved: it is asked unattended, as an update is added.
+const ASKED: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(30) };
 
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Cancelled = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -71,7 +73,7 @@ struct Host {
 
 impl Host {
     fn new(log: Log, cancelled: Cancelled) -> Self {
-        let limits = StoreLimitsBuilder::new().memory_size(MAX_MEMORY).build();
+        let limits = StoreLimitsBuilder::new().memory_size(MAX_MEMORY).memories(1).tables(1).table_elements(1 << 20).build();
         Self {
             log,
             cancelled,
@@ -249,10 +251,12 @@ struct Code {
 }
 
 impl Code {
-    fn load(builder: &Path) -> Result<Self> {
+    /// `quiet`: compiled on one core, as something else needs the others.
+    fn load(builder: &Path, quiet: bool) -> Result<Self> {
         let code = kumite_pak::builder::code(BufReader::new(File::open(builder)?))?;
         let mut config = Config::new();
         config.epoch_interruption(true);
+        config.parallel_compilation(!quiet);
         let engine = Engine::new(&config).map_err(error)?;
         let module = Module::new(&engine, code).map_err(error)?;
         Ok(Self { engine, module })
@@ -300,16 +304,22 @@ fn copied(copy: Copy, all: &mut Vec<PathBuf>) -> Result<Copied> {
     ensure!(path.exists(), "there is nothing at {}", path.display());
     let mut out = Copied { skip, ..Copied::default() };
     let mut dirs = vec![(path.clone(), String::new())];
+    let mut only = None;
     if !path.is_dir() {
         ensure!(kind == InputKind::Image, "{} is no folder", path.display());
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         out.chosen = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        only = out.chosen.as_ref().map(|chosen| crate::beside::of(dir, chosen));
         dirs = vec![(dir.to_path_buf(), String::new())];
     }
     while let Some((dir, under)) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
             let entry = entry?;
             let (at, name) = (entry.path(), format!("{under}{}", entry.file_name().to_string_lossy()));
+            // (what else is in the image's folder is no builder's business)
+            if only.as_ref().is_some_and(|o| !o.contains(&name)) {
+                continue;
+            }
             let Ok(about) = at.metadata() else { continue };
             // (a link to a folder may lead back here)
             if about.is_dir() && kind == InputKind::Folder && !entry.file_type()?.is_symlink() {
@@ -342,7 +352,7 @@ pub fn build(builder: &Path, game: &str, from: MadeOf, out: &Path, log: Log, can
         host.most = UNPACKED + inputs.len() as u32;
         (host.written, host.out) = (written, Some((part.clone(), work.clone())));
         let wanted = serde_json::to_vec(&Wanted { game: game.into(), inputs })?;
-        let host = Code::load(builder)?.run(call, &wanted, host)?;
+        let host = Code::load(builder, false)?.run(call, &wanted, host)?;
         host.files.get(&PAK).context("the builder wrote no pak")?.0.sync_all()?;
         drop(host);
         let id = kumite_pak::Pak::open(BufReader::new(File::open(&part)?))?.manifest().id.clone();
@@ -356,12 +366,15 @@ pub fn build(builder: &Path, game: &str, from: MadeOf, out: &Path, log: Log, can
     made
 }
 
-/// What a player saved of the builder's games before they were paks, by game.
-pub fn old_saves(builder: &Path, games: &[&str], kept: impl Fn() -> Box<dyn Saves + Send>) -> Result<Vec<(String, Vec<Moved>)>> {
-    let code = Code::load(builder)?;
+/// What a player saved of the builder's games before they were paks, by game. (`quiet`: a game may be running)
+pub fn old_saves(builder: &Path, games: &[&str], quiet: bool, kept: impl Fn() -> Box<dyn Saves + Send>) -> Result<Vec<(String, Vec<Moved>)>> {
+    let code = Code::load(builder, quiet)?;
+    let until = Instant::now() + ASKED;
     let of = |game: &&str| {
-        let host = Host { kept: Some(kept()), ..Host::new(Arc::new(|line| log::info!("{line}")), Arc::new(|| false)) };
-        Ok((game.to_string(), code.run("kumite_old_saves", game.as_bytes(), host)?.saves))
+        let host = Host { kept: Some(kept()), ..Host::new(Arc::new(|line| log::info!("{line}")), Arc::new(move || Instant::now() > until)) };
+        let said = code.run("kumite_old_saves", game.as_bytes(), host);
+        ensure!(Instant::now() <= until, "the builder did not answer in time");
+        Ok((game.to_string(), said?.saves))
     };
     games.iter().map(of).collect()
 }
@@ -522,6 +535,47 @@ mod tests {
         fails(&format!("(call $store (i32.const 0) (i64.const 0) (i32.const 40000) (i32.const {len}))) {data} (func (export \"nothing\")"), false, "a pak of other");
     }
 
+    /// Beside the image chosen the builder sees the files of the image, and no other.
+    #[test]
+    fn a_builder_sees_nothing_else_of_the_images_folder() {
+        let dir = Dir::new("others");
+        let builder = builder(&dir, r#"(func (export "kumite_build") (result i32) (call $say (i32.const 0) (i32.const 1024) (i32.const 300)) (i32.const 1))"#);
+        for (name, text) in [("Game.cue", "FILE \"Game.bin\" BINARY\n TRACK 01 MODE2/2352"), ("Game.bin", "x"), ("passwords.txt", "x"), ("Other.bin", "x")] {
+            std::fs::write(dir.0.join(name), text).unwrap();
+        }
+        let said = Arc::new(Mutex::new(String::new()));
+        let say = said.clone();
+        let from = BTreeMap::from([("disc".into(), Copy { path: dir.0.join("Game.cue"), kind: InputKind::Image, skip: vec![] })]);
+        let _ = build(&builder, "demo", MadeOf::Copies(from), &dir.0.join("demo.pak"), Arc::new(move |l| say.lock().unwrap().push_str(l)), Arc::new(|| false), Arc::default());
+        let told: serde_json::Value = serde_json::from_str(said.lock().unwrap().trim_end_matches('\0')).unwrap();
+        let files: Vec<_> = told["inputs"]["disc"]["files"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(files, ["Game.bin", "Game.cue"]);
+    }
+
+    /// The unattended question ends by itself, and memory has one limit however it is asked for.
+    #[test]
+    fn a_builder_cannot_take_all_the_time_or_memory() {
+        struct NoSaves;
+        impl Saves for NoSaves {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn list(&self, _: &str) -> Vec<String> {
+                Vec::new()
+            }
+        }
+        let dir = Dir::new("greedy");
+        let ask = |lines: &str| old_saves(&builder(&dir, lines), &["demo", "demo"], true, || Box::new(NoSaves)).map(|_| ()).map_err(|e| format!("{e:#}"));
+        let quiet = r#"(func (export "kumite_old_saves") (result i32) (i32.const 0))"#;
+        assert_eq!(ask(quiet), Ok(()));
+        let begun = Instant::now();
+        assert!(ask(r#"(func (export "kumite_old_saves") (result i32) (loop $l (br $l)) (i32.const 0))"#).unwrap_err().contains("in time"));
+        assert!(begun.elapsed() < ASKED * 5);
+        for more in ["(table 30000000 funcref)", "(memory 1)", "(table 1 funcref) (table 1 funcref)"] {
+            assert!(ask(&format!("{quiet} {more}")).is_err(), "{more}");
+        }
+    }
+
     #[test]
     fn old_saves_are_said() {
         struct Kept;
@@ -542,7 +596,7 @@ mod tests {
                 (local.set $n (call $kept (i32.const 0) (i32.const 3)))
                 (call $reply (i32.const 8)) (call $say (i32.const 2) (i32.const 8) (local.get $n)) (i32.const 0))"#,
         );
-        let saves = old_saves(&b, &["demo"], || Box::new(Kept)).unwrap();
+        let saves = old_saves(&b, &["demo"], false, || Box::new(Kept)).unwrap();
         assert_eq!((&*saves[0].0, &*saves[0].1[0].name, &*saves[0].1[0].data), ("demo", "records", "00ff"));
     }
 }

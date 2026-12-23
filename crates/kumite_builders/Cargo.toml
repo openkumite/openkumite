@@ -11,9 +11,11 @@ anyhow.workspace = true
 kumite_pak.workspace = true
 log.workspace = true
 ok_pak_common = { workspace = true, features = ["builder"] }
+serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sha2 = "0.11"
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
 
 [dev-dependencies]

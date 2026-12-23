@@ -1,0 +1,46 @@
+# The pak builders' files on the download CDN, for the browser build: packaging/cdn/builders.sh copies those the index
+# (openkumite/ok_pak_index) names. Every half hour, or by hand (Actions, builders, Run workflow) right after a release.
+name: builders
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: cloudflare
+      url: https://download.openkumiteengine.dev
+    concurrency:
+      group: builders
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      # (without the CDN's keys: the index comes from another repository)
+      - id: get
+        name: Get what is new
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl -fsS --retry 3 https://raw.githubusercontent.com/openkumite/ok_pak_index/main/index.json > "$RUNNER_TEMP/index.json"
+          bash packaging/cdn/builders.sh get "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/new" | tee -a "$GITHUB_STEP_SUMMARY"
+      # (the browser build reads the CDN from another address)
+      - name: Who may read the CDN
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.163.0 r2 bucket cors set openkumite-releases --file packaging/cdn/cors.json --force
+      - name: Publish
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash packaging/cdn/builders.sh put "$RUNNER_TEMP/new"
+      - name: A builder that could not be read
+        if: steps.get.outcome == 'failure'
+        run: exit 1

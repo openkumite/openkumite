@@ -47,14 +47,44 @@ pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
     true
 }
 
+/// What the player set for the pak builders (packages.rs), as JSON.
+const BUILDERS: &str = "openkumite_builders";
+pub(crate) fn builder_settings() -> Option<String> {
+    read(BUILDERS)
+}
+pub(crate) fn set_builder_settings(text: &str) {
+    write(BUILDERS, text);
+}
+
 const TAKEN: &str = "openkumite_taken_over_";
 /// Whether what this game saved before it was a pak is its pak's by now.
 pub(crate) fn taken_over(id: &str) -> bool {
     present(&format!("{TAKEN}{id}"))
 }
+/// The most saves taken over from one builder, and their text: a page keeps some 5 MB for everything.
+const MOST: (usize, usize) = (1000, if cfg!(target_arch = "wasm32") { 2 << 20 } else { 64 << 20 });
+/// Those of them that fit in what is `left`.
+fn fitting<'a>(saves: &'a [kumite_builders::Moved], left: &mut (usize, usize)) -> &'a [kumite_builders::Moved] {
+    let fits = |s: &&kumite_builders::Moved| {
+        let after = left.0.checked_sub(1).zip(left.1.checked_sub(s.data.len()));
+        after.inspect(|a| *left = *a).is_some()
+    };
+    let n = saves.iter().take_while(fits).count();
+    if n < saves.len() {
+        log::warn!("{} old saves are too many or too large, and stay where they are", saves.len() - n);
+    }
+    &saves[..n]
+}
+/// [`take_over`], of all a builder's games.
+pub(crate) fn take_over_all<'a>(games: impl IntoIterator<Item = (&'a String, &'a Vec<kumite_builders::Moved>)>) {
+    let mut left = MOST;
+    for (game, saves) in games {
+        take_over(game, fitting(saves, &mut left));
+    }
+}
 /// Give a pak what its game saved before it (its builder knew where that lies, which stays there): once, and never over
 /// what the pak itself saved.
-pub(crate) fn take_over(id: &str, saves: &[kumite_builders::Moved]) {
+fn take_over(id: &str, saves: &[kumite_builders::Moved]) {
     if read_only() || taken_over(id) {
         return;
     }
@@ -77,11 +107,11 @@ pub(crate) struct Kept;
 #[cfg(not(target_arch = "wasm32"))]
 impl kumite_builders::Saves for Kept {
     fn read(&self, file: &str) -> Option<Vec<u8>> {
-        within(file).then(|| std::fs::read(at(file)).ok())?
+        (within(file) && foreign(file)).then(|| std::fs::read(at(file)).ok())?
     }
     fn list(&self, start: &str) -> Vec<String> {
         if within(start) {
-            files(start)
+            files(start).into_iter().filter(|f| foreign(f)).collect()
         } else {
             Vec::new()
         }
@@ -91,6 +121,12 @@ impl kumite_builders::Saves for Kept {
 #[cfg(not(target_arch = "wasm32"))]
 fn within(path: &str) -> bool {
     std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+/// Whether a file is no pak's save, which is that pak's alone. (some disks take other cases, other alphabets' letters
+/// and short names, `OPENKU~1`, for the same name)
+#[cfg(not(target_arch = "wasm32"))]
+fn foreign(file: &str) -> bool {
+    file.is_ascii() && !file.contains('~') && !file.to_ascii_lowercase().starts_with("openkumite_pak_")
 }
 /// The page's storage without the paks' own, as JSON: a builder's worker cannot reach it.
 #[cfg(target_arch = "wasm32")]
@@ -223,7 +259,7 @@ pub fn set_read_only() {
     READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn read_only() -> bool {
+pub(crate) fn read_only() -> bool {
     READ_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -470,6 +506,27 @@ mod tests {
     }
     fn difficulty(r: &Records) -> u64 {
         r.games["difficulty"].as_u64().unwrap()
+    }
+
+    /// A builder is told of what games kept before, not of what paks save, and hands over only so much.
+    #[test]
+    fn a_builder_reaches_no_paks_saves_and_brings_no_endless_ones() {
+        use kumite_builders::{Moved, Saves};
+        assert!(pak_save("secret", "records", b"mine"));
+        write("old_records.json", "{}");
+        assert_eq!(Kept.read("old_records.json").as_deref(), Some(&b"{}"[..]));
+        for name in ["openkumite_pak_secret-records", "OpenKumite_PAK_secret-records", "open\u{212a}umite_pak_secret-records", "OPENKU~1", "../old_records.json"] {
+            assert!(Kept.read(name).is_none(), "{name}");
+        }
+        assert!(Kept.list("openkumite_").iter().chain(&Kept.list("")).all(|f| !f.starts_with("openkumite_pak_")));
+        assert!(Kept.list("old_").contains(&"old_records.json".to_owned()));
+        let saves = |n: usize, len: usize| (0..n).map(|k| Moved { name: format!("s{k}"), data: "0".repeat(len) }).collect::<Vec<_>>();
+        let fit = |n, len| fitting(&saves(n, len), &mut MOST.clone()).len();
+        assert_eq!((fit(3, 10), fit(MOST.0 + 5, 2), fit(3, MOST.1 / 2)), (3, MOST.0, 2));
+        // (one limit for all the games of a builder)
+        let mut left = MOST;
+        assert_eq!([(); 3].map(|()| fitting(&saves(2, MOST.1 / 4), &mut left).len()), [2, 2, 0]);
+        remove("old_records.json");
     }
 
     /// What a game saved before its pak becomes the pak's once: neither over a newer save nor after its removal.

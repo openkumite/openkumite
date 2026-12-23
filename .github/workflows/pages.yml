@@ -20,9 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: ok_pak_common, beside this project
-        shell: bash
-        run: sh packaging/siblings.sh
+      - uses: ./.github/actions/ok_pak_common
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

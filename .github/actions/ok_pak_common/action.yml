@@ -1,0 +1,15 @@
+# ok_pak_common beside this project, at one commit: what is built here is what was tested here
+name: ok_pak_common
+description: Get ok_pak_common
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        COMMIT: 403af81ae1ad7fcfa65593451e3e54924baea3b2
+      run: |
+        git init -q ../ok_pak_common
+        cd ../ok_pak_common
+        git config core.autocrlf false
+        git fetch -q --depth 1 https://github.com/openkumite/ok_pak_common "$COMMIT"
+        git checkout -q "$COMMIT"

@@ -158,6 +158,9 @@ impl ApplicationHandler for Root {
             event_loop.exit();
             return;
         }
+        if !self.suspended {
+            crate::packages::tick(&self.files.join("assets"));
+        }
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
             Now::Data(d) if d.suspended => event_loop.set_control_flow(ControlFlow::Wait),
@@ -202,6 +205,8 @@ struct Import {
     done: i64,
     total: i64,
     error: Option<String>,
+    /// The clipboard's text, asked for: told once.
+    pasted: Option<String>,
 }
 
 /// What the activity's picker picks (OpenKumiteActivity.java's).
@@ -343,6 +348,7 @@ impl Data {
             _ => {}
         }
         let mut status = self.jobs.status(CAN);
+        status.pasted = now.as_ref().and_then(|i| i.pasted.clone());
         status.picking = self.picking.flatten();
         status.copy = now.filter(|i| i.state == 1).map(|i| (i.done.max(0) as u64, i.total.max(0) as u64));
         let (Some(egui), Some(r)) = (self.egui.as_mut(), self.renderer.as_mut()) else { return };
@@ -367,6 +373,10 @@ impl Data {
                 Some(Command::PickPak) => {
                     self.picking = Some(None);
                     Some((PICK_PAK, String::new()))
+                }
+                Some(Command::Paste) => {
+                    java(android, |env, a| env.call_method(a, jni_str!("paste"), jni_sig!("()V"), &[]).map(|_| ()));
+                    None
                 }
                 Some(Command::PlayPak(id)) if !self.jobs.busy() => {
                     self.open(&id);
@@ -398,10 +408,13 @@ impl Data {
 /// The copy as the activity tells it (None: it could not be asked).
 fn import(android: &AndroidApp) -> Option<Import> {
     java(android, |env, a| {
+        let text = |env: &mut jni::Env, o: JObject| Ok::<_, jni::errors::Error>(if o.is_null() { None } else { Some(env.cast_local::<JString>(o)?.try_to_string(env)?) });
         let error = env.get_field(a, jni_str!("importError"), jni_sig!("Ljava/lang/String;"))?.l()?;
-        let error = if error.is_null() { None } else { Some(env.cast_local::<JString>(error)?.try_to_string(env)?) };
+        let error = text(env, error)?;
+        let pasted = env.call_method(a, jni_str!("takePasted"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        let pasted = text(env, pasted)?;
         let long = |env: &mut jni::Env, name| env.get_field(a, name, jni_sig!("J"))?.j();
-        Ok(Import { state: env.get_field(a, jni_str!("importState"), jni_sig!("I"))?.i()?, done: long(env, jni_str!("importDone"))?, total: long(env, jni_str!("importTotal"))?, error })
+        Ok(Import { state: env.get_field(a, jni_str!("importState"), jni_sig!("I"))?.i()?, done: long(env, jni_str!("importDone"))?, total: long(env, jni_str!("importTotal"))?, error, pasted })
     })
 }
 

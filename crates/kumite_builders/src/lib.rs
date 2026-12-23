@@ -5,10 +5,14 @@
 
 use anyhow::{ensure, Context, Result};
 pub use ok_pak_common::builder::{Game, Input, InputKind, Part, Saves, CANCELLED, NOTE};
-use ok_pak_common::module::API;
+pub use ok_pak_common::module::API;
 pub use ok_pak_common::module::{Copied, Manifest, Moved, Wanted};
 use std::io::{Read, Seek};
 
+pub mod packages;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod beside;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +37,23 @@ pub fn manifest<R: Read + Seek>(from: R) -> Result<Manifest> {
         }
     }
     Ok(m)
+}
+
+/// Refuse a builder with a game of another one that is here, or an update with a new game whose pak is here (`paks`:
+/// their ids): that game's pak and saves are not its.
+pub fn takes_no_other(new: &Manifest, here: &[Manifest], paks: &[String]) -> Result<()> {
+    if let Some(old) = here.iter().find(|o| o.id == new.id) {
+        let had = |id: &str| old.games.iter().any(|g| g.id == id);
+        if let Some(g) = new.games.iter().find(|g| !had(g.id) && paks.iter().any(|p| p == g.id)) {
+            anyhow::bail!("this version of the builder {} is new to {}, whose pak you have from elsewhere: to use it, remove the builder and add it again", new.id, g.name);
+        }
+    }
+    for other in here.iter().filter(|o| o.id != new.id) {
+        if let Some(g) = other.games.iter().find(|g| new.games.iter().any(|n| n.id == g.id)) {
+            anyhow::bail!("{} is the game of the builder {}, which is here: remove that one first", g.name, other.id);
+        }
+    }
+    Ok(())
 }
 
 /// Every game these builders make a pak of. (a game of two builders: the first's)
@@ -78,5 +99,18 @@ mod tests {
         refused(|m| m["games"] = serde_json::json!([m["games"][0], m["games"][0]]), "twice");
         refused(|m| *m = 1.into(), "damaged");
         assert!(manifest(Cursor::new(b"text")).is_err());
+    }
+
+    /// An update brings a new game, but not one whose pak came from elsewhere; a game another builder has is refused.
+    #[test]
+    fn a_builder_takes_no_game_of_others() {
+        let of = |id: &str, games: &[&str]| -> Manifest {
+            let game = |g: &&str| serde_json::json!({ "id": g, "name": g, "version": "1", "data": 0, "stage": null, "inputs": [] });
+            serde_json::from_value(serde_json::json!({ "api": 1, "id": id, "version": "1", "games": games.iter().map(game).collect::<Vec<_>>() })).unwrap()
+        };
+        let (here, paks) = ([of("one", &["a"]), of("two", &["b"])], ["a".to_owned(), "c".to_owned()]);
+        let good = |id: &str, games: &[&str]| takes_no_other(&of(id, games), &here, &paks).is_ok();
+        assert!(good("one", &["a", "new"]) && good("three", &["c"]) && good("three", &["new"]));
+        assert!(!good("one", &["a", "c"]) && !good("one", &["a", "b"]) && !good("three", &["a"]));
     }
 }

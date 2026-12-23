@@ -35,6 +35,8 @@ struct Page {
     dropped: bool,
     hovering: bool,
     message: Option<String>,
+    /// The clipboard's text, asked for.
+    pasted: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,7 +96,7 @@ fn bridge() -> Option<js_sys::Object> {
 }
 
 /// `okData[name](...args)`; what it gives back.
-fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
+pub(crate) fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
     let o = bridge()?;
     let f: js_sys::Function = js_sys::Reflect::get(&o, &name.into()).ok()?.dyn_into().ok()?;
     let a = js_sys::Array::new();
@@ -138,10 +140,19 @@ pub fn main_pak() -> Option<Result<File>> {
     Some(open_blob(&pak.url, pak.size))
 }
 
+/// [`kumite_builders::takes_no_other`], of the builders and paks the page keeps.
+pub(crate) fn takes_no_other(new: &Manifest) -> Result<()> {
+    let page = snapshot().context("the page does not answer")?;
+    let paks: Vec<String> = page.paks.into_iter().map(|p| p.id).collect();
+    let here: Vec<Manifest> = page.builders.iter().filter_map(|k| kumite_builders::manifest(blob(&k.url, k.size)).ok()).collect();
+    kumite_builders::takes_no_other(new, &here, &paks)
+}
+
 /// Have a builder just copied in say what its games saved before they were paks (`okData.before`), which also shows
 /// that its code runs; its id.
 fn add_builder(new: &Kept) -> Result<String> {
     let about = kumite_builders::manifest(blob(&new.url, new.size))?;
+    takes_no_other(&about)?;
     let code = kumite_pak::builder::code(blob(&new.url, new.size))?;
     let games: Vec<&str> = about.games.iter().map(|g| g.id).filter(|id| !crate::save::taken_over(id)).collect();
     call("askBefore", &[js_sys::Uint8Array::from(&code[..]).into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()]);
@@ -205,7 +216,7 @@ impl WebHost {
             match (self.adding.take(), error) {
                 (_, Some(e)) => drop(call("refusePak", &[format!("It was not added. {e}").into()])),
                 (Some(id), None) => {
-                    saves.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
+                    crate::save::take_over_all(&saves);
                     call("keepPak", &[id.into(), JsValue::TRUE]);
                 }
                 (None, None) => {}
@@ -232,6 +243,9 @@ impl WebHost {
                 })
                 .collect();
             self.paks.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        }
+        if self.page.pasted.is_some() {
+            call("takePasted", &[]);
         }
         if let Some(input) = self.page.picked.take() {
             call("takePicked", &[]);
@@ -278,6 +292,8 @@ impl WebHost {
             builders: self.builders.iter().map(|b| super::builder_view(b.0, b.2)).collect(),
             adding_pak: p.adding_pak,
             message: p.message.clone(),
+            store: crate::packages::view(),
+            pasted: p.pasted.clone(),
             can: CAN,
             ..Default::default()
         }
@@ -348,7 +364,8 @@ impl WebHost {
     /// Does the screen's command; those of the screen's host (playing, the settings) back.
     pub fn command(&mut self, c: Command) -> Option<Command> {
         call("say", &[JsValue::NULL]);
-        match c {
+        match crate::packages::command(c)? {
+            Command::Paste => drop(call("paste", &[])),
             Command::Pick { slot, .. } => {
                 if let Some(input) = self.input(slot) {
                     self.picking = Some(slot);

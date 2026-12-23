@@ -233,6 +233,12 @@ impl EguiLayer {
         }
     }
 
+    /// The text on the clipboard.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn clipboard(&mut self) -> String {
+        self.state.as_mut().and_then(|s| s.clipboard_text()).unwrap_or_default()
+    }
+
     /// Run the UI for one frame. Without a window (headless shots) the screen is `size` at 1 point per pixel.
     pub fn run(&mut self, window: Option<&winit::window::Window>, size: [u32; 2], ui: impl FnMut(&egui::Context)) -> EguiFrame<'_> {
         let plain = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
