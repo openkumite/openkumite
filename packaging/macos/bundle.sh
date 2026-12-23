@@ -1,5 +1,5 @@
 #!/bin/sh
-# OpenKumite.app from a built openkumite (.github/workflows/release.yml: the universal one): the program, its icon
+# OpenKumite.app from a built openkumite (.github/workflows/release.yml: one for each processor): the program, its icon
 # (openkumite.icns, from packaging/icons.sh) and Info.plist with the version; signed ad hoc, as macOS runs no
 # unsigned code on Apple Silicon (not notarized: a downloaded copy is still blocked the first time). The converted
 # game data can go in OpenKumite.app/Contents/Resources/assets (README, Adding games).

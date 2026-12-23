@@ -8,7 +8,7 @@
 #                                 nfpm): .deb, .rpm, Arch's .pkg.tar.zst, and Alpine's .apk from its own build
 #                                 (musl, linked dynamically: packaging/linux/alpine.sh)
 #   windows-amd64, windows-arm64  .exe with the C runtime linked in (.cargo/config.toml): only Windows' own DLLs
-#   macos-universal               OpenKumite.app (packaging/macos), arm64 + x86_64, macOS 11+
+#   macos-arm64, macos-amd64      OpenKumite.app (packaging/macos) for Apple Silicon or Intel, macOS 11+
 #   web                           the browser build (web/build.sh): to serve from a site
 # Then the files go on the download CDN as well (cdn.yml: https://download.openkumiteengine.dev/TAG/), and a release (not a
 # pre-release) goes on GitHub Pages and Cloudflare (pages.yml): the sites are always the latest release.
@@ -213,8 +213,13 @@ jobs:
 
   macos:
     needs: version
-    # (an Intel runner: it builds the arm64 half too; GitHub's Apple Silicon runners are often out of capacity)
+    # (an Intel runner for both: GitHub's Apple Silicon runners are often out of capacity)
     runs-on: macos-15-intel
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { arch: x86_64, target: x86_64-apple-darwin, name: macos-amd64 }
     env:
       TAG: ${{ needs.version.outputs.tag }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -225,27 +230,26 @@ jobs:
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - run: |
-          cargo build --profile dist -p openkumite -p serve --target aarch64-apple-darwin
-          cargo build --profile dist -p openkumite -p serve --target x86_64-apple-darwin
-      - name: Universal, and it runs
+          targets: ${{ matrix.target }}
+      - run: cargo build --profile dist -p openkumite -p serve --target ${{ matrix.target }}
+      - name: The right processor, and it runs
         run: |
           for b in openkumite serve; do
-            lipo -create -output $b target/aarch64-apple-darwin/dist/$b target/x86_64-apple-darwin/dist/$b
-            lipo -info $b
+            archs=$(lipo -archs target/${{ matrix.target }}/dist/$b)
+            [ "$archs" = ${{ matrix.arch }} ] || { echo "::error::$b is for $archs"; exit 1; }
           done
-          ./openkumite --help | head -1
+          # (an Intel runner cannot start the arm64 one)
+          [ ${{ matrix.arch }} != "$(uname -m)" ] || target/${{ matrix.target }}/dist/openkumite --help | head -1
       # OpenKumite.app (its icon, Info.plist, signed ad hoc), serve beside it
       - name: Pack
         run: |
-          d=openkumite-$TAG-macos-universal
-          mkdir "$d" && sh packaging/macos/bundle.sh openkumite "${TAG#v}" "$d"
-          cp serve README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
+          d=openkumite-$TAG-${{ matrix.name }}
+          mkdir "$d" && sh packaging/macos/bundle.sh target/${{ matrix.target }}/dist/openkumite "${TAG#v}" "$d"
+          cp target/${{ matrix.target }}/dist/serve README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
           tar -czf "$d.tar.gz" "$d"
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-universal
+          name: ${{ matrix.name }}
           path: openkumite-*.tar.gz
 
   wasm:
@@ -369,7 +373,8 @@ jobs:
           | \`.pkg.tar.zst\` | Arch, Manjaro: \`sudo pacman -U openkumite-*.pkg.tar.zst\` |
           | \`.apk\` | Alpine (its own musl build): \`sudo apk add --allow-untrusted openkumite_*.apk\` |
           | \`openkumite-$TAG-windows-amd64.zip\`, \`-windows-arm64\` | Windows 10 and 11 |
-          | \`openkumite-$TAG-macos-universal.tar.gz\` | macOS 11 and newer, Apple Silicon and Intel: OpenKumite.app |
+          | \`openkumite-$TAG-macos-arm64.tar.gz\` | macOS 11 and newer on Apple Silicon (M1 and later): OpenKumite.app |
+          | \`openkumite-$TAG-macos-amd64.tar.gz\` | macOS 11 and newer on Intel: OpenKumite.app |
           | \`openkumite-$TAG-android-arm64.apk\` | Android 8 and newer, 64-bit ARM phones and tablets: choose the disc folder in Game data |
           | \`openkumite-$TAG-web.zip\` | the game in the browser, to serve from a site (each player converts their own copies on the page) |
           | \`SHA256SUMS\` | the checksums of the files above |
