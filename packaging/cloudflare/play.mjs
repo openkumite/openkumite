@@ -1,9 +1,10 @@
-// The uncompressed game exceeds the 25 MiB static asset limit. Keep the URL used
+// The uncompressed game and converter can exceed the 25 MiB static asset limit. Keep the URLs used
 // by the loader and offline cache, and stream the release bytes without re-encoding.
+const PACKED = ['/pkg/openkumite_bg.wasm', '/pkg/kumite_convert_web_bg.wasm'];
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname !== '/pkg/openkumite_bg.wasm' || !['GET', 'HEAD'].includes(request.method)) {
+    if (!PACKED.includes(url.pathname) || !['GET', 'HEAD'].includes(request.method)) {
       return env.ASSETS.fetch(request);
     }
     url.pathname += '.gz';

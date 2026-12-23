@@ -1,5 +1,5 @@
-// pages.yml gzips the game in a copy of the release site before uploading it to play.openkumiteengine.dev.
-// Static assets take precedence. Only the original game URL needs the Worker.
+// pages.yml gzips the game and the converter in a copy of the release site before uploading it to play.openkumiteengine.dev.
+// Static assets take precedence. Only their original URLs need the Worker.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "openkumite-play",

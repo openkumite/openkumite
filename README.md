@@ -154,8 +154,8 @@ storage. If you switch sites or clear site data, you may need to add your games 
 Each release's downloads are also on Cloudflare's CDN (R2), at `https://download.openkumiteengine.dev/vX.Y.Z/NAME`, with
 `vX.Y.Z/release.json` (the files, sizes and SHA-256) and `latest.json` (the latest release's): release.yml calls cdn.yml,
 which runs `packaging/cdn/upload.sh`. For the browser version, `pages.yml` compresses the Cloudflare
-copy of `pkg/openkumite_bg.wasm` to fit the 25 MiB limit per file. The Worker in
-`packaging/cloudflare/play.mjs` serves it at the original URL so the offline cache still works.
+copies of the game and the converter (`pkg/*_bg.wasm`) to fit the 25 MiB limit per file. The Worker in
+`packaging/cloudflare/play.mjs` serves them at their original URLs so the offline cache still works.
 The workflow checks that the browser receives the same WebAssembly bytes as on GitHub Pages.
 Both deployments take `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the
 repository's `cloudflare` environment. An earlier release goes on the CDN by hand: Actions, cdn, Run workflow, its tag.
