@@ -194,7 +194,7 @@ run's artifacts, named `vX.Y.Z-dev.<commit>`.
 | `.deb`, `.rpm`, `.pkg.tar.zst` (Arch) | that build as a package (`packaging/linux/nfpm.yaml`, made with nfpm): `/usr/bin/openkumite`, a desktop entry and icon, the docs and licenses |
 | `.apk` (Alpine) | Alpine's own build, linked dynamically to musl (`packaging/linux/alpine.sh`), packaged the same way |
 | `windows-amd64`, `windows-arm64` | C runtime linked in (`.cargo/config.toml`): no VC++ redistributable; the icon is in the `.exe` |
-| `macos-universal` | `OpenKumite.app` (`packaging/macos/bundle.sh`): one arm64 + x86_64 binary with its icon, macOS 11+ |
+| `macos-arm64`, `macos-amd64` | `OpenKumite.app` (`packaging/macos/bundle.sh`) for Apple Silicon or Intel, macOS 11+ |
 | `web` | the browser build (`web/build.sh`) |
 | `android-arm64.apk` | the Android build (`packaging/android/build.sh`), Android 8+, signed with the project's release key so each release updates the last |
 
