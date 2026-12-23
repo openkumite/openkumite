@@ -27,9 +27,7 @@ pub(crate) fn pak_save(id: &str, name: &str, data: &[u8]) -> bool {
     true
 }
 pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
-    let Some(text) = read(&pak_file(id, name)?) else {
-        return old_saves(id).iter().filter(|s| s.name == name).find_map(|s| (s.read)(&Kept, &s.file));
-    };
+    let text = read(&pak_file(id, name)?)?;
     let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
     pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
@@ -37,7 +35,6 @@ pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
 pub(crate) fn pak_saves(id: &str) -> Vec<String> {
     let Some(start) = pak_file(id, "x").map(|f| f[..f.len() - 1].to_owned()) else { return Vec::new() };
     let mut all: Vec<String> = files("").into_iter().filter_map(|f| f.strip_prefix(&start).map(str::to_owned)).collect();
-    all.extend(old_saves(id).into_iter().filter(|s| s.listed).map(|s| s.name));
     all.retain(|n| pak_file(id, n).is_some());
     all.sort_unstable();
     all.dedup();
@@ -47,30 +44,59 @@ pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
     let Some(file) = pak_file(id, name).filter(|_| !read_only()) else { return false };
     remove(&file);
     remove(&format!("{file}.bak"));
-    for old in old_saves(id).iter().filter(|s| s.listed && s.name == name) {
-        remove(&old.file);
-    }
     true
 }
 
-/// What a game saved before it was a pak, by the names its pak has for it.
-fn old_saves(id: &str) -> Vec<kumite_builders::OldSave> {
-    kumite_builders::old_saves(id, &Kept)
+const TAKEN: &str = "openkumite_taken_over_";
+/// Whether what this game saved before it was a pak is its pak's by now.
+pub(crate) fn taken_over(id: &str) -> bool {
+    present(&format!("{TAKEN}{id}"))
 }
-/// The save's folder, a browser's storage, for those who know what their games kept in it.
-struct Kept;
-impl kumite_builders::Saves for Kept {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read(&self, file: &str) -> Option<Vec<u8>> {
-        std::fs::read(at(file)).ok()
+/// Give a pak what its game saved before it (its builder knew where that lies, which stays there): once, and never over
+/// what the pak itself saved.
+pub(crate) fn take_over(id: &str, saves: &[kumite_builders::Moved]) {
+    if read_only() || taken_over(id) {
+        return;
     }
-    #[cfg(target_arch = "wasm32")]
+    let files = saves.iter().filter_map(|s| Some((pak_file(id, &s.name)?, &s.data)));
+    let mut all = true;
+    for (file, data) in files {
+        if !present(&file) {
+            write(&file, data);
+            all &= present(&file);
+        }
+    }
+    // (one that did not fit is tried again when the builder is added again)
+    if all {
+        write(&format!("{TAKEN}{id}"), "yes");
+    }
+}
+/// The save's folder, for a builder: it knows what its games kept there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Kept;
+#[cfg(not(target_arch = "wasm32"))]
+impl kumite_builders::Saves for Kept {
     fn read(&self, file: &str) -> Option<Vec<u8>> {
-        read(file).map(String::into_bytes)
+        within(file).then(|| std::fs::read(at(file)).ok())?
     }
     fn list(&self, start: &str) -> Vec<String> {
-        files(start)
+        if within(start) {
+            files(start)
+        } else {
+            Vec::new()
+        }
     }
+}
+/// Whether a path stays in the save's folder: a builder may come from anywhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn within(path: &str) -> bool {
+    std::path::Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+/// The page's storage without the paks' own, as JSON: a builder's worker cannot reach it.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn kept_before() -> String {
+    let all = files("").into_iter().filter(|f| !f.starts_with("openkumite_pak_"));
+    serde_json::Value::Object(all.filter_map(|f| Some((f.clone(), read(&f)?.into()))).collect()).to_string()
 }
 
 pub const FILE: &str = "openkumite_save.json";
@@ -446,26 +472,34 @@ mod tests {
         r.games["difficulty"].as_u64().unwrap()
     }
 
-    /// A builder whose game had saves before its pak: they are read, listed and removed where they lie.
+    /// What a game saved before its pak becomes the pak's once: neither over a newer save nor after its removal.
     #[test]
     fn a_pak_takes_over_what_its_game_saved_before_it() {
-        let folder = save_dir().join("replays");
-        std::fs::create_dir_all(&folder).unwrap();
-        for name in ["5", "5-1"] {
-            std::fs::write(folder.join(format!("{name}.okreplay")), name).unwrap();
-        }
-        let id = kumite_builders::games().iter().map(|g| g.id).find(|id| !pak_saves(id).is_empty()).unwrap();
-        let listed = || pak_saves(id);
-        let [first, second] = &listed()[..] else { panic!("{:?}", listed()) };
-        assert_eq!((pak_saved(id, first).unwrap(), pak_saved(id, second).unwrap()), (b"5".to_vec(), b"5-1".to_vec()));
-        assert!(pak_saves("no_builder").is_empty() && pak_saved("no_builder", first).is_none());
-        // one the pak wrote again comes first, is listed once, and is gone when removed
-        assert!(pak_save(id, first, b"{}"));
-        assert_eq!((listed().len(), pak_saved(id, first).unwrap()), (2, b"{}".to_vec()));
-        assert!(pak_save_remove(id, first) && pak_saved(id, first).is_none());
-        assert_eq!(listed(), std::slice::from_ref(second));
-        assert!(folder.join("5-1.okreplay").exists() && !folder.join("5.okreplay").exists());
-        std::fs::remove_dir_all(folder).unwrap();
+        let moved = |name: &str, data: &str| kumite_builders::Moved { name: name.into(), data: data.into() };
+        assert!(pak_save("was", "records", b"new") && !taken_over("was"));
+        // (the first of a name is the one to keep)
+        let saves = [moved("records", "00"), moved("replay_5", "35"), moved("replay_5", "36"), moved("../x", "00")];
+        take_over("was", &saves);
+        assert_eq!((pak_saved("was", "records").unwrap(), pak_saved("was", "replay_5").unwrap()), (b"new".to_vec(), b"5".to_vec()));
+        assert_eq!((pak_saves("was"), taken_over("was")), (vec!["records".to_owned(), "replay_5".to_owned()], true));
+        assert!(pak_save_remove("was", "replay_5"));
+        take_over("was", &saves);
+        assert!(pak_saved("was", "replay_5").is_none());
+    }
+
+    #[test]
+    fn a_builder_sees_the_folder_of_before() {
+        use kumite_builders::Saves;
+        std::fs::create_dir_all(save_dir().join("before/one")).unwrap();
+        std::fs::write(save_dir().join("before/two.txt"), "2").unwrap();
+        let mut names = Kept.list("before/");
+        names.sort();
+        assert_eq!((names, Kept.read("before/two.txt"), Kept.read("before/three")), (vec!["before/one/".to_owned(), "before/two.txt".to_owned()], Some(b"2".to_vec()), None));
+        // (nothing outside the folder, though it is there)
+        let outside = std::env::current_exe().unwrap();
+        assert!(outside.exists() && Kept.read(outside.to_str().unwrap()).is_none() && Kept.read("before/../before/two.txt").is_none());
+        assert!(Kept.list("/").is_empty() && Kept.list("../").is_empty() && Kept.list("before/../").is_empty());
+        std::fs::remove_dir_all(save_dir().join("before")).unwrap();
     }
 
     #[test]

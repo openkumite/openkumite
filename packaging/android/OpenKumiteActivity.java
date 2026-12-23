@@ -25,9 +25,9 @@ import java.util.zip.ZipInputStream;
 /**
  * The game's activity: Android's NativeActivity (the game is libopenkumite.so: lib.rs android_main) with what native
  * code cannot do. The system's pickers for the player's copies of games (the folder a copy is in, or a .zip of it)
- * and for game paks, copied on a thread of their own into the app's files folder as assets.part (android.rs reads the
- * progress below and goes on with the copy); and
- * the system bars hidden (immersive full screen).
+ * and for game paks and pak builders, copied on a thread of their own into the app's files folder as assets.part
+ * (android.rs reads the progress below and goes on with the copy); and the system bars hidden (immersive full
+ * screen).
  */
 public class OpenKumiteActivity extends NativeActivity {
     /** NativeActivity waits for the native event loop to finish inside super.onDestroy(). */
@@ -39,7 +39,8 @@ public class OpenKumiteActivity extends NativeActivity {
     public volatile long importDone, importTotal;
     public volatile String importError;
 
-    /** What pick() picks: a .zip, a folder's own files, a folder with all below it, a game pak (kept as game.pak). */
+    /** What pick() picks: a .zip, a folder's own files, a folder with all below it, a game pak or a pak
+     *  builder (kept as game.pak: the game tells them apart by what is in them). */
     public static final int ZIP = 1, FILES = 2, FOLDER = 3, PAK = 4;
     /** A disc image's files, in every format the converters read (ok_converter_common's disc module). */
     private static final String[] DISC_FILES = {".cue", ".bin", ".iso", ".chd", ".ccd", ".img", ".mds", ".mdf", ".ecm", ".pbp", ".wav",

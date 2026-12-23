@@ -274,7 +274,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -609,12 +609,6 @@ dependencies = [
 
 [[package]]
 name = "built"
-version = "0.7.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56ed6191a7e78c36abdb16ab65341eefd73d64d303fffccdbb00d51e4205967b"
-
-[[package]]
-name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c0e531d93d39c34eef561e929e8a7f86d77a5af08aac4f6d6e39976c51858e9"
@@ -841,17 +835,6 @@ dependencies = [
  "text_io",
  "zerocopy",
  "zrip",
-]
-
-[[package]]
-name = "chrono"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
-dependencies = [
- "iana-time-zone",
- "num-traits",
- "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1097,27 +1080,27 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97657ff4e6e5431e1de91fcf6ba204e3671f56dd7119b09430ba80fc1a3fc47d"
+checksum = "cc5c84b4e4e3dc5ee210785d942d2ed1cd051b0a711fa82f4e77de7ad1249b8d"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30f4fee340117aebbc085d16281088681a1687730adc9469d0fd76184d7ef154"
+checksum = "14787575ddc958328d87a2b24a3f17ad574fb1171190d316dfd9433467d21a85"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b8c4a2274eaee240b15347b39851b0618a418f30b88b16e587395510c8600ca"
+checksum = "5b773282b1f7176e49355a63308b23f14fca9dd07375fc7b81c9f80d1aa17222"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -1125,9 +1108,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43f40bc47fc3bdb4baf300e84af1d5f43716a5a22700ddd8e25898fde1fca001"
+checksum = "5816e545e87bde325d193276e092fcfccf1bcf54e0bf9625dbfb7f131d29811e"
 dependencies = [
  "serde",
  "serde_derive",
@@ -1136,9 +1119,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d93a0bd3f40eb6f745ca5ce7883811192af0c10e1f99216507c7eee29645e88"
+checksum = "0b4ac76ca4f9f2490e2c21855fe855d93c6a94c65ef9e89aaa00b3b6a14d3f01"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -1167,9 +1150,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5001ec4f5ddb88a41f5da5d777bcb6328636da2a91d492d4d85cdde1c893f14e"
+checksum = "8b8d4c141449df42920d00a82fe6ef9441d7e817727666a37797aac72039e142"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -1180,24 +1163,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d12b9d741ea6676418b1924e2d9bbe6a4e8f49cb3d37a54ca7fe9bebda5aa94"
+checksum = "c948bb67b96e25c7e1a9f294a929fa5a166bb2993405fe3ddb2789a0c2dbb31a"
 
 [[package]]
 name = "cranelift-control"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "522cbf604650d90ec75c2504213640e7434a27ec4d399cd534392377563794a5"
+checksum = "e008b5eec2c63315f00b6b63228d3721633b0d25d1a24a74ef35f9e6318e2f42"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "154749b168a7ee52b33cf0a07993ca362f9a864c4beb97f15e0c52842bac176e"
+checksum = "945a71bdbefe3f62e512962fe6e7b9a189ff221d6e732d314a9c79b8ca45851f"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1207,9 +1190,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "302c86596f9a017387532b07952570576dcb303742a9cb69a511fad53a8fb83c"
+checksum = "2e6912c61878c4298bda67149dd01b3227ae8cc4596e14a86f35584d8a42c778"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -1219,15 +1202,15 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e33458103c6ba2dd35ef2532438182a25000ab4651f7ef6fdec1415d3a69e3"
+checksum = "ae7bd267b544e4b67c5450edf6d1b9546e5344b3c6bdad7aedab4195a7d54f5d"
 
 [[package]]
 name = "cranelift-native"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d79580b4547a59a420c81f568adf4d5d800e00f5309fb3ca599ab71a061e2850"
+checksum = "baad8a2ab6033ff0f92f5bbbb1f6de8654f9608864c9a5c848b4d7dfb5b0e409"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -1237,9 +1220,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.139.0"
+version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41923edf9430d8aa609e4d751a06cc1892bf6b55bf49a746cef33b2618ad3faa"
+checksum = "30b9f04a4970cc59c15c401fb35321a8d06f73fb0ff856dacdd515265dcda337"
 
 [[package]]
 name = "crc"
@@ -1556,7 +1539,7 @@ dependencies = [
  "rkyv",
  "rustls",
  "sec1",
- "sha1 0.10.7",
+ "sha1",
  "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",
@@ -1588,10 +1571,6 @@ dependencies = [
  "bytemuck",
  "emath",
 ]
-
-[[package]]
-name = "ee"
-version = "0.1.0"
 
 [[package]]
 name = "egui"
@@ -1826,7 +1805,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1909,15 +1888,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filmcraft-mpeg2v"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e014fdc8f78eff0f4280a829b78f04a561f0ea5caf4a9d3506adb4b00c7819e"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1928,21 +1898,6 @@ name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
-
-[[package]]
-name = "flacenc"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74c892c2b5fa08f967e8b5ad29121570b4762202f2402033ce08479ec65eccd0"
-dependencies = [
- "built 0.7.7",
- "crc",
- "heapless",
- "md-5 0.10.6",
- "num-traits",
- "rustversion",
- "seq-macro",
-]
 
 [[package]]
 name = "flate2"
@@ -2426,15 +2381,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hash32"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2463,16 +2409,6 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -2512,12 +2448,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hound"
-version = "3.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
-
-[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2540,30 +2470,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
  "typenum",
-]
-
-[[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -2978,26 +2884,13 @@ dependencies = [
 name = "kumite_builders"
 version = "0.12.0"
 dependencies = [
- "ok_bloody_roar_pak_builder",
- "ok_crossfight_pak_builder",
- "ok_doa2_pak_builder",
- "ok_pak_common",
- "ok_soulcalibur2_pak_builder",
- "ok_tekken_pak_builder",
- "ok_tobal2_pak_builder",
- "ok_vf4_pak_builder",
-]
-
-[[package]]
-name = "kumite_convert_web"
-version = "0.12.0"
-dependencies = [
  "anyhow",
- "kumite_builders",
- "ok_converter_common",
- "serde",
+ "kumite_pak",
+ "log",
+ "ok_pak_common",
  "serde_json",
- "wasm-bindgen",
+ "wasmtime",
+ "wat",
 ]
 
 [[package]]
@@ -3356,16 +3249,6 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
-]
-
-[[package]]
-name = "md-5"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
-dependencies = [
- "cfg-if",
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -4173,121 +4056,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "ok_bloody_roar_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_br1_converter",
- "ok_br2_converter",
- "ok_br3_converter",
- "ok_converter_common",
- "ok_pak_common",
- "ok_q3_converter",
- "serde_json",
-]
-
-[[package]]
-name = "ok_br1_converter"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "png",
- "serde_json",
-]
-
-[[package]]
-name = "ok_br2_converter"
-version = "0.1.1"
-dependencies = [
- "chd",
- "libm",
-]
-
-[[package]]
-name = "ok_br3_converter"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "png",
- "rayon",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ok_converter_common"
 version = "0.3.0"
-source = "git+https://github.com/openkumite/ok_converter_common?branch=main#da0edae4bc5250e3b93704973f1104d3388a575a"
+source = "git+https://github.com/openkumite/ok_converter_common?branch=main#cc19c359461c9eb16e184420af8bfdf9e65a637e"
 dependencies = [
  "anyhow",
  "chd",
- "flacenc",
  "flate2",
- "image",
- "libm",
  "lzma-rust2 0.25.0",
  "ruzstd",
  "serde_json",
  "sevenz-rust2",
  "tar",
  "zip",
-]
-
-[[package]]
-name = "ok_crossfight_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_bloody_roar_pak_builder",
- "ok_converter_common",
- "ok_doa2_converter",
- "ok_doa2_pak_builder",
- "ok_pak_common",
- "ok_soulcalibur2_converter",
- "ok_soulcalibur2_pak_builder",
- "ok_tekken_pak_builder",
- "ok_tobal2_converter",
- "ok_tobal2_pak_builder",
- "ok_vf4_converter",
- "ok_vf4_pak_builder",
-]
-
-[[package]]
-name = "ok_doa2_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ee",
- "hound",
- "ok_converter_common",
- "png",
- "rayon",
- "serde",
- "serde_json",
- "walkdir",
- "zip",
-]
-
-[[package]]
-name = "ok_doa2_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_doa2_converter",
- "ok_pak_common",
-]
-
-[[package]]
-name = "ok_hl_cs_converter"
-version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_hl_cs_converter?branch=main#ad60134479d6ef743a348109052b51f0f5fd6242"
-dependencies = [
- "anyhow",
- "libm",
- "ok_converter_common",
- "png",
- "serde_json",
- "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4299,166 +4080,8 @@ dependencies = [
  "kumite_pak",
  "libm",
  "ok_converter_common",
- "serde_json",
-]
-
-[[package]]
-name = "ok_q3_converter"
-version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_q3_converter.git?tag=v0.1.0#87f778119c5931a4224662a80d28ac596d7c50f5"
-dependencies = [
- "anyhow",
- "glam",
- "image",
  "serde",
  "serde_json",
- "zip",
-]
-
-[[package]]
-name = "ok_soulcalibur2_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "glam",
- "ok_converter_common",
- "serde_json",
-]
-
-[[package]]
-name = "ok_soulcalibur2_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_converter_common",
- "ok_pak_common",
- "ok_soulcalibur2_converter",
-]
-
-[[package]]
-name = "ok_tekken2_converter"
-version = "0.3.0"
-source = "git+https://github.com/openkumite/ok_tekken2_converter?branch=main#8e098c0446a097f74f932db10d7da4af4ce02084"
-dependencies = [
- "anyhow",
- "image",
- "libm",
- "ok_converter_common",
- "png",
- "serde_json",
- "sha1 0.11.0",
-]
-
-[[package]]
-name = "ok_tekken3_arcade_converter"
-version = "0.4.1"
-source = "git+https://github.com/openkumite/ok_tekken3_arcade_converter?branch=main#867872ad46c17c399464af6c9b816b7ed7ebacf6"
-dependencies = [
- "anyhow",
- "ok_converter_common",
- "png",
- "serde_json",
- "zip",
-]
-
-[[package]]
-name = "ok_tekken3_converter"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "chrono",
- "image",
- "libm",
- "md-5 0.11.0",
- "ok_converter_common",
- "png",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "ok_tekken4_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "filmcraft-mpeg2v",
- "image",
- "ok_converter_common",
- "png",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ok_tekken_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_converter_common",
- "ok_hl_cs_converter",
- "ok_pak_common",
- "ok_tekken2_converter",
- "ok_tekken3_arcade_converter",
- "ok_tekken3_converter",
- "ok_tekken4_converter",
- "ok_tekken_tag_converter",
- "serde_json",
-]
-
-[[package]]
-name = "ok_tekken_tag_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "filmcraft-mpeg2v",
- "image",
- "libm",
- "ok_converter_common",
- "png",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "ok_tobal2_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_converter_common",
-]
-
-[[package]]
-name = "ok_tobal2_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_pak_common",
- "ok_tobal2_converter",
- "serde_json",
-]
-
-[[package]]
-name = "ok_vf4_converter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "encoding_rs",
- "filmcraft-mpeg2v",
- "flate2",
- "image",
- "ok_converter_common",
- "png",
- "serde_json",
-]
-
-[[package]]
-name = "ok_vf4_pak_builder"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ok_pak_common",
- "ok_vf4_converter",
 ]
 
 [[package]]
@@ -4533,6 +4156,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wat",
  "web-sys",
  "web-time",
  "windows-sys 0.101.0",
@@ -4572,7 +4196,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4958,9 +4582,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9293d89384a715d5eb4004eedba0511435c28a16c8311fd379633d6354de847"
+checksum = "fc146e92903235bf397079d7197262f4cc6e4d34992e17bb46d85d326fbfa815"
 dependencies = [
  "cranelift-bitset",
  "pulley-macros",
@@ -4969,9 +4593,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25a6c35c2795f64c1d033b381c2c5da953c60f87ff087424b1676f13dd8853c3"
+checksum = "ba1b4fe07d2d9b0935701f5ee33402e4b1931225e7613d58f828400b628acd62"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5107,7 +4731,7 @@ dependencies = [
  "av-scenechange",
  "av1-grain",
  "bitstream-io",
- "built 0.8.1",
+ "built",
  "cc",
  "cfg-if",
  "interpolate_name",
@@ -5459,7 +5083,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5507,15 +5131,6 @@ name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
-
-[[package]]
-name = "same-file"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
-dependencies = [
- "winapi-util",
-]
 
 [[package]]
 name = "scoped-tls"
@@ -5589,12 +5204,6 @@ name = "send_wrapper"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
-
-[[package]]
-name = "seq-macro"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
@@ -5692,17 +5301,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
-]
-
-[[package]]
-name = "sha1"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.1",
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -5959,7 +5557,7 @@ dependencies = [
  "base64 0.22.1",
  "crc",
  "lazy_static",
- "md-5 0.10.6",
+ "md-5",
  "rand 0.9.5",
  "ring",
  "subtle",
@@ -6446,7 +6044,7 @@ dependencies = [
  "rand 0.9.5",
  "rustls",
  "rustls-pki-types",
- "sha1 0.10.7",
+ "sha1",
  "thiserror 2.0.21",
  "utf-8",
 ]
@@ -6461,7 +6059,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "log",
- "md-5 0.10.6",
+ "md-5",
  "portable-atomic",
  "rand 0.9.5",
  "ring",
@@ -6688,18 +6286,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "walkdir"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6897e18abc193f58aec41069822e567ed64bd0a906f9fcf8165cc6e64c0f4ed7"
-dependencies = [
- "cc",
- "libc",
- "same-file",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6806,9 +6392,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7749280196b98cc55aa3bcba0a4fde72ec5d4db105dc9c21aee4ecc8ac73415a"
+checksum = "296bb4d7374beecfc4894d5be5ff247ffe2f2c596eacff6c5845a69f10b3bd02"
 dependencies = [
  "addr2line",
  "bitflags 2.13.2",
@@ -6844,9 +6430,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39767f9ededfa278a2f9c17b5cbfdc004299581b0d53f4210287d5a219e6b398"
+checksum = "eeae0dad1f8a8fe3599f7d08e89f4e0057316bfad9e579a720423cea78365637"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -6874,15 +6460,15 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "145dfe854f495592aaa1c10157a00c34698d125b149621b5355dc9bd354070be"
+checksum = "9a9aacc343147b7dc80300c9d1f8926b810689fb222a66b6f0c7f36005a6b3a5"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eb4c69d7ac7005043cb32a34e46c722a95b1fd46d638e22d114af725e2318a1"
+checksum = "c2d48c922a9e0d3c03ecb81f87f813d7d6482df83887062542d50f67d3cf3ec1"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -6891,9 +6477,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-cranelift"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84e82de04dbf11bbca690d616b6a692bcf00f0154240cf77490f6373ef1a29f6"
+checksum = "c49cb749ee4c3cd2b7d0b5b1f8864cdb032cb437e1da38e8e29e2e39fe4eb869"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -6915,9 +6501,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1592c2e4b0fa2b5f1bf19350c6a9d9f2660d08e587d63efc09661a4bf7a5c9fd"
+checksum = "2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69"
 dependencies = [
  "cc",
  "libc",
@@ -6929,9 +6515,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f3c76c6f26befc065b3a4f0ca56425e27a8275da3078122f5e0d8eb47d29091"
+checksum = "fdb2f38f6b06f24ba2629f1f3015366572191217b915c3260d4f20cbfa86e7d3"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -6939,9 +6525,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9761e58671038ca63b4a48c5034aeaee8e7643f241edbcc2f274d9fa622e16bc"
+checksum = "8a2a3699600ee45b1dc4dc65d8424dd5f1e4ff9fce848b7eab385d27b4ba50dd"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -6950,9 +6536,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba79a6d4f1f72c6904270716a22c89c2aabd37ae4bcbd0bd2aae2a85c8500861"
+checksum = "4d0aed5646fb88b746ab19ec2e5e53e34ca182c915c18cc8237757968d6af23f"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -6962,9 +6548,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f6f3bd5229c0800a851e1149a11e2e4a24d20d89b34acef4637dccfe4d20905"
+checksum = "1bc5cc7f83e554de8fde8fcd9cc468e4e4792889484392be8441e5403c478881"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7315,7 +6901,7 @@ dependencies = [
  "log",
  "rtcp",
  "rtp",
- "sha1 0.10.7",
+ "sha1",
  "subtle",
  "thiserror 1.0.69",
  "tokio",
@@ -7576,7 +7162,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7874,7 +7460,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8170,7 +7756,7 @@ dependencies = [
  "nix 0.31.3",
  "ppmd-rust",
  "typed-path",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
  "zeroize",
  "zopfli",
 ]

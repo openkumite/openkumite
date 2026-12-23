@@ -455,6 +455,7 @@
   const storable = !!(navigator.storage?.getDirectory && window.Worker);
   const root = () => navigator.storage.getDirectory();
   const pakDir = async () => (await root()).getDirectoryHandle('paks', { create: true });
+  const builderDir = async () => (await root()).getDirectoryHandle('builders', { create: true });
   // the browser asked to keep the site's storage, from a drop or a click (Firefox asks the user)
   const ask = () => navigator.storage?.persist?.().catch(() => false);
   // a dropped item's files as [path, File] (a folder walked: readEntries gives its entries a batch at a time)
@@ -465,26 +466,28 @@
       await Promise.all(batch.map((e) => entryFiles(e, `${prefix}${entry.name}/`, out)));
     }
   };
-  const PAK = ['pak'];
+  const PAK = ['pak', 'builder'];
   const DISC_FILES = ['cue', 'bin', 'iso', 'chd', 'ccd', 'img', 'mds', 'mdf', 'ecm', 'pbp', 'wav',
     'zip', '7z', 'tar', 'gz', 'tgz', 'xz', 'txz', 'zst', 'tzst'];
 
   // ---- the Game data screen's host in this page: the engine draws the screen and decides (app/src/gamedata/web.rs
   // reads `okData.snapshot()` each frame and calls the rest); the page picks the files, keeps the paks (OPFS
-  // paks/ID.pak) and runs the pak builders (convert_worker.js)
+  // paks/ID.pak) and the pak builders (builders/ID.builder) and runs those (build_worker.js)
   const okData = window.okData = {
     loading: true, open: false, message: null, hovering: false, dropped: null, free: null,
     // the files chosen by the input's id: { name, files: [[path, File]] }
     chosen: {}, picking: false, picked: null,
     // the job and how it ended: { seconds, log, written, end: { error?, cancelled? } }
     job: null,
-    // the paks kept: [{id, size, url}], and one just copied in, not yet named
-    paks: [], newPak: null, addingPak: false,
+    // the paks and the builders kept: [{id, size, url}], and one just copied in, not yet named
+    paks: [], builders: [], newPak: null, addingPak: false,
+    // what a new builder's games saved before they were paks: { saves: { game: [{name, data}] } } or { error }
+    before: null,
     snapshot() {
       const chosen = Object.fromEntries(Object.entries(this.chosen).map(([id, c]) => [id, c.name]));
       const j = this.job;
       const job = j && { seconds: (Date.now() - j.started) / 1000, log: j.log, written: j.written, end: j.end };
-      return JSON.stringify({ loading: this.loading, paks: this.paks, newPak: this.newPak, addingPak: this.addingPak, chosen, job,
+      return JSON.stringify({ loading: this.loading, paks: this.paks, builders: this.builders, before: this.before, newPak: this.newPak, addingPak: this.addingPak, chosen, job,
         picking: this.picking, picked: this.picked, free: this.free, dropped: !!this.dropped, hovering: this.hovering, message: this.message });
     },
     // the page as the screen needs it (the canvas over the window, no pad, no hints), or as the game does
@@ -500,13 +503,19 @@
       this.free = quota ? Math.max(0, quota - usage) : null;
     },
     async listPaks() {
-      const old = this.paks, paks = [];
-      for await (const [name, h] of (await pakDir()).entries()) {
-        if (!name.endsWith('.pak')) continue;
-        const file = await h.getFile();
-        paks.push({ id: name.slice(0, -4), size: file.size, url: URL.createObjectURL(file) });
-      }
-      this.paks = paks;
+      const old = [...this.paks, ...this.builders];
+      const list = async (dir, kind) => {
+        const all = [];
+        for await (const [name, h] of dir.entries()) {
+          if (!name.endsWith(kind)) continue;
+          const file = await h.getFile();
+          all.push({ id: name.slice(0, -kind.length), size: file.size, url: URL.createObjectURL(file) });
+        }
+        return all;
+      };
+      const builders = await list(await builderDir(), '.builder');
+      this.paks = await list(await pakDir(), '.pak');
+      this.builders = builders;
       for (const p of old) URL.revokeObjectURL(p.url);
       await this.room();
     },
@@ -560,25 +569,32 @@
       this.picking = false;
     },
     forget(id) { delete this.chosen[id]; },
-    // `what`: { game, inputs: { id: [the parts left out] } }
-    convert(what) {
-      const { game, inputs: skips } = JSON.parse(what);
-      const inputs = Object.fromEntries(Object.entries(skips).map(([id, skip]) => [id, { files: this.chosen[id].files, skip }]));
-      const j = this.job = { started: Date.now(), log: [], written: 0, end: null, worker: new Worker('convert_worker.js') };
+    // `what`: { game, inputs: { id: [the parts left out] } }, or { game, update: true }: its pak is given the new logic;
+    // `code`: its builder's
+    async convert(what, code) {
+      const { game, update, inputs: skips } = JSON.parse(what);
+      const j = this.job = { started: Date.now(), log: [], written: 0, end: null, worker: new Worker('build_worker.js') };
       this.message = null;
+      let inputs;
+      if (update) {
+        const old = await (await (await pakDir()).getFileHandle(`${game}.pak`)).getFile().catch(() => null);
+        if (!old) return this.finish(j, 'Its pak is gone.');
+        inputs = { pak: { files: [['pak', old]], skip: [] } };
+      } else inputs = Object.fromEntries(Object.entries(skips).map(([id, skip]) => [id, { files: this.chosen[id].files, skip }]));
+      if (j.ending) return;
       j.worker.onmessage = async ({ data: d }) => {
         if (d.log !== undefined) { console.info(d.log); j.log.push(d.log); return; }
         if (d.written !== undefined) { j.written = d.written; return; }
         if (d.done) {
           try {
-            await this.place(await (await root()).getDirectoryHandle('making'), 'pak', game);
+            await this.place(await (await root()).getDirectoryHandle('making'), 'pak', await pakDir(), `${game}.pak`);
             await this.listPaks();
           } catch (e) { d.error = `The pak could not be kept: ${e.message}`; }
         }
         this.finish(j, d.quota ? 'Not enough space in this browser for that. Free some disk space, then try again.' : d.error);
       };
       j.worker.onerror = (e) => this.finish(j, e.message || 'The conversion stopped unexpectedly.');
-      j.worker.postMessage({ game, inputs });
+      j.worker.postMessage({ code, game, update, inputs }, [code.buffer]);
     },
     cancel() { if (this.job) this.finish(this.job, 'cancelled', true); },
     async finish(j, error, cancelled = false) {
@@ -594,14 +610,23 @@
       await this.room();
       j.end = { error: error ?? null, cancelled };
     },
-    // a whole pak file to its place in paks/ (moved where the browser can: a copy takes its space twice)
-    async place(dir, name, id) {
-      const part = await dir.getFileHandle(name), paks = await pakDir();
-      if (part.move) await part.move(paks, `${id}.pak`);
-      else await (await part.getFile()).stream().pipeTo(await (await paks.getFileHandle(`${id}.pak`, { create: true })).createWritable());
+    // a whole file to its place (moved where the browser can: a copy takes its space twice)
+    async place(dir, name, to, as) {
+      const part = await dir.getFileHandle(name);
+      if (part.move) await part.move(to, as);
+      else await (await part.getFile()).stream().pipeTo(await (await to.getFileHandle(as, { create: true })).createWritable());
     },
     pickPak() { this.choose(false, PAK, ([pak]) => { if (pak) this.addPak(pak[1]); }); },
-    // copied in under a name of its own; the engine opens it, then keeps or refuses it
+    // ask a new builder's code what `games` saved before they were paks (`kept`: the page's storage): `this.before`
+    askBefore(code, games, kept) {
+      const w = new Worker('build_worker.js');
+      const end = (before) => { w.terminate(); this.before = before; };
+      w.onmessage = ({ data: d }) => { if (d.done) end({ saves: d.saves }); else if (d.error) end({ error: d.error }); };
+      w.onerror = (e) => end({ error: e.message || 'its code does not run' });
+      w.postMessage({ code, games: JSON.parse(games), kept: JSON.parse(kept) }, [code.buffer]);
+    },
+    takeBefore() { this.before = null; },
+    // a pak or a builder copied in under a name of its own; the engine opens it, then keeps or refuses it
     async addPak(file) {
       if (this.addingPak) return;
       this.addingPak = true;
@@ -614,16 +639,17 @@
         await file.stream().pipeTo(await h.createWritable());
         const kept = await h.getFile();
         this.newPak = { url: URL.createObjectURL(kept), size: kept.size };
-      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+      } catch (e) { await this.refusePak(`It was not added: ${e.message}.`); }
     },
-    async keepPak(id) {
+    async keepPak(id, builder) {
       const url = this.newPak?.url;
       this.newPak = null;
       try {
-        await this.place(await pakDir(), 'new.part', id);
+        if (builder) await this.place(await pakDir(), 'new.part', await builderDir(), `${id}.builder`);
+        else await this.place(await pakDir(), 'new.part', await pakDir(), `${id}.pak`);
         await this.listPaks();
         await this.refusePak(null);
-      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+      } catch (e) { await this.refusePak(`It was not added: ${e.message}.`); }
       if (url) URL.revokeObjectURL(url);
     },
     async refusePak(message) {
@@ -634,6 +660,10 @@
     },
     async removePak(id) {
       try { await (await pakDir()).removeEntry(`${id}.pak`); } catch (e) { this.message = `The pak could not be removed: ${e.message}.`; }
+      await this.listPaks();
+    },
+    async removeBuilder(id) {
+      try { await (await builderDir()).removeEntry(`${id}.builder`); } catch (e) { this.message = `The builder could not be removed: ${e.message}.`; }
       await this.listPaks();
     },
   };
@@ -663,7 +693,7 @@
       okData.message = `The dropped files could not be read (${err?.message ?? err}).`;
       return;
     }
-    if (all.length === 1 && /\.pak$/i.test(all[0][0])) okData.addPak(all[0][1]); else okData.dropped = all;
+    if (all.length === 1 && /\.(pak|builder)$/i.test(all[0][0])) okData.addPak(all[0][1]); else okData.dropped = all;
     if (!document.body.classList.contains('data')) okData.open = true;
   });
 

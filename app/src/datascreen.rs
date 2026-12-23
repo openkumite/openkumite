@@ -7,7 +7,7 @@
 //! event loop a process).
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::dataui::{input, Jobs};
+use crate::dataui::Jobs;
 use crate::debug::EguiLayer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gamedata::Abilities;
@@ -330,13 +330,13 @@ impl Data {
             match self.host.command(c) {
                 #[cfg(not(target_arch = "wasm32"))]
                 Some(Command::Pick { slot, .. }) => {
-                    if let Some(path) = input(slot).and_then(choose) {
+                    if let Some(path) = self.host.input(slot).and_then(choose) {
                         self.host.choose(slot, path, None);
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 Some(Command::PickPak) => {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("Game pak (.pak)", &["pak", "PAK"]).pick_file() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Game pak or pak builder (.pak, .builder)", &["pak", "PAK", "builder", "BUILDER"]).pick_file() {
                         self.host.paks.add(path, None);
                     }
                 }
@@ -352,7 +352,7 @@ impl Data {
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                Some(Command::Drop(Some(slot), paths)) => match input(slot).ok_or("There is no such game.".to_string()).and_then(|i| dropped(i, &paths)) {
+                Some(Command::Drop(Some(slot), paths)) => match self.host.input(slot).ok_or("There is no such game.".to_string()).and_then(|i| dropped(i, &paths)) {
                     Ok(path) => self.host.choose(slot, path, None),
                     Err(e) => self.host.message = Some(e),
                 },

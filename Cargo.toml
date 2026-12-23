@@ -4,7 +4,6 @@ members = [
     "app",
     "crates/kumite_assets",
     "crates/kumite_builders",
-    "crates/kumite_convert_web",
     "crates/kumite_fs",
     "crates/kumite_audio",
     "crates/kumite_net",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the projects the build reads beside this one (ok_pak_common, the pak builders, their converters) at the
+# Fetch the projects the build reads beside this one (ok_pak_common, what pak builders and OpenKumite share) at the
 # commits crates/kumite_builders/siblings.txt names. A folder that is already there is left as it is.
 # usage: sh packaging/siblings.sh
 set -e

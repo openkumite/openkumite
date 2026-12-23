@@ -72,7 +72,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -141,7 +141,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - run: docker run --rm -v "$PWD/..:/src" -w "/src/$(basename "$PWD")" alpine:3.20 sh packaging/linux/alpine.sh
@@ -174,7 +174,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -225,7 +225,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -259,7 +259,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
@@ -273,7 +273,7 @@ jobs:
           mkdir -p target/tools/bin && ln -s "$(command -v wasm-bindgen)" target/tools/bin/wasm-bindgen
           sh web/build.sh
           d=openkumite-$TAG-web
-          mkdir -p "$d/pkg" "$d/fonts" && cp web/fonts/* "$d/fonts/" && cp web/index.html web/convert_worker.js web/sw.js web/manifest.webmanifest README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
+          mkdir -p "$d/pkg" "$d/fonts" && cp web/fonts/* "$d/fonts/" && cp web/index.html web/build_worker.js web/sw.js web/manifest.webmanifest README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
           cp web/pkg/* "$d/pkg/"
           zip -qr "$d.zip" "$d"
       - uses: actions/upload-artifact@v7
@@ -291,7 +291,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable

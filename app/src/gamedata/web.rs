@@ -1,11 +1,11 @@
 //! The Game data screen's host in a browser: the page (web/index.html, `window.okData`) lets the player pick files and
-//! keeps the paks in the site's storage; its worker (convert_worker.js: kumite_convert_web) runs the pak builders. This
+//! keeps the paks in the site's storage; with the pak builders, which its worker (build_worker.js) runs. This
 //! reads the page's state each frame (`okData.snapshot()`, JSON), decides, and passes the player's commands on.
 
 use super::{Abilities, Command, JobView, Outcome, PakView, Pending, Slot, Status};
-use crate::games::pak::{open_blob, File};
+use crate::games::pak::{blob, open_blob, File};
 use anyhow::{Context, Result};
-use kumite_builders::{Game, Input, InputKind};
+use kumite_builders::{Game, Input, InputKind, Manifest, Moved};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::{JsCast, JsValue};
@@ -18,7 +18,10 @@ const CAN: Abilities = Abilities { quit: false, folders: false, copy: true, drop
 struct Page {
     loading: bool,
     paks: Vec<Kept>,
-    /// One just copied in, not yet named.
+    builders: Vec<Kept>,
+    /// What a new builder's games saved before they were paks.
+    before: Option<Before>,
+    /// A pak or a builder just copied in, not yet named.
     new_pak: Option<Kept>,
     adding_pak: bool,
     /// The name of the file or folder chosen, by the input's id.
@@ -59,9 +62,21 @@ struct End {
     cancelled: bool,
 }
 
+#[derive(Deserialize)]
+struct Before {
+    #[serde(default)]
+    saves: BTreeMap<String, Vec<Moved>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 pub struct WebHost {
     page: Page,
     games: Vec<&'static Game>,
+    /// The builders the page keeps, with their URL. (what they say stays in memory: the screen names it all over)
+    builders: Vec<(&'static Manifest, String, u64)>,
+    /// The id of the builder being added, its code asked for the saves of before.
+    adding: Option<String>,
     /// The paks the page keeps, each opened once for its manifest: with its URL.
     paks: Vec<(PakView, String)>,
     skip: BTreeMap<String, Vec<String>>,
@@ -123,6 +138,16 @@ pub fn main_pak() -> Option<Result<File>> {
     Some(open_blob(&pak.url, pak.size))
 }
 
+/// Have a builder just copied in say what its games saved before they were paks (`okData.before`), which also shows
+/// that its code runs; its id.
+fn add_builder(new: &Kept) -> Result<String> {
+    let about = kumite_builders::manifest(blob(&new.url, new.size))?;
+    let code = kumite_pak::builder::code(blob(&new.url, new.size))?;
+    let games: Vec<&str> = about.games.iter().map(|g| g.id).filter(|id| !crate::save::taken_over(id)).collect();
+    call("askBefore", &[js_sys::Uint8Array::from(&code[..]).into(), serde_json::to_string(&games)?.into(), crate::save::kept_before().into()]);
+    Ok(about.id)
+}
+
 /// What the page needs to know of an input, as JSON.
 fn asked(input: &Input) -> JsValue {
     serde_json::json!({ "id": input.id, "folder": input.kind == InputKind::Folder, "types": input.types }).to_string().into()
@@ -139,7 +164,9 @@ impl WebHost {
         call("active", &[JsValue::TRUE]);
         Self {
             page: Page { loading: true, ..Default::default() },
-            games: kumite_builders::games(),
+            games: Vec::new(),
+            builders: Vec::new(),
+            adding: None,
             paks: Vec::new(),
             skip: BTreeMap::new(),
             picking: None,
@@ -163,11 +190,36 @@ impl WebHost {
             self.page = page;
         }
         // a pak just copied in: kept under its id once it opens
-        if let Some(new) = &self.page.new_pak {
-            match open_blob(&new.url, new.size) {
-                Ok(p) => call("keepPak", &[p.manifest().id.as_str().into()]),
-                Err(e) => call("refusePak", &[format!("The pak was not added. {e:#}").into()]),
+        if let Some(new) = self.page.new_pak.as_ref().filter(|_| self.adding.is_none()) {
+            let added = if kumite_pak::builder::is(blob(&new.url, new.size)) {
+                add_builder(new).map(|id| self.adding = Some(id))
+            } else {
+                open_blob(&new.url, new.size).map(|p| drop(call("keepPak", &[p.manifest().id.as_str().into()])))
             };
+            if let Err(e) = added {
+                call("refusePak", &[format!("It was not added. {e:#}").into()]);
+            }
+        }
+        if let Some(Before { saves, error }) = self.page.before.take() {
+            call("takeBefore", &[]);
+            match (self.adding.take(), error) {
+                (_, Some(e)) => drop(call("refusePak", &[format!("It was not added. {e}").into()])),
+                (Some(id), None) => {
+                    saves.iter().for_each(|(game, saves)| crate::save::take_over(game, saves));
+                    call("keepPak", &[id.into(), JsValue::TRUE]);
+                }
+                (None, None) => {}
+            }
+        }
+        let kept = &self.page.builders;
+        if kept.len() != self.builders.len() || kept.iter().zip(&self.builders).any(|(k, b)| k.url != b.1) {
+            let read = |k: &Kept| {
+                let about = kumite_builders::manifest(blob(&k.url, k.size)).map_err(|e| log::warn!("{}: {e:#}", k.id)).ok()?;
+                Some((&*Box::leak(Box::new(about)), k.url.clone(), k.size))
+            };
+            self.builders = kept.iter().filter_map(read).collect();
+            self.builders.sort_by_key(|b| &b.0.id);
+            self.games = kumite_builders::games(self.builders.iter().map(|b| b.0));
         }
         let kept = &self.page.paks;
         if kept.len() != self.paks.len() || kept.iter().zip(&self.paks).any(|(k, p)| k.url != p.1) {
@@ -175,8 +227,8 @@ impl WebHost {
                 .iter()
                 .map(|k| {
                     let m = open_blob(&k.url, k.size).map(|p| p.manifest().clone());
-                    let (name, version) = m.map_or_else(|e| (k.id.clone(), format!("{e:#}")), |m| (m.name, m.version));
-                    (PakView { id: k.id.clone(), name, version, size: k.size }, k.url.clone())
+                    let (name, version, data) = m.map_or_else(|e| (k.id.clone(), format!("{e:#}"), 0), |m| (m.name, m.version, m.data));
+                    (PakView { id: k.id.clone(), name, version, data, size: k.size }, k.url.clone())
                 })
                 .collect();
             self.paks.sort_by(|a, b| a.0.name.cmp(&b.0.name));
@@ -223,6 +275,7 @@ impl WebHost {
             dropped: p.dropped,
             hovering: p.hovering,
             paks: self.paks.iter().map(|p| p.0.clone()).collect(),
+            builders: self.builders.iter().map(|b| super::builder_view(b.0, b.2)).collect(),
             adding_pak: p.adding_pak,
             message: p.message.clone(),
             can: CAN,
@@ -245,10 +298,33 @@ impl WebHost {
             return;
         }
         let inputs: BTreeMap<_, _> = chosen().map(|(i, _, skip)| (i.id, skip)).collect();
-        let job = serde_json::json!({ "game": game.id, "inputs": inputs }).to_string();
+        let job = serde_json::json!({ "game": game.id, "inputs": inputs });
+        self.start(game, &job, expected);
+    }
+
+    /// Give the game's pak its builder's logic.
+    fn update(&mut self, game: &'static Game) {
+        let Some(size) = self.page.paks.iter().find(|p| p.id == game.id).map(|p| p.size) else { return };
+        if self.busy() {
+            return;
+        }
+        // (the old one stays until the new one is whole)
+        match self.page.free.filter(|free| *free < size) {
+            Some(free) => drop(call("say", &[format!("The update needs {:.1} GB free, and {:.1} GB is.", size as f64 / 1e9, free as f64 / 1e9).into()])),
+            None => self.start(game, &serde_json::json!({ "game": game.id, "update": true }), size),
+        }
+    }
+
+    fn start(&mut self, game: &'static Game, job: &serde_json::Value, expected: u64) {
         self.outcome = None;
-        self.running = Some((game, expected));
-        call("convert", &[job.into()]);
+        let builder = self.builders.iter().find(|b| b.0.games.iter().any(|g| g.id == game.id));
+        match builder.context("its builder is gone").and_then(|b| kumite_pak::builder::code(blob(&b.1, b.2))) {
+            Ok(code) => {
+                self.running = Some((game, expected));
+                call("convert", &[job.to_string().into(), js_sys::Uint8Array::from(&code[..]).into()]);
+            }
+            Err(e) => drop(call("say", &[format!("{e:#}").into()])),
+        }
     }
 
     /// The game Play starts: the player's choice while its pak is here, else none.
@@ -295,6 +371,11 @@ impl WebHost {
                     self.convert(game, false);
                 }
             }
+            Command::Update(id) => {
+                if let Some(game) = self.game(id) {
+                    self.update(game);
+                }
+            }
             Command::ConvertAnyway => {
                 if let Some(p) = self.pending.take() {
                     self.convert(p.game, true);
@@ -307,6 +388,7 @@ impl WebHost {
             Command::MainGame(id) => crate::save::set_main_game(&id),
             Command::PickPak if !self.busy() => drop(call("pickPak", &[])),
             Command::RemovePak(id) if !self.busy() => drop(call("removePak", &[id.into()])),
+            Command::RemoveBuilder(id) if !self.busy() => drop(call("removeBuilder", &[id.into()])),
             other => return Some(other),
         }
         None

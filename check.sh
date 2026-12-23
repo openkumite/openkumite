@@ -8,13 +8,13 @@ set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
 step() { printf '\n== %s\n' "$*"; }
-# The engine plays any pak and knows no game: only the list of builders (kumite_builders, the manifests) names them.
+# The engine plays any pak and knows no game: the builders it loads name them.
 games() {
     step "no games in the engine"
     names='tekken|bloody.?roar|virtua.?fighter|vf4|tobal|dead.or.alive|doa2|soul.?calibur|cross-?fight|crossover'
     names="$names|(^|[^a-z0-9])(br[123]|t[34]|ttt|sc2|q3dm[0-9]+)([^a-z0-9]|\$)"
     if git grep --untracked -nIiE "$names" -- app crates fuzz games packaging web .github \
-        ':!crates/kumite_builders' ':!*Cargo.toml' ':!*Cargo.lock' ':!fuzz/corpus'; then
+        ':!*Cargo.lock' ':!fuzz/corpus'; then
         echo "a game's name or code: it belongs in its pak builder"
         return 1
     fi
@@ -28,7 +28,7 @@ lint() {
     step clippy
     cargo clippy --workspace --all-targets --release -q -- -D warnings
     step "clippy (wasm)"
-    cargo clippy --release --target wasm32-unknown-unknown -p openkumite -p kumite_convert_web -q -- -D warnings
+    cargo clippy --release --target wasm32-unknown-unknown -p openkumite -q -- -D warnings
     step "clippy (fuzz targets)"
     # (its own target directory: a fuzz run may hold fuzz/target meanwhile, with nightly)
     CARGO_TARGET_DIR="$here/target/fuzz-check" cargo clippy --manifest-path fuzz/Cargo.toml --release -q -- -D warnings

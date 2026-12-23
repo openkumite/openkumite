@@ -5,7 +5,7 @@
 //! (dataui.rs: into `/sdcard/Android/data/io.github.openkumite/files/assets/paks`, where `adb push` puts one too). The
 //! save is in the app's internal folder; the log in logcat (tag `openkumite`).
 
-use crate::dataui::{input, Jobs};
+use crate::dataui::Jobs;
 use crate::debug::EguiLayer;
 use crate::gamedata::{Abilities, Command, Screen, Slot};
 use crate::games::{self, Launcher, Session};
@@ -309,7 +309,7 @@ impl Data {
         let kept = std::fs::create_dir_all(files.join(COPIES)).and_then(|()| std::fs::rename(&copy, &scratch));
         let chosen = kept.map_err(anyhow::Error::from).and_then(|()| match to {
             Some(Some(slot)) => {
-                let i = input(slot).ok_or_else(|| anyhow::anyhow!("There is no such game."))?;
+                let i = self.jobs.input(slot).ok_or_else(|| anyhow::anyhow!("There is no such game."))?;
                 Ok(Some((slot, crate::dataui::input_in(&scratch, i.kind, i.types)?)))
             }
             Some(None) => Ok(None),
@@ -355,7 +355,7 @@ impl Data {
         drop(frame);
         for c in commands {
             let pick = match self.jobs.command(c) {
-                Some(Command::Pick { slot, zip }) => input(slot).map(|i| {
+                Some(Command::Pick { slot, zip }) => self.jobs.input(slot).map(|i| {
                     self.picking = Some(Some(slot));
                     let what = match i.kind {
                         _ if zip => PICK_ZIP,

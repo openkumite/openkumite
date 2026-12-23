@@ -80,8 +80,13 @@ pub(crate) fn open(path: &std::path::Path) -> Result<File> {
 /// A pak the page keeps, by its blob: URL. It is read in parts: a large one never loads whole.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_blob(url: &str, size: u64) -> Result<File> {
-    let blob = Blob { url: url.to_owned(), size, at: 0 };
-    kumite_pak::Pak::open(Box::new(std::io::BufReader::with_capacity(1 << 18, blob)) as Box<dyn Source>).map(|pak| File { pak, path: PathBuf::new() })
+    kumite_pak::Pak::open(Box::new(blob(url, size)) as Box<dyn Source>).map(|pak| File { pak, path: PathBuf::new() })
+}
+
+/// A file the page keeps.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn blob(url: &str, size: u64) -> std::io::BufReader<impl Source + use<>> {
+    std::io::BufReader::with_capacity(1 << 18, Blob { url: url.to_owned(), size, at: 0 })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1396,7 +1401,7 @@ mod tests {
     use kumite_sdk::button;
 
     fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
-        let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API };
+        let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API, data: 0 };
         let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
         let pak = File { pak: kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), path: PathBuf::new() };
         std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))

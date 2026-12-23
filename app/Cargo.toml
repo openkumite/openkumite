@@ -15,7 +15,7 @@ default = ["netplay-webrtc"]
 netplay-webrtc = ["kumite_net/netplay-webrtc"]
 
 [dependencies]
-# the pak builders behind the Game data screen (a browser runs them in its worker: kumite_convert_web)
+# loads the pak builders behind the Game data screen (a browser runs them itself: web/build_worker.js)
 kumite_builders.workspace = true
 kumite_fs.workspace = true
 kumite_pak.workspace = true
@@ -100,6 +100,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = ["
 workspace = true
 
 [dev-dependencies]
+wat = "1"
 kumite_sdk = { workspace = true, features = ["egui"] }
 kumite_net={ workspace=true,features=["test-support"] }
 ggrs="=0.13.0"
