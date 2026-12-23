@@ -29,10 +29,12 @@ pub fn clock(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumite_builders::Game;
 
     #[test]
     fn a_job_is_never_done_while_it_runs_and_tells_its_time() {
-        let game = kumite_builders::games()[0];
+        static GAME: Game = Game { id: "one", name: "One", version: "1", data: 0, stage: None, inputs: &[] };
+        let game = &GAME;
         let job = |fraction, seconds| JobView { game, seconds, log: vec!["[a] one".into(), " [b] two ".into(), " ".into()], fraction, cancelling: false };
         assert_eq!((job(1.7, 60.0).share(), job(1.7, 60.0).left()), (0.99, None));
         assert_eq!((job(0.25, 60.0).left(), job(0.25, 2.0).left(), job(0.0, 60.0).left()), (Some(180.0), None, None));

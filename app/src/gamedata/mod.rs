@@ -33,7 +33,20 @@ pub struct PakView {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The version of its resources.
+    pub data: u32,
     pub size: u64,
+}
+impl PakView {
+    /// Whether its game's builder has new logic for it that plays with its resources.
+    fn updates_to(&self, game: &Game) -> bool {
+        self.version != game.version && self.data == game.data
+    }
+}
+
+/// A builder as the screen shows it.
+pub fn builder_view(m: &kumite_builders::Manifest, size: u64) -> PakView {
+    PakView { id: m.id.clone(), name: format!("{} BUILDER", m.id.replace('_', " ").to_uppercase()), version: m.version.clone(), data: 0, size }
 }
 
 /// A job running.
@@ -99,7 +112,9 @@ pub struct Status {
     pub skip: BTreeMap<String, Vec<String>>,
     /// The game paks kept here.
     pub paks: Vec<PakView>,
-    /// A pak is being copied in.
+    /// The pak builders kept here: the games come from them.
+    pub builders: Vec<PakView>,
+    /// A pak or a builder is being copied in.
     pub adding_pak: bool,
     /// The game Play starts, by its pak's id (its pak may be gone).
     pub main: Option<String>,
@@ -134,6 +149,7 @@ impl Status {
     fn launch_hint(&self) -> Option<&'static str> {
         match (self.playable(), self.paks.is_empty()) {
             (true, _) => None,
+            _ if self.paks.is_empty() && self.games.is_empty() => Some("Add a game pak or a pak builder in GAME PAKS to begin."),
             (_, true) => Some("Choose a game to add it from your own copy."),
             _ => Some("Choose the MAIN GAME to play."),
         }
@@ -171,11 +187,12 @@ impl Status {
 /// What the player asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Open the system's picker for a game pak.
+    /// Open the system's picker for a game pak or a pak builder.
     PickPak,
     /// By their ids.
     PlayPak(String),
     RemovePak(String),
+    RemoveBuilder(String),
     /// Open the system's picker for an input (`zip`: a .zip of it, where disc images are chosen by their folder).
     Pick {
         slot: Slot,
@@ -189,6 +206,8 @@ pub enum Command {
     Skip(&'static str, Vec<String>),
     /// Make the game's pak of the copies chosen.
     Convert(&'static str),
+    /// Give the game's pak its builder's logic: no copy is needed.
+    Update(&'static str),
     /// Convert though space looks short.
     ConvertAnyway,
     /// Do not.
@@ -221,6 +240,8 @@ enum Page {
     Paks,
     /// A pak of the list, and whether its removal is asked.
     Pak(usize, bool),
+    /// The same of a builder.
+    Builder(usize, bool),
     /// A game of the list.
     Game(usize),
     /// An input of it.
@@ -238,6 +259,9 @@ enum Act {
     PlayPak(usize),
     AskRemovePak(usize),
     RemovePak(usize),
+    Builder(usize),
+    AskRemoveBuilder(usize),
+    RemoveBuilder(usize),
     Game(usize),
     Input(usize, usize),
     Pick(usize, usize, bool),
@@ -245,6 +269,7 @@ enum Act {
     /// Keep or leave out an optional part of an input.
     Skip(usize, usize, usize),
     Convert(usize),
+    Update(usize),
     Back,
     Play,
     Quit,
@@ -657,7 +682,7 @@ impl Screen {
     /// The job's pages come and go by themselves; the log closes with them.
     fn follow(&mut self, status: &Status) {
         // a pak dropped in, or picked: its page tells how it goes (dropped files: a small one is in before the next frame)
-        let dropped = status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak")));
+        let dropped = status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak") || x.eq_ignore_ascii_case("builder")));
         if dropped || (status.adding_pak && !self.adding_pak) {
             self.go(Page::Paks, None, status);
         }
@@ -732,7 +757,7 @@ impl Screen {
                     match self.page {
                         Page::Home => {}
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                        Page::Paks | Page::Pak(..) => self.back_pak(status),
+                        Page::Paks | Page::Pak(..) | Page::Builder(..) => self.back_pak(status),
                         Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
                         Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                         Page::Settings(part) => self.back_setting(part, status),
@@ -761,6 +786,8 @@ impl Screen {
         match self.page {
             Page::Pak(i, true) => self.go(Page::Pak(i, false), Some(Act::AskRemovePak(i)), status),
             Page::Pak(i, false) => self.go(Page::Paks, Some(Act::Pak(i)), status),
+            Page::Builder(i, true) => self.go(Page::Builder(i, false), Some(Act::AskRemoveBuilder(i)), status),
+            Page::Builder(i, false) => self.go(Page::Paks, Some(Act::Builder(i)), status),
             _ => self.go(Page::Home, Some(Act::Paks), status),
         }
     }
@@ -783,6 +810,12 @@ impl Screen {
                 self.commands.extend(pak(i).map(Command::RemovePak));
                 self.go(Page::Paks, None, status);
             }
+            Act::Builder(i) => self.go(Page::Builder(i, false), None, status),
+            Act::AskRemoveBuilder(i) => self.go(Page::Builder(i, true), Some(Act::Back), status),
+            Act::RemoveBuilder(i) => {
+                self.commands.extend(status.builders.get(i).map(|b| Command::RemoveBuilder(b.id.clone())));
+                self.go(Page::Paks, None, status);
+            }
             Act::Game(g) => self.go(Page::Game(g), None, status),
             Act::Input(g, i) => self.go(Page::Input(g, i), None, status),
             Act::Pick(g, i, zip) => {
@@ -795,13 +828,14 @@ impl Screen {
                 self.commands.extend(slot(status, g, i).map(|s| Command::Forget(s.input)));
                 self.go(Page::Game(g), Some(Act::Input(g, i)), status);
             }
+            Act::Update(g) => self.commands.extend(status.games.get(g).map(|g| Command::Update(g.id))),
             Act::Convert(g) => self.commands.extend(status.games.get(g).map(|g| Command::Convert(g.id))),
             Act::Back => match self.page {
                 Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
                 Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                 Page::Home => {}
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                Page::Paks | Page::Pak(..) => self.back_pak(status),
+                Page::Paks | Page::Pak(..) | Page::Builder(..) => self.back_pak(status),
                 Page::Settings(part) => self.back_setting(part, status),
             },
             Act::OpenSettings => self.commands.push(Command::Settings),
@@ -898,6 +932,7 @@ impl Screen {
             Page::Home => {
                 let of = |(k, g): (usize, &&'static Game)| {
                     let right = match status.pak(g.id) {
+                        Some(p) if p.updates_to(g) => ("UPDATE READY".into(), ORANGE),
                         Some(p) if p.version != g.version => (format!("{} · OUT OF DATE", pak_size(p.size)), ORANGE),
                         Some(p) => (pak_size(p.size), GREEN),
                         None => ("NOT ADDED".into(), GREY),
@@ -921,12 +956,15 @@ impl Screen {
                 let free = !busy && !picking;
                 let of = |(i, p): (usize, &PakView)| Row { text: p.name.to_uppercase(), on: free, act: Act::Pak(i), right: Some((pak_size(p.size), GREEN)) };
                 let mut v: Vec<Row> = status.paks.iter().enumerate().map(of).collect();
-                v.push(row("ADD A GAME PAK", free, Act::PickPak));
+                v.extend(status.builders.iter().enumerate().map(|(i, b)| Row { text: b.name.clone(), on: free, act: Act::Builder(i), right: Some((format!("VERSION {}", b.version), GREY)) }));
+                v.push(row("ADD A PAK OR BUILDER", free, Act::PickPak));
                 v.push(row("BACK", true, Act::Back));
                 v
             }
             Page::Pak(i, true) => vec![row("REMOVE", !busy, Act::RemovePak(i)), row("KEEP IT", true, Act::Back)],
             Page::Pak(i, false) => vec![row("PLAY", !busy, Act::PlayPak(i)), row("REMOVE", !busy, Act::AskRemovePak(i)), row("BACK", true, Act::Back)],
+            Page::Builder(i, true) => vec![row("REMOVE", !busy, Act::RemoveBuilder(i)), row("KEEP IT", true, Act::Back)],
+            Page::Builder(i, false) => vec![row("REMOVE", !busy, Act::AskRemoveBuilder(i)), row("BACK", true, Act::Back)],
             Page::MainGame => {
                 let of = |(k, (id, text)): (usize, (&str, String))| {
                     let (note, colour) = match (Some(id) == status.main.as_deref(), status.pak(id).is_some()) {
@@ -945,6 +983,9 @@ impl Screen {
                 let free = !busy && !picking;
                 let here = status.paks.iter().position(|p| p.id == game.id);
                 let mut v: Vec<Row> = here.map(|k| row("PLAY", free, Act::PlayPak(k))).into_iter().collect();
+                if here.is_some_and(|k| status.paks[k].updates_to(game)) {
+                    v.push(row("UPDATE", free, Act::Update(g)));
+                }
                 if game.inputs.len() == 1 {
                     v.extend(self.input_rows(status, g, 0, free));
                 } else {
@@ -1035,7 +1076,8 @@ impl Screen {
                 Page::Home => "GAME DATA".into(),
                 Page::MainGame => "SELECT GAME".into(),
                 Page::Paks => "GAME PAKS".into(),
-                Page::Pak(_, true) => "REMOVE?".into(),
+                Page::Pak(_, true) | Page::Builder(_, true) => "REMOVE?".into(),
+                Page::Builder(i, false) => status.builders.get(i).map(|b| b.name.clone()).unwrap_or_default(),
                 Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
                 Page::Game(g) => status.games.get(g).map(|g| title(g)).unwrap_or_default(),
                 Page::Input(g, i) => status.games.get(g).and_then(|g| g.inputs.get(i)).map(|i| i.name.to_uppercase()).unwrap_or_default(),
@@ -1123,13 +1165,23 @@ impl Screen {
                     }
                 }
                 Page::Paks => {
-                    let text = if status.adding_pak { "Adding the pak…" } else { "A game pak is one file with a whole game in it." };
+                    let text = if status.adding_pak { "Adding it…" } else { "A game pak (.pak) is one file with a whole game in it. A pak builder (.builder) makes paks of your own discs." };
                     say(&painter, &mut y, text, small, GREY);
                 }
                 Page::Pak(i, asked) => {
                     if let Some(p) = status.paks.get(i) {
                         let text = if asked { format!("{} is removed from this device. Its saves stay.", p.name) } else { format!("Version {}, {}.", p.version, pak_size(p.size)) };
                         say(&painter, &mut y, &text, small, GREY);
+                    }
+                }
+                Page::Builder(i, asked) => {
+                    if let Some(b) = status.builders.get(i) {
+                        let text = if asked {
+                            "The builder is removed from this device. The paks it made stay, and play as before."
+                        } else {
+                            &format!("Version {}, {}. It makes game paks of your own discs.", b.version, pak_size(b.size))
+                        };
+                        say(&painter, &mut y, text, small, GREY);
                     }
                 }
                 Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),
@@ -1139,8 +1191,11 @@ impl Screen {
                 Page::Game(g) => {
                     if let Some(game) = status.games.get(g) {
                         match status.pak(game.id) {
+                            Some(p) if p.updates_to(game) => {
+                                say(&painter, &mut y, &format!("Version {} is ready. It takes a moment, and your disc is not needed.", game.version), small, ORANGE);
+                            }
                             Some(p) if p.version != game.version => {
-                                say(&painter, &mut y, "Converted by an older OpenKumite: it plays as before, without what is new until it is converted again.", small, ORANGE);
+                                say(&painter, &mut y, "Converted by an older builder: it plays as before, without what is new until it is converted again.", small, ORANGE);
                             }
                             Some(p) => say(&painter, &mut y, &format!("On this device: {}.", pak_size(p.size)), small, GREEN),
                             None => {}
@@ -1433,15 +1488,15 @@ mod tests {
     };
     const MAPS: Input = Input { id: "maps", name: "Maps", about: "Its levels become arenas.", choose: "Choose its folder.", required: false, kind: InputKind::Folder, optional: &[], ..DISC };
     /// One made of one disc, one of a disc and what can join it.
-    static ONE: Game = Game { id: "one", name: "Old Fighter", version: "1.0", stage: None, inputs: &[DISC] };
-    static TWO: Game = Game { id: "two", name: "Old Fighter 2", version: "1.1", stage: Some("ALPHA"), inputs: &[Input { id: "disc2", name: "Old Fighter 2", ..DISC }, MAPS] };
+    static ONE: Game = Game { id: "one", name: "Old Fighter", version: "1.0", data: 1, stage: None, inputs: &[DISC] };
+    static TWO: Game = Game { id: "two", name: "Old Fighter 2", version: "1.1", data: 2, stage: Some("ALPHA"), inputs: &[Input { id: "disc2", name: "Old Fighter 2", ..DISC }, MAPS] };
 
     fn status() -> Status {
         Status { games: vec![&ONE, &TWO], can: Abilities { quit: true, copy: true, drop: true, ..Default::default() }, ..Default::default() }
     }
 
     fn pak(id: &str, version: &str) -> PakView {
-        PakView { id: id.into(), name: format!("Name of {id}"), version: version.into(), size: 1_400_000_000 }
+        PakView { data: 0, id: id.into(), name: format!("Name of {id}"), version: version.into(), size: 1_400_000_000 }
     }
 
     fn run(s: &mut Screen, st: &Status) -> Vec<Command> {
@@ -1489,6 +1544,15 @@ mod tests {
         assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Down, Nav::Go]), [Command::PickPak]);
         go(&mut s, &st, &[Nav::Back]);
         assert_eq!(s.page, Page::Home);
+        // a builder is removed after a question too
+        st.builders = vec![PakView { name: "DEMO BUILDER".into(), ..pak("demo", "2") }];
+        s.act(Act::Paks, &st);
+        assert_eq!(row(&s.rows(&st), Act::Builder(0)).right.as_ref().unwrap().0, "VERSION 2");
+        assert!(go(&mut s, &st, &[Nav::Down, Nav::Down, Nav::Go, Nav::Go]).is_empty());
+        assert_eq!(s.page, Page::Builder(0, true));
+        assert_eq!(go(&mut s, &st, &[Nav::Up, Nav::Go]), [Command::RemoveBuilder("demo".into())]);
+        s.act(Act::Builder(0), &st);
+        go(&mut s, &st, &[Nav::Back, Nav::Back]);
         // one dropped on any page shows the paks, once
         s.drops.push("/x/new.PAK".into());
         assert!(matches!(&run(&mut s, &st)[..], [Command::Drop(..)]));
@@ -1526,6 +1590,13 @@ mod tests {
         s.key(&PhysicalKey::Code(KeyCode::Escape));
         run(&mut s, &st);
         assert!(row(&s.rows(&st), Act::Game(0)).right.as_ref().unwrap().0.ends_with("OUT OF DATE"));
+        // one whose resources are the builder's is given its logic
+        st.paks[0].data = 1;
+        assert_eq!(row(&s.rows(&st), Act::Game(0)).right.as_ref().unwrap().0, "UPDATE READY");
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        run(&mut s, &st);
+        assert_eq!((s.page, &*s.rows(&st)[1].text), (Page::Game(0), "UPDATE"));
+        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::Update("one")]);
     }
 
     /// A game of several copies converts when those it needs are chosen; each choice leads back to what comes next.
@@ -1678,13 +1749,13 @@ mod tests {
     fn game_data_screenshots() {
         let dir = std::path::PathBuf::from(std::env::var("OK_SHOTS").unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        // (the builders' own games: how the real list fits)
-        let games = kumite_builders::games();
+        // (the builders' own games: how the real list fits; `OK_BUILDERS`: their folder)
+        let games = crate::paks::Paks::new(&PathBuf::from(std::env::var("OK_BUILDERS").unwrap())).games();
         let most = games.iter().position(|g| g.inputs.len() == games.iter().map(|g| g.inputs.len()).max().unwrap()).unwrap();
         let first = games[0];
         let empty = Status { games: games.clone(), ..status() };
         let mut full = empty.clone();
-        full.paks = games.iter().step_by(2).map(|g| PakView { id: g.id.into(), name: g.name.into(), version: g.version.into(), size: 1_400_000_000 }).collect();
+        full.paks = games.iter().step_by(2).map(|g| PakView { id: g.id.into(), name: g.name.into(), version: g.version.into(), data: g.data, size: 1_400_000_000 }).collect();
         full.main = Some(first.id.into());
         full.chosen = [(first.inputs[0].id.to_string(), "Some Fighter (USA) (v1.1) (Disc 1).cue".to_string())].into();
         full.skip = [(first.inputs[0].id.to_string(), vec!["endings".to_string()])].into();

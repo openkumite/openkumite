@@ -1,64 +1,82 @@
-//! The pak builders this OpenKumite is built with. This list and `Cargo.toml` beside it are the only places that name
-//! them: everything else sees [`PakBuilder`].
+//! Loads pak builders. A builder is a file, `NAME.builder`: what games it makes paks of, what it needs for them and its
+//! code, a WASM module (ok_pak_common's `module` is the other side of this). It is not trusted: it has its own memory
+//! and reaches only the player's copies it is given, its work files and the pak. A browser's page runs it itself, in
+//! web/build_worker.js.
 
-pub use ok_pak_common::builder::*;
-pub use ok_pak_common::cli::build_file;
+use anyhow::{ensure, Context, Result};
+pub use ok_pak_common::builder::{Game, Input, InputKind, Part, Saves, CANCELLED, NOTE};
+use ok_pak_common::module::API;
+pub use ok_pak_common::module::{Copied, Manifest, Moved, Wanted};
+use std::io::{Read, Seek};
 
-macro_rules! builders {
-    ($($builder:path),* $(,)?) => {
-        const ALL: &[&dyn PakBuilder] = &[$(&$builder),*];
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{build, old_saves, Copy, MadeOf};
 
-        /// Every game a pak can be made of, in the order players see.
-        // (not through ALL: a browser's app, which only lists the games, would hold every converter)
-        pub fn games() -> Vec<&'static Game> {
-            [$($builder.games()),*].into_iter().flatten().collect()
+/// What a builder's file says of itself, checked: its ids name files.
+pub fn manifest<R: Read + Seek>(from: R) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(&kumite_pak::builder::manifest(from)?).context("this builder's manifest is damaged")?;
+    ensure!(m.api == API, "the builder needs version {} of the builders' calls, this OpenKumite has {API}", m.api);
+    let plain = |s: &str| (1..=32).contains(&s.len()) && s.bytes().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    let text = |s: &str| s.len() <= 1000 && !s.contains(char::is_control);
+    ensure!(plain(&m.id) && text(&m.version) && !m.games.is_empty(), "the builder has no id or no games");
+    for (k, g) in m.games.iter().enumerate() {
+        ensure!(plain(g.id) && text(g.name) && text(g.version) && g.stage.is_none_or(text), "invalid game {:?}", g.id);
+        ensure!(m.games[..k].iter().all(|o| o.id != g.id), "the game {} is there twice", g.id);
+        ensure!(!g.inputs.is_empty(), "{} needs no disc", g.id);
+        for (k, i) in g.inputs.iter().enumerate() {
+            ensure!(plain(i.id) && [i.name, i.about, i.choose].into_iter().all(text) && i.types.iter().all(|t| text(t)), "{}: invalid copy {:?}", g.id, i.id);
+            ensure!(g.inputs[..k].iter().all(|o| o.id != i.id), "{}: the copy {} is there twice", g.id, i.id);
+            // (sizes are added up: a terabyte is no game's)
+            ensure!(i.bytes <= 1 << 40 && i.optional.iter().all(|p| p.bytes <= i.bytes && plain(p.id) && text(p.name)), "{}: {} has invalid parts", g.id, i.id);
         }
-
-        /// What a player of `game` saved before it was a pak.
-        pub fn old_saves(game: &str, kept: &dyn Saves) -> Vec<OldSave> {
-            $(if $builder.games().iter().any(|g| g.id == game) {
-                return $builder.old_saves(game, kept);
-            })*
-            Vec::new()
-        }
-    };
+    }
+    Ok(m)
 }
 
-builders![
-    ok_tekken_pak_builder::Tekken,
-    ok_vf4_pak_builder::Vf4,
-    ok_soulcalibur2_pak_builder::Soulcalibur2,
-    ok_doa2_pak_builder::Doa2,
-    ok_tobal2_pak_builder::Tobal2,
-    ok_bloody_roar_pak_builder::BloodyRoar,
-    ok_crossfight_pak_builder::Crossfight,
-];
-
-/// The builder of this game.
-pub fn builder(game: &str) -> Option<&'static dyn PakBuilder> {
-    ALL.iter().copied().find(|b| b.games().iter().any(|g| g.id == game))
+/// Every game these builders make a pak of. (a game of two builders: the first's)
+pub fn games(builders: impl IntoIterator<Item = &'static Manifest>) -> Vec<&'static Game> {
+    let mut games: Vec<&'static Game> = Vec::new();
+    for game in builders.into_iter().flat_map(|b| &b.games) {
+        if games.iter().all(|g| g.id != game.id) {
+            games.push(game);
+        }
+    }
+    games
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
-    /// The app keeps a pak by its game's id and a chosen copy by its input's.
+    fn check(change: impl FnOnce(&mut serde_json::Value)) -> Result<Manifest> {
+        let input = serde_json::json!({ "id": "disc", "name": "Its \"disc\"", "about": "", "choose": "", "required": true, "kind": "Image", "types": ["chd"], "bytes": 9, "optional": [{ "id": "music", "name": "MUSIC", "bytes": 4 }] });
+        let mut m = serde_json::json!({ "api": API, "id": "demo", "version": "1", "games": [{ "id": "demo", "name": "Demo", "version": "1", "data": 0, "stage": null, "inputs": [input] }] });
+        change(&mut m);
+        let file = kumite_pak::builder::write(Cursor::new(vec![]), &serde_json::to_vec(&m)?, b"\0asm\x01\0\0\0")?;
+        manifest(file)
+    }
+
     #[test]
-    fn ids_name_one_game_and_one_copy() {
-        let games = games();
-        for (k, g) in games.iter().enumerate() {
-            assert!(games[..k].iter().all(|o| o.id != g.id), "{} twice", g.id);
-            assert!(g.id.bytes().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_')), "{}", g.id);
-            assert!(!g.inputs.is_empty() && builder(g.id).is_some(), "{}", g.id);
-            for (k, i) in g.inputs.iter().enumerate() {
-                assert!(g.inputs[..k].iter().all(|o| o.id != i.id), "{}: {} twice", g.id, i.id);
-                assert!(i.bytes > i.optional.iter().map(|p| p.bytes).sum(), "{}: {}", g.id, i.id);
-                // the same copy is asked for in the same way everywhere
-                let same = games.iter().flat_map(|g| g.inputs).filter(|o| o.id == i.id);
-                assert!(same.into_iter().all(|o| (o.name, o.kind, o.types) == (i.name, i.kind, i.types)), "{}: {}", g.id, i.id);
-            }
-        }
-        assert!(builder("nothing").is_none());
+    fn a_builder_says_what_it_makes_and_a_bad_one_is_refused() {
+        let m = check(|_| {}).unwrap();
+        let i = m.games[0].inputs[0];
+        assert_eq!((m.games[0].id, i.name, i.types, i.optional[0].id, i.written(&["music".into()])), ("demo", "Its \"disc\"", &["chd"][..], "music", 5));
+        let refused = |change: fn(&mut serde_json::Value), why: &str| {
+            let said = check(change).err().map(|e| format!("{e:#}")).unwrap_or_default();
+            assert!(said.contains(why), "{said:?}, not {why:?}");
+        };
+        refused(|m| m["api"] = 9.into(), "version 9");
+        refused(|m| m["id"] = "../x".into(), "no id");
+        refused(|m| m["games"] = serde_json::json!([]), "no games");
+        refused(|m| m["games"][0]["id"] = "../../save".into(), "invalid game");
+        refused(|m| m["games"][0]["inputs"] = serde_json::json!([]), "no disc");
+        refused(|m| m["games"][0]["inputs"][0]["id"] = "a/b".into(), "invalid copy");
+        refused(|m| m["games"][0]["inputs"][0]["optional"][0]["bytes"] = 10.into(), "invalid parts");
+        refused(|m| m["games"] = serde_json::json!([m["games"][0], m["games"][0]]), "twice");
+        refused(|m| *m = 1.into(), "damaged");
+        assert!(manifest(Cursor::new(b"text")).is_err());
     }
 }

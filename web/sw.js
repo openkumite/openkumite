@@ -6,8 +6,7 @@
 const CACHE = 'openkumite';
 const scope = new URL(self.registration.scope);
 // what the start reads besides the game (each optional: a missing one is left out)
-const SHELL = ['./', 'convert_worker.js', 'manifest.webmanifest',
-  'pkg/kumite_convert_web.js', 'pkg/kumite_convert_web_bg.wasm',
+const SHELL = ['./', 'build_worker.js', 'manifest.webmanifest',
   'fonts/big-shoulders-display.woff2', 'pkg/openkumite.svg', 'pkg/icon-192.png', 'pkg/icon-512.png', 'pkg/maskable-512.png', 'pkg/apple-touch-icon.png'];
 
 const HALVES = ['pkg/openkumite.js', 'pkg/openkumite_bg.wasm'];

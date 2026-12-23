@@ -43,7 +43,7 @@ jobs:
             echo "only=true" >> "$GITHUB_OUTPUT"
             echo "Only docs changed: build skipped."
           fi
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         if: steps.docs.outputs.only != 'true'
         shell: bash
         run: sh packaging/siblings.sh
@@ -87,7 +87,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: The pak builders and converters, beside this project
+      - name: ok_pak_common, beside this project
         shell: bash
         run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable

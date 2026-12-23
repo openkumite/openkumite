@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+pub mod builder;
+
 /// The layout this crate reads and writes.
 pub const FORMAT: u32 = 1;
 pub const MANIFEST: &str = "manifest.json";
@@ -34,6 +36,15 @@ pub struct Manifest {
     pub version: String,
     /// The version of the engine's API the logic was built for.
     pub api: u32,
+    /// The version of its resources: logic for the same one plays with them ([`update`]).
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub data: u32,
+}
+
+// (a pak from before this was in it has the first)
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's
+fn is_first(data: &u32) -> bool {
+    *data == 0
 }
 
 impl Manifest {
@@ -58,7 +69,7 @@ fn check_path(path: &str) -> Result<()> {
 fn limit(path: &str) -> u64 {
     match path {
         MANIFEST => MAX_MANIFEST,
-        LOGIC => MAX_LOGIC,
+        LOGIC | builder::CODE => MAX_LOGIC,
         _ => MAX_FILE,
     }
 }
@@ -101,6 +112,23 @@ impl<W: Write + Seek> Writer<W> {
     pub fn finish(self) -> Result<W> {
         Ok(self.0.finish()?)
     }
+}
+
+/// Write the pak `from` again with other logic, its resources as they are: what a new one of the same resources would
+/// be. `each` is told every file's size before it is copied.
+pub fn update<R: Read + Seek, W: Write + Seek>(from: R, manifest: &Manifest, logic: &[u8], out: W, mut each: impl FnMut(u64) -> Result<()>) -> Result<W> {
+    let Pak { mut zip, manifest: old } = Pak::open(from)?;
+    ensure!(old.id == manifest.id, "this is a pak of {}, not of {}", old.id, manifest.id);
+    ensure!(old.data == manifest.data, "this pak's resources are of another version: it is made again from the disc");
+    let mut w = Writer::new(out, manifest, logic)?;
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i)?;
+        if !matches!(&*f.name()?, MANIFEST | LOGIC) {
+            each(f.compressed_size())?;
+            w.0.raw_copy_file(f)?;
+        }
+    }
+    w.finish()
 }
 
 /// An open pak. Only its list of files is kept in memory.
@@ -210,7 +238,7 @@ mod tests {
     const PNG: &[u8] = b"the picture's bytes";
 
     fn manifest() -> Manifest {
-        Manifest { format: FORMAT, id: "demo_1".into(), name: "Demo".into(), version: "1.0".into(), api: 1 }
+        Manifest { format: FORMAT, id: "demo_1".into(), name: "Demo".into(), version: "1.0".into(), api: 1, data: 0 }
     }
 
     fn pak() -> Vec<u8> {
@@ -316,5 +344,34 @@ mod tests {
         }
         w.add("assets/a", b"").unwrap();
         assert!(w.add("assets/a", b"").is_err(), "the same path twice");
+    }
+
+    #[test]
+    fn an_updated_pak_is_as_one_made_anew() {
+        let made = |m: &Manifest, logic: &[u8]| {
+            let mut w = Writer::new(Cursor::new(vec![]), m, logic).unwrap();
+            w.add("assets/a.png", PNG).unwrap();
+            w.add("assets/b.json", &[b' '; 9000]).unwrap();
+            w.finish().unwrap()
+        };
+        let (new, logic) = (Manifest { version: "1.1".into(), ..manifest() }, [WASM, &[0; 100]].concat());
+        let old = made(&manifest(), WASM);
+        let update = |m: &Manifest, logic: &[u8]| {
+            let mut told = 0;
+            let out = super::update(old.clone(), m, logic, Cursor::new(vec![]), |n| {
+                told += n;
+                Ok(())
+            });
+            out.map(|o| (o.into_inner(), told))
+        };
+        let (updated, told) = update(&new, &logic).unwrap();
+        assert!(updated == made(&new, &logic).into_inner());
+        assert!((PNG.len() as u64 + 1..9000).contains(&told));
+        // other resources or another game: made again from the disc
+        assert!(update(&Manifest { data: 1, ..new.clone() }, &logic).is_err());
+        assert!(update(&Manifest { id: "other".into(), ..new.clone() }, &logic).is_err());
+        assert!(super::update(old.clone(), &new, &logic, Cursor::new(vec![]), |_| bail!("stopped")).is_err());
+        // (a pak from before `data` reads as the first)
+        assert!(!serde_json::to_string(&manifest()).unwrap().contains("data"));
     }
 }

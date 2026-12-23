@@ -37,8 +37,7 @@ game's logic and how to play it.
 | [`crates/kumite_pak/`](crates/kumite_pak/src/lib.rs) | The pak file: its manifest, logic and assets |
 | [`crates/kumite_sdk/`](crates/kumite_sdk/src/lib.rs) | What a game's logic calls: drawing, sound, input, saves, rollback |
 | [`crates/kumite_vm/`](crates/kumite_vm/src/lib.rs) | Runs a pak's logic |
-| [`crates/kumite_builders/`](crates/kumite_builders/src/lib.rs) | The list of pak builders this OpenKumite is built with, the only code that names them |
-| [`crates/kumite_convert_web/`](crates/kumite_convert_web/src/lib.rs) | Browser worker that makes paks |
+| [`crates/kumite_builders/`](crates/kumite_builders/src/lib.rs) | Loads and runs pak builders (`.builder` files), which make paks from discs; a browser runs them in `web/build_worker.js` |
 | `crates/kumite_assets/` | Models, images, sounds and draw commands |
 | `crates/kumite_render/`, `crates/kumite_view/` | GPU, scene renderer, palette and PS2 passes, frame capture; the camera and the vertices |
 | `crates/kumite_audio/` | Audio output, music, samples and offline mixing |
@@ -60,6 +59,10 @@ See [the engine's services](docs/engine.md) for what belongs where. What the pak
 **Game data** opens on first launch, and later from a game's title screen or menu. On desktop,
 `openkumite --game-data` goes straight to it. Use the arrow keys, Enter and Esc, a mouse, a touchscreen or a gamepad.
 
+A **pak builder** makes a game's pak from your disc. It is a `.builder` file, added once in **Game paks** or dropped on
+the window; its games are then in the list. OpenKumite runs it in a sandbox: it sees only the disc you
+choose, with the files beside it.
+
 1. Open **Main game** and select the game you want to play.
 2. Choose your disc image. For a multi-track disc, keep the CUE and all its BIN files together; in a browser, select
    them all at once. The game's page lists every disc it needs and what is optional.
@@ -68,7 +71,7 @@ See [the engine's services](docs/engine.md) for what belongs where. What the pak
 A `.pak` made elsewhere can be added too, or played directly: `openkumite game.pak`. Every pak stands alone: it needs no
 other pak and no disc. Paks hold data from your discs: keep them for your own use.
 
-On desktop, paks are kept in the folder `paks` of the first of these:
+On desktop, paks are kept in the folder `paks`, and builders in `builders`, of the first of these:
 
 1. `--assets DIR`
 2. the `OPENKUMITE_ASSETS` environment variable
@@ -80,7 +83,7 @@ On desktop, paks are kept in the folder `paks` of the first of these:
 ## Running natively
 
 ```sh
-sh packaging/siblings.sh                         # once: the pak builders and converters, beside this folder
+sh packaging/siblings.sh                         # once: ok_pak_common, beside this folder
 cargo run --release --bin openkumite
 cargo run --release --bin openkumite -- --help     # the full command line
 ```
@@ -143,9 +146,9 @@ On Windows, `web\build.bat [--fast]` does the same (the compressed copies come f
 and brotli too under PowerShell 7); serve with `cargo run --release -p serve -- 8770 web`.
 
 Open **Game data → Main game** in the [web player](https://play.openkumiteengine.dev), choose the game and select all
-files of its discs. The pak is made locally in a worker (`web/convert_worker.js` and `crates/kumite_convert_web`) and
-kept in the browser's private file system (OPFS). **Game data** shows the storage used and removes games. A `.pak` file
-can be dropped on the page.
+files of its discs. The pak is made locally in a worker (`web/build_worker.js`) and
+kept in the browser's private file system (OPFS). **Game data** shows the storage used and removes games. A `.pak` or
+`.builder` file can be dropped on the page.
 
 Stable releases deploy this build to [Cloudflare](https://play.openkumiteengine.dev)
 and [GitHub Pages](https://openkumite.github.io/openkumite/). Each site keeps separate browser
@@ -224,9 +227,10 @@ anything that comes from outside: the game must never crash on bad files or netw
 1. Write the game's logic against [`kumite_sdk`](crates/kumite_sdk/src/lib.rs); [`games/ledge`](games/ledge/src/lib.rs) is
    the smallest example. `sh games/build.sh` builds it into a pak.
 2. To make its pak from a player's files in the Game data screen, write a pak builder: a project that implements
-   `PakBuilder` of [ok_pak_common](https://github.com/openkumite/ok_pak_common).
-3. Add it to [`kumite_builders`](crates/kumite_builders/src/lib.rs). Nothing else in this repository names a game:
-   `sh check.sh games` fails when something does.
+   `PakBuilder` of [ok_pak_common](https://github.com/openkumite/ok_pak_common), whose `build_module.sh` makes the
+   `.builder` file.
+
+Nothing in this repository names a game: `sh check.sh games` fails when something does.
 
 ## Support the project
 

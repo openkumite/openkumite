@@ -20,9 +20,6 @@ if not exist target\tools\bin\wasm-bindgen.exe (
 )
 cargo build --profile %profile% --target wasm32-unknown-unknown -p openkumite || exit /b 1
 target\tools\bin\wasm-bindgen.exe --target web --no-typescript --out-dir web\pkg "target\wasm32-unknown-unknown\%profile%\openkumite.wasm" || exit /b 1
-rem the pak builders, which convert_worker.js runs
-cargo build --profile %profile% --target wasm32-unknown-unknown -p kumite_convert_web || exit /b 1
-target\tools\bin\wasm-bindgen.exe --target web --no-typescript --out-dir web\pkg "target\wasm32-unknown-unknown\%profile%\kumite_convert_web.wasm" || exit /b 1
 rem this build's name (index.html fetches the game by it: no browser keeps an old copy)
 set version=
 for /f %%h in ('powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 web\pkg\openkumite_bg.wasm).Hash.ToLower().Substring(0, 16)"') do set version=%%h

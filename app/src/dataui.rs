@@ -1,10 +1,10 @@
 //! The Game data screen's host natively (the desktops' datascreen.rs, Android's android.rs): the player's copies as
-//! chosen, the job making a pak of them on its thread (a [`PakBuilder`](kumite_builders::PakBuilder)'s), the space
+//! chosen, the job making a pak of them on its thread (a pak builder's, `kumite_builders`), the space
 //! check before it, its outcome; as the screen ([`crate::gamedata`]) shows them. How a copy is chosen is the
 //! platform's (a system dialog; Android's picker and copy).
 
 use crate::gamedata::{self, Abilities, Command, JobView, Outcome, Pending, Slot, Status};
-use kumite_builders::{Files, Game, Input, InputKind, Source, Sources, CANCELLED};
+use kumite_builders::{Copy, Game, Input, InputKind, MadeOf, CANCELLED};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -60,7 +60,8 @@ impl Drop for Jobs {
 impl Jobs {
     /// The paks kept in `root`.
     pub fn new(root: &Path) -> Self {
-        Self { paks: crate::paks::Paks::new(root), games: kumite_builders::games(), chosen: BTreeMap::new(), skip: BTreeMap::new(), running: None, outcome: None, pending: None, message: None }
+        let paks = crate::paks::Paks::new(root);
+        Self { games: paks.games(), paks, chosen: BTreeMap::new(), skip: BTreeMap::new(), running: None, outcome: None, pending: None, message: None }
     }
 
     pub fn busy(&self) -> bool {
@@ -69,6 +70,11 @@ impl Jobs {
 
     fn game(&self, id: &str) -> Option<&'static Game> {
         self.games.iter().copied().find(|g| g.id == id)
+    }
+
+    /// What a builder says of an input.
+    pub fn input(&self, slot: Slot) -> Option<&'static Input> {
+        self.game(slot.game)?.inputs.iter().find(|i| i.id == slot.input)
     }
 
     /// The player's copy for an input (`scratch`: the folder it was copied to). A game of one input is converted now.
@@ -99,15 +105,23 @@ impl Jobs {
             self.pending = Some(Pending { game, needed, free });
             return;
         }
-        let from: anyhow::Result<Sources> = chosen().map(|(i, c, skip)| Ok((i.id.to_string(), Source { files: Files::at(&c.path, i.kind)?, skip: skip.clone() }))).collect();
-        match from {
-            Ok(from) => self.start(game, from, expected),
-            Err(e) => self.message = Some(format!("{e:#}")),
+        let from = chosen().map(|(i, c, skip)| (i.id.to_string(), Copy { path: c.path.clone(), kind: i.kind, skip: skip.clone() })).collect();
+        self.start(game, MadeOf::Copies(from), expected);
+    }
+
+    /// Give the game's pak its builder's logic.
+    fn update(&mut self, id: &str) {
+        let (None, Some(game)) = (&self.running, self.game(id)) else { return };
+        let Some(size) = self.paks.list.iter().find(|p| p.id == id).map(|p| p.size) else { return };
+        // (the old one stays until the new one is whole)
+        match free_space(self.paks.root()).filter(|free| *free < size) {
+            Some(free) => self.message = Some(format!("The update needs {:.1} GB free, and {:.1} GB is.", size as f64 / 1e9, free as f64 / 1e9)),
+            None => self.start(game, MadeOf::Pak, size),
         }
     }
 
-    fn start(&mut self, game: &'static Game, from: Sources, expected: u64) {
-        let Some(builder) = kumite_builders::builder(game.id) else { return };
+    fn start(&mut self, game: &'static Game, from: MadeOf, expected: u64) {
+        let Some(builder) = self.paks.builder(game.id).map(Path::to_path_buf) else { return };
         let (log, cancel, written) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let (say, stop, count, out) = (log.clone(), cancel.clone(), written.clone(), self.paks.path_for(game.id));
         let thread = std::thread::Builder::new().name("game data".into()).spawn(move || {
@@ -122,7 +136,7 @@ impl Jobs {
             }
             // (left when the program ended during a job)
             let _ = std::fs::remove_dir_all(out.with_extension("work"));
-            kumite_builders::build_file(builder, game.id, &from, &out, &say, &|| stop.load(Ordering::Relaxed), &count)
+            kumite_builders::build(&builder, game.id, from, &out, Arc::new(say), Arc::new(move || stop.load(Ordering::Relaxed)), count)
         });
         self.message = None;
         self.outcome = None;
@@ -141,7 +155,8 @@ impl Jobs {
     /// A job finished: its outcome kept.
     pub fn follow(&mut self) {
         if let Some(failed) = self.paks.follow() {
-            self.message = failed.err().map(|e| format!("The pak was not added. {e:#}"));
+            self.message = failed.err().map(|e| format!("It was not added. {e:#}"));
+            self.games = self.paks.games();
         }
         let Some(r) = self.running.take_if(|r| r.thread.as_ref().is_some_and(|t| t.is_finished())) else { return };
         let log = r.log.lock().map(|l| l.clone()).unwrap_or_default();
@@ -198,6 +213,7 @@ impl Jobs {
             outcome: self.outcome.clone(),
             pending: self.pending.clone(),
             paks: self.paks.list.clone(),
+            builders: self.paks.builders(),
             adding_pak: self.paks.busy(),
             message: self.message.clone(),
             can,
@@ -210,11 +226,16 @@ impl Jobs {
     pub fn command(&mut self, c: Command) -> Option<Command> {
         match c {
             Command::RemovePak(id) if !self.busy() => self.message = self.paks.remove(&id),
-            Command::Drop(_, paths) if paths.first().is_some_and(|p| crate::paks::is_pak(p)) => self.paks.add(paths[0].clone(), None),
+            Command::RemoveBuilder(id) if !self.busy() => {
+                self.message = self.paks.remove_builder(&id);
+                self.games = self.paks.games();
+            }
+            Command::Drop(_, paths) if paths.first().is_some_and(|p| crate::paks::is_ours(p)) => self.paks.add(paths[0].clone(), None),
             Command::Drop(None, _) => self.message = Some("Drop it on the game it is for.".into()),
             Command::Skip(input, parts) => drop(self.skip.insert(input, parts)),
             Command::Forget(input) if !self.busy() => self.forget(input),
             Command::Convert(game) => self.convert(game, false),
+            Command::Update(game) => self.update(game),
             Command::Cancel => self.cancel(),
             Command::ConvertAnyway => {
                 if let Some(p) = self.pending.take() {
@@ -228,12 +249,6 @@ impl Jobs {
         }
         None
     }
-}
-
-/// What a builder says of an input.
-pub fn input(slot: Slot) -> Option<&'static Input> {
-    let game = kumite_builders::games().into_iter().find(|g| g.id == slot.game)?;
-    game.inputs.iter().find(|i| i.id == slot.input)
 }
 
 /// In a folder (dropped; Android's picker's copy, a .zip unpacked), what to choose for an input: the disc image (a
@@ -295,30 +310,49 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Every game offered on this system can be asked for and, without a true copy, fails with its reason and leaves
-    /// nothing behind.
+    /// A game made by an added builder: from the player's copy a pak that plays, or the reason and nothing left behind.
     #[test]
-    fn a_wrong_copy_is_refused_and_leaves_no_pak() {
-        let root = std::env::temp_dir().join(format!("ok_dataui_wrong_{}", std::process::id()));
+    fn an_added_builder_makes_its_games_pak() {
+        let root = std::env::temp_dir().join(format!("ok_dataui_build_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("wrong.iso");
-        std::fs::write(&file, vec![7u8; 40 * 2048]).unwrap();
-        for game in kumite_builders::games() {
+        let file = root.join("disc.iso");
+        std::fs::write(&file, vec![7u8; 4096]).unwrap();
+        for works in [false, true] {
             let mut jobs = Jobs::new(&root);
-            for i in game.inputs {
-                let path = if i.kind == InputKind::Folder { root.clone() } else { file.clone() };
-                jobs.chosen.insert(i.id, Chosen { path, scratch: None });
-            }
-            jobs.convert(game.id, true);
-            assert!(jobs.busy(), "{}: {:?}", game.id, jobs.message);
-            while jobs.busy() {
-                jobs.follow();
-                std::thread::yield_now();
-            }
+            let finish = |jobs: &mut Jobs| {
+                while jobs.busy() || jobs.paks.busy() {
+                    jobs.follow();
+                    std::thread::yield_now();
+                }
+            };
+            let added = root.join("new.builder");
+            crate::paks::tests::builder_file(&added, "1", works);
+            assert!(jobs.command(Command::Drop(None, vec![added])).is_none());
+            finish(&mut jobs);
+            assert_eq!((jobs.message.take(), jobs.status(Abilities::default()).games[0].id), (None, "demo"));
+            // (a game of one input is converted once it is chosen; the space is not asked about in a test)
+            let slot = Slot { game: "demo", input: jobs.input(Slot { game: "demo", input: "disc" }).unwrap().id };
+            jobs.choose(slot, file.clone(), None);
+            jobs.command(Command::ConvertAnyway);
+            assert!(jobs.busy(), "{:?}", jobs.message);
+            finish(&mut jobs);
             let o = jobs.outcome.clone().unwrap();
-            assert!(!o.ok && !o.cancelled && !o.message.is_empty(), "{}: {}", game.id, o.message);
-            assert!(jobs.paks.list.is_empty());
-            assert_eq!(std::fs::read_dir(root.join("paks")).unwrap().count(), 0, "{}", game.id);
+            assert_eq!((o.ok, jobs.paks.list.len()), (works, usize::from(works)), "{}", o.message);
+            assert!(works || o.message.contains("not its disc"), "{}", o.message);
+            assert_eq!(std::fs::read_dir(root.join("paks")).unwrap().count(), usize::from(works));
+            if works {
+                // a newer builder's logic goes into the pak without the disc
+                std::fs::remove_file(&file).unwrap();
+                let added = root.join("newer.builder");
+                crate::paks::tests::builder_file(&added, "2", true);
+                jobs.command(Command::Drop(None, vec![added]));
+                finish(&mut jobs);
+                assert_eq!((&*jobs.paks.list[0].version, jobs.game("demo").unwrap().version), ("1", "2"));
+                jobs.command(Command::Update("demo"));
+                finish(&mut jobs);
+                assert_eq!((jobs.outcome.as_ref().map(|o| o.ok), &*jobs.paks.list[0].version), (Some(true), "2"));
+            }
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
