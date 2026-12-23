@@ -1148,7 +1148,7 @@ impl Screen {
                         let Some(r) = b.package.and_then(|p| p.newest()) else { continue };
                         v.extend(r.games.iter().enumerate().map(|(k, name)| Row {
                             text: name.to_uppercase(),
-                            on: !busy && !status.loading && !status.store.busy,
+                            on: !busy && !status.loading,
                             act: Act::Offer(i, k),
                             right: Some((format!("GET · {}", pak_size(r.size)), WHITE)),
                         }));
@@ -1967,6 +1967,14 @@ mod tests {
         st.store.packages = vec![Package { id: "old".into(), releases: vec![release] }];
         let mut s = Screen::new();
         assert_eq!(s.rows(&st).iter().filter(|r| listed(r.act)).count(), 2);
+        // (the first game is the one chosen, also when the list came while the page was open)
+        let packages = std::mem::take(&mut st.store.packages);
+        run(&mut s, &st);
+        (st.store.packages, st.store.busy) = (packages, true);
+        run(&mut s, &st);
+        st.store.busy = false;
+        run(&mut s, &st);
+        assert_eq!(s.focus, 0);
         assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::GetBuilder("old".into(), None)]);
         run(&mut s, &st);
         assert_eq!(s.page, Page::Builder(0, false));
