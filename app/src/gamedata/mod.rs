@@ -1417,6 +1417,8 @@ impl Screen {
                         say(&painter, &mut y, &text, small, GREY);
                         if let Some((_, share)) = status.store.getting.as_ref().filter(|g| g.0 == b.id) {
                             say(&painter, &mut y, &getting(*share), small, GOLD);
+                            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 22.0 * u)), *share, t, u);
+                            y += 34.0 * u;
                         }
                     }
                 }
@@ -2103,6 +2105,7 @@ mod tests {
             .chain([
                 ("13-builders", store.clone(), Page::Builders),
                 ("14-builder", store.clone(), Page::Builder(1, false)),
+                ("14-builder-downloading", store.clone(), Page::Builder(4, false)),
                 ("15-versions", store.clone(), Page::Versions(1)),
                 ("16-hash", store.clone(), Page::Hash),
                 (
