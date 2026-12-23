@@ -32,14 +32,19 @@ fn about(path: &Path) -> Result<Manifest> {
     kumite_builders::manifest(BufReader::new(file))
 }
 
-fn builders(root: &Path) -> Vec<Builder> {
+/// The files of the builders kept here.
+pub fn builder_files(root: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(root.join("builders")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "builder")).collect();
     paths.sort();
+    paths
+}
+
+fn builders(root: &Path) -> Vec<Builder> {
     let read = |path: PathBuf| {
         let about = about(&path).map_err(|e| log::warn!("{}: {e:#}", path.display())).ok()?;
         (builder_path(root, &about.id) == path).then(|| Builder { path, about: Box::leak(Box::new(about)) })
     };
-    paths.into_iter().filter_map(read).collect()
+    builder_files(root).into_iter().filter_map(read).collect()
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -73,8 +78,11 @@ fn list(root: &Path) -> Vec<PakView> {
 /// What a builder's games saved before they were paks, by game.
 type Before = Vec<(String, Vec<Moved>)>;
 
-/// Copy a pak or a builder in, checked whole before it takes an older one's place.
-fn add(root: &Path, from: &Path) -> Result<Before> {
+/// Copy a pak or a builder in, checked whole before it takes an older one's place. (`quiet`: a game may be running)
+pub fn add(root: &Path, from: &Path, quiet: bool) -> Result<Before> {
+    // (one at a time: the package manager adds them too)
+    static ADDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ADDING.lock();
     let open = |path: &Path| std::fs::File::open(path).map(BufReader::new).with_context(|| path.display().to_string());
     let builder = if kumite_pak::builder::is(open(from)?) { Some(about(from)?) } else { None };
     let to = match &builder {
@@ -91,7 +99,7 @@ fn add(root: &Path, from: &Path) -> Result<Before> {
             // (its code is compiled for this, so one that cannot run is found now)
             Some(b) => {
                 let games: Vec<&str> = b.games.iter().map(|g| g.id).filter(|id| !crate::save::taken_over(id)).collect();
-                kumite_builders::old_saves(&part, &games, || Box::new(crate::save::Kept))?
+                kumite_builders::old_saves(&part, &games, quiet, || Box::new(crate::save::Kept))?
             }
             None => pak::open(&part)?.verify().map(|()| Vec::new())?,
         };
@@ -139,9 +147,10 @@ impl Paks {
         self.builders.iter().map(|b| crate::gamedata::builder_view(b.about, b.path.metadata().map_or(0, |m| m.len()))).collect()
     }
 
-    /// Look again: a pak was made.
+    /// Look again: a pak was made, or the package manager added a builder.
     pub fn refresh(&mut self) {
         self.list = list(&self.root);
+        self.builders = builders(&self.root);
     }
 
     pub fn busy(&self) -> bool {
@@ -155,7 +164,7 @@ impl Paks {
         }
         let root = self.root.clone();
         self.adding = Some(std::thread::spawn(move || {
-            let added = add(&root, &from);
+            let added = add(&root, &from, false);
             if let Some(s) = scratch {
                 let _ = std::fs::remove_dir_all(s);
             }

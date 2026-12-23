@@ -483,17 +483,23 @@
     paks: [], builders: [], newPak: null, addingPak: false,
     // what a new builder's games saved before they were paks: { saves: { game: [{name, data}] } } or { error }
     before: null,
+    // the clipboard's text, asked for
+    pasted: null,
     snapshot() {
       const chosen = Object.fromEntries(Object.entries(this.chosen).map(([id, c]) => [id, c.name]));
       const j = this.job;
       const job = j && { seconds: (Date.now() - j.started) / 1000, log: j.log, written: j.written, end: j.end };
       return JSON.stringify({ loading: this.loading, paks: this.paks, builders: this.builders, before: this.before, newPak: this.newPak, addingPak: this.addingPak, chosen, job,
-        picking: this.picking, picked: this.picked, free: this.free, dropped: !!this.dropped, hovering: this.hovering, message: this.message });
+        picking: this.picking, picked: this.picked, free: this.free, dropped: !!this.dropped, hovering: this.hovering, message: this.message, pasted: this.pasted });
     },
     // the page as the screen needs it (the canvas over the window, no pad, no hints), or as the game does
     active(on) { document.body.classList.toggle('data', !!on); },
     takeOpen() { const o = this.open; this.open = false; return o; },
     takePicked() { this.picked = null; },
+    async paste() {
+      this.pasted = await navigator.clipboard?.readText?.().catch(() => '') ?? '';
+    },
+    takePasted() { this.pasted = null; },
     takeJob() { this.job = null; },
     say(message) { this.message = message; },
     copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); },
@@ -503,21 +509,23 @@
       this.free = quota ? Math.max(0, quota - usage) : null;
     },
     async listPaks() {
-      const old = [...this.paks, ...this.builders];
-      const list = async (dir, kind) => {
-        const all = [];
-        for await (const [name, h] of dir.entries()) {
-          if (!name.endsWith(kind)) continue;
-          const file = await h.getFile();
-          all.push({ id: name.slice(0, -kind.length), size: file.size, url: URL.createObjectURL(file) });
-        }
-        return all;
-      };
-      const builders = await list(await builderDir(), '.builder');
-      this.paks = await list(await pakDir(), '.pak');
-      this.builders = builders;
-      for (const p of old) URL.revokeObjectURL(p.url);
+      await this.listBuilders();
+      this.paks = await this.list(await pakDir(), '.pak', this.paks);
       await this.room();
+    },
+    // (apart: a game played now reads its pak by its URL)
+    async listBuilders() { this.builders = await this.list(await builderDir(), '.builder', this.builders); },
+    // a folder's files of this kind, in the place of the `old` ones
+    async list(dir, kind, old) {
+      const all = [];
+      for await (const [name, h] of dir.entries()) {
+        if (!name.endsWith(kind)) continue;
+        const file = await h.getFile();
+        all.push({ id: name.slice(0, -kind.length), size: file.size, url: URL.createObjectURL(file) });
+      }
+      // (once the new ones are in their place)
+      setTimeout(() => { for (const p of old) URL.revokeObjectURL(p.url); });
+      return all;
     },
     async start() {
       if (storable) {
@@ -619,11 +627,60 @@
     pickPak() { this.choose(false, PAK, ([pak]) => { if (pak) this.addPak(pak[1]); }); },
     // ask a new builder's code what `games` saved before they were paks (`kept`: the page's storage): `this.before`
     askBefore(code, games, kept) {
+      this.oldSaves(code, games, kept).then((saves) => { this.before = { saves }; }, (e) => { this.before = { error: e.message }; });
+    },
+    oldSaves(code, games, kept) {
       const w = new Worker('build_worker.js');
-      const end = (before) => { w.terminate(); this.before = before; };
-      w.onmessage = ({ data: d }) => { if (d.done) end({ saves: d.saves }); else if (d.error) end({ error: d.error }); };
-      w.onerror = (e) => end({ error: e.message || 'its code does not run' });
-      w.postMessage({ code, games: JSON.parse(games), kept: JSON.parse(kept) }, [code.buffer]);
+      return new Promise((ok, no) => {
+        w.onmessage = ({ data: d }) => { if (d.done) ok(d.saves); else if (d.error) no(new Error(d.error)); };
+        w.onerror = (e) => no(new Error(e.message || 'its code does not run'));
+        w.postMessage({ code, games: JSON.parse(games), kept: JSON.parse(kept) }, [code.buffer]);
+      }).finally(() => w.terminate());
+    },
+    // ---- the pak builders' downloads (app/src/packages.rs), also while a game plays: nothing long on this thread
+    // a file of at most `max` bytes, `got` told how many came
+    async download(url, max, got) {
+      const stop = new AbortController();
+      let still = setTimeout(() => stop.abort(new Error('the connection is too slow')), 30000);
+      try {
+        const r = await fetch(url, { signal: stop.signal, credentials: 'omit' });
+        if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+        const parts = [], from = r.body.getReader();
+        let n = 0;
+        for (let p; !(p = await from.read()).done;) {
+          clearTimeout(still);
+          still = setTimeout(() => stop.abort(new Error('the connection is too slow')), 30000);
+          n += p.value.length;
+          if (n > max) { stop.abort(); throw new Error(`${url}: it is longer than it should be`); }
+          parts.push(p.value);
+          got(n);
+        }
+        return await new Blob(parts).arrayBuffer();
+      } finally { clearTimeout(still); }
+    },
+    async sha256(file) {
+      return [...new Uint8Array(await crypto.subtle.digest('SHA-256', file))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    },
+    // the builders kept, as JSON: [[id, SHA-256]]
+    async builderSums() {
+      if (!storable) return '[]';
+      const all = [];
+      for await (const [name, h] of (await builderDir()).entries()) {
+        if (name.endsWith('.builder')) all.push([name.slice(0, -8), await this.sha256(await (await h.getFile()).arrayBuffer())]);
+      }
+      return JSON.stringify(all);
+    },
+    // keep a builder's file, its code (`len` bytes at `at`, raw deflate) asked first what `games` saved before
+    async keepBuilder(id, file, at, len, games, kept) {
+      if (!storable) throw new Error('this browser can’t keep game data here');
+      const raw = new Blob([file.subarray(at, at + len)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      const saves = await this.oldSaves(new Uint8Array(await new Response(raw).arrayBuffer()), games, kept);
+      // (the old file stays until the new one is whole)
+      const out = await (await (await builderDir()).getFileHandle(`${id}.builder`, { create: true })).createWritable();
+      await out.write(file);
+      await out.close();
+      await this.listBuilders();
+      return JSON.stringify(saves);
     },
     takeBefore() { this.before = null; },
     // a pak or a builder copied in under a name of its own; the engine opens it, then keeps or refuses it

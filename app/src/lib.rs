@@ -15,6 +15,7 @@ mod files;
 mod gamedata;
 pub mod games;
 mod input;
+mod packages;
 #[cfg(not(target_arch = "wasm32"))]
 mod paks;
 #[cfg(target_os = "macos")]

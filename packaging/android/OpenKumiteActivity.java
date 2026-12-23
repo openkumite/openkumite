@@ -94,6 +94,25 @@ public class OpenKumiteActivity extends NativeActivity {
     }
 
     /** From the game: the copy's outcome seen. */
+    /** Ask for the clipboard's text; it is told once by {@link #takePasted}. */
+    public void paste() {
+        runOnUiThread(() -> {
+            android.content.ClipData c = getSystemService(android.content.ClipboardManager.class).getPrimaryClip();
+            CharSequence text = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).coerceToText(this);
+            synchronized (this) {
+                pasted = text == null ? "" : text.toString();
+            }
+        });
+    }
+
+    private String pasted;
+
+    public synchronized String takePasted() {
+        String text = pasted;
+        pasted = null;
+        return text;
+    }
+
     public void importSeen() {
         importState = 0;
     }

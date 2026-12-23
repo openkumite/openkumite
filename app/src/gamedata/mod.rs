@@ -19,6 +19,7 @@ pub mod web;
 
 use crate::controls::{Controls, PadButton};
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke};
+use kumite_builders::packages::{Package, Release};
 use kumite_builders::{Game, Input, InputKind, NOTE};
 use progress::clock;
 use std::collections::BTreeMap;
@@ -44,9 +45,26 @@ impl PakView {
     }
 }
 
+fn builder_name(id: &str) -> String {
+    format!("{} BUILDER", id.replace('_', " ").to_uppercase())
+}
+
+/// A builder kept here, one that can be downloaded, or both.
+struct Builder<'a> {
+    id: &'a str,
+    here: Option<&'a PakView>,
+    package: Option<&'a Package>,
+}
+impl<'a> Builder<'a> {
+    /// The release that is newer than the one here.
+    fn newer(&self) -> Option<&'a Release> {
+        self.package?.newer(&self.here?.version)
+    }
+}
+
 /// A builder as the screen shows it.
 pub fn builder_view(m: &kumite_builders::Manifest, size: u64) -> PakView {
-    PakView { id: m.id.clone(), name: format!("{} BUILDER", m.id.replace('_', " ").to_uppercase()), version: m.version.clone(), data: 0, size }
+    PakView { id: m.id.clone(), name: builder_name(&m.id), version: m.version.clone(), data: 0, size }
 }
 
 /// A job running.
@@ -114,6 +132,10 @@ pub struct Status {
     pub paks: Vec<PakView>,
     /// The pak builders kept here: the games come from them.
     pub builders: Vec<PakView>,
+    /// The builders that can be downloaded, and the downloads.
+    pub store: crate::packages::View,
+    /// The clipboard's text, asked for ([`Command::Paste`]).
+    pub pasted: Option<String>,
     /// A pak or a builder is being copied in.
     pub adding_pak: bool,
     /// The game Play starts, by its pak's id (its pak may be gone).
@@ -141,6 +163,18 @@ impl Status {
         self.paks.iter().find(|p| p.id == id)
     }
 
+    /// The builders by id: those here and those that can be downloaded.
+    fn all_builders(&self) -> Vec<Builder<'_>> {
+        let mut all: Vec<Builder> = self.store.packages.iter().map(|p| Builder { id: &p.id, here: self.builders.iter().find(|b| b.id == p.id), package: Some(p) }).collect();
+        all.extend(self.builders.iter().filter(|b| self.store.packages.iter().all(|p| p.id != b.id)).map(|b| Builder { id: &b.id, here: Some(b), package: None }));
+        all.sort_by_key(|b| b.id);
+        all
+    }
+
+    fn pinned(&self, id: &str) -> bool {
+        self.store.settings.pinned.contains(id)
+    }
+
     /// The main game's pak is here.
     fn playable(&self) -> bool {
         self.main.as_ref().is_some_and(|id| self.pak(id).is_some())
@@ -149,7 +183,7 @@ impl Status {
     fn launch_hint(&self) -> Option<&'static str> {
         match (self.playable(), self.paks.is_empty()) {
             (true, _) => None,
-            _ if self.paks.is_empty() && self.games.is_empty() => Some("Add a game pak or a pak builder in GAME PAKS to begin."),
+            _ if self.paks.is_empty() && self.games.is_empty() => Some("Get the builder of your game in PAK BUILDERS to begin, or add a game pak in GAME PAKS."),
             (_, true) => Some("Choose a game to add it from your own copy."),
             _ => Some("Choose the MAIN GAME to play."),
         }
@@ -193,6 +227,18 @@ pub enum Command {
     PlayPak(String),
     RemovePak(String),
     RemoveBuilder(String),
+    /// Read again which builders can be downloaded.
+    CheckBuilders,
+    /// Download a builder: its newest release, or this version.
+    GetBuilder(String, Option<String>),
+    /// Download the release with this hash.
+    GetHash(String),
+    /// The builder stays at its version, or is updated again.
+    PinBuilder(String, bool),
+    /// Update the builders unasked.
+    AutoUpdate(bool),
+    /// Tell the clipboard's text ([`Screen::paste`], [`Status::pasted`]).
+    Paste,
     /// Open the system's picker for an input (`zip`: a .zip of it, where disc images are chosen by their folder).
     Pick {
         slot: Slot,
@@ -240,8 +286,13 @@ enum Page {
     Paks,
     /// A pak of the list, and whether its removal is asked.
     Pak(usize, bool),
+    Builders,
     /// The same of a builder.
     Builder(usize, bool),
+    /// Its releases.
+    Versions(usize),
+    /// A release by its hash.
+    Hash,
     /// A game of the list.
     Game(usize),
     /// An input of it.
@@ -259,9 +310,20 @@ enum Act {
     PlayPak(usize),
     AskRemovePak(usize),
     RemovePak(usize),
+    Builders,
     Builder(usize),
     AskRemoveBuilder(usize),
     RemoveBuilder(usize),
+    GetBuilder(usize),
+    Versions(usize),
+    /// A release of a builder.
+    Version(usize, usize),
+    PinBuilder(usize),
+    AutoUpdate,
+    CheckBuilders,
+    Hash,
+    Paste,
+    GetHash,
     Game(usize),
     Input(usize, usize),
     Pick(usize, usize, bool),
@@ -344,6 +406,15 @@ fn pak_size(bytes: u64) -> String {
     }
 }
 
+/// How far a builder's download is. (once it is here its code is checked)
+fn getting(share: f32) -> String {
+    if share < 1.0 {
+        format!("DOWNLOADING {}%", (share * 100.0) as u32)
+    } else {
+        "CHECKING IT".into()
+    }
+}
+
 /// The fonts: the game's look (Big Shoulders Display, OFL: app/fonts), egui's own after them for what they lack.
 pub fn install_fonts(ctx: &egui::Context) {
     let id = egui::Id::unique("ok_gamedata_fonts");
@@ -408,6 +479,14 @@ pub struct Screen {
     /// Navigation asked since the last frame.
     nav: Vec<Nav>,
     shift: bool,
+    /// Ctrl, or the Mac's Command.
+    ctrl: bool,
+    /// The hash typed or pasted.
+    hash: String,
+    /// The games and the builders at the last frame, by id: a page keeps to its own when they change.
+    known: [Vec<String>; 2],
+    /// How many builders were here at the last frame.
+    builders: usize,
     // The launcher hands its live device assignments to the game's window.
     pub(crate) gamepads: Option<crate::gamepad::Gamepads>,
     controls: Controls,
@@ -465,6 +544,10 @@ impl Screen {
             went: false,
             nav: Vec::new(),
             shift: false,
+            ctrl: false,
+            hash: String::new(),
+            known: Default::default(),
+            builders: 0,
             gamepads: None,
             controls: Controls::default(),
             asked: None,
@@ -545,9 +628,13 @@ impl Screen {
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.shift = m.state().shift_key();
+                self.ctrl = m.state().control_key() || m.state().super_key();
                 return false;
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if self.page == Page::Hash && self.typed(&event.physical_key, event.text.as_deref().unwrap_or_default()) {
+                    return true;
+                }
                 return self.key(&event.physical_key);
             }
             WindowEvent::HoveredFile(_) => self.hovering = true,
@@ -591,6 +678,32 @@ impl Screen {
         self.device = Device::Keys;
         self.nav.push(n);
         true
+    }
+
+    /// A key on the hash's page: a digit of it, Backspace, or Ctrl+V.
+    fn typed(&mut self, key: &PhysicalKey, text: &str) -> bool {
+        match key {
+            PhysicalKey::Code(KeyCode::KeyV) if self.ctrl => self.commands.push(Command::Paste),
+            PhysicalKey::Code(KeyCode::Backspace) if !self.hash.is_empty() => drop(self.hash.pop()),
+            _ if self.ctrl || text.is_empty() || !text.chars().all(|c| c.is_ascii_hexdigit()) => return false,
+            _ => self.add_hash(text),
+        }
+        true
+    }
+
+    fn add_hash(&mut self, text: &str) {
+        let room = 64 - self.hash.len().min(64);
+        self.hash.extend(text.chars().filter(char::is_ascii_hexdigit).take(room).map(|c| c.to_ascii_lowercase()));
+    }
+
+    /// The clipboard's text, asked for: the whole hash.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.trim();
+        self.hash.clear();
+        self.add_hash(text.strip_prefix("sha256:").unwrap_or(text));
+        if self.hash.is_empty() {
+            self.toast = Some(("NO HASH ON THE CLIPBOARD".into(), Instant::now()));
+        }
     }
 
     fn hit(&self) -> Option<usize> {
@@ -681,9 +794,32 @@ impl Screen {
 
     /// The job's pages come and go by themselves; the log closes with them.
     fn follow(&mut self, status: &Status) {
+        if let Some(text) = &status.pasted {
+            self.paste(text);
+        }
+        // (a builder was added there)
+        if status.builders.len() > self.builders && self.page == Page::Paks {
+            self.go(Page::Builders, None, status);
+        }
+        self.builders = status.builders.len();
+        // the lists changed under a page (a builder was updated or came in): to where its game or builder is now
+        let known = [status.games.iter().map(|g| g.id.to_string()).collect(), status.all_builders().iter().map(|b| b.id.to_string()).collect()];
+        if known != self.known {
+            let [games, builders] = std::mem::replace(&mut self.known, known);
+            let now = |was: &[String], list: usize, i: usize| was.get(i).map_or(Some(i), |id| self.known[list].iter().position(|k| k == id));
+            self.page = match self.page {
+                Page::Game(g) => now(&games, 0, g).map_or(Page::Home, Page::Game),
+                Page::Input(g, i) => now(&games, 0, g).map_or(Page::Home, |g| Page::Input(g, i)),
+                Page::Builder(b, asked) => now(&builders, 1, b).map_or(Page::Builders, |b| Page::Builder(b, asked)),
+                Page::Versions(b) => now(&builders, 1, b).map_or(Page::Builders, Page::Versions),
+                other => other,
+            };
+        }
         // a pak dropped in, or picked: its page tells how it goes (dropped files: a small one is in before the next frame)
-        let dropped = status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak") || x.eq_ignore_ascii_case("builder")));
-        if dropped || (status.adding_pak && !self.adding_pak) {
+        let dropped = |kind: &str| status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(kind)));
+        if dropped("builder") {
+            self.go(Page::Builders, None, status);
+        } else if dropped("pak") || (status.adding_pak && !self.adding_pak && self.page != Page::Builders) {
             self.go(Page::Paks, None, status);
         }
         self.adding_pak = status.adding_pak;
@@ -757,7 +893,7 @@ impl Screen {
                     match self.page {
                         Page::Home => {}
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                        Page::Paks | Page::Pak(..) | Page::Builder(..) => self.back_pak(status),
+                        Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash => self.back_pak(status),
                         Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
                         Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                         Page::Settings(part) => self.back_setting(part, status),
@@ -787,7 +923,10 @@ impl Screen {
             Page::Pak(i, true) => self.go(Page::Pak(i, false), Some(Act::AskRemovePak(i)), status),
             Page::Pak(i, false) => self.go(Page::Paks, Some(Act::Pak(i)), status),
             Page::Builder(i, true) => self.go(Page::Builder(i, false), Some(Act::AskRemoveBuilder(i)), status),
-            Page::Builder(i, false) => self.go(Page::Paks, Some(Act::Builder(i)), status),
+            Page::Builder(i, false) => self.go(Page::Builders, Some(Act::Builder(i)), status),
+            Page::Versions(i) => self.go(Page::Builder(i, false), Some(Act::Versions(i)), status),
+            Page::Hash => self.go(Page::Builders, Some(Act::Hash), status),
+            Page::Builders => self.go(Page::Home, Some(Act::Builders), status),
             _ => self.go(Page::Home, Some(Act::Paks), status),
         }
     }
@@ -800,6 +939,7 @@ impl Screen {
 
     fn act(&mut self, a: Act, status: &Status) {
         let pak = |i: usize| status.paks.get(i).map(|p| p.id.clone());
+        let builder = |i: usize| status.all_builders().get(i).map(|b| b.id.to_string());
         match a {
             Act::Paks => self.go(Page::Paks, None, status),
             Act::Pak(i) => self.go(Page::Pak(i, false), None, status),
@@ -813,8 +953,28 @@ impl Screen {
             Act::Builder(i) => self.go(Page::Builder(i, false), None, status),
             Act::AskRemoveBuilder(i) => self.go(Page::Builder(i, true), Some(Act::Back), status),
             Act::RemoveBuilder(i) => {
-                self.commands.extend(status.builders.get(i).map(|b| Command::RemoveBuilder(b.id.clone())));
-                self.go(Page::Paks, None, status);
+                self.commands.extend(builder(i).map(Command::RemoveBuilder));
+                self.go(Page::Builders, None, status);
+            }
+            Act::Builders => {
+                self.go(Page::Builders, None, status);
+                self.commands.push(Command::CheckBuilders);
+            }
+            Act::GetBuilder(i) => self.commands.extend(builder(i).map(|id| Command::GetBuilder(id, None))),
+            Act::Versions(i) => self.go(Page::Versions(i), None, status),
+            Act::Version(i, k) => {
+                let version = status.all_builders().get(i).and_then(|b| Some(b.package?.releases.get(k)?.version.clone()));
+                self.commands.extend(builder(i).zip(version).map(|(id, v)| Command::GetBuilder(id, Some(v))));
+                self.go(Page::Builder(i, false), None, status);
+            }
+            Act::PinBuilder(i) => self.commands.extend(builder(i).map(|id| Command::PinBuilder(id.clone(), !status.pinned(&id)))),
+            Act::AutoUpdate => self.commands.push(Command::AutoUpdate(!status.store.settings.auto)),
+            Act::CheckBuilders => self.commands.push(Command::CheckBuilders),
+            Act::Hash => self.go(Page::Hash, None, status),
+            Act::Paste => self.commands.push(Command::Paste),
+            Act::GetHash => {
+                self.commands.push(Command::GetHash(std::mem::take(&mut self.hash)));
+                self.go(Page::Builders, None, status);
             }
             Act::Game(g) => self.go(Page::Game(g), None, status),
             Act::Input(g, i) => self.go(Page::Input(g, i), None, status),
@@ -835,7 +995,7 @@ impl Screen {
                 Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                 Page::Home => {}
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                Page::Paks | Page::Pak(..) | Page::Builder(..) => self.back_pak(status),
+                Page::Paks | Page::Pak(..) | Page::Builders | Page::Builder(..) | Page::Versions(_) | Page::Hash => self.back_pak(status),
                 Page::Settings(part) => self.back_setting(part, status),
             },
             Act::OpenSettings => self.commands.push(Command::Settings),
@@ -940,6 +1100,12 @@ impl Screen {
                     Row { text: title(g), on: !status.loading, act: Act::Game(k), right: Some(right) }
                 };
                 let mut v: Vec<Row> = status.games.iter().enumerate().map(of).collect();
+                let right = if status.all_builders().iter().any(|b| b.newer().is_some() && !status.pinned(b.id)) {
+                    Some(("UPDATE READY".into(), ORANGE))
+                } else {
+                    (!status.builders.is_empty()).then(|| (status.builders.len().to_string(), GREEN))
+                };
+                v.push(Row { right, ..row("PAK BUILDERS", !busy && !picking && !status.loading, Act::Builders) });
                 v.push(Row { right: (!status.paks.is_empty()).then(|| (status.paks.len().to_string(), GREEN)), ..row("GAME PAKS", !busy && !picking && !status.loading, Act::Paks) });
                 // Selection is available before converting any game.
                 v.push(row(&format!("MAIN GAME: {}", status.main_title()), !busy && !status.loading, Act::MainGame));
@@ -956,15 +1122,78 @@ impl Screen {
                 let free = !busy && !picking;
                 let of = |(i, p): (usize, &PakView)| Row { text: p.name.to_uppercase(), on: free, act: Act::Pak(i), right: Some((pak_size(p.size), GREEN)) };
                 let mut v: Vec<Row> = status.paks.iter().enumerate().map(of).collect();
-                v.extend(status.builders.iter().enumerate().map(|(i, b)| Row { text: b.name.clone(), on: free, act: Act::Builder(i), right: Some((format!("VERSION {}", b.version), GREY)) }));
                 v.push(row("ADD A PAK OR BUILDER", free, Act::PickPak));
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
+            Page::Builders => {
+                let free = !busy && !picking;
+                let of = |(i, b): (usize, &Builder)| {
+                    let right = match (&status.store.getting, b.here, b.package.and_then(|p| p.newest())) {
+                        (Some((id, share)), ..) if id == b.id => (getting(*share), GOLD),
+                        (_, Some(here), _) => match b.newer() {
+                            Some(_) if status.pinned(b.id) => (format!("KEPT AT {}", here.version), GREY),
+                            Some(r) => (format!("UPDATE {}", r.version), ORANGE),
+                            None => (format!("VERSION {}", here.version), GREEN),
+                        },
+                        (_, None, Some(r)) => (format!("GET · {}", pak_size(r.size)), WHITE),
+                        _ => ("NEEDS A NEWER OPENKUMITE".into(), GREY),
+                    };
+                    Row { text: builder_name(b.id), on: free, act: Act::Builder(i), right: Some(right) }
+                };
+                let mut v: Vec<Row> = status.all_builders().iter().enumerate().map(of).collect();
+                v.push(row(if status.store.checking { "CHECKING FOR UPDATES" } else { "CHECK FOR UPDATES" }, !status.store.busy, Act::CheckBuilders));
+                v.push(row(&format!("AUTOMATIC UPDATES    {}", if status.store.settings.auto { "ON" } else { "OFF" }), true, Act::AutoUpdate));
+                v.push(row("GET ONE BY ITS HASH", free, Act::Hash));
+                v.push(row("ADD ONE FROM A FILE", free, Act::PickPak));
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
+            Page::Hash => {
+                vec![row("PASTE", true, Act::Paste), row("DOWNLOAD", self.hash.len() >= 8 && !status.store.busy, Act::GetHash), row("BACK", true, Act::Back)]
+            }
+            Page::Versions(i) => {
+                let all = status.all_builders();
+                let Some((b, p)) = all.get(i).and_then(|b| Some((b, b.package?))) else { return vec![row("BACK", true, Act::Back)] };
+                let of = |(k, r): (usize, &Release)| {
+                    let here = b.here.is_some_and(|h| h.version == r.version);
+                    let (note, colour) = match (here, r.api == kumite_builders::API) {
+                        (true, _) => (format!("HERE · {}", &r.sha256[..8]), GREEN),
+                        (_, true) => (r.sha256[..8].to_string(), GREY),
+                        _ => ("NEEDS ANOTHER OPENKUMITE".into(), GREY),
+                    };
+                    Row { text: format!("VERSION {}", r.version), on: !status.store.busy && !here && r.api == kumite_builders::API, act: Act::Version(i, k), right: Some((note, colour)) }
+                };
+                // shortcut: the newest 12, as many as fit; older ones by their hash. A list that scrolls when one is missed.
+                let mut v: Vec<Row> = p.releases.iter().take(12).enumerate().map(of).collect();
                 v.push(row("BACK", true, Act::Back));
                 v
             }
             Page::Pak(i, true) => vec![row("REMOVE", !busy, Act::RemovePak(i)), row("KEEP IT", true, Act::Back)],
             Page::Pak(i, false) => vec![row("PLAY", !busy, Act::PlayPak(i)), row("REMOVE", !busy, Act::AskRemovePak(i)), row("BACK", true, Act::Back)],
             Page::Builder(i, true) => vec![row("REMOVE", !busy, Act::RemoveBuilder(i)), row("KEEP IT", true, Act::Back)],
-            Page::Builder(i, false) => vec![row("REMOVE", !busy, Act::AskRemoveBuilder(i)), row("BACK", true, Act::Back)],
+            Page::Builder(i, false) => {
+                let all = status.all_builders();
+                let Some(b) = all.get(i) else { return vec![row("BACK", true, Act::Back)] };
+                let free = !status.store.busy;
+                let mut v = Vec::new();
+                match (b.here, b.newer()) {
+                    (Some(_), Some(r)) => v.push(row(&format!("UPDATE TO {}", r.version), free, Act::GetBuilder(i))),
+                    (None, _) => v.push(row("DOWNLOAD", free && b.package.is_some_and(|p| p.newest().is_some()), Act::GetBuilder(i))),
+                    _ => {}
+                }
+                if b.package.is_some() {
+                    v.push(row("OTHER VERSIONS", true, Act::Versions(i)));
+                    if b.here.is_some() {
+                        v.push(row(&format!("KEEP THIS VERSION    {}", if status.pinned(b.id) { "ON" } else { "OFF" }), true, Act::PinBuilder(i)));
+                    }
+                }
+                if b.here.is_some() {
+                    v.push(row("REMOVE", !busy && free, Act::AskRemoveBuilder(i)));
+                }
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
             Page::MainGame => {
                 let of = |(k, (id, text)): (usize, (&str, String))| {
                     let (note, colour) = match (Some(id) == status.main.as_deref(), status.pak(id).is_some()) {
@@ -1077,7 +1306,9 @@ impl Screen {
                 Page::MainGame => "SELECT GAME".into(),
                 Page::Paks => "GAME PAKS".into(),
                 Page::Pak(_, true) | Page::Builder(_, true) => "REMOVE?".into(),
-                Page::Builder(i, false) => status.builders.get(i).map(|b| b.name.clone()).unwrap_or_default(),
+                Page::Builders => "PAK BUILDERS".into(),
+                Page::Hash => "GET BY HASH".into(),
+                Page::Builder(i, false) | Page::Versions(i) => status.all_builders().get(i).map(|b| builder_name(b.id)).unwrap_or_default(),
                 Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
                 Page::Game(g) => status.games.get(g).map(|g| title(g)).unwrap_or_default(),
                 Page::Input(g, i) => status.games.get(g).and_then(|g| g.inputs.get(i)).map(|i| i.name.to_uppercase()).unwrap_or_default(),
@@ -1165,7 +1396,7 @@ impl Screen {
                     }
                 }
                 Page::Paks => {
-                    let text = if status.adding_pak { "Adding it…" } else { "A game pak (.pak) is one file with a whole game in it. A pak builder (.builder) makes paks of your own discs." };
+                    let text = if status.adding_pak { "Adding it…" } else { "A game pak (.pak) is one file with a whole game in it." };
                     say(&painter, &mut y, text, small, GREY);
                 }
                 Page::Pak(i, asked) => {
@@ -1175,14 +1406,33 @@ impl Screen {
                     }
                 }
                 Page::Builder(i, asked) => {
-                    if let Some(b) = status.builders.get(i) {
-                        let text = if asked {
-                            "The builder is removed from this device. The paks it made stay, and play as before."
-                        } else {
-                            &format!("Version {}, {}. It makes game paks of your own discs.", b.version, pak_size(b.size))
+                    if let Some(b) = status.all_builders().get(i) {
+                        let games = b.package.and_then(|p| p.newest().or(p.releases.first())).map(|r| r.games.join(", "));
+                        let makes = games.map_or("It makes game paks of your own discs.".into(), |g| format!("It makes game paks of your own copies of: {g}."));
+                        let text = match b.here {
+                            _ if asked => "The builder is removed from this device. The paks it made stay, and play as before.".into(),
+                            Some(h) => format!("Version {}, {}. {makes}", h.version, pak_size(h.size)),
+                            None => makes,
                         };
-                        say(&painter, &mut y, text, small, GREY);
+                        say(&painter, &mut y, &text, small, GREY);
+                        if let Some((_, share)) = status.store.getting.as_ref().filter(|g| g.0 == b.id) {
+                            say(&painter, &mut y, &getting(*share), small, GOLD);
+                        }
                     }
+                }
+                Page::Builders => {
+                    let text = match status.store.packages.is_empty() && status.store.checking {
+                        _ if status.adding_pak => "Adding it…",
+                        true => "Looking for builders…",
+                        _ => "A pak builder makes game paks of your own discs. Get the one of your game; it is kept up to date, also while you play.",
+                    };
+                    say(&painter, &mut y, text, small, GREY);
+                }
+                Page::Versions(_) => say(&painter, &mut y, "An older version that you choose is kept, until you choose the newest again.", small, GREY),
+                Page::Hash => {
+                    say(&painter, &mut y, "The SHA-256 of one version of a builder, or its first 8 digits: type or paste it.", small, GREY);
+                    let shown = self.hash.as_bytes().chunks(8).map(String::from_utf8_lossy).collect::<Vec<_>>().join(" ");
+                    say(&painter, &mut y, if shown.is_empty() { "—" } else { &shown }, small + 2.0, WHITE);
                 }
                 Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),
                 Page::MainGame => {
@@ -1215,6 +1465,10 @@ impl Screen {
                     }
                 }
             }
+        }
+        let builders = matches!(self.page, Page::Builders | Page::Builder(..) | Page::Versions(_));
+        if let Some(e) = status.store.error.as_ref().filter(|_| builders) {
+            say(&painter, &mut y, &sentence(e), small, RED);
         }
         if let Some(m) = &status.message {
             say(&painter, &mut y, &sentence(m), small, RED);
@@ -1547,8 +1801,14 @@ mod tests {
         // a builder is removed after a question too
         st.builders = vec![PakView { name: "DEMO BUILDER".into(), ..pak("demo", "2") }];
         s.act(Act::Paks, &st);
+        assert_eq!(s.rows(&st).len(), 4);
+        // (added on the paks' page: shown among the builders)
+        run(&mut s, &st);
+        assert_eq!(s.page, Page::Builders);
+        s.act(Act::Builders, &st);
+        assert_eq!(run(&mut s, &st), [Command::CheckBuilders]);
         assert_eq!(row(&s.rows(&st), Act::Builder(0)).right.as_ref().unwrap().0, "VERSION 2");
-        assert!(go(&mut s, &st, &[Nav::Down, Nav::Down, Nav::Go, Nav::Go]).is_empty());
+        assert!(go(&mut s, &st, &[Nav::Go, Nav::Go]).is_empty());
         assert_eq!(s.page, Page::Builder(0, true));
         assert_eq!(go(&mut s, &st, &[Nav::Up, Nav::Go]), [Command::RemoveBuilder("demo".into())]);
         s.act(Act::Builder(0), &st);
@@ -1562,6 +1822,59 @@ mod tests {
         // a pak gone meanwhile plays nothing
         s.act(Act::PlayPak(9), &st);
         assert!(run(&mut s, &st).is_empty());
+    }
+
+    #[test]
+    fn a_builder_is_downloaded_updated_pinned_and_got_by_version_or_hash() {
+        let release = |v: &str, api: u32| Release { version: v.into(), api, sha256: format!("{:0>64}", v.replace('.', "")), size: 3_200_000, games: vec!["Old Fighter".into()] };
+        let package = |id: &str, releases| Package { repo: format!("x/{id}"), id: id.into(), releases };
+        let mut st = status();
+        st.builders = vec![pak("own", "7"), pak("two", "0.1.0")];
+        st.store.packages = vec![package("new", vec![release("9.0.0", 99)]), package("one", vec![release("0.1.0", 1)]), package("two", vec![release("0.2.0", 1), release("0.1.0", 1)])];
+        let mut s = Screen::new();
+        assert_eq!(row(&s.rows(&st), Act::Builders).right.as_ref().unwrap().0, "UPDATE READY");
+        s.act(Act::Builders, &st);
+        run(&mut s, &st);
+        let notes: Vec<_> = s.rows(&st).into_iter().filter_map(|r| Some(r.right?.0)).collect();
+        assert_eq!(notes, ["NEEDS A NEWER OPENKUMITE", "GET · 3.2 MB", "VERSION 7", "UPDATE 0.2.0"]);
+        // one that is not here is downloaded, one that needs another OpenKumite is not
+        s.act(Act::Builder(0), &st);
+        assert!(!row(&s.rows(&st), Act::GetBuilder(0)).on);
+        s.act(Act::Builder(1), &st);
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::GetBuilder("one".into(), None)]);
+        // its page stays its own when the list changes under it
+        st.store.packages.remove(0);
+        run(&mut s, &st);
+        assert_eq!(s.page, Page::Builder(0, false));
+        s.act(Act::Builder(2), &st);
+        assert_eq!(row(&s.rows(&st), Act::GetBuilder(2)).text, "UPDATE TO 0.2.0");
+        s.act(Act::PinBuilder(2), &st);
+        s.act(Act::Versions(2), &st);
+        assert!(row(&s.rows(&st), Act::Version(2, 0)).on && !row(&s.rows(&st), Act::Version(2, 1)).on);
+        s.act(Act::Version(2, 0), &st);
+        assert_eq!(run(&mut s, &st), [Command::PinBuilder("two".into(), true), Command::GetBuilder("two".into(), Some("0.2.0".into()))]);
+        st.store.settings.pinned.insert("two".into());
+        s.act(Act::Builders, &st);
+        assert_eq!(row(&s.rows(&st), Act::Builder(2)).right.as_ref().unwrap().0, "KEPT AT 0.1.0");
+        // by its hash: typed (a and d move elsewhere), or pasted
+        s.act(Act::Hash, &st);
+        run(&mut s, &st);
+        assert!(!row(&s.rows(&st), Act::GetHash).on);
+        for (key, text) in [(KeyCode::KeyA, "a"), (KeyCode::KeyD, "D"), (KeyCode::Digit1, "1")] {
+            assert!(s.typed(&PhysicalKey::Code(key), text));
+        }
+        assert!(!s.typed(&PhysicalKey::Code(KeyCode::KeyW), "w") && s.typed(&PhysicalKey::Code(KeyCode::Backspace), ""));
+        assert_eq!(s.hash, "ad");
+        st.pasted = Some(format!(" sha256:{}\n", "AB".repeat(32)));
+        run(&mut s, &st);
+        st.pasted = None;
+        s.act(Act::GetHash, &st);
+        assert_eq!((run(&mut s, &st), s.page), (vec![Command::GetHash("ab".repeat(32))], Page::Builders));
+        // while something is downloaded no other is asked for
+        st.store.busy = true;
+        st.store.getting = Some(("one".into(), 0.45));
+        assert_eq!(row(&s.rows(&st), Act::Builder(0)).right.as_ref().unwrap().0, "DOWNLOADING 45%");
+        assert!(!row(&s.rows(&st), Act::CheckBuilders).on);
     }
 
     /// The keys reach a game of one disc and pick it: choosing it is all there is to do (the host converts).
@@ -1773,8 +2086,32 @@ mod tests {
             ("9-converting", job, Page::Home),
             ("10-space", Status { pending: Some(Pending { game: first, needed: 2_700_000_000, free: 1_100_000_000 }), ..full.clone() }, Page::Home),
             ("11-done", Status { outcome: Some(outcome(first, Ok(()), log.clone())), ..full.clone() }, Page::Home),
-            ("12-failed", Status { outcome: Some(outcome(first, Err((false, "this is another game's disc".into())), log)), ..full }, Page::Home),
+            ("12-failed", Status { outcome: Some(outcome(first, Err((false, "this is another game's disc".into())), log)), ..full.clone() }, Page::Home),
         ];
+        // the package manager: what it says of each, from a list of its own
+        let release =
+            |v: &str, sum: &str| Release { version: v.into(), api: kumite_builders::API, sha256: sum.repeat(8), size: 3_200_000, games: vec!["Some Fighter".into(), "Some Fighter 2".into()] };
+        let package = |id: &str, releases| Package { repo: format!("x/{id}"), id: id.into(), releases };
+        let mut store = full.clone();
+        store.builders = ["alpha", "beta", "delta"].map(|id| PakView { name: builder_name(id), size: 3_200_000, ..pak(id, "0.1.0") }).into();
+        store.store.packages = ["alpha", "beta", "delta", "gamma", "omega"].map(|id| package(id, vec![release("0.2.0", "5e1f00d9"), release("0.1.0", "a3b1c2d4")])).into();
+        store.store.packages[0].releases.remove(0);
+        store.store.settings.pinned.insert("delta".into());
+        store.store.getting = Some(("omega".into(), 0.45));
+        let shots = shots
+            .into_iter()
+            .chain([
+                ("13-builders", store.clone(), Page::Builders),
+                ("14-builder", store.clone(), Page::Builder(1, false)),
+                ("15-versions", store.clone(), Page::Versions(1)),
+                ("16-hash", store.clone(), Page::Hash),
+                (
+                    "17-builders-offline",
+                    Status { store: crate::packages::View { error: Some("the list of pak builders could not be read: no connection".into()), ..Default::default() }, ..status() },
+                    Page::Builders,
+                ),
+            ])
+            .collect::<Vec<_>>();
         for (w, h, tag) in [(1280u32, 720u32, ""), (800, 360, "-phone")] {
             let mut r = kumite_render::Renderer::headless(w, h).unwrap();
             for (name, st, page) in &shots {
@@ -1782,6 +2119,7 @@ mod tests {
                 st.can.folders = !tag.is_empty();
                 let mut s = Screen::new();
                 s.page = *page;
+                s.hash = "a3b1c2d4a3b1".into();
                 let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
                 for _ in 0..2 {
                     let mut frame = egui.run(None, [w, h], |ctx| {

@@ -35,6 +35,8 @@ struct Page {
     dropped: bool,
     hovering: bool,
     message: Option<String>,
+    /// The clipboard's text, asked for.
+    pasted: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,7 +96,7 @@ fn bridge() -> Option<js_sys::Object> {
 }
 
 /// `okData[name](...args)`; what it gives back.
-fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
+pub(crate) fn call(name: &str, args: &[JsValue]) -> Option<JsValue> {
     let o = bridge()?;
     let f: js_sys::Function = js_sys::Reflect::get(&o, &name.into()).ok()?.dyn_into().ok()?;
     let a = js_sys::Array::new();
@@ -233,6 +235,9 @@ impl WebHost {
                 .collect();
             self.paks.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         }
+        if self.page.pasted.is_some() {
+            call("takePasted", &[]);
+        }
         if let Some(input) = self.page.picked.take() {
             call("takePicked", &[]);
             // a game of one input is converted now
@@ -278,6 +283,8 @@ impl WebHost {
             builders: self.builders.iter().map(|b| super::builder_view(b.0, b.2)).collect(),
             adding_pak: p.adding_pak,
             message: p.message.clone(),
+            store: crate::packages::view(),
+            pasted: p.pasted.clone(),
             can: CAN,
             ..Default::default()
         }
@@ -348,7 +355,8 @@ impl WebHost {
     /// Does the screen's command; those of the screen's host (playing, the settings) back.
     pub fn command(&mut self, c: Command) -> Option<Command> {
         call("say", &[JsValue::NULL]);
-        match c {
+        match crate::packages::command(c)? {
+            Command::Paste => drop(call("paste", &[])),
             Command::Pick { slot, .. } => {
                 if let Some(input) = self.input(slot) {
                     self.picking = Some(slot);

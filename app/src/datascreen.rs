@@ -106,6 +106,7 @@ impl ApplicationHandler for Root {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        crate::packages::tick(&self.root);
         match &mut self.now {
             Now::Game(app) => app.about_to_wait(event_loop),
             Now::Data(d) => {
@@ -356,6 +357,8 @@ impl Data {
                     Ok(path) => self.host.choose(slot, path, None),
                     Err(e) => self.host.message = Some(e),
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Command::Paste) => self.screen.paste(&egui.clipboard()),
                 Some(Command::Settings) => {
                     if let Some(w) = &self.window {
                         self.screen.open_settings(crate::gamedata::settings::display(w, r), false);

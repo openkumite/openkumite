@@ -47,6 +47,15 @@ pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
     true
 }
 
+/// What the player set for the pak builders (packages.rs), as JSON.
+const BUILDERS: &str = "openkumite_builders";
+pub(crate) fn builder_settings() -> Option<String> {
+    read(BUILDERS)
+}
+pub(crate) fn set_builder_settings(text: &str) {
+    write(BUILDERS, text);
+}
+
 const TAKEN: &str = "openkumite_taken_over_";
 /// Whether what this game saved before it was a pak is its pak's by now.
 pub(crate) fn taken_over(id: &str) -> bool {
@@ -223,7 +232,7 @@ pub fn set_read_only() {
     READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn read_only() -> bool {
+pub(crate) fn read_only() -> bool {
     READ_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 

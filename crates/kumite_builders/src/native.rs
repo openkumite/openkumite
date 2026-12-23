@@ -249,10 +249,12 @@ struct Code {
 }
 
 impl Code {
-    fn load(builder: &Path) -> Result<Self> {
+    /// `quiet`: compiled on one core, as something else needs the others.
+    fn load(builder: &Path, quiet: bool) -> Result<Self> {
         let code = kumite_pak::builder::code(BufReader::new(File::open(builder)?))?;
         let mut config = Config::new();
         config.epoch_interruption(true);
+        config.parallel_compilation(!quiet);
         let engine = Engine::new(&config).map_err(error)?;
         let module = Module::new(&engine, code).map_err(error)?;
         Ok(Self { engine, module })
@@ -342,7 +344,7 @@ pub fn build(builder: &Path, game: &str, from: MadeOf, out: &Path, log: Log, can
         host.most = UNPACKED + inputs.len() as u32;
         (host.written, host.out) = (written, Some((part.clone(), work.clone())));
         let wanted = serde_json::to_vec(&Wanted { game: game.into(), inputs })?;
-        let host = Code::load(builder)?.run(call, &wanted, host)?;
+        let host = Code::load(builder, false)?.run(call, &wanted, host)?;
         host.files.get(&PAK).context("the builder wrote no pak")?.0.sync_all()?;
         drop(host);
         let id = kumite_pak::Pak::open(BufReader::new(File::open(&part)?))?.manifest().id.clone();
@@ -356,9 +358,9 @@ pub fn build(builder: &Path, game: &str, from: MadeOf, out: &Path, log: Log, can
     made
 }
 
-/// What a player saved of the builder's games before they were paks, by game.
-pub fn old_saves(builder: &Path, games: &[&str], kept: impl Fn() -> Box<dyn Saves + Send>) -> Result<Vec<(String, Vec<Moved>)>> {
-    let code = Code::load(builder)?;
+/// What a player saved of the builder's games before they were paks, by game. (`quiet`: a game may be running)
+pub fn old_saves(builder: &Path, games: &[&str], quiet: bool, kept: impl Fn() -> Box<dyn Saves + Send>) -> Result<Vec<(String, Vec<Moved>)>> {
+    let code = Code::load(builder, quiet)?;
     let of = |game: &&str| {
         let host = Host { kept: Some(kept()), ..Host::new(Arc::new(|line| log::info!("{line}")), Arc::new(|| false)) };
         Ok((game.to_string(), code.run("kumite_old_saves", game.as_bytes(), host)?.saves))
@@ -542,7 +544,7 @@ mod tests {
                 (local.set $n (call $kept (i32.const 0) (i32.const 3)))
                 (call $reply (i32.const 8)) (call $say (i32.const 2) (i32.const 8) (local.get $n)) (i32.const 0))"#,
         );
-        let saves = old_saves(&b, &["demo"], || Box::new(Kept)).unwrap();
+        let saves = old_saves(&b, &["demo"], false, || Box::new(Kept)).unwrap();
         assert_eq!((&*saves[0].0, &*saves[0].1[0].name, &*saves[0].1[0].data), ("demo", "records", "00ff"));
     }
 }

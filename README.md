@@ -59,14 +59,16 @@ See [the engine's services](docs/engine.md) for what belongs where. What the pak
 **Game data** opens on first launch, and later from a game's title screen or menu. On desktop,
 `openkumite --game-data` goes straight to it. Use the arrow keys, Enter and Esc, a mouse, a touchscreen or a gamepad.
 
-A **pak builder** makes a game's pak from your disc. It is a `.builder` file, added once in **Game paks** or dropped on
-the window; its games are then in the list. OpenKumite runs it in a sandbox: it sees only the disc you
+A **pak builder** makes a game's pak from your disc. **Pak builders** downloads the one of your
+game, keeps it up to date in the background, and offers its other versions, by number or by SHA-256. A `.builder` file
+can be added there too, or dropped on the window. OpenKumite runs a builder in a sandbox: it sees only the disc you
 choose, with the files beside it.
 
-1. Open **Main game** and select the game you want to play.
-2. Choose your disc image. For a multi-track disc, keep the CUE and all its BIN files together; in a browser, select
+1. Get your game's builder in **Pak builders**.
+2. Open **Main game** and select the game you want to play.
+3. Choose your disc image. For a multi-track disc, keep the CUE and all its BIN files together; in a browser, select
    them all at once. The game's page lists every disc it needs and what is optional.
-3. Wait for the pak to be made, then select **Play**.
+4. Wait for the pak to be made, then select **Play**.
 
 A `.pak` made elsewhere can be added too, or played directly: `openkumite game.pak`. Every pak stands alone: it needs no
 other pak and no disc. Paks hold data from your discs: keep them for your own use.

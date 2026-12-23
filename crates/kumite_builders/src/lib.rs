@@ -5,9 +5,11 @@
 
 use anyhow::{ensure, Context, Result};
 pub use ok_pak_common::builder::{Game, Input, InputKind, Part, Saves, CANCELLED, NOTE};
-use ok_pak_common::module::API;
+pub use ok_pak_common::module::API;
 pub use ok_pak_common::module::{Copied, Manifest, Moved, Wanted};
 use std::io::{Read, Seek};
+
+pub mod packages;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

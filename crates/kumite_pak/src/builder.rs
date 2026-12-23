@@ -39,6 +39,14 @@ pub fn code<R: Read + Seek>(from: R) -> Result<Vec<u8>> {
     Ok(code)
 }
 
+/// Where its code lies in the file, compressed (raw deflate), and how long that is: a browser unpacks it aside.
+pub fn packed_code<R: Read + Seek>(from: R) -> Result<(u64, u64)> {
+    let mut zip = ZipArchive::new(from).context("not a pak builder")?;
+    let code = zip.by_name(CODE)?;
+    ensure!(code.compression() == zip::CompressionMethod::Deflated, "its {CODE} is packed in another way");
+    Ok((code.data_start().context("its code is not where it should be")?, code.compressed_size()))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // tests: a failure stops them
@@ -53,6 +61,9 @@ mod tests {
         assert_eq!((manifest(open()).unwrap(), code(open()).unwrap(), is(open())), (b"{}".to_vec(), wasm.to_vec(), true));
         assert!(crate::Pak::open(open()).is_err() && !is(Cursor::new(b"text")));
         assert!(write(Cursor::new(vec![]), b"{}", b"text").is_err());
+        let (at, len) = packed_code(open()).unwrap();
+        // (raw deflate's end is the entry's: its CRC, then the directory)
+        assert!(len > 0 && file[..at as usize].ends_with(CODE.as_bytes()) && file.len() as u64 > at + len);
         let mut bad = file.clone();
         let at = bad.windows(CODE.len()).position(|w| w == CODE.as_bytes()).unwrap() + CODE.len();
         bad[at + 4] ^= 1;
