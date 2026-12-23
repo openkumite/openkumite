@@ -1,0 +1,31 @@
+[package]
+name = "kumite_sdk"
+description = "What a game pak's logic is written with: the calls into OpenKumite"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+ecolor = { workspace = true, optional = true }
+emath = { workspace = true, optional = true }
+egui = { workspace = true, optional = true, features = ["bytemuck"] }
+glam.workspace = true
+kumite_assets = { workspace = true, optional = true }
+kumite_view.workspace = true
+postcard.workspace = true
+serde.workspace = true
+
+[features]
+# drawn as the PS1 and the PS2 do
+console = ["dep:kumite_assets"]
+# menus drawn by egui itself, inside the game, with its own letters and signs
+egui = ["dep:egui", "egui/default_fonts", "egui/monochrome_emoji_fonts"]
+# menus and gauges with egui's geometry
+ui = ["dep:ecolor", "dep:emath"]
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

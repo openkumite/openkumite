@@ -3,17 +3,19 @@ resolver = "2"
 members = [
     "app",
     "crates/kumite_assets",
-    "crates/kumite_br_packs",
-    "crates/kumite_catalog",
+    "crates/kumite_builders",
     "crates/kumite_convert_web",
     "crates/kumite_fs",
-    "crates/kumite_game",
     "crates/kumite_audio",
     "crates/kumite_net",
-    "crates/kumite_packs",
+    "crates/kumite_pak",
     "crates/kumite_render",
-    "crates/kumite_sim",
+    "crates/kumite_sdk",
+    "crates/kumite_settings",
+    "crates/kumite_view",
+    "crates/kumite_vm",
     "crates/serve",
+    "games/ledge",
 ]
 exclude = ["fuzz"]
 
@@ -25,22 +27,22 @@ version = "0.11.0"
 
 [workspace.dependencies]
 kumite_audio = { path = "crates/kumite_audio" }
-ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-libm = "=0.2.16"
-kumite_catalog = { path = "crates/kumite_catalog" }
-kumite_br_packs = { path = "crates/kumite_br_packs" }
+kumite_builders = { path = "crates/kumite_builders" }
 kumite_assets = { path = "crates/kumite_assets" }
-kumite_sim = { path = "crates/kumite_sim" }
-kumite_game = { path = "crates/kumite_game" }
+ok_pak_common = { path = "../ok_pak_common" }
 kumite_render = { path = "crates/kumite_render" }
 kumite_fs = { path = "crates/kumite_fs" }
 kumite_net = { path = "crates/kumite_net" }
-kumite_packs = { path = "crates/kumite_packs" }
-ok_vf4_converter = { git = "https://github.com/openkumite/ok_vf4_converter", rev = "8ef28f7830bd010a96452c1d5f06fc62dabc32ff" }
-ok_soulcalibur2_converter = { git = "https://github.com/openkumite/ok_soulcalibur2_converter", rev = "ab727fe883df82b34cdee41993fe4f6596ed9552", default-features = false }
-ok_tobal2_converter = { git = "https://github.com/openkumite/ok_tobal2_converter", rev = "faa143570c96b5003357228fa7af6e25c5db1c06", default-features = false }
+kumite_pak = { path = "crates/kumite_pak" }
+kumite_sdk = { path = "crates/kumite_sdk" }
+kumite_settings = { path = "crates/kumite_settings" }
+egui = { version = "0.38.1", default-features = false }
+emath = "0.38.1"
+ecolor = "0.38.1"
+kumite_view = { path = "crates/kumite_view" }
+kumite_vm = { path = "crates/kumite_vm" }
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
@@ -88,6 +90,7 @@ inherits = "dist"
 # Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling and egui on our wgpu.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
+ggrs = { path = "vendor/ggrs" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
 winit = { path = "vendor/winit" }
 

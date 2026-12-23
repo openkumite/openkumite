@@ -1,12 +1,11 @@
 //! Rollback driver. The game supplies its snapshots, checksum and a deterministic frame callback.
 //! Transport, input prediction, pacing and rollback policy belong to this module.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 use anyhow::bail;
 use anyhow::{Context, Result};
 use ggrs::{GgrsError, GgrsEvent, GgrsRequest, P2PSession, PlayerType, SessionBuilder, SessionState, SyncTestSession};
-use kumite_sim::input::Pad;
+use ok_pak_common::input::Pad;
 use std::net::SocketAddr;
-#[cfg(not(target_arch = "wasm32"))]
 use web_time::{Duration, Instant};
 
 /// The most frames waited at once when ggrs says this computer runs ahead (it reckons from what the peer reports:
@@ -25,7 +24,7 @@ impl<T> std::fmt::Debug for NetConfig<T> {
 /// Who another computer is: a UDP address (`--net-local` testing), or its seat in the room (`netlink.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NetAddr {
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(browser, allow(dead_code))]
     Udp(SocketAddr),
     Seat(u8),
 }
@@ -39,7 +38,6 @@ impl<T: 'static> ggrs::Config for NetConfig<T> {
 
 /// A bad connection for testing (native: UDP, or a room's link): each packet received waits `delay` ± `jitter`, or is
 /// lost (`loss` 0..1).
-#[cfg(not(target_arch = "wasm32"))]
 pub struct LossySocket<S> {
     inner: S,
     delay: Duration,
@@ -49,7 +47,6 @@ pub struct LossySocket<S> {
     rng: u32,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<S> LossySocket<S> {
     pub fn new(inner: S, bad: (Duration, Duration, f32), seed: u32) -> Self {
         Self { inner, delay: bad.0, jitter: bad.1, loss: bad.2, queue: Vec::new(), rng: 0x1234_5678 ^ seed }
@@ -61,7 +58,6 @@ impl<S> LossySocket<S> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<S: ggrs::NonBlockingSocket<NetAddr>> ggrs::NonBlockingSocket<NetAddr> for LossySocket<S> {
     fn send_to(&mut self, msg: &ggrs::Message, addr: &NetAddr) {
         self.inner.send_to(msg, addr);
@@ -83,7 +79,7 @@ impl<S: ggrs::NonBlockingSocket<NetAddr>> ggrs::NonBlockingSocket<NetAddr> for L
 }
 
 /// `--net-local`'s UDP socket, its peers by address.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(browser, target_os = "wasi")))]
 impl ggrs::NonBlockingSocket<NetAddr> for ggrs::UdpNonBlockingSocket {
     fn send_to(&mut self, msg: &ggrs::Message, addr: &NetAddr) {
         if let NetAddr::Udp(a) = addr {
@@ -96,13 +92,55 @@ impl ggrs::NonBlockingSocket<NetAddr> for ggrs::UdpNonBlockingSocket {
     }
 }
 
+/// The same in a game pak, whose engine has the socket: player 1's waits for player 2's, whose address is the first to
+/// come with a packet that reads.
+#[cfg(target_os = "wasi")]
+struct Paired {
+    socket: crate::transport::UdpSocket,
+    to: Option<SocketAddr>,
+}
+#[cfg(target_os = "wasi")]
+impl ggrs::NonBlockingSocket<NetAddr> for Paired {
+    fn send_to(&mut self, msg: &ggrs::Message, _: &NetAddr) {
+        if let (Some(to), Some(b)) = (self.to, crate::ggrs_packet(0, msg)) {
+            let _ = self.socket.send_to(&b, to);
+        }
+    }
+
+    fn receive_all_messages(&mut self) -> Vec<(NetAddr, ggrs::Message)> {
+        let (mut got, mut buf) = (Vec::new(), [0; 1 << 14]);
+        while let Ok((n, from)) = self.socket.recv_from(&mut buf) {
+            if let Some(msg) = crate::ggrs_message(&buf[..n], 0)
+                && *self.to.get_or_insert(from) == from
+            {
+                got.push((NetAddr::Udp(crate::transport::HOST), msg));
+            }
+        }
+        got
+    }
+}
+
 enum Session<T: 'static> {
     P2P(Box<P2PSession<NetConfig<T>>>),
     Sync(Box<SyncTestSession<NetConfig<T>>>),
 }
 
 /// What a tick asks of the fight, in order.
-pub type Requests<T> = Vec<GgrsRequest<NetConfig<T>>>;
+pub type Requests<T> = Vec<Request<T>>;
+pub type Request<T> = GgrsRequest<NetConfig<T>>;
+pub type Cell<T> = ggrs::GameStateCell<T>;
+
+/// One [`Requests`] entry for a game that keeps its own states ([`NetPlay::ask`]).
+pub enum Asked<T: 'static> {
+    /// To be saved with the state's hash.
+    Save(Cell<T>, i32),
+    Load(i32),
+    Play {
+        pads: [Pad; 2],
+        frame: i32,
+        fresh: bool,
+    },
+}
 
 pub struct NetPlay<T: 'static> {
     session: Session<T>,
@@ -141,6 +179,30 @@ impl<T: 'static> NetPlay<T> {
     pub fn frame(&self) -> i32 {
         self.frame
     }
+    /// The frame these pads are played at, and whether it is one not seen before.
+    fn play(&mut self, inputs: &[(NetInput, ggrs::InputStatus)]) -> (i32, bool) {
+        self.input_frame.clear();
+        self.input_frame.extend(inputs.iter().map(|i| i.0.pad()));
+        let frame = self.frame;
+        self.frame += 1;
+        let fresh = self.frame > self.newest;
+        self.newest = self.newest.max(self.frame);
+        (frame, fresh)
+    }
+    /// A request for a game that keeps its own states: they are known by their frames, the session holds none.
+    pub fn ask(&mut self, request: Request<T>) -> Asked<T> {
+        match request {
+            GgrsRequest::SaveGameState { cell, frame } => Asked::Save(cell, frame),
+            GgrsRequest::LoadGameState { frame, .. } => {
+                self.frame = frame;
+                Asked::Load(frame)
+            }
+            GgrsRequest::AdvanceFrame { inputs } => {
+                let (frame, fresh) = self.play(&inputs);
+                Asked::Play { pads: [0, 1].map(|i| self.input_frame.get(i).copied().unwrap_or_default()), frame, fresh }
+            }
+        }
+    }
 
     /// The session polled, no frame run: a match over here still sends its last inputs again until the others have
     /// them (ggrs resends on a poll; without it a lost last packet left another computer short of the match's end).
@@ -158,14 +220,14 @@ impl<T: 'static> NetPlay<T> {
             let d: usize = d.parse().context("--net-synctest N (frames to go back)")?;
             return Ok(Some(Self::synctest(d)?));
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(browser))]
         return Self::udp_from_args(args);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(browser)]
         Ok(None)
     }
 
     /// `--net-local PORT --net-peer HOST:PORT --net-player 0|1 [--net-delay MS --net-jitter MS --net-loss PCT]`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     fn udp_from_args(args: &[String]) -> Result<Option<Self>> {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         let (Some(port), Some(peer)) = (arg("--net-local"), arg("--net-peer")) else { return Ok(None) };
@@ -179,7 +241,7 @@ impl<T: 'static> NetPlay<T> {
     }
 
     /// `--net-delay MS --net-jitter MS --net-loss PCT`: the simulated delay, jitter and loss of the packets received.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn bad_from_args(args: &[String]) -> (Duration, Duration, f32) {
         let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         let ms = |name: &str| arg(name).and_then(|v| v.parse::<u64>().ok()).map_or(Duration::ZERO, Duration::from_millis);
@@ -217,12 +279,21 @@ impl<T: 'static> NetPlay<T> {
     }
 
     /// `bad`: the simulated delay, jitter and loss of the packets received.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn udp(port: u16, peer: SocketAddr, local: usize, bad: (Duration, Duration, f32)) -> Result<Self> {
-        let inner = ggrs::UdpNonBlockingSocket::bind_to_port(port).with_context(|| format!("UDP port {port}"))?;
+        #[cfg(not(target_os = "wasi"))]
+        let (inner, at) = (ggrs::UdpNonBlockingSocket::bind_to_port(port).with_context(|| format!("UDP port {port}"))?, peer);
+        #[cfg(target_os = "wasi")]
+        let (inner, at) = {
+            use crate::transport::{UdpSocket, HOST};
+            use kumite_sdk::net::Meet;
+            let address = peer.to_string();
+            let socket = UdpSocket::open(if local == 0 { Meet::Host { port } } else { Meet::Join { address: &address } });
+            (Paired { socket: socket.with_context(|| format!("UDP port {port}"))?, to: (local == 1).then_some(HOST) }, HOST)
+        };
         let socket = LossySocket::new(inner, bad, port as u32);
         log::info!("netplay: player {} on UDP {port}, the other at {peer}; simulated delay {:?} jitter {:?} loss {}%", local + 1, bad.0, bad.1, bad.2 * 100.0);
-        Self::p2p(socket, &[if local == 0 { None } else { Some(NetAddr::Udp(peer)) }, if local == 1 { None } else { Some(NetAddr::Udp(peer)) }])
+        Self::p2p(socket, &[0, 1].map(|k| (k != local).then_some(NetAddr::Udp(at))))
     }
 
     /// A session over a socket: each player's computer (None: this one).
@@ -407,13 +478,10 @@ pub fn apply_indexed<G, T: Clone + 'static>(
                 }
             }
             GgrsRequest::AdvanceFrame { inputs } => {
-                net.input_frame.clear();
-                net.input_frame.extend(inputs.iter().map(|i| i.0.pad()));
-                step(game, &net.input_frame, net.frame);
+                let frame;
+                (frame, fresh) = net.play(&inputs);
+                step(game, &net.input_frame, frame);
                 advanced += 1;
-                net.frame += 1;
-                fresh = net.frame > net.newest;
-                net.newest = net.newest.max(net.frame);
             }
         }
     }

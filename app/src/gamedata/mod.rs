@@ -2,54 +2,50 @@
 //! web.rs host it): where the player converts their own copies, drawn as the game's menus are (black, the title over
 //! a list, the chosen row on the menu's shaded bar) before there is any game art to draw them with.
 //!
-//! The screen knows nothing of the platform: each frame its host gives the game data's [`Status`] (what is
-//! converted, the job running and its log, a picked image waiting for the space check, the last job's outcome) and
-//! does the [`Command`]s the player gave (pick an image, convert, cancel, remove, play). Its input comes from the
+//! The screen knows nothing of the platform: each frame its host gives the game data's [`Status`] (the games that can
+//! be added, the paks here, the job running and its log, the last job's outcome) and does the [`Command`]s the player
+//! gave (pick a copy, convert, cancel, remove, play). Nor does it know a game: what there is to say of one, and which
+//! copies it is made of, comes from its pak builder ([`Game`]). Its input comes from the
 //! window's events as they are on every platform (keys, the mouse and a touchpad, touches, files dropped) and from the
 //! gamepads (`crate::gamepad`), not through egui (the browser build feeds egui no input), and egui only paints.
 //!
-//! Pages: the games (HOME), a game's own (choose its image, remove it), the removal's question, the space check, the
-//! job (its progress, time left, cancel), its outcome, the log. Back goes up; the job's pages come by themselves.
+//! Pages: the games (HOME), a game's own (choose its copy, remove it), one of its copies' when it takes several, the
+//! removal's question, the space check, the job (its progress, time left, cancel), its outcome, the log. Back goes up; the job's pages come by themselves.
 
 pub mod progress;
+pub mod settings;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub(crate) mod cross;
 use crate::controls::{Controls, PadButton};
 use egui::{pos2, vec2, Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke};
-pub use kumite_catalog::Part;
-use kumite_catalog::{Decision, Game, Inventory, PackState};
-use progress::{clock, Kind, Progress};
+use kumite_builders::{Game, Input, InputKind, NOTE};
+use progress::clock;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use web_time::Instant;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
 
-/// A part as the screen shows it.
-#[derive(Clone, Debug, Default)]
-pub struct PartView {
-    /// Bytes on the device.
+/// A game pak as the launcher shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PakView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
     pub size: u64,
-    /// What its copy did not hold (`kumite_packs::missing_note`).
-    pub note: Option<String>,
-    /// Converted by an older version (`kumite_packs::Part::outdated`): it plays, without what the new one adds.
-    pub outdated: bool,
-    /// What its pack left out (its manifest's "skipped": [`optional`]'s names).
-    pub skipped: Vec<String>,
-    /// What its next conversion leaves out, as the player chose it (None: what its pack left out).
-    pub skip: Option<Vec<String>>,
 }
 
 /// A job running.
 #[derive(Clone, Debug)]
 pub struct JobView {
-    pub kind: Kind,
+    pub game: &'static Game,
     /// Seconds since it started.
     pub seconds: f64,
     /// Its log so far.
     pub log: Vec<String>,
-    pub cancellable: bool,
+    /// Written of what its builder expects.
+    pub fraction: f32,
     /// Cancel asked: it stops at its next write.
     pub cancelling: bool,
 }
@@ -57,20 +53,26 @@ pub struct JobView {
 /// A job finished (until the player has seen it).
 #[derive(Clone, Debug)]
 pub struct Outcome {
-    pub kind: Kind,
+    pub game: &'static Game,
     pub ok: bool,
     pub cancelled: bool,
     pub message: String,
     pub log: Vec<String>,
 }
 
-/// An image picked, waiting for the player: the device may have too little space for its conversion.
+/// A job waiting for the player: the device may have too little space for it.
 #[derive(Clone, Debug)]
 pub struct Pending {
-    pub part: Part,
-    pub image: String,
+    pub game: &'static Game,
     pub needed: u64,
     pub free: u64,
+}
+
+/// An input of a game, by their ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub game: &'static str,
+    pub input: &'static str,
 }
 
 /// What the platform can do.
@@ -78,34 +80,39 @@ pub struct Pending {
 pub struct Abilities {
     /// A Quit row (the desktops; a phone's back leaves, a browser's tab closes).
     pub quit: bool,
-    /// A game's input is chosen as a folder (Android's picker; and Counter-Strike's everywhere).
+    /// A disc image is chosen as the folder it is in, or a .zip (Android's picker).
     pub folders: bool,
     /// The log can be copied.
     pub copy: bool,
     /// Files can be dropped on the window.
     pub drop: bool,
-    /// An extra row, platform's own (Android: a .zip; the browser: a converted folder).
-    pub import: Option<&'static str>,
 }
 
 /// The game data as the host knows it.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    /// Presentation details in `Part::ALL` order.
-    pub parts: [PartView; Part::ALL.len()],
-    pub inventory: Inventory,
-    /// The selected standalone game.
-    pub main: Part,
+    /// The games a pak can be made of.
+    pub games: Vec<&'static Game>,
+    /// The file or folder chosen for an input, by the input's id.
+    pub chosen: BTreeMap<String, String>,
+    /// The parts of an input to leave out, by the input's id.
+    pub skip: BTreeMap<String, Vec<String>>,
+    /// The game paks kept here.
+    pub paks: Vec<PakView>,
+    /// A pak is being copied in.
+    pub adding_pak: bool,
+    /// The game Play starts, by its pak's id (its pak may be gone).
+    pub main: Option<String>,
     /// Not known yet (the browser asks its worker).
     pub loading: bool,
     pub job: Option<JobView>,
     pub outcome: Option<Outcome>,
     pub pending: Option<Pending>,
-    /// The system's picker is open (or its files are being copied: Android), for this part.
-    pub picking: Option<Part>,
+    /// The system's picker is open (or its files are being copied: Android), for this input.
+    pub picking: Option<Slot>,
     /// The picked files being copied: bytes done, all (Android).
     pub copy: Option<(u64, u64)>,
-    /// Files dropped on the page, waiting for a part (the browser).
+    /// Files dropped on the page, waiting for a game (the browser).
     pub dropped: bool,
     /// Files dragged over the page (the browser; natively the window says so itself).
     pub hovering: bool,
@@ -115,82 +122,132 @@ pub struct Status {
 }
 
 impl Status {
-    fn present(&self, part: Part) -> bool {
-        self.inventory.get(part) != PackState::Missing
+    fn pak(&self, id: &str) -> Option<&PakView> {
+        self.paks.iter().find(|p| p.id == id)
     }
 
-    fn decision(&self, part: Part) -> Decision {
-        Game::from_part(part).map_or(Decision::Unsupported, |game| self.inventory.resolve(game))
+    /// The main game's pak is here.
+    fn playable(&self) -> bool {
+        self.main.as_ref().is_some_and(|id| self.pak(id).is_some())
     }
 
-    fn launch_hint(&self) -> Option<String> {
-        let game = self.main.name();
-        match self.decision(self.main) {
-            Decision::Install(p) if p != self.main => Some(format!("Install {} to play {game}.", p.name())),
-            Decision::Install(p) => Some(format!("Choose the {} disc to convert it.", p.name())),
-            Decision::Repair(p) => Some(format!("{} data is incomplete. Convert it again to play {game}.", p.name())),
-            Decision::InstallLayers => Some("Finish installing the Tekken 3 packs before playing.".into()),
-            Decision::Unsupported => Some(format!("{game} is unavailable on this platform.")),
-            Decision::Ready | Decision::RefreshExtras => None,
+    fn launch_hint(&self) -> Option<&'static str> {
+        match (self.playable(), self.paks.is_empty()) {
+            (true, _) => None,
+            (_, true) => Some("Choose a game to add it from your own copy."),
+            _ => Some("Choose the MAIN GAME to play."),
         }
+    }
+
+    /// Games to choose the main one of: those a pak can be made of, then the other paks.
+    fn mains(&self) -> Vec<(&str, String)> {
+        let other = self.paks.iter().filter(|p| self.games.iter().all(|g| g.id != p.id));
+        self.games.iter().map(|g| (g.id, title(g))).chain(other.map(|p| (&*p.id, p.name.to_uppercase()))).collect()
+    }
+
+    fn main_title(&self) -> String {
+        let id = self.main.as_deref().unwrap_or_default();
+        self.mains().into_iter().find(|m| m.0 == id).map_or("NOT CHOSEN".into(), |m| m.1)
+    }
+
+    fn left_out(&self, input: &Input) -> Vec<String> {
+        self.skip.get(input.id).cloned().unwrap_or_default()
+    }
+
+    /// Everything the game cannot do without is chosen.
+    fn complete(&self, game: &Game) -> bool {
+        let has = |i: &Input| self.chosen.contains_key(i.id);
+        game.inputs.iter().all(|i| has(i) || !i.required) && game.inputs.iter().any(has)
+    }
+
+    /// The input a file for this game is for: the first not chosen, what it needs before what it can do without.
+    fn next_input(&self, game: &'static Game) -> Slot {
+        let open = || game.inputs.iter().filter(|i| !self.chosen.contains_key(i.id));
+        let next = open().find(|i| i.required).or(open().next()).unwrap_or(&game.inputs[0]);
+        Slot { game: game.id, input: next.id }
     }
 }
 
 /// What the player asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    Cross,
-    PlayCross(Vec<String>),
-    /// Open the system's picker for the part's image (or folder).
-    Pick(Part),
-    /// Files dropped for the part (paths natively; the browser's are in its page).
-    Drop(Part, Vec<PathBuf>),
-    /// Convert the pending image though space looks short.
+    /// Open the system's picker for a game pak.
+    PickPak,
+    /// By their ids.
+    PlayPak(String),
+    RemovePak(String),
+    /// Open the system's picker for an input (`zip`: a .zip of it, where disc images are chosen by their folder).
+    Pick {
+        slot: Slot,
+        zip: bool,
+    },
+    /// Files dropped for an input, or on none (paths natively; the browser's are in its page).
+    Drop(Option<Slot>, Vec<PathBuf>),
+    /// The input goes without its copy, by the input's id.
+    Forget(&'static str),
+    /// What to leave out of an input: ids of its optional parts.
+    Skip(&'static str, Vec<String>),
+    /// Make the game's pak of the copies chosen.
+    Convert(&'static str),
+    /// Convert though space looks short.
     ConvertAnyway,
-    /// Forget the pending image.
+    /// Do not.
     DropPending,
-    Remove(Part),
     Cancel,
-    /// What the part's next conversion leaves out ([`optional`]'s names).
-    Skip(Part, Vec<String>),
-    /// Remove that optional part from its converted pack.
-    Strip(Part, String),
     /// The outcome seen.
     Seen,
     Play,
     Quit,
-    Import,
     /// Copy this text (the log) where the platform can.
     Copy(String),
-    /// Make this game the main one (then start it, when it can).
-    MainGame(Part),
+    /// Make this game the main one, by its pak's id.
+    MainGame(String),
+    /// Open the settings: the host knows the display ([`Screen::open_settings`]).
+    Settings,
+    /// The settings were changed and saved.
+    Changed {
+        picture: bool,
+    },
+    /// Move the on-screen pad's buttons.
+    Touch,
+    /// Back to the game.
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
-    Cross,
     Home,
     MainGame,
-    Game(Part),
-    /// The removal's question: of the part, or of its optional part (an index of [`optional`]).
-    Remove(Part, Option<usize>),
+    Paks,
+    /// A pak of the list, and whether its removal is asked.
+    Pak(usize, bool),
+    /// A game of the list.
+    Game(usize),
+    /// An input of it.
+    Input(usize, usize),
+    Settings(settings::Part),
 }
 
 /// A row's action.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
     UnlockCharacters,
-    Cross(cross::Action),
-    Part(Part),
-    Pick(Part),
-    AskRemove(Part, Option<usize>),
-    Remove(Part, Option<usize>),
-    /// Keep or leave out an optional part ([`optional`]'s index).
-    Skip(Part, usize),
+    Paks,
+    Pak(usize),
+    PickPak,
+    PlayPak(usize),
+    AskRemovePak(usize),
+    RemovePak(usize),
+    Game(usize),
+    Input(usize, usize),
+    Pick(usize, usize, bool),
+    Forget(usize, usize),
+    /// Keep or leave out an optional part of an input.
+    Skip(usize, usize, usize),
+    Convert(usize),
     Back,
     Play,
     Quit,
-    Import,
     Cancel,
     Details,
     Copy,
@@ -198,7 +255,11 @@ enum Act {
     DropPending,
     Seen,
     MainGame,
-    ChooseMain(Part),
+    ChooseMain(usize),
+    OpenSettings,
+    Settings(settings::Part),
+    Set(settings::Item),
+    Touch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,93 +286,37 @@ const GREEN: Color32 = Color32::from_rgb(127, 216, 143);
 const ORANGE: Color32 = Color32::from_rgb(255, 179, 107);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
 
-/// Development label for Game data, conversion messages and menus.
-/// Keep the browser's conversion messages in web/index.html in sync.
-pub fn release_stage(p: Part) -> Option<&'static str> {
-    match p {
-        Part::Sc2 => Some("PROTOTYPE"),
-        Part::Vf4 | Part::Tobal2 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3 => Some("ALPHA"),
-        _ => None,
-    }
+/// A game's name in the lists, with how far it is.
+fn title(g: &Game) -> String {
+    let name = g.name.to_uppercase();
+    g.stage.map_or(name.clone(), |stage| format!("{name} ({stage})"))
 }
 
-/// Optional development label after a game's name in a desktop message.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub fn stage_note(p: Part) -> String {
-    release_stage(p).map(|s| format!(" ({})", s.to_lowercase())).unwrap_or_default()
+/// What a finished job tells the player: that it worked, with what the copies did not hold (the builder's notes in the
+/// log); or (whether the player stopped it, why) it did not.
+pub fn outcome(game: &'static Game, result: Result<(), (bool, String)>, log: Vec<String>) -> Outcome {
+    let (ok, cancelled, message) = match result {
+        Ok(()) => {
+            let notes = log.iter().filter_map(|l| l.strip_prefix(NOTE)).map(|n| format!(" {n}"));
+            (true, false, format!("{} is ready to play.{}", game.name, notes.collect::<String>()))
+        }
+        Err((true, _)) => (false, true, format!("{} was not converted. Convert it again whenever you like.", game.name)),
+        Err((false, why)) => (false, false, why),
+    };
+    Outcome { game, ok, cancelled, message, log }
 }
-
-pub fn part_title(p: Part) -> String {
-    let title = p.name().to_ascii_uppercase();
-    match release_stage(p) {
-        Some(stage) => format!("{title} ({stage})"),
-        None => title,
-    }
-}
-
-fn part_about(p: Part) -> &'static str {
-    match p {
-        Part::T3 => "PlayStation, USA (SLUS-00402). Needed to play Tekken 3; optional for other games.",
-        Part::T2 => "PlayStation, USA v1.1. Its fighters join the roster, with their stages, music and endings. Optional.",
-        Part::Cs => "Half-Life with Counter-Strike. Its levels become arenas, and two more Tekken Force stages. Optional.",
-        Part::Arcade => "The arcade game (Namco System 12). Its 3D stages replace the PlayStation game's. Optional.",
-        Part::Ttt => "PlayStation 2, USA v2.00 (SLUS-20001). Required for Tekken Tag Tournament and Tekken 4.",
-        Part::T4 => "PlayStation 2, Europe (SCES-50878). Requires Tekken Tag Tournament. Its arenas are optional in Tag Tournament.",
-        Part::Vf4 if cfg!(target_arch = "wasm32") => "PlayStation 2, USA (SLUS-20616). A game of its own: convert its disc here, or import its converted pack folder.",
-        Part::Vf4 => "PlayStation 2, USA (SLUS-20616). A game of its own: needed only as the main game.",
-        Part::Br1 => "PlayStation, USA (SCUS-94199). Four fighters and eleven stages. Also requires Bloody Roar 2.",
-        Part::Br2 => "PlayStation, USA (SCUS-94424). Optional fighters and stages from Bloody Roar if installed.",
-        Part::Br3 => "PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203). Local multiplayer.",
-        Part::Sc2 => "PlayStation 2, USA (SLUS-20643). Native prototype. Choose an ISO or a 7z archive of your disc.",
-        Part::Tobal2 => "PlayStation, Japan (SLPM-86033). Tournament, VS, Quest and multiplayer. Choose the disc CUE with its BIN beside it.",
-        Part::Doa2 => "PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026).",
-    }
-}
-
-fn part_input(p: Part, folders: bool) -> &'static str {
-    match (p, folders) {
-        (Part::Cs, _) => "Choose the Half-Life folder (with cstrike/ and valve/).",
-        (Part::Arcade, true) => "Choose the folder that holds its ROM set, MAME's tekken3.zip: a folder of its own, not Download itself.",
-        (Part::Arcade, false) => "Choose its ROM set: MAME's tekken3.zip.",
-        (Part::Br1 | Part::Br2 | Part::Br3, false) => "Choose its .cue with the .bin files beside it, or a .bin, .iso, .chd, .zip or .7z file.",
-        (Part::Ttt | Part::T4 | Part::Vf4 | Part::Sc2 | Part::Tobal2 | Part::Doa2, false) => "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
-        (_, true) => "Choose the folder that holds its disc image (a folder of its own, not Download itself): .cue with its .bin files, .chd, .iso, .pbp, or a .zip or .7z of them.",
-        _ => "Choose its disc image: the .cue (its .bin files beside it), .chd, .iso, .pbp, .ccd, .mds, .ecm, or a .zip, .7z, .tar, .gz, .xz or .zst of it.",
-    }
-}
-
-/// What a part's copy did not hold (its manifest's `source.missing`: an ISO holds no movies or XA music, an image
-/// without its track 2 no CD audio), as the screen says it; None when it held everything. The game plays without them.
-pub fn missing_note(manifest: &serde_json::Value) -> Option<String> {
-    let missing: Vec<&str> = manifest["source"]["missing"].as_array()?.iter().filter_map(serde_json::Value::as_str).collect();
-    let (last, rest) = missing.split_last()?;
-    let what = if rest.is_empty() { last.to_string() } else { format!("{} and {last}", rest.join(", ")) };
-    Some(format!("Without {what}: the disc image did not hold them. Convert again from a full image (.cue with its .bin files, .chd, ...) to add them."))
-}
-
-/// What a part's conversion can leave out, the game playing without it: the converters' names (`skip`, the
-/// manifest's "skipped"), as the screen says them, and about how many bytes each is (the converters' `OPTIONAL`, which
-/// the browser's game does not link; a test checks them).
-pub fn optional(p: Part) -> &'static [(&'static str, &'static str, u64)] {
-    match p {
-        Part::T3 => &[("endings", "ENDING MOVIES", 250_000_000), ("opening", "OPENING MOVIE", 34_000_000), ("movies", "PROLOGUE MOVIE", 7_000_000), ("music", "MUSIC", 731_000_000)],
-        Part::T2 => &[("endings", "ENDING MOVIES", 267_000_000), ("music", "MUSIC", 668_000_000)],
-        Part::Ttt => &[("endings", "ENDINGS", 178_000_000), ("opening", "OPENING MOVIE", 89_000_000), ("movies", "ARCADE MOVIE", 30_000_000), ("music", "MUSIC", 209_000_000)],
-        Part::T4 => &[("music", "MUSIC", 230_000_000), ("movies", "MOVIES", 2_000_000_000)],
-        Part::Cs | Part::Arcade | Part::Vf4 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3 => &[],
-    }
-}
-
-/// What a pack left out (its manifest's "skipped").
-pub fn skipped(manifest: &serde_json::Value) -> Vec<String> {
-    manifest["skipped"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
-}
-
-/// A part converted by an older version, as the screen says it.
-pub const OUTDATED: &str = "Converted by an older OpenKumite: it plays as before, without what this version adds until it is converted again (CONVERT AGAIN).";
 
 pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// A pak may be small.
+fn pak_size(bytes: u64) -> String {
+    if bytes < 100_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        gb(bytes)
+    }
 }
 
 /// The fonts: the game's look (Big Shoulders Display, OFL: app/fonts), egui's own after them for what they lack.
@@ -338,8 +343,12 @@ fn text(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("ok-text".into()))
 }
 
+/// The screen is all overlay: the scene behind it is empty.
+pub fn camera() -> kumite_render::Camera {
+    kumite_render::Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 1.)
+}
+
 pub struct Screen {
-    cross: cross::Menu,
     page: Page,
     focus: usize,
     /// The pointer, in points, and whether it moved since the last frame (hovering moves the focus only then).
@@ -352,7 +361,7 @@ pub struct Screen {
     /// The rows' rectangles as last drawn.
     hits: Vec<Rect>,
     /// The cards a drop can land on (the games' rows), as last drawn.
-    drop_targets: Vec<(Rect, Part)>,
+    drop_targets: Vec<(Rect, Slot)>,
     /// The log page open (over the job or its outcome), and its scroll: lines up from the end.
     log: bool,
     scroll: f32,
@@ -365,6 +374,8 @@ pub struct Screen {
     /// Files dragged over the window; dropped (natively).
     hovering: bool,
     drops: Vec<PathBuf>,
+    /// A pak was being added at the last frame.
+    adding_pak: bool,
     /// The rows' actions last frame (another set: the focus on the first), and whether the player's own move
     /// (`go`) set the focus for the new set already.
     acts: Vec<Act>,
@@ -372,20 +383,24 @@ pub struct Screen {
     /// Navigation asked since the last frame.
     nav: Vec<Nav>,
     shift: bool,
-    // The launcher hands its live device assignments to the VF4 window.
+    // The launcher hands its live device assignments to the game's window.
     pub(crate) gamepads: Option<crate::gamepad::Gamepads>,
     controls: Controls,
-    /// The job's progress, kept across frames (its log read once).
-    progress: Option<(Kind, Progress, usize)>,
+    /// The input whose picker was opened from its page, and the copy it had: a new one leads back to the game.
+    asked: Option<(usize, usize, Option<String>)>,
     /// "Copied", for a moment.
     toast: Option<(String, Instant)>,
     commands: Vec<Command>,
+    shared: settings::Shared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Nav {
     Up,
     Down,
+    /// A setting's value; elsewhere as up and down.
+    Left,
+    Right,
     Go,
     Back,
     PageUp,
@@ -403,7 +418,6 @@ impl Default for Screen {
 impl Screen {
     pub fn new() -> Self {
         Self {
-            cross: Default::default(),
             page: Page::Home,
             focus: 0,
             pointer: None,
@@ -421,15 +435,17 @@ impl Screen {
             started: Instant::now(),
             hovering: false,
             drops: Vec::new(),
+            adding_pak: false,
             acts: Vec::new(),
             went: false,
             nav: Vec::new(),
             shift: false,
             gamepads: None,
             controls: Controls::default(),
-            progress: None,
+            asked: None,
             toast: None,
             commands: Vec::new(),
+            shared: Default::default(),
         }
     }
 
@@ -442,21 +458,6 @@ impl Screen {
 
     /// A window event (in the window's pixels); true when the screen took it.
     pub fn event(&mut self, event: &WindowEvent) -> bool {
-        if let WindowEvent::Focused(active) = event {
-            self.suspend_cross(!active);
-        }
-        // On Android controller identity travels with the key event. Route
-        // those keys before interpreting a d-pad as keyboard arrows.
-        #[cfg(target_os = "android")]
-        if self.page == Page::Cross
-            && let WindowEvent::KeyboardInput { device_id, event, .. } = event
-            && self.gamepads.get_or_insert_with(crate::gamepad::Gamepads::new).key(*device_id, event.physical_key, event.state == ElementState::Pressed, event.repeat)
-        {
-            return true;
-        }
-        if self.visual_cross() && self.cross.pointer_event(event, self.input_scale(), self.pointer) {
-            return true;
-        }
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = pos2(position.x as f32, position.y as f32) * self.input_scale();
@@ -522,12 +523,6 @@ impl Screen {
                 return false;
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.visual_cross() && self.cross.key_press(&event.physical_key, event.repeat) {
-                    return true;
-                }
-                if self.page == Page::Cross && self.cross.text_key(&event.physical_key, event.text.as_deref()) {
-                    return true;
-                }
                 return self.key(&event.physical_key);
             }
             WindowEvent::HoveredFile(_) => self.hovering = true,
@@ -559,7 +554,9 @@ impl Screen {
 
     /// A key pressed (or repeating); true when the screen took it.
     pub fn key(&mut self, physical: &PhysicalKey) -> bool {
-        if self.visual_cross() && self.cross.key_press(physical, false) {
+        if let PhysicalKey::Code(k) = physical
+            && self.bind(*k)
+        {
             return true;
         }
         let Some(mut n) = key_nav(physical) else { return false };
@@ -597,18 +594,12 @@ impl Screen {
         install_fonts(ctx);
         self.ppp = ctx.pixels_per_point();
         self.follow(status);
-        if self.visual_cross() && status.outcome.is_none() && status.job.is_none() && status.copy.is_none() && status.pending.is_none() && !self.log {
-            self.cross_frame(ctx, status);
-            return std::mem::take(&mut self.commands);
-        }
         self.pads();
         let rows = self.rows(status);
-        // On entry highlight the disc that will unblock Play. Preserve explicit navigation and pointer focus.
         let acts: Vec<Act> = rows.iter().map(|r| r.act).collect();
         if acts != self.acts {
             if !self.went {
-                let next = status.decision(status.main).required_part().map(Act::Part);
-                self.focus = acts.iter().position(|act| Some(*act) == next).unwrap_or(0);
+                self.focus = 0;
             }
             self.acts = acts;
         }
@@ -620,6 +611,8 @@ impl Screen {
             self.focus = self.focus.min(rows.len() - 1);
             if !rows[self.focus].on {
                 self.focus = rows.iter().position(|r| r.on).unwrap_or(0);
+                // (a tap on a row that cannot be chosen is none on another)
+                self.nav.retain(|n| !matches!(n, Nav::Go));
             }
         }
         // the pointer over a row chooses it (as it moves)
@@ -634,22 +627,26 @@ impl Screen {
             let rows = self.rows(status);
             self.navigate(n, &rows, status);
         }
-        // dropped files: for the game under the pointer, else the one chosen, else the first not converted
+        // dropped files: for the row under the pointer, else the game (or its input) of the page, else the one chosen
         if !self.drops.is_empty() || status.dropped {
             let at = self.pointer.and_then(|p| self.drop_targets.iter().find(|(r, _)| r.contains(p)).map(|t| t.1));
-            let page = match self.page {
-                Page::Game(p) | Page::Remove(p, _) => Some(p),
-                Page::MainGame => rows.get(self.focus).and_then(|r| if let Act::ChooseMain(p) = r.act { Some(p) } else { None }),
-                Page::Cross => None,
-                Page::Home => rows.get(self.focus).and_then(|r| if let Act::Part(p) = r.act { Some(p) } else { None }),
+            let game = match self.page {
+                Page::Game(g) => Some(g),
+                Page::Home => rows.get(self.focus).and_then(|r| if let Act::Game(g) = r.act { Some(g) } else { None }),
+                _ => None,
             };
-            // (a disc image's: not the arcade ROM set's part)
-            let first = [Part::T3, Part::T2, Part::Cs].into_iter().find(|p| !status.present(*p)).unwrap_or(Part::T3);
-            let part = at.or(page).unwrap_or(first);
+            let slot = match self.page {
+                Page::Input(g, i) => slot(status, g, i),
+                _ => at.or(game.and_then(|g| Some(status.next_input(status.games.get(g)?)))),
+            };
+            let paths = std::mem::take(&mut self.drops);
             if status.job.is_none() {
-                self.commands.push(Command::Drop(part, std::mem::take(&mut self.drops)));
-            } else {
-                self.drops.clear();
+                // (the game's page tells which of its copies is still to come)
+                let to = slot.and_then(|s| status.games.iter().position(|g| g.id == s.game));
+                if let Some(g) = to.filter(|_| self.page == Page::Home) {
+                    self.go(Page::Game(g), None, status);
+                }
+                self.commands.push(Command::Drop(slot, paths));
             }
         }
         let rows = self.rows(status);
@@ -659,27 +656,27 @@ impl Screen {
 
     /// The job's pages come and go by themselves; the log closes with them.
     fn follow(&mut self, status: &Status) {
-        match &status.job {
-            Some(j) => {
-                let fresh = self.progress.as_ref().is_none_or(|(k, _, _)| *k != j.kind);
-                if fresh {
-                    self.progress = Some((j.kind, Progress::new(j.kind), 0));
-                }
-                if let Some((_, p, seen)) = self.progress.as_mut() {
-                    // (a line's time: now, as near as the host tells)
-                    for line in j.log.iter().skip(*seen) {
-                        p.line(line, j.seconds);
-                    }
-                    *seen = j.log.len();
-                }
-            }
-            None => {
-                if status.outcome.is_none() {
-                    self.log = false;
-                }
-                if status.outcome.is_none() {
-                    self.progress = None;
-                }
+        // a pak dropped in, or picked: its page tells how it goes (dropped files: a small one is in before the next frame)
+        let dropped = status.job.is_none() && self.drops.first().is_some_and(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak")));
+        if dropped || (status.adding_pak && !self.adding_pak) {
+            self.go(Page::Paks, None, status);
+        }
+        self.adding_pak = status.adding_pak;
+        if status.job.is_none() && status.outcome.is_none() {
+            self.log = false;
+        }
+        // a copy chosen: back on the game's page, on what it needs next
+        if let Some((g, i, before)) = self.asked.take_if(|_| status.picking.is_none() && status.copy.is_none())
+            && self.page == Page::Input(g, i)
+            && let Some(game) = status.games.get(g)
+        {
+            let now = status.chosen.get(game.inputs[i].id);
+            if now.is_some() && now != before.as_ref() {
+                let next = if status.complete(game) { Act::Convert(g) } else { Act::Input(g, game.inputs.iter().position(|i| i.id == status.next_input(game).input).unwrap_or(0)) };
+                self.go(Page::Game(g), Some(next), status);
+            } else {
+                // (the system's dialog may answer a frame later)
+                self.asked = Some((g, i, before));
             }
         }
     }
@@ -687,28 +684,38 @@ impl Screen {
     fn pads(&mut self) {
         let Some(g) = self.gamepads.as_mut() else { return };
         for (_, b, _) in g.poll(&self.controls) {
-            self.device = Device::Pad;
-            self.nav.push(match b {
-                PadButton::Up => Nav::Up,
-                PadButton::Down => Nav::Down,
-                PadButton::Left => Nav::Up,
-                PadButton::Right => Nav::Down,
-                PadButton::South | PadButton::Start => Nav::Go,
-                PadButton::East | PadButton::Select | PadButton::Home => Nav::Back,
-                PadButton::L1 | PadButton::L2 => Nav::PageUp,
-                PadButton::R1 | PadButton::R2 => Nav::PageDown,
-                _ => continue,
-            });
+            self.button(b);
         }
+    }
+
+    /// A gamepad's button pressed.
+    pub fn button(&mut self, b: PadButton) {
+        self.device = Device::Pad;
+        self.nav.push(match b {
+            PadButton::Up => Nav::Up,
+            PadButton::Down => Nav::Down,
+            PadButton::Left => Nav::Left,
+            PadButton::Right => Nav::Right,
+            PadButton::South | PadButton::Start => Nav::Go,
+            PadButton::East | PadButton::Select | PadButton::Home => Nav::Back,
+            PadButton::L1 | PadButton::L2 => Nav::PageUp,
+            PadButton::R1 | PadButton::R2 => Nav::PageDown,
+            _ => return,
+        });
     }
 
     fn navigate(&mut self, n: Nav, rows: &[Row], status: &Status) {
         let enabled: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.on).map(|(k, _)| k).collect();
         let at = enabled.iter().position(|&k| k == self.focus);
         match n {
-            Nav::Up | Nav::Down if enabled.is_empty() => {}
-            Nav::Up => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
-            Nav::Down => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
+            Nav::Left | Nav::Right if matches!(rows.get(self.focus), Some(Row { act: Act::Set(_), .. })) => {
+                if let Some(Row { act: Act::Set(item), .. }) = rows.get(self.focus) {
+                    self.set(*item, n == Nav::Right);
+                }
+            }
+            Nav::Up | Nav::Down | Nav::Left | Nav::Right if enabled.is_empty() => {}
+            Nav::Up | Nav::Left => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
+            Nav::Down | Nav::Right => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
             Nav::Go => {
                 if let Some(r) = rows.get(self.focus).filter(|r| r.on) {
                     self.act(r.act, status);
@@ -724,10 +731,11 @@ impl Screen {
                 } else if status.job.is_none() && status.copy.is_none() {
                     match self.page {
                         Page::Home => {}
-                        Page::Cross => self.back_cross(status),
                         Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
-                        Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
-                        Page::Remove(p, _) => self.go(Page::Game(p), None, status),
+                        Page::Paks | Page::Pak(..) => self.back_pak(status),
+                        Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
+                        Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
+                        Page::Settings(part) => self.back_setting(part, status),
                     }
                 }
             }
@@ -748,30 +756,61 @@ impl Screen {
         }
     }
 
+    /// One page up from the paks'.
+    fn back_pak(&mut self, status: &Status) {
+        match self.page {
+            Page::Pak(i, true) => self.go(Page::Pak(i, false), Some(Act::AskRemovePak(i)), status),
+            Page::Pak(i, false) => self.go(Page::Paks, Some(Act::Pak(i)), status),
+            _ => self.go(Page::Home, Some(Act::Paks), status),
+        }
+    }
+
+    fn back_setting(&mut self, part: settings::Part, status: &Status) {
+        if let Some((page, on)) = self.settings_up(part) {
+            self.go(page, Some(on), status);
+        }
+    }
+
     fn act(&mut self, a: Act, status: &Status) {
+        let pak = |i: usize| status.paks.get(i).map(|p| p.id.clone());
         match a {
-            Act::Part(p) => self.go(Page::Game(p), None, status),
-            Act::Pick(p) => self.commands.push(Command::Pick(p)),
-            Act::AskRemove(p, k) => self.go(Page::Remove(p, k), Some(Act::Back), status),
-            Act::Remove(p, k) => {
-                self.commands.push(match k.and_then(|k| optional(p).get(k)) {
-                    Some(o) => Command::Strip(p, o.0.into()),
-                    None => Command::Remove(p),
-                });
-                self.go(Page::Game(p), None, status);
+            Act::Paks => self.go(Page::Paks, None, status),
+            Act::Pak(i) => self.go(Page::Pak(i, false), None, status),
+            Act::PickPak => self.commands.push(Command::PickPak),
+            Act::PlayPak(i) => self.commands.extend(pak(i).map(Command::PlayPak)),
+            Act::AskRemovePak(i) => self.go(Page::Pak(i, true), Some(Act::Back), status),
+            Act::RemovePak(i) => {
+                self.commands.extend(pak(i).map(Command::RemovePak));
+                self.go(Page::Paks, None, status);
             }
+            Act::Game(g) => self.go(Page::Game(g), None, status),
+            Act::Input(g, i) => self.go(Page::Input(g, i), None, status),
+            Act::Pick(g, i, zip) => {
+                if let Some(slot) = slot(status, g, i) {
+                    self.asked = Some((g, i, status.chosen.get(slot.input).cloned()));
+                    self.commands.push(Command::Pick { slot, zip });
+                }
+            }
+            Act::Forget(g, i) => {
+                self.commands.extend(slot(status, g, i).map(|s| Command::Forget(s.input)));
+                self.go(Page::Game(g), Some(Act::Input(g, i)), status);
+            }
+            Act::Convert(g) => self.commands.extend(status.games.get(g).map(|g| Command::Convert(g.id))),
             Act::Back => match self.page {
-                Page::Remove(p, _) => self.go(Page::Game(p), None, status),
-                Page::Game(p) => self.go(Page::Home, Some(Act::Part(p)), status),
+                Page::Game(g) => self.go(Page::Home, Some(Act::Game(g)), status),
+                Page::Input(g, i) => self.go(Page::Game(g), Some(Act::Input(g, i)), status),
                 Page::Home => {}
-                Page::Cross => self.back_cross(status),
                 Page::MainGame => self.go(Page::Home, Some(Act::MainGame), status),
+                Page::Paks | Page::Pak(..) => self.back_pak(status),
+                Page::Settings(part) => self.back_setting(part, status),
             },
-            Act::Cross(action) => self.select_cross(action, status),
+            Act::OpenSettings => self.commands.push(Command::Settings),
+            Act::Settings(part) => self.go(Page::Settings(part), None, status),
+            Act::Set(item) => self.set(item, true),
+            Act::Touch => self.commands.push(Command::Touch),
             Act::UnlockCharacters => crate::save::toggle_characters(),
             Act::Play => self.commands.push(Command::Play),
             Act::Quit => self.commands.push(Command::Quit),
-            Act::Import => self.commands.push(Command::Import),
             Act::Cancel => self.commands.push(Command::Cancel),
             Act::Details => {
                 self.log = !self.log;
@@ -785,37 +824,38 @@ impl Screen {
             }
             Act::ConvertAnyway => self.commands.push(Command::ConvertAnyway),
             Act::DropPending => self.commands.push(Command::DropPending),
-            Act::Skip(p, k) => {
-                let pv = &status.parts[part_index(p)];
-                let Some(&(name, ..)) = optional(p).get(k) else { return };
-                let mut skip = pv.skip.clone().unwrap_or_else(|| pv.skipped.clone());
-                let leaving = !skip.iter().any(|s| s == name);
-                // (what a converted pack holds is removed now, after the question)
-                if leaving && status.present(p) && !pv.skipped.iter().any(|s| s == name) {
-                    return self.go(Page::Remove(p, Some(k)), Some(Act::Back), status);
-                }
-                if leaving {
-                    skip.push(name.into());
+            Act::Skip(g, i, k) => {
+                let Some((input, part)) = status.games.get(g).and_then(|g| g.inputs.get(i)).and_then(|i| Some((i, i.optional.get(k)?))) else { return };
+                let mut skip = status.left_out(input);
+                if skip.iter().any(|s| s == part.id) {
+                    skip.retain(|s| s != part.id);
                 } else {
-                    skip.retain(|s| s != name);
+                    skip.push(part.id.into());
                 }
-                self.commands.push(Command::Skip(p, skip));
+                self.commands.push(Command::Skip(input.id, skip));
             }
-            Act::MainGame => self.go(Page::MainGame, Some(Act::ChooseMain(status.main)), status),
-            Act::ChooseMain(p) => {
-                self.commands.push(Command::MainGame(p));
-                if let Some(part) = status.decision(p).required_part() {
-                    self.go(Page::Game(part), None, status);
+            Act::MainGame => {
+                let now = status.mains().iter().position(|m| Some(m.0) == status.main.as_deref());
+                self.go(Page::MainGame, now.map(Act::ChooseMain), status);
+            }
+            Act::ChooseMain(k) => {
+                let Some(id) = status.mains().get(k).map(|m| m.0.to_string()) else { return };
+                let here = status.pak(&id).is_some();
+                self.commands.push(Command::MainGame(id));
+                // (a game that is not here yet: its page adds it)
+                if !here && k < status.games.len() {
+                    self.go(Page::Game(k), None, status);
                 } else {
-                    self.go(Page::Home, Some(Act::MainGame), status);
+                    self.go(Page::Home, Some(Act::Play), status);
                 }
             }
             Act::Seen => {
                 self.log = false;
                 self.commands.push(Command::Seen);
                 // (back where the player was: the game converted, or the one that failed)
-                if let Some(Kind::Convert(p)) = status.outcome.as_ref().map(|o| o.kind) {
-                    self.page = Page::Game(p);
+                let game = status.outcome.as_ref().and_then(|o| status.games.iter().position(|g| g.id == o.game.id));
+                if let Some(g) = game {
+                    self.page = Page::Game(g);
                     self.focus = 0;
                 }
             }
@@ -835,7 +875,7 @@ impl Screen {
             return v;
         }
         if let Some(j) = &status.job {
-            return vec![row("DETAILS", true, Act::Details), row(if j.cancelling { "CANCELLING" } else { "CANCEL" }, j.cancellable && !j.cancelling, Act::Cancel)];
+            return vec![row("DETAILS", true, Act::Details), row(if j.cancelling { "CANCELLING" } else { "CANCEL" }, !j.cancelling, Act::Cancel)];
         }
         if status.copy.is_some() {
             return Vec::new();
@@ -845,20 +885,9 @@ impl Screen {
         }
         if let Some(o) = &status.outcome {
             let mut v = Vec::new();
-            // A player may convert a standalone game from its pack row without
-            // changing Main game first. Launch the game named on this screen.
-            let game = match o.kind {
-                Kind::Convert(p @ (Part::Br3 | Part::Sc2 | Part::Tobal2 | Part::Doa2)) if p != status.main => Some(p),
-                _ => None,
-            };
-            if o.ok {
-                if let Some(p) = game {
-                    if status.decision(p).playable() {
-                        v.push(row(&format!("PLAY {}", part_title(p)), true, Act::ChooseMain(p)));
-                    }
-                } else if status.decision(status.main).playable() {
-                    v.push(row("PLAY", true, Act::Play));
-                }
+            // (the game named on this screen, whichever is the main one)
+            if let Some(k) = status.paks.iter().position(|p| o.ok && p.id == o.game.id) {
+                v.push(row("PLAY", true, Act::PlayPak(k)));
             }
             v.push(row("OK", true, Act::Seen));
             v.push(row("DETAILS", true, Act::Details));
@@ -867,95 +896,110 @@ impl Screen {
         let picking = status.picking.is_some();
         match self.page {
             Page::Home => {
-                let mut v: Vec<Row> = Part::ALL
-                    .into_iter()
-                    .map(|p| {
-                        let pv = &status.parts[part_index(p)];
-                        let right = if status.inventory.get(p) == PackState::Incomplete {
-                            ("INCOMPLETE".into(), ORANGE)
-                        } else if status.present(p) {
-                            match (pv.outdated, pv.note.is_some()) {
-                                (true, _) => (format!("{} · OUT OF DATE", gb(pv.size)), ORANGE),
-                                (_, true) => (format!("{} · PARTLY", gb(pv.size)), ORANGE),
-                                _ => (gb(pv.size), GREEN),
-                            }
-                        } else if Game::from_part(status.main).is_some_and(|game| game.required().any(|part| part == p)) {
-                            ("NEEDED".into(), ORANGE)
-                        } else {
-                            ("OPTIONAL".into(), GREY)
-                        };
-                        Row { text: part_title(p), on: !status.loading, act: Act::Part(p), right: Some(right) }
-                    })
-                    .collect();
+                let of = |(k, g): (usize, &&'static Game)| {
+                    let right = match status.pak(g.id) {
+                        Some(p) if p.version != g.version => (format!("{} · OUT OF DATE", pak_size(p.size)), ORANGE),
+                        Some(p) => (pak_size(p.size), GREEN),
+                        None => ("NOT ADDED".into(), GREY),
+                    };
+                    Row { text: title(g), on: !status.loading, act: Act::Game(k), right: Some(right) }
+                };
+                let mut v: Vec<Row> = status.games.iter().enumerate().map(of).collect();
+                v.push(Row { right: (!status.paks.is_empty()).then(|| (status.paks.len().to_string(), GREEN)), ..row("GAME PAKS", !busy && !picking && !status.loading, Act::Paks) });
                 // Selection is available before converting any game.
-                v.push(row(&format!("MAIN GAME: {}", part_title(status.main)), !busy && !status.loading, Act::MainGame));
-                if let Some(label) = status.can.import {
-                    v.push(row(label, !busy && !picking && !status.loading, Act::Import));
-                }
+                v.push(row(&format!("MAIN GAME: {}", status.main_title()), !busy && !status.loading, Act::MainGame));
                 let unlock = if crate::save::unlock_all_characters() { "ON" } else { "OFF" };
                 v.push(row(&format!("UNLOCK ALL CHARACTERS    {unlock}"), !busy && !picking && !status.loading, Act::UnlockCharacters));
-                v.push(row("CROSS-FIGHT", !busy && !picking && !status.loading, Act::Cross(cross::Action::Open)));
-                v.push(row("PLAY", status.decision(status.main).playable() && !busy && !status.loading, Act::Play));
+                v.push(row("SETTINGS", !busy && !picking, Act::OpenSettings));
+                v.push(row("PLAY", status.playable() && !busy && !status.loading, Act::Play));
                 if status.can.quit {
                     v.push(row("QUIT", !busy, Act::Quit));
                 }
                 v
             }
-            Page::Cross => self.cross.rows(),
+            Page::Paks => {
+                let free = !busy && !picking;
+                let of = |(i, p): (usize, &PakView)| Row { text: p.name.to_uppercase(), on: free, act: Act::Pak(i), right: Some((pak_size(p.size), GREEN)) };
+                let mut v: Vec<Row> = status.paks.iter().enumerate().map(of).collect();
+                v.push(row("ADD A GAME PAK", free, Act::PickPak));
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
+            Page::Pak(i, true) => vec![row("REMOVE", !busy, Act::RemovePak(i)), row("KEEP IT", true, Act::Back)],
+            Page::Pak(i, false) => vec![row("PLAY", !busy, Act::PlayPak(i)), row("REMOVE", !busy, Act::AskRemovePak(i)), row("BACK", true, Act::Back)],
             Page::MainGame => {
-                let mut rows: Vec<_> = Game::ALL
-                    .into_iter()
-                    .map(Game::part)
-                    .map(|p| Row {
-                        text: part_title(p),
-                        on: !busy && !status.loading,
-                        act: Act::ChooseMain(p),
-                        right: Some((
-                            if p == status.main {
-                                "SELECTED"
-                            } else if status.inventory.get(p) == PackState::Incomplete {
-                                "INCOMPLETE"
-                            } else if status.present(p) {
-                                "CONVERTED"
-                            } else {
-                                "NOT CONVERTED"
-                            }
-                            .into(),
-                            if p == status.main { GOLD } else { GREY },
-                        )),
-                    })
-                    .collect();
+                let of = |(k, (id, text)): (usize, (&str, String))| {
+                    let (note, colour) = match (Some(id) == status.main.as_deref(), status.pak(id).is_some()) {
+                        (true, _) => ("SELECTED", GOLD),
+                        (_, true) => ("READY", GREY),
+                        _ => ("NOT ADDED", GREY),
+                    };
+                    Row { text, on: !busy && !status.loading, act: Act::ChooseMain(k), right: Some((note.into(), colour)) }
+                };
+                let mut rows: Vec<_> = status.mains().into_iter().enumerate().map(of).collect();
                 rows.push(row("BACK", !busy, Act::Back));
                 rows
             }
-            Page::Game(p) => {
-                let pv = &status.parts[part_index(p)];
-                let choose = match (p, status.can.folders, status.present(p)) {
-                    (_, _, true) => "CONVERT AGAIN",
-                    (Part::Cs, _, _) | (_, true, _) => "CHOOSE FOLDER",
-                    (Part::Arcade, _, _) => "CHOOSE ROM SET",
-                    _ => "CHOOSE DISC IMAGE",
-                };
-                let mut v = vec![row(choose, !busy && !picking, Act::Pick(p))];
-                let skip = pv.skip.clone().unwrap_or_else(|| pv.skipped.clone());
-                for (k, &(name, label, size)) in optional(p).iter().enumerate() {
-                    let has = |l: &[String]| l.iter().any(|s| s == name);
-                    let right = match (has(&skip), status.present(p) && has(&pv.skipped)) {
-                        (true, true) => ("LEFT OUT".to_string(), GREY),
-                        (true, false) => (format!("SKIP · SAVES {} MB", size / 1_000_000), GREY),
-                        (false, true) => ("ADD BACK: CONVERT AGAIN".into(), ORANGE),
-                        (false, false) => (format!("KEEP · {} MB", size / 1_000_000), GREEN),
-                    };
-                    v.push(Row { text: label.into(), on: !busy && !picking, act: Act::Skip(p, k), right: Some(right) });
+            Page::Game(g) => {
+                let Some(game) = status.games.get(g) else { return vec![row("BACK", true, Act::Back)] };
+                let free = !busy && !picking;
+                let here = status.paks.iter().position(|p| p.id == game.id);
+                let mut v: Vec<Row> = here.map(|k| row("PLAY", free, Act::PlayPak(k))).into_iter().collect();
+                if game.inputs.len() == 1 {
+                    v.extend(self.input_rows(status, g, 0, free));
+                } else {
+                    for (i, input) in game.inputs.iter().enumerate() {
+                        let right = match status.chosen.get(input.id) {
+                            Some(file) => (short(file), GREEN),
+                            None if input.required => ("NEEDED".into(), ORANGE),
+                            None => ("OPTIONAL".into(), GREY),
+                        };
+                        v.push(Row { text: input.name.to_uppercase(), on: free, act: Act::Input(g, i), right: Some(right) });
+                    }
+                    v.push(row(if here.is_some() { "CONVERT AGAIN" } else { "CONVERT" }, free && status.complete(game), Act::Convert(g)));
                 }
-                if status.present(p) {
-                    v.push(row("REMOVE", !busy && !picking, Act::AskRemove(p, None)));
+                if let Some(k) = here {
+                    v.push(row("REMOVE", free, Act::AskRemovePak(k)));
                 }
                 v.push(row("BACK", true, Act::Back));
                 v
             }
-            Page::Remove(p, k) => vec![row("REMOVE", !busy, Act::Remove(p, k)), row("KEEP IT", true, Act::Back)],
+            Page::Input(g, i) => {
+                let mut v = self.input_rows(status, g, i, !busy && !picking);
+                v.push(row("BACK", true, Act::Back));
+                v
+            }
+            Page::Settings(part) => self.shared.rows(part),
         }
+    }
+
+    /// How a copy is chosen, and what of it is kept.
+    fn input_rows(&self, status: &Status, g: usize, i: usize, on: bool) -> Vec<Row> {
+        let Some((game, input)) = status.games.get(g).and_then(|g| Some((g, g.inputs.get(i)?))) else { return Vec::new() };
+        let row = |text: &str, act| Row { text: text.into(), on, act, right: None };
+        let alone = game.inputs.len() == 1;
+        let mut v = vec![row(
+            match (input.kind, status.can.folders, input.types.is_empty()) {
+                _ if alone && status.pak(game.id).is_some() => "CONVERT AGAIN",
+                (InputKind::Folder, ..) | (_, true, _) => "CHOOSE FOLDER",
+                (_, _, true) => "CHOOSE DISC IMAGE",
+                _ => "CHOOSE FILE",
+            },
+            Act::Pick(g, i, false),
+        )];
+        if status.can.folders {
+            v.push(row("CHOOSE A .ZIP", Act::Pick(g, i, true)));
+        }
+        if !alone && status.chosen.contains_key(input.id) {
+            v.push(row("DO NOT USE IT", Act::Forget(g, i)));
+        }
+        let skip = status.left_out(input);
+        for (k, part) in input.optional.iter().enumerate() {
+            let mb = part.bytes / 1_000_000;
+            let right = if skip.iter().any(|s| s == part.id) { (format!("SKIP · SAVES {mb} MB"), GREY) } else { (format!("KEEP · {mb} MB"), GREEN) };
+            v.push(Row { text: part.name.to_uppercase(), on, act: Act::Skip(g, i, k), right: Some(right) });
+        }
+        v
     }
 
     fn draw(&mut self, ctx: &egui::Context, status: &Status, rows: &[Row]) {
@@ -989,10 +1033,13 @@ impl Screen {
         } else {
             match self.page {
                 Page::Home => "GAME DATA".into(),
-                Page::Cross => "CROSS-FIGHT".into(),
                 Page::MainGame => "SELECT GAME".into(),
-                Page::Game(p) => part_title(p),
-                Page::Remove(..) => "REMOVE?".into(),
+                Page::Paks => "GAME PAKS".into(),
+                Page::Pak(_, true) => "REMOVE?".into(),
+                Page::Pak(i, false) => status.paks.get(i).map(|p| p.name.to_uppercase()).unwrap_or_default(),
+                Page::Game(g) => status.games.get(g).map(|g| title(g)).unwrap_or_default(),
+                Page::Input(g, i) => status.games.get(g).and_then(|g| g.inputs.get(i)).map(|i| i.name.to_uppercase()).unwrap_or_default(),
+                Page::Settings(part) => settings::Shared::title(part).into(),
             }
         };
         let r = painter.text(pos2(cx, y), Align2::CENTER_TOP, head, display(46.0 * u), GOLD);
@@ -1014,33 +1061,19 @@ impl Screen {
             self.log_box(&painter, Rect::from_min_max(pos2(left, y), pos2(left + col, bottom.max(y + 60.0))), log, u);
             y = bottom.max(y + 60.0) + 12.0 * u;
         } else if let Some(j) = &status.job {
-            let what = match j.kind {
-                Kind::Convert(p) => part_title(p),
-                Kind::Install => "INSTALLING THE PACKS".into(),
-                Kind::Remove => "REMOVING".into(),
-            };
-            say(&painter, &mut y, &what, 26.0 * u, WHITE);
-            let (frac, doing, left_s) = match &self.progress {
-                Some((_, p, _)) => (p.fraction(j.seconds), p.doing.clone(), p.left(j.seconds)),
-                None => (0.0, String::new(), None),
-            };
+            say(&painter, &mut y, &title(j.game), 26.0 * u, WHITE);
+            let frac = j.share();
             y += 8.0 * u;
             let pct = painter.text(pos2(cx, y), Align2::CENTER_TOP, format!("{}%", (frac * 100.0).floor() as u32), display(64.0 * u), WHITE);
             y = pct.bottom() + 8.0 * u;
             bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 22.0 * u)), frac, t, u);
             y += 34.0 * u;
-            let times = match left_s {
+            let times = match j.left() {
                 Some(l) => format!("{} elapsed · about {} left", clock(j.seconds), clock(l)),
                 None => format!("{} elapsed", clock(j.seconds)),
             };
             say(&painter, &mut y, &times, small, GREY);
-            let doing = if j.cancelling {
-                "Stopping at the next safe point…".to_string()
-            } else if doing.is_empty() {
-                j.log.last().cloned().unwrap_or_default()
-            } else {
-                doing
-            };
+            let doing = if j.cancelling { "Stopping at the next safe point…".to_string() } else { j.doing().to_string() };
             say(&painter, &mut y, &doing, small, WHITE);
             say(&painter, &mut y, "Keep OpenKumite open. Nothing is uploaded: it all happens on this device.", small, DIM);
         } else if let Some((done, all)) = status.copy {
@@ -1057,9 +1090,8 @@ impl Screen {
             let place = if cfg!(target_arch = "wasm32") { "this browser lets the game use" } else { "this device has" };
             let need = p.needed.div_ceil(100_000_000) * 100_000_000;
             let free = p.free / 100_000_000 * 100_000_000;
-            say(&painter, &mut y, &format!("Converting {} needs about {} free; {place} {}.", title_case(&part_title(p.part)), gb(need), gb(free)), small + 2.0, WHITE);
-            say(&painter, &mut y, &format!("Image: {}", p.image), small, GREY);
-            say(&painter, &mut y, "Free some space and choose the image again, or try anyway: it stops cleanly if the space runs out.", small, GREY);
+            say(&painter, &mut y, &format!("Converting {} needs about {} free; {place} {}.", p.game.name, gb(need), gb(free)), small + 2.0, WHITE);
+            say(&painter, &mut y, "Free some space and convert again, or try anyway: it stops cleanly if the space runs out.", small, GREY);
         } else if let Some(o) = &status.outcome {
             say(
                 &painter,
@@ -1080,68 +1112,51 @@ impl Screen {
         } else {
             match self.page {
                 Page::Home => {
-                    say(&painter, &mut y, "OpenKumite plays the games you own. It converts them once, here on this device, and keeps the result. Nothing is uploaded.", small, GREY);
+                    // (a message needs its room: the list is long)
+                    if status.message.is_none() {
+                        say(&painter, &mut y, "OpenKumite plays the games you own. It converts them once, here on this device, and keeps the result. Nothing is uploaded.", small, GREY);
+                    }
                     if status.loading {
                         say(&painter, &mut y, "Looking at the game data…", small, WHITE);
                     } else if let Some(hint) = status.launch_hint() {
-                        say(&painter, &mut y, &hint, small, ORANGE);
+                        say(&painter, &mut y, hint, small, ORANGE);
                     }
                 }
-                Page::Cross => {
-                    say(&painter, &mut y, self.cross.prompt(), small, GREY);
-                    if let Some(input) = self.cross.input() {
-                        say(&painter, &mut y, &input, small, GOLD);
+                Page::Paks => {
+                    let text = if status.adding_pak { "Adding the pak…" } else { "A game pak is one file with a whole game in it." };
+                    say(&painter, &mut y, text, small, GREY);
+                }
+                Page::Pak(i, asked) => {
+                    if let Some(p) = status.paks.get(i) {
+                        let text = if asked { format!("{} is removed from this device. Its saves stay.", p.name) } else { format!("Version {}, {}.", p.version, pak_size(p.size)) };
+                        say(&painter, &mut y, &text, small, GREY);
                     }
                 }
+                Page::Settings(part) => say(&painter, &mut y, self.shared.about(part), small, GREY),
                 Page::MainGame => {
-                    say(&painter, &mut y, "Choose the game to play or convert. Select a game without converted data to choose its disc.", small, GREY);
+                    say(&painter, &mut y, "Choose the game PLAY starts, also when OpenKumite opens. One that is not added yet asks for your copy.", small, GREY);
                 }
-                Page::Game(p) => {
-                    let pv = &status.parts[part_index(p)];
-                    say(&painter, &mut y, part_about(p), small, GREY);
-                    if status.inventory.get(p) == PackState::Incomplete {
-                        say(&painter, &mut y, "The data is incomplete. Choose CONVERT AGAIN to repair it.", small, ORANGE);
-                    } else if status.present(p) {
-                        say(&painter, &mut y, &format!("Converted: {} on this device.", gb(pv.size)), small, GREEN);
-                        if pv.outdated {
-                            say(&painter, &mut y, OUTDATED, small, ORANGE);
+                Page::Game(g) => {
+                    if let Some(game) = status.games.get(g) {
+                        match status.pak(game.id) {
+                            Some(p) if p.version != game.version => {
+                                say(&painter, &mut y, "Converted by an older OpenKumite: it plays as before, without what is new until it is converted again.", small, ORANGE);
+                            }
+                            Some(p) => say(&painter, &mut y, &format!("On this device: {}.", pak_size(p.size)), small, GREEN),
+                            None => {}
                         }
-                        if let Some(n) = &pv.note {
-                            say(&painter, &mut y, n, small, ORANGE);
-                        }
-                    } else {
-                        say(&painter, &mut y, part_input(p, status.can.folders), small, WHITE);
-                        if status.can.drop {
-                            say(&painter, &mut y, "Or drop it on this window.", small, DIM);
+                        match game.inputs {
+                            [input] => about(input, status, &painter, &mut y, &say, small),
+                            _ => say(&painter, &mut y, "It is made of your own copies of these. Choose each one you have, then CONVERT.", small, GREY),
                         }
                     }
-                    if !optional(p).is_empty() {
-                        say(&painter, &mut y, "To save space, skip what the game plays without: no ending movie goes straight to the credits, no music plays silent. Adding a part back needs the disc image (CONVERT AGAIN).", small, DIM);
-                    }
-                    if status.picking == Some(p) {
-                        say(&painter, &mut y, "Waiting for the files you choose…", small, GOLD);
-                    }
                 }
-                Page::Remove(p, Some(k)) => {
-                    let (_, label, size) = optional(p).get(k).copied().unwrap_or_default();
-                    say(
-                        &painter,
-                        &mut y,
-                        &format!(
-                            "Removes {}'s {} (about {} MB) from this device. The game plays on without; to add back, CONVERT AGAIN from the disc image.",
-                            title_case(&part_title(p)),
-                            label.to_lowercase(),
-                            size / 1_000_000
-                        ),
-                        small + 2.0,
-                        WHITE,
-                    );
-                }
-                Page::Remove(p, None) => {
-                    let pv = &status.parts[part_index(p)];
-                    say(&painter, &mut y, &format!("{} ({}) is deleted from this device. You can convert it again from your copy later.", title_case(&part_title(p)), gb(pv.size)), small + 2.0, WHITE);
-                    if p == Part::T3 {
-                        say(&painter, &mut y, "Without Tekken 3 the game cannot start until it is converted again.", small, ORANGE);
+                Page::Input(g, i) => {
+                    if let Some(input) = status.games.get(g).and_then(|g| g.inputs.get(i)) {
+                        about(input, status, &painter, &mut y, &say, small);
+                        if let Some(file) = status.chosen.get(input.id) {
+                            say(&painter, &mut y, &format!("Chosen: {file}"), small, GREEN);
+                        }
                     }
                 }
             }
@@ -1151,9 +1166,7 @@ impl Screen {
         }
         // the rows: centred, the chosen one on the menu's bar
         let row_h = 40.0 * u;
-        let keys = rows.iter().take_while(|r| matches!(r.act, Act::Cross(cross::Action::Key(_)))).count();
-        let grid = keys.div_ceil(cross::COLUMNS);
-        let n = (rows.len() - keys + grid) as f32;
+        let n = rows.len() as f32;
         let mut top = (y + 10.0 * u).max(screen.bottom() - 34.0 * u - n * row_h - 8.0 * u);
         if matches!(self.page, Page::Home) && status.job.is_none() && status.outcome.is_none() && status.pending.is_none() && !self.log {
             top = y + 8.0 * u;
@@ -1165,28 +1178,7 @@ impl Screen {
         let small = small.min(row_h * 0.86);
         let pulse = 0.75 + 0.25 * (t * 3.0).sin();
         for (k, r) in rows.iter().enumerate() {
-            if k < keys {
-                let cell = col / cross::COLUMNS as f32;
-                let rect = Rect::from_min_size(pos2(left + (k % cross::COLUMNS) as f32 * cell, top + (k / cross::COLUMNS) as f32 * row_h), vec2(cell, row_h));
-                self.hits.push(rect);
-                let chosen = k == self.focus && r.on;
-                painter.rect_filled(rect.shrink(2. * u), 3., if chosen { GOLD } else { Color32::from_gray(45) });
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    &r.text,
-                    text(label_size),
-                    if chosen {
-                        Color32::BLACK
-                    } else if r.on {
-                        WHITE
-                    } else {
-                        DIM
-                    },
-                );
-                continue;
-            }
-            let rect = Rect::from_min_size(pos2(screen.left(), top + (k - keys + grid) as f32 * row_h), vec2(screen.width(), row_h));
+            let rect = Rect::from_min_size(pos2(screen.left(), top + k as f32 * row_h), vec2(screen.width(), row_h));
             self.hits.push(Rect::from_center_size(rect.center(), vec2(col.max(300.0 * u), row_h)));
             let chosen = k == self.focus && r.on;
             if chosen {
@@ -1203,9 +1195,12 @@ impl Screen {
                 // a game: its name left, its state right, inside the column
                 painter.text(pos2(left + 12.0 * u, rect.center().y), Align2::LEFT_CENTER, &r.text, display(label_size), colour);
                 painter.text(pos2(left + col - 12.0 * u, rect.center().y), Align2::RIGHT_CENTER, note, text(small), if r.on { *c } else { DIM });
-                if let Act::Part(p) = r.act {
-                    self.drop_targets.push((rect, p));
-                }
+                let to = match r.act {
+                    Act::Game(g) => status.games.get(g).map(|g| status.next_input(g)),
+                    Act::Input(g, i) => slot(status, g, i),
+                    _ => None,
+                };
+                self.drop_targets.extend(to.map(|to| (rect, to)));
             } else {
                 painter.text(rect.center(), Align2::CENTER_CENTER, &r.text, display(label_size), colour);
             }
@@ -1214,7 +1209,10 @@ impl Screen {
         if self.hovering || status.hovering {
             let at = self.pointer.and_then(|p| self.drop_targets.iter().find(|(r, _)| r.contains(p)).map(|t| t.1));
             let label = match at {
-                Some(p) => format!("DROP FOR {}", part_title(p)),
+                Some(to) => {
+                    let input = status.games.iter().filter(|g| g.id == to.game).flat_map(|g| g.inputs).find(|i| i.id == to.input);
+                    format!("DROP FOR {}", input.map(|i| i.name.to_uppercase()).unwrap_or_default())
+                }
                 None => "DROP ON A GAME".into(),
             };
             painter.rect_stroke(screen.shrink(8.0), 12.0, Stroke::new(3.0 * u, GOLD), egui::StrokeKind::Inside);
@@ -1227,6 +1225,7 @@ impl Screen {
             Device::Pointer => "CLICK TO SELECT",
             Device::Touch => "",
         };
+        let hint = if matches!(self.page, Page::Settings(_)) && matches!(self.device, Device::Keys | Device::Pad) { "↑ ↓  CHOOSE     LEFT RIGHT  CHANGE     ESC / B / CIRCLE  BACK" } else { hint };
         let hint = if self.log { "↑ ↓ / WHEEL / DRAG  SCROLL" } else { hint };
         painter.text(pos2(cx, screen.bottom() - 14.0 * u), Align2::CENTER_BOTTOM, hint, text(small * 0.9), DIM);
         if let Some((s, at)) = &self.toast {
@@ -1260,24 +1259,42 @@ impl Screen {
     }
 }
 
-fn part_index(p: Part) -> usize {
-    p as usize
+fn slot(status: &Status, g: usize, i: usize) -> Option<Slot> {
+    let game = status.games.get(g)?;
+    Some(Slot { game: game.id, input: game.inputs.get(i)?.id })
+}
+
+/// What an input is and how it is chosen.
+fn about(input: &Input, status: &Status, painter: &egui::Painter, y: &mut f32, say: &dyn Fn(&egui::Painter, &mut f32, &str, f32, Color32), small: f32) {
+    say(painter, y, input.about, small, GREY);
+    if status.can.folders && input.kind == InputKind::Image {
+        say(painter, y, "Choose the folder that holds it (a folder of its own, not Download itself), or a .zip of it.", small, WHITE);
+    } else {
+        say(painter, y, input.choose, small, WHITE);
+    }
+    if status.can.drop {
+        say(painter, y, "Or drop it on this window.", small, DIM);
+    }
+    if !input.optional.is_empty() {
+        say(painter, y, "To save space, skip what the game plays without. Adding a part back needs your copy again.", small, DIM);
+    }
+    if status.picking.is_some_and(|p| p.input == input.id) {
+        say(painter, y, "Waiting for the files you choose…", small, GOLD);
+    }
+}
+
+/// A file's name, short enough for a row.
+fn short(name: &str) -> String {
+    match name.char_indices().nth(28) {
+        Some((at, _)) => format!("{}…", &name[..at]),
+        None => name.into(),
+    }
 }
 
 /// A message as a sentence: its first letter a capital (the converters' errors begin in lower case).
 fn sentence(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
-}
-
-fn title_case(s: &str) -> String {
-    s.split(' ')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map_or(String::new(), |f| f.to_string() + &c.as_str().to_lowercase())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// A key's meaning here (arrows, WASD, Tab, Enter, Space, Esc, Backspace, the page keys; Android's d-pad, its
@@ -1287,16 +1304,18 @@ fn key_nav(physical: &PhysicalKey) -> Option<Nav> {
         return match code {
             19 => Some(Nav::Up),
             20 => Some(Nav::Down),
-            21 => Some(Nav::Up),
-            22 => Some(Nav::Down),
+            21 => Some(Nav::Left),
+            22 => Some(Nav::Right),
             23 | 66 | 96 | 108 => Some(Nav::Go),
             4 | 97 | 109 => Some(Nav::Back),
             _ => None,
         };
     }
     Some(match physical {
-        PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowLeft | KeyCode::KeyA) => Nav::Up,
-        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::KeyS | KeyCode::ArrowRight | KeyCode::KeyD | KeyCode::Tab) => Nav::Down,
+        PhysicalKey::Code(KeyCode::ArrowUp | KeyCode::KeyW) => Nav::Up,
+        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::KeyS | KeyCode::Tab) => Nav::Down,
+        PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::KeyA) => Nav::Left,
+        PhysicalKey::Code(KeyCode::ArrowRight | KeyCode::KeyD) => Nav::Right,
         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => Nav::Go,
         PhysicalKey::Code(KeyCode::Escape | KeyCode::Backspace | KeyCode::BrowserBack) => Nav::Back,
         PhysicalKey::Code(KeyCode::PageUp) => Nav::PageUp,
@@ -1399,18 +1418,30 @@ fn bar(painter: &egui::Painter, rect: Rect, frac: f32, t: f32, u: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumite_builders::Part;
 
-    #[test]
-    fn released_tekken_games_use_plain_names() {
-        for (part, title) in [(Part::Ttt, "TEKKEN TAG TOURNAMENT"), (Part::T4, "TEKKEN 4")] {
-            assert_eq!(part_title(part), title);
-            assert_eq!(stage_note(part), "");
-        }
-        assert_eq!(stage_note(Part::Vf4), " (alpha)");
-    }
+    const DISC: Input = Input {
+        id: "disc",
+        name: "Old Fighter",
+        about: "Console, USA.",
+        choose: "Choose its disc image.",
+        required: true,
+        kind: InputKind::Image,
+        types: &[],
+        bytes: 1_000_000_000,
+        optional: &[Part { id: "endings", name: "Ending movies", bytes: 250_000_000 }, Part { id: "music", name: "Music", bytes: 500_000_000 }],
+    };
+    const MAPS: Input = Input { id: "maps", name: "Maps", about: "Its levels become arenas.", choose: "Choose its folder.", required: false, kind: InputKind::Folder, optional: &[], ..DISC };
+    /// One made of one disc, one of a disc and what can join it.
+    static ONE: Game = Game { id: "one", name: "Old Fighter", version: "1.0", stage: None, inputs: &[DISC] };
+    static TWO: Game = Game { id: "two", name: "Old Fighter 2", version: "1.1", stage: Some("ALPHA"), inputs: &[Input { id: "disc2", name: "Old Fighter 2", ..DISC }, MAPS] };
 
     fn status() -> Status {
-        Status { can: Abilities { quit: true, copy: true, drop: true, ..Default::default() }, ..Default::default() }
+        Status { games: vec![&ONE, &TWO], can: Abilities { quit: true, copy: true, drop: true, ..Default::default() }, ..Default::default() }
+    }
+
+    fn pak(id: &str, version: &str) -> PakView {
+        PakView { id: id.into(), name: format!("Name of {id}"), version: version.into(), size: 1_400_000_000 }
     }
 
     fn run(s: &mut Screen, st: &Status) -> Vec<Command> {
@@ -1424,449 +1455,270 @@ mod tests {
         out
     }
 
-    #[test]
-    fn crossover_picker_pages_swaps_and_keeps_controls_with_the_seat() {
-        use cross::{Action::*, Character, Field, Menu, Roster};
-        let st = status();
-        let mut s = Screen::new();
-        s.open_cross(Menu::default(), &st);
-        s.select_cross(Start, &st);
-        assert!(run(&mut s, &st).is_empty());
-        let roster =
-            |game: Game| Roster { game, fighters: (0..12).map(|i| Character { label: i.to_string(), choices: (1..=2).map(|j| format!("{}:{i}:{j}", game.part().kind())).collect() }).collect() };
-        s.open_cross(Menu::new(vec![roster(Game::T4), roster(Game::Br3)], vec![("Cage".into(), "doa2:stage36".into())]), &st);
-        s.select_cross(Edit(Field::Fighter(0)), &st);
-        s.select_cross(Next(1), &st);
-        s.nav.extend([Nav::Down, Nav::Go]);
-        assert!(run(&mut s, &st).is_empty());
-        for a in [Edit(Field::Costume(0)), Pick(1), Edit(Field::Game(1)), Pick(0), Start] {
-            s.select_cross(a, &st);
-        }
-        let args = run(&mut s, &st);
-        let [Command::PlayCross(args)] = args.as_slice() else { panic!("{args:?}") };
-        assert_eq!(args.join(" "), "openkumite --mode crossover --player br3:0:1 --opponent t4:11:2 --stage doa2:stage36 --ai 2");
-        for a in [Online, EditRoom(false), Key('x'), Key('0'), Delete, Key('7')] {
-            s.select_cross(a, &st);
-        }
-        s.back_cross(&st);
-        for host in [true, false] {
-            s.select_cross(Connect(host), &st);
-            let commands = run(&mut s, &st);
-            let [Command::PlayCross(online)] = commands.as_slice() else { panic!("{commands:?}") };
-            assert!(online.windows(2).any(|w| w == ["--online", "X7"]));
-            assert_eq!(online.iter().any(|s| s == "--host-room"), host);
-            assert!(!online.iter().any(|s| s == "--ai"));
-        }
-        s.back_cross(&st);
-        let menu = s.take_cross();
-        let mut s = Screen::new();
-        s.open_cross(menu, &st);
-        assert_eq!(s.page, Page::Cross);
-        s.select_cross(Start, &st);
-        assert_eq!(run(&mut s, &st), vec![Command::PlayCross(args.clone())]);
-        for a in [Control(1), Swap, Start] {
-            s.select_cross(a, &st);
-        }
-        let args = run(&mut s, &st);
-        let [Command::PlayCross(args)] = args.as_slice() else { panic!("{args:?}") };
-        assert_eq!(args.join(" "), "openkumite --mode crossover --player t4:11:2 --opponent br3:0:1 --stage doa2:stage36");
+    fn go(s: &mut Screen, st: &Status, navs: &[Nav]) -> Vec<Command> {
+        navs.iter()
+            .flat_map(|n| {
+                s.nav.push(*n);
+                run(s, st)
+            })
+            .collect()
+    }
+
+    fn row(rows: &[Row], act: Act) -> &Row {
+        rows.iter().find(|r| r.act == act).unwrap()
+    }
+
+    fn slot_of(game: &'static str, input: &'static str) -> Slot {
+        Slot { game, input }
     }
 
     #[test]
-    fn what_the_copy_did_not_hold() {
-        assert_eq!(missing_note(&serde_json::json!({"source": {"file": "t.bin"}})), None);
-        assert_eq!(missing_note(&serde_json::json!({"source": {"missing": []}})), None);
-        let note = missing_note(&serde_json::json!({"source": {"missing": ["movies", "XA music", "CD audio"]}})).unwrap();
-        assert!(note.starts_with("Without movies, XA music and CD audio: "), "{note}");
-    }
-
-    /// An optional part: skipped for the next conversion; on a converted pack, removed after the question; one its
-    /// pack left out, added back by the next conversion.
-    #[test]
-    fn an_optional_part_is_skipped_or_removed() {
-        let mut s = Screen::new();
+    fn a_pak_is_chosen_played_and_removed_after_a_question() {
         let mut st = status();
-        s.page = Page::Game(Part::T3);
-        run(&mut s, &st);
-        s.nav.extend([Nav::Down, Nav::Go]);
-        assert_eq!(run(&mut s, &st), vec![Command::Skip(Part::T3, vec!["endings".into()])]);
+        st.paks = vec![pak("aaa", "1"), pak("bbb", "1")];
         let mut s = Screen::new();
-        st.inventory.set(Part::T3, PackState::Available);
-        st.parts[0] = PartView { skipped: vec!["music".into()], ..Default::default() };
-        s.page = Page::Game(Part::T3);
-        run(&mut s, &st);
-        s.nav.extend([Nav::Down, Nav::Go]);
-        run(&mut s, &st);
-        assert_eq!(s.page, Page::Remove(Part::T3, Some(0)));
-        s.nav.extend([Nav::Up, Nav::Go]);
-        assert_eq!(run(&mut s, &st), vec![Command::Strip(Part::T3, "endings".into())]);
-        assert_eq!(s.page, Page::Game(Part::T3));
-        s.nav.extend([Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go]);
-        assert_eq!(run(&mut s, &st), vec![Command::Skip(Part::T3, vec![])]);
-    }
-
-    #[test]
-    fn the_keys_reach_a_game_and_pick_its_image() {
-        let mut s = Screen::new();
-        let st = status();
-        run(&mut s, &st);
-        // HOME: Tekken 3 first; Enter opens it; Enter again picks
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
-        run(&mut s, &st);
-        assert_eq!(s.page, Page::Game(Part::T3));
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::Pick(Part::T3)]);
-        // Esc back to HOME, on Tekken 3; down twice: Counter-Strike
-        s.key(&PhysicalKey::Code(KeyCode::Escape));
-        run(&mut s, &st);
+        s.act(Act::Paks, &st);
+        assert_eq!(s.rows(&st).len(), 4);
+        assert!(go(&mut s, &st, &[Nav::Down, Nav::Go]).is_empty());
+        assert_eq!(s.page, Page::Pak(1, false));
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::PlayPak("bbb".into())]);
+        // (the question starts on KEEP IT)
+        assert!(go(&mut s, &st, &[Nav::Down, Nav::Go, Nav::Go]).is_empty());
+        assert_eq!(s.page, Page::Pak(1, false));
+        assert_eq!(go(&mut s, &st, &[Nav::Go, Nav::Up, Nav::Go]), [Command::RemovePak("bbb".into())]);
+        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Down, Nav::Go]), [Command::PickPak]);
+        go(&mut s, &st, &[Nav::Back]);
         assert_eq!(s.page, Page::Home);
-        s.key(&PhysicalKey::Code(KeyCode::ArrowDown));
-        s.key(&PhysicalKey::Code(KeyCode::ArrowDown));
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        // one dropped on any page shows the paks, once
+        s.drops.push("/x/new.PAK".into());
+        assert!(matches!(&run(&mut s, &st)[..], [Command::Drop(..)]));
+        assert_eq!(s.page, Page::Paks);
+        s.act(Act::Back, &st);
         run(&mut s, &st);
-        assert_eq!(s.page, Page::Game(Part::Cs));
-    }
-
-    /// The web worker reads these same synthetic inventories in web/test-launch.mjs.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn launch_cases_agree_on_startup_play_and_repair_navigation() {
-        use crate::packs;
-        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../crates/kumite_catalog/tests/launch_cases.json")).unwrap();
-        for (i, case) in cases.iter().enumerate() {
-            let root = std::env::temp_dir().join(format!("ok_launch_{}_{i}", std::process::id()));
-            std::fs::create_dir(&root).unwrap();
-            for (id, files) in case["packs"].as_object().unwrap() {
-                let pack = packs::dir(Part::from_kind(id).unwrap(), &root);
-                for (path, value) in files.as_object().unwrap() {
-                    let file = pack.join(path);
-                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                    std::fs::write(file, value.to_string()).unwrap();
-                }
-            }
-            let game = Game::saved(case["game"].as_str());
-            let state = packs::State::of(&root, game);
-            std::fs::remove_dir_all(root).unwrap();
-            let main = game.part();
-            let st = Status { main, inventory: state.inventory, ..status() };
-            let mut screen = Screen::new();
-            let rows = screen.rows(&st);
-            let play = case["play"] == true;
-            let name = &case["name"];
-            assert_eq!(state.ready(), play, "{name}");
-            assert_eq!(state.playable(), play, "{name}");
-            assert_eq!(rows.iter().any(|row| row.act == Act::Play && row.on), play, "{name}");
-            run(&mut screen, &st);
-            let focused = rows[screen.focus].act;
-            screen.act(Act::ChooseMain(main), &st);
-            if play {
-                assert_eq!(screen.page, Page::Home, "{name}");
-                assert!(st.launch_hint().is_none());
-            } else {
-                let repair = case["repair"].is_string();
-                let target = Part::from_kind(case[if repair { "repair" } else { "install" }].as_str().unwrap()).unwrap();
-                assert_eq!(focused, Act::Part(target), "{name}");
-                assert_eq!(screen.page, Page::Game(target), "{name}");
-                let row = rows.iter().find(|row| row.act == Act::Part(target)).unwrap();
-                assert_eq!(row.right.as_ref().unwrap().0, if repair { "INCOMPLETE" } else { "NEEDED" }, "{name}");
-                assert!(st.launch_hint().unwrap().contains(target.name()), "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn bloody_roar_entries_route_to_the_first_missing_disc() {
-        for game in [Part::Br1, Part::Br2, Part::Br3] {
-            for installed in 0..8 {
-                let mut st = status();
-                for (part, bit) in [(Part::Br1, 1), (Part::Br2, 2), (Part::Br3, 4)] {
-                    if installed & bit != 0 {
-                        st.inventory.set(part, PackState::Available);
-                    }
-                }
-                let mut s = Screen::new();
-                s.go(Page::MainGame, Some(Act::ChooseMain(game)), &st);
-                run(&mut s, &st);
-                assert_eq!(s.rows(&st)[s.focus].act, Act::ChooseMain(game));
-                s.key(&PhysicalKey::Code(KeyCode::Enter));
-                assert_eq!(run(&mut s, &st), vec![Command::MainGame(game)]);
-                let expected = match game {
-                    Part::Br1 if installed & 1 == 0 => Page::Game(Part::Br1),
-                    Part::Br1 | Part::Br2 if installed & 2 == 0 => Page::Game(Part::Br2),
-                    Part::Br3 if installed & 4 == 0 => Page::Game(Part::Br3),
-                    _ => Page::Home,
-                };
-                assert_eq!(s.page, expected);
-            }
-        }
-    }
-
-    #[test]
-    fn the_game_picker_is_available_before_any_conversion() {
-        let mut s = Screen::new();
-        let st = status();
-        run(&mut s, &st);
-        s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
-        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        // a pak gone meanwhile plays nothing
+        s.act(Act::PlayPak(9), &st);
         assert!(run(&mut s, &st).is_empty());
-        assert_eq!(s.page, Page::MainGame);
-        assert!(s.rows(&st).iter().any(|r| r.act == Act::ChooseMain(Part::Ttt) && r.on));
+    }
+
+    /// The keys reach a game of one disc and pick it: choosing it is all there is to do (the host converts).
+    #[test]
+    fn a_game_of_one_copy_asks_for_it_at_once() {
+        let (mut s, mut st) = (Screen::new(), status());
+        run(&mut s, &st);
+        assert_eq!(row(&s.rows(&st), Act::Game(0)).right.as_ref().unwrap().0, "NOT ADDED");
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        run(&mut s, &st);
+        assert_eq!(s.page, Page::Game(0));
+        s.key(&PhysicalKey::Code(KeyCode::Enter));
+        assert_eq!(run(&mut s, &st), [Command::Pick { slot: slot_of("one", "disc"), zip: false }]);
+        // a part is skipped, and kept again
+        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::Skip("disc", vec!["endings".into()])]);
+        st.skip.insert("disc".into(), vec!["endings".into(), "music".into()]);
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::Skip("disc", vec!["music".into()])]);
+        // (a phone: by its folder, or a .zip)
+        st.can.folders = true;
+        assert_eq!(s.rows(&st)[..2].iter().map(|r| &*r.text).collect::<Vec<_>>(), ["CHOOSE FOLDER", "CHOOSE A .ZIP"]);
+        // here already: it plays, is made again or goes
+        st.paks = vec![pak("one", "0.9")];
+        let rows = s.rows(&st);
+        assert_eq!((&*rows[0].text, &*rows[1].text), ("PLAY", "CONVERT AGAIN"));
+        assert!(row(&rows, Act::AskRemovePak(0)).on);
         s.key(&PhysicalKey::Code(KeyCode::Escape));
-        assert!(run(&mut s, &st).is_empty());
-        assert_eq!(s.rows(&st)[s.focus].act, Act::MainGame);
+        run(&mut s, &st);
+        assert!(row(&s.rows(&st), Act::Game(0)).right.as_ref().unwrap().0.ends_with("OUT OF DATE"));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// A game of several copies converts when those it needs are chosen; each choice leads back to what comes next.
     #[test]
-    fn vf4_can_be_selected_without_any_tekken_pack() {
-        for converted in [false, true] {
-            let mut s = Screen::new();
-            let mut st = status();
-            if converted {
-                st.inventory.set(Part::Vf4, PackState::Available);
-            }
-            run(&mut s, &st);
-            s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
-            s.key(&PhysicalKey::Code(KeyCode::Enter));
-            assert!(run(&mut s, &st).is_empty());
-            s.focus = s.rows(&st).iter().position(|r| r.act == Act::ChooseMain(Part::Vf4)).unwrap();
-            s.key(&PhysicalKey::Code(KeyCode::Enter));
-            assert_eq!(run(&mut s, &st), vec![Command::MainGame(Part::Vf4)]);
-            assert_eq!(s.page, if converted { Page::Home } else { Page::Game(Part::Vf4) });
-            if !converted {
-                s.key(&PhysicalKey::Code(KeyCode::Enter));
-                assert_eq!(run(&mut s, &st), vec![Command::Pick(Part::Vf4)]);
-            }
-        }
-    }
-
-    #[test]
-    fn doa2_is_listed_and_convertible() {
-        for converted in [false, true] {
-            let mut s = Screen::new();
-            let mut st = status();
-            if converted {
-                st.inventory.set(Part::Doa2, PackState::Available);
-            }
-            run(&mut s, &st);
-            assert!(s.rows(&st).iter().any(|r| r.act == Act::Part(Part::Doa2)));
-            s.focus = s.rows(&st).iter().position(|r| r.act == Act::MainGame).unwrap();
-            s.key(&PhysicalKey::Code(KeyCode::Enter));
-            run(&mut s, &st);
-            let row = s.rows(&st).into_iter().find(|r| r.act == Act::ChooseMain(Part::Doa2)).unwrap();
-            assert_eq!(row.text, "DEAD OR ALIVE 2 HARDCORE (ALPHA)");
-            s.page = Page::Game(Part::Doa2);
-            assert!(s.rows(&st).iter().any(|r| r.act == Act::Pick(Part::Doa2) && r.on));
-        }
+    fn a_game_of_several_copies_converts_once_it_has_what_it_needs() {
+        let (mut s, mut st) = (Screen::new(), status());
+        go(&mut s, &st, &[Nav::Down, Nav::Go]);
+        assert_eq!(s.page, Page::Game(1));
+        assert!(!row(&s.rows(&st), Act::Convert(1)).on);
+        assert_eq!(row(&s.rows(&st), Act::Input(1, 0)).right.as_ref().unwrap().0, "NEEDED");
+        assert_eq!(row(&s.rows(&st), Act::Input(1, 1)).right.as_ref().unwrap().0, "OPTIONAL");
+        // the optional one alone is not enough
+        st.chosen.insert("maps".into(), "half-life".into());
+        assert!(!row(&s.rows(&st), Act::Convert(1)).on);
+        st.chosen.clear();
+        assert_eq!(go(&mut s, &st, &[Nav::Go, Nav::Go]), [Command::Pick { slot: slot_of("two", "disc2"), zip: false }]);
+        assert_eq!(s.page, Page::Input(1, 0));
+        st.chosen.insert("disc2".into(), "fighter2.chd".into());
+        run(&mut s, &st);
+        assert_eq!((s.page, s.rows(&st)[s.focus].act), (Page::Game(1), Act::Convert(1)));
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::Convert("two")]);
+        // and one is taken back
+        s.go(Page::Input(1, 0), Some(Act::Forget(1, 0)), &st);
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::Forget("disc2")]);
+        assert_eq!(s.page, Page::Game(1));
     }
 
     #[test]
-    fn after_conversion_play_selects_the_game_just_installed() {
-        for p in [Part::Br3, Part::Tobal2, Part::Doa2] {
-            for playable in [false, true] {
-                let mut s = Screen::new();
-                let mut st = status();
-                st.main = Part::Vf4;
-                if playable {
-                    st.inventory.set(st.main, PackState::Available);
-                }
-                st.inventory.set(p, PackState::Available);
-                st.outcome = Some(Outcome { kind: Kind::Convert(p), ok: true, cancelled: false, message: String::new(), log: vec![] });
-                run(&mut s, &st);
-                assert!(s.rows(&st)[0].text.contains(&part_title(p)));
-                s.key(&PhysicalKey::Code(KeyCode::Enter));
-                assert_eq!(run(&mut s, &st), vec![Command::MainGame(p)]);
-            }
-        }
+    fn the_main_game_is_chosen_before_or_after_it_is_added() {
+        let (mut s, mut st) = (Screen::new(), status());
+        st.paks = vec![pak("two", "1.1"), pak("other", "1")];
+        s.act(Act::MainGame, &st);
+        let rows = s.rows(&st);
+        assert_eq!(rows.iter().map(|r| &*r.text).collect::<Vec<_>>(), ["OLD FIGHTER", "OLD FIGHTER 2 (ALPHA)", "NAME OF OTHER", "BACK"]);
+        assert_eq!(rows[..3].iter().map(|r| &*r.right.as_ref().unwrap().0).collect::<Vec<_>>(), ["NOT ADDED", "READY", "READY"]);
+        // one that is here: PLAY next; one that is not: its page
+        s.act(Act::ChooseMain(2), &st);
+        st.main = Some("other".into());
+        assert_eq!(run(&mut s, &st), [Command::MainGame("other".into())]);
+        assert_eq!(go(&mut s, &st, &[Nav::Up, Nav::Down, Nav::Go]), [Command::Play]);
+        s.act(Act::ChooseMain(0), &st);
+        st.main = Some("one".into());
+        assert_eq!(run(&mut s, &st), [Command::MainGame("one".into())]);
+        assert_eq!(s.page, Page::Game(0));
+        s.go(Page::Home, None, &st);
+        let rows = s.rows(&st);
+        assert!(!row(&rows, Act::Play).on && rows.iter().any(|r| r.text == "MAIN GAME: OLD FIGHTER"));
+        assert_eq!(st.launch_hint(), Some("Choose the MAIN GAME to play."));
     }
 
     #[test]
     fn play_is_offered_only_when_the_game_can_start_and_quit_ends() {
-        let mut s = Screen::new();
-        let mut st = status();
+        let (mut s, mut st) = (Screen::new(), status());
         run(&mut s, &st);
-        // (PLAY not choosable: up from Tekken 3 wraps to QUIT)
+        // (PLAY not choosable: up from the first game wraps to QUIT)
         s.key(&PhysicalKey::Code(KeyCode::ArrowUp));
         s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::Quit]);
-        st.inventory.installed = true;
-        st.inventory.set(Part::T3, PackState::Available);
+        assert_eq!(run(&mut s, &st), [Command::Quit]);
+        st.main = Some("one".into());
+        st.paks = vec![pak("one", "1.0")];
         s.key(&PhysicalKey::Code(KeyCode::ArrowUp));
         s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::Play]);
+        assert_eq!(run(&mut s, &st), [Command::Play]);
     }
 
     #[test]
-    fn a_job_shows_its_page_and_cancels() {
-        let mut s = Screen::new();
-        let mut st = status();
-        st.job = Some(JobView { kind: Kind::Convert(Part::T3), seconds: 10.0, log: vec!["[characters] export_gltf -> characters".into()], cancellable: true, cancelling: false });
+    fn a_job_shows_its_page_cancels_and_ends_on_its_game() {
+        let (mut s, mut st) = (Screen::new(), status());
+        st.job = Some(JobView { game: &TWO, seconds: 10.0, log: vec!["[characters] one".into()], fraction: 0.2, cancelling: false });
         run(&mut s, &st);
         // DETAILS, CANCEL
         s.key(&PhysicalKey::Code(KeyCode::ArrowDown));
         s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::Cancel]);
+        assert_eq!(run(&mut s, &st), [Command::Cancel]);
         // the outcome, then OK: back on the game's page
         st.job = None;
-        st.outcome = Some(Outcome { kind: Kind::Convert(Part::T3), ok: false, cancelled: true, message: "Cancelled".into(), log: Vec::new() });
+        st.outcome = Some(outcome(&TWO, Err((true, "cancelled".into())), vec![]));
         run(&mut s, &st);
         s.key(&PhysicalKey::Code(KeyCode::Enter));
-        assert_eq!(run(&mut s, &st), vec![Command::Seen]);
-        assert_eq!(s.page, Page::Game(Part::T3));
+        assert_eq!(run(&mut s, &st), [Command::Seen]);
+        assert_eq!(s.page, Page::Game(1));
+        // done: it plays at once, whichever is the main game
+        st.main = Some("one".into());
+        st.paks = vec![pak("one", "1.0"), pak("two", "1.1")];
+        st.outcome = Some(outcome(&TWO, Ok(()), vec!["[a] b".into(), format!("{NOTE}Without music.")]));
+        assert_eq!(st.outcome.as_ref().unwrap().message, "Old Fighter 2 is ready to play. Without music.");
+        run(&mut s, &st);
+        assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::PlayPak("two".into())]);
     }
 
     #[test]
     fn a_click_and_a_tap_choose_the_row_under_them() {
-        let mut s = Screen::new();
-        let st = status();
+        let (mut s, st) = (Screen::new(), status());
         run(&mut s, &st);
         let r = s.hits[1];
         s.event(&WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: winit::dpi::PhysicalPosition::new(r.center().x as f64, r.center().y as f64) });
         s.event(&WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Left });
         s.event(&WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state: ElementState::Released, button: MouseButton::Left });
         run(&mut s, &st);
-        assert_eq!(s.page, Page::Game(Part::T2));
-        // a tap on BACK (the last row)
-        let r = *s.hits.last().unwrap();
-        for phase in [TouchPhase::Started, TouchPhase::Ended] {
-            s.event(&WindowEvent::Touch(winit::event::Touch {
-                device_id: winit::event::DeviceId::dummy(),
-                phase,
-                location: winit::dpi::PhysicalPosition::new(r.center().x as f64, r.center().y as f64),
-                force: None,
-                id: 1,
-            }));
-        }
-        run(&mut s, &st);
-        assert_eq!(s.page, Page::Home);
+        assert_eq!(s.page, Page::Game(1));
+        // a tap on CONVERT, with no copy chosen yet, then on BACK (the last row)
+        let tap = |back: usize, s: &mut Screen| {
+            let r = s.hits[s.hits.len() - back];
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                s.event(&WindowEvent::Touch(winit::event::Touch {
+                    device_id: winit::event::DeviceId::dummy(),
+                    phase,
+                    location: winit::dpi::PhysicalPosition::new(r.center().x as f64, r.center().y as f64),
+                    force: None,
+                    id: 1,
+                }));
+            }
+            run(s, &st);
+            s.page
+        };
+        assert_eq!(tap(2, &mut s), Page::Game(1));
+        assert_eq!(tap(1, &mut s), Page::Home);
     }
 
+    /// A file goes to the game under the pointer, for what it needs first; on an input's page to that input.
     #[test]
-    fn a_drop_goes_to_the_game_under_the_pointer() {
-        let mut s = Screen::new();
-        let st = status();
+    fn a_drop_goes_to_the_row_under_the_pointer() {
+        let (mut s, mut st) = (Screen::new(), status());
         run(&mut s, &st);
-        let r = s.drop_targets.iter().find(|t| t.1 == Part::T2).unwrap().0;
+        let file = || WindowEvent::DroppedFile(PathBuf::from("/x/fighter2.chd"));
+        let dropped = |to| vec![Command::Drop(to, vec![PathBuf::from("/x/fighter2.chd")])];
+        let r = s.hits[1];
         s.event(&WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: winit::dpi::PhysicalPosition::new(r.center().x as f64, r.center().y as f64) });
-        s.event(&WindowEvent::DroppedFile(PathBuf::from("/x/t2.chd")));
-        assert_eq!(run(&mut s, &st), vec![Command::Drop(Part::T2, vec![PathBuf::from("/x/t2.chd")])]);
+        s.event(&file());
+        assert_eq!(run(&mut s, &st), dropped(Some(slot_of("two", "disc2"))));
+        assert_eq!(s.page, Page::Game(1));
+        // the next one is for what is still open
+        s.pointer = None;
+        st.chosen.insert("disc2".into(), "fighter2.chd".into());
+        s.event(&file());
+        assert_eq!(run(&mut s, &st), dropped(Some(slot_of("two", "maps"))));
+        s.go(Page::Input(1, 0), None, &st);
+        s.event(&file());
+        assert_eq!(run(&mut s, &st), dropped(Some(slot_of("two", "disc2"))));
+        s.go(Page::MainGame, None, &st);
+        s.event(&file());
+        assert_eq!(run(&mut s, &st), dropped(None));
     }
 
     /// Every page drawn as the platforms will show it, into PNGs (`OK_SHOTS=<folder> cargo test --release -p
     /// openkumite -- --ignored game_data_screenshots`), at 1280 x 720 and a phone's 800 x 360.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    #[ignore]
+    #[ignore = "OK_SHOTS and a GPU"]
     fn game_data_screenshots() {
         let dir = std::path::PathBuf::from(std::env::var("OK_SHOTS").unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        let mut st = status();
-        let t3_log: Vec<String> = [
-            "Tekken_3_(USA).cue (cue): track 1 data, 268934 sectors; track 2 audio, 11778 sectors",
-            "[characters] export_gltf -> characters",
-            "[characters] done",
-            "[stages] export_stages -> stages",
-            "[stages] done",
-            "[pictures] export_pictures -> pictures",
-            "[pictures] done",
-            "[media] export_media -> .",
-            "sfx banks 51 samples 857",
-            "music tracks 51",
-            "video 00 sectors 122000-126859 frames 648 fps 20 32.2s",
-            "video 01 sectors 126860-130301 frames 459 fps 20 22.9s",
-            "video 02 sectors 130302-133000 frames 300 fps 15 20.0s",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let mut shots: Vec<(&str, Status, Vec<Nav>, bool)> = Vec::new();
-        shots.push(("1-home-empty", st.clone(), vec![], false));
-        shots.push(("2-tekken3-page", st.clone(), vec![Nav::Go], false));
-        let mut job = st.clone();
-        job.job = Some(JobView { kind: Kind::Convert(Part::T3), seconds: 41.0, log: t3_log.clone(), cancellable: true, cancelling: false });
-        shots.push(("3-converting", job.clone(), vec![], false));
-        shots.push(("4-details", job, vec![Nav::Go], false));
-        let mut pend = st.clone();
-        pend.pending = Some(Pending { part: Part::T2, image: "Tekken 2 (USA) (v1.1).7z".into(), needed: 2_700_000_000, free: 1_100_000_000 });
-        shots.push(("5-space", pend, vec![], false));
-        st.inventory.set(Part::T3, PackState::Available);
-        st.parts[0] = PartView {
-            size: 1_400_000_000,
-            note: Some("Without movies and XA music: the disc image did not hold them. Convert again from a full image (.cue with its .bin files, .chd, ...) to add them.".into()),
-            outdated: false,
-            ..Default::default()
-        };
-        st.inventory.set(Part::T2, PackState::Available);
-        st.parts[1] = PartView { size: 1_700_000_000, note: None, outdated: false, ..Default::default() };
-        st.inventory.installed = true;
-        let mut done = st.clone();
-        done.outcome = Some(Outcome { kind: Kind::Convert(Part::T2), ok: true, cancelled: false, message: "Tekken 2 is converted: its fighters are in the roster.".into(), log: t3_log.clone() });
-        shots.push(("6-done", done, vec![], false));
-        let mut failed = st.clone();
-        failed.outcome = Some(Outcome {
-            kind: Kind::Convert(Part::Cs),
-            ok: false,
-            cancelled: false,
-            message: "this is the Counter-Strike installer CD: install or unpack the game first, then give its folder".into(),
-            log: t3_log,
-        });
-        shots.push(("7-failed", failed, vec![], false));
-        shots.push(("8-home-converted", st.clone(), vec![], true));
-        shots.push(("9-remove", st.clone(), vec![Nav::Down, Nav::Go, Nav::Down, Nav::Go], false));
-        let mut ttt = st.clone();
-        ttt.inventory.set(Part::Ttt, PackState::Available);
-        ttt.parts[4] = PartView { size: 1_700_000_000, note: None, outdated: false, ..Default::default() };
-        ttt.main = Part::Ttt;
-        shots.push(("10-main-game", ttt.clone(), vec![], false));
-        let mut t4 = ttt.clone();
-        t4.inventory.set(Part::T4, PackState::Available);
-        t4.parts[5] = PartView { size: 3_800_000_000, note: None, outdated: false, ..Default::default() };
-        t4.main = Part::T4;
-        shots.push(("10-main-game-t4", t4.clone(), vec![], false));
-        shots.push(("10-t4-page", t4.clone(), vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go], false));
-        let mut vf4 = t4;
-        vf4.inventory.set(Part::Vf4, PackState::Available);
-        vf4.parts[6] = PartView { size: 2_500_000_000, note: None, outdated: false, ..Default::default() };
-        vf4.main = Part::Vf4;
-        assert_eq!(part_title(vf4.main), "VIRTUA FIGHTER 4 EVOLUTION (ALPHA)");
-        shots.push(("10-main-game-vf4", vf4.clone(), vec![], false));
-        shots.push(("10-vf4-page", vf4, vec![Nav::Down; 6].into_iter().chain([Nav::Go]).collect(), false));
-        ttt.inventory.set(Part::Ttt, PackState::Incomplete);
-        shots.push(("10-ttt-incomplete", ttt, vec![], false));
-        let mut old = st.clone();
-        old.parts[0].outdated = true;
-        shots.push(("11-outdated", old.clone(), vec![], false));
-        shots.push(("12-outdated-page", old, vec![Nav::Go], false));
-        // what a conversion leaves out: chosen before converting; a converted pack's removed after the question
-        let mut slim = status();
-        slim.parts[0].skip = Some(vec!["endings".into(), "opening".into()]);
-        shots.push(("13-skip-before-converting", slim, vec![Nav::Go, Nav::Down], false));
-        let mut slim = st.clone();
-        slim.inventory.set(Part::Ttt, PackState::Available);
-        slim.parts[4] = PartView { size: 680_000_000, skipped: vec!["endings".into(), "opening".into()], skip: Some(vec!["opening".into()]), ..Default::default() };
-        shots.push(("14-converted-slim", slim.clone(), vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go, Nav::Down], false));
-        shots.push(("15-remove-music", slim, vec![Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go, Nav::Down, Nav::Down, Nav::Down, Nav::Down, Nav::Go], false));
+        // (the builders' own games: how the real list fits)
+        let games = kumite_builders::games();
+        let most = games.iter().position(|g| g.inputs.len() == games.iter().map(|g| g.inputs.len()).max().unwrap()).unwrap();
+        let first = games[0];
+        let empty = Status { games: games.clone(), ..status() };
+        let mut full = empty.clone();
+        full.paks = games.iter().step_by(2).map(|g| PakView { id: g.id.into(), name: g.name.into(), version: g.version.into(), size: 1_400_000_000 }).collect();
+        full.main = Some(first.id.into());
+        full.chosen = [(first.inputs[0].id.to_string(), "Some Fighter (USA) (v1.1) (Disc 1).cue".to_string())].into();
+        full.skip = [(first.inputs[0].id.to_string(), vec!["endings".to_string()])].into();
+        let log: Vec<String> = ["track 1 data, 268934 sectors", "[characters] export", "[stages] export", "video 02 frames 300 fps 15 20.0s"].map(String::from).into();
+        let job = Status { job: Some(JobView { game: first, seconds: 41.0, log: log.clone(), fraction: 0.37, cancelling: false }), ..full.clone() };
+        let shots = [
+            ("1-home-empty", empty.clone(), Page::Home),
+            ("2-game-empty", empty.clone(), Page::Game(0)),
+            ("3-home", full.clone(), Page::Home),
+            ("4-game", full.clone(), Page::Game(0)),
+            ("5-input", full.clone(), Page::Input(0, 0)),
+            ("6-most-inputs", full.clone(), Page::Game(most)),
+            ("7-one-input", empty, Page::Game(games.iter().position(|g| g.inputs.len() == 1).unwrap())),
+            ("8-main-game", full.clone(), Page::MainGame),
+            ("9-converting", job, Page::Home),
+            ("10-space", Status { pending: Some(Pending { game: first, needed: 2_700_000_000, free: 1_100_000_000 }), ..full.clone() }, Page::Home),
+            ("11-done", Status { outcome: Some(outcome(first, Ok(()), log.clone())), ..full.clone() }, Page::Home),
+            ("12-failed", Status { outcome: Some(outcome(first, Err((false, "this is another game's disc".into())), log)), ..full }, Page::Home),
+        ];
         for (w, h, tag) in [(1280u32, 720u32, ""), (800, 360, "-phone")] {
             let mut r = kumite_render::Renderer::headless(w, h).unwrap();
-            for (name, st, navs, hover) in &shots {
+            for (name, st, page) in &shots {
+                let mut st = st.clone();
+                st.can.folders = !tag.is_empty();
                 let mut s = Screen::new();
+                s.page = *page;
                 let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
-                // (two frames: the rows laid out, then the keys on them)
-                for k in 0..3 {
-                    if k == 1 {
-                        s.nav.extend(navs.iter().copied());
-                        if *hover {
-                            s.device = Device::Pointer;
-                        }
-                    }
+                for _ in 0..2 {
                     let mut frame = egui.run(None, [w, h], |ctx| {
-                        s.frame(ctx, st);
+                        s.frame(ctx, &st);
                     });
-                    let cam = kumite_render::Camera::new(glam::Vec3::Z, glam::Vec3::ZERO, 1.0);
-                    r.render_with(&cam, &[], &[], &[], None, &[], Some(&mut frame)).unwrap();
+                    r.render_with(&camera(), &[], &[], &[], None, &[], Some(&mut frame)).unwrap();
                 }
-                let img = r.capture().unwrap();
-                crate::write_png(&dir.join(format!("{name}{tag}.png")), &img).unwrap();
+                crate::write_png(&dir.join(format!("{name}{tag}.png")), &r.capture().unwrap()).unwrap();
             }
         }
     }

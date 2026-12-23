@@ -14,8 +14,7 @@ pub const VERSION: u32 = crate::PROTOCOL;
 
 /// The room `room` on `signal`: the link from now on (the peers are met as they come).
 pub fn room_link(signal: &str, room: &str, name: &str, locals: u8, host: bool) -> Link {
-    let url = format!("{}/{}", signal.trim_end_matches('/'), room);
-    let (socket, _) = crate::transport::connect(url.clone(), None, true);
-    log::info!("online: room {room} at {url}{}", if host { " (hosting)" } else { "" });
+    let socket = crate::transport::room(signal, room);
+    log::info!("online: room {room} at {signal}{}", if host { " (hosting)" } else { "" });
     Link::rtc(socket, VERSION, name, locals, host)
 }

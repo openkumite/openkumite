@@ -1,9 +1,8 @@
-//! Audio in a browser: the converted FLAC / WAV files played by HTML audio elements from the page's server, or from
-//! a conversion kept in the browser (`kumite_fs::src`) (the same API as the native player). Browsers start sound only
+//! Audio in a browser: the FLAC / WAV files played by HTML audio elements (the same API as the native player). Browsers start sound only
 //! after the first key press or touch; some (Safari on iPhone) only on elements first played in one, so the page
 //! unlocks a music element and a pool for the sounds on the first touch (`window.__okaudio`), and those are the ones
-//! played. A track that starts or loops from a point of its own (Tekken Tag's) plays through Web Audio instead
-//! (`__okaudio.loop`: a buffer source, which loops seamlessly from `loopStart`), and so do Tekken 3's sounds, each on
+//! played. A track that starts or loops from a point of its own (a PS2 game's) plays through Web Audio instead
+//! (`__okaudio.loop`: a buffer source, which loops seamlessly from `loopStart`), and so do a PS1 game's sounds, each on
 //! its SPU voice (stopped at the voice's next sound or key off) as the native player's.
 
 use kumite_assets::sound::Track;
@@ -25,7 +24,7 @@ pub struct Audio {
     music: Option<HtmlAudioElement>,
     /// The Web Audio track playing (`__okaudio.loop`'s handle: `stop()`, `volume(v)`).
     looper: Option<wasm_bindgen::JsValue>,
-    /// Tekken 3's sounds playing by their voice (`__okaudio.loop`'s handles).
+    /// A PS1 game's sounds playing by their voice (`__okaudio.loop`'s handles).
     voices: HashMap<u8, wasm_bindgen::JsValue>,
     /// The page's sound elements, played in turn (none: a new element a sound).
     pool: Vec<HtmlAudioElement>,
@@ -34,19 +33,44 @@ pub struct Audio {
     current: Option<Track>,
     started: bool,
     pub muted: bool,
+    /// The player's, over all of it (0..1).
+    volume: f32,
     pub music_volume: f32,
     pub sfx_volume: f32,
     /// shortcut: kept but not played by (the page's elements play their channels as they are); upgrade: a Web Audio
     /// graph with a mono down-mix
     pub mono: bool,
     /// The music's level while paused and the steps it fades over (0: at once), and the level now (1: full):
-    /// Tekken 3's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), Tekken Tag's set by the app.
+    /// A PS1 game's XA to 30 of 127 over 20 frames (0x8002B940 -> 0x8006BC98), a PS2 game's set by the app.
     pub pause_level: (f32, u32),
     ducking: f32,
+    mixed: crate::mixed::Mixed,
 }
 
 fn url(path: &Path) -> String {
-    kumite_fs::src(path)
+    thread_local! {
+        /// The address of each file on no disk, and the bytes it was made of.
+        static BLOBS: std::cell::RefCell<HashMap<std::path::PathBuf, (std::sync::Arc<[u8]>, String)>> = Default::default();
+    }
+    BLOBS.with_borrow_mut(|blobs| {
+        blobs.retain(|p, (_, url)| {
+            let used = super::kept(p).is_some();
+            if !used {
+                let _ = web_sys::Url::revoke_object_url(url);
+            }
+            used
+        });
+        let Some(bytes) = super::kept(path) else { return path.to_string_lossy().into_owned() };
+        if let Some((_, url)) = blobs.get(path).filter(|(b, _)| std::sync::Arc::ptr_eq(b, &bytes)) {
+            return url.clone();
+        }
+        let part = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
+        let url = web_sys::Blob::new_with_u8_array_sequence(&part).and_then(|b| web_sys::Url::create_object_url_with_blob(&b)).unwrap_or_default();
+        if let Some((_, old)) = blobs.insert(path.to_path_buf(), (bytes, url.clone())) {
+            let _ = web_sys::Url::revoke_object_url(&old);
+        }
+        url
+    })
 }
 
 /// The page may play sound: the player has clicked, touched or pressed a key (browsers block sound before that):
@@ -72,11 +96,13 @@ impl Audio {
             current: None,
             started: false,
             muted: false,
+            volume: 1.,
             music_volume: 0.55,
             sfx_volume: 0.9,
             mono: false,
             pause_level: (30.0 / 127.0, 20),
             ducking: 1.0,
+            mixed: Default::default(),
         })
     }
 
@@ -85,7 +111,7 @@ impl Audio {
         if self.current.as_ref() == track {
             return;
         }
-        // (a new track at its full level: a fade out, Tekken Bowl's, ends with the music)
+        // (a new track at its full level: a fade out, a mode's, ends with the music)
         self.ducking = 1.0;
         if let Some(m) = &self.music {
             let _ = m.pause();
@@ -104,7 +130,7 @@ impl Audio {
         if self.muted {
             0.0
         } else {
-            (self.music_volume * gain * self.ducking).clamp(0.0, 1.0) as f64
+            (self.music_volume * gain * self.ducking * self.volume).clamp(0.0, 1.0) as f64
         }
     }
 
@@ -176,6 +202,16 @@ impl Audio {
         }
     }
 
+    /// What a game that mixes its sound itself gives next: frames a second, and how many. None: nothing plays.
+    pub fn mixed_wanted(&self) -> Option<(u32, u32)> {
+        self.mixed.wanted()
+    }
+    pub fn mixed(&mut self, rate: u32, samples: Vec<f32>) {
+        if allowed() {
+            self.mixed.play(rate, &samples.iter().map(|s| if self.muted { 0. } else { s * self.volume }).collect::<Vec<_>>());
+        }
+    }
+
     /// Stereo samples from the fighter's native sound bank.
     pub fn pcm(&mut self, samples: &[f32]) {
         self.pcm_voice(samples, None)
@@ -193,7 +229,7 @@ impl Audio {
         if let Ok(play) = js_sys::Reflect::get(&window, &"__okpcm".into())
             && let Some(f) = play.dyn_ref::<js_sys::Function>()
         {
-            let played = f.call2(&window, &js_sys::Float32Array::from(samples), &self.sfx_volume.into());
+            let played = f.call2(&window, &js_sys::Float32Array::from(samples), &self.effects().into());
             if let (Some(v), Ok(handle)) = (voice, played) {
                 self.voices.insert(v, handle);
             }
@@ -222,7 +258,7 @@ impl Audio {
                 Err(_) => return,
             },
         };
-        s.set_volume((volume * self.sfx_volume).clamp(0.0, 1.0) as f64);
+        s.set_volume((volume * self.effects()).clamp(0.0, 1.0) as f64);
         // (an element keeps the pitch at another rate unless told; a new source resets the rate to the default)
         let _ = js_sys::Reflect::set(&s, &"preservesPitch".into(), &false.into());
         s.set_default_playback_rate(speed as f64);
@@ -230,7 +266,7 @@ impl Audio {
         quiet(s.play());
     }
 
-    /// A fight's sound: Tekken 3's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
+    /// A fight's sound: a PS1 game's keys its voice off first (SePlay 0x800753BC; one without a file only that), a
     /// looping one plays on from its loop point until then (Web Audio); the others as [`Audio::sfx`].
     pub fn sound(&mut self, s: &kumite_assets::sound::Sound) {
         let Some(v) = s.voice else { return self.sfx(&s.file, s.volume, s.speed) };
@@ -239,7 +275,7 @@ impl Audio {
             return;
         }
         let Some((f, a)) = page_loop() else { return self.sfx(&s.file, s.volume, s.speed) };
-        let level = (s.volume * self.sfx_volume).clamp(0.0, 1.0) as f64;
+        let level = (s.volume * self.effects()).clamp(0.0, 1.0) as f64;
         let args: [wasm_bindgen::JsValue; 7] =
             [url(&s.file).into(), 0.0.into(), s.loop_at.unwrap_or(0.0).max(0.0).into(), s.loop_at.is_some().into(), level.into(), (s.speed as f64).into(), true.into()];
         if let Ok(h) = f.apply(&a, &args.iter().collect()) {
@@ -262,6 +298,16 @@ impl Audio {
         for v in off {
             self.key_off(v);
         }
+    }
+
+    /// The effects' loudness.
+    fn effects(&self) -> f32 {
+        self.sfx_volume * self.volume
+    }
+    /// The player's volume, over what the game says (0..1).
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        self.set_level(self.level());
     }
 
     pub fn toggle_mute(&mut self) -> bool {

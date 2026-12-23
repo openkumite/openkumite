@@ -8,7 +8,7 @@ use crate::console::output::sprite::Sheet;
 /// A PS1 GPU quad (POLY_F4 / POLY_FT4) for the effect layer: corners in clip space (order 0 1 2 3 = TL TR BL BR
 /// as the PS1 builds them), texel coordinates inside the texture page, colour (128 = texture as is), tpage / clut
 /// words as in the primitive, semi-transparency and the blend mode of the tpage (bits 5-6).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PsxQuad {
     pub pos: [[f32; 4]; 4],
     pub uv: [[f32; 2]; 4],

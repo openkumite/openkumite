@@ -1,13 +1,12 @@
 // The page's service worker (index.html registers it): the installed game (web/manifest.webmanifest) starts offline
-// too. The game data is never kept here: it is the player's copy in OPFS, or the server's assets/ (passed through).
+// too. The game paks are not here: they are in the site's storage (OPFS).
 // The game's two halves, fetched by their version (?v=, index.html), never change: from the cache first. Once both
 // halves of a version are kept, it is the game offline (the cached pkg/version.txt names it) and an older version's
 // go; until then the older stays whole. The rest of the page: from the network first, the cached copy offline.
 const CACHE = 'openkumite';
 const scope = new URL(self.registration.scope);
 // what the start reads besides the game (each optional: a missing one is left out)
-const SHELL = ['./', 'store_worker.js', 'convert_worker.js', 'preload.json', 'manifest.webmanifest', 'pkg/config.json',
-  // Startup asks the conversion worker to check local packs, including on the first offline reload.
+const SHELL = ['./', 'convert_worker.js', 'manifest.webmanifest',
   'pkg/kumite_convert_web.js', 'pkg/kumite_convert_web_bg.wasm',
   'fonts/big-shoulders-display.woff2', 'pkg/openkumite.svg', 'pkg/icon-192.png', 'pkg/icon-512.png', 'pkg/maskable-512.png', 'pkg/apple-touch-icon.png'];
 
@@ -55,8 +54,8 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
-  // the game data (a range: a movie or a sound read in parts) goes as it would without this worker
-  if (url.pathname.startsWith(`${scope.pathname}assets/`) || req.headers.has('range')) return;
+  // a range goes as it would without this worker
+  if (req.headers.has('range')) return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     if (url.searchParams.has('v')) {

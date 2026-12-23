@@ -5,9 +5,9 @@
 
 use super::LOCAL_PORTS as PORTS;
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
-use crate::menu::Key;
 use crate::touchpad::{Settings, TouchPad};
-use kumite_sim::input::Pad;
+use kumite_settings::Key;
+use ok_pak_common::input::Pad;
 use winit::event::DeviceId;
 use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
 
@@ -44,7 +44,7 @@ pub struct Gamepads {
     // InputManager device listener (JNI) to give it the gone pad's seat
     pads: Vec<(Option<DeviceId>, Vec<PadButton>)>,
     /// The on-screen pad: shown until a gamepad plays, back with the next touch.
-    pub touch: TouchPad,
+    pub touch: std::cell::RefCell<TouchPad>,
     /// Buttons pressed since the last poll (player, button).
     pressed: Vec<(usize, PadButton)>,
     /// Buttons/directions pressed since the last step (a tap shorter than a frame is not lost).
@@ -59,12 +59,16 @@ impl Gamepads {
         let settings = std::fs::read_to_string(touch_file()).map(|t| Settings::from_json(&t)).unwrap_or_default();
         let mut touch = TouchPad::default();
         touch.settings = settings;
-        Self { pads: Vec::new(), touch, pressed: Vec::new(), tapped: [Pad::default(); PORTS], steps: [Step::default(); PORTS] }
+        Self { pads: Vec::new(), touch: touch.into(), pressed: Vec::new(), tapped: [Pad::default(); PORTS], steps: [Step::default(); PORTS] }
+    }
+
+    pub fn touch_buttons(&mut self, buttons: Vec<kumite_sdk::TouchButton>) {
+        self.touch.get_mut().buttons = buttons;
     }
 
     /// The touch controls' settings saved on this device (the app's internal folder).
     pub fn save_touch(&self) -> anyhow::Result<()> {
-        std::fs::write(touch_file(), self.touch.settings.to_json())?;
+        std::fs::write(touch_file(), self.touch.borrow().settings.to_json())?;
         Ok(())
     }
 
@@ -86,7 +90,7 @@ impl Gamepads {
         let Some(b) = pad_button(key) else { return false };
         // (arrows from a device that is not a pad yet: a keyboard's)
         let Some(p) = self.seat(Some(device), pressed && !matches!(key, PhysicalKey::Code(_))) else { return false };
-        self.touch.shown = false;
+        self.touch.get_mut().shown = false;
         let held = &mut self.pads[p].1;
         if !pressed {
             held.retain(|&h| h != b);
@@ -100,10 +104,10 @@ impl Gamepads {
     /// A finger on the screen (`w` x `h` physical pixels, `dp` to a dp): taken (true) when it is the on-screen pad's.
     #[allow(clippy::too_many_arguments)] // one touch, and the screen it is on
     pub fn finger(&mut self, id: u64, phase: winit::event::TouchPhase, x: f32, y: f32, w: f32, h: f32, dp: f32) -> bool {
-        if !self.touch.touch(id, phase, x, y, w, h, dp) {
+        if !self.touch.get_mut().touch(id, phase, x, y, w, h, dp) {
             return false;
         }
-        let now = self.touch.held(w, h, dp);
+        let now = self.touch.get_mut().held(w, h, dp);
         let Some(p) = self.seat(None, !now.is_empty()) else { return true };
         let held = &mut self.pads[p].1;
         self.pressed.extend(now.iter().filter(|b| !held.contains(b)).map(|&b| (p, b)));
@@ -114,21 +118,13 @@ impl Gamepads {
     /// Android may deliver the release to a different activity while we
     /// are suspended. Keep the seats, but discard all input from before.
     pub fn release_all(&mut self) {
-        self.touch.lift();
+        self.touch.get_mut().lift();
         for (_, held) in &mut self.pads {
             held.clear();
         }
         self.pressed.clear();
         self.tapped = Default::default();
         self.steps = Default::default();
-    }
-
-    /// Every finger off the on-screen pad (the app in the background: no lift will come for those down).
-    pub fn lift_fingers(&mut self) {
-        self.touch.lift();
-        if let Some((_, held)) = self.pads.iter_mut().find(|(d, _)| d.is_none()) {
-            held.clear();
-        }
     }
 
     /// The buttons pressed since the last poll (player, button, its menu key); taps latched for the next step.

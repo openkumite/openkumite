@@ -1,5 +1,4 @@
-//! The save data this port keeps, as the game's memory card save does: the records screen's tables (Time Attack,
-//! Survival, Force), what is unlocked and played, and the settings (DIFFICULTY, graphics, controls).
+//! What this port keeps between runs: its own settings (graphics, controls) and what each game pak saves, opaque to it.
 //! Natively a JSON file in the system's folder for application data ([`save_dir`]: on macOS
 //! `~/Library/Application Support/OpenKumite`, on Windows `%APPDATA%\OpenKumite`, elsewhere
 //! `$XDG_DATA_HOME/openkumite` or `~/.local/share/openkumite`; `OPENKUMITE_SAVE_DIR` overrides it), in a browser the
@@ -14,29 +13,68 @@
 //! runs, and another saves nothing (it would drop the first one's records). Browser tabs share the page's storage
 //! with no such lock: the last tab to save wins.
 
-use kumite_game::virtua_fighter::vf4;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn party_progress(players: usize, online: bool) -> Option<String> {
-    read(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }))
+/// The file of a pak's save. Both names come from the game, so only plain ones are taken.
+fn pak_file(id: &str, name: &str) -> Option<String> {
+    let plain = |s: &str| (1..=32).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    (plain(id) && plain(name)).then(|| format!("openkumite_pak_{id}-{name}"))
 }
-pub(crate) fn save_party(players: usize, online: bool, data: &str) {
-    write(&format!("openkumite_tobal2_{}_{players}.json", if online { "host" } else { "local" }), data);
+/// (kept as text, for a browser's storage: the bytes in hexadecimal)
+pub(crate) fn pak_save(id: &str, name: &str, data: &[u8]) -> bool {
+    let Some(file) = pak_file(id, name) else { return false };
+    write(&file, &data.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    true
 }
-const WEAPON_MASTER: &str = "openkumite_weapon_master.json";
-pub(crate) fn load_weapon_master() -> kumite_game::soulcalibur2::master::Progress {
-    read(WEAPON_MASTER).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+pub(crate) fn pak_saved(id: &str, name: &str) -> Option<Vec<u8>> {
+    let Some(text) = read(&pak_file(id, name)?) else {
+        return old_saves(id).iter().filter(|s| s.name == name).find_map(|s| (s.read)(&Kept, &s.file));
+    };
+    let (pairs, []) = text.trim().as_bytes().as_chunks::<2>() else { return None };
+    pairs.iter().map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
-pub(crate) fn save_weapon_master(progress: &kumite_game::soulcalibur2::master::Progress) {
-    if let Ok(s) = serde_json::to_string(progress) {
-        write(WEAPON_MASTER, &s);
+/// The names of what a pak saved.
+pub(crate) fn pak_saves(id: &str) -> Vec<String> {
+    let Some(start) = pak_file(id, "x").map(|f| f[..f.len() - 1].to_owned()) else { return Vec::new() };
+    let mut all: Vec<String> = files("").into_iter().filter_map(|f| f.strip_prefix(&start).map(str::to_owned)).collect();
+    all.extend(old_saves(id).into_iter().filter(|s| s.listed).map(|s| s.name));
+    all.retain(|n| pak_file(id, n).is_some());
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+pub(crate) fn pak_save_remove(id: &str, name: &str) -> bool {
+    let Some(file) = pak_file(id, name).filter(|_| !read_only()) else { return false };
+    remove(&file);
+    remove(&format!("{file}.bak"));
+    for old in old_saves(id).iter().filter(|s| s.listed && s.name == name) {
+        remove(&old.file);
+    }
+    true
+}
+
+/// What a game saved before it was a pak, by the names its pak has for it.
+fn old_saves(id: &str) -> Vec<kumite_builders::OldSave> {
+    kumite_builders::old_saves(id, &Kept)
+}
+/// The save's folder, a browser's storage, for those who know what their games kept in it.
+struct Kept;
+impl kumite_builders::Saves for Kept {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(at(file)).ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        read(file).map(String::into_bytes)
+    }
+    fn list(&self, start: &str) -> Vec<String> {
+        files(start)
     }
 }
-const SC2: &str = "openkumite_save_sc2.json";
-const TOBAL2: &str = "openkumite_save_tobal2.json";
+
 pub const FILE: &str = "openkumite_save.json";
-/// The main game (the Game data screen's MAIN GAME), an item beside the save: its pack's kind, "ttt" for Tekken Tag
-/// Tournament, "t4" for Tekken 4, "vf4" for Virtua Fighter 4; absent, Tekken 3.
+/// The main game (the Game data screen's MAIN GAME), an item beside the save: its pak's id.
 const GAME: &str = "openkumite_game";
 
 /// A roster preference, separate from every game's earned progress.
@@ -54,263 +92,68 @@ pub fn toggle_characters() {
     write(UNLOCK, if was_open { "off" } else { "on" });
 }
 
-/// The main game's kind, as kept (None: Tekken 3).
+/// The main game's id, as kept.
 pub fn main_game() -> Option<String> {
     read(GAME).map(|g| g.trim().to_string())
-}
-
-/// The save's file: the main game's own (Tekken 3's [`FILE`]).
-pub fn file() -> &'static str {
-    match main_game().as_deref() {
-        Some("ttt") => "openkumite_save_ttt.json",
-        Some("t4") => "openkumite_save_t4.json",
-        Some("vf4") => "openkumite_save_vf4.json",
-        Some("tobal2") => TOBAL2,
-        Some("doa2") => "openkumite_save_doa2.json",
-        _ => FILE,
-    }
-}
-
-impl Records {
-    pub(crate) fn cross_tekken_unlocks() -> (u32, u32) {
-        let stage = load_named("openkumite_save_ttt.json").map_or(0, |s| s.ttt.stage);
-        let earned = load_named("openkumite_save_t4.json").and_then(|s| s.t4).map_or(0, |p| p.earned);
-        (stage, earned)
-    }
-    // Direct launches can use a different game as the launcher default.
-    pub fn sc2_records(fighters: usize) -> Self {
-        load_named(SC2).unwrap_or_default().completed(&vec![(u32::MAX, String::new()); fighters], &vec![(0, 0, String::new()); 10])
-    }
-    pub fn save_sc2(&self) {
-        if let Ok(text) = serde_json::to_string(self) {
-            write(SC2, &text);
-        }
-    }
-    // A direct --tobal2 launch can have a different default game.
-    pub fn load_tobal2() -> Self {
-        load_named(TOBAL2).unwrap_or_default().completed(&[], &[])
-    }
-    pub fn save_tobal2(&self) {
-        if let Ok(data) = serde_json::to_string(self) {
-            write(TOBAL2, &data);
-        }
-    }
 }
 
 /// Held by the tests that change the main game, or read the save's file (the tests share a save folder).
 #[cfg(test)]
 pub static GAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A new entry waiting for its name (the records screen's name entry).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewRecord {
-    /// Time Attack: the character id's row.
-    TimeAttack(usize),
-    /// Survival: the row 0..9.
-    Survival(usize),
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Records {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tobal2: Option<kumite_game::tobal2::quest::Progress>,
-    /// Per character id: best total frames and the name.
-    pub time_attack: Vec<(u32, String)>,
-    /// Top ten: character id, wins, name.
-    pub survival: Vec<(usize, u32, String)>,
-    /// A Ball match has been played (save byte 0x80097F1E: the first one is against ball.json's first opponent).
-    #[serde(default)]
-    pub ball_played: bool,
-    /// Force's hi-score (0x80097F14) and keys (0x80097F18).
-    #[serde(default)]
-    pub force_hiscore: u32,
-    #[serde(default)]
-    pub force_keys: u32,
-    /// Per character id: the usage counters (save +0x108): 1P sessions, 2P wins, 2P losses, 2P draws.
-    #[serde(default)]
-    pub usage: Vec<[u16; 4]>,
-    /// The records screen's next page (0x800980FC) and background stage rotor (0x800980FD).
-    #[serde(default)]
-    pub page: u8,
-    #[serde(default)]
-    pub stage_rotor: u8,
-    /// Endings seen (0x80097EF8, bit = character id) and the alternate ones (0x80097EFC: the alternate endings and the
-    /// long cut's second clear): the Theater's locks.
-    #[serde(default)]
-    pub endings: u32,
-    #[serde(default)]
-    pub alternate: u32,
-    /// The extra fighters' endings seen (bit = theater.json `ending.extra_bits`; the Theater sees them as bits 32..
-    /// of its locks).
-    #[serde(default)]
-    pub endings_extra: u32,
-    /// ONLINE's nickname.
-    #[serde(default)]
-    pub online_name: String,
-    /// OPTION's DIFFICULTY (0 EASY, 1 MEDIUM, 2 HARD).
-    #[serde(default = "medium")]
-    pub difficulty: usize,
-    /// OPTION's FIGHT COUNT and ROUND TIME (`menu::FIGHT_COUNTS`, `menu::ROUND_TIMES` indexes; None: the defaults).
-    #[serde(default)]
-    pub rules: Option<[usize; 2]>,
     /// OpenKumite's graphics settings (OPTION > GRAPHICS).
     #[serde(default)]
     pub graphics: crate::graphics::Graphics,
     /// OpenKumite's controls (OPTION > KEY CONFIG); one that does not read is the defaults (the records stay).
     #[serde(default, deserialize_with = "lenient")]
     pub controls: crate::controls::Controls,
-    /// The unlocking name typed as a record name (unlocks its character, 0x800561B0).
-    #[serde(default)]
-    pub name_unlock: bool,
-    /// Tekken Tag: its unlock stage, play points, endings seen and options.
-    #[serde(default)]
-    pub ttt: crate::ttt::Progress,
-    /// Tekken 4: its difficulty and unlocks (None: a fresh save, the first boot's SET GAME DIFFICULTY to come).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t4: Option<crate::t4front::Progress>,
-    /// Evolution's per-player, per-character VS personal records.
-    #[serde(default)]
-    pub vf4: vf4::versus::Records,
-    /// Command Training clears and fastest full-list time, keyed by CMTR bank.
-    #[serde(default)]
-    pub vf4_command: std::collections::BTreeMap<String, vf4::command::Record>,
-    #[serde(default)]
-    pub vf4_actions: Vec<vf4::training_files::ActionFile>,
-    #[serde(skip)]
-    pub new: Vec<NewRecord>,
+    /// Over everything a game plays (0..1).
+    #[serde(deserialize_with = "lenient")]
+    pub volume: Volume,
+    /// What the games kept here before their paks did, for those to take over.
+    #[serde(flatten)]
+    games: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Volume(pub f32);
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self(1.)
+    }
 }
 
 impl Records {
-    /// The rows of the per-character tables (the time-attack records by character id, the usage counters): the
-    /// time-attack table's (its defaults, screens.json `modes.records.time_attack`, hold a row per character).
-    pub fn characters(&self) -> usize {
-        self.time_attack.len().max(1)
-    }
-
-    /// The saved records, or the game's defaults.
-    pub fn load(ta: &[(u32, String)], survival: &[(usize, u32, String)]) -> Self {
-        load_text().unwrap_or_else(|| Records { difficulty: 1, ..Default::default() }).completed(ta, survival)
-    }
-
-    /// The tables' rows past the saved ones from the defaults; the controls whole; every value in range.
-    fn completed(mut self, ta: &[(u32, String)], survival: &[(usize, u32, String)]) -> Self {
-        if let Some(rest) = ta.get(self.time_attack.len()..) {
-            self.time_attack.extend_from_slice(rest);
-        }
-        if let Some(rest) = survival.get(self.survival.len()..) {
-            self.survival.extend_from_slice(rest);
-            self.survival.sort_by_key(|e| std::cmp::Reverse(e.1)); // (most wins first; a stable sort keeps ties' order)
-        }
-        self.controls = std::mem::take(&mut self.controls).complete();
-        self.sanitize();
-        self
-    }
-
-    /// Every value in range: the save is the player's file (or the browser's storage), edited or broken any way;
-    /// what reads it must not meet a number it cannot use (on the web a panic cannot be caught).
-    fn sanitize(&mut self) {
-        let name = |n: &mut String, max: usize| *n = n.chars().filter(|c| !c.is_control()).take(max).collect();
-        if let Some(p) = &mut self.tobal2 {
-            p.sanitize();
-        }
-        self.difficulty = self.difficulty.min(crate::menu::DIFFICULTIES.len() - 1);
-        self.rules = self.rules.map(|[c, t]| [c.min(crate::menu::FIGHT_COUNTS.len() - 1), t.min(crate::menu::ROUND_TIMES.len() - 1)]);
-        self.page %= 3;
-        self.time_attack.truncate(MAX_ROWS);
-        self.survival.truncate(MAX_ROWS);
-        for (_, n) in &mut self.time_attack {
-            name(n, MAX_NAME);
-        }
-        for (c, _, n) in &mut self.survival {
-            if *c >= self.time_attack.len().max(1) {
-                *c = 0;
-            }
-            name(n, MAX_NAME);
-        }
-        self.usage.truncate(MAX_ROWS);
-        name(&mut self.online_name, crate::room::MAX_NAME);
-        self.graphics = std::mem::take(&mut self.graphics).sane();
-    }
-
-    /// (every fighter by its id: the imported ones, past Tekken 3's table, too)
-    fn count(&mut self, id: usize, k: usize) {
-        if id >= MAX_ROWS {
-            return;
-        }
-        let n = self.characters().max(id + 1);
-        if self.usage.len() < n {
-            self.usage.resize(n, [0; 4]);
-        }
-        let c = &mut self.usage[id][k];
-        *c = c.saturating_add(1);
-    }
-
-    /// A one-player session ended with this character (0x800513B4).
-    pub fn played(&mut self, id: usize) {
-        self.count(id, 0);
-    }
-
-    /// A two-player match: the winner's and the loser's characters (0x80051458), or a draw (0x80051550).
-    pub fn two_player(&mut self, ids: [usize; 2], winner: Option<usize>) {
-        match winner {
-            Some(w) => {
-                self.count(ids[w], 1);
-                self.count(ids[1 - w], 2);
-            }
-            None => {
-                self.count(ids[0], 3);
-                self.count(ids[1], 3);
-            }
-        }
+    /// The saved records, or a new player's.
+    pub fn load() -> Self {
+        let mut r = load_text().unwrap_or_default();
+        r.controls = std::mem::take(&mut r.controls).complete();
+        r.graphics = std::mem::take(&mut r.graphics).sane();
+        r.volume.0 = r.volume.0.clamp(0., 1.);
+        r
     }
 
     pub fn save(&self) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            write(file(), &t);
+            write(FILE, &t);
         }
     }
-
-    /// A Time Attack total for character `id`: a new best when below the record (0x800B46B8), with a blank name.
-    pub fn time_attack(&mut self, id: usize, frames: u32) -> bool {
-        match self.time_attack.get_mut(id) {
-            Some(r) if frames < r.0 => {
-                *r = (frames, "   ".into());
-                self.new.push(NewRecord::TimeAttack(id));
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The rank `wins` would take (0x800B467C): the first entry with fewer wins, 1-based; 0 = none.
-    pub fn survival_rank(&self, wins: u32) -> u32 {
-        self.survival.iter().position(|e| e.1 < wins).map_or(0, |i| i as u32 + 1)
-    }
-
-    /// A Survival run's wins: into the top ten when above an entry (0x800B47CC), with a blank name.
-    pub fn survival(&mut self, id: usize, wins: u32) -> bool {
-        let Some(i) = self.survival.iter().position(|e| e.1 < wins) else { return false };
-        self.survival.insert(i, (id, wins, "   ".into()));
-        self.survival.truncate(10);
-        self.new.push(NewRecord::Survival(i));
-        self.page = 1;
-        true
-    }
-}
-
-fn medium() -> usize {
-    1
 }
 
 /// The saved records: the save, else its backup; one that does not read is kept aside.
 fn load_text() -> Option<Records> {
-    load_named(file())
+    // (each main game had its own before: its settings go on, what the game kept there stays there)
+    let before = || load_named(&format!("openkumite_save_{}.json", main_game()?)).map(|r| Records { games: Default::default(), ..r });
+    load_named(FILE).or_else(before)
 }
 fn load_named(name: &str) -> Option<Records> {
     let backup = read(&format!("{name}.bak"));
     let main = read(name);
-    let (records, broken) = choose(main.as_deref(), backup.as_deref());
+    let (records, broken) = choose(name, main.as_deref(), backup.as_deref());
     // (one there that does not read as text at all: not UTF-8, no permission)
     let broken = broken || (main.is_none() && present(name));
     if broken && !read_only() && !keep_aside(name, main.as_deref().unwrap_or_default()) {
@@ -321,23 +164,23 @@ fn load_named(name: &str) -> Option<Records> {
 }
 
 /// The save's text, else the backup's: the records, and whether the save was there but did not read.
-fn choose(main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
+fn choose(name: &str, main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
     let parse = |t: &str| serde_json::from_str::<Records>(t).map_err(|e| e.to_string());
     let broken = match main.map(parse) {
         Some(Ok(r)) => return (Some(r), false),
         Some(Err(e)) => {
-            log::warn!("{} does not read ({e}): kept aside, the backup instead", file());
+            log::warn!("{name} does not read ({e}): kept aside, the backup instead");
             true
         }
         None => false,
     };
     match backup.map(parse) {
         Some(Ok(r)) => {
-            log::warn!("{}: loaded from its backup", file());
+            log::warn!("{name}: loaded from its backup");
             (Some(r), broken)
         }
         Some(Err(e)) => {
-            log::warn!("{}.bak does not read either ({e}): a new save", file());
+            log::warn!("{name}.bak does not read either ({e}): a new save");
             (None, broken)
         }
         None => (None, broken),
@@ -346,9 +189,6 @@ fn choose(main: Option<&str>, backup: Option<&str>) -> (Option<Records>, bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 const LOCK: &str = "openkumite_save.lock";
-/// A records table's longest kept, and a record name's (the game's are three letters).
-const MAX_ROWS: usize = 100;
-const MAX_NAME: usize = 8;
 
 /// Tool runs (`--shot`) never write the save.
 static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -383,8 +223,8 @@ pub fn save_dir() -> std::path::PathBuf {
         return std::env::temp_dir().join(format!("openkumite_test_save_{}", std::process::id()));
     }
     #[cfg(target_os = "android")]
-    if let Some(dir) = kumite_assets::console::platform::android::files_dir() {
-        return dir;
+    if let Some(dir) = crate::android::FILES_DIR.get().filter(|d| !d.as_os_str().is_empty()) {
+        return dir.clone();
     }
     env_dir("OPENKUMITE_SAVE_DIR").or_else(|| system_dir("OpenKumite", "openkumite")).unwrap_or_else(|| ".".into())
 }
@@ -418,18 +258,30 @@ fn read(name: &str) -> Option<String> {
     std::fs::read_to_string(at(name)).ok()
 }
 
+/// The names in the save's folder, or in the one `start` names, that begin with it; a folder's ends with `/`.
+#[cfg(not(target_arch = "wasm32"))]
+fn files(start: &str) -> Vec<String> {
+    let folder = &start[..start.rfind('/').map_or(0, |k| k + 1)];
+    let name = |e: std::fs::DirEntry| Some(format!("{folder}{}{}", e.file_name().to_str()?, if e.file_type().ok()?.is_dir() { "/" } else { "" }));
+    std::fs::read_dir(at(folder)).into_iter().flatten().flatten().filter_map(name).filter(|n| n.starts_with(start)).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove(name: &str) {
+    if let Err(e) = std::fs::remove_file(at(name)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+        failed(format!("{name} could not be removed: {e}"));
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn present(name: &str) -> bool {
     at(name).exists()
 }
 
-/// The main game chosen ("t3": the item removed, as before there was a choice).
+/// The main game chosen.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_main_game(kind: &str) {
-    let r = match kind {
-        "t3" => std::fs::remove_file(at(GAME)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
-        _ => std::fs::create_dir_all(save_dir()).and_then(|_| std::fs::write(at(GAME), kind)),
-    };
+    let r = std::fs::create_dir_all(save_dir()).and_then(|_| std::fs::write(at(GAME), kind));
     if let Err(e) = r {
         failed(format!("The main game could not be kept: {e}"));
     }
@@ -526,13 +378,25 @@ fn read(name: &str) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn files(start: &str) -> Vec<String> {
+    storage().map(|s| (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok().flatten()).filter(|k| k.starts_with(start)).collect()).unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn remove(name: &str) {
+    if let Some(s) = storage() {
+        let _ = s.remove_item(name);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn present(name: &str) -> bool {
     read(name).is_some()
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn set_main_game(kind: &str) {
-    let r = storage().map(|s| if kind == "t3" { s.remove_item(GAME) } else { s.set_item(GAME, kind) });
+    let r = storage().map(|s| s.set_item(GAME, kind));
     if !matches!(r, Some(Ok(()))) {
         failed("The main game could not be kept: this browser keeps no storage for the page".into());
     }
@@ -575,60 +439,72 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + De
 mod tests {
     use super::*;
 
+    fn with(difficulty: usize) -> Records {
+        Records { games: [("difficulty".to_owned(), difficulty.into())].into_iter().collect(), ..Default::default() }
+    }
+    fn difficulty(r: &Records) -> u64 {
+        r.games["difficulty"].as_u64().unwrap()
+    }
+
+    /// A builder whose game had saves before its pak: they are read, listed and removed where they lie.
     #[test]
-    fn vf4_training_records_round_trip_without_losing_vs_records() {
-        let mut records = Records::default();
-        records.vf4.finish(["AKI", "LAU"], [0, 1], Some(0));
-        records.vf4_command.insert("aki".to_owned(), vf4::command::Record { cleared: [32, 34].into(), best_frames: Some(3600) });
-        let text = serde_json::to_string(&records).unwrap();
-        let (loaded, broken) = choose(Some(&text), None);
-        assert!(!broken);
-        let loaded = loaded.unwrap();
-        assert_eq!(loaded.vf4.get(0, "AKI").wins, 1);
-        assert_eq!(loaded.vf4.get(1, "LAU").losses, 1);
-        assert_eq!(loaded.vf4_command, records.vf4_command);
-        assert!(choose(Some("{}"), None).0.unwrap().vf4_command.is_empty());
+    fn a_pak_takes_over_what_its_game_saved_before_it() {
+        let folder = save_dir().join("replays");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["5", "5-1"] {
+            std::fs::write(folder.join(format!("{name}.okreplay")), name).unwrap();
+        }
+        let id = kumite_builders::games().iter().map(|g| g.id).find(|id| !pak_saves(id).is_empty()).unwrap();
+        let listed = || pak_saves(id);
+        let [first, second] = &listed()[..] else { panic!("{:?}", listed()) };
+        assert_eq!((pak_saved(id, first).unwrap(), pak_saved(id, second).unwrap()), (b"5".to_vec(), b"5-1".to_vec()));
+        assert!(pak_saves("no_builder").is_empty() && pak_saved("no_builder", first).is_none());
+        // one the pak wrote again comes first, is listed once, and is gone when removed
+        assert!(pak_save(id, first, b"{}"));
+        assert_eq!((listed().len(), pak_saved(id, first).unwrap()), (2, b"{}".to_vec()));
+        assert!(pak_save_remove(id, first) && pak_saved(id, first).is_none());
+        assert_eq!(listed(), std::slice::from_ref(second));
+        assert!(folder.join("5-1.okreplay").exists() && !folder.join("5.okreplay").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_paks_saves_are_its_own() {
+        assert!(pak_save("one", "progress", &[0, 9, 255]) && pak_save("two", "progress", b""));
+        assert_eq!(pak_saved("one", "progress").unwrap(), [0, 9, 255]);
+        assert_eq!(pak_saved("two", "progress").unwrap(), b"");
+        assert_eq!(pak_saved("one", "other"), None);
+        for bad in ["", "../x", "a/b", "A", "a-b"] {
+            assert!(!pak_save("one", bad, b"x") && !pak_save(bad, "x", b"x"));
+        }
     }
 
     #[test]
     fn a_broken_save_falls_back_to_the_backup() {
-        let good = serde_json::to_string(&Records { difficulty: 2, ..Default::default() }).unwrap();
-        let (r, broken) = choose(Some(&good), None);
-        assert_eq!((r.map(|r| r.difficulty), broken), (Some(2), false));
+        let good = serde_json::to_string(&with(2)).unwrap();
+        let (r, broken) = choose(FILE, Some(&good), None);
+        assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), false));
         // cut off mid-write (the old non-atomic save), the backup whole
-        let (r, broken) = choose(Some(&good[..good.len() / 2]), Some(&good));
-        assert_eq!((r.map(|r| r.difficulty), broken), (Some(2), true));
-        let (r, broken) = choose(Some("{"), Some("garbage"));
+        let (r, broken) = choose(FILE, Some(&good[..good.len() / 2]), Some(&good));
+        assert_eq!((r.map(|r| difficulty(&r)), broken), (Some(2), true));
+        let (r, broken) = choose(FILE, Some("{"), Some("garbage"));
         assert!(r.is_none() && broken);
-        assert!(choose(None, None).0.is_none());
-        // a save from before a field existed reads, with its default
-        let (r, _) = choose(Some("{\"name_unlock\": true}"), None);
-        assert_eq!(r.map(|r| (r.name_unlock, r.difficulty)), Some((true, 1)));
+        assert!(choose(FILE, None, None).0.is_none());
+        // a save without the settings reads, with their defaults
+        let (r, _) = choose(FILE, Some("{\"name_unlock\": true}"), None);
+        assert_eq!(r.map(|r| (r.games["name_unlock"].clone(), r.graphics)), Some((true.into(), Default::default())));
     }
 
     /// A save edited by hand (or broken) with numbers out of every range: loaded, then all in range.
     #[test]
     fn a_hostile_save_is_brought_into_range() {
-        let long = "X".repeat(100_000);
-        let text = format!(
-            r#"{{"time_attack": [[4294967295, "{long}"]], "survival": [[18446744073709551615, 7, "{long}"]], "usage": {usage},
-               "page": 255, "stage_rotor": 255, "difficulty": 18446744073709551615, "online_name": "{long}",
-               "graphics": {{"display": "Window", "resolution": [0, 4294967295], "scale": 1e30, "vsync": true, "smooth_textures": false, "stats": false}}}}"#,
-            usage = serde_json::to_string(&vec![[u16::MAX; 4]; 5000]).unwrap()
-        );
-        let (r, broken) = choose(Some(&text), None);
+        let text = r#"{"graphics": {"display": "Window", "resolution": [0, 4294967295], "scale": 1e30, "vsync": true, "smooth_textures": false, "stats": false}}"#;
+        let (r, broken) = choose(FILE, Some(text), None);
         assert!(!broken);
-        let mut r = r.expect("it reads");
-        r.sanitize();
-        assert_eq!((r.page, r.difficulty, r.usage.len()), (0, 2, MAX_ROWS));
-        assert_eq!(r.survival[0].0, 0);
-        assert!(r.survival[0].2.len() <= MAX_NAME && r.time_attack[0].1.len() <= MAX_NAME && r.online_name.len() <= crate::room::MAX_NAME);
-        assert!((0.25..=2.0).contains(&r.graphics.scale));
-        assert!(r.graphics.resolution.iter().all(|&d| (crate::graphics::MIN_SIDE..=crate::graphics::MAX_SIDE).contains(&d)));
-        let mut nan = Records::default();
-        nan.graphics.scale = f32::NAN;
-        nan.sanitize();
-        assert_eq!(nan.graphics.scale, 1.0);
+        let g = r.expect("it reads").graphics.sane();
+        assert!((0.25..=2.0).contains(&g.scale));
+        assert!(g.resolution.iter().all(|&d| (crate::graphics::MIN_SIDE..=crate::graphics::MAX_SIDE).contains(&d)));
+        assert_eq!(crate::graphics::Graphics { scale: f32::NAN, ..Default::default() }.sane().scale, 1.0);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -637,23 +513,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openkumite_save_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("save.json");
-        let text = |d: usize| serde_json::to_string(&Records { difficulty: d, ..Default::default() }).unwrap();
+        let text = |d: usize| serde_json::to_string(&with(d)).unwrap();
         write_atomic(&path, text(0).as_bytes()).unwrap();
         write_atomic(&path, text(2).as_bytes()).unwrap();
-        let read = |p: &std::path::Path| serde_json::from_str::<Records>(&std::fs::read_to_string(p).unwrap()).unwrap().difficulty;
+        let read = |p: &std::path::Path| serde_json::from_str::<Records>(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let read = |p| difficulty(&read(p));
         assert_eq!(read(&path), 2);
         assert_eq!(read(&dir.join("save.json.bak")), 0, "the last save kept");
         assert!(!dir.join("save.json.tmp").exists() && !dir.join("save.json.bak.tmp").exists(), "no temporary files left");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A save from before a table grew keeps its rows; the defaults fill the rest.
-    #[test]
-    fn short_tables_keep_their_rows() {
-        let saved = Records { time_attack: vec![(5, "AAA".into())], survival: vec![(1, 1, "BBB".into())], ..Default::default() };
-        let r = saved.completed(&[(100, "X".into()), (200, "Y".into())], &[(0, 3, "C".into()), (0, 2, "D".into())]);
-        assert_eq!(r.time_attack, [(5, "AAA".to_string()), (200, "Y".to_string())]);
-        assert_eq!(r.survival, [(0, 2, "D".to_string()), (1, 1, "BBB".to_string())], "by wins");
     }
 
     /// A save there that is not text is kept aside, byte for byte, before anything is written over it.
@@ -679,17 +547,5 @@ mod tests {
         assert!(lock().is_none() && !read_only());
         let other = std::fs::OpenOptions::new().write(true).open(at(LOCK)).unwrap();
         assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-    }
-
-    #[test]
-    fn survival_top_ten() {
-        let mut r = Records { time_attack: vec![(100, "AAA".into())], survival: (0..10).map(|i| (i, 10 - i as u32, "X".into())).collect(), ..Default::default() };
-        assert_eq!(r.survival_rank(11), 1);
-        assert_eq!(r.survival_rank(1), 0);
-        assert!(r.survival(3, 5));
-        assert_eq!(r.survival[6], (3, 5, "   ".to_string()), "inserted after the entries with as many wins or more");
-        assert_eq!(r.survival.len(), 10);
-        assert!(r.time_attack(0, 99));
-        assert!(!r.time_attack(0, 99));
     }
 }

@@ -24,6 +24,11 @@ impl ConsolePass {
             self.presented = true;
             return true;
         }
+        if let Some((picture, _)) = self.shot.as_ref().and_then(|s| s.picture.as_ref()) {
+            self.out = Some(Target::Texture(picture.clone()));
+            self.presented = true;
+            return true;
+        }
         if self.out.is_none() {
             // the wait for a surface texture (vsync) is not the renderer's own time
             let t = if self.perf { kumite_assets::console::perf_now() } else { 0.0 };

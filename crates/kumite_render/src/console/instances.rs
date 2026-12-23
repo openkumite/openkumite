@@ -7,6 +7,7 @@
 
 use super::{ConsolePass, Instance, MAX_JOINTS};
 use glam::Mat4;
+use kumite_assets::console::output::gpu::Lighting;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -25,15 +26,6 @@ struct InstUniform {
     /// hidden-joint bit masks per vertex group (0 = main mesh, 1 = open hands); z: the floor's CLUT row mode
     hide: [u32; 4],
     joints: [[[f32; 4]; 4]; MAX_JOINTS],
-}
-
-/// A lit model's light set (`fighter_lighting::Lights` in glTF space, 1.0 = 0x1000): the GTE's light matrix (rows: the
-/// directions of lights 1..3), colour matrix (rows R, G, B; columns lights 1..3) and back colour.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Lighting {
-    pub dir: [[f32; 3]; 3],
-    pub colour: [[f32; 3]; 3],
-    pub back: [f32; 3],
 }
 
 impl ConsolePass {
@@ -114,11 +106,11 @@ impl ConsolePass {
         self.engine.queue.write_buffer(&inst.ubuf, (32 + 4) * 4, bytemuck::bytes_of(&u));
     }
 
-    /// An imported fighter's shadow, as `set_instance_shadow`: its shadow proxies (ok_br1_converter's
+    /// An imported fighter's shadow, as `set_instance_shadow`: its shadow proxies (the
     /// `_shadow_proxy` mesh, the shadow lists +0x50 / +0x54), or with `all` every draw of the model (an export without
     /// them), drawn opaque in `colour` (the stage's shadow colour, frame-buffer values 0..1).
     #[allow(clippy::too_many_arguments)]
-    pub fn set_instance_shadow_br1(&self, inst: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
+    pub fn set_instance_shadow_proxies(&self, inst: &Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], floor: f32, shear: [f32; 2], hide: [u32; 2], all: bool, colour: [f32; 3]) {
         self.set_instance_shadow(inst, view_proj, model, joints, floor, shear, hide);
         inst.shadow_all.set(all);
         // light row 1 carries the colour (fs_shadow)

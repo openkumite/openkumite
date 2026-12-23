@@ -72,6 +72,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.arch }}-unknown-linux-gnu, ${{ matrix.arch }}-unknown-linux-musl
@@ -138,7 +141,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - run: docker run --rm -v "$PWD:/src" -w /src alpine:3.20 sh packaging/linux/alpine.sh
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
+      - run: docker run --rm -v "$PWD/..:/src" -w "/src/$(basename "$PWD")" alpine:3.20 sh packaging/linux/alpine.sh
       - uses: ./.github/actions/nfpm
       - name: apk
         env:
@@ -168,6 +174,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -211,6 +220,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -243,6 +255,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -254,7 +269,7 @@ jobs:
           mkdir -p target/tools/bin && ln -s "$(command -v wasm-bindgen)" target/tools/bin/wasm-bindgen
           sh web/build.sh
           d=openkumite-$TAG-web
-          mkdir -p "$d/pkg" "$d/fonts" && cp web/fonts/* "$d/fonts/" && cp web/index.html web/store_worker.js web/convert_worker.js web/sw.js web/manifest.webmanifest web/preload.json README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
+          mkdir -p "$d/pkg" "$d/fonts" && cp web/fonts/* "$d/fonts/" && cp web/index.html web/convert_worker.js web/sw.js web/manifest.webmanifest README.md LICENSE-MIT THIRD_PARTY_NOTICES.md "$d/"
           cp web/pkg/* "$d/pkg/"
           zip -qr "$d.zip" "$d"
       - uses: actions/upload-artifact@v7
@@ -272,6 +287,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: The pak builders and converters, beside this project
+        shell: bash
+        run: sh packaging/siblings.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -336,9 +354,8 @@ jobs:
           Open **Game data**, select **Main game** and choose your own disc image. OpenKumite converts it on your device.
           Keep CUE sheets and BIN tracks together. No games or disc images are included.
 
-          All nine games and Cross-fight run on Windows, macOS, Linux, Android and the web.
-          Bloody Roar requires both US PlayStation discs. Tekken 4 also needs Tekken Tag Tournament.
-          For the full Tobal 2 roster and arenas, convert your disc again if you used a development build.
+          Every game runs on Windows, macOS, Linux, Android and the web. Game data shows which discs each one needs.
+          Games converted by an earlier version have to be added again from their discs; saves are kept.
           Check the [supported discs and game status](https://github.com/$GH_REPO/blob/$TAG/README.md#games) for this release.
 
           Play in your browser at https://play.openkumiteengine.dev or https://openkumite.github.io/openkumite/.
@@ -353,7 +370,7 @@ jobs:
           | \`.apk\` | Alpine (its own musl build): \`sudo apk add --allow-untrusted openkumite_*.apk\` |
           | \`openkumite-$TAG-windows-amd64.zip\`, \`-windows-arm64\` | Windows 10 and 11 |
           | \`openkumite-$TAG-macos-universal.tar.gz\` | macOS 11 and newer, Apple Silicon and Intel: OpenKumite.app |
-          | \`openkumite-$TAG-android-arm64.apk\` | Android 8 and newer, 64-bit ARM phones and tablets: choose the disc folder in Game data, or use Import a .zip for a Bloody Roar disc |
+          | \`openkumite-$TAG-android-arm64.apk\` | Android 8 and newer, 64-bit ARM phones and tablets: choose the disc folder in Game data |
           | \`openkumite-$TAG-web.zip\` | the game in the browser, to serve from a site (each player converts their own copies on the page) |
           | \`SHA256SUMS\` | the checksums of the files above |
 

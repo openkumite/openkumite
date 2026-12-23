@@ -24,7 +24,7 @@
 
 use super::link::{Link, Transport};
 use super::proto::MAX_PACKET;
-use matchbox_socket::{Packet, PeerId, PeerState, RtcIceServerConfig, WebRtcSocket};
+use crate::transport::{PeerId, PeerState, WebRtcSocket};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -186,9 +186,19 @@ impl WebRtc {
     /// Joins `room` (the socket's loop runs on a thread of its own on the desktop, as a task in the browser); `now`:
     /// seconds, monotonic (the same clock for every later call).
     pub fn open(room: &Room, now: f64) -> Result<Self, String> {
-        let ice = room.ice.clone().unwrap_or(Ice { urls: Vec::new(), username: None, credential: None });
         // Direct sessions provide their own ICE policy, including an empty list for LAN only.
-        let (socket, ended) = crate::transport::connect(room.url(), Some(RtcIceServerConfig { urls: ice.urls, username: ice.username, credential: ice.credential }), false);
+        #[cfg(not(target_os = "wasi"))]
+        let (socket, ended) = {
+            let ice = room.ice.clone().unwrap_or(Ice { urls: Vec::new(), username: None, credential: None });
+            crate::transport::connect(room.url(), Some(matchbox_socket::RtcIceServerConfig { urls: ice.urls, username: ice.username, credential: ice.credential }), false)
+        };
+        #[cfg(target_os = "wasi")]
+        let (socket, ended) = {
+            let ice = room.ice.as_ref();
+            let url = |scheme: &str| ice.and_then(|i| i.urls.iter().find(|u| u.starts_with(scheme))).map(String::as_str);
+            let turn = url("turn").zip(ice.and_then(|i| i.username.as_deref().zip(i.credential.as_deref()))).map(|(t, (u, p))| (t, u, p));
+            (crate::transport::meet(kumite_sdk::net::Meet::Pair { server: &room.signal, room: &room.code, stun: url("stun"), turn }), Default::default())
+        };
         let opened_perf = kumite_assets::console::perf_now();
         let sh = Arc::new(Mutex::new(Shared { socket, changes: Vec::new(), closed: false, connected: false }));
         // the desktop's watcher: the peer's data channel taken when it opens, whatever the frame loop does meanwhile
@@ -240,7 +250,7 @@ impl WebRtc {
     fn send_to_peer(&mut self, b: &[u8]) {
         if let (Some(p), None) = (self.peer, &self.lost) {
             // the socket's loop gone: nothing goes out (`lost` says so)
-            let _ = lock(&self.sh).socket.channel_mut(0).try_send(Packet::from(b), p);
+            let _ = lock(&self.sh).socket.channel_mut(0).try_send(b.into(), p);
         }
     }
 

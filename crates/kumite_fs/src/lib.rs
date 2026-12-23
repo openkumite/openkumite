@@ -1,20 +1,13 @@
-//! File reads for OpenKumite's converted assets: from the disk natively, and in a browser from the web server that
-//! serves the page. Everything the engine loads goes through here, so the same code runs in both.
+//! File reads: from the disk, or from a pak ([`set_source`]). Everything goes through here, so the same code runs in both.
 //!
-//! In a browser the page keeps a cache (`window.__okfs`, web/index.html) the files arrive in without blocking:
-//! [`prefetch`] asks for files ahead of their use (a fight's characters and stage while the VS screen shows), and
-//! [`read`] takes them from there; a file not asked for ahead comes by a synchronous request (logged, as a file
-//! to add to a prefetch). A [`Stream`] reads a file as it arrives (a movie plays while it downloads).
-//!
-//! Layers ([`set_layers`]): the converted game is the Tekken 3 pack (the base folder) and, over it, the extras (the
-//! installed Tekken 2 and Counter-Strike packs) and the packs' own files; a path in the base folder is read from the
-//! first layer that has the file ([`resolve`]). Natively only: in a browser the page's cache does the same.
+//! Layers ([`set_layers`]): a game's base folder and, over it, folders with more of its files; a path in the base folder is read from
+//! the first layer that has the file ([`resolve`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(target_arch = "wasm32")]
-pub use imp::{packed_size, src};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::blob_part;
 
 /// The base folder and the layers over it (first wins).
 static LAYERS: std::sync::RwLock<Option<(PathBuf, Vec<PathBuf>)>> = std::sync::RwLock::new(None);
@@ -30,7 +23,6 @@ pub fn set_layers(base: &Path, layers: Vec<PathBuf>) {
 /// Where the file of `path` is: in the first layer that has it (a path in the base folder), else `path`. For the
 /// readers that open files themselves (natively: sound, movies).
 pub fn resolve(path: &Path) -> PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(l) = LAYERS.read() {
         if let Some((base, layers)) = l.as_ref() {
             if let Ok(rel) = path.strip_prefix(base) {
@@ -43,34 +35,19 @@ pub fn resolve(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// A nonblocking browser read. Resolve installed packs with the same URL mapping used by
-/// streaming and prefetch. An external base URL is already resolved.
-#[cfg(target_arch = "wasm32")]
-pub async fn fetch(url: String) -> Result<Vec<u8>, String> {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
+type Source = (fn(&Path) -> Option<Vec<u8>>, fn(&Path) -> Option<u64>);
+static SOURCE: std::sync::OnceLock<Source> = std::sync::OnceLock::new();
 
-    let url = if url.starts_with("assets/") {
-        let path = std::path::Path::new(&url);
-        if !exists(path) {
-            return Err(format!("Missing {url}"));
-        }
-        src(path)
-    } else {
-        url
-    };
-    let window = web_sys::window().ok_or("no window")?;
-    let resp = JsFuture::from(window.fetch_with_str(&url)).await.map_err(|e| format!("{url}: {e:?}"))?;
-    let resp: web_sys::Response = resp.dyn_into().map_err(|_| "not a Response")?;
-    if !resp.ok() {
-        return Err(format!("{url}: HTTP {}", resp.status()));
-    }
-    let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
-    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+/// From now on [`read`] asks `file`, [`size`] and [`exists`] ask `size`: the game runs from its pak.
+pub fn set_source(file: fn(&Path) -> Option<Vec<u8>>, size: fn(&Path) -> Option<u64>) {
+    let _ = SOURCE.set((file, size));
 }
 
 /// The whole file.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    if let Some((file, _)) = SOURCE.get() {
+        return file(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()));
+    }
     if let Ok(mut r) = RECORDED.lock() {
         if let Some(list) = r.as_mut() {
             if !list.contains(&path.to_path_buf()) {
@@ -81,7 +58,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     imp::read(&resolve(path))
 }
 
-/// The files read, in order, while recording (what a browser should fetch ahead: web/make_preload.sh).
+/// The files read, in order, while recording.
 static RECORDED: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 
 /// Start recording the files read.
@@ -103,7 +80,18 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 /// The file is there.
 pub fn exists(path: &Path) -> bool {
+    if let Some((_, size)) = SOURCE.get() {
+        return size(path).is_some();
+    }
     imp::exists(&resolve(path))
+}
+
+/// How many bytes the file has, if it is there (in a browser: of an installed pack).
+pub fn size(path: &Path) -> Option<u64> {
+    if let Some((_, size)) = SOURCE.get() {
+        return size(path);
+    }
+    std::fs::metadata(resolve(path)).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
 /// Start fetching these files in the background (a browser; natively nothing to do).
@@ -132,7 +120,6 @@ pub struct Stream {
     total: Option<usize>,
     /// Bytes per second while arriving.
     rate: f64,
-    #[cfg(not(target_arch = "wasm32"))]
     data: Option<Vec<u8>>,
 }
 
@@ -172,7 +159,6 @@ impl Drop for Stream {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use super::Stream;
     use std::io;
@@ -197,7 +183,8 @@ mod imp {
     }
 
     pub fn stream_open(path: &Path) -> io::Result<Stream> {
-        let data = std::fs::read(path)?;
+        // (a pak's files too: whatever `read` reads)
+        let data = super::read(path)?;
         Ok(Stream { path: path.to_path_buf(), pos: 0, done: true, total: Some(data.len()), rate: f64::INFINITY, data: Some(data) })
     }
 
@@ -212,176 +199,25 @@ mod imp {
     pub fn stream_close(_: &mut Stream) {}
 }
 
-#[cfg(target_arch = "wasm32")]
-mod imp {
-    use super::Stream;
+/// A part of a file the player chose in a browser.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web {
     use std::io;
-    use std::path::Path;
-    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsValue;
     use web_sys::XmlHttpRequest;
 
-    #[wasm_bindgen]
-    extern "C" {
-        // the page's cache (web/index.html); absent on another page: then everything comes synchronously
-        #[wasm_bindgen(js_namespace = __okfs, js_name = get, catch)]
-        fn js_get(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = state, catch)]
-        fn js_state(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = prefetch, catch)]
-        fn js_prefetch(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = progress, catch)]
-        fn js_progress() -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = read, catch)]
-        fn js_read(url: &str, from: f64) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = forget, catch)]
-        fn js_forget(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = put, catch)]
-        fn js_put(url: &str, bytes: &js_sys::Uint8Array) -> Result<JsValue, JsValue>;
-        // a conversion kept in the browser (OPFS): a file's blob: URL, and whether it is there; absent otherwise
-        #[wasm_bindgen(js_namespace = __okfs, js_name = src, catch)]
-        fn js_src(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = packedSize, catch)]
-        fn js_packed_size(url: &str) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(js_namespace = __okfs, js_name = has, catch)]
-        fn js_has(url: &str) -> Result<JsValue, JsValue>;
-    }
-
-    /// The cache's states.
-    const ABSENT: u32 = 0;
-    const DONE: u32 = 2;
-    const FAILED: u32 = 3;
-
-    fn url(path: &Path) -> String {
-        path.to_string_lossy().replace('\\', "/")
-    }
-
-    /// Where the browser reads the file: the page's blob: URL of it (a conversion kept in the browser), else its URL.
-    pub fn src(path: &Path) -> String {
-        let u = url(path);
-        js_src(&u).ok().and_then(|v| v.as_string()).unwrap_or(u)
-    }
-
-    /// Whether the page's conversion has the file (None: no conversion in the browser, the server says).
-    pub fn packed_size(path: &Path) -> Option<u64> {
-        js_packed_size(&url(path)).ok()?.as_f64().map(|n| n as u64)
-    }
-    fn has(path: &Path) -> Option<bool> {
-        js_has(&url(path)).ok().and_then(|v| v.as_bool())
-    }
-
-    fn state(path: &Path) -> Option<u32> {
-        js_state(&url(path)).ok().and_then(|v| v.as_f64()).map(|v| v as u32)
-    }
-
-    fn request(method: &str, path: &Path) -> io::Result<XmlHttpRequest> {
-        let err = |e: JsValue| io::Error::other(format!("{}: {e:?}", url(path)));
+    /// `len` bytes of a blob: URL from `from`, waited for.
+    pub fn blob_part(url: &str, from: u64, len: usize) -> io::Result<Vec<u8>> {
+        let err = |e: JsValue| io::Error::other(format!("{url}: {e:?}"));
         let x = XmlHttpRequest::new().map_err(err)?;
-        x.open_with_async(method, &src(path), false).map_err(err)?;
-        // binary through a synchronous request: each byte arrives as one character
+        x.open_with_async("GET", url, false).map_err(err)?;
         x.override_mime_type("text/plain; charset=x-user-defined").map_err(err)?;
+        x.set_request_header("Range", &format!("bytes={from}-{}", from + len as u64 - 1)).map_err(err)?;
         x.send().map_err(err)?;
-        match x.status().map_err(err)? {
-            200 => Ok(x),
-            s => Err(io::Error::new(io::ErrorKind::NotFound, format!("{}: HTTP {s}", url(path)))),
+        let data: Vec<u8> = x.response_text().ok().flatten().unwrap_or_default().encode_utf16().map(|c| c as u8).collect();
+        if x.status().map_err(err)? != 206 || data.len() != len {
+            return Err(io::Error::other("the browser did not read a part of the file"));
         }
-    }
-
-    fn not_found(path: &Path) -> io::Error {
-        io::Error::new(io::ErrorKind::NotFound, format!("{}: not found", url(path)))
-    }
-
-    pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-        if has(path) == Some(false) {
-            return Err(not_found(path));
-        }
-        match state(path) {
-            Some(DONE) => {
-                if let Some(a) = js_get(&url(path)).ok().and_then(|v| v.dyn_into::<js_sys::Uint8Array>().ok()) {
-                    return Ok(a.to_vec());
-                }
-            }
-            Some(FAILED) => return Err(not_found(path)),
-            Some(ABSENT) => web_sys::console::warn_1(&format!("kumite_fs: sync {}", url(path)).into()),
-            _ => {}
-        }
-        let x = request("GET", path)?;
-        let text = x.response_text().ok().flatten().unwrap_or_default();
-        let data: Vec<u8> = text.encode_utf16().map(|c| c as u8).collect();
-        // kept: the next read of it is at hand
-        let _ = js_put(&url(path), &js_sys::Uint8Array::from(&data[..]));
         Ok(data)
-    }
-
-    pub fn exists(path: &Path) -> bool {
-        match state(path) {
-            Some(DONE) => true,
-            Some(FAILED) => false,
-            // (a blob: URL answers no HEAD: the page's map says)
-            _ => has(path).unwrap_or_else(|| request("HEAD", path).is_ok()),
-        }
-    }
-
-    pub fn prefetch(path: &Path) {
-        let _ = js_prefetch(&url(path));
-    }
-
-    pub fn ready(path: &Path) -> bool {
-        state(path).is_none_or(|s| s == DONE || s == FAILED)
-    }
-
-    pub fn progress() -> (u64, u64, usize) {
-        let Ok(v) = js_progress() else { return (0, 0, 0) };
-        let a = js_sys::Array::from(&v);
-        let n = |k: u32| a.get(k).as_f64().unwrap_or(0.0);
-        (n(0) as u64, n(1) as u64, n(2) as usize)
-    }
-
-    pub fn stream_open(path: &Path) -> io::Result<Stream> {
-        let mut s = Stream { path: path.to_path_buf(), pos: 0, done: false, total: None, rate: 0.0 };
-        if js_prefetch(&url(path)).is_err() {
-            // no cache on this page: all at once, handed out by the first poll
-            let data = read(path)?;
-            (s.done, s.total, s.rate) = (true, Some(data.len()), f64::INFINITY);
-            STASH.with(|m| m.borrow_mut().insert(url(path), data));
-        }
-        Ok(s)
-    }
-
-    thread_local! {
-        /// Streams read whole on a page without the cache.
-        static STASH: std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
-    }
-
-    pub fn stream_poll(s: &mut Stream, out: &mut Vec<u8>) -> io::Result<()> {
-        let u = url(&s.path);
-        if let Some(d) = STASH.with(|m| m.borrow_mut().remove(&u)) {
-            out.extend_from_slice(&d);
-            s.pos = d.len();
-            return Ok(());
-        }
-        let v = js_read(&u, s.pos as f64).map_err(|e| io::Error::other(format!("{u}: {e:?}")))?;
-        let get = |k: &str| js_sys::Reflect::get(&v, &k.into()).unwrap_or(JsValue::UNDEFINED);
-        if get("failed").is_truthy() {
-            return Err(not_found(&s.path));
-        }
-        if let Ok(a) = get("bytes").dyn_into::<js_sys::Uint8Array>() {
-            let n = a.length() as usize;
-            if n > 0 {
-                let at = out.len();
-                out.resize(at + n, 0);
-                a.copy_to(&mut out[at..]);
-                s.pos += n;
-            }
-        }
-        s.done = get("done").is_truthy();
-        s.total = get("total").as_f64().filter(|t| *t > 0.0).map(|t| t as usize);
-        s.rate = get("rate").as_f64().unwrap_or(0.0);
-        Ok(())
-    }
-
-    pub fn stream_close(s: &mut Stream) {
-        let u = url(&s.path);
-        STASH.with(|m| m.borrow_mut().remove(&u));
-        let _ = js_forget(&u);
     }
 }

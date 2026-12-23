@@ -5,12 +5,13 @@
 //! - one frame's pad ([`NetInput`]);
 //! - a UDP link's reliable channel ([`reliable::Reliable`]).
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "runtime")]
 pub mod direct;
 #[cfg(feature = "runtime")]
 pub mod driver;
 #[cfg(feature = "runtime")]
+pub mod duel;
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 pub mod group;
 #[cfg(feature = "runtime")]
 pub mod link;
@@ -18,8 +19,13 @@ pub mod link;
 pub mod lockstep;
 #[cfg(feature = "runtime")]
 pub mod online;
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
 mod transport;
+#[cfg(all(feature = "runtime", target_os = "wasi"))]
+#[path = "pak.rs"]
+mod transport;
+#[cfg(all(feature = "runtime", not(target_os = "wasi")))]
+pub mod wire;
 
 /// The maximum number of Unicode characters in a lobby name.
 pub const MAX_NAME: usize = 16;
@@ -29,7 +35,7 @@ pub mod peers;
 pub mod recording;
 pub mod reliable;
 
-use kumite_sim::input::{Pad, TAG, TARGET};
+use ok_pak_common::input::{Pad, TAG, TARGET};
 use serde::{Deserialize, Serialize};
 
 /// The room's protocol: computers of another refuse each other. Bump it whenever a message's form changes (the
@@ -496,7 +502,7 @@ impl Reader<'_> {
     }
 }
 
-/// One frame's pad on the wire: buttons 1..4 in bits 0..3, directions in bits 4..7, START in bit 8, Tekken Tag's tag
+/// One frame's pad on the wire: buttons 1..4 in bits 0..3, directions in bits 4..7, START in bit 8, a PS2 game's tag
 /// button in bit 9, TARGET in bit 10 (spare bits until then: an older peer sends 0 there).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetInput(pub u16);

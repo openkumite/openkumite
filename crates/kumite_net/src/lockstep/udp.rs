@@ -9,12 +9,15 @@
 
 use super::link::{NetSim, SimNet, Transport};
 use super::proto::MAX_PACKET;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use crate::transport::UdpSocket;
+use std::net::{SocketAddr, ToSocketAddrs};
 
 /// A UDP socket as a `Transport`.
 pub struct Udp {
     sock: UdpSocket,
     peer: Option<SocketAddr>,
+    /// the address a pak asked the engine for: `peer` only numbers the engine's peers there
+    asked: Option<SocketAddr>,
     locked: bool,
     buf: Vec<u8>,
 }
@@ -22,11 +25,25 @@ pub struct Udp {
 impl Udp {
     /// A host's socket on `bind` (its first sender becomes the peer, until `lock_peer`).
     pub fn host(bind: SocketAddr) -> Result<Self, String> {
+        #[cfg(target_os = "wasi")]
+        let sock = UdpSocket::open(kumite_sdk::net::Meet::Host { port: bind.port() }).map_err(|e| format!("cannot listen on {bind}: {e}"))?;
+        #[cfg(not(target_os = "wasi"))]
         let sock = crate::transport::bind(bind).map_err(|e| format!("cannot listen on {bind}: {e}"))?;
         Self::new(sock, None)
     }
 
     /// A joiner's socket talking to `peer` only (bound to the loopback interface when the host is on it).
+    #[cfg(target_os = "wasi")]
+    pub fn join(peer: SocketAddr) -> Result<Self, String> {
+        let sock = UdpSocket::open(kumite_sdk::net::Meet::Join { address: &peer.to_string() }).map_err(|e| format!("cannot open a UDP socket: {e}"))?;
+        let mut u = Self::new(sock, Some(crate::transport::HOST))?;
+        u.locked = true;
+        u.asked = Some(peer);
+        Ok(u)
+    }
+
+    /// A joiner's socket talking to `peer` only (bound to the loopback interface when the host is on it).
+    #[cfg(not(target_os = "wasi"))]
     pub fn join(peer: SocketAddr) -> Result<Self, String> {
         let local: SocketAddr = match (peer.is_ipv4(), peer.ip().is_loopback()) {
             (true, true) => "127.0.0.1:0",
@@ -43,10 +60,11 @@ impl Udp {
     }
 
     fn new(sock: UdpSocket, peer: Option<SocketAddr>) -> Result<Self, String> {
-        Ok(Self { sock, peer, locked: false, buf: vec![0; MAX_PACKET + 1] })
+        Ok(Self { sock, peer, asked: None, locked: false, buf: vec![0; MAX_PACKET + 1] })
     }
 
     /// The address the socket is bound to.
+    #[cfg(not(target_os = "wasi"))]
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.sock.local_addr().ok()
     }
@@ -94,7 +112,7 @@ impl Transport for Udp {
     }
 
     fn peer(&self) -> String {
-        self.peer.map_or_else(String::new, |p| p.to_string())
+        self.asked.or(self.peer).map_or_else(String::new, |p| p.to_string())
     }
 }
 
@@ -129,6 +147,7 @@ impl Role {
 
 /// This machine's address on its network (the interface of its route to a private address: a UDP socket only
 /// "connected" there, which sends nothing), for a host to tell the other player; None without a network.
+#[cfg(not(target_os = "wasi"))]
 pub fn lan_address() -> Option<std::net::IpAddr> {
     let s = crate::transport::bind("0.0.0.0:0").ok()?;
     s.connect("10.255.255.255:9").ok()?;

@@ -1,0 +1,21 @@
+[package]
+name = "ledge"
+description = "Ledge, a small original game: the example and the test of a game pak"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+kumite_sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

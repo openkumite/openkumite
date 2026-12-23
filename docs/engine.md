@@ -1,13 +1,10 @@
-# Shared engine services
+# Engine services
 
-[The catalog](../crates/kumite_catalog/src/lib.rs) resolves the selected game and installed packs.
-[Session::start](../app/src/games/mod.rs) dispatches to a family with a data root and, when a launcher
-is open, its window and renderer. On return the launcher takes the renderer back.
+[The Game data screen](../app/src/gamedata/mod.rs) makes, adds and removes paks through the trait `PakBuilder`;
+[the player](../app/src/games/pak.rs) opens a pak, runs its logic in [a WASM machine](../crates/kumite_vm/src/lib.rs) and
+carries out what it asks for through [the SDK](../crates/kumite_sdk/src/lib.rs): drawing, sounds, saves, online rooms.
 
-[Game code](../crates/kumite_game/src/lib.rs) owns what happens on a simulation tick. Tekken,
-Virtua Fighter, Dead or Alive and Bloody Roar compile into this library. Their front ends in
-[app/src/games](../app/src/games) translate the result into draw calls, sounds and save requests.
-A new device backend belongs in the relevant service below.
+The game owns what happens on a tick, its menus and its HUD. A new device backend belongs in the relevant service below.
 
 | Change | Implementation | What stays with the game |
 | --- | --- | --- |
@@ -17,8 +14,8 @@ A new device backend belongs in the relevant service below.
 | File overrides, installed browser URLs or streaming | [kumite_fs](../crates/kumite_fs/src/lib.rs) and [asset decoders](../crates/kumite_assets/src) | Required resources and when to request them |
 | Controller devices and physical seats | [Input](../app/src/input) | Binding a button to a move |
 | Network sockets and WebRTC startup | [Transport](../crates/kumite_net/src/transport.rs) | Which mode to offer |
-| Prediction, snapshots and rollback scheduling | [Rollback driver](../crates/kumite_net/src/driver.rs) | [Save, restore, checksum and deterministic step](../app/src/netplay.rs) |
-| Lockstep acknowledgements, delays and desync detection | [Lockstep driver](../crates/kumite_net/src/lockstep) | [Session negotiation and state adapter](../app/src/netplay/console) |
+| Prediction, snapshots and rollback scheduling | [Rollback driver](../crates/kumite_net/src/driver.rs) | Save, restore, checksum and deterministic step (`kumite_sdk::versus`) |
+| Lockstep acknowledgements, delays and desync detection | [Lockstep driver](../crates/kumite_net/src/lockstep) | Session negotiation and its state |
 
 ## Rendering and sound
 
@@ -49,14 +46,11 @@ capacity alone does not add a playable mode.
 ## Checks
 
 ```sh
-cargo test --release -p kumite_game --test engine_boundaries --test bloody_roar
 cargo test --release -p kumite_render --lib shared_device_survives_console_pass_and_readback
 cargo test --release -p kumite_net --lib rollback_preserves_every_players_input
 cargo test --release -p openkumite --lib reconnect_eight_devices_without_reordering
-cargo test --release -p openkumite --lib netplay::
 sh check.sh push
 ```
 
-The GPU readback test needs a headless adapter. To exercise WebRTC locally, start
-`matchbox_server 127.0.0.1:3536` and run `cargo test --release -p openkumite --lib online::tests`.
-For disc-backed checks see [the PS2 guide](doa2-br3-ps2.md).
+The GPU readback test needs a headless adapter. To exercise WebRTC locally, start `matchbox_server 127.0.0.1:3536` and
+run the ignored test `two_players_fight_online_in_the_same_match` with `OK_ONLINE_PAK`.

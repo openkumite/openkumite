@@ -12,8 +12,9 @@ web-time = { version = "1", optional = true }
 pollster = { workspace = true, optional = true }
 kumite_assets = { workspace = true, optional = true }
 log.workspace = true
-matchbox_socket = { version = "=0.14.0", optional = true }
-kumite_sim.workspace = true
+ok_pak_common.workspace = true
+# (a game pak's bytes are carried by the engine)
+kumite_sdk = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 bincode = "1.3"
@@ -25,15 +26,18 @@ workspace = true
 
 [features]
 default = ["netplay-webrtc"]
-runtime = ["dep:async-compat", "dep:getrandom", "dep:kumite_assets", "dep:matchbox_socket", "dep:pollster", "dep:web-time", "dep:wasm-bindgen-futures"]
+runtime = ["dep:async-compat", "dep:getrandom", "dep:kumite_assets", "dep:kumite_sdk", "dep:matchbox_socket", "dep:pollster", "dep:web-time", "dep:wasm-bindgen-futures"]
 netplay-webrtc = ["runtime"]
 test-support = ["runtime"]
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+matchbox_socket = { version = "=0.14.0", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 async-compat = { version = "0.2", optional = true }
 getrandom = { version = "0.2", optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.2", features = ["js"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 ggrs = { version = "=0.13.0", features = ["wasm-bindgen"] }

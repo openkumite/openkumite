@@ -1,105 +1,6 @@
-//! Keyboard → raw PS1 pad bits; gamepads → players; Android's key codes and joystick axes.
-//!
-//! Engine addition.
+//! Gamepads → players.
 
-use winit::keyboard::KeyCode;
-
-/// Keyboard → raw PS1 pad bits for player 2 (arrows + numpad).
-pub(crate) fn key_bit2(k: KeyCode) -> u16 {
-    use kumite_sim::input::console::*;
-    match k {
-        KeyCode::ArrowUp => UP,
-        KeyCode::ArrowDown => DOWN,
-        KeyCode::ArrowLeft => LEFT,
-        KeyCode::ArrowRight => RIGHT,
-        KeyCode::Numpad1 => SQUARE,
-        KeyCode::Numpad2 => CROSS,
-        KeyCode::Numpad3 => CIRCLE,
-        KeyCode::Numpad4 => TRIANGLE,
-        KeyCode::Numpad5 => R1,
-        KeyCode::Numpad6 => L1,
-        KeyCode::NumpadEnter => 0x800,
-        KeyCode::NumpadDecimal => 0x100,
-        _ => 0,
-    }
-}
-
-/// Keyboard → raw PS1 pad bits for player 1.
-pub(crate) fn key_bit(k: KeyCode) -> u16 {
-    use kumite_sim::input::console::*;
-    match k {
-        KeyCode::KeyW => UP,
-        KeyCode::KeyS => DOWN,
-        KeyCode::KeyA => LEFT,
-        KeyCode::KeyD => RIGHT,
-        KeyCode::KeyJ => SQUARE,
-        KeyCode::KeyK => CROSS,
-        KeyCode::KeyL => CIRCLE,
-        KeyCode::KeyI => TRIANGLE,
-        KeyCode::KeyU => R1,
-        KeyCode::KeyO => L1,
-        KeyCode::Enter => 0x800,
-        KeyCode::Backspace => 0x100,
-        _ => 0,
-    }
-}
-
-/// An Android key code (`KeyEvent.getKeyCode()`) → raw pad bits (engine addition, `app::android`): a gamepad's buttons
-/// and d-pad, and the desktop's keyboard layout for player 1 (W A S D, J K L I, U O, Enter, Backspace).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn android_key_bit(code: i32) -> u16 {
-    use kumite_sim::input::console::*;
-    match code {
-        // KEYCODE_DPAD_UP / DOWN / LEFT / RIGHT (also a keyboard's arrows), KEYCODE_W / S / A / D
-        19 | 51 => UP,
-        20 | 47 => DOWN,
-        21 | 29 => LEFT,
-        22 | 32 => RIGHT,
-        // BUTTON_X (west) / J, BUTTON_A (south) / K / DPAD_CENTER, BUTTON_B (east) / L, BUTTON_Y (north) / I
-        99 | 38 => SQUARE,
-        96 | 39 | 23 => CROSS,
-        97 | 40 => CIRCLE,
-        100 | 37 => TRIANGLE,
-        // BUTTON_L1 / O, BUTTON_R1 / U, BUTTON_L2, BUTTON_R2
-        102 | 43 => L1,
-        103 | 49 => R1,
-        104 => L2,
-        105 => R2,
-        // BUTTON_START / ENTER, BUTTON_SELECT / DEL (Backspace)
-        108 | 66 => 0x800,
-        109 | 67 => 0x100,
-        _ => 0,
-    }
-}
-
-/// An Android joystick's axes (left stick x / y, hat x / y, left / right trigger; y down) → pad bits (`app::android`).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn android_axes_bits(a: [f32; 6]) -> u16 {
-    use kumite_sim::input::console::*;
-    let [x, y, hx, hy, lt, rt] = a;
-    let mut v = 0;
-    if x < -0.5 || hx < -0.5 {
-        v |= LEFT;
-    }
-    if x > 0.5 || hx > 0.5 {
-        v |= RIGHT;
-    }
-    if y < -0.5 || hy < -0.5 {
-        v |= UP;
-    }
-    if y > 0.5 || hy > 0.5 {
-        v |= DOWN;
-    }
-    if lt > 0.5 {
-        v |= L2;
-    }
-    if rt > 0.5 {
-        v |= R2;
-    }
-    v
-}
-
-/// Gamepads → players (engine addition; `app::gamepads` on desktop and the web, `app::android`): the first gamepad
+/// Gamepads → players : the first gamepad
 /// used (a button pressed) is player 1's (with the keyboard and the touch controls), the second distinct one player
 /// 2's, the third and fourth players 3 and 4's (the team battle's pads 3 / 4, `FrameInput::ext`: only its screens read
 /// them); a fifth is not read while four are connected. A gamepad keeps its player while connected, and the player
@@ -172,20 +73,7 @@ impl<K: Copy + PartialEq, const N: usize> PadSlots<K, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{android_axes_bits, android_key_bit, PadSlots};
-    use kumite_sim::input::console::*;
-
-    #[test]
-    fn android_keys_and_axes() {
-        assert_eq!(android_key_bit(96), CROSS);
-        assert_eq!(android_key_bit(99), SQUARE);
-        assert_eq!(android_key_bit(108), 0x800);
-        // the back key is the app's (`app::android`)
-        assert_eq!(android_key_bit(4), 0);
-        assert_eq!(android_axes_bits([0.0, 0.0, -1.0, 1.0, 0.0, 0.0]), LEFT | DOWN);
-        assert_eq!(android_axes_bits([0.7, -0.7, 0.0, 0.0, 0.9, 0.0]), RIGHT | UP | L2);
-        assert_eq!(android_axes_bits([0.3, 0.3, 0.0, 0.0, 0.2, 0.2]), 0);
-    }
+    use super::PadSlots;
 
     #[test]
     fn android_gamepads_to_players() {

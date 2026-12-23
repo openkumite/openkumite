@@ -6,7 +6,7 @@ pub struct Sound {
     pub file: PathBuf,
     pub volume: f32,
     pub speed: f32,
-    /// Tekken 3: the SPU voice it plays on (SePlay 0x800753BC: code bits 13-10, voices 6 on player 2's one up), keyed
+    /// A PS1 game: the SPU voice it plays on (SePlay 0x800753BC: code bits 13-10, voices 6 on player 2's one up), keyed
     /// off before; with no file it only keys it off (0x800755A4, 0x8004B770).
     pub voice: Option<u8>,
     /// A looping sample's loop point (seconds, audio/index.json `loop`): it plays on until its voice is keyed off.

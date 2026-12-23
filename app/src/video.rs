@@ -3,8 +3,8 @@
 //! into an MP4: AV1 video (rav1e) and Opus audio (opus-rs), the container by muxide. On macOS the video is HEVC by the
 //! Mac's hardware encoder instead (video_mac.rs), AV1 where it does not start or `OPENKUMITE_VIDEO=software` asks.
 
-use crate::audio::Event;
 use anyhow::{Context, Result};
+use kumite_audio::Event;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
@@ -17,9 +17,6 @@ pub const PART: u64 = 36_000;
 /// The audio's sample rate (Opus: always 48 kHz) and its frame (20 ms).
 const RATE: usize = 48_000;
 const OPUS_FRAME: usize = RATE / 50;
-
-/// The video's sizes to choose from.
-pub const SIZES: [(&str, u32, u32); 4] = [("720p", 1280, 720), ("1080p", 1920, 1080), ("1440p", 2560, 1440), ("4K", 3840, 2160)];
 
 /// The encoders' memory, at most (bytes): how many segments encode at once, each an encoder of its own with its
 /// frames waiting. Measured on rav1e at speed 10 (the whole export, on an M1 Pro): an encoder takes 64 MB and about
@@ -317,7 +314,7 @@ pub fn mix(events: &[(u64, Event)], steps: u64, music_volume: f32) -> Vec<f32> {
         cache.get(p).cloned()
     };
     // the music: each track from its start to the next change
-    let changes: Vec<(usize, &Option<kumite_game::tekken::sound::Track>)> = events.iter().filter_map(|(s, e)| if let Event::Music(m) = e { Some((sample_of(*s), m)) } else { None }).collect();
+    let changes: Vec<(usize, &Option<kumite_assets::sound::Track>)> = events.iter().filter_map(|(s, e)| if let Event::Music(m) = e { Some((sample_of(*s), m)) } else { None }).collect();
     let ducks: Vec<(usize, f32)> = events.iter().filter_map(|(s, e)| if let Event::Duck(d) = e { Some((sample_of(*s), *d)) } else { None }).collect();
     for (k, (start, track)) in changes.iter().enumerate() {
         let Some(t) = track else { continue };

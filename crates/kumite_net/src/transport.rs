@@ -1,11 +1,14 @@
 //! The socket backends for the lobby and direct rollback. Room protocols pick their channel layout
 //! and ICE policy. Device and thread ownership never cross into the game code.
-use matchbox_socket::{RtcIceServerConfig, WebRtcSocket};
+use matchbox_socket::RtcIceServerConfig;
+pub use matchbox_socket::{PeerId, PeerState, WebRtcSocket};
+#[cfg(not(browser))]
+pub use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn bind(addr: impl std::net::ToSocketAddrs) -> std::io::Result<std::net::UdpSocket> {
-    let socket = std::net::UdpSocket::bind(addr)?;
+#[cfg(not(browser))]
+pub fn bind(addr: impl std::net::ToSocketAddrs) -> std::io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(addr)?;
     socket.set_nonblocking(true)?;
     Ok(socket)
 }
@@ -32,14 +35,19 @@ pub fn connect(url: String, ice: Option<RtcIceServerConfig>, reliable: bool) -> 
             *value = Some(why);
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     if let Err(err) = std::thread::Builder::new().name("webrtc".into()).spawn(move || pollster::block_on(async_compat::Compat::new(fut))) {
         log::error!("Cannot start WebRTC: {err}");
         if let Ok(mut value) = ended.lock() {
             *value = Some(err.to_string());
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(browser)]
     wasm_bindgen_futures::spawn_local(fut);
     (socket, ended)
+}
+
+/// The room `room` of the server `server`.
+pub fn room(server: &str, room: &str) -> WebRtcSocket {
+    connect(format!("{}/{room}", server.trim_end_matches('/')), None, true).0
 }

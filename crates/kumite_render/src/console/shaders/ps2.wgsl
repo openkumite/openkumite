@@ -13,7 +13,7 @@ struct Inst {
     // x: ambient, y: diffuse, z: brightness (the whole model, e.g. a fade), w: 1 = encode sRGB here (a non-sRGB
     // surface)
     params: vec4<f32>,
-    // the BR3 game's vertex lighting (`render/ps2.rs` Ps2Light::game): 0..2 towards the lights, 3..5 their colours,
+    // the game's vertex lighting (`render/ps2.rs` Ps2Light::game): 0..2 towards the lights, 3..5 their colours,
     // 6 the ambient, 7 x: on, y: the scale, z: the clamp
     game: array<vec4<f32>, 8>,
     joints: array<mat4x4<f32>, 192>,

@@ -1,37 +1,28 @@
-//! Where the native game finds the converted assets: `--assets DIR`, else `OPENKUMITE_ASSETS` (either taken as given, with
-//! a leading `~` for the home folder), else the first of [`places`] containing a recognized game manifest.
+//! Where the native game keeps its paks: `--assets DIR`, else `OPENKUMITE_ASSETS` (either taken as given, with a leading
+//! `~` for the home folder), else the first of [`places`] with a pak, else the per-user one.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The folder of the assets, from the command line, the environment (`env`), the executable's path and the OS
-/// (`std::env::consts::OS`); none found: the places looked in, and how to convert.
+/// The folder of the paks, from the command line, the environment (`env`), the executable's path and the OS
+/// (`std::env::consts::OS`).
 pub fn find(args: &[String], env: &dyn Fn(&str) -> Option<OsString>, exe: Option<&Path>, os: &str) -> anyhow::Result<PathBuf> {
     if let Some(i) = args.iter().position(|a| a == "--assets") {
-        let dir = args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--assets DIR: the folder of the converted assets"))?;
+        let dir = args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--assets DIR: the folder the paks are kept in"))?;
         return given("--assets", dir.as_ref(), env);
     }
     if let Some(dir) = env("OPENKUMITE_ASSETS").filter(|v| !v.is_empty()) {
         return given("OPENKUMITE_ASSETS", &dir, env);
     }
-    let places = places(env, exe, os);
-    // A partial install belongs in Game data too, even when a shared base is missing.
-    if let Some(dir) = places.iter().find(|d| kumite_catalog::Game::ALL.into_iter().any(|g| crate::packs::dir(g.part(), d).join("manifest.json").is_file())) {
-        return Ok(dir.clone());
+    if let Some(dir) = places(env, exe, os).into_iter().find(|d| crate::paks::any(d)) {
+        return Ok(dir);
     }
-    let list: String = places.iter().map(|d| format!("\n  {}", d.display())).collect();
-    anyhow::bail!(
-        "no converted game found; looked in:{list}\nStart OpenKumite without --shot, --quit-after and the like \
-         to convert your game discs on its Game data screen, or give a converted folder with \
-         --assets DIR or OPENKUMITE_ASSETS=DIR"
-    )
+    user_place(env, os).ok_or_else(|| anyhow::anyhow!("there is no folder to keep games in: give one with --assets DIR"))
 }
 
-/// Where a conversion made in the game goes when there is none yet (desktops: the Game data screen): the per-user
-/// place of [`places`] (macOS `~/Library/Application Support/OpenKumite/assets`, Windows `%APPDATA%\OpenKumite\assets`,
-/// elsewhere `$XDG_DATA_HOME/openkumite/assets`).
-#[cfg_attr(any(target_os = "android", target_arch = "wasm32"), allow(dead_code))]
-pub fn user_place(env: &dyn Fn(&str) -> Option<OsString>, os: &str) -> Option<PathBuf> {
+/// The per-user place of [`places`] (macOS `~/Library/Application Support/OpenKumite/assets`, Windows
+/// `%APPDATA%\OpenKumite\assets`, elsewhere `$XDG_DATA_HOME/openkumite/assets`).
+fn user_place(env: &dyn Fn(&str) -> Option<OsString>, os: &str) -> Option<PathBuf> {
     let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     match os {
         "macos" => home(env).map(|h| h.join("Library/Application Support/OpenKumite/assets")),
@@ -40,21 +31,8 @@ pub fn user_place(env: &dyn Fn(&str) -> Option<OsString>, os: &str) -> Option<Pa
     }
 }
 
-/// A conversion copied into `dir` (Android's import of the folder or the .zip the player chose): `dir` itself when it
-/// holds manifest.json, else its folder that does (a .zip of the folder); checked as the game reads it (its format:
-/// [`kumite_assets::Assets::new`]).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub fn conversion_in(dir: &Path) -> anyhow::Result<PathBuf> {
-    let mut inner: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    inner.sort();
-    let found = std::iter::once(dir.to_path_buf()).chain(inner).find(|d| d.join("manifest.json").is_file());
-    let found = found.ok_or_else(|| anyhow::anyhow!("That folder has no manifest.json. Choose the converted game folder or open Game data to convert your disc image."))?;
-    kumite_assets::Assets::new(&found)?;
-    Ok(found)
-}
-
 /// A folder given by hand (`what`): without the spaces around it, `~` the home folder; one that is not there is an
-/// error (one without a conversion is [`kumite_assets::Assets::new`]'s).
+/// error.
 fn given(what: &str, dir: &std::ffi::OsStr, env: &dyn Fn(&str) -> Option<OsString>) -> anyhow::Result<PathBuf> {
     let text = dir.to_string_lossy();
     let t = text.trim();
@@ -75,7 +53,7 @@ fn home(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 /// In order: `assets/` next to the executable (a portable install); macOS: the .app bundle's
 /// `Contents/Resources/assets`, then `~/Library/Application Support/OpenKumite/assets`; Windows:
 /// `%APPDATA%\OpenKumite\assets`; elsewhere `$XDG_DATA_HOME/openkumite/assets` (`~/.local/share`), then each of
-/// `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share`); last the repository's own `assets/` (development).
+/// `$XDG_DATA_DIRS` (`/usr/local/share:/usr/share`).
 fn places(env: &dyn Fn(&str) -> Option<OsString>, exe: Option<&Path>, os: &str) -> Vec<PathBuf> {
     let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = home(env);
@@ -94,7 +72,6 @@ fn places(env: &dyn Fn(&str) -> Option<OsString>, exe: Option<&Path>, os: &str) 
             out.extend(std::env::split_paths(&dirs).filter(|d| d.is_absolute()).map(|d| d.join("openkumite/assets")));
         }
     }
-    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"));
     out
 }
 
@@ -104,16 +81,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_place_with_a_conversion() {
+    fn the_first_place_with_a_pak() {
         let root = std::env::temp_dir().join(format!("openkumite_assetdir_test_{}", std::process::id()));
         let home = root.join("home");
         let exe = root.join("Game.app/Contents/MacOS/openkumite");
         let env = |k: &str| (k == "HOME").then(|| home.clone().into_os_string());
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         let bundle = root.join("Game.app/Contents/Resources/assets");
         let user = home.join("Library/Application Support/OpenKumite/assets");
         let next = root.join("Game.app/Contents/MacOS/assets");
-        assert_eq!(places(&env, Some(&exe), "macos"), [next.clone(), bundle.clone(), user.clone(), repo.clone()]);
+        assert_eq!(places(&env, Some(&exe), "macos"), [next.clone(), bundle.clone(), user.clone()]);
         // XDG's folders, and their defaults
         let xdg = |k: &str| match k {
             "XDG_DATA_HOME" => Some("/d".into()),
@@ -121,68 +97,29 @@ mod tests {
             _ => None,
         };
         let p = |s: &str| PathBuf::from(s);
-        assert_eq!(places(&xdg, None, "linux"), [p("/d/openkumite/assets"), p("/a/openkumite/assets"), p("/b/openkumite/assets"), repo.clone()]);
+        assert_eq!(places(&xdg, None, "linux"), [p("/d/openkumite/assets"), p("/a/openkumite/assets"), p("/b/openkumite/assets")]);
         let at = |k: &str| (k == "HOME").then(|| OsString::from("/h"));
-        let unix = places(&at, None, "freebsd");
-        assert_eq!(unix[..3], [p("/h/.local/share/openkumite/assets"), p("/usr/local/share/openkumite/assets"), p("/usr/share/openkumite/assets")]);
+        assert_eq!(places(&at, None, "freebsd"), [p("/h/.local/share/openkumite/assets"), p("/usr/local/share/openkumite/assets"), p("/usr/share/openkumite/assets")]);
         let win = |k: &str| (k == "APPDATA").then(|| OsString::from("/ad"));
-        assert_eq!(places(&win, None, "windows"), [p("/ad/OpenKumite/assets"), repo.clone()]);
-        // a conversion made in the game: the per-user place
-        assert_eq!(user_place(&env, "macos"), Some(user.clone()));
-        assert_eq!(user_place(&win, "windows"), Some(p("/ad/OpenKumite/assets")));
+        assert_eq!(places(&win, None, "windows"), [p("/ad/OpenKumite/assets")]);
         assert_eq!(user_place(&xdg, "linux"), Some(p("/d/openkumite/assets")));
 
-        // the first holding manifest.json; --assets, then OPENKUMITE_ASSETS, taken as given
+        // the first with a pak, else the per-user one; --assets, then OPENKUMITE_ASSETS, taken as given
         let none: [String; 1] = ["openkumite".into()];
-        for d in [&user, &bundle] {
-            std::fs::create_dir_all(d).unwrap();
-            std::fs::write(d.join("manifest.json"), "{}").unwrap();
-        }
-        assert_eq!(find(&none, &env, Some(&exe), "macos").unwrap(), bundle);
-        std::fs::remove_file(bundle.join("manifest.json")).unwrap();
         assert_eq!(find(&none, &env, Some(&exe), "macos").unwrap(), user);
-        for game in kumite_catalog::Game::ALL {
-            let pack = crate::packs::dir(game.part(), &bundle);
-            std::fs::create_dir_all(&pack).unwrap();
-            std::fs::write(pack.join("manifest.json"), "{}").unwrap();
-            assert_eq!(find(&none, &env, Some(&exe), "macos").unwrap(), bundle, "{game:?}");
-            std::fs::remove_file(pack.join("manifest.json")).unwrap();
-        }
+        assert!(find(&none, &|_| None, Some(&exe), "macos").is_err());
+        std::fs::create_dir_all(bundle.join("paks")).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        assert_eq!(find(&none, &env, Some(&exe), "macos").unwrap(), user, "an empty folder");
+        std::fs::write(bundle.join("paks/demo.pak"), "").unwrap();
+        assert_eq!(find(&none, &env, Some(&exe), "macos").unwrap(), bundle);
         let with_env = |k: &str| if k == "OPENKUMITE_ASSETS" { Some(bundle.clone().into_os_string()) } else { env(k) };
-        assert_eq!(find(&none, &with_env, Some(&exe), "macos").unwrap(), bundle);
         let args = ["openkumite".to_string(), "--assets".into(), " ~/Library/Application Support/OpenKumite/assets ".into()];
+        assert_eq!(find(&none, &with_env, None, "macos").unwrap(), bundle);
         assert_eq!(find(&args, &with_env, Some(&exe), "macos").unwrap(), user, "spaces trimmed, ~ the home folder");
         assert!(find(&args[..2], &env, Some(&exe), "macos").is_err());
         let gone = ["openkumite".to_string(), "--assets".into(), root.join("gone").display().to_string()];
-        let e = find(&gone, &env, Some(&exe), "macos").map_or_else(|e| e.to_string(), |d| d.display().to_string());
-        assert!(e.contains("there is no folder"), "{e}");
-        // none: every place in the error (unless the repository has its own)
-        let nowhere = |k: &str| (k == "HOME").then(|| root.join("nobody").into_os_string());
-        let e = find(&none, &nowhere, Some(&root.join("bin/openkumite")), "macos").map_or_else(|e| e.to_string(), |d| d.display().to_string());
-        if !repo.join("manifest.json").is_file() {
-            assert!(e.contains(&root.join("bin/assets").display().to_string()) && e.contains("Game data"), "{e}");
-        }
+        assert!(find(&gone, &env, Some(&exe), "macos").unwrap_err().to_string().contains("there is no folder"));
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_copied_conversion_found_and_checked() {
-        let dir = std::env::temp_dir().join(format!("openkumite_conversion_in_test_{}", std::process::id()));
-        let manifest = |d: &Path, format: u64| {
-            std::fs::create_dir_all(d).unwrap();
-            std::fs::write(d.join("manifest.json"), format!("{{\"format\": {format}}}")).unwrap();
-        };
-        // nothing converted: the player's words
-        std::fs::create_dir_all(dir.join("photos")).unwrap();
-        assert!(conversion_in(&dir).unwrap_err().to_string().contains("no manifest.json"));
-        // a .zip of the folder: the one inside; an older conversion refused
-        manifest(&dir.join("assets"), kumite_assets::FORMAT);
-        assert_eq!(conversion_in(&dir).unwrap(), dir.join("assets"));
-        manifest(&dir.join("assets"), kumite_assets::FORMAT - 1);
-        assert!(conversion_in(&dir).unwrap_err().to_string().contains("older conversion"));
-        // the folder itself first
-        manifest(&dir, kumite_assets::FORMAT);
-        assert_eq!(conversion_in(&dir).unwrap(), dir);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

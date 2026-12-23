@@ -1,7 +1,12 @@
 //! Window and input lifecycle shared by native game sessions on all platforms.
-use crate::{controls::Controls, debug::EguiLayer, gamepad::Gamepads, menu::Key};
+use crate::{
+    controls::{Command, Controls, PadButton},
+    debug::EguiLayer,
+    gamepad::Gamepads,
+};
 use anyhow::Result;
 use kumite_render::Renderer;
+use kumite_settings::Key;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use winit::{
     application::ApplicationHandler,
@@ -15,9 +20,27 @@ pub(crate) trait Runtime {
     const TITLE: &'static str;
     fn prepare(&mut self);
     fn blur(&mut self);
+    /// What happens to the window. True: the game takes its input itself.
+    fn hear(&mut self, _: &WindowEvent) -> bool {
+        false
+    }
+    /// A menu takes the fingers: the on-screen pad rests.
+    #[cfg(target_os = "android")]
+    fn covered(&self) -> bool;
     fn pressed(&mut self, code: KeyCode, event: KeyEvent);
+    /// A pad's button pressed. True: the game takes its input itself.
+    fn button(&mut self, _side: usize, _: PadButton) -> bool {
+        false
+    }
     fn command(&mut self, side: usize, key: Key);
     fn redraw(&mut self) -> Result<()>;
+}
+
+/// A shoulder button's bit, if the player gave it nothing else to do.
+pub(crate) fn shoulder(layout: &crate::controls::PadLayout, button: PadButton) -> u16 {
+    let free = matches!(layout.command(button), Command::None | Command::Buttons(ok_pak_common::input::TAG));
+    let at = [PadButton::L1, PadButton::L2, PadButton::R1, PadButton::R2].iter().position(|b| *b == button);
+    at.filter(|_| free).map_or(0, |i| kumite_sdk::button::SHOULDERS[i])
 }
 
 pub(crate) struct Host<G> {
@@ -39,6 +62,8 @@ pub(crate) struct Host<G> {
     pub pads: Gamepads,
     pub held: HashSet<KeyCode>,
     pub tapped: HashSet<KeyCode>,
+    /// The shoulder buttons pressed since the last tick (`kumite_sdk::button::SHOULDERS`).
+    pub shoulders: [u16; 4],
     pub clock: web_time::Instant,
     pub elapsed: Duration,
     pub audio: Option<kumite_audio::Audio>,
@@ -74,6 +99,7 @@ where
             pads: Gamepads::new(),
             held: HashSet::new(),
             tapped: HashSet::new(),
+            shoulders: [0; 4],
             clock: web_time::Instant::now(),
             elapsed: Duration::ZERO,
 
@@ -90,7 +116,7 @@ where
         self.renderer = Some(r);
         self.clock = web_time::Instant::now();
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn result(&mut self) -> Result<()> {
         self.error.take().map_or(Ok(()), Err)
     }
@@ -111,6 +137,9 @@ where
                     el.exit();
                 }
                 self.clock = web_time::Instant::now();
+                if let Some(a) = &self.audio {
+                    a.pause(false);
+                }
             }
             #[cfg(not(target_os = "android"))]
             let _ = w;
@@ -156,6 +185,9 @@ where
         if let Some(r) = &mut self.renderer {
             let _ = r.set_surface(None, 0, 0);
         }
+        if let Some(a) = &self.audio {
+            a.pause(true);
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -166,10 +198,13 @@ where
             if self.suspended && !matches!(event, WindowEvent::CloseRequested) {
                 return;
             }
-            if crate::games::mobile::input(&mut self.pads, self.window.as_deref(), &event) {
+            if !self.covered() && crate::games::mobile::input(&mut self.pads, self.layer.as_mut(), self.window.as_deref(), &event) {
                 return;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let event = crate::games::mobile::placed(event, self.window.as_deref(), self.page[0]);
+        let raw = self.hear(&event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(s) => {
@@ -182,7 +217,7 @@ where
                 self.tapped.clear();
                 self.blur();
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, .. } if !raw => {
                 #[cfg(target_os = "android")]
                 if event.physical_key == crate::android::BACK {
                     if event.state == ElementState::Pressed && !event.repeat {
@@ -236,8 +271,12 @@ where
                 self.game_data = true;
             }
         }
-        for (i, _, key) in self.pads.poll(&self.controls) {
-            if let Some(key) = key {
+        for (i, button, key) in self.pads.poll(&self.controls) {
+            if let Some(taps) = self.shoulders.get_mut(i) {
+                *taps |= shoulder(self.controls.pad(i), button);
+            }
+            let taken = self.button(i, button);
+            if let Some(key) = key.filter(|_| !taken) {
                 self.command(i, key);
             }
         }
@@ -245,5 +284,21 @@ where
         if let Some(w) = &self.window {
             w.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::PadLayout;
+
+    #[test]
+    fn a_shoulder_button_with_another_task_is_no_shoulder() {
+        let mut layout = PadLayout::default();
+        let all = |l: &PadLayout| [PadButton::L1, PadButton::L2, PadButton::R1, PadButton::R2].map(|b| shoulder(l, b));
+        assert_eq!(all(&layout), kumite_sdk::button::SHOULDERS);
+        layout.buttons.iter_mut().find(|(b, _)| *b == PadButton::R1).unwrap().1 = Command::Buttons(2);
+        assert_eq!(all(&layout)[2], 0);
+        assert_eq!(shoulder(&layout, PadButton::South), 0);
     }
 }

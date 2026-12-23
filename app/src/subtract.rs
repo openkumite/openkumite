@@ -1,11 +1,23 @@
 //! The GS's blends egui's cannot draw: subtractive sprites (ALPHA 0x42: Cd - Cs x As) and alpha blends whose As goes
-//! over 1 ((Cs - Cd) x As + Cd with As up to 2: DOA2's messages, the background shown inverted), as egui_wgpu paint
+//! over 1 ((Cs - Cd) x As + Cd with As up to 2: a two-light game's messages, the background shown inverted), as egui_wgpu paint
 //! callbacks drawing a picture (or a part of it) over its rect with their own pipelines.
 
 use kumite_render::wgpu;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, sync::Arc};
 
-/// The pipeline and each picture's texture (by file), kept in the egui renderers' callback resources.
+/// A game pak's picture, whose texels the callbacks upload when they first draw it.
+pub struct Kept {
+    number: u64,
+    image: egui::ColorImage,
+}
+impl Kept {
+    pub fn new(image: egui::ColorImage) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self { number: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), image }
+    }
+}
+
+/// The pipeline and each picture's texture (by its number), kept in the egui renderers' callback resources.
 pub struct Subtract {
     pipe: wgpu::RenderPipeline,
     /// the GS alpha blend at As = 1.995 x the texel's alpha: where As <= 1 blended over, else As x Cs - (As - 1) x Cd
@@ -13,7 +25,7 @@ pub struct Subtract {
     neg: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    groups: BTreeMap<(PathBuf, Option<[u32; 4]>), wgpu::BindGroup>,
+    groups: BTreeMap<u64, wgpu::BindGroup>,
 }
 
 const SHADER: &str = "
@@ -25,7 +37,7 @@ struct O { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> };
     return O(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
 }
 @fragment fn fs(o: O) -> @location(0) vec4<f32> { return textureSample(t, s, o.uv); }
-// (DOA2's messages: the vertex alpha 255, As = 1.995 x At; premultiplied texels)
+// (a two-light game's messages: the vertex alpha 255, As = 1.995 x At; premultiplied texels)
 @fragment fn fs_over(o: O) -> @location(0) vec4<f32> {
     let p = textureSample(t, s, o.uv);
     if p.a * 1.995 > 1.0 { discard; }
@@ -82,29 +94,17 @@ impl Subtract {
     }
 }
 
-/// One picture (or its texels `crop`: x, y, w, h) subtracted over a rect (`k` > 0), or blended at DOA2's As (`k` 0).
+/// One picture subtracted over a rect (`k` > 0), or blended at As up to 2 (`k` 0).
 struct Quad {
-    file: PathBuf,
-    crop: Option<[u32; 4]>,
+    kept: Arc<Kept>,
     k: f32,
 }
 
 impl egui_wgpu::CallbackTrait for Quad {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, _: &egui_wgpu::ScreenDescriptor, _: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         let Some(s) = res.get_mut::<Subtract>() else { return vec![] };
-        let key = (self.file.clone(), self.crop);
-        if !s.groups.contains_key(&key) {
-            let image = match crate::art::load_png(&self.file) {
-                Ok(i) => i,
-                Err(e) => {
-                    log::warn!("{}: {e:#}", self.file.display());
-                    return vec![];
-                }
-            };
-            let image = match self.crop {
-                Some([x, y, w, h]) => image.region_by_pixels([x as usize, y as usize], [w as usize, h as usize]),
-                None => image,
-            };
+        if !s.groups.contains_key(&self.kept.number) {
+            let image = &self.kept.image;
             let [w, h] = image.resolution().map(|n| n as u32);
             let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -130,14 +130,14 @@ impl egui_wgpu::CallbackTrait for Quad {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s.sampler) },
                 ],
             });
-            s.groups.insert(key, group);
+            s.groups.insert(self.kept.number, group);
         }
         vec![]
     }
 
     fn paint(&self, _: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &egui_wgpu::CallbackResources) {
         let Some(s) = res.get::<Subtract>() else { return };
-        let Some(group) = s.groups.get(&(self.file.clone(), self.crop)) else { return };
+        let Some(group) = s.groups.get(&self.kept.number) else { return };
         pass.set_bind_group(0, group, &[]);
         if self.k > 0.0 {
             pass.set_pipeline(&s.pipe);
@@ -153,15 +153,10 @@ impl egui_wgpu::CallbackTrait for Quad {
     }
 }
 
-/// Subtract picture `file` (a PNG already fetched: [`crate::art::Art::pic`] has it) times `k` over `rect` (screen
-/// points).
-pub fn quad(painter: &egui::Painter, rect: egui::Rect, file: PathBuf, k: f32) {
-    if k > 0.0 {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, Quad { file, crop: None, k }));
+/// A game pak's picture over `rect`: `k` of it subtracted, or none: blended as the GS does at As = 1.995 x At.
+pub fn kept(painter: &egui::Painter, rect: egui::Rect, picture: Arc<Kept>, k: Option<f32>) {
+    if k.is_none_or(|k| k > 0.0) {
+        let quad = Quad { kept: picture, k: k.unwrap_or(0.0) };
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, quad));
     }
-}
-
-/// DOA2's message texels `crop` of picture `file` over `rect`, blended as the GS does at As = 1.995 x At.
-pub fn bright(painter: &egui::Painter, rect: egui::Rect, file: PathBuf, crop: [u32; 4]) {
-    painter.add(egui_wgpu::Callback::new_paint_callback(rect, Quad { file, crop: Some(crop), k: 0.0 }));
 }

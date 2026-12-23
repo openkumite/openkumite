@@ -1,19 +1,27 @@
 #!/bin/sh
-# The checks: `sh check.sh [commit|push|all|fmt|lint|test|deny|fuzz] [fuzz seconds]`.
-#   commit (the pre-commit hook): rustfmt; clippy (native, wasm, the fuzz crate) with warnings as errors; the tests;
+# The checks: `sh check.sh [commit|push|all|games|fmt|lint|test|deny|fuzz] [fuzz seconds]`.
+#   commit (the pre-commit hook): no games in the engine; rustfmt; clippy (native, wasm, the fuzz crate) with warnings as errors; the tests;
 #   push (the pre-push hook):     those, and cargo deny (advisories, licences, sources, bans: deny.toml);
 #   all:                          those, and every fuzz target for a while (60 s each by default).
-# The tests read the converted assets: OPENKUMITE_ASSETS (default the repository's assets/).
+# Tests that need a game's pak read its path from a variable (OK_PAK, OK_ONLINE_PAK) and are skipped without it.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
-assets="${OPENKUMITE_ASSETS:-$here/assets}"
-case "$assets" in /*) ;; *) assets="$(pwd)/$assets" ;; esac
-export OPENKUMITE_ASSETS="$assets"
 cd "$here"
 step() { printf '\n== %s\n' "$*"; }
+# The engine plays any pak and knows no game: only the list of builders (kumite_builders, the manifests) names them.
+games() {
+    step "no games in the engine"
+    names='tekken|bloody.?roar|virtua.?fighter|vf4|tobal|dead.or.alive|doa2|soul.?calibur|cross-?fight|crossover'
+    names="$names|(^|[^a-z0-9])(br[123]|t[34]|ttt|sc2|q3dm[0-9]+)([^a-z0-9]|\$)"
+    if git grep --untracked -nIiE "$names" -- app crates fuzz games packaging web .github \
+        ':!crates/kumite_builders' ':!*Cargo.toml' ':!*Cargo.lock' ':!fuzz/corpus'; then
+        echo "a game's name or code: it belongs in its pak builder"
+        return 1
+    fi
+}
 fmt() {
     step fmt
-    cargo fmt --all --check
+    cargo fmt --check
     cargo fmt --manifest-path fuzz/Cargo.toml --check
 }
 lint() {
@@ -42,14 +50,15 @@ fuzz() {
     sh fuzz/run.sh "${1:-60}"
 }
 case "${1:-push}" in
-    commit) fmt; lint; tests ;;
-    push) fmt; lint; tests; deny ;;
-    all) fmt; lint; tests; deny; fuzz "$2" ;;
+    commit) games; fmt; lint; tests ;;
+    push) games; fmt; lint; tests; deny ;;
+    all) games; fmt; lint; tests; deny; fuzz "$2" ;;
+    games) games ;;
     fmt) fmt ;;
     lint) lint ;;
     test) tests ;;
     deny) deny ;;
     fuzz) fuzz "$2" ;;
-    *) echo "usage: sh check.sh [commit|push|all|fmt|lint|test|deny|fuzz] [fuzz seconds]"; exit 2 ;;
+    *) echo "usage: sh check.sh [commit|push|all|games|fmt|lint|test|deny|fuzz] [fuzz seconds]"; exit 2 ;;
 esac
 printf '\nchecks passed\n'

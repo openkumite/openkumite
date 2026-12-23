@@ -1,25 +1,16 @@
-//! The game data converted in the browser (web/convert_worker.js runs this in a Web Worker, one thread): the player's
-//! files, picked on the page, read by id through functions the worker gives (`okc_*` on its global scope); each part
-//! into its pack, two files kept in the site's storage (OPFS, through sync access handles): the Tekken 3 pack
-//! (assets.pack, assets.idx: the base, as the page has always kept it), the Tekken 2 and Counter-Strike packs
-//! (t2.*, cs.*), the extras (extras.*: the packs installed, kumite_packs), the arcade stages' pack (arcade.*: not
-//! installed) and the Tekken Tag Tournament pack (ttt.*: a game of its own, its `extras/` what the Tekken 3 pack
-//! brings to it). The page reads the arcade pack's `assets/`, and the extras over the Tekken 2 pack's `assets/`, over
-//! the base (index.html's `stored`); with Tekken Tag Tournament the main game, its pack's `extras/` over the arcade
-//! pack's `assets/` over its `assets/`.
-//!
-//! The stores, by number: 0, 1 the base's pack and index; 2, 3 Tekken 2's; 4, 5 Counter-Strike's; 6, 7 the extras';
-//! 8 the scratch file an archive (.zip, .7z, ...) is unpacked into while a job converts (emptied after it); 9, 10
-//! the arcade stages' pack and index, 11–16 Tekken Tag Tournament, Tekken 4 and VF4, 17–22 Bloody Roar 1–3 and 23–24 DOA2, 25–26 Tobal 2, 27–28 Soulcalibur II.
+//! A game's pak made in the browser (web/convert_worker.js runs this in a Web Worker, one thread) by its pak builder:
+//! the player's files, picked on the page, read by id through functions the worker gives (`okc_*` on its global
+//! scope); the pak and the job's work files are files of the site's storage (OPFS, through sync access handles), by
+//! number: 0 the pak, 1 and 2 the work files and their index, from 3 on one for each archive to unpack.
 
-use anyhow::{anyhow, bail, Context, Result};
-use kumite_catalog::{Game, Inventory, PackState, Part};
-use kumite_packs::Pack;
-use ok_converter_common::disc::{main_image, Disc, Folder};
-use ok_converter_common::io::{list_paths, path_exists, Ctx, DiscFile, Entry, PackVfs, ReadSeek, Store, Sub, Vfs};
-use serde_json::{json, Value};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use kumite_builders::{Files, InputKind, Job, Source, Sources};
+use ok_converter_common::disc::Folder;
+use ok_converter_common::io::{list_paths, path_exists, DiscFile, Entry, PackVfs, ReadSeek, Store, Vfs};
+use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
@@ -41,6 +32,8 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn okc_store_flush(store: u32) -> Result<(), JsValue>;
     fn okc_log(line: &str);
+    /// Bytes written so far (`Job::written`).
+    fn okc_written(bytes: f64);
     fn okc_panic(message: &str);
 }
 
@@ -102,7 +95,7 @@ impl Folder for Picked {
     }
 }
 
-/// A picked folder (the Half-Life folder): its files by path (below the picked folder), read only.
+/// A picked folder: its files by the path below it, read only.
 struct GameFolder(BTreeMap<String, u32>);
 
 impl Vfs for GameFolder {
@@ -126,15 +119,30 @@ impl Vfs for GameFolder {
     }
 }
 
-/// A file of a pack (OPFS).
+const PAK: u32 = 0;
+const WORK: u32 = 1;
+const INDEX: u32 = 2;
+const UNPACKED: u32 = 3;
+
+/// A file of the job's.
 struct Opfs(u32);
+
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+static TOLD: AtomicU64 = AtomicU64::new(0);
 
 impl Store for Opfs {
     fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<()> {
         okc_store_read(self.0, off as f64, buf).map_err(js)
     }
     fn write_at(&self, off: u64, data: &[u8]) -> Result<()> {
-        okc_store_write(self.0, off as f64, data).map_err(js)
+        okc_store_write(self.0, off as f64, data).map_err(js)?;
+        let written = WRITTEN.load(Ordering::Relaxed);
+        // (a message for every few MB, not for every file)
+        if written - TOLD.load(Ordering::Relaxed) > 4_000_000 {
+            TOLD.store(written, Ordering::Relaxed);
+            okc_written(written as f64);
+        }
+        Ok(())
     }
     fn size(&self) -> Result<u64> {
         Ok(okc_store_size(self.0).map_err(js)? as u64)
@@ -147,33 +155,48 @@ impl Store for Opfs {
     }
 }
 
-/// The store an archive is unpacked into.
-const SCRATCH: u32 = 8;
-
-/// A part's pack (the extras: None), as its stores hold it.
-fn pack(part: Option<Part>) -> Result<PackVfs> {
-    let first = match part {
-        Some(Part::T3) => 0,
-        Some(Part::T2) => 2,
-        Some(Part::Cs) => 4,
-        // (store 8 is the scratch file)
-        Some(Part::Arcade) => 9,
-        Some(Part::Ttt) => 11,
-        Some(Part::T4) => 13,
-        Some(Part::Vf4) => 15,
-        Some(Part::Br1) => 17,
-        Some(Part::Br2) => 19,
-        Some(Part::Br3) => 21,
-        Some(Part::Doa2) => 23,
-        Some(Part::Tobal2) => 25,
-        Some(Part::Sc2) => 27,
-        None => 6,
-    };
-    PackVfs::open(Box::new(Opfs(first)), Box::new(Opfs(first + 1)))
+/// The pak as it is written.
+struct PakFile {
+    pos: u64,
 }
 
-fn part(name: &str) -> Result<Part> {
-    Part::from_kind(name).with_context(|| format!("no part {name}"))
+impl Write for PakFile {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        Opfs(PAK).write_at(self.pos, data).map_err(std::io::Error::other)?;
+        self.pos += data.len() as u64;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Opfs(PAK).flush().map_err(std::io::Error::other)
+    }
+}
+
+impl Seek for PakFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => Opfs(PAK).size().map_err(std::io::Error::other)?.checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = pos.ok_or_else(|| std::io::Error::other("a seek before the start of the file"))?;
+        Ok(self.pos)
+    }
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    game: String,
+    /// How many archives can be unpacked.
+    unpacked: u32,
+    /// By the input's id.
+    inputs: BTreeMap<String, Copied>,
+}
+
+/// The player's copy: its files by path, each with its id, and the parts to leave out.
+#[derive(Deserialize)]
+struct Copied {
+    files: BTreeMap<String, u32>,
+    skip: Vec<String>,
 }
 
 #[wasm_bindgen(start)]
@@ -181,224 +204,35 @@ fn start() {
     std::panic::set_hook(Box::new(|info| okc_panic(&info.to_string())));
 }
 
-/// Runs a job: `options` is JSON, `{"job": "convert", "part": "t3" | "t2" | "cs" | "t3arcade" | "ttt", "files": [[path, id], ...]
-/// (the picked files: a disc image's, by name, the image found among them; Counter-Strike: the folder's, by path below
-/// it; the arcade ROM set: its .zip alone, or its files by name), "now": "YYYY-MM-DD HH:MM:SS", "skip": [the parts of `Part::optional` left out]}`, `{"job": "remove", "part": ...}`, `{"job": "strip", "part": ..., "what": a part of `Part::optional`}` or `{"job": "install"}`; then the packs
-/// installed again. The state after it ([`state`]'s).
+/// Make a pak (`job`: [`Wanted`] as JSON).
 #[wasm_bindgen]
-pub fn run(options: &str) -> Result<String, String> {
-    job(options).map_err(|e| format!("{e:#}"))
+pub fn build(job: &str) -> Result<(), String> {
+    make(job).map_err(|e| format!("{e:#}"))
 }
 
-/// The game data's state, JSON: `{"t3": manifest | null, "t2": ..., "cs": ..., "t3arcade": ..., "ttt": ..., "installed": bool,
-/// "playable": one boolean per game ID, "incomplete": pack IDs, "install": whether to update layers,
-/// "ttt_installed": bool (Tekken Tag Tournament's extras), "outdated": the kinds of the parts converted by an older
-/// version, "fingerprint": the game's (the extras' when installed, else the base's)}`.
-#[wasm_bindgen]
-pub fn state() -> Result<String, String> {
-    state_json().map(|v| v.to_string()).map_err(|e| format!("{e:#}"))
-}
-
-fn manifests(inventory: &mut Inventory) -> Result<kumite_packs::Manifests> {
-    let mut m = |p: Part| -> Result<Option<Value>> {
-        let files = pack(Some(p))?;
-        let manifest = p.manifest(&files);
-        inventory.set(p, kumite_packs::pack_state(p, &files, manifest.as_ref()));
-        Ok(manifest)
+fn make(job: &str) -> Result<()> {
+    let wanted: Wanted = serde_json::from_str(job)?;
+    let builder = kumite_builders::builder(&wanted.game).with_context(|| format!("no game {}", wanted.game))?;
+    let game = kumite_builders::game(builder.games(), &wanted.game)?;
+    let mut from = Sources::new();
+    for (id, Copied { files, skip }) in wanted.inputs {
+        let input = game.inputs.iter().find(|i| i.id == id).with_context(|| format!("{} takes no {id}", game.name))?;
+        let files = match input.kind {
+            InputKind::Image => Files::image(Box::new(Picked(files)))?,
+            InputKind::Folder => Files::Folder(Box::new(GameFolder(files))),
+        };
+        from.insert(id, Source { files, skip });
+    }
+    let unpacked = AtomicU32::new(0);
+    let scratch = || -> Result<Arc<dyn Store>> {
+        let n = unpacked.fetch_add(1, Ordering::Relaxed);
+        ensure!(n < wanted.unpacked, "too many archives");
+        Ok(Arc::new(Opfs(UNPACKED + n)))
     };
-    Ok(kumite_packs::Manifests {
-        t3: m(Part::T3)?,
-        t2: m(Part::T2)?,
-        cs: m(Part::Cs)?,
-        arcade: m(Part::Arcade)?,
-        ttt: m(Part::Ttt)?,
-        t4: m(Part::T4)?,
-        vf4: m(Part::Vf4)?,
-        doa2: m(Part::Doa2)?,
-        tobal2: m(Part::Tobal2)?,
-        sc2: m(Part::Sc2)?,
-        br1: m(Part::Br1)?,
-        br2: m(Part::Br2)?,
-        br3: m(Part::Br3)?,
-    })
-}
-
-fn state_json() -> Result<Value> {
-    let mut inventory = Inventory::default();
-    let m = manifests(&mut inventory)?;
-    let extras = pack(None)?;
-    let installed = m.installed(&extras);
-    let manifest: Option<Value> = if m.has_packs() && installed { serde_json::from_slice(&extras.read("manifest.json")?).ok() } else { m.t3.clone() };
-    let ttt = pack(Some(Part::Ttt))?;
-    let ttt_installed = kumite_packs::ttt_installed(&Sub { inner: &ttt, prefix: "assets".into() }, &pack(Some(Part::T3))?, &Sub { inner: &ttt, prefix: "extras".into() });
-    inventory.installed = installed;
-    inventory.ttt_installed = ttt_installed;
-    let outdated: Vec<_> = Part::ALL.into_iter().filter(|p| m.get(*p).is_some_and(|v| p.outdated(v))).map(Part::kind).collect();
-    let incomplete: Vec<_> = Part::ALL.into_iter().filter(|p| inventory.get(*p) == PackState::Incomplete).map(Part::kind).collect();
-    let playable: BTreeMap<_, _> = Game::ALL.into_iter().map(|g| (g.part().kind(), inventory.resolve(g).playable())).collect();
-    Ok(json!({
-        "t3": m.t3, "t2": m.t2, "cs": m.cs, "t3arcade": m.arcade, "ttt": m.ttt, "t4": m.t4, "vf4": m.vf4, "doa2": m.doa2, "tobal2": m.tobal2, "sc2": m.sc2,
-        "br1": m.br1, "br2": m.br2, "br3": m.br3, "installed": installed, "ttt_installed": ttt_installed,
-        "playable": playable, "incomplete": incomplete, "install": inventory.needs_install(), "outdated": outdated,
-        "fingerprint": manifest.as_ref().and_then(|v| v["fingerprint"].as_str()),
-    }))
-}
-
-fn job(options: &str) -> Result<String> {
-    let o: Value = serde_json::from_str(options)?;
-    let log = |line: &str| okc_log(line);
-    match o["job"].as_str().unwrap_or_default() {
-        "convert" => {
-            let part = part(o["part"].as_str().unwrap_or_default())?;
-            let file = |f: &Value| Some((f.get(0)?.as_str()?.to_string(), f.get(1)?.as_u64()? as u32));
-            let files: BTreeMap<String, u32> = o["files"].as_array().into_iter().flatten().filter_map(file).collect();
-            // a disc image among the files picked (Tekken 3, Tekken 2, Tekken Tag Tournament)
-            let disc = || -> Result<Disc> {
-                let picked = Picked(files.clone());
-                let image =
-                    main_image(&picked).context("there is no disc image among the files chosen (.cue, .bin, .chd, .iso, .ccd, .mds, .ecm, .pbp, or a .zip, .7z, .tar, .gz, .xz or .zst of it)")?;
-                let scratch = || -> Result<Arc<dyn Store>> { Ok(Arc::new(Opfs(SCRATCH))) };
-                let disc = Disc::open_unpacking(&picked, &image, &scratch, &log)?;
-                log(&disc.summary());
-                Ok(disc)
-            };
-            let skip: Vec<&str> = o["skip"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let out = pack(Some(part))?;
-            let ctx = Ctx { out: &out, log: &log, jobs: 1 };
-            let converted = (|| -> Result<()> {
-                match part {
-                    Part::T3 => {
-                        let disc = disc()?;
-                        let now = o["now"].as_str().unwrap_or_default();
-                        ok_tekken3_converter::convert_all::convert_resumable(&ctx, disc.data()?, disc.audio(2).map(|t| t as &dyn DiscFile), &skip, now)?;
-                    }
-                    Part::T2 => {
-                        let disc = disc()?;
-                        let cdda = [2, 3].map(|n| disc.audio(n).map(|t| Box::new(t.clone()) as Box<dyn DiscFile>));
-                        ok_tekken2_converter::pack::convert(&ctx, disc.data()?, &cdda, &skip)?;
-                    }
-                    Part::Cs => {
-                        // (the folder picked is the Half-Life folder, or its cstrike/: then the levels are the game's)
-                        let folder = GameFolder(files.clone());
-                        let game: Box<dyn Vfs> = if folder.exists("cstrike") || !folder.exists("maps") {
-                            Box::new(folder)
-                        } else {
-                            Box::new(GameFolder(folder.0.into_iter().map(|(p, i)| (format!("cstrike/{p}"), i)).collect()))
-                        };
-                        ok_hl_cs_converter::pack::convert(&ctx, game.as_ref())?;
-                    }
-                    // (the arcade ROM set: MAME's .zip alone, else the picked files by name)
-                    Part::Arcade => {
-                        use ok_tekken3_arcade_converter::roms::{FolderRoms, RomSet, ZipRoms};
-                        let folder = GameFolder(files.clone());
-                        let zip = files.iter().find(|(name, _)| name.to_ascii_lowercase().ends_with(".zip")).filter(|_| files.len() == 1);
-                        let roms: Box<dyn RomSet + '_> = match zip {
-                            Some((_, &id)) => Box::new(ZipRoms::new(std::io::BufReader::with_capacity(1 << 16, Reader { id, pos: 0, size: okc_input_size(id) as u64 }))?),
-                            None => Box::new(FolderRoms(&folder)),
-                        };
-                        ok_tekken3_arcade_converter::pack::convert(&ctx, roms.as_ref())?;
-                    }
-                    Part::Ttt => {
-                        let disc = disc()?;
-                        ok_tekken_tag_converter::pack::convert(&ctx, disc.data()?, false, &skip)?;
-                    }
-                    Part::T4 => {
-                        let disc = disc()?;
-                        ok_tekken4_converter::pack::convert(&ctx, disc.data()?, &skip)?;
-                        // (as Virtua Fighter 4's: it writes no checkpoint, so its index is published here, else the
-                        // pack is read back empty and cut off)
-                        out.checkpoint(&[])?;
-                    }
-                    Part::Br1 | Part::Br2 | Part::Br3 => {
-                        let folder = Picked(files.clone());
-                        let image = main_image(&folder).context("Select a disc image or an archive of it")?;
-                        // Forget the old entries in memory only. Writes append to the pack, so opening it
-                        // after a cancelled job or wrong disc restores the previous index and drops the tail.
-                        for entry in out.list("")? {
-                            out.remove_all(&entry.name)?;
-                        }
-                        kumite_br_packs::convert(&ctx, part.kind(), &folder, &image, || Ok(Arc::new(Opfs(SCRATCH))), || false)?;
-                        if part.manifest(&out).is_none() {
-                            bail!("The disc produced an incompatible pack");
-                        }
-                        out.checkpoint(&[])?;
-                        out.compact()?;
-                    }
-                    Part::Vf4 => {
-                        ok_vf4_converter::pack::convert_disc(&ctx, disc()?)?;
-                        // The native exporter writes files but has no packed-store
-                        // checkpoints. Publish the index before reopening the pack.
-                        out.checkpoint(&[])?;
-                    }
-                    Part::Sc2 | Part::Tobal2 => {
-                        if part == Part::Sc2 {
-                            for entry in out.list("")? {
-                                out.remove_all(&entry.name)?;
-                            }
-                            kumite_packs::soulcalibur2::convert(&disc()?, &out, &log)?;
-                        } else {
-                            kumite_packs::tobal2::convert(&disc()?, &out, &log)?;
-                        }
-                        if part.manifest(&out).is_none() {
-                            bail!("The disc produced an incompatible pack");
-                        }
-                        out.checkpoint(&[])?;
-                        out.compact()?;
-                    }
-                    Part::Doa2 => {
-                        ok_doa2_converter::pack::convert_disc(&disc()?, &out, &log)?;
-                        if part.manifest(&out).is_none() {
-                            bail!("The disc produced an incompatible pack");
-                        }
-                        out.checkpoint(&[])?;
-                        out.compact()?;
-                    }
-                }
-                Ok(())
-            })();
-            // (the unpacked archive's space given back)
-            let _ = Opfs(SCRATCH).truncate(0);
-            // (a pack cut off is no pack: emptied; Tekken 3's goes on from its last step next time)
-            if converted.is_err() && !matches!(part, Part::T3 | Part::Sc2 | Part::Tobal2 | Part::Doa2 | Part::Br1 | Part::Br2 | Part::Br3) {
-                let _ = out.remove_all("").and_then(|()| out.checkpoint(&[]));
-            }
-            converted?;
-        }
-        "remove" => {
-            let part = part(o["part"].as_str().unwrap_or_default())?;
-            let p = pack(Some(part))?;
-            p.remove_all("")?;
-            p.checkpoint(&[])?;
-        }
-        // (nothing is installed again: the fingerprint covers none of an optional part; its room given back)
-        "strip" => {
-            let part = part(o["part"].as_str().unwrap_or_default())?;
-            let p = pack(Some(part))?;
-            part.strip(&p, o["what"].as_str().unwrap_or_default())?;
-            p.compact()?;
-            return Ok(state_json()?.to_string());
-        }
-        "install" => {}
-        other => bail!("no job {other:?}"),
-    }
-    // (Tekken Tag Tournament's extras follow either game's pack: its pack's extras/, what the Tekken 3 pack brings to
-    // it, as app/src/packs.rs install_ttt makes them)
-    if [Part::T3.kind(), Part::Ttt.kind()].contains(&o["part"].as_str().unwrap_or_default()) || o["job"] == "install" {
-        let ttt = pack(Some(Part::Ttt))?;
-        let (game, extras) = (Sub { inner: &ttt, prefix: "assets".into() }, Sub { inner: &ttt, prefix: "extras".into() });
-        kumite_packs::install_ttt(&game, &pack(Some(Part::T3))?, &extras, &log)?;
-        ttt.checkpoint(&[])?;
-    }
-    // (the arcade, Tekken Tag Tournament, Tekken 4 and VF4 packs are not installed: nothing of the extras changes with them)
-    if [Part::Arcade.kind(), Part::Ttt.kind(), Part::T4.kind(), Part::Vf4.kind(), Part::Tobal2.kind(), Part::Sc2.kind(), Part::Br1.kind(), Part::Br2.kind(), Part::Br3.kind()]
-        .contains(&o["part"].as_str().unwrap_or_default())
-    {
-        return Ok(state_json()?.to_string());
-    }
-    let base = pack(Some(Part::T3))?;
-    let (t2, cs) = (pack(Some(Part::T2))?, pack(Some(Part::Cs))?);
-    let extras = pack(None)?;
-    kumite_packs::install(&base, &[(Part::T2, &t2), (Part::Cs, &cs)], &extras, &log)?;
-    extras.checkpoint(&[])?;
-    Ok(state_json()?.to_string())
+    let work = PackVfs::open(Box::new(Opfs(WORK)), Box::new(Opfs(INDEX)))?;
+    // (the page stops the worker itself)
+    let job = Job { log: &|line| okc_log(line), cancelled: &|| false, work: &work, scratch: &scratch, jobs: 1, written: &WRITTEN };
+    let mut out = BufWriter::with_capacity(1 << 20, PakFile { pos: 0 });
+    builder.build(game.id, &from, &job, &mut out)?;
+    Ok(out.flush()?)
 }

@@ -1,14 +1,26 @@
-//! Controller access shared by the launcher, menu mappings and raw console layouts.
+//! Controller access shared by the launcher and the games.
+// (a browser and Android number their gamepads themselves)
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) mod devices;
 #[cfg_attr(target_arch = "wasm32", path = "web.rs")]
 #[cfg_attr(target_os = "android", path = "android.rs")]
 #[cfg_attr(not(any(target_arch = "wasm32", target_os = "android")), path = "desktop.rs")]
 pub(crate) mod gamepad;
-pub(crate) mod gamepads;
+// (Android has the desktop's and the browser's own layouts, not used)
+#[cfg_attr(target_os = "android", allow(dead_code))]
 mod pad_layout;
 
 /// Physical ports exposed by the current local modes. Network rosters use the negotiated size.
-pub(crate) use kumite_catalog::MAX_PLAYERS as LOCAL_PORTS;
+/// Players at one computer.
+pub(crate) const LOCAL_PORTS: usize = 4;
+
+/// Whether the on-screen pad shows. (in a browser from the first tap, which can come mid-fight)
+pub(crate) fn touch() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window().is_some_and(|w| js_sys::Reflect::has(&w, &"__oktouch".into()).unwrap_or(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    cfg!(target_os = "android")
+}
 
 #[cfg(target_arch = "wasm32")]
 fn browser_pads() -> Option<js_sys::Array> {
@@ -29,21 +41,28 @@ fn browser_buttons(pad: &web_sys::Gamepad) -> Vec<bool> {
     buttons
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 type Hub = std::rc::Rc<std::cell::RefCell<Controllers>>;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 struct Controllers {
     gilrs: Option<gilrs::Gilrs>,
-    /// the user's `gamecontrollerdb.txt` and `SDL_GAMECONTROLLERCONFIG`, checked (which mapping a pad got)
-    user: pad_layout::UserMappings,
-    env: pad_layout::UserMappings,
     slots: devices::PadSlots<gilrs::GamepadId>,
+}
+
+/// The user's SDL gamepad mappings, `gamecontrollerdb.txt`: beside the saves, else where OpenKumiteBeast had it.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn mappings_path() -> std::path::PathBuf {
+    const NAME: &str = "gamecontrollerdb.txt";
+    let ours = crate::save::save_dir().join(NAME);
+    let config = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")).map(Into::into).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+    let beast = [Some(crate::save::save_dir().join("beast")), config.map(|c: std::path::PathBuf| c.join("openkumitebeast"))];
+    beast.into_iter().flatten().map(|d| d.join(NAME)).find(|p| !ours.exists() && p.exists()).unwrap_or(ours)
 }
 
 // The active screen drains the event queue. Keep assignments while switching screens,
 // and release the OS handle as soon as the last screen closes.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn controllers() -> Hub {
     thread_local! {
         static HUB: std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Controllers>>> = Default::default();
@@ -52,14 +71,15 @@ fn controllers() -> Hub {
         if let Some(hub) = cached.borrow().upgrade() {
             return hub;
         }
-        let path = kumite_assets::console::platform::storage::pad_mappings_path();
-        let user = match kumite_assets::console::platform::storage::read_pad_mappings() {
-            None => pad_layout::UserMappings::default(),
-            Some(Err(e)) => {
-                log::warn!("gamepads: could not read {}: {e}", path.display());
+        let path = mappings_path();
+        let user = match std::fs::read_to_string(&path) {
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("gamepads: could not read {}: {e}", path.display());
+                }
                 pad_layout::UserMappings::default()
             }
-            Some(Ok(text)) => {
+            Ok(text) => {
                 let m = pad_layout::UserMappings::parse(&text, pad_layout::SDL_PLATFORM);
                 for (line, e) in &m.errors {
                     log::warn!("gamepads: {}:{line}: {e}; line not used", path.display());
@@ -75,7 +95,7 @@ fn controllers() -> Hub {
         // gilrs adds its bundled database and then SDL_GAMECONTROLLERCONFIG over these: a line of the user's file
         // counts for the pads the database does not know
         let gilrs = gilrs::GilrsBuilder::new().add_mappings(&user.text).build().map_err(|e| log::warn!("gamepads unavailable: {e}")).ok();
-        let hub = std::rc::Rc::new(std::cell::RefCell::new(Controllers { gilrs, user, env, slots: Default::default() }));
+        let hub = std::rc::Rc::new(std::cell::RefCell::new(Controllers { gilrs, slots: Default::default() }));
         *cached.borrow_mut() = std::rc::Rc::downgrade(&hub);
         hub
     })

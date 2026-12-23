@@ -18,8 +18,6 @@
   body { display: flex; align-items: center; justify-content: center; }
   canvas { width: 960px; height: 720px; outline: none; }
   /* the Game data screen (app/src/gamedata): the engine's canvas over the whole window, the game's page bits hidden */
-  /* Beast renders to the viewport and follows the canvas resize observer, including rotation. */
-  body.beast canvas { width: 100vw !important; height: 100dvh !important; touch-action: none; }
   body.data canvas { position: fixed; inset: 0; touch-action: none; }
   body.data #pad, body.data #foot, body.data #tip, body.data #data-btn, body.data #rotate { display: none !important; }
   #error a { color: #fff; }
@@ -37,6 +35,7 @@
   #pad { display: none; position: fixed; z-index: 2; pointer-events: none;
          top: env(safe-area-inset-top); right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom); left: env(safe-area-inset-left); }
   body.touch #pad { display: block; }
+  body.touch[data-menu] #pad { display: none; }
   #pad .zone { position: absolute; top: 0; bottom: 0; pointer-events: auto; touch-action: none; }
   #pad .left { left: 0; width: 45%; }
   #pad .right { right: 0; width: 55%; }
@@ -64,73 +63,23 @@
   #loading .bar { margin-top: 8px; height: 4px; background: #333; }
   #loading .fill { height: 100%; width: 0; background: #ccc; }
 
-  /* ---- the game data: the setup (no game yet, or a copy under way), the drop over the game, the data dialog.
+  /* ---- the game data: the drop over the game, the button to its screen.
      The icon's colours (packaging/openkumite.svg): its tile, its sun, the K's cream, the spark's gold. */
   @font-face { font-family: 'Big Shoulders'; src: url('fonts/big-shoulders-display.woff2') format('woff2');
                font-weight: 100 900; font-display: swap; }
   :root { --tile: #26262f; --ink: #0d0d12; --sun: #e2321f; --sun-hi: #ff6a3d; --sun-lo: #a9160f; --paper: #f5f0e6;
           --spark: #ffd166; --ash: #a39fae; --line: rgba(245, 240, 230, .16);
           --display: 'Big Shoulders', 'Arial Narrow', sans-serif; --text: system-ui, -apple-system, 'Segoe UI', sans-serif; }
-  .btn { font: 600 15px/1 var(--text); padding: 12px 20px; border-radius: 999px; border: 1px solid var(--line);
-         background: transparent; color: var(--paper); cursor: pointer; transition: background .15s, border-color .15s; }
-  .btn:hover { border-color: rgba(245, 240, 230, .5); }
-  .btn:focus-visible, #setup a:focus-visible, #data-btn:focus-visible { outline: 3px solid var(--spark); outline-offset: 3px; }
-  .btn.primary { background: var(--paper); color: var(--sun-lo); border-color: transparent; }
-  .btn.primary:hover { background: #fff; }
-  .btn.danger { color: #ff9a85; border-color: rgba(255, 106, 61, .45); }
-  .btn.danger.solid { background: var(--sun); color: var(--paper); border-color: transparent; }
-  .btn.danger.solid:hover { background: var(--sun-hi); }
+  .sun { width: 260px; height: 260px; border-radius: 50%; display: grid; place-items: center; text-align: center;
+         background: radial-gradient(circle at 42% 36%, var(--sun-hi), var(--sun) 65%, var(--sun-lo)); }
+  .sun-main { margin: 0; padding: 0 15%; font: 700 clamp(28px, 3.2vw, 36px)/1 var(--display); letter-spacing: .01em; }
 
-  #setup { position: fixed; inset: 0; z-index: 7; overflow: auto; display: grid; place-items: center; padding: 40px 24px;
-           color: var(--paper); font: 16px/1.55 var(--text);
-           background: radial-gradient(120% 90% at 28% 38%, var(--tile) 0%, var(--ink) 62%); }
-  #setup[hidden] { display: none; }
-  .stage { display: grid; grid-template-columns: auto minmax(0, 31rem); gap: clamp(40px, 7vw, 96px); align-items: center; }
-  /* the sun: where the folder goes, and the copy's progress around it */
-  .sun { --d: clamp(230px, min(32vw, 58vh), 340px); position: relative; width: var(--d); height: var(--d); border-radius: 50%;
-         display: grid; place-items: center; text-align: center;
-         background: radial-gradient(circle at 42% 36%, var(--sun-hi), var(--sun) 65%, var(--sun-lo));
-         box-shadow: 0 30px 90px -24px rgba(226, 50, 31, .55); transition: transform .25s ease, box-shadow .25s ease; }
-  .sun.over { transform: scale(1.05); box-shadow: 0 0 0 14px rgba(255, 209, 102, .16), 0 30px 100px -12px rgba(226, 50, 31, .8); }
-  .ring { position: absolute; inset: -20px; width: calc(100% + 40px); height: calc(100% + 40px); transform: rotate(-90deg);
-          overflow: visible; pointer-events: none; }
-  .ring circle { fill: none; stroke-width: 1; }
-  .ring .track { stroke: rgba(245, 240, 230, .32); stroke-dasharray: .004 .012; stroke-linecap: round; transition: stroke .25s; }
-  .sun.over .ring .track { stroke: var(--spark); }
-  .ring .arc { stroke: var(--spark); stroke-dasharray: 1; stroke-dashoffset: 1; stroke-linecap: round; transition: stroke-dashoffset .3s ease; }
-  .ring .arc { opacity: 0; }
-  #setup[data-state="copying"] .ring .arc { opacity: 1; }
-  #setup[data-state="copying"] .ring .track { stroke-dasharray: none; stroke: rgba(245, 240, 230, .12); }
-  .sun-face { padding: 0 15%; }
-  .sun-main { margin: 0; font: 700 clamp(28px, 3.2vw, 36px)/1 var(--display); letter-spacing: .01em; }
-  .sun-sub { margin: 10px 0 18px; font-size: 14px; color: rgba(245, 240, 230, .82); }
-  #setup[data-state="copying"] .sun-main { font-size: clamp(48px, 6vw, 68px); font-variant-numeric: tabular-nums; }
-  #setup[data-state="copying"] .sun-sub { margin-bottom: 0; }
-  #setup h1 { margin: 0 0 18px; font: 800 clamp(56px, 8.5vw, 108px)/.88 var(--display); letter-spacing: -.005em; }
-  .lede { margin: 0 0 28px; max-width: 34em; color: #d6d1dc; font-size: 17px; }
-  #setup a { color: var(--paper); text-decoration-color: var(--sun-hi); text-underline-offset: 3px; }
-  .msg { margin: 18px 0 0; padding: 12px 16px; border-left: 3px solid var(--sun-hi); background: rgba(226, 50, 31, .14);
-         border-radius: 0 10px 10px 0; color: var(--paper); font-size: 15px; }
-  .msg[hidden], #setup .btn[hidden] { display: none; }
-  #setup-close { margin-top: 22px; }
-  /* the games converted here: a row each (the disc image's files, or the Half-Life folder), its state and buttons */
-  .btn:disabled { opacity: .4; cursor: default; }
-  .work { margin: 0 0 18px; color: var(--ash); font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; }
-  .work[hidden] { display: none; }
-  @media (max-width: 760px) {
-    #setup { place-items: start center; }
-    .stage { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 44px; }
-    .copy { order: -1; }
-    #setup h1 { font-size: 64px; }
-  }
-
-  /* a folder dragged over the game */
+  /* files dragged over the game */
   #drop { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; pointer-events: none;
           background: rgba(13, 13, 18, .84); backdrop-filter: blur(6px); color: var(--paper); font: 16px var(--text); }
   #drop[hidden] { display: none; }
-  #drop .sun { --d: 260px; }
 
-  /* the data this browser keeps: a button over the game, its dialog */
+  /* the Game data screen's button over the game */
   #bind-start { position: fixed; right: 16px; top: 52px; z-index: 3; padding: 7px 12px; border: 1px solid var(--line); border-radius: 20px; background: var(--ink); color: var(--paper); cursor: pointer; }
   body.data #bind-start { display: none; }
   #data-btn { position: fixed; top: 12px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 8px;
@@ -143,12 +92,8 @@
   #data-btn[hidden] { display: none; }
   @media (display-mode: fullscreen) { #data-btn { display: none; } }
   :root:fullscreen #data-btn, body:has(:fullscreen) #data-btn, body.touch #data-btn { display: none; }
-  .dd { padding: 22px 24px 26px; }
-  .dd header { display: flex; align-items: center; justify-content: space-between; }
-  .dd h2 { margin: 0; font: 700 28px/1 var(--display); letter-spacing: .01em; }
-  .dd .x { width: 36px; height: 36px; padding: 0; font-size: 20px; line-height: 1; }
   @media (prefers-reduced-motion: reduce) {
-    .sun, .ring .arc, .ring .track, .btn, #data-btn { transition: none; }
+    #data-btn { transition: none; }
   }
   #log { display: none; position: fixed; left: 0; top: 0; width: 55%; max-height: 60%; overflow: auto; z-index: 5;
          font: 10px monospace; color: #cfc; background: rgba(0,0,0,.75); white-space: pre-wrap; pointer-events: none; }
@@ -157,7 +102,7 @@
 <body>
 <div id="error"></div>
 <div id="foot">
-  <div id="hint">Click the picture for keyboard and sound · arrows / WASD, U I J K (1 2 3 4), Enter = START, Esc = back · gamepads · OPTION &gt; KEY CONFIGURATION / KEYBOARD</div>
+  <div id="hint">Click the picture for keyboard and sound · Enter = START · Esc = back · F7 = settings and keys · gamepads</div>
 </div>
 <div id="pad">
   <div class="zone left"><div class="ring" hidden></div><div class="knob" hidden></div></div>
@@ -166,30 +111,8 @@
 <div id="rotate">Turn the device sideways to play</div>
 <div id="tip">For full screen: Share &rarr; Add to Home Screen, then play from the icon</div>
 <div id="log"></div>
-<section id="setup" hidden aria-labelledby="setup-title">
-  <div class="stage">
-    <div class="sun" id="sun">
-      <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
-        <circle class="track" cx="50" cy="50" r="49" pathLength="1"/>
-        <circle class="arc" id="arc" cx="50" cy="50" r="49" pathLength="1"/>
-      </svg>
-      <div class="sun-face" aria-live="polite">
-        <p class="sun-main" id="sun-main">Drop the folder here</p>
-        <p class="sun-sub" id="sun-sub">or</p>
-        <button class="btn primary" id="pick" type="button">Choose folder</button>
-      </div>
-    </div>
-    <div class="copy">
-      <h1 id="setup-title">OpenKumite</h1>
-      <p class="lede">Choose a converted Tekken 3 folder containing <code>manifest.json</code>. This browser keeps a local copy.
-        To install from a disc image, open <strong>Game data</strong> and select your game.</p>
-      <p class="msg" id="msg" role="alert" hidden></p>
-      <button class="btn" id="setup-close" type="button" hidden>Back</button>
-    </div>
-  </div>
-</section>
 <div id="drop" hidden>
-  <div class="sun"><div class="sun-face"><p class="sun-main">Drop to replace the game data</p></div></div>
+  <div class="sun"><p class="sun-main">Drop to add it to the game data</p></div>
 </div>
 <button id="bind-start" type="button" hidden>Set Start</button>
 <button id="data-btn" type="button" hidden>Game data</button>
@@ -277,7 +200,7 @@
   // and sounds use these (audio_web.rs), unlocked with a silent clip on the first one
   const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=';
   window.__okaudio = { music: new Audio(), sfx: Array.from({ length: 10 }, () => new Audio()) };
-  // a track from `start` s looping from `loopAt` (Tekken Tag's music, Tekken 3's sounds on their voices at a `rate`, kept:
+  // a track from `start` s looping from `loopAt` (a PS2 game's music, a PS1 game's sounds on their voices at a `rate`, kept:
   // audio_web.rs): Web Audio's buffer source loops seamlessly from a point, an element only from its start
   window.__okpcm = (samples, volume, rate = 48000, looped = false, loopAt = 0) => {
     const a = window.__okaudio;
@@ -345,31 +268,20 @@
     const pad = document.getElementById('pad');
     const left = pad.querySelector('.left'), right = pad.querySelector('.right');
     const ring = pad.querySelector('.ring'), knob = pad.querySelector('.knob');
-    // the face buttons (the original pad's places), the two pairs the game uses most (and Tekken Tag's TAG), START and SELECT
-    const vf4 = localStorage.getItem('openkumite_game') === 'vf4';
+    // the face buttons (the original pad's places), the two pairs the game uses most, START and SELECT
     const faces = [
       { label: '△', b: [B.triangle], dx: 0, dy: -1, color: '#5fdc8b' },
       { label: '□', b: [B.square], dx: -1, dy: 0, color: '#f08cd8' },
       { label: '○', b: [B.circle], dx: 1, dy: 0, color: '#ff7a6b' },
       { label: '✕', b: [B.cross], dx: 0, dy: 1, color: '#86a8ff' },
     ];
-    if (vf4) for (const f of faces) f.label = ({ '△': 'P+K', '□': 'G', '○': 'K', '✕': 'P' })[f.label];
     const pairs = [
       { label: '1+2', b: [B.square, B.triangle], dx: -1.15, dy: -1.15 },
       { label: '3+4', b: [B.cross, B.circle], dx: 1.15, dy: 1.15 },
     ];
-    if (vf4) {
-      // Use the PS2 shoulder shortcuts so a chord generates one selector event.
-      faces[0].b = [B.r1];
-      pairs[0].label = 'G+P'; pairs[0].b = [B.l1];
-      pairs[1].label = 'G+K'; pairs[1].b = [B.r2];
-      pairs.push({ label: 'G+P+K', b: [B.l2], dx: 1.15, dy: -1.15 });
-    }
-    // Tekken Tag Tournament the main game (the page reloads into it): its TAG, R1 (controls.rs), in the free corner
-    try { if (localStorage.getItem('openkumite_game') === 'ttt') pairs.push({ label: 'TAG', b: [B.r1], dx: 1.15, dy: -1.15 }); } catch {}
-    // TARGET, R3 (controls.rs), in the last corner: shown while the game has more than two on the stage (window.__oktarget)
-    const target = { label: 'TARGET', b: [B.r3], dx: -1.15, dy: 1.15, off: true };
-    pairs.push(target);
+    // the two corners between the pairs are the game's (window.__okbuttons, below)
+    pairs.push({ label: '', b: [], dx: 1.15, dy: -1.15, off: true });
+    pairs.push({ label: '', b: [], dx: -1.15, dy: 1.15, off: true });
     const els = [];
     const make = (spec, cls) => {
       const e = document.createElement('div');
@@ -379,9 +291,23 @@
     };
     faces.forEach((f) => make(f, ''));
     pairs.forEach((p) => make(p, 'small'));
-    const targetEl = els[els.length - 1].e;
-    targetEl.style.fontSize = '10px';
-    setInterval(() => { targetEl.style.display = window.__oktarget ? '' : 'none'; target.off = !window.__oktarget; }, 250);
+    // what the game says its buttons are (input/web.rs): the places it does not name are as the page has them
+    const places = ['Top', 'Left', 'Right', 'Bottom', 'TopLeft', 'BottomRight', 'TopRight', 'BottomLeft'];
+    const plain = els.map(({ spec }) => ({ label: spec.label, b: spec.b, off: !!spec.off }));
+    let named = null;
+    const name = () => {
+      if (window.__okbuttons === named) return;
+      named = window.__okbuttons;
+      els.forEach(({ e, spec }, i) => {
+        const g = named?.find((n) => n.place === places[i]);
+        Object.assign(spec, plain[i], g && { label: g.label || plain[i].label, b: g.b, off: false });
+        e.textContent = spec.label;
+        e.style.display = spec.off ? 'none' : '';
+        e.style.fontSize = spec.label.length > 4 ? '10px' : '';
+      });
+    };
+    for (const { e, spec } of els) e.style.display = spec.off ? 'none' : '';
+    setInterval(name, 250);
     const sys = [['SELECT', B.select], ['START', B.start]].map(([label, b], k) => {
       const e = document.createElement('div');
       // SELECT top left, START top right: in the margins beside the picture, clear of the HUD's timer
@@ -389,6 +315,12 @@
       e.style[k ? 'right' : 'left'] = `max(10px, env(safe-area-inset-${k ? 'right' : 'left'}))`;
       pad.appendChild(e); return { e, b };
     });
+    // the engine's settings (gamedata/web.rs settings_asked)
+    const gear = document.createElement('div');
+    gear.className = 'sys'; gear.textContent = '⚙';
+    gear.style.left = 'calc(max(10px, env(safe-area-inset-left)) + 84px)';
+    gear.addEventListener('pointerdown', (e) => { e.preventDefault(); window.__oksettings = true; });
+    pad.appendChild(gear);
     // the face buttons' diamond in the right margin, sized to the screen
     function layout() {
       const r = right.getBoundingClientRect();
@@ -412,6 +344,8 @@
     };
     vv?.addEventListener('resize', fitPad); vv?.addEventListener('scroll', fitPad);
     addEventListener('resize', fitPad); fitPad();
+    // (hidden by the Game data screen it has no size: laid out again when it shows)
+    new ResizeObserver(layout).observe(right);
     // the browser's own bars away: full screen on the first touch where the page may ask (Android); on an iPhone,
     // which has none for a page, the way that has (the home screen icon)
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -500,118 +434,7 @@
   if (matchMedia('(pointer: coarse)').matches || location.hash === '#touch') setupPad();
   addEventListener('touchstart', setupPad, { once: true, passive: true });
 
-  // ---- the files the game reads (kumite_fs, crates/kumite_fs): fetched without blocking, kept here for its reads. The game asks
-  // ahead for what it will need (prefetch), takes it (get), reads a movie as it arrives (read); a file it reads
-  // without asking comes by a synchronous request and is kept here too (put). Old files go past the budget.
-  // Read local files as Blobs on demand, keyed by path below assets/. Files can come from a folder on disk
-  // (File System Access in Chrome or Edge) or from the browser's OPFS copy. OPFS stores the bytes in assets.pack and
-  // the index in assets.idx, {"version": 1, "files": {"path": [offset, length]}} (slices of the pack). With them, the assets/ URLs
-  // read those, and a synchronous read or a sound takes a blob: URL of one (src).
-  let local = null;
-  window.__okfs = (() => {
-    const files = new Map();
-    const blobs = new Map();
-    const packed = (url) => url.startsWith('assets/packs/') && crossFiles.size
-      ? crossFiles.get(url) ?? null
-      : local && url.startsWith('assets/') ? local.get(url.slice(7)) ?? null : undefined;
-    const BUDGET = 256e6;
-    let held = 0;
-    const now = () => performance.now();
-    const evict = () => {
-      if (held <= BUDGET) return;
-      const old = [...files.entries()].filter(([, e]) => e.done).sort((a, b) => a[1].used - b[1].used);
-      for (const [url, e] of old) { if (held <= BUDGET) break; files.delete(url); held -= e.got; }
-    };
-    // at most 8 at once (a small server drops a burst of connections); a network error is tried again
-    const queue = [];
-    let active = 0;
-    const pump = () => {
-      while (active < 8 && queue.length) {
-        const [url, e] = queue.shift();
-        active++;
-        load(url, e, 0).finally(() => { active--; pump(); });
-      }
-    };
-    const load = async (url, e, attempt) => {
-      // (forgotten, or started again, meanwhile: not fetched)
-      if (files.get(url) !== e) return;
-      let r;
-      const at = packed(url);
-      try {
-        r = at === undefined ? await fetch(url)
-          : at ? new Response(at, { headers: { 'x-size': at.size } }) : new Response(null, { status: 404 });
-      } catch (err) {
-        if (attempt < 4) { await new Promise((ok) => setTimeout(ok, 200 * (attempt + 1))); return load(url, e, attempt + 1); }
-        e.failed = true; return;
-      }
-      if (!r.ok) { e.failed = true; return; }
-      e.t0 = now();
-      // the size as stored (a compressed transfer's length is not; the server says it in X-Size)
-      e.total = +r.headers.get('x-size') || (r.headers.get('content-encoding') ? 0 : +r.headers.get('content-length')) || 0;
-      e.buf = new Uint8Array(e.total || 1 << 20);
-      e.got = 0;
-      try {
-        const reader = r.body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (e.got + value.length > e.buf.length) {
-            const b = new Uint8Array(Math.max(e.buf.length * 2, e.got + value.length));
-            b.set(e.buf.subarray(0, e.got)); e.buf = b;
-          }
-          e.buf.set(value, e.got); e.got += value.length;
-        }
-      } catch (err) {
-        if (attempt < 4) return load(url, e, attempt + 1);
-        e.failed = true; return;
-      }
-      if (e.buf.length !== e.got) e.buf = e.buf.slice(0, e.got);
-      e.done = true; e.t1 = now();
-      if (files.get(url) === e) { held += e.got; evict(); }
-    };
-    const start = (url) => {
-      const e = { buf: new Uint8Array(0), got: 0, total: 0, done: false, failed: false, t0: now(), used: now() };
-      files.set(url, e);
-      queue.push([url, e]);
-      pump();
-    };
-    return {
-      // (one that failed is tried again)
-      prefetch(url) { if (!files.has(url) || files.get(url).failed) start(url); },
-      // 0 absent, 1 arriving, 2 here, 3 failed
-      state(url) { const e = files.get(url); return !e ? 0 : e.failed ? 3 : e.done ? 2 : 1; },
-      get(url) { const e = files.get(url); if (e && e.done) { e.used = now(); return e.buf; } },
-      put(url, bytes) { const old = files.get(url); if (!old || old.failed) { files.set(url, { buf: bytes, got: bytes.length, total: bytes.length, done: true, used: now() }); held += bytes.length; evict(); } },
-      read(url, from) {
-        const e = files.get(url);
-        if (!e) return { failed: true };
-        e.used = now();
-        const secs = ((e.done ? e.t1 : now()) - e.t0) / 1000;
-        return { bytes: e.buf.subarray(from, e.got), done: e.done, failed: e.failed, total: e.total, rate: secs > 0.05 ? e.got / secs : 0 };
-      },
-      forget(url) {
-        const e = files.get(url); if (e) { files.delete(url); if (e.done) held -= e.got; }
-        const b = blobs.get(url); if (b) { blobs.delete(url); URL.revokeObjectURL(b); }
-      },
-      // with local files: the file's blob: URL (made once), and whether it is there (a blob: URL answers no HEAD);
-      // without: undefined (the server's URL)
-      src(url) {
-        const at = packed(url);
-        if (at && !blobs.has(url)) blobs.set(url, URL.createObjectURL(at));
-        return blobs.get(url);
-      },
-      packedSize(url) { return packed(url)?.size; },
-      has(url) { const at = packed(url); return at === undefined ? undefined : !!at; },
-      // still arriving: bytes so far, bytes expected, files
-      progress() {
-        let got = 0, total = 0, n = 0;
-        for (const e of files.values()) if (!e.done && !e.failed) { got += e.got; total += e.total; n++; }
-        return [got, total, n];
-      },
-    };
-  })();
-
-  // ---- start: the game and the files its start reads (web/preload.json: [path, size]), with a bar; then the game
+  // ---- start: the game, with a bar
   // (pkg/version.txt, never cached, names this build: the game's two halves are fetched by it, so a browser never
   // keeps an old copy, which other players would refuse as another build, or mixes two builds' halves)
   let version = '';
@@ -628,154 +451,12 @@
     throw e;
   }
   const WASM = `pkg/openkumite_bg.wasm?v=${version}`;
-  // the files, from the first of: a converted folder on the disk, the browser's own conversion, the server's assets
-  // (each finished: manifest.json is written last)
-  const AUDIO = { flac: 'audio/flac', wav: 'audio/wav', mp3: 'audio/mpeg' };
-  const typed = (path, blob, at = 0, n = blob.size) => blob.slice(at, at + n, AUDIO[path.split('.').pop()] ?? '');
-  // Preserve the IndexedDB keys so previously authorized folders remain accessible.
-  const idb = (op, ...a) => new Promise((ok, no) => {
-    const r = indexedDB.open('openkumite', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('handles');
-    r.onerror = () => no(r.error);
-    r.onsuccess = () => {
-      const q = r.result.transaction('handles', op === 'get' ? 'readonly' : 'readwrite').objectStore('handles')[op](...a);
-      q.onsuccess = () => ok(q.result);
-      q.onerror = () => no(q.error);
-    };
-  });
-  // a question on the page, answered by a click (the browser asks for a folder's access only from one): what the
-  // button clicked gives (no buttons: never)
-  const choose = (html, buttons) => new Promise((done) => {
-    const box = document.createElement('div');
-    box.innerHTML = html;
-    for (const [label, act] of buttons) {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.onclick = async () => {
-        box.remove();
-        done(await act().catch((e) => { if (e?.name !== 'AbortError') fail(`${e?.name}: ${e?.message}`); return null; }));
-      };
-      box.append(' ', b);
-    }
-    document.getElementById('error').append(box);
-  });
-  // a converted folder's files, as Files (they read from the disk only when read), or null without manifest.json
-  const folderFiles = async (dir) => {
-    const t0 = performance.now();
-    const found = [];
-    const walk = async (d, prefix) => {
-      const below = [];
-      for await (const [name, e] of d.entries()) {
-        if (e.kind === 'directory') below.push(walk(e, `${prefix}${name}/`));
-        else found.push(e.getFile().then((f) => [prefix + name, typed(name, f)]));
-      }
-      await Promise.all(below);
-    };
-    await walk(dir, '');
-    const map = new Map(await Promise.all(found));
-    console.info(`the folder ${dir.name}: ${map.size} files in ${Math.round(performance.now() - t0)} ms`);
-    return map.has('manifest.json') ? map : null;
-  };
-  // the build's settings (pkg/config.json, written by web/build.sh): serverAssets false (--no-server-assets, a public
-  // site such as GitHub Pages) is the player's own copy only, never the server's assets/
-  const config = await fetch('pkg/config.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-  const serverAssets = config.serverAssets !== false;
   const gb = (n) => (n / 1e9).toFixed(2);
-  const root = () => navigator.storage.getDirectory();
-  // a pack this browser keeps (OPFS: NAME.pack, the files' bytes, and NAME.idx): its files as slices, and its size; or
-  // null
-  const pack = async (name) => {
-    try {
-      const dir = await root();
-      const file = await (await dir.getFileHandle(`${name}.pack`)).getFile();
-      const idx = JSON.parse(await (await (await dir.getFileHandle(`${name}.idx`)).getFile()).text());
-      // (an entry past the pack's end is left out: its reads say not found)
-      const ok = ([at, n]) => Number.isSafeInteger(at) && Number.isSafeInteger(n) && at >= 0 && n >= 0 && at + n <= file.size;
-      const map = new Map(Object.entries(idx?.files ?? {}).filter(([, v]) => Array.isArray(v) && ok(v)));
-      if (idx?.version !== 1) return null;
-      return { files: new Map([...map].map(([p, [at, n]]) => [p, typed(p, file, at, n)])), size: file.size };
-    } catch (e) { return null; /* none (or no OPFS: a private window) */ }
-  };
-  // The catalog keys distinguish a known but unavailable game from an obsolete save ID.
-  const mainGame = (state) => {
-    try {
-      const id = localStorage.getItem('openkumite_game')?.trim();
-      return id && (!state?.playable || Object.hasOwn(state.playable, id)) ? id : 't3';
-    } catch { return 't3'; }
-  };
-  // the conversion this browser keeps: the Tekken 3 pack (assets), and over it, once installed (convert_worker.js),
-  // the Tekken 2 pack's assets/ and the extras (the packs installed: what they add to or change in it, and the whole's
-  // manifest.json); with Tekken Tag Tournament (or Tekken 4) the main game, its pack's assets/ under the arcade pack's assets/ under
-  // its pack's extras/ (installed on the games' data as they are now: app/src/packs.rs ttt_layers); its files and
-  // size, or null
-  const stored = async (state) => {
-    // The worker checks the pack files and resolves the game before we build its mount.
-    if (!state?.playable?.[mountedGame]) return null;
-    if (beast) {
-      const ps2 = mountedGame === 'br3';
-      const base = await pack(ps2 ? 'br3' : 'br2');
-      if (!base?.files.has('manifest.json')) return null;
-      if (!ps2 && state.playable.br1) {
-        // BR2 can also use the BR1 fighters and stages.
-        const extra = await pack('br1');
-        if (!extra?.files.has('manifest.json') && mountedGame === 'br1') return null;
-        if (extra?.files.has('manifest.json')) {
-          for (const [p, file] of extra.files) base.files.set('br1/' + p, file);
-          base.size += extra.size;
-        }
-      }
-      return base;
-    }
-    if (mountedGame === 'tobal2' || mountedGame === 'sc2') return await pack(mountedGame);
-    if (mountedGame === 'vf4' || mountedGame === 'doa2') {
-      const source = await pack(mountedGame);
-      if (!source?.files.has('manifest.json')) return null;
-      const files = new Map([...source.files].filter(([p]) => p.startsWith('assets/')).map(([p, b]) => [p.slice(7), b]));
-      files.set('manifest.json', source.files.get('manifest.json'));
-      return { files, size: source.size };
-    }
-    if (mountedGame === 'ttt' || mountedGame === 't4') {
-      const ttt = await pack('ttt');
-      const under = (p, dir) => [...(p?.files ?? [])].filter(([f]) => f.startsWith(dir)).map(([f, b]) => [f.slice(dir.length), b]);
-      const files = new Map(under(ttt, 'assets/'));
-      if (!files.has('manifest.json')) return null;
-      let size = ttt.size;
-      const arcade = await pack('arcade');
-      if (arcade?.files.has('manifest.json')) for (const [p, b] of under(arcade, 'assets/')) files.set(p, b);
-      // (its manifest's arena titles: app/src/games/tekken/ttt.rs arcade_arenas)
-      if (arcade?.files.has('manifest.json')) files.set('arcade/manifest.json', arcade.files.get('manifest.json'));
-      size += arcade?.size ?? 0;
-      // (the Tekken 4 pack's arenas as they are, and its manifest: app/src/games/tekken/ttt.rs t4_manifest)
-      const t4 = await pack('t4');
-      if (mountedGame === 't4' && !t4?.files.has('manifest.json')) return null;
-      if (t4?.files.has('manifest.json')) {
-        for (const [p, b] of under(t4, 'assets/')) files.set(p, b);
-        files.set('t4/manifest.json', t4.files.get('manifest.json'));
-        size += t4.size;
-      }
-      if (state.ttt_installed) for (const [p, b] of under(ttt, 'extras/')) files.set(p, b);
-      return { files, size };
-    }
-    const base = await pack('assets');
-    if (!base?.files.has('manifest.json')) return null;
-    const files = new Map(base.files);
-    let size = base.size;
-    const extras = await pack('extras');
-    if ((state.t2 || state.cs) && state.installed && extras?.files.has('manifest.json')) {
-      const t2 = await pack('t2');
-      for (const [p, b] of t2?.files ?? []) if (p.startsWith('assets/')) files.set(p.slice(7), b);
-      for (const [p, b] of extras.files) files.set(p, b);
-      size += extras.size + (t2?.size ?? 0) + ((await pack('cs'))?.size ?? 0);
-    }
-    // (the arcade stages: their pack's assets/ as they are, whatever is installed)
-    const arcade = await pack('arcade');
-    for (const [p, b] of arcade?.files ?? []) if (p.startsWith('assets/') && arcade.files.has('manifest.json')) files.set(p.slice(7), b);
-    size += arcade?.size ?? 0;
-    return { files, size };
-  };
-
-  // Copy a dropped or selected Tekken 3 folder to OPFS with store_worker.js, then reload the page.
   const storable = !!(navigator.storage?.getDirectory && window.Worker);
+  const root = () => navigator.storage.getDirectory();
+  const pakDir = async () => (await root()).getDirectoryHandle('paks', { create: true });
+  // the browser asked to keep the site's storage, from a drop or a click (Firefox asks the user)
+  const ask = () => navigator.storage?.persist?.().catch(() => false);
   // a dropped item's files as [path, File] (a folder walked: readEntries gives its entries a batch at a time)
   const entryFiles = async (entry, prefix, out) => {
     if (entry.isFile) return void out.push([prefix + entry.name, await new Promise((ok, no) => entry.file(ok, no))]);
@@ -784,412 +465,230 @@
       await Promise.all(batch.map((e) => entryFiles(e, `${prefix}${entry.name}/`, out)));
     }
   };
-  // the conversion among them: the files below the shallowest manifest.json's folder (without hidden files and the
-  // server's compressed copies), or null
-  const converted = (all) => {
-    const depth = (p) => p.split('/').length;
-    const m = all.map(([p]) => p).filter((p) => /(^|\/)manifest\.json$/.test(p)).sort((a, b) => depth(a) - depth(b))[0];
-    if (m === undefined) return null;
-    const base = m.slice(0, -'manifest.json'.length);
-    return all.filter(([p]) => p.startsWith(base)).map(([p, f]) => [p.slice(base.length), f])
-      .filter(([p]) => !/(^|\/)\./.test(p) && !/\.(gz|br)$/.test(p));
+  const PAK = ['pak'];
+  const DISC_FILES = ['cue', 'bin', 'iso', 'chd', 'ccd', 'img', 'mds', 'mdf', 'ecm', 'pbp', 'wav',
+    'zip', '7z', 'tar', 'gz', 'tgz', 'xz', 'txz', 'zst', 'tzst'];
+
+  // ---- the Game data screen's host in this page: the engine draws the screen and decides (app/src/gamedata/web.rs
+  // reads `okData.snapshot()` each frame and calls the rest); the page picks the files, keeps the paks (OPFS
+  // paks/ID.pak) and runs the pak builders (convert_worker.js)
+  const okData = window.okData = {
+    loading: true, open: false, message: null, hovering: false, dropped: null, free: null,
+    // the files chosen by the input's id: { name, files: [[path, File]] }
+    chosen: {}, picking: false, picked: null,
+    // the job and how it ended: { seconds, log, written, end: { error?, cancelled? } }
+    job: null,
+    // the paks kept: [{id, size, url}], and one just copied in, not yet named
+    paks: [], newPak: null, addingPak: false,
+    snapshot() {
+      const chosen = Object.fromEntries(Object.entries(this.chosen).map(([id, c]) => [id, c.name]));
+      const j = this.job;
+      const job = j && { seconds: (Date.now() - j.started) / 1000, log: j.log, written: j.written, end: j.end };
+      return JSON.stringify({ loading: this.loading, paks: this.paks, newPak: this.newPak, addingPak: this.addingPak, chosen, job,
+        picking: this.picking, picked: this.picked, free: this.free, dropped: !!this.dropped, hovering: this.hovering, message: this.message });
+    },
+    // the page as the screen needs it (the canvas over the window, no pad, no hints), or as the game does
+    active(on) { document.body.classList.toggle('data', !!on); },
+    takeOpen() { const o = this.open; this.open = false; return o; },
+    takePicked() { this.picked = null; },
+    takeJob() { this.job = null; },
+    say(message) { this.message = message; },
+    copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); },
+    // the space left for this site (its allowance, often less than the disk's free space)
+    async room() {
+      const { quota = 0, usage = 0 } = await navigator.storage.estimate().catch(() => ({}));
+      this.free = quota ? Math.max(0, quota - usage) : null;
+    },
+    async listPaks() {
+      const old = this.paks, paks = [];
+      for await (const [name, h] of (await pakDir()).entries()) {
+        if (!name.endsWith('.pak')) continue;
+        const file = await h.getFile();
+        paks.push({ id: name.slice(0, -4), size: file.size, url: URL.createObjectURL(file) });
+      }
+      this.paks = paks;
+      for (const p of old) URL.revokeObjectURL(p.url);
+      await this.room();
+    },
+    async start() {
+      if (storable) {
+        // (left by a page closed during a job; one still running in another tab holds its files)
+        await (await root()).removeEntry('making', { recursive: true }).catch(() => {});
+        await this.listPaks();
+      } else this.message = 'This browser can’t keep game data here (a private window?). Open the page in a normal window.';
+    },
+    // the files the player chooses: a folder's, or those of these types
+    choose(folder, types, done) {
+      this.message = null;
+      ask();
+      document.getElementById('pick')?.remove();
+      const input = Object.assign(document.createElement('input'), { type: 'file', id: 'pick', hidden: true });
+      if (folder) input.webkitdirectory = true; else input.accept = types.map((t) => `.${t}`).join(',');
+      input.multiple = !folder && types !== PAK;
+      input.onchange = () => done([...input.files].map((f) => [f.webkitRelativePath || f.name, f]));
+      input.oncancel = () => done([]);
+      document.body.append(input);
+      input.click();
+    },
+    pick(asked) {
+      const input = JSON.parse(asked);
+      this.picking = true;
+      this.choose(input.folder, input.types.length ? input.types : DISC_FILES, (all) => this.pickedFor(input, all));
+    },
+    dropFor(asked) {
+      const all = this.dropped ?? [];
+      this.dropped = null;
+      this.pickedFor(JSON.parse(asked), all);
+    },
+    async pickedFor({ id, folder, types }, all) {
+      const has = (types, p) => types.some((t) => p.toLowerCase().endsWith(`.${t}`));
+      let files = all.filter(([p]) => has(types.length ? types : DISC_FILES, p));
+      // (files of one kind unpacked: all of them, the builder knows them)
+      if (!files.length && types.length && !folder) files = all;
+      if (files.length) {
+        const main = folder ? files[0][0].split('/')[0]
+          : (files.find(([p]) => /\.(cue|ccd|mds|chd|pbp|iso)$/i.test(p)) ?? files.reduce((a, b) => (b[1].size > a[1].size ? b : a)))[0].split('/').pop();
+        // a folder's files by the path below it, others by name
+        const path = (p) => (folder ? p.split('/').slice(1).join('/') || p : p.split('/').pop());
+        await this.room();
+        this.chosen[id] = { name: main, files: files.map(([p, f]) => [path(p), f]) };
+        this.picked = id;
+      } else if (all.length) {
+        this.message = types.length ? `None of those files is of the kind needed (${types.map((t) => `.${t}`).join(', ')}).`
+          : 'Those files hold no disc image: choose the .cue with its .bin files, or one .chd, .iso, .pbp, .zip or .7z file.';
+      }
+      this.picking = false;
+    },
+    forget(id) { delete this.chosen[id]; },
+    // `what`: { game, inputs: { id: [the parts left out] } }
+    convert(what) {
+      const { game, inputs: skips } = JSON.parse(what);
+      const inputs = Object.fromEntries(Object.entries(skips).map(([id, skip]) => [id, { files: this.chosen[id].files, skip }]));
+      const j = this.job = { started: Date.now(), log: [], written: 0, end: null, worker: new Worker('convert_worker.js') };
+      this.message = null;
+      j.worker.onmessage = async ({ data: d }) => {
+        if (d.log !== undefined) { console.info(d.log); j.log.push(d.log); return; }
+        if (d.written !== undefined) { j.written = d.written; return; }
+        if (d.done) {
+          try {
+            await this.place(await (await root()).getDirectoryHandle('making'), 'pak', game);
+            await this.listPaks();
+          } catch (e) { d.error = `The pak could not be kept: ${e.message}`; }
+        }
+        this.finish(j, d.quota ? 'Not enough space in this browser for that. Free some disk space, then try again.' : d.error);
+      };
+      j.worker.onerror = (e) => this.finish(j, e.message || 'The conversion stopped unexpectedly.');
+      j.worker.postMessage({ game, inputs });
+    },
+    cancel() { if (this.job) this.finish(this.job, 'cancelled', true); },
+    async finish(j, error, cancelled = false) {
+      if (j.ending) return;
+      j.ending = true;
+      j.worker.terminate();
+      if (error) console.error(`The conversion: ${error}`); else console.info('The conversion: done');
+      // (a worker just stopped lets go of its files a moment later; the next job begins with none of them)
+      for (let tries = 0; tries < 50; tries++) {
+        if (await (await root()).removeEntry('making', { recursive: true }).then(() => true, (e) => e.name === 'NotFoundError')) break;
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+      await this.room();
+      j.end = { error: error ?? null, cancelled };
+    },
+    // a whole pak file to its place in paks/ (moved where the browser can: a copy takes its space twice)
+    async place(dir, name, id) {
+      const part = await dir.getFileHandle(name), paks = await pakDir();
+      if (part.move) await part.move(paks, `${id}.pak`);
+      else await (await part.getFile()).stream().pipeTo(await (await paks.getFileHandle(`${id}.pak`, { create: true })).createWritable());
+    },
+    pickPak() { this.choose(false, PAK, ([pak]) => { if (pak) this.addPak(pak[1]); }); },
+    // copied in under a name of its own; the engine opens it, then keeps or refuses it
+    async addPak(file) {
+      if (this.addingPak) return;
+      this.addingPak = true;
+      try {
+        await ask();
+        await this.room();
+        const need = file.size * ('move' in FileSystemFileHandle.prototype ? 1 : 2);
+        if (this.free !== null && this.free < need) throw new Error(`it needs ${gb(need)} GB and this browser has ${gb(this.free)} GB free for this site`);
+        const h = await (await pakDir()).getFileHandle('new.part', { create: true });
+        await file.stream().pipeTo(await h.createWritable());
+        const kept = await h.getFile();
+        this.newPak = { url: URL.createObjectURL(kept), size: kept.size };
+      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+    },
+    async keepPak(id) {
+      const url = this.newPak?.url;
+      this.newPak = null;
+      try {
+        await this.place(await pakDir(), 'new.part', id);
+        await this.listPaks();
+        await this.refusePak(null);
+      } catch (e) { await this.refusePak(`The pak was not added: ${e.message}.`); }
+      if (url) URL.revokeObjectURL(url);
+    },
+    async refusePak(message) {
+      this.newPak = null;
+      this.message = message;
+      await pakDir().then((d) => d.removeEntry('new.part')).catch(() => {});
+      this.addingPak = false;
+    },
+    async removePak(id) {
+      try { await (await pakDir()).removeEntry(`${id}.pak`); } catch (e) { this.message = `The pak could not be removed: ${e.message}.`; }
+      await this.listPaks();
+    },
   };
-  const $ = (id) => document.getElementById(id);
-  const setup = $('setup');
-  const message = (m) => { $('msg').textContent = m ?? ''; $('msg').hidden = !m; };
-  const face = (main, sub) => { $('sun-main').textContent = main; $('sun-sub').textContent = sub; };
-  // the setup waiting for a folder (shown, if not yet)
-  const idle = () => {
-    setup.hidden = false;
-    setup.dataset.state = 'idle';
-    $('arc').style.strokeDashoffset = 1;
-    // (a touch screen drags no folders)
-    const touch = matchMedia('(pointer: coarse)').matches;
-    face(!storable ? 'This browser can’t keep game data' : touch ? 'Choose the folder' : 'Drop the folder here', storable && !touch ? 'or' : '');
-    $('pick').hidden = !storable;
-    // (back to the game, or to its Game data screen)
-    $('setup-close').hidden = false;
-    if (!storable) message('Private windows don’t let a page store files. Open this page in a normal window.');
-  };
-  let storing = false;
-  // `persisted`: the browser asked to keep the site's storage, from the drop or the click (Firefox asks the user)
-  const store = async (all, persisted) => {
-    if (storing) return;
-    idle();
-    message(null);
-    if (!storable) return idle();
-    const files = converted(all);
-    if (!files) return message('That folder has no manifest.json. Drop a converted Tekken 3 folder or choose a disc image in Game data.');
-    const manifest = JSON.parse(await files.find(([p]) => p === 'manifest.json')[1].text());
-    if (/^Bloody Roar/.test(manifest.game ?? '')) return message('Choose the original disc image in Game data for Bloody Roar.');
-    const name = manifest.pack === 'vf4' ? 'vf4' : 'assets';
-    storing = true;
-    setup.dataset.state = 'copying';
-    $('pick').hidden = $('setup-close').hidden = true;
-    face('Checking space', '');
-    const done = (m) => { storing = false; idle(); message(m); };
-    const need = files.reduce((a, [, f]) => a + f.size, 0);
-    // the copy kept now, whole or cut off (a tab closed mid-copy leaves a pack without its index), and one staged and
-    // cut off: the worker writes over or removes them, their room is the new one's
-    const size = async (name) => { try { return (await (await (await root()).getFileHandle(name)).getFile()).size; } catch { return 0; } };
-    const old = (await size(`${name}.pack`)) + (await size(`${name}.idx`));
-    const stale = (await size(`${name}.pack.new`)) + (await size(`${name}.idx.new`));
-    const free = async () => { const { quota = 0, usage = 0 } = await navigator.storage.estimate(); return quota - usage + stale; };
-    const room = async () => (await free()) + old;
-    // (a site's storage grows when the browser keeps it: asked again after its answer)
-    if ((await room()) < need) await persisted;
-    if ((await room()) < need) return done(`Not enough space: the game needs ${gb(need)} GB and this browser has ${gb(await room())} GB free for this site. Free some disk space, then try again.`);
-    // room for both: the new copy beside the one kept, which stays should this one stop; else over it, said first
-    const staged = old > 0 && typeof FileSystemHandle !== 'undefined' && 'move' in FileSystemHandle.prototype && (await free()) >= need;
-    if (old > 0 && !staged) message('There isn’t room for two copies, so the game data kept now is replaced as this copy goes.');
-    const show = (got) => {
-      face(`${gb(got)} GB`, `of ${gb(need)} GB copied`);
-      $('arc').style.strokeDashoffset = 1 - got / need;
-    };
-    const worker = new Worker('store_worker.js');
-    const result = await new Promise((ok) => {
-      worker.onmessage = ({ data }) => (data.progress === undefined ? ok(data) : show(data.progress));
-      worker.onerror = (e) => ok({ error: e.message });
-      show(0);
-      worker.postMessage({ files, staged, name });
-    });
-    worker.terminate();
-    if (result.error) {
-      return done(result.quota ? `Not enough space for the game (${gb(need)} GB). Free some disk space, then try again.`
-        : `The copy stopped: ${result.error}. ${staged ? 'The game data kept before is still here' : 'Nothing was kept'}; try again.`);
-    }
-    console.info(`kept ${files.length} files, ${gb(result.done)} GB`);
-    show(need);
-    // (packs converted here before: installed again beside this Tekken 3)
-    if (name === 'assets' && convertible && ((await size('t2.idx')) || (await size('cs.idx')))) {
-      face('Installing', 'the packs');
-      await job({ job: 'install' }, (line) => console.info(line));
-    }
-    face('Ready', 'Starting the game');
-    // (the kept copy replaces a folder remembered before)
-    await idb('delete', 'folder').catch(() => {});
-    if (name === 'vf4') localStorage.setItem('openkumite_game', 'vf4');
-    location.reload();
-  };
-  const ask = () => navigator.storage?.persist?.().catch(() => false);
-  const drop = $('drop');
-  // over the setup the sun lights up; over the game, the drop's own layer
+  document.getElementById('data-btn').onclick = () => { okData.open = true; };
+
+  // files dropped: over the Game data screen the engine shows where they go; elsewhere the drop's own layer
+  const drop = document.getElementById('drop');
   const over = (on) => {
-    if (!setup.hidden) { $('sun').classList.toggle('over', on); drop.hidden = true; } else drop.hidden = !on;
+    const screen = document.body.classList.contains('data');
+    okData.hovering = on && screen;
+    drop.hidden = !on || screen;
   };
-  // (over the Game data screen the engine shows where the files go; elsewhere the drop's own layer)
-  const onScreen = () => document.body.classList.contains('data');
   addEventListener('dragover', (e) => {
-    if (storing || !e.dataTransfer?.types.includes('Files')) return;
+    if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault();
-    if (onScreen()) okData.hovering = true; else over(true);
+    over(true);
   });
-  addEventListener('dragleave', (e) => { if (!e.relatedTarget) { okData.hovering = false; over(false); } });
+  addEventListener('dragleave', (e) => { if (!e.relatedTarget) over(false); });
   addEventListener('drop', async (e) => {
     if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault();
     over(false);
-    okData.hovering = false;
-    if (storing) return;
-    const persisted = ask();
+    ask();
     const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
     const all = [];
     try { await Promise.all(entries.map((en) => entryFiles(en, '', all))); } catch (err) {
       okData.message = `The dropped files could not be read (${err?.message ?? err}).`;
       return;
     }
-    // Import a converted folder directly. Send disc images, archives and Half-Life folders to Game data
-    // for the game under the pointer or the selected game.
-    if (converted(all)) return store(all, persisted);
-    okData.dropped = all;
-    if (!onScreen()) okData.open = true;
+    if (all.length === 1 && /\.pak$/i.test(all[0][0])) okData.addPak(all[0][1]); else okData.dropped = all;
+    if (!document.body.classList.contains('data')) okData.open = true;
   });
-  // the folder chosen with the browser's own dialog (its files, as they are below the folder), or null
-  const chooseFolder = () => new Promise((ok) => {
-    const input = Object.assign(document.createElement('input'), { type: 'file', webkitdirectory: true });
-    input.onchange = () => ok([...input.files].map((f) => [f.webkitRelativePath || f.name, f]));
-    input.oncancel = () => ok(null);
-    input.click();
-  });
-  const chosen = async () => {
-    const persisted = ask();
-    const all = await chooseFolder();
-    if (all) await store(all, persisted);
-  };
-  $('pick').onclick = chosen;
-  $('setup-close').onclick = () => { message(null); setup.hidden = true; };
 
-  // ---- the games converted in this browser (convert_worker.js: kumite_convert_web), each into its pack, the packs
-  // installed beside Tekken 3's after each job; then the page starts again on them
-  // (sync access handles are a worker's: one without them says so when it runs)
-  const convertible = storable;
-  // a job of the worker; its log lines to `say` as they come
-  const job = (data, say) => new Promise((ok) => {
-    const w = new Worker('convert_worker.js');
-    w.onmessage = ({ data: d }) => {
-      if (d.log !== undefined) return say(d.log);
-      if (d.panic !== undefined) return say(d.panic);
-      w.terminate();
-      ok(d);
-    };
-    w.onerror = (e) => { w.terminate(); ok({ error: e.message }); };
-    w.postMessage(data);
-  });
-  // ---- the Game data screen's host in this page (app/src/gamedata/web.rs reads `okData.snapshot()` each frame and
-  // calls the rest): the engine draws the screen; the page picks the files (hidden inputs #pick-t3, #pick-t2,
-  // #pick-cs, #pick-t3arcade, #pick-ttt; files dropped), checks the space, runs the converter (convert_worker.js) and keeps the job's log
-  const DISC_FILES = ['.cue', '.bin', '.iso', '.chd', '.ccd', '.img', '.mds', '.mdf', '.ecm', '.pbp', '.wav',
-    '.zip', '.7z', '.tar', '.gz', '.tgz', '.xz', '.txz', '.zst', '.tzst'];
-  const ARCHIVE = /\.(zip|7z|tar|gz|tgz|xz|txz|zst|tzst)$/i;
-  const NAMES = { t3: 'Tekken 3', t2: 'Tekken 2', cs: 'Counter-Strike', t3arcade: 'Tekken 3 arcade', ttt: 'Tekken Tag Tournament', t4: 'Tekken 4', vf4: 'Virtua Fighter 4 Evolution (alpha)', doa2: 'Dead or Alive 2 Hardcore (alpha)', br1: 'Bloody Roar', br2: 'Bloody Roar 2', br3: 'Bloody Roar 3', tobal2: 'Tobal 2 (prototype)', sc2: 'Soulcalibur II (prototype)' };
-  const PARTS = ['t3', 't2', 'cs', 't3arcade', 'ttt', 't4', 'vf4', 'doa2', 'br1', 'br2', 'br3', 'tobal2', 'sc2'];
-  // what a conversion writes (its pack and the extras it installs), and an archive's image unpacked
-  const NEEDED = { t3: 1.5e9, t2: 1.8e9, cs: 0.2e9, t3arcade: 0.03e9, ttt: 0.75e9, t4: 4.0e9, vf4: 3.0e9, doa2: 1.5e9, br1: 1.5e9, br2: 1.5e9, br3: 3.0e9, tobal2: 16e6, sc2: 1.2e9 };
-  const STORES = { t3: ['assets.pack', 'assets.idx'], t2: ['t2.pack', 't2.idx'], cs: ['cs.pack', 'cs.idx'], t3arcade: ['arcade.pack', 'arcade.idx'], ttt: ['ttt.pack', 'ttt.idx'], t4: ['t4.pack', 't4.idx'], vf4: ['vf4.pack', 'vf4.idx'], doa2: ['doa2.pack', 'doa2.idx'], br1: ['br1.pack', 'br1.idx'], br2: ['br2.pack', 'br2.idx'], br3: ['br3.pack', 'br3.idx'], tobal2: ['tobal2.pack', 'tobal2.idx'], sc2: ['sc2.pack', 'sc2.idx'] };
-  const fileSize = async (name) => { try { return (await (await (await root()).getFileHandle(name)).getFile()).size; } catch { return 0; } };
-  // the files picked or dropped for a part as [name, File]: a disc image's (the converter finds the image among
-  // them), or the Half-Life folder's levels and textures by path below the folder
-  // (the arcade ROM set: its files by name when its data ROMs are among them, else its .zip alone)
-  const roms = (all) => {
-    const loose = all.some(([p]) => /(^|\/)tet1rom\d[lu]\.\d+$/i.test(p));
-    const zip = all.find(([p]) => /\.zip$/i.test(p));
-    return (loose || !zip ? all : [zip]).map(([p, f]) => [p.split('/').pop(), f]);
+  const fetched = async (url) => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    // the size as stored (a compressed transfer's length is not; the server says it in X-Size)
+    const total = +r.headers.get('x-size') || (r.headers.get('content-encoding') ? 0 : +r.headers.get('content-length')) || 0;
+    const fill = document.querySelector('#loading .fill');
+    let got = 0;
+    const counted = new TransformStream({ transform(part, out) {
+      got += part.length;
+      if (total) fill.style.width = `${Math.min(100, 100 * got / total)}%`;
+      out.enqueue(part);
+    } });
+    return new Response(r.body.pipeThrough(counted)).arrayBuffer();
   };
-  const forPart = (part, all) => part === 't3arcade' ? roms(all) : part === 'cs'
-    ? all.filter(([p]) => /\.(bsp|wad)$/i.test(p)).map(([p, f]) => [p.split('/').slice(1).join('/') || p, f])
-    : all.filter(([p]) => DISC_FILES.some((e) => p.toLowerCase().endsWith(e))).map(([p, f]) => [p.split('/').pop(), f]);
-  // Keep each pack separate from the main game's layered mount. Slicing a File
-  // holds references to the installed data without decoding it into the Wasm heap.
-  const crossFiles = new Map();
-  async function mountMatchPacks(state) {
-    for (const url of crossFiles.keys()) window.__okfs.forget(url);
-    crossFiles.clear();
-    for (const id of ['t3','ttt','t4','vf4','doa2','br1','br2','br3']) {
-      if (!state?.[id] || state.incomplete?.includes(id)) continue;
-      const source = await pack(id === 't3' ? 'assets' : id);
-      if (!source) continue;
-      const base = 'assets/packs/' + id + '/';
-      for (const [name, blob] of source.files) {
-        crossFiles.set(base + (id === 't3' ? 'assets/' : '') + name, blob);
-      }
-      const manifest = source.files.get('manifest.json');
-      if (manifest) {
-        crossFiles.set(base + 'manifest.json', manifest);
-        if (['vf4','doa2'].includes(id)) crossFiles.set(base + 'assets/manifest.json', manifest);
-        if (id === 't4') crossFiles.set(base + 'assets/t4/manifest.json', manifest);
-      }
-    }
-  }
-  const okData = window.okData = {
-    loading: true, state: null, sizes: { t3: 0, t2: 0, cs: 0, t3arcade: 0, ttt: 0, t4: 0, vf4: 0, doa2: 0, br1: 0, br2: 0, br3: 0, tobal2: 0, sc2: 0 },
-    job: null, outcome: null, pending: null, picking: null, message: null,
-    dropped: null, hovering: false, changed: false, open: false, worker: null,
-    // what each part's next conversion leaves out, as the player chose it (none: what its pack left out)
-    skips: {},
-    snapshot() {
-      const s = this.state;
-      const main = mainGame(s);
-      const parts = {};
-      for (const p of PARTS) parts[p] = { converted: !!s?.[p], incomplete: !!s?.incomplete?.includes(p), size: this.sizes[p], manifest: p.startsWith('br') ? null : s?.[p] ?? null, outdated: !!s?.outdated?.includes(p), skip: this.skips[p] ?? null };
-      const job = this.job && { kind: this.job.kind, part: this.job.part, seconds: (Date.now() - this.job.started) / 1000, log: this.job.log, cancelling: !!this.job.cancelling };
-      return JSON.stringify({
-        loading: this.loading, parts, playable: !!s?.playable?.[main], main, job, outcome: this.outcome,
-        installed: !!s?.installed, ttt_installed: !!s?.ttt_installed,
-        pending: this.pending && { part: this.pending.part, image: this.pending.image, needed: this.pending.needed, free: this.pending.free },
-        picking: this.picking, dropped: !!this.dropped, hovering: this.hovering, message: this.message, changed: this.changed || mountedGame !== main,
-      });
-    },
-    // the page as the screen needs it (the canvas over the window, no pad, no hints), or as the game does
-    active(on) { document.body.classList.toggle('data', !!on); },
-    takeOpen() { const o = this.open; this.open = false; return o; },
-    async refresh() {
-      this.loading = true;
-      if (!storable) { this.loading = false; this.message = 'This browser can’t keep game data here (a private window?). Open the page in a normal window.'; return; }
-      const r = await job({ job: 'state' }, () => {}).catch((e) => ({ error: e.message }));
-      this.state = r.done ?? null;
-      await mountMatchPacks(this.state);
-      if (r.error) this.message = "Cannot inspect game data. " + r.error;
-      await Promise.all(PARTS.map(async (p) => {
-        const names = p === 't3' ? [...STORES[p], 'extras.pack', 'extras.idx'] : STORES[p];
-        this.sizes[p] = (await Promise.all(names.map(fileSize))).reduce((a, b) => a + b, 0);
-      }));
-      this.loading = false;
-    },
-    installLayers() {
-      if (this.state?.install && !this.job) this.run({ job: 'install' }, 'install');
-    },
-    pick(part) {
-      this.message = null;
-      ask();
-      const input = $(`pick-${part}`);
-      input.value = '';
-      this.picking = part;
-      input.click();
-    },
-    picked(part, all) {
-      this.picking = null;
-      const files = forPart(part, all);
-      if (!files.length) {
-        this.message = part === 'cs' ? 'That folder has no levels (.bsp). Choose the Half-Life folder, with cstrike/ and valve/.'
-          : part === 't3arcade' ? 'Nothing was chosen: choose the ROM set, MAME\'s tekken3.zip.' : 'Those files hold no disc image: choose the .cue with its .bin files, or one .chd, .iso, .pbp, .zip or .7z file.';
-        return;
-      }
-      this.begin(part, files);
-    },
-    dropFor(part) {
-      const all = this.dropped ?? [];
-      this.dropped = null;
-      if (all.length) this.picked(part, all);
-    },
-    // the space checked first: a conversion that would not fit waits for the player
-    async begin(part, files) {
-      const image = (files.find(([n]) => /\.(cue|chd|pbp|iso)$/i.test(n)) ?? files.find(([n]) => ARCHIVE.test(n)) ?? files[0])[0];
-      // (an archive of a disc image is unpacked first; the arcade ROM set's .zip is read as it is)
-      const needed = NEEDED[part] + (part !== 't3arcade' && files.some(([n]) => ARCHIVE.test(n)) ? 0.9e9 : 0);
-      await ask();
-      // the site's allowance left (the browser's, often less than the disk's free space), with what this conversion
-      // writes over: the part's own packs (read now: the sizes kept may be from before a job or not read yet), and an
-      // archive's image or a copy left by a job stopped short
-      const { quota = 0, usage = 0 } = await navigator.storage.estimate().catch(() => ({}));
-      // A Bloody Roar or DOA2 replacement keeps the previous pack until its new index is committed.
-      const own = [...(part.startsWith('br') || part === 'doa2' || part === 'tobal2' || part === 'sc2' ? [] : STORES[part]), ...(part === 't3' ? ['extras.pack', 'extras.idx'] : []), 'unpacked.tmp', 'assets.pack.new', 'assets.idx.new'];
-      const reclaimed = (await Promise.all(own.map(fileSize))).reduce((a, b) => a + b, 0);
-      const free = Math.max(0, quota - usage + reclaimed);
-      const pending = { part, files, image, needed: Math.round(needed), free: Math.round(free) };
-      if (quota && free < needed) { this.pending = pending; return; }
-      this.convert(pending);
-    },
-    convertAnyway() { const p = this.pending; this.pending = null; if (p) this.convert(p); },
-    dropPending() { this.pending = null; },
-    convert({ part, files }) {
-      const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
-      this.run({ job: 'convert', part, files, now, skip: this.skips[part] ?? this.state?.[part]?.skipped ?? [] }, 'convert', part);
-    },
-    remove(part) { this.run({ job: 'remove', part }, 'remove', part); },
-    skip(part, list) { this.skips[part] = JSON.parse(list); },
-    strip(part, what) { this.run({ job: 'strip', part, what }, 'remove', part); },
-    seen() { this.outcome = null; },
-    cancel() {
-      const j = this.job;
-      if (!j || j.kind === 'remove') return;
-      j.cancelling = true;
-      // (the worker stops at once; Tekken 3's pack goes on from its last step next time, a pack cut off is converted anew)
-      j.worker?.terminate();
-      this.finish(j, { error: 'cancelled', cancelled: true });
-    },
-    copy(text) { navigator.clipboard?.writeText(text).catch(() => {}); },
-    importFolder() { chosen(); },
-    // a job of the worker, its log kept as it comes
-    run(data, kind, part) {
-      if (this.job) return;
-      this.message = null;
-      this.outcome = null;
-      const j = this.job = { kind, part, started: Date.now(), log: [], worker: null };
-      const w = j.worker = new Worker('convert_worker.js');
-      w.onmessage = ({ data: d }) => {
-        if (d.log !== undefined || d.panic !== undefined) { console.info(d.log ?? d.panic); j.log.push(d.log ?? d.panic); return; }
-        w.terminate();
-        this.finish(j, d);
-      };
-      w.onerror = (e) => { w.terminate(); this.finish(j, { error: e.message }); };
-      w.postMessage(data);
-    },
-    async finish(j, d) {
-      if (this.job !== j) return;
-      this.job = null;
-      this.loading = true;
-      this.skips = {};
-      this.changed = true;
-      // (an archive's unpacked image: the converter empties it as it ends; a worker stopped short leaves it)
-      await (await root()).removeEntry('unpacked.tmp').catch(() => {});
-      const what = j.kind === 'remove' ? `Removing ${NAMES[j.part]}` : j.kind === 'install' ? 'Installing the packs' : `Converting ${NAMES[j.part]}`;
-      // (the last job's outcome, kept across a reload: for scripts that drive the page, web/headless.mjs)
-      try { sessionStorage.setItem('okjob', JSON.stringify({ what, error: d.error ?? null, fingerprint: d.done?.fingerprint ?? null })); } catch {}
-      if (d.done) console.info(`${what}: done, fingerprint ${d.done.fingerprint}`);
-      else console.error(`${what}: ${d.error}`);
-      const ok = !d.error;
-      if (!(ok && j.kind !== 'convert')) {
-        const done = { t3: 'Tekken 3 is converted: the game can start.', t2: 'Tekken 2 is converted: its fighters are in the roster.', cs: 'Counter-Strike is converted: its levels are arenas now.',
-          t3arcade: 'The arcade stages are converted: they replace the PlayStation ones (OPTION, GRAPHICS, STAGES chooses).', ttt: `${NAMES.ttt} is ready to play.`,
-          t4: `${NAMES.t4} is converted. You also need the ${NAMES.ttt} pack to play it. To use its arenas in Tekken Tag Tournament, turn on OPTIONS → GAME OPTIONS → TEKKEN 4 ARENAS.`,
-          br1: d.done?.br2 ? 'Bloody Roar is converted.' : 'Bloody Roar is converted. Install Bloody Roar 2 as well to play.', br2: 'Bloody Roar 2 is converted.', br3: 'Bloody Roar 3 is converted.',
-          sc2: 'Soulcalibur II prototype is ready.',
-          tobal2: 'Tobal 2 is ready to play.', doa2: 'Dead or Alive 2 Hardcore is ready to play.', vf4: 'Virtua Fighter 4 Evolution (alpha) is converted: select it as the main game to play.' };
-        const message = ok ? done[j.part] : d.cancelled ? (j.kind === 'convert' ? `${NAMES[j.part]} was not converted. Convert it again whenever you like.` : 'Stopped.')
-          : d.quota ? 'Not enough space in this browser for that. Free some disk space, then try again.' : d.error;
-        this.outcome = { kind: j.kind, part: j.part, ok, cancelled: !!d.cancelled, message, log: j.log };
-      }
-      await this.refresh();
-      if (ok && j.kind !== 'install') this.installLayers();
-    },
-  };
-  for (const part of PARTS) {
-    const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true, id: `pick-${part}` });
-    if (part === 'cs') input.webkitdirectory = true; else if (part !== 't3arcade') input.accept = DISC_FILES.join(',');
-    input.onchange = () => okData.picked(part, [...input.files].map((f) => [f.webkitRelativePath || f.name, f]));
-    input.oncancel = () => { okData.picking = null; };
-    document.body.append(input);
-  }
-  $('data-btn').onclick = () => { okData.open = true; };
-
-  // Try browser storage, a previously authorized folder (Chrome or Edge), then the server's assets/
-  // unless the build disables them with --no-server-assets.
-  __okfs.prefetch(WASM);
-  await okData.refresh();
-  const mountedGame = mainGame(okData.state);
-  const beast = ['br1', 'br2', 'br3'].includes(mountedGame);
-  document.body.classList.toggle('beast', beast);
-  if (beast) document.getElementById('hint').textContent = 'Click for keyboard and sound · WASD to move · J K L I to fight · Enter to start · F10 for Game data';
-  if (mountedGame === 'vf4') document.getElementById('hint').textContent = 'Click the picture for keyboard and sound · arrows = move, J = guard, K = punch, L = kick, Enter = START, Esc = back · gamepads';
-  if (mountedGame === 'sc2') $('hint').textContent = 'WASD move · Enter confirm or pause · F horizontal · G vertical · V kick · B guard · Esc back';
-  if (mountedGame === 'tobal2') $('hint').textContent = 'WASD move · Enter confirm or pause · F mid · G high · V low · B guard · B + V Quest stone · Esc back';
-  if (mountedGame === 'doa2') $('hint').textContent = 'Arrows or pad to select · Enter to fight · Escape to go back';
-  const kept = await stored(okData.state);
-  if (kept) { local = kept.files; $('data-btn').hidden = false; }
-  // The legacy folder and server mounts contain only Tekken 3. They cannot satisfy another selection.
-  const external = mountedGame === 't3' && !okData.state?.t3 && !okData.state?.incomplete?.includes('t3');
-  let folder = external && !local && window.showDirectoryPicker ? await idb('get', 'folder').catch(() => null) : null;
-  if (folder && (await folder.queryPermission({ mode: 'read' }).catch(() => 'denied')) !== 'granted') {
-    // (on a later visit the browser asks again)
-    const name = folder.name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-    folder = await choose(`The game is in the folder "${name}" on this computer.`, [
-      ['Open it', async () => ((await folder.requestPermission({ mode: 'read' })) === 'granted' ? folder : null)],
-      ['Not now', async () => null]]);
-  }
-  try {
-    if (folder) local = await folderFiles(folder);
-  } catch (e) { fail(`Cannot read the folder "${folder.name}" (${e.message}).`); }
-  // no game data here yet: the game starts on its Game data screen (the engine's; this page its host: okData)
-  const noData = !local && !(external && serverAssets && (await fetch('assets/manifest.json', { method: 'HEAD' }).then((r) => r.ok, () => false)));
-  window.okNoData = noData;
-  okData.installLayers();
-  let preload = [];
-  if (!noData && !beast && !['vf4', 'doa2', 'tobal2', 'sc2'].includes(mountedGame) && !location.hash.includes('nopreload')) {
-    try { preload = await (await fetch('preload.json')).json(); } catch (e) { /* none: everything as read */ }
-  }
-  const wanted = [[WASM, 0], ...preload];
-  for (const [url] of wanted) __okfs.prefetch(url);
-  const fill = document.querySelector('#loading .fill');
-  const expected = wanted.reduce((a, [, size]) => a + (size || 0), 0);
-  await new Promise((done) => {
-    const step = () => {
-      let got = 0, waiting = false;
-      for (const [url, size] of wanted) {
-        const r = __okfs.read(url, 0);
-        got += r.done ? (size || r.bytes.length) : Math.min(r.bytes.length, size || r.bytes.length);
-        if (!r.done && !r.failed) waiting = true;
-        if (url === WASM && r.total) wanted[0][1] = r.total;
-      }
-      const all = wanted.reduce((a, [, size]) => a + (size || 0), 0) || expected || 1;
-      fill.style.width = `${Math.min(100, 100 * got / all)}%`;
-      if (waiting) setTimeout(step, 50); else done();
-    };
-    step();
-  });
+  const [wasm] = await Promise.all([
+    fetched(WASM).catch((e) => { console.warn(e); return null; }),
+    okData.start().catch((e) => { okData.message = `The game paks kept here could not be read (${e.message}).`; }),
+  ]);
+  okData.loading = false;
+  document.getElementById('data-btn').hidden = false;
   document.getElementById('loading').remove();
-  const wasm = __okfs.get(WASM);
-  __okfs.forget(WASM);
-  // (not fetched ahead: by its versioned name, not the glue's own guess without the version)
+  // (not fetched: by its versioned name, not the glue's own guess without the version)
   init({ module_or_path: wasm ?? WASM }).then(() => {
     // The chosen resolution can leave too little room for a wrapped hint.
     // Keep it measurable while hidden so resizing restores it automatically.
