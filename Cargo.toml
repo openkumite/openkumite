@@ -22,7 +22,8 @@ exclude = ["fuzz"]
 edition = "2021"
 license = "MIT"
 publish = false
-version = "0.13.0"
+# (OpenKumite's: the crates below it keep theirs, which the pak builders' lock files name)
+version = "0.13.1"
 
 [workspace.dependencies]
 kumite_audio = { path = "crates/kumite_audio" }

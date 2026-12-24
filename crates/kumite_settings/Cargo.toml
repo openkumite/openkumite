@@ -3,7 +3,7 @@ name = "kumite_settings"
 description = "The players' controls and graphics settings, shared by the engine and the games that let them be changed"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [features]

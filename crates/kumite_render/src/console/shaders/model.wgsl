@@ -10,11 +10,17 @@ struct Inst {
     floor: vec4<f32>,           // floor tiles: the view-space depth SZ (game units) of a point p as dot(xyz, p) + w
     hide: vec4<u32>,            // hidden-joint masks: x main mesh, y open hands (vertex group = bit 8 of j.x);
                                 // z: floor CLUT rows by depth (1: ST0..ST8; 2: ST9..STC)
-    joints: array<mat4x4<f32>, 64>,
+    // (the matrices column by column, 4 a joint: shader.wgsl's `bones` tells why)
+    joints: array<vec4<f32>, 256>,
 };
 @group(0) @binding(0) var<uniform> inst: Inst;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var smp: sampler;
+
+fn joint(i: u32) -> mat4x4<f32> {
+    let k = min(i, 63u) * 4u;
+    return mat4x4<f32>(inst.joints[k], inst.joints[k + 1u], inst.joints[k + 2u], inst.joints[k + 3u]);
+}
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -60,8 +66,7 @@ fn vs(v: VIn) -> VOut {
     let jx = v.j.x & 0xFFu;
     let group = v.j.x >> 8u;
     let mask = select(inst.hide.x, inst.hide.y, group == 1u);
-    let skin = inst.joints[jx] * v.w.x + inst.joints[v.j.y] * v.w.y
-             + inst.joints[v.j.z] * v.w.z + inst.joints[v.j.w] * v.w.w;
+    let skin = joint(jx) * v.w.x + joint(v.j.y) * v.w.y + joint(v.j.z) * v.w.z + joint(v.j.w) * v.w.w;
     let world = inst.model * skin * vec4<f32>(v.pos, 1.0);
     let n = normalize((inst.model * skin * vec4<f32>(v.nrm, 0.0)).xyz);
     var o: VOut;
@@ -160,8 +165,7 @@ fn vs_shadow(v: VIn) -> VOut {
     let jx = v.j.x & 0xFFu;
     let group = v.j.x >> 8u;
     let mask = select(inst.hide.x, inst.hide.y, group == 1u);
-    let skin = inst.joints[jx] * v.w.x + inst.joints[v.j.y] * v.w.y
-             + inst.joints[v.j.z] * v.w.z + inst.joints[v.j.w] * v.w.w;
+    let skin = joint(jx) * v.w.x + joint(v.j.y) * v.w.y + joint(v.j.z) * v.w.z + joint(v.j.w) * v.w.w;
     var world = inst.model * skin * vec4<f32>(v.pos, 1.0);
     world.x = world.x + inst.light[0].x * world.y;
     world.z = world.z + inst.light[0].y * world.y;

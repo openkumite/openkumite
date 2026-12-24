@@ -3,7 +3,7 @@ name = "ledge"
 description = "Ledge, a small original game: the example and the test of a game pak"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [lib]

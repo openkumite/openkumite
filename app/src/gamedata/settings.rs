@@ -112,6 +112,9 @@ impl Shared {
                 if self.alone && cfg!(target_os = "android") {
                     v.push(row("TOUCH BUTTONS", Act::Touch, None));
                 }
+                if self.alone {
+                    v.push(row("GAME DATA", Act::Leave, None));
+                }
             }
             // (the stages are one game's)
             Part::Picture => v.extend(Setting::ALL.into_iter().filter(|s| *s != Setting::Stages).map(|s| row(s.label(), Act::Set(Item::Picture(s)), s.value(&self.graphics, &self.display)))),
@@ -250,6 +253,12 @@ mod tests {
         assert_eq!(s.key(KeyCode::KeyX), None, "Escape stops the wait");
         assert!(s.set(Item::Keys(0), true));
         assert_eq!(s.controls.keyboard[0], Controls::default().keyboard[0]);
+    }
+
+    #[test]
+    fn the_game_data_list_is_a_row_over_a_game_only() {
+        let leaves = |alone| Shared { alone, ..Default::default() }.rows(Part::List).iter().any(|r| r.act == Act::Leave);
+        assert!(leaves(true) && !leaves(false));
     }
 
     #[test]

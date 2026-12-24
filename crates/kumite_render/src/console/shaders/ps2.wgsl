@@ -16,7 +16,8 @@ struct Inst {
     // the game's vertex lighting (`render/ps2.rs` Ps2Light::game): 0..2 towards the lights, 3..5 their colours,
     // 6 the ambient, 7 x: on, y: the scale, z: the clamp
     game: array<vec4<f32>, 8>,
-    joints: array<mat4x4<f32>, 192>,
+    // (the matrices column by column, 4 a joint: shader.wgsl's `bones` tells why)
+    joints: array<vec4<f32>, 768>,
 };
 @group(0) @binding(0) var<uniform> inst: Inst;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -38,7 +39,8 @@ struct VOut {
 };
 
 fn joint(i: u32) -> mat4x4<f32> {
-    return inst.joints[min(i, MAX_JOINTS - 1u)];
+    let k = min(i, MAX_JOINTS - 1u) * 4u;
+    return mat4x4<f32>(inst.joints[k], inst.joints[k + 1u], inst.joints[k + 2u], inst.joints[k + 3u]);
 }
 
 @vertex

@@ -115,7 +115,7 @@ if the game reports no GPU, start it through [nixGL](https://github.com/nix-comm
 | Two players, player 2 | arrows | ; ' . / (or numpad 4 5 1 2) | |
 | Gamepad | d-pad or stick | Square Triangle Cross Circle | Start (Select = back) |
 
-F7 opens the settings in any game: the picture, the volume, the keys and the gamepads.
+F7 opens the settings in any game: the picture, the volume, the keys and the gamepads, and the way back to Game data.
 
 ## Android build
 

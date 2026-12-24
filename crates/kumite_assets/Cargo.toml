@@ -3,7 +3,7 @@ name = "kumite_assets"
 description = "What a game hands the engine: models, 2D and sounds"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]
