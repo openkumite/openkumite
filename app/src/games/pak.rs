@@ -521,6 +521,9 @@ pub(crate) struct Game {
     muted: bool,
     /// Where the pointer is, in points.
     pointer: [f32; 2],
+    /// The Game data button is shown until then.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    button_until: web_time::Instant,
     /// The engine's settings, open over the game.
     settings: Option<Box<(Screen, EguiLayer)>>,
     /// Whether the on-screen pad rests. None: not told yet.
@@ -538,6 +541,33 @@ pub(crate) struct Game {
 }
 
 pub(crate) type Play = Host<Game>;
+
+/// A match or a room with other computers: leaving it is not for a press beside it.
+fn with_others(e: &Engine) -> bool {
+    e.versus.is_some() || e.room.is_some() || e.services.online()
+}
+
+/// How long the Game data button is shown once a game starts, and once the pointer moved. (a browser's is the page's;
+/// Android's way is the settings)
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+const BUTTON_FIRST: Duration = Duration::from_secs(10);
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+const BUTTON_MOVED: Duration = Duration::from_secs(3);
+
+/// Where the Game data button is on a picture so wide, in points.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn data_button(width: f32) -> Rect {
+    Rect::from_min_size(pos2(width - 122., 10.), vec2(112., 28.))
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn draw_data_button(ctx: &egui::Context, pointer: [f32; 2]) {
+    let at = data_button(ctx.content_rect().width());
+    let ink = if at.contains(pointer.into()) { Color32::WHITE } else { Color32::from_gray(190) };
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("game data")));
+    painter.rect(at, 14., Color32::from_black_alpha(200), egui::Stroke::new(1., ink.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    painter.text(at.center(), Align2::CENTER_CENTER, "Game data", FontId::proportional(14.), ink);
+}
 
 async fn start(mut file: File, args: Vec<String>) -> Result<Vm<Engine>> {
     let logic = file.pak.logic()?;
@@ -832,6 +862,8 @@ impl Play {
             shown: Shown::default(),
             muted: false,
             pointer: [0.; 2],
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            button_until: web_time::Instant::now() + BUTTON_FIRST,
             settings: None,
             #[cfg(any(target_arch = "wasm32", target_os = "android"))]
             rests: None,
@@ -1014,6 +1046,7 @@ impl Play {
         for c in commands {
             match c {
                 Command::Close => self.close_settings(),
+                Command::Leave => self.game_data = true,
                 Command::Changed { picture } => self.changed(picture),
                 #[cfg(target_os = "android")]
                 Command::Touch => {
@@ -1117,6 +1150,23 @@ impl Runtime for Play {
         let Some(vm) = &mut self.game.vm else { return false };
         let scale = self.layer.as_ref().map_or(1., |l| l.ctx.pixels_per_point());
         let events = pak_services::event(event, scale, &mut self.game.pointer);
+        // (a press on it is not the game's)
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if let (Some(r), Some(layer)) = (&self.renderer, &self.layer) {
+            use winit::event::{ElementState, MouseButton};
+            let now = web_time::Instant::now();
+            let width = r.size()[0] as f32 / layer.ctx.pixels_per_point();
+            match event {
+                WindowEvent::CursorMoved { .. } => self.game.button_until = self.game.button_until.max(now + BUTTON_MOVED),
+                WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. }
+                    if now < self.game.button_until && data_button(width).contains(self.game.pointer.into()) && !vm.host(|e| with_others(e)) =>
+                {
+                    self.game_data = true;
+                    return true;
+                }
+                _ => {}
+            }
+        }
         vm.host(|e| {
             events.into_iter().for_each(|x| e.services.hear(x));
             e.services.raw
@@ -1203,7 +1253,7 @@ impl Runtime for Play {
             self.rest();
         }
         // (a match with another computer goes on without this player)
-        if self.game.settings.is_some() && !self.game.vm.as_mut().is_some_and(|vm| vm.host(|e| e.versus.is_some() || e.room.is_some() || e.services.online())) {
+        if self.game.settings.is_some() && !self.game.vm.as_mut().is_some_and(|vm| vm.host(|e| with_others(e))) {
             self.elapsed = Duration::ZERO;
         }
         while self.elapsed >= TICK {
@@ -1231,7 +1281,13 @@ impl Runtime for Play {
         let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
         #[cfg(target_os = "android")]
         let (pads, size, rests) = (&self.pads, r.size(), self.game.rests == Some(true));
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let button = (now < self.game.button_until && !vm.host(|e| with_others(e))).then_some(self.game.pointer);
         let over = |ctx: &egui::Context| {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            if let Some(pointer) = button {
+                draw_data_button(ctx, pointer);
+            }
             #[cfg(target_os = "android")]
             if !rests {
                 crate::games::mobile::draw(pads, ctx, size);
@@ -1405,6 +1461,14 @@ mod tests {
         let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
         let pak = File { pak: kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), path: PathBuf::new() };
         std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))
+    }
+
+    #[test]
+    fn the_game_data_button_is_in_the_corner_at_any_width() {
+        for width in [320., 900., 3840.] {
+            let at = data_button(width);
+            assert!(at.min.x > width / 2. && at.max.x < width && at.contains(pos2(width - 60., 24.)) && !at.contains(pos2(width / 2., 24.)), "{width}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ name = "kumite_view"
 description = "What a 3D picture is made of: vertices, the camera, lights, for the renderer and for game paks"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]

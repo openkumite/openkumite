@@ -3,7 +3,7 @@ name = "kumite_builders"
 description = "Loads pak builders, `.builder` files, and runs them: wasmtime natively, a worker of the page in a browser"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]

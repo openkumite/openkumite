@@ -3,7 +3,7 @@ name = "kumite_render"
 description = "wgpu renderer for OpenKumite: skinned characters, stage backdrop and floor"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]

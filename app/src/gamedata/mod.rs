@@ -279,6 +279,8 @@ pub enum Command {
     },
     /// Move the on-screen pad's buttons.
     Touch,
+    /// From the game to the Game data list.
+    Leave,
     /// Back to the game.
     Close,
 }
@@ -358,6 +360,7 @@ enum Act {
     Settings(settings::Part),
     Set(settings::Item),
     Touch,
+    Leave,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1070,6 +1073,7 @@ impl Screen {
             Act::Settings(part) => self.go(Page::Settings(part), None, status),
             Act::Set(item) => self.set(item, true),
             Act::Touch => self.commands.push(Command::Touch),
+            Act::Leave => self.commands.push(Command::Leave),
             Act::UnlockCharacters => crate::save::toggle_characters(),
             Act::Play => self.commands.push(Command::Play),
             Act::Quit => self.commands.push(Command::Quit),

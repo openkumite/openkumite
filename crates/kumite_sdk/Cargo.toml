@@ -3,7 +3,7 @@ name = "kumite_sdk"
 description = "What a game pak's logic is written with: the calls into OpenKumite"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]

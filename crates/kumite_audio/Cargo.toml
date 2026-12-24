@@ -3,7 +3,7 @@ name = "kumite_audio"
 description = "OpenKumite sound output, sample playback and offline mixing"
 edition = "2024"
 license.workspace = true
-version.workspace = true
+version = "0.13.0"
 publish.workspace = true
 
 [dependencies]
