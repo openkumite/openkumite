@@ -2858,7 +2858,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kumite_assets"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_audio"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2888,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_builders"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -2903,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_fs"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -2911,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_net"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-compat",
@@ -2932,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_pak"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_render"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_sdk"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytemuck",
  "ecolor",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_settings"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "kumite_render",
@@ -2988,7 +2988,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_view"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2998,7 +2998,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_vm"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -3039,7 +3039,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "ledge"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "kumite_sdk",
  "serde",
@@ -4112,7 +4112,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "openkumite"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "android_logger",
  "anyhow",

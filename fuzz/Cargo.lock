@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_net"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "kumite_pak"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "serde",
