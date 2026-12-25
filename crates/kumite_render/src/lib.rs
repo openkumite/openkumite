@@ -407,7 +407,7 @@ impl StaticMesh {
         self
     }
 
-    /// The mesh as one added to (1) or multiplying (2) what is behind it.
+    /// The mesh as one added to (1), multiplying (2) or subtracted from (24) what is behind it.
     pub fn blended(self, blend: u8) -> Self {
         Self { blend, ..self }
     }
@@ -1099,6 +1099,10 @@ impl Renderer {
                     // (a layered arena's alpha pass blended by the masks' alpha: Cs x Ad + Cd x (1 - Ad))
                     let color = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::DstAlpha, dst_factor: wgpu::BlendFactor::OneMinusDstAlpha, operation: wgpu::BlendOperation::Add };
                     make("stage masks", &static_layout, "vs_sky", "fs_stage_blend", &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color, alpha: keep }))
+                }))
+                .chain(["vs_static", "vs_sky"].map(|vs| {
+                    // (ALPHA 0x42: Cd - Cs x As)
+                    make("stage strips", &static_layout, vs, "fs_stage_add", &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color: taken, alpha: keep }))
                 }))
                 .collect();
             let shadow_pipeline = make("shadows", &skinned_layout, "vs_shadow", "fs_shadow", &skin_vb, false, Less, tri, None);
@@ -2348,7 +2352,7 @@ impl Renderer {
         // (the grass's blended texels after the floor's strips: the PS2 draws every cell's ground, its overlay and its
         // painted shadow (ALPHA 0x89) before any cell's grass)
         let statics_in_order = statics.iter().filter(|m| m.blend != 4).chain(statics.iter().filter(|m| m.blend == 4));
-        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4) && !m.late && !m.in_order).collect();
+        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4 | 24) && !m.late && !m.in_order).collect();
         // (then the late meshes: opaque with the stage's depth, then their own strips)
         let late = sky.iter().filter(|m| m.late);
         let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
@@ -2372,6 +2376,7 @@ impl Renderer {
                     (3, 1..=3) if m.ordered => pipes.stage_blends.get(8 + usize::from(m.blend)),
                     (_, 10 | 11) => pipes.stage_blends.get(usize::from(m.blend) - 4),
                     (_, 13) => pipes.stage_blends.get(12),
+                    (_, 24) => pipes.stage_blends.get(13 + base / 3),
                     _ => pipes.stage_blends.get(base + usize::from(m.blend) - 1),
                 };
                 let Some(pipeline) = pipeline else { continue };
