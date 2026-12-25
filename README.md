@@ -85,7 +85,6 @@ On desktop, paks are kept in the folder `paks`, and builders in `builders`, of t
 ## Running natively
 
 ```sh
-git clone https://github.com/openkumite/ok_pak_common ../ok_pak_common     # once, beside this folder
 cargo run --release --bin openkumite
 cargo run --release --bin openkumite -- --help     # the full command line
 ```

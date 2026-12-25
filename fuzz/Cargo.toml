@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ok_pak_common = { path = "../../ok_pak_common" }
+ok_pak_common = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
 kumite_pak = { path = "../crates/kumite_pak" }
 kumite_net = { path = "../crates/kumite_net", default-features = false }
 # (what ggrs 0.13 decodes a peer's inputs with: the checks of kumite_net must keep it from panicking)
@@ -20,6 +20,10 @@ ggrs = "=0.13.0"
 
 # (its own workspace: built with nightly and the sanitizer, outside the game's)
 [workspace]
+
+# (ok_pak_common takes these from GitHub: here they are this project's own)
+[patch."https://github.com/openkumite/openkumite"]
+kumite_pak = { path = "../crates/kumite_pak" }
 
 [profile.release]
 debug = 1
