@@ -11,7 +11,7 @@ impl JobView {
     /// Seconds left (none until there is a rate to tell it by).
     pub fn left(&self) -> Option<f64> {
         let done = f64::from(self.share());
-        (self.seconds > 5.0 && (0.03..0.99).contains(&done)).then(|| self.seconds * (1.0 - done) / done)
+        (self.seconds > 5.0 && (0.03..0.99).contains(&done)).then_some(self.seconds * (1.0 - done) / done)
     }
 
     /// What it is doing: its last line.

@@ -609,7 +609,8 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
     // aspect and 224 a unit of NDC) and the ADC bit drops its triangle (GS dump of Beach: node 303's plane under the sand
     // drawn only beyond the fighters; Airport's other floors near the eye are drawn whole)
     let s = o.clip.xy / o.clip.w * vec2(240.0 * g.env_turn.w, 224.0);
-    let reflection = abs(normal.w % 16.0 - 6.0) < 0.5;
+    // (cell.x 1: a batch the game does clip)
+    let reflection = abs(normal.w % 16.0 - 6.0) < 0.5 && cell.x < 0.5;
     if (g.env_turn.z > 0.5 && reflection && (o.clip.w <= 0.0 || max(abs(s.x), abs(s.y)) > 2048.0)) { o.dropped = 1.0; }
     // (a layered arena's batch at Z 0 (normal.w 64 more): the GS's GEQUAL passes it only where nothing with depth lies yet)
     if (normal.w > 63.5 && normal.w < 127.5) { o.clip.z = o.clip.w; }
