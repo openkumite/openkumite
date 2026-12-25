@@ -43,8 +43,6 @@ jobs:
             echo "only=true" >> "$GITHUB_OUTPUT"
             echo "Only docs changed: build skipped."
           fi
-      - uses: ./.github/actions/ok_pak_common
-        if: steps.docs.outputs.only != 'true'
       - uses: dtolnay/rust-toolchain@stable
         if: steps.docs.outputs.only != 'true'
         with:
@@ -85,7 +83,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/ok_pak_common
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

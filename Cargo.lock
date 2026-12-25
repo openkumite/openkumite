@@ -4082,6 +4082,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_common"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#d353251d5b4e4159ea3942187f6139f91fb60688"
 dependencies = [
  "anyhow",
  "glam",

@@ -31,7 +31,7 @@ postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 kumite_builders = { path = "crates/kumite_builders" }
 kumite_assets = { path = "crates/kumite_assets" }
-ok_pak_common = { path = "../ok_pak_common" }
+ok_pak_common = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
 kumite_render = { path = "crates/kumite_render" }
 kumite_fs = { path = "crates/kumite_fs" }
 kumite_net = { path = "crates/kumite_net" }
@@ -93,6 +93,10 @@ egui-wgpu = { path = "vendor/egui-wgpu" }
 ggrs = { path = "vendor/ggrs" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
 winit = { path = "vendor/winit" }
+
+# (ok_pak_common takes these from GitHub: here they are this project's own)
+[patch."https://github.com/openkumite/openkumite"]
+kumite_pak = { path = "crates/kumite_pak" }
 
 # ggrs reckons the ping from a peer's quality reply with plain arithmetic: a lying one overflows, a panic where
 # overflow is checked (release builds wrap, harmlessly)
