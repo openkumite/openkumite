@@ -430,36 +430,11 @@ impl ConsolePass {
     /// `frame_ps2` with 2D quads drawn after the models and before the rectangles, in their order (`Quad2`).
     /// `clip`: the quads' scissor (x0, y0, x1, y1 in window pixels; the GS's drawing area).
     pub fn frame_ps2_quads(&mut self, items: &[(&Ps2Model, &Ps2Instance)], quads: &[Quad2], textures: &[&Ps2Texture], clip: Option<[f32; 4]>, rects: &[Rect], clear: [f64; 3]) -> bool {
-        if !self.acquire() || self.out.is_none() {
-            // no surface (the window hidden): the writes the caller queued this frame (instances' uniforms, new
-            // textures) flushed all the same, else wgpu keeps their staging memory until a submit, frame after frame
-            self.engine.queue.submit(std::iter::empty());
-            let _ = self.engine.device.poll(wgpu::PollType::Poll);
-            return false;
-        }
-        let Some(out) = self.out.take() else { return false };
+        let Some(out) = self.ps2_target() else { return false };
         let size = [self.engine.config.width.max(1), self.engine.config.height.max(1)];
         let manual = self.manual_srgb;
-        self.ps2();
+        let depth = self.ps2_depth(size);
         let p = self.ps2.as_mut().expect("made above");
-        if p.depth.as_ref().is_none_or(|(s, _)| *s != size) {
-            let view = self
-                .engine
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("ps2 depth"),
-                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    texture_binding_view_dimension: None,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default());
-            p.depth = Some((size, view));
-        }
         // the 2D layer: two triangles per rectangle, window pixels → clip space; colours given in gamma space,
         // linearised for an sRGB surface
         let lin = |c: f32| if manual { c } else { c.powf(2.2) };
@@ -520,7 +495,7 @@ impl ConsolePass {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c(clear[0]), g: c(clear[1]), b: c(clear[2]), a: 1.0 }), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &p.depth.as_ref().expect("made above").1,
+                    view: &depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
@@ -579,6 +554,48 @@ impl ConsolePass {
                 pass.draw(0..flat.len() as u32, 0..1);
             }
         }
+        self.ps2_finish(enc, out);
+        true
+    }
+
+    /// What the next frame is drawn into. None: nothing to draw into.
+    pub(super) fn ps2_target(&mut self) -> Option<Target> {
+        if !self.acquire() || self.out.is_none() {
+            // no surface (the window hidden): the writes the caller queued this frame (instances' uniforms, new
+            // textures) flushed all the same, else wgpu keeps their staging memory until a submit, frame after frame
+            self.engine.queue.submit(std::iter::empty());
+            let _ = self.engine.device.poll(wgpu::PollType::Poll);
+            return None;
+        }
+        self.out.take()
+    }
+
+    /// The depth buffer for a frame of `size`.
+    pub(super) fn ps2_depth(&mut self, size: [u32; 2]) -> wgpu::TextureView {
+        self.ps2();
+        let (p, device) = (self.ps2.as_mut().expect("made above"), &self.engine.device);
+        if p.depth.as_ref().is_none_or(|(s, _)| *s != size) {
+            p.depth = None;
+        }
+        let make = || {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ps2 depth"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            (size, texture.create_view(&Default::default()))
+        };
+        p.depth.get_or_insert_with(make).1.clone()
+    }
+
+    /// Submit a frame drawn into `out`, and show it.
+    pub(super) fn ps2_finish(&mut self, mut enc: wgpu::CommandEncoder, out: Target) {
         // a debug capture: the frame copied out before it is presented
         let (w, h) = (self.engine.config.width, self.engine.config.height);
         let row = (w * 4).div_ceil(256) * 256;
@@ -612,7 +629,6 @@ impl ConsolePass {
         if let Some(buf) = readback {
             self.ps2_shot = self.read_rgba(&buf, w, h, row);
         }
-        true
     }
 
     /// A read-back buffer of the surface (`row` bytes a line) as RGBA8.

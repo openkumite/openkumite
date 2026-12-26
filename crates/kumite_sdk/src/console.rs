@@ -158,6 +158,27 @@ pub enum Op<'a> {
     /// How far each of the next [`Ps2Frame`]'s quads is (f32: 0 the nearest, over everything, 1 the farthest): the
     /// models before one hide it. An engine that takes this knows `palette_model::Blend::Over` too.
     Ps2Depths(#[serde(serialize_with = "block")] &'a [u8]),
+    /// A texture for [`GsFrame`]s.
+    GsTexture {
+        id: u32,
+        picture: Picture<'a>,
+    },
+    GsTextureDrop(u32),
+    #[serde(borrow)]
+    GsFrame(GsFrame<'a>),
+}
+
+/// The picture, until the next one: triangles in their order, as the PS2's GS draws them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GsFrame<'a> {
+    /// [`GsVertex`]
+    #[serde(serialize_with = "block")]
+    pub vertices: &'a [u8],
+    /// u32, three to a triangle.
+    #[serde(serialize_with = "block")]
+    pub indices: &'a [u8],
+    pub draws: Vec<GsDraw>,
+    pub clear: [f64; 3],
 }
 
 /// The picture, until the next one: `ConsolePass::frame_capture`, and its fields then.
@@ -218,6 +239,7 @@ kept! {
     Ps2Model, Ps2ModelDrop;
     Ps2Texture, Ps2TextureDrop;
     Ps2Instance, Ps2InstanceDrop;
+    GsTexture, GsTextureDrop;
 }
 
 pub struct GpuModel {
@@ -233,6 +255,13 @@ impl GpuModel {
     /// The model has shadow proxies (`Prim::shadow`).
     pub fn has_shadow_proxy(&self) -> bool {
         self.shadow
+    }
+}
+
+impl GsTexture {
+    /// For [`GsDraw::texture`].
+    pub fn id(&self) -> u32 {
+        self.0
     }
 }
 
@@ -433,5 +462,15 @@ impl ConsolePass {
             rects: rects.to_vec(),
             clear,
         })))
+    }
+
+    /// A texture of [`Self::frame_gs`]. None: this engine cannot draw as the GS.
+    pub fn gs_texture(&self, w: u32, h: u32, rgba: &[u8]) -> Option<GsTexture> {
+        let id = new_id();
+        send(&Op::GsTexture { id, picture: Picture { size: [w, h], rgba } }).then_some(GsTexture(id))
+    }
+    /// The picture from the GS's triangles.
+    pub fn frame_gs(&self, vertices: &[GsVertex], indices: &[u32], draws: Vec<GsDraw>, clear: [f64; 3]) -> bool {
+        send(&Op::GsFrame(GsFrame { vertices: bytemuck::cast_slice(vertices), indices: bytemuck::cast_slice(indices), draws, clear }))
     }
 }

@@ -130,3 +130,83 @@ impl Default for Ps2Light {
         Ps2Light { dir: Vec3::new(-0.35, 0.8, 0.5).normalize(), ambient: 0.62, diffuse: 0.55, bright: 1.0, game: [[0.0; 4]; 8] }
     }
 }
+
+/// A corner of the triangles the GS draws ([`GsFrame`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GsVertex {
+    /// In clip space: x, y, z and w (1 / the GS's Q). z / w: 0 the farthest, 1 the nearest, as the GS counts.
+    pub pos: [f32; 4],
+    /// Texture coordinates, 0..1 over the texture.
+    pub uv: [f32; 2],
+    /// Red, green, blue, alpha as the GS takes them (128 = as the texture; without one 255 is full; alpha 128 = 1).
+    pub color: [u8; 4],
+    /// The fog's colour, and how much of it (255 = only it).
+    pub fog: [u8; 4],
+    /// [`GsLook`]'s bytes.
+    pub look: [u8; 4],
+}
+
+/// How the GS makes a pixel's colour, the same for all corners of a triangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GsLook {
+    /// The texture's function (TFX: modulate, decal, highlight, highlight 2). None: no texture.
+    pub texture: Option<u8>,
+    /// The texture's alpha counts (TCC).
+    pub texture_alpha: bool,
+    /// Only pixels with more alpha than this are drawn.
+    pub above: Option<u8>,
+}
+impl GsLook {
+    pub fn bytes(self) -> [u8; 4] {
+        let f = self.texture.map_or(0, |f| f & 3 | 4) | u8::from(self.texture_alpha) << 3 | u8::from(self.above.is_some()) << 4;
+        [f, self.above.unwrap_or(0), 0, 0]
+    }
+}
+
+/// How the pixels go over what is there (the GS's ALPHA forms). "Alpha" is the pixel's, or the draw's `fix`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GsBlend {
+    Opaque,
+    /// (Cs − Cd)·A + Cd
+    Over,
+    /// Cs·A + Cd
+    Add,
+    /// Cd − Cs·A
+    Sub,
+    /// Cd·A
+    Scale,
+    /// Cd: only the depth and the alpha are written
+    Keep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GsDepth {
+    Always,
+    /// As near or nearer.
+    GreaterEqual,
+    /// Nearer.
+    Greater,
+}
+
+/// A run of triangles drawn alike: indices `first..first + count`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GsDraw {
+    pub first: u32,
+    pub count: u32,
+    /// The texture's id. Its colours are 0..255 and its alpha as the GS has it (128 = 1).
+    pub texture: Option<u32>,
+    /// It ends at its edges, across and down (else it repeats).
+    pub clamp: [bool; 2],
+    pub nearest: bool,
+    pub blend: GsBlend,
+    /// The alpha to blend with (128 = 1; None: the pixel's).
+    pub fix: Option<u8>,
+    /// Added or subtracted only where the picture's alpha is not 1 yet: a shadow whose parts lie over each other
+    /// darkens once (the GS's destination alpha test).
+    pub once: bool,
+    pub depth: GsDepth,
+    pub depth_write: bool,
+    /// In window pixels: left, top, right, bottom.
+    pub scissor: Option<[f32; 4]>,
+}
