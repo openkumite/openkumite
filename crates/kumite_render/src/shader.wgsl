@@ -627,7 +627,7 @@ fn vs_sky(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) 
 fn fs_unlit(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }
     // (an arena with walls, all of it sky: cut away as the stage's meshes)
-    if (cut_away(i.world)) { discard; }
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     let t = texel(i.uv);
     let a = cut(t.a);
     let rgb = select(t.rgb * i.color.rgb, srgb_to_linear(linear_to_srgb(t.rgb) * i.color.rgb), g.gamma.y > 0.5);
@@ -663,7 +663,7 @@ fn static_texel(i: VsOut) -> vec4<f32> {
     if (i.dropped > 0.0) { discard; }
     let c = g.floor_clip;
     if (c.x < c.y && (i.world.x < c.x || i.world.x > c.y || i.world.z < c.z || i.world.z > c.w)) { discard; }
-    if (cut_away(i.world)) { discard; }
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     if (g.near_cut.y > 0.5 && i.world.y > 0.05 && i.world.z > g.near_cut.x) { discard; }
     let t = texel(i.uv);
     var rgb = t.rgb * i.color.rgb;
@@ -679,24 +679,27 @@ fn static_texel(i: VsOut) -> vec4<f32> {
     return vec4(mix(rgb, g.fog_colour.rgb, i.fog), t.a);
 }
 
-// Walls between the camera and the fight are cut away: above the floor (the lower fighter's), inside a 2 m tube around the line from the
-// camera to either fighter's chest, and nearer the camera than that fighter by more than the margin
-fn cut_away(p: vec3<f32>) -> bool {
+// Walls between the camera and the fight are cut away: above the floor (the lower fighter's), inside a tube around the line from the
+// camera to either fighter's chest (whole at its middle, dissolving out to 2 m, so that what stands beside them has no jagged edge), and nearer the camera than that fighter by more than the margin
+fn cut_away(p: vec3<f32>, pixel: vec2<f32>) -> bool {
     if (dot(g.reflection_clip.xyz, g.reflection_clip.xyz) > 0.5 && dot(vec4(p, 1.0), g.reflection_clip) < 0.0) { return true; }
     if (g.cutaway.w <= 0.0 || p.y <= min(g.cutaway.y, g.cutaway2.y) + 0.05) { return false; }
-    if (in_tube(p, g.cutaway.xyz, g.cutaway.w) || in_tube(p, g.cutaway2.xyz, g.cutaway.w)) { return true; }
+    // (interleaved gradient noise)
+    let radius = mix(0.6, 2.0, fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715)))));
+    if (in_tube(p, g.cutaway.xyz, g.cutaway.w, radius) || in_tube(p, g.cutaway2.xyz, g.cutaway.w, radius)) { return true; }
     // the camera raised over the walls: everything nearer than the nearer fighter goes
     let f = g.forward.xyz;
     let near = min(dot(g.cutaway.xyz - g.eye.xyz, f), dot(g.cutaway2.xyz - g.eye.xyz, f));
     return g.cutaway2.w > 0.5 && dot(p - g.eye.xyz, f) < near - g.cutaway.w;
 }
 
-fn in_tube(p: vec3<f32>, fighter: vec3<f32>, margin: f32) -> bool {
+fn in_tube(p: vec3<f32>, fighter: vec3<f32>, margin: f32, radius: f32) -> bool {
     let d = fighter + vec3(0.0, 1.0, 0.0) - g.eye.xyz;
     let v = p - g.eye.xyz;
     let len = length(d);
     let t = dot(v, d) / (len * len);
-    return t < 1.0 - margin / len && length(v - t * d) < 2.0;
+    // (a standing body is higher than wide)
+    return t < 1.0 - margin / len && length((v - t * d) * vec3(1.0, 0.5, 1.0)) < radius;
 }
 
 // Characters: flat per-face normal from screen derivatives, one key light plus ambient
@@ -847,7 +850,7 @@ fn fs_particle_soft_add(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_stage_add(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }
-    if (cut_away(i.world)) { discard; }
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     let t = texel(i.uv);
     return vec4(mix(t.rgb * i.color.rgb, g.fog_colour.rgb, i.fog) * t.a * i.color.a, 0.0);
 }
@@ -856,7 +859,7 @@ fn fs_stage_add(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_stage_blend(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }
-    if (cut_away(i.world)) { discard; }
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     let t = texel(i.uv);
     return vec4(mix(t.rgb * i.color.rgb, g.fog_colour.rgb, i.fog), t.a * i.color.a);
 }
@@ -871,7 +874,7 @@ fn fs_alpha_one(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_stage_shade(i: VsOut) -> @location(0) vec4<f32> {
     if (i.dropped > 0.0) { discard; }
-    if (cut_away(i.world)) { discard; }
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     let t = texel(i.uv);
     // the frame times As (ALPHA 0x89), which reaches ~2: the blend adds the frame times the part past 1 (rgb)
     let a = t.a * i.color.a;
