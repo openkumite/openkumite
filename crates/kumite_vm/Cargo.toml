@@ -13,7 +13,7 @@ log.workspace = true
 postcard.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
+wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "cache"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

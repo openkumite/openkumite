@@ -31,6 +31,10 @@ pub trait Overlay {
     /// over the window's (the render scale).
     fn draw_under(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView, _size: [u32; 2], _scale: f32) {}
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]);
+    /// [`Self::draw`] covers the whole frame: nothing under it shows.
+    fn covers(&self) -> bool {
+        false
+    }
 }
 
 /// Per-frame numbers for the debug UI.
@@ -213,9 +217,9 @@ impl Drop for Making {
 }
 
 impl Making {
-    /// Start making the 3D pass's pipelines for both formats. On the desktops that is a thread's work: the driver may
-    /// take many seconds over them, and Windows calls a window that does not answer meanwhile hung (#733).
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    /// Start making the 3D pass's pipelines for both formats, on a thread: the driver may take many seconds over them,
+    /// and Windows calls a window that does not answer meanwhile hung (#733).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn start(&mut self, make: &MakePipes, formats: [wgpu::TextureFormat; 2], samples: u32) -> [Arc<OnceLock<Pipes>>; 2] {
         let pipes: [Arc<OnceLock<Pipes>>; 2] = Default::default();
         let (make, slots) = (make.clone(), pipes.clone());
@@ -227,16 +231,17 @@ impl Making {
                 }
             }
         };
-        if cfg!(any(target_arch = "wasm32", target_os = "android")) {
-            work();
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            match std::thread::Builder::new().name("pipelines".into()).spawn(work) {
-                Ok(thread) => self.0.push(thread),
-                Err(e) => log::warn!("the pipelines are made when first drawn with: {e}"),
-            }
+        match std::thread::Builder::new().name("pipelines".into()).spawn(work) {
+            Ok(thread) => self.0.push(thread),
+            Err(e) => log::warn!("the pipelines are made when first drawn with: {e}"),
         }
         pipes
+    }
+    /// A phone and a browser make them when first drawn with: a phone takes seconds over them, a game of flat
+    /// pictures needs none.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    fn start(&mut self, _: &MakePipes, _: [wgpu::TextureFormat; 2], _: u32) -> [Arc<OnceLock<Pipes>>; 2] {
+        Default::default()
     }
 }
 
@@ -2034,8 +2039,8 @@ impl Renderer {
         let flat = sky.is_empty() && statics.is_empty() && models.is_empty() && particles.is_none() && lines.is_empty();
         let flat = flat && self.backdrop.is_empty() && self.blobs.is_empty() && self.shadow_volumes.is_empty() && self.negative.is_none();
         if flat && self.pipes[usize::from(cam.gamma && !self.gamma_format.has_srgb_suffix())].get().is_none() {
-            self.render_flat(cam, frame, overlay)?;
-            return Ok(stats);
+            let fill = self.fill(cam, false);
+            return self.flat(frame, fill, overlay);
         }
         let cam = &self.smooth_camera(cam);
         let proj = cam.projection(self.aspect());
@@ -2828,6 +2833,56 @@ impl Renderer {
         if let Some(o) = overlay {
             o.draw(&self.device, &self.queue, &mut enc, &overlay_view()?, [self.config.width, self.config.height]);
         }
+        self.finish(enc, frame);
+        Ok(stats)
+    }
+
+    /// Draw one frame of the `overlay` alone, no 3D under it, and present.
+    pub fn render_flat(&mut self, overlay: &mut dyn Overlay) -> Result<RenderStats> {
+        let frame = if self.surface.is_some() {
+            match self.acquire_surface() {
+                Ok(frame) => Some(frame),
+                Err(_) => return Ok(RenderStats { skipped: 1, ..Default::default() }),
+            }
+        } else {
+            None
+        };
+        self.flat(frame, self.clear, Some(overlay))
+    }
+
+    fn flat(&mut self, frame: Option<wgpu::SurfaceTexture>, fill: wgpu::Color, overlay: Option<&mut dyn Overlay>) -> Result<RenderStats> {
+        let texture = match &frame {
+            Some(f) => &f.texture,
+            None => self.offscreen.as_ref().context("no render target")?,
+        };
+        let view = |format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+        let size = [self.config.width, self.config.height];
+        let target = view(self.overlay_format());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        if !overlay.as_ref().is_some_and(|o| o.covers()) {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("no scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view(self.frame_format),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(fill), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+        }
+        if let Some(o) = overlay {
+            if !o.covers() {
+                o.draw_under(&self.device, &self.queue, &mut enc, &target, size, 1.0);
+            }
+            o.draw(&self.device, &self.queue, &mut enc, &target, size);
+        }
+        self.finish(enc, frame);
+        Ok(RenderStats::default())
+    }
+
+    /// Submit a frame's work, present it, and keep its picture if one was asked for.
+    fn finish(&mut self, mut enc: wgpu::CommandEncoder, frame: Option<wgpu::SurfaceTexture>) {
         let readback = match (&frame, self.capture_next) {
             (Some(f), true) if self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => Some(self.copy_out(&mut enc, &f.texture)),
             (Some(_), true) => {
@@ -2845,7 +2900,6 @@ impl Renderer {
         if let Some((buf, padded)) = readback {
             self.captured = Some(self.read_back(&buf, padded));
         }
-        Ok(stats)
     }
 
     /// The stage's fill (sRGB) in the frame's linear colour (its sRGB bytes for `gamma`), else the default.
@@ -2865,34 +2919,6 @@ impl Renderer {
             }
             wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }
         })
-    }
-
-    /// A frame with nothing 3D in it while the 3D pass's pipelines are still being made: the fill and the overlay. (a
-    /// capture asked for waits for the next whole frame)
-    fn render_flat(&self, cam: &Camera, frame: Option<wgpu::SurfaceTexture>, overlay: Option<&mut dyn Overlay>) -> Result<()> {
-        let target = frame.as_ref().map(|f| &f.texture).or(self.offscreen.as_ref()).context("no render target")?;
-        let view = |format| target.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("fill"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view(self.frame_format),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.fill(cam, false)), store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        if let Some(o) = overlay {
-            let (view, size) = (view(self.overlay_format()), [self.config.width, self.config.height]);
-            o.draw_under(&self.device, &self.queue, &mut enc, &view, size, 1.0);
-            o.draw(&self.device, &self.queue, &mut enc, &view, size);
-        }
-        self.queue.submit([enc.finish()]);
-        if let Some(f) = frame {
-            self.present(f);
-        }
-        Ok(())
     }
 
     /// Queue a copy of `tex` into a mappable buffer (rows padded to 256 bytes).

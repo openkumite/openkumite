@@ -507,6 +507,7 @@ impl kumite_vm::Host for Engine {
 }
 
 /// The game, which a browser compiles in its own time.
+#[cfg(target_arch = "wasm32")]
 type Started = std::rc::Rc<std::cell::RefCell<Option<Result<Vm<Engine>>>>>;
 
 pub(crate) struct Game {
@@ -515,7 +516,11 @@ pub(crate) struct Game {
     args: Vec<String>,
     /// The music that waits to be played.
     music: Option<Heard>,
+    #[cfg(target_arch = "wasm32")]
     starting: Started,
+    /// Its code, until it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    compiling: Option<Compiling>,
     vm: Option<Vm<Engine>>,
     shown: Shown,
     muted: bool,
@@ -569,6 +574,29 @@ fn draw_data_button(ctx: &egui::Context, pointer: [f32; 2]) {
     painter.text(at.center(), Align2::CENTER_CENTER, "Game data", FontId::proportional(14.), ink);
 }
 
+/// Where the games' compiled code is kept. (None: nowhere, as for the tests.)
+#[cfg(not(target_arch = "wasm32"))]
+fn code_folder() -> Option<PathBuf> {
+    std::path::absolute(crate::save::save_dir()).ok().filter(|_| !cfg!(test)).map(|d| d.join("code"))
+}
+
+/// A game's code compiling on a thread of its own, the picture going on meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+type Compiling = std::sync::mpsc::Receiver<Result<kumite_vm::Code>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compile(file: &mut File) -> Compiling {
+    let (tell, told) = std::sync::mpsc::channel();
+    let logic = file.pak.logic();
+    std::thread::spawn(move || {
+        let code = logic.and_then(|l| kumite_vm::Code::new(&l, code_folder().as_deref()));
+        // (the game was left meanwhile)
+        let _ = tell.send(code);
+    });
+    told
+}
+
+#[cfg(any(target_arch = "wasm32", test, not(target_os = "android")))]
 async fn start(mut file: File, args: Vec<String>) -> Result<Vm<Engine>> {
     let logic = file.pak.logic()?;
     let mut vm = Vm::new(&logic, Engine::new(file, args)?).await?;
@@ -850,13 +878,17 @@ fn sdk_key(key: Key) -> kumite_sdk::Key {
 }
 
 impl Play {
-    pub fn new(file: File, args: &[String]) -> Result<Self> {
+    pub fn new(#[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut file: File, args: &[String]) -> Result<Self> {
         let controls = crate::save::Records::load().controls;
         let game = Game {
             name: file.manifest().name.clone(),
+            // (before there is a window: a phone takes a while over both)
+            #[cfg(not(target_arch = "wasm32"))]
+            compiling: Some(compile(&mut file)),
             file: Some(file),
             args: args.to_vec(),
             music: None,
+            #[cfg(target_arch = "wasm32")]
             starting: Started::default(),
             vm: None,
             shown: Shown::default(),
@@ -877,6 +909,42 @@ impl Play {
             notice: None,
         };
         Ok(Host::create(game, controls))
+    }
+
+    /// The game, once it is ready.
+    #[cfg(target_arch = "wasm32")]
+    fn started(&mut self) -> Option<Result<Vm<Engine>>> {
+        self.game.starting.borrow_mut().take()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn started(&mut self) -> Option<Result<Vm<Engine>>> {
+        use std::sync::mpsc::TryRecvError;
+        let code = match self.game.compiling.as_ref()?.try_recv() {
+            Ok(code) => code,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("its code could not be compiled")),
+        };
+        self.game.compiling = None;
+        let (file, args) = (self.game.file.take()?, self.game.args.clone());
+        Some(code.and_then(|code| {
+            let mut vm = Vm::of(&code, Engine::new(file, args)?)?;
+            vm.start()?;
+            Ok(vm)
+        }))
+    }
+
+    /// The picture until the game is ready.
+    fn wait(&mut self) -> Result<()> {
+        let (Some(r), Some(layer)) = (&mut self.renderer, &mut self.layer) else { return Ok(()) };
+        let name = &self.game.name;
+        let mut overlay = layer.run(self.window.as_deref(), r.size(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let all = ctx.content_rect();
+            painter.rect_filled(all, 0., Color32::BLACK);
+            painter.text(all.center(), Align2::CENTER_CENTER, format!("{name}\nLoading…"), FontId::proportional(20.), Color32::from_gray(170));
+        });
+        r.render_flat(&mut overlay).map(drop)
     }
 
     fn stop(&mut self, e: &anyhow::Error) {
@@ -1084,18 +1152,18 @@ impl Play {
 impl Runtime for Play {
     const TITLE: &'static str = "OpenKumite";
 
+    #[cfg(target_arch = "wasm32")]
     fn prepare(&mut self) {
         let Some(file) = self.game.file.take() else { return };
         let (slot, args) = (self.game.starting.clone(), self.game.args.clone());
-        let run = async move {
+        wasm_bindgen_futures::spawn_local(async move {
             let vm = start(file, args).await;
             *slot.borrow_mut() = Some(vm);
-        };
-        #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(run);
-        #[cfg(not(target_arch = "wasm32"))]
-        pollster::block_on(run);
+        });
     }
+    /// (its code compiles since [`Play::new`])
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepare(&mut self) {}
 
     fn blur(&mut self) {
         if let Some(vm) = &mut self.game.vm {
@@ -1218,7 +1286,7 @@ impl Runtime for Play {
     }
 
     fn redraw(&mut self) -> Result<()> {
-        let started = self.game.starting.borrow_mut().take();
+        let started = self.started();
         match started {
             Some(Ok(vm)) => {
                 self.game.vm = Some(vm);
@@ -1278,6 +1346,9 @@ impl Runtime for Play {
         }
         self.game.notice.take_if(|(_, since)| now.duration_since(*since).as_secs() >= 8);
         let notice = self.game.notice.as_ref().map(|(text, _)| text.as_str());
+        if self.game.vm.is_none() && !self.game_data {
+            return self.wait();
+        }
         let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
         #[cfg(target_os = "android")]
         let (pads, size, rests) = (&self.pads, r.size(), self.game.rests == Some(true));

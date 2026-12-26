@@ -95,6 +95,9 @@ pub struct Under<'a> {
     pub over: &'a mut dyn Overlay,
 }
 impl Overlay for Under<'_> {
+    fn covers(&self) -> bool {
+        self.shot.picture.is_some()
+    }
     fn draw_under(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2], scale: f32) {
         self.over.draw_under(device, queue, encoder, target, size, scale);
     }
@@ -106,7 +109,8 @@ impl Overlay for Under<'_> {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    // (it covers all: what is there need not be read back)
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });

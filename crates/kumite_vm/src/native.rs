@@ -1,7 +1,7 @@
 use super::{dispatch, range, Host, MAX_MEMORY, NO_FOLDER, OK, UNSUPPORTED};
 use anyhow::{anyhow, Result};
-use std::time::Duration;
-use wasmtime::{Caller, Config, Engine, Extern, ExternType, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Val};
+use std::{path::Path, time::Duration};
+use wasmtime::{Cache, CacheConfig, Caller, Config, Engine, Extern, ExternType, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Val};
 
 /// A game stuck in one call is stopped after this many beats. Loading a match may take a while on a phone.
 const BEATS: u64 = if cfg!(test) { 5 } else { 600 };
@@ -12,6 +12,33 @@ struct State<H> {
     reply: Vec<u8>,
     ticks: u64,
     limits: StoreLimits,
+}
+
+/// A game's code, compiled.
+pub struct Code {
+    engine: Engine,
+    module: Module,
+}
+
+impl Code {
+    /// `kept`: the folder where compiled code is kept for the next time.
+    pub fn new(logic: &[u8], kept: Option<&Path>) -> Result<Self> {
+        let mut config = Config::new();
+        // (the same numbers on every processor, NaN's bits included)
+        config.cranelift_nan_canonicalization(true).epoch_interruption(true);
+        if let Some(folder) = kept {
+            let mut c = CacheConfig::new();
+            c.with_directory(folder);
+            // (without it the game only starts more slowly)
+            match Cache::new(c) {
+                Ok(cache) => drop(config.cache(Some(cache))),
+                Err(e) => log::warn!("The compiled game is not kept: {e:#}"),
+            }
+        }
+        let engine = Engine::new(&config).map_err(error)?;
+        let module = Module::new(&engine, logic).map_err(error)?;
+        Ok(Self { engine, module })
+    }
 }
 
 pub struct Vm<H: Host> {
@@ -92,13 +119,12 @@ impl<H: Host> Vm<H> {
     // (async as the browser's is)
     #[allow(clippy::unused_async)]
     pub async fn new(logic: &[u8], host: H) -> Result<Self> {
-        let mut config = Config::new();
-        // (the same numbers on every processor, NaN's bits included)
-        config.cranelift_nan_canonicalization(true).epoch_interruption(true);
-        let engine = Engine::new(&config).map_err(error)?;
-        let module = Module::new(&engine, logic).map_err(error)?;
+        Self::of(&Code::new(logic, None)?, host)
+    }
+
+    pub fn of(Code { engine, module }: &Code, host: H) -> Result<Self> {
         let state = State { host, reply: Vec::new(), ticks: 0, limits: StoreLimitsBuilder::new().memory_size(MAX_MEMORY).memories(1).tables(1).table_elements(1 << 20).build() };
-        let mut store = Store::new(&engine, state);
+        let mut store = Store::new(engine, state);
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(BEATS);
         let weak = engine.weak();
@@ -109,7 +135,7 @@ impl<H: Host> Vm<H> {
                 std::thread::sleep(BEAT);
             }
         });
-        let instance = link(&engine, &module).and_then(|l| l.instantiate(&mut store, &module)).map_err(error)?;
+        let instance = link(engine, module).and_then(|l| l.instantiate(&mut store, module)).map_err(error)?;
         let mut vm = Self { store, instance };
         if vm.instance.get_func(&mut vm.store, "_initialize").is_some() {
             vm.run("_initialize", None)?;

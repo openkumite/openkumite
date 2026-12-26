@@ -73,23 +73,20 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
 }
 
-fn to_gamma(c: vec3<f32>) -> vec3<f32> {
-    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
-}
-
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
 }
 
-// the GS's modulation: the texel (sampled as sRGB, so taken back to its stored values) times the vertex colour in the
-// stored values' space, clamped as the GS clamps (1.0 = 255), then as the surface takes it
+// the GS's modulation: the texel's stored values (a texture the GPU does not decode) times the vertex colour, clamped as the GS clamps (1.0 = 255), then as the surface takes it
 fn gs_texel(in: VOut) -> vec4<f32> {
     let t = textureSample(tex, smp, in.uv);
-    let g = min(to_gamma(t.rgb) * in.col.rgb * inst.params.z, vec3<f32>(1.0));
-    let c = select(to_linear(g), g, inst.params.w > 0.5);
-    return vec4<f32>(c, t.a * in.col.a);
+    let g = min(t.rgb * in.col.rgb * inst.params.z, vec3<f32>(1.0));
+    // (a branch: the powers cost a phone too much to work out for nothing)
+    if (inst.params.w > 0.5) {
+        return vec4<f32>(g, t.a * in.col.a);
+    }
+    return vec4<f32>(to_linear(g), t.a * in.col.a);
 }
 
 fn texel(in: VOut) -> vec4<f32> {
@@ -131,6 +128,25 @@ fn fs_lit_mask(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(encode(shade(t.rgb, in.n) * inst.params.z), 1.0);
 }
 
+// (the GS's alpha test "not 0": what is drawn also hides)
+@fragment
+fn fs_over(in: VOut) -> @location(0) vec4<f32> {
+    let t = gs_texel(in);
+    if (t.a < 0.002) {
+        discard;
+    }
+    return t;
+}
+
+@fragment
+fn fs_lit_over(in: VOut) -> @location(0) vec4<f32> {
+    let t = texel(in);
+    if (t.a < 0.002) {
+        discard;
+    }
+    return vec4<f32>(encode(shade(t.rgb, in.n) * inst.params.z), t.a);
+}
+
 // the 2D layer: rectangles in clip space with a colour (text, panels), the colour as the surface takes it
 struct FIn {
     @location(0) pos: vec2<f32>,
@@ -157,7 +173,7 @@ fn fs_flat(in: FOut) -> @location(0) vec4<f32> {
 // the 2D quads (the PS2 game's sprites, `render/ps2.rs` `Quad2`): texel × colour in gamma space as the GS modulates
 // (the colour already divided by 0x80), the result as the surface takes it (linearised for an sRGB surface)
 struct QIn {
-    @location(0) pos: vec2<f32>,
+    @location(0) pos: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) col: vec4<f32>,
 };
@@ -170,7 +186,7 @@ struct QOut {
 @vertex
 fn vs_quad(v: QIn) -> QOut {
     var out: QOut;
-    out.clip = vec4<f32>(v.pos, 0.0, 1.0);
+    out.clip = vec4<f32>(v.pos, 1.0);
     out.uv = v.uv;
     out.col = v.col;
     return out;

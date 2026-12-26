@@ -136,7 +136,7 @@ impl Space {
 
     pub fn draw(&self, r: &mut Renderer, scene: Option<&Scene>, overlay: &mut dyn Overlay) -> Result<()> {
         let Some(s) = scene else {
-            r.render_with(&Camera::new(Vec3::Z, Vec3::ZERO, 0.665), &[], &[], &[], None, &[], Some(overlay))?;
+            r.render_flat(overlay)?;
             return Ok(());
         };
         let v = Vec3::from_array;
