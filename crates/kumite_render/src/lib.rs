@@ -19,7 +19,7 @@ pub use kumite_view::*;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
 pub use wgpu;
@@ -150,7 +150,7 @@ struct Globals {
 
 /// The 3D pass's pipelines for one colour target format.
 struct Pipes {
-    surfaces: std::sync::OnceLock<surface::Pipelines>,
+    surfaces: OnceLock<surface::Pipelines>,
     reflection: wgpu::RenderPipeline,
     refraction: wgpu::RenderPipeline,
     skinned_pipeline: wgpu::RenderPipeline,
@@ -193,6 +193,51 @@ struct Pipes {
     soft_under: wgpu::RenderPipeline,
     /// Anti-aliased: the resolved picture drawn back into the samples (after the HUD under the fighters).
     reload: wgpu::RenderPipeline,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type MakePipes = Arc<dyn Fn(wgpu::TextureFormat, u32) -> Pipes + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type MakePipes = Arc<dyn Fn(wgpu::TextureFormat, u32) -> Pipes>;
+
+/// The threads making pipelines: waited for at the end, as a program that ends inside the driver may crash.
+#[derive(Default)]
+struct Making(Vec<std::thread::JoinHandle<()>>);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Making {
+    /// Start making the 3D pass's pipelines for both formats. On the desktops that is a thread's work: the driver may
+    /// take many seconds over them, and Windows calls a window that does not answer meanwhile hung (#733).
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn start(&mut self, make: &MakePipes, formats: [wgpu::TextureFormat; 2], samples: u32) -> [Arc<OnceLock<Pipes>>; 2] {
+        let pipes: [Arc<OnceLock<Pipes>>; 2] = Default::default();
+        let (make, slots) = (make.clone(), pipes.clone());
+        let work = move || {
+            for (slot, format) in slots.iter().zip(formats) {
+                // (not those the renderer has dropped meanwhile)
+                if Arc::strong_count(slot) > 1 {
+                    slot.get_or_init(|| make(format, samples));
+                }
+            }
+        };
+        if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+            work();
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            match std::thread::Builder::new().name("pipelines".into()).spawn(work) {
+                Ok(thread) => self.0.push(thread),
+                Err(e) => log::warn!("the pipelines are made when first drawn with: {e}"),
+            }
+        }
+        pipes
+    }
 }
 
 /// RGBA texture with its bind group.
@@ -543,9 +588,12 @@ pub struct Renderer {
     scene: Option<SceneTarget>,
     /// The 3D pass's pipelines: drawing in the frame's linear colour, and (a PS2 game's) in its sRGB bytes, so that
     /// blending and modulation happen on them as on the PS2's GS ([`Camera::gamma`]).
-    pipes: [Pipes; 2],
+    /// Each is waited for by the first frame that draws with it.
+    pipes: [Arc<OnceLock<Pipes>>; 2],
+    /// (after `pipes`: what is not begun when those are dropped is left)
+    making: Making,
     /// Makes [`Renderer::pipes`] for a format and a sample count.
-    make_pipes: Box<dyn Fn(wgpu::TextureFormat, u32) -> Pipes>,
+    make_pipes: MakePipes,
     /// The sample counts the scene can be drawn with (1, and 2 or 4 where the GPU has them).
     msaa_ok: Vec<u32>,
     /// Smooth motion ([`Renderer::set_motion`]): the game's step and the share of the next gone; the camera's step,
@@ -1140,7 +1188,7 @@ impl Renderer {
                 cache: None,
             });
             Pipes {
-                surfaces: std::sync::OnceLock::new(),
+                surfaces: OnceLock::new(),
                 refraction: make("refractive surface", &static_layout, "vs_static", "fs_refraction", &static_vb, false, LessEqual, tri, None),
                 reflection: make("reflection surface", &static_layout, "vs_static", "fs_reflection", &static_vb, false, LessEqual, tri, Some(blend)),
                 skinned_pipeline,
@@ -1175,7 +1223,9 @@ impl Renderer {
         let plain = config.format.remove_srgb_suffix();
         let texture_views = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
         let gamma = if plain == config.format || config.view_formats.contains(&plain) || texture_views { plain } else { frame_format };
-        let pipes = [make_pipes(frame_format, 1), make_pipes(gamma, 1)];
+        let make_pipes: MakePipes = Arc::new(make_pipes);
+        let mut making = Making::default();
+        let pipes = making.start(&make_pipes, [frame_format, gamma], 1);
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let glow_add = [frame_format, gamma].map(|f| post("fs_glow", f, Some(wgpu::BlendState { color: add, alpha: keep })));
@@ -1224,7 +1274,8 @@ impl Renderer {
             settings: RenderSettings::default(),
             scene: None,
             pipes,
-            make_pipes: Box::new(make_pipes),
+            making,
+            make_pipes,
             msaa_ok,
             motion: (0, 1.0),
             motion_camera: None,
@@ -1264,7 +1315,7 @@ impl Renderer {
         let msaa = self.msaa_ok.iter().copied().filter(|&n| n <= s.msaa).max().unwrap_or(1);
         let s = RenderSettings { scale: s.scale.clamp(0.1, 4.0), msaa, ..s };
         if s.msaa != self.settings.msaa {
-            self.pipes = [(self.make_pipes)(self.frame_format, msaa), (self.make_pipes)(self.gamma_format, msaa)];
+            self.pipes = self.making.start(&self.make_pipes, [self.frame_format, self.gamma_format], msaa);
         }
         if s.soft_shadows != self.settings.soft_shadows {
             let side = if s.soft_shadows { SHADOW_MAP_SOFT } else { SHADOW_MAP };
@@ -1980,6 +2031,12 @@ impl Renderer {
         } else {
             None
         };
+        let flat = sky.is_empty() && statics.is_empty() && models.is_empty() && particles.is_none() && lines.is_empty();
+        let flat = flat && self.backdrop.is_empty() && self.blobs.is_empty() && self.shadow_volumes.is_empty() && self.negative.is_none();
+        if flat && self.pipes[usize::from(cam.gamma && !self.gamma_format.has_srgb_suffix())].get().is_none() {
+            self.render_flat(cam, frame, overlay)?;
+            return Ok(stats);
+        }
         let cam = &self.smooth_camera(cam);
         let proj = cam.projection(self.aspect());
         let view = cam.view();
@@ -2136,7 +2193,7 @@ impl Renderer {
             let size = scene.as_ref().map_or([self.config.width, self.config.height], |s| s.3).map(|d| (d / 2).max(1));
             self.glow_target(size);
         }
-        let pipes = &self.pipes[usize::from(gamma)];
+        let pipes = self.pipes[usize::from(gamma)].get_or_init(|| (self.make_pipes)(if gamma { self.gamma_format } else { self.frame_format }, self.settings.msaa));
         // Compile this pass only for games using world-space lit meshes.
         let surfaces = statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format })));
         let view_tex = match &scene {
@@ -2210,22 +2267,7 @@ impl Renderer {
             })
         };
         let mut enc = self.device.create_command_encoder(&Default::default());
-        // the stage's fill (sRGB) in the frame's linear colour, else the default
-        let fill = cam.background.map_or(self.clear, |c| {
-            let lin = |v: u8| {
-                let v = v as f64 / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            let byte = |v: u8| v as f64 / 255.0;
-            if gamma {
-                return wgpu::Color { r: byte(c[0]), g: byte(c[1]), b: byte(c[2]), a: 1.0 };
-            }
-            wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }
-        });
+        let fill = self.fill(cam, gamma);
         let pass_desc = |label, clear: bool| {
             let colour = if clear { wgpu::LoadOp::Clear(fill) } else { wgpu::LoadOp::Load };
             let depth = if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
@@ -2806,6 +2848,53 @@ impl Renderer {
         Ok(stats)
     }
 
+    /// The stage's fill (sRGB) in the frame's linear colour (its sRGB bytes for `gamma`), else the default.
+    fn fill(&self, cam: &Camera, gamma: bool) -> wgpu::Color {
+        cam.background.map_or(self.clear, |c| {
+            let lin = |v: u8| {
+                let v = v as f64 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let byte = |v: u8| v as f64 / 255.0;
+            if gamma {
+                return wgpu::Color { r: byte(c[0]), g: byte(c[1]), b: byte(c[2]), a: 1.0 };
+            }
+            wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }
+        })
+    }
+
+    /// A frame with nothing 3D in it while the 3D pass's pipelines are still being made: the fill and the overlay. (a
+    /// capture asked for waits for the next whole frame)
+    fn render_flat(&self, cam: &Camera, frame: Option<wgpu::SurfaceTexture>, overlay: Option<&mut dyn Overlay>) -> Result<()> {
+        let target = frame.as_ref().map(|f| &f.texture).or(self.offscreen.as_ref()).context("no render target")?;
+        let view = |format| target.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("fill"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view(self.frame_format),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.fill(cam, false)), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        if let Some(o) = overlay {
+            let (view, size) = (view(self.overlay_format()), [self.config.width, self.config.height]);
+            o.draw_under(&self.device, &self.queue, &mut enc, &view, size, 1.0);
+            o.draw(&self.device, &self.queue, &mut enc, &view, size);
+        }
+        self.queue.submit([enc.finish()]);
+        if let Some(f) = frame {
+            self.present(f);
+        }
+        Ok(())
+    }
+
     /// Queue a copy of `tex` into a mappable buffer (rows padded to 256 bytes).
     fn copy_out(&self, enc: &mut wgpu::CommandEncoder, tex: &wgpu::Texture) -> (wgpu::Buffer, u32) {
         let (w, h) = (self.config.width, self.config.height);
@@ -2971,6 +3060,25 @@ mod tests {
             let mut under = Under(r.blit_pipeline.clone(), 0);
             r.render_with(&super::Camera { gamma, ..super::Camera::new(Vec3::Z, Vec3::ZERO, 0.8) }, &[], &[], &[], None, &[], Some(&mut under)).unwrap();
             assert!(under.1 > 0);
+        }
+    }
+
+    /// The start's screen does not wait for the 3D pass's pipelines (#733), and looks the same without them.
+    #[test]
+    fn a_frame_without_3d_needs_no_pipelines() {
+        let Ok(mut r) = super::Renderer::headless(16, 16) else { return eprintln!("skipping: no GPU") };
+        for gamma in [false, true] {
+            let cam = super::Camera { gamma, background: Some([200, 90, 30]), ..super::Camera::new(Vec3::Z, Vec3::ZERO, 0.8) };
+            r.pipes = Default::default();
+            r.render_with(&cam, &[], &[], &[], None, &[], None).unwrap();
+            assert!(r.pipes.iter().all(|p| p.get().is_none()));
+            let without = r.capture().unwrap().rgba;
+            r.pipes = r.making.start(&r.make_pipes, [r.frame_format, r.gamma_format], 1);
+            for (p, format) in r.pipes.iter().zip([r.frame_format, r.gamma_format]) {
+                p.get_or_init(|| (r.make_pipes)(format, 1));
+            }
+            r.render_with(&cam, &[], &[], &[], None, &[], None).unwrap();
+            assert_eq!(without, r.capture().unwrap().rgba);
         }
     }
 
