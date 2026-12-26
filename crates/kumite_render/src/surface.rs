@@ -217,6 +217,46 @@ mod tests {
     }
 
     #[test]
+    fn scenery_before_a_fighter_is_cut_away() {
+        let Ok(mut renderer) = Renderer::headless(64, 64) else { return };
+        let mut cam = Camera::new(Vec3::new(0., 4., 0.01), Vec3::ZERO, 0.8);
+        cam.gamma = true;
+        cam.background = Some([0; 3]);
+        let paint = renderer.texture(1, 1, &[200, 200, 200, 255]);
+        let bars = renderer.static_mesh(&quad(0., 2., 1., true), &[0, 1, 2, 0, 2, 3], paint).lit_surface(Surface::Scenery);
+        let mut seen = |cam: &Camera| {
+            renderer.render_with(cam, &[], &[&bars], &[], None, &[], None).unwrap();
+            renderer.capture().unwrap().rgba[(32 * 64 + 32) * 4]
+        };
+        assert!(seen(&cam) > 50);
+        cam.cutaway = Some(([Vec3::ZERO; 2], 0.35));
+        assert_eq!(seen(&cam), 0);
+    }
+
+    #[test]
+    fn full_fog_colours_actors_and_sheets_and_keeps_their_strength() {
+        let Ok(mut renderer) = Renderer::headless(64, 64) else { return };
+        let mut cam = Camera::new(Vec3::new(0., 4., 0.01), Vec3::ZERO, 0.8);
+        cam.gamma = true;
+        cam.background = Some([0; 3]);
+        cam.fog = Some(([0., 0., 1.], [0.; 3]));
+        let red = renderer.texture(1, 1, &[255, 0, 0, 255]);
+        for (kind, strength, blue) in [(Surface::Scenery, 1., 255u8), (Surface::Actor, 1., 255), (Surface::Translucent, 0.5, 128), (Surface::Additive, 0.5, 128)] {
+            let mut q = quad(0., 0., 1., true);
+            for v in &mut q {
+                v.normal[3] = 16.;
+                v.color[3] = strength;
+                v.cell = [1.; 4];
+            }
+            let mesh = renderer.static_mesh(&q, &[0, 1, 2, 0, 2, 3], red.clone()).lit_surface(kind);
+            renderer.render_with(&cam, &[], &[&mesh], &[], None, &[], None).unwrap();
+            let i = (32 * 64 + 32) * 4;
+            let rgba = renderer.capture().unwrap().rgba;
+            assert!(rgba[i] < 3 && rgba[i + 2].abs_diff(blue) < 4, "{kind:?} {:?}", &rgba[i..i + 3]);
+        }
+    }
+
+    #[test]
     fn projected_shadow_follows_visible_surfaces_and_respects_alpha() {
         let Ok(mut renderer) = Renderer::headless(96, 96) else { return };
         let mut cam = Camera::new(Vec3::new(0., 4., 0.01), Vec3::ZERO, 0.8);
