@@ -95,9 +95,15 @@ fn polished(p: vec3<f32>, facing: f32) -> vec4<f32> {
     return vec4(reflection, c.a * (0.07 + 0.93 * pow(1.0 - clamp(facing, 0.0, 1.0), 5.0)));
 }
 
+// The fog's colour in the space the surfaces are lit in.
+fn hazed() -> vec3<f32> {
+    return select(linear_to_srgb(g.fog_colour.rgb), g.fog_colour.rgb, g.gamma.x > 0.5);
+}
+
 @fragment
 fn fs_scenery(i: VsOut) -> @location(0) vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
+    if (g.cutaway.w > 0.0 && cut_away(i.world)) { discard; }
     let n = safe_unit(cross(dpdx(i.world), dpdy(i.world)));
     let view = safe_unit(g.eye.xyz - i.world);
     let gloss = i.env.x * t.a;
@@ -118,8 +124,7 @@ fn fs_scenery(i: VsOut) -> @location(0) vec4<f32> {
         let reflected = polished(i.world, abs(dot(n, view)));
         rgb = mix(rgb, reflected.rgb, reflected.a * i.env.w);
     }
-    let haze = select(linear_to_srgb(g.fog_colour.rgb), g.fog_colour.rgb, g.gamma.x > 0.5);
-    return finish_surface(mix(rgb * bounce, haze, i.fog), select(t.a, 1.0, i.env.z > 0.5));
+    return finish_surface(mix(rgb * bounce, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
 }
 
 
@@ -146,8 +151,9 @@ fn fs_layer(i: VsOut) -> @location(0) vec4<f32> {
     }
     let t = textureSample(tex, samp, uv);
     let color = linear_to_srgb(t.rgb) * i.color.rgb * i.env.w;
-    let alpha = t.a * clamp(i.color.a, 0.0, 1.0) * (1.0 - i.fog);
-    return vec4(select(srgb_to_linear(color), color, g.gamma.x > 0.5), alpha);
+    // The fog changes the colour alone, before the blending, as the PS2's GS does.
+    let fogged = mix(color, hazed(), i.fog);
+    return vec4(select(srgb_to_linear(fogged), fogged, g.gamma.x > 0.5), t.a * clamp(i.color.a, 0.0, 1.0));
 }
 
 fn direct_light(n: vec3<f32>, view: vec3<f32>, l: vec3<f32>, gloss: f32, power: f32) -> vec2<f32> {
@@ -198,5 +204,5 @@ fn fs_actor(i: VsOut) -> @location(0) vec4<f32> {
     let bright = max(rgb.r, max(rgb.g, rgb.b));
     let high = max(bright - 0.85, 0.0);
     rgb *= (min(bright, 0.85) + high / (1.0 + high * 5.1)) / max(0.001, bright);
-    return finish_surface(rgb, select(t.a, 1.0, i.env.z > 0.5));
+    return finish_surface(mix(rgb, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
 }
