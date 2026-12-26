@@ -231,6 +231,12 @@ mod tests {
         assert!(seen(&cam) > 50);
         cam.cutaway = Some(([Vec3::ZERO; 2], 0.35));
         assert_eq!(seen(&cam), 0);
+        // (beside the fighters it only thins out)
+        cam.cutaway = Some(([Vec3::X * 2.6; 2], 0.35));
+        renderer.render_with(&cam, &[], &[&bars], &[], None, &[], None).unwrap();
+        let rgba = renderer.capture().unwrap().rgba;
+        let middle: Vec<_> = (28..36).flat_map(|y| (28..36).map(move |x| (y * 64 + x) * 4)).map(|i| rgba[i] > 50).collect();
+        assert!(middle.contains(&true) && middle.contains(&false));
     }
 
     #[test]

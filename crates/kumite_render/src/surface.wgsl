@@ -103,7 +103,7 @@ fn hazed() -> vec3<f32> {
 @fragment
 fn fs_scenery(i: VsOut) -> @location(0) vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
-    if (g.cutaway.w > 0.0 && cut_away(i.world)) { discard; }
+    if (g.cutaway.w > 0.0 && cut_away(i.world, i.clip.xy)) { discard; }
     let n = safe_unit(cross(dpdx(i.world), dpdy(i.world)));
     let view = safe_unit(g.eye.xyz - i.world);
     let gloss = i.env.x * t.a;
