@@ -9,10 +9,10 @@ use kumite_assets::console::{
     output::layout::Split,
 };
 use kumite_render::{
-    console::{ps2, ConsolePass, GpuModel, Instance, Palette, Shot},
+    console::{gs, ps2, ConsolePass, GpuModel, Instance, Palette, Shot},
     Renderer,
 };
-use kumite_sdk::console::{CloudImage, Frame, LitImage, LitMesh, LitVertex, Op, Picture, Ps2Frame, Way, MAX_JOINTS};
+use kumite_sdk::console::{CloudImage, Frame, GsDraw, GsVertex, LitImage, LitMesh, LitVertex, Op, Picture, Ps2Frame, Way, MAX_JOINTS};
 use std::collections::HashMap;
 
 type Work = Box<dyn FnOnce(&mut ConsolePass, &mut Space)>;
@@ -20,6 +20,7 @@ type Work = Box<dyn FnOnce(&mut ConsolePass, &mut Space)>;
 enum Shown {
     Ps1(Box<Frame>),
     Ps2(Box<Ps2Frame>),
+    Gs { vertices: Vec<GsVertex>, indices: Vec<u32>, draws: Vec<GsDraw>, clear: [f64; 3] },
 }
 
 /// What is known of a model: its vertices, its indices and the images it has.
@@ -36,7 +37,7 @@ pub(super) struct Loads {
     work: Vec<Work>,
     models: HashMap<u32, Known>,
     /// The other kinds, by the drop of each.
-    kept: [HashMap<u32, ()>; 5],
+    kept: [HashMap<u32, ()>; 6],
     /// The next picture, not drawn yet.
     frame: Option<Shown>,
     /// Its quads' depths.
@@ -50,6 +51,7 @@ const INSTANCE: usize = 1;
 const PS2_MODEL: usize = 2;
 const PS2_TEXTURE: usize = 3;
 const PS2_INSTANCE: usize = 4;
+const GS_TEXTURE: usize = 5;
 
 /// The drawable picture, and its texels.
 fn image(p: &Picture) -> Option<gltf_model::Image> {
@@ -287,6 +289,24 @@ impl Loads {
             Op::Ps2Depths(depths) => {
                 self.next_depths = list(depths).filter(|d: &Vec<f32>| d.len() <= MAX_KEPT * 4 && d.iter().all(|z| (0.0..=1.0).contains(z)))?;
             }
+            Op::GsTexture { id, picture } => {
+                let i = image(&picture)?;
+                self.keep(GS_TEXTURE, id)?;
+                self.later(move |r, s| drop(s.gs_textures.insert(id, r.gs_texture(i.width, i.height, &i.rgba))));
+            }
+            Op::GsTextureDrop(id) => {
+                self.kept[GS_TEXTURE].remove(&id);
+                self.later(move |_, s| drop(s.gs_textures.remove(&id)));
+            }
+            Op::GsFrame(f) => {
+                let vertices: Vec<GsVertex> = list(f.vertices)?;
+                let indices = triangles(f.indices, vertices.len())?;
+                let known = |t: Option<u32>| t.is_none_or(|t| self.kept[GS_TEXTURE].contains_key(&t));
+                if f.draws.len() > MAX_KEPT || !f.draws.iter().all(|d: &GsDraw| within(d.first, d.count, indices.len()) && known(d.texture)) {
+                    return None;
+                }
+                (self.frame, self.shows) = (Some(Shown::Gs { vertices, indices, draws: f.draws, clear: f.clear }), true);
+            }
         }
         Some(())
     }
@@ -308,6 +328,7 @@ pub(super) struct Space {
     ps2_models: HashMap<u32, ps2::Ps2Model>,
     ps2_textures: HashMap<u32, ps2::Ps2Texture>,
     ps2_instances: HashMap<u32, ps2::Ps2Instance>,
+    gs_textures: HashMap<u32, gs::GsTexture>,
 }
 
 /// The renderer and what it drew.
@@ -354,6 +375,10 @@ impl Console {
                 pass.ps2_depths(&loads.depths);
                 pass.frame_ps2_quads(&items, &f.quads, &textures, f.clip, &f.rects, f.clear);
             }
+            Shown::Gs { vertices, indices, draws, clear } => {
+                let textures: Vec<_> = draws.iter().map(|d| s.gs_textures.get(&d.texture?)).collect();
+                pass.frame_gs(&vertices, &indices, &draws, &textures, clear);
+            }
         }
         Some(())
     }
@@ -363,6 +388,28 @@ impl Console {
 mod tests {
     use super::*;
     use kumite_sdk::console::Ps2Frame;
+
+    #[test]
+    fn gs_triangles_are_whole_and_their_textures_known() {
+        use kumite_sdk::console::{GsBlend, GsDepth, GsFrame};
+        let mut loads = Loads::default();
+        let vertices = [GsVertex::default(); 3];
+        let draw =
+            GsDraw { first: 0, count: 3, texture: None, clamp: [false; 2], nearest: false, blend: GsBlend::Opaque, fix: None, once: false, depth: GsDepth::Always, depth_write: true, scissor: None };
+        let mut take = |indices: &[u32], draw: GsDraw| {
+            let f = GsFrame { vertices: bytemuck::cast_slice(&vertices), indices: bytemuck::cast_slice(indices), draws: vec![draw], clear: [0.; 3] };
+            loads.take(&postcard::to_allocvec(&Op::GsFrame(f)).unwrap()).is_some()
+        };
+        assert!(take(&[0, 1, 2], draw));
+        assert!(!take(&[0, 1, 3], draw), "no such vertex");
+        assert!(!take(&[0, 1, 2], GsDraw { first: 1, ..draw }), "past the end");
+        assert!(!take(&[0, 1, 2], GsDraw { first: u32::MAX, ..draw }));
+        assert!(!take(&[0, 1, 2], GsDraw { texture: Some(7), ..draw }), "no such texture");
+        let texture = Op::GsTexture { id: 7, picture: Picture { size: [1, 1], rgba: &[0; 4] } };
+        assert!(loads.take(&postcard::to_allocvec(&texture).unwrap()).is_some());
+        let f = GsFrame { vertices: bytemuck::cast_slice(&vertices), indices: bytemuck::cast_slice(&[0u32, 1, 2]), draws: vec![GsDraw { texture: Some(7), ..draw }], clear: [0.; 3] };
+        assert!(loads.take(&postcard::to_allocvec(&Op::GsFrame(f)).unwrap()).is_some());
+    }
 
     #[test]
     fn depths_are_the_next_pictures_only() {

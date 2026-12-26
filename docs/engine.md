@@ -9,7 +9,7 @@ The game owns what happens on a tick, its menus and its HUD. A new device backen
 | Change | Implementation | What stays with the game |
 | --- | --- | --- |
 | GPU selection, surface loss, resize or presentation | [Renderer](../crates/kumite_render/src/lib.rs) | Camera, scene and HUD composition |
-| Palette blending, ordering tables or PS2 mesh drawing | [ConsolePass](../crates/kumite_render/src/console) | Which models, sprites and effects to draw |
+| Palette blending, ordering tables, PS2 mesh drawing or triangles as the GS draws them | [ConsolePass](../crates/kumite_render/src/console) | Which models, sprites and effects to draw |
 | Device output and generated samples | [Audio output](../crates/kumite_audio/src/output.rs) and [mixers](../crates/kumite_audio/src) | Sound selection, timing and voice commands |
 | File overrides, installed browser URLs or streaming | [kumite_fs](../crates/kumite_fs/src/lib.rs) and [asset decoders](../crates/kumite_assets/src) | Required resources and when to request them |
 | Controller devices and physical seats | [Input](../app/src/input) | Binding a button to a move |

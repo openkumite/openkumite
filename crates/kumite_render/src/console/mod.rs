@@ -6,6 +6,7 @@ pub mod atlas_cache;
 mod beside;
 mod frame;
 mod gpu_timer;
+pub mod gs;
 mod instances;
 pub mod lightmapped;
 mod models;
@@ -218,6 +219,8 @@ pub struct ConsolePass {
     offscreen: Option<offscreen::Offscreen>,
     /// the PS2 game's pipelines (`ps2`, engine addition), made when first used
     ps2: Option<ps2::Ps2Pipes>,
+    /// the GS's triangles (`gs`, engine addition), made when first used
+    gs: Option<gs::GsPipes>,
 }
 
 /// What a frame is drawn into: the surface's texture (presented after the frame) or the windowless renderer's

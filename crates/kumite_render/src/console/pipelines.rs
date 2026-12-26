@@ -454,6 +454,7 @@ impl ConsolePass {
             #[cfg(not(target_arch = "wasm32"))]
             offscreen: None,
             ps2: None,
+            gs: None,
         }
     }
 }
