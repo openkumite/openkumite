@@ -39,6 +39,14 @@ impl Root {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn run(mut self) -> anyhow::Result<()> {
         winit::event_loop::EventLoop::new()?.run_app(&mut self)?;
+        // (the renderer may have to wait for the driver before it goes: not with a dead window on the screen)
+        let window = match &self.now {
+            Now::Data(d) => &d.window,
+            Now::Game(app) => &app.window,
+        };
+        if let Some(w) = window {
+            w.set_visible(false);
+        }
         if let Now::Game(app) = &mut self.now {
             app.result()?;
         }
