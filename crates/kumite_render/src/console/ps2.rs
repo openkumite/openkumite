@@ -97,6 +97,9 @@ pub(super) struct Ps2Pipes {
     quad_buf: Option<wgpu::Buffer>,
     /// the next frame's quads' depths (`ConsolePass::ps2_depths`)
     depths: Vec<f32>,
+    /// `Blend::Alpha` as `ConsolePass::ps2_once` says, [unlit, lit]; and the next frame's items drawn so
+    once_pipes: [wgpu::RenderPipeline; 2],
+    once: Vec<u32>,
     quad_white: wgpu::BindGroup,
 }
 
@@ -139,7 +142,9 @@ impl Ps2Pipes {
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Uint32x4, 5 => Float32x4];
         let vlayout =
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<kumite_assets::console::formats::gltf_model::Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs };
-        let pipe = |b: Blend, lit: bool| {
+        // (once a pixel: only where nothing was marked, then marked)
+        let first = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Equal, pass_op: wgpu::StencilOperation::IncrementClamp, ..Default::default() };
+        let pipe = |b: Blend, lit: bool, once: bool| {
             let fs = match (b, lit) {
                 (Blend::Mask, false) => "fs_mask",
                 (Blend::Mask, true) => "fs_lit_mask",
@@ -172,10 +177,14 @@ impl Ps2Pipes {
                 }),
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
+                    format: crate::depth_format(device),
                     depth_write_enabled: Some(matches!(b, Blend::Opaque | Blend::Mask | Blend::Over)),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
+                    stencil: if once && crate::depth_format(device).has_stencil_aspect() {
+                        wgpu::StencilState { front: first, back: first, read_mask: 0xff, write_mask: 0xff }
+                    } else {
+                        Default::default()
+                    },
                     bias: Default::default(),
                 }),
                 multisample: Default::default(),
@@ -183,7 +192,8 @@ impl Ps2Pipes {
                 cache: None,
             })
         };
-        let pipes = [Blend::Opaque, Blend::Mask, Blend::Alpha, Blend::Add, Blend::Sub, Blend::Over].iter().map(|&b| [pipe(b, false), pipe(b, true)]).collect();
+        let pipes = [Blend::Opaque, Blend::Mask, Blend::Alpha, Blend::Add, Blend::Sub, Blend::Over].iter().map(|&b| [false, true].map(|lit| pipe(b, lit, false))).collect();
+        let once_pipes = [false, true].map(|lit| pipe(Blend::Alpha, lit, true));
         let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ps2 quad"),
             // group 1 as the models' textures (the shader module is shared); group 0 unused
@@ -209,7 +219,7 @@ impl Ps2Pipes {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
+                format: crate::depth_format(device),
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: Default::default(),
@@ -265,7 +275,7 @@ impl Ps2Pipes {
                     }),
                     primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                     depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
+                        format: crate::depth_format(device),
                         depth_write_enabled: Some(false),
                         depth_compare: Some(wgpu::CompareFunction::LessEqual),
                         stencil: Default::default(),
@@ -278,7 +288,7 @@ impl Ps2Pipes {
             })
             .collect();
         let quad_white = Self::texture_gamma(device, queue, &tex_layout, &nearest, 1, 1, &[255; 4]);
-        Ps2Pipes { pipes, flat, inst_layout, tex_layout, linear, nearest, white, depth: None, flat_buf: None, quad_pipes, quad_buf: None, depths: Vec::new(), quad_white }
+        Ps2Pipes { pipes, flat, inst_layout, tex_layout, linear, nearest, white, depth: None, flat_buf: None, quad_pipes, quad_buf: None, depths: Vec::new(), once_pipes, once: Vec::new(), quad_white }
     }
 
     /// A texture kept in gamma (the GS's colours, modulated as they are).
@@ -427,6 +437,13 @@ impl ConsolePass {
         self.ps2().depths = depths.to_vec();
     }
 
+    /// The next frame's items (their numbers in its list) whose `Blend::Alpha` draws leave a pixel alone where one of
+    /// them was drawn already: shadows whose parts lie over each other darken once (the GS's destination alpha test).
+    /// Without stencil bits they are drawn as the others.
+    pub fn ps2_once(&mut self, items: &[u32]) {
+        self.ps2().once = items.to_vec();
+    }
+
     /// `frame_ps2` with 2D quads drawn after the models and before the rectangles, in their order (`Quad2`).
     /// `clip`: the quads' scissor (x0, y0, x1, y1 in window pixels; the GS's drawing area).
     pub fn frame_ps2_quads(&mut self, items: &[(&Ps2Model, &Ps2Instance)], quads: &[Quad2], textures: &[&Ps2Texture], clip: Option<[f32; 4]>, rects: &[Rect], clear: [f64; 3]) -> bool {
@@ -462,7 +479,7 @@ impl ConsolePass {
         }
         // the 2D quads: two triangles each, window pixels → clip space
         let mut qv: Vec<QuadVertex> = Vec::with_capacity(quads.len() * 6);
-        let depths = std::mem::take(&mut p.depths);
+        let (depths, once) = (std::mem::take(&mut p.depths), std::mem::take(&mut p.once));
         for (i, q) in quads.iter().enumerate() {
             let z = depths.get(i).copied().unwrap_or(0.0);
             let x = |v: f32| v / size[0] as f32 * 2.0 - 1.0;
@@ -497,7 +514,7 @@ impl ConsolePass {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
+                    stencil_ops: crate::depth_format(&self.engine.device).has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -513,12 +530,13 @@ impl ConsolePass {
             }
             // the opaque and masked draws of every model (and the see-through ones that write their depth), then the blended and added ones
             for pass_blended in [false, true] {
-                for (m, inst) in items {
+                for (i, (m, inst)) in items.iter().enumerate() {
+                    let once = once.contains(&(i as u32));
                     pass.set_bind_group(0, &inst.bind, &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     for d in m.draws.iter().filter(|d| matches!(d.blend, Blend::Alpha | Blend::Add | Blend::Sub) == pass_blended) {
-                        pass.set_pipeline(&p.pipes[blend_index(d.blend)][d.lit as usize]);
+                        pass.set_pipeline(&if once && d.blend == Blend::Alpha { &p.once_pipes } else { &p.pipes[blend_index(d.blend)] }[d.lit as usize]);
                         let tex = d.tex.and_then(|t| m.textures[t][d.lit as usize].as_ref()).map_or(&p.white, |t| &t[d.nearest as usize]);
                         pass.set_bind_group(1, tex, &[]);
                         pass.draw_indexed(d.first..d.first + d.count, 0, 0..1);
@@ -584,7 +602,7 @@ impl ConsolePass {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
+                format: crate::depth_format(device),
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 texture_binding_view_dimension: None,
                 view_formats: &[],
@@ -653,5 +671,49 @@ impl ConsolePass {
             }
         }
         Some((w, h, rgba))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use kumite_assets::console::formats::{gltf_model::Vertex, palette_model::Draw};
+
+    #[test]
+    fn a_shadows_parts_darken_once() {
+        let Ok(r) = crate::Renderer::headless(16, 16) else {
+            eprintln!("headless GPU unavailable");
+            return;
+        };
+        let stencil = crate::depth_format(&r.device).has_stencil_aspect();
+        let pass = &mut ConsolePass::beside(&r);
+        // a square over the whole picture, half black
+        let corner = |[x, y]: [f32; 2]| Vertex { pos: [x, y, 0.5], normal: [0.; 3], uv: [0.; 2], color: [0., 0., 0., 0.5], joints: [0; 4], weights: [1., 0., 0., 0.] };
+        let model = PaletteModel {
+            vertices: [[-1., -1.], [1., -1.], [-1., 1.], [1., 1.]].map(corner).to_vec(),
+            indices: vec![0, 1, 2, 2, 1, 3],
+            draws: vec![Draw { first: 0, count: 6, image: None, blend: Blend::Alpha, nearest: false, unlit: true }],
+            images: vec![],
+            nodes: vec![],
+            skins: vec![],
+            clips: Default::default(),
+            clip_names: vec![],
+            palette: 1,
+        };
+        let model = pass.upload_ps2(&model);
+        let inst = pass.ps2_instance();
+        pass.set_ps2_instance(&inst, Mat4::IDENTITY, Mat4::IDENTITY, &[Mat4::IDENTITY], Ps2Light { ambient: 1., bright: 1., ..Default::default() });
+        let mut shown = |once: &[u32]| {
+            pass.ps2_once(once);
+            pass.ps2_capture = true;
+            assert!(pass.frame_ps2_quads(&[(&model, &inst); 3], &[], &[], None, &[], [0.8; 3]));
+            pass.ps2_shot.take().unwrap().2[(8 * 16 + 8) * 4]
+        };
+        let near = |a: u8, b: f32| assert!((f32::from(a) - b * 255.).abs() <= 2., "{a} {b}");
+        near(shown(&[]), 0.1);
+        near(shown(&[0, 1, 2]), if stencil { 0.4 } else { 0.1 });
+        // (the third is no shadow; and it was for that frame only)
+        near(shown(&[0, 1]), if stencil { 0.2 } else { 0.1 });
+        near(shown(&[]), 0.1);
     }
 }

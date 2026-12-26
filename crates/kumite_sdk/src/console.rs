@@ -166,6 +166,9 @@ pub enum Op<'a> {
     GsTextureDrop(u32),
     #[serde(borrow)]
     GsFrame(GsFrame<'a>),
+    /// The items of the next [`Ps2Frame`] (their numbers in its list) whose alpha blended draws leave a pixel alone where
+    /// one of them was drawn already: a shadow whose parts lie over each other darkens once.
+    Ps2Once(Vec<u32>),
 }
 
 /// The picture, until the next one: triangles in their order, as the PS2's GS draws them.
@@ -449,6 +452,10 @@ impl ConsolePass {
     /// The depths of the next picture's quads ([`Op::Ps2Depths`]). False: this engine draws them over the models.
     pub fn ps2_depths(&mut self, depths: &[f32]) -> bool {
         send(&Op::Ps2Depths(bytemuck::cast_slice(depths)))
+    }
+    /// The next picture's items that are drawn once a pixel ([`Op::Ps2Once`]). False: this engine draws them as the others.
+    pub fn ps2_once(&mut self, items: &[u32]) -> bool {
+        send(&Op::Ps2Once(items.to_vec()))
     }
     pub fn frame_ps2(&mut self, items: &[(&Ps2Model, &Ps2Instance)], rects: &[Rect], clear: [f64; 3]) -> bool {
         self.frame_ps2_quads(items, &[], &[], None, rects, clear)
