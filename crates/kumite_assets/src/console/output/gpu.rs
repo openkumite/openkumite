@@ -95,6 +95,8 @@ pub enum QuadBlend {
     Alpha,
     /// Cs·As + Cd
     Add,
+    /// Cd − Cs·As (an engine that takes the quads' depths knows it)
+    Sub,
 }
 
 /// A textured 2D quad (the PS2 game's sprites): corners in window pixels (top left, top right, bottom left, bottom

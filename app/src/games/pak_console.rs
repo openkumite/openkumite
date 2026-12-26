@@ -39,6 +39,10 @@ pub(super) struct Loads {
     kept: [HashMap<u32, ()>; 5],
     /// The next picture, not drawn yet.
     frame: Option<Shown>,
+    /// Its quads' depths.
+    depths: Vec<f32>,
+    /// Those of the picture the game makes now.
+    next_depths: Vec<f32>,
     shows: bool,
 }
 const PALETTE: usize = 0;
@@ -277,7 +281,11 @@ impl Loads {
                 if [f.items.len(), f.quads.len(), f.rects.len(), f.textures.len()].iter().any(|&n| n > MAX_KEPT * 4) {
                     return None;
                 }
+                self.depths = std::mem::take(&mut self.next_depths);
                 (self.frame, self.shows) = (Some(Shown::Ps2(f)), true);
+            }
+            Op::Ps2Depths(depths) => {
+                self.next_depths = list(depths).filter(|d: &Vec<f32>| d.len() <= MAX_KEPT * 4 && d.iter().all(|z| (0.0..=1.0).contains(z)))?;
             }
         }
         Some(())
@@ -343,9 +351,29 @@ impl Console {
             Shown::Ps2(f) => {
                 let items: Vec<_> = f.items.iter().filter_map(|(m, i)| Some((s.ps2_models.get(m)?, s.ps2_instances.get(i)?))).collect();
                 let textures = f.textures.iter().map(|t| s.ps2_textures.get(t)).collect::<Option<Vec<_>>>()?;
+                pass.ps2_depths(&loads.depths);
                 pass.frame_ps2_quads(&items, &f.quads, &textures, f.clip, &f.rects, f.clear);
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumite_sdk::console::Ps2Frame;
+
+    #[test]
+    fn depths_are_the_next_pictures_only() {
+        let mut loads = Loads::default();
+        let mut take = |op: Op| loads.take(&postcard::to_allocvec(&op).unwrap()).map(|()| loads.depths.clone());
+        let frame = || Op::Ps2Frame(Box::new(Ps2Frame { items: vec![], quads: vec![], textures: vec![], clip: None, rects: vec![], clear: [0.; 3] }));
+        assert_eq!(take(Op::Ps2Depths(bytemuck::cast_slice(&[0f32, 0.5, 1.]))), Some(vec![]), "not before its picture");
+        assert_eq!(take(frame()), Some(vec![0., 0.5, 1.]));
+        assert_eq!(take(frame()), Some(vec![]));
+        for wrong in [-0.1, 1.1, f32::NAN] {
+            assert_eq!(take(Op::Ps2Depths(bytemuck::cast_slice(&[wrong]))), None);
+        }
     }
 }

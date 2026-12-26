@@ -32,6 +32,12 @@ A patched copy of [matchbox_socket](https://github.com/johanhelsing/matchbox) by
 contributors, licensed MIT OR Apache-2.0; used here under the MIT licence ([its text](vendor/matchbox_socket/LICENSE-MIT)).
 The patch uses rustls and isolates failed handshakes so other players can still join.
 
+## wasmtime-internal-jit-icache-coherence 52 (`vendor/wasmtime-jit-icache-coherence/`)
+
+A patched copy of [wasmtime's instruction cache crate](https://github.com/bytecodealliance/wasmtime) by the Wasmtime
+Project Developers, licensed Apache-2.0 WITH LLVM-exception ([its text](vendor/wasmtime-jit-icache-coherence/LICENSE)).
+The patch runs game paks on Android kernels without `membarrier`.
+
 ## winit 0.30 (`vendor/winit/`)
 
 A patched copy of [winit](https://github.com/rust-windowing/winit) by the winit contributors, licensed Apache-2.0

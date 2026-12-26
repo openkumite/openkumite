@@ -14,6 +14,8 @@ mod imp;
 #[cfg(target_arch = "wasm32")]
 #[path = "web.rs"]
 mod imp;
+#[cfg(not(target_arch = "wasm32"))]
+pub use imp::Code;
 
 /// A game's clock after so many ticks, in nanoseconds: from an hour on, as code may ask what was a while ago.
 fn clock(ticks: u64) -> u64 {
@@ -64,8 +66,15 @@ pub struct Vm<H: Host>(imp::Vm<H>);
 impl<H: Host> Vm<H> {
     /// Compile the game's `logic.wasm`. Its first code runs at [`Self::start`].
     pub async fn new(logic: &[u8], host: H) -> Result<Self> {
-        #[allow(unused_mut)] // (the browser's needs none)
-        let mut vm = imp::Vm::new(logic, host).await?;
+        Self::checked(imp::Vm::new(logic, host).await?)
+    }
+    /// The game of code compiled before.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn of(code: &Code, host: H) -> Result<Self> {
+        Self::checked(imp::Vm::of(code, host)?)
+    }
+    #[allow(unused_mut)] // (the browser's needs none)
+    fn checked(mut vm: imp::Vm<H>) -> Result<Self> {
         let api = vm.api()?;
         ensure!(api == API, "The game needs version {api} of the engine's calls, this OpenKumite has {API}");
         Ok(Self(vm))

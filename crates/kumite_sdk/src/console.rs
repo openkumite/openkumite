@@ -155,6 +155,9 @@ pub enum Op<'a> {
     },
     Ps2InstanceDrop(u32),
     Ps2Frame(Box<Ps2Frame>),
+    /// How far each of the next [`Ps2Frame`]'s quads is (f32: 0 the nearest, over everything, 1 the farthest): the
+    /// models before one hide it. An engine that takes this knows `palette_model::Blend::Over` too.
+    Ps2Depths(#[serde(serialize_with = "block")] &'a [u8]),
 }
 
 /// The picture, until the next one: `ConsolePass::frame_capture`, and its fields then.
@@ -413,6 +416,10 @@ impl ConsolePass {
     pub fn set_ps2_instance(&self, i: &Ps2Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], light: Ps2Light) {
         let joints = bytemuck::cast_slice(&joints[..joints.len().min(palette_model::MAX_PALETTE)]);
         send(&Op::Ps2Instance { id: i.0, view_proj, model, light, joints });
+    }
+    /// The depths of the next picture's quads ([`Op::Ps2Depths`]). False: this engine draws them over the models.
+    pub fn ps2_depths(&mut self, depths: &[f32]) -> bool {
+        send(&Op::Ps2Depths(bytemuck::cast_slice(depths)))
     }
     pub fn frame_ps2(&mut self, items: &[(&Ps2Model, &Ps2Instance)], rects: &[Rect], clear: [f64; 3]) -> bool {
         self.frame_ps2_quads(items, &[], &[], None, rects, clear)

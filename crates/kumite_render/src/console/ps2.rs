@@ -4,7 +4,8 @@
 //! State: presentation (reads the state, never writes it)
 //!
 //! `ConsolePass::upload_ps2` makes a `Ps2Model` (vertices in the glTF layout, its draws with their blend, filter and
-//! lighting, its textures sampled as sRGB with the material's filter); `ps2_instance` / `set_ps2_instance` place one
+//! lighting, its textures with the material's filter: decoded from sRGB for the lit draws, their stored values as the
+//! GS filters them for the unlit); `ps2_instance` / `set_ps2_instance` place one
 //! for a frame with its joint palette (up to `MAX_JOINTS`: the PS2 fighters have ~130 bones, past the main pipeline's
 //! 64) and its light; `frame_ps2` draws a list of them into the window with a depth buffer of its own, the opaque and
 //! masked draws of every model first, then the blended and added ones in the list's order, then a 2D layer of
@@ -47,7 +48,8 @@ pub struct Ps2Texture {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct QuadVertex {
-    pos: [f32; 2],
+    /// clip space, its depth (0 the nearest)
+    pos: [f32; 3],
     uv: [f32; 2],
     col: [f32; 4],
 }
@@ -67,8 +69,8 @@ pub struct Ps2Model {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     draws: Vec<Ps2Draw>,
-    /// per image: [bilinear, nearest]
-    textures: Vec<[wgpu::BindGroup; 2]>,
+    /// per image: [for the unlit draws (its stored values), for the lit ones (decoded from sRGB)], each [bilinear, nearest]
+    textures: Vec<[Option<[wgpu::BindGroup; 2]>; 2]>,
     /// GPU bytes (textures, buffers)
     pub bytes: [u64; 2],
 }
@@ -90,9 +92,11 @@ pub(super) struct Ps2Pipes {
     white: wgpu::BindGroup,
     depth: Option<([u32; 2], wgpu::TextureView)>,
     flat_buf: Option<wgpu::Buffer>,
-    /// the 2D quads: [opaque, alpha, add]; their vertices; the white texture (gamma)
+    /// the 2D quads: [opaque, alpha, add, subtract]; their vertices; the white texture (gamma)
     quad_pipes: Vec<wgpu::RenderPipeline>,
     quad_buf: Option<wgpu::Buffer>,
+    /// the next frame's quads' depths (`ConsolePass::ps2_depths`)
+    depths: Vec<f32>,
     quad_white: wgpu::BindGroup,
 }
 
@@ -103,6 +107,7 @@ fn blend_index(b: Blend) -> usize {
         Blend::Alpha => 2,
         Blend::Add => 3,
         Blend::Sub => 4,
+        Blend::Over => 5,
     }
 }
 
@@ -138,12 +143,14 @@ impl Ps2Pipes {
             let fs = match (b, lit) {
                 (Blend::Mask, false) => "fs_mask",
                 (Blend::Mask, true) => "fs_lit_mask",
+                (Blend::Over, false) => "fs_over",
+                (Blend::Over, true) => "fs_lit_over",
                 (_, false) => "fs",
                 (_, true) => "fs_lit",
             };
             let blend = match b {
                 Blend::Opaque | Blend::Mask => None,
-                Blend::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
+                Blend::Alpha | Blend::Over => Some(wgpu::BlendState::ALPHA_BLENDING),
                 Blend::Add | Blend::Sub => Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
                         src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -166,7 +173,7 @@ impl Ps2Pipes {
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(matches!(b, Blend::Opaque | Blend::Mask)),
+                    depth_write_enabled: Some(matches!(b, Blend::Opaque | Blend::Mask | Blend::Over)),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -176,7 +183,7 @@ impl Ps2Pipes {
                 cache: None,
             })
         };
-        let pipes = [Blend::Opaque, Blend::Mask, Blend::Alpha, Blend::Add, Blend::Sub].iter().map(|&b| [pipe(b, false), pipe(b, true)]).collect();
+        let pipes = [Blend::Opaque, Blend::Mask, Blend::Alpha, Blend::Add, Blend::Sub, Blend::Over].iter().map(|&b| [pipe(b, false), pipe(b, true)]).collect();
         let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ps2 quad"),
             // group 1 as the models' textures (the shader module is shared); group 0 unused
@@ -224,16 +231,20 @@ impl Ps2Pipes {
         };
         let (linear, nearest) = (sampler(wgpu::FilterMode::Linear), sampler(wgpu::FilterMode::Nearest));
         let white = super::targets::make_texture(device, queue, &tex_layout, &linear, 1, 1, &[255; 4]);
-        let qattrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
+        let qattrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
         let lin = !format.has_srgb_suffix();
-        let quad_pipes = [QuadBlend::Opaque, QuadBlend::Alpha, QuadBlend::Add]
+        let quad_pipes = [QuadBlend::Opaque, QuadBlend::Alpha, QuadBlend::Add, QuadBlend::Sub]
             .iter()
             .map(|&b| {
                 let blend = match b {
                     QuadBlend::Opaque => None,
                     QuadBlend::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
-                    QuadBlend::Add => Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                    QuadBlend::Add | QuadBlend::Sub => Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: if b == QuadBlend::Sub { wgpu::BlendOperation::ReverseSubtract } else { wgpu::BlendOperation::Add },
+                        },
                         alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
                     }),
                 };
@@ -256,7 +267,7 @@ impl Ps2Pipes {
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
                         depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -267,7 +278,7 @@ impl Ps2Pipes {
             })
             .collect();
         let quad_white = Self::texture_gamma(device, queue, &tex_layout, &nearest, 1, 1, &[255; 4]);
-        Ps2Pipes { pipes, flat, inst_layout, tex_layout, linear, nearest, white, depth: None, flat_buf: None, quad_pipes, quad_buf: None, quad_white }
+        Ps2Pipes { pipes, flat, inst_layout, tex_layout, linear, nearest, white, depth: None, flat_buf: None, quad_pipes, quad_buf: None, depths: Vec::new(), quad_white }
     }
 
     /// A texture kept in gamma (the GS's colours, modulated as they are).
@@ -314,42 +325,52 @@ impl ConsolePass {
             self.engine.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ps2 vertices"), contents: bytemuck::cast_slice(&m.vertices), usage: wgpu::BufferUsages::VERTEX });
         let ibuf =
             self.engine.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ps2 indices"), contents: bytemuck::cast_slice(&m.indices), usage: wgpu::BufferUsages::INDEX });
+        let (device, queue) = (&self.engine.device, &self.engine.queue);
+        let bind = |i: &kumite_assets::console::formats::gltf_model::Image, format| {
+            let tex = device.create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("ps2"),
+                    size: wgpu::Extent3d { width: i.width, height: i.height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    texture_binding_view_dimension: None,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &i.rgba,
+            );
+            let view = tex.create_view(&Default::default());
+            [&p.linear, &p.nearest].map(|s| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ps2"),
+                    layout: &p.tex_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) },
+                    ],
+                })
+            })
+        };
+        // (an image is on the GPU as its draws take it, twice if both kinds do)
+        let mut tex = 0;
         let textures = m
             .images
             .iter()
-            .map(|i| {
-                let tex = self.engine.device.create_texture_with_data(
-                    &self.engine.queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some("ps2"),
-                        size: wgpu::Extent3d { width: i.width, height: i.height, depth_or_array_layers: 1 },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                        texture_binding_view_dimension: None,
-                        view_formats: &[],
-                    },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    &i.rgba,
-                );
-                let view = tex.create_view(&Default::default());
-                let bind = |s: &wgpu::Sampler| {
-                    self.engine.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("ps2"),
-                        layout: &p.tex_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) },
-                        ],
+            .enumerate()
+            .map(|(n, i)| {
+                [(true, wgpu::TextureFormat::Rgba8Unorm), (false, wgpu::TextureFormat::Rgba8UnormSrgb)].map(|(unlit, format)| {
+                    m.draws.iter().any(|d| d.image == Some(n) && d.unlit == unlit).then(|| {
+                        tex += 4 * u64::from(i.width) * u64::from(i.height);
+                        bind(i, format)
                     })
-                };
-                [bind(&p.linear), bind(&p.nearest)]
+                })
             })
             .collect();
         let draws = m.draws.iter().map(|d| Ps2Draw { first: d.first, count: d.count, tex: d.image.filter(|&i| i < m.images.len()), nearest: d.nearest, blend: d.blend, lit: !d.unlit }).collect();
-        let tex: u64 = m.images.iter().map(|i| 4 * i.width as u64 * i.height as u64).sum();
         Ps2Model { bytes: [tex, vbuf.size() + ibuf.size()], vbuf, ibuf, draws, textures }
     }
 
@@ -398,6 +419,12 @@ impl ConsolePass {
     /// (nothing drawn).
     pub fn frame_ps2(&mut self, items: &[(&Ps2Model, &Ps2Instance)], rects: &[Rect], clear: [f64; 3]) -> bool {
         self.frame_ps2_quads(items, &[], &[], None, rects, clear)
+    }
+
+    /// How far each of the next frame's quads is (0 the nearest, over everything, 1 the farthest): a nearer model hides
+    /// it. Those not given: 0.
+    pub fn ps2_depths(&mut self, depths: &[f32]) {
+        self.ps2().depths = depths.to_vec();
     }
 
     /// `frame_ps2` with 2D quads drawn after the models and before the rectangles, in their order (`Quad2`).
@@ -460,10 +487,12 @@ impl ConsolePass {
         }
         // the 2D quads: two triangles each, window pixels → clip space
         let mut qv: Vec<QuadVertex> = Vec::with_capacity(quads.len() * 6);
-        for q in quads {
+        let depths = std::mem::take(&mut p.depths);
+        for (i, q) in quads.iter().enumerate() {
+            let z = depths.get(i).copied().unwrap_or(0.0);
             let x = |v: f32| v / size[0] as f32 * 2.0 - 1.0;
             let y = |v: f32| 1.0 - v / size[1] as f32 * 2.0;
-            let c: [QuadVertex; 4] = std::array::from_fn(|k| QuadVertex { pos: [x(q.xy[k][0]), y(q.xy[k][1])], uv: q.uv[k], col: q.col[k] });
+            let c: [QuadVertex; 4] = std::array::from_fn(|k| QuadVertex { pos: [x(q.xy[k][0]), y(q.xy[k][1]), z], uv: q.uv[k], col: q.col[k] });
             qv.extend([c[0], c[1], c[3], c[0], c[3], c[2]]);
         }
         let qbytes: &[u8] = bytemuck::cast_slice(&qv);
@@ -507,7 +536,7 @@ impl ConsolePass {
                 let y1 = (c[3].max(0.0) as u32).clamp(y0 + 1, size[1]);
                 pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
             }
-            // the opaque and masked draws of every model, then the blended and added ones
+            // the opaque and masked draws of every model (and the see-through ones that write their depth), then the blended and added ones
             for pass_blended in [false, true] {
                 for (m, inst) in items {
                     pass.set_bind_group(0, &inst.bind, &[]);
@@ -515,10 +544,7 @@ impl ConsolePass {
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     for d in m.draws.iter().filter(|d| matches!(d.blend, Blend::Alpha | Blend::Add | Blend::Sub) == pass_blended) {
                         pass.set_pipeline(&p.pipes[blend_index(d.blend)][d.lit as usize]);
-                        let tex = match d.tex {
-                            Some(t) => &m.textures[t][d.nearest as usize],
-                            None => &p.white,
-                        };
+                        let tex = d.tex.and_then(|t| m.textures[t][d.lit as usize].as_ref()).map_or(&p.white, |t| &t[d.nearest as usize]);
                         pass.set_bind_group(1, tex, &[]);
                         pass.draw_indexed(d.first..d.first + d.count, 0, 0..1);
                     }
@@ -538,6 +564,7 @@ impl ConsolePass {
                         QuadBlend::Opaque => 0,
                         QuadBlend::Alpha => 1,
                         QuadBlend::Add => 2,
+                        QuadBlend::Sub => 3,
                     };
                     pass.set_pipeline(&p.quad_pipes[pipe]);
                     let t = q.tex.and_then(|i| textures.get(i)).map_or(&p.quad_white, |t| &t.bind);

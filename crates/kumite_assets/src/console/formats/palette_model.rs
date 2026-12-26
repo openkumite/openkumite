@@ -29,6 +29,9 @@ pub enum Blend {
     Add,
     /// taken away from what is behind it (the GS's (0 - Cs) x alpha + Cd), no depth write
     Sub,
+    /// as the GS draws what is partly see-through: alpha blended with its depth written, nothing where alpha is 0, in the
+    /// list's order among the opaque and masked draws
+    Over,
 }
 
 /// A run of triangles with one material.
