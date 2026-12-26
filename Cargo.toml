@@ -23,7 +23,7 @@ edition = "2021"
 license = "MIT"
 publish = false
 # (OpenKumite's: the crates below it keep theirs, which the pak builders' lock files name)
-version = "0.13.3"
+version = "0.13.4"
 
 [workspace.dependencies]
 kumite_audio = { path = "crates/kumite_audio" }
@@ -87,11 +87,13 @@ strip = true
 [profile.web]
 inherits = "dist"
 
-# Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling and egui on our wgpu.
+# Keep failed SDP handshakes isolated, rustls signalling, Android gamepad d-pad handling, egui on our wgpu and paks on
+# kernels without membarrier.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
 ggrs = { path = "vendor/ggrs" }
 matchbox_socket = { path = "vendor/matchbox_socket" }
+wasmtime-internal-jit-icache-coherence = { path = "vendor/wasmtime-jit-icache-coherence" }
 winit = { path = "vendor/winit" }
 
 # (ok_pak_common takes these from GitHub: here they are this project's own)

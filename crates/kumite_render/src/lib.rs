@@ -31,6 +31,10 @@ pub trait Overlay {
     /// over the window's (the render scale).
     fn draw_under(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView, _size: [u32; 2], _scale: f32) {}
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]);
+    /// [`Self::draw`] covers the whole frame: nothing under it shows.
+    fn covers(&self) -> bool {
+        false
+    }
 }
 
 /// Per-frame numbers for the debug UI.
@@ -543,7 +547,8 @@ pub struct Renderer {
     scene: Option<SceneTarget>,
     /// The 3D pass's pipelines: drawing in the frame's linear colour, and (a PS2 game's) in its sRGB bytes, so that
     /// blending and modulation happen on them as on the PS2's GS ([`Camera::gamma`]).
-    pipes: [Pipes; 2],
+    /// Made when first drawn with: a phone takes seconds over them, a game of flat pictures needs none.
+    pipes: [std::cell::OnceCell<Pipes>; 2],
     /// Makes [`Renderer::pipes`] for a format and a sample count.
     make_pipes: Box<dyn Fn(wgpu::TextureFormat, u32) -> Pipes>,
     /// The sample counts the scene can be drawn with (1, and 2 or 4 where the GPU has them).
@@ -1175,7 +1180,6 @@ impl Renderer {
         let plain = config.format.remove_srgb_suffix();
         let texture_views = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
         let gamma = if plain == config.format || config.view_formats.contains(&plain) || texture_views { plain } else { frame_format };
-        let pipes = [make_pipes(frame_format, 1), make_pipes(gamma, 1)];
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let glow_add = [frame_format, gamma].map(|f| post("fs_glow", f, Some(wgpu::BlendState { color: add, alpha: keep })));
@@ -1223,7 +1227,7 @@ impl Renderer {
             glow: None,
             settings: RenderSettings::default(),
             scene: None,
-            pipes,
+            pipes: Default::default(),
             make_pipes: Box::new(make_pipes),
             msaa_ok,
             motion: (0, 1.0),
@@ -1264,7 +1268,7 @@ impl Renderer {
         let msaa = self.msaa_ok.iter().copied().filter(|&n| n <= s.msaa).max().unwrap_or(1);
         let s = RenderSettings { scale: s.scale.clamp(0.1, 4.0), msaa, ..s };
         if s.msaa != self.settings.msaa {
-            self.pipes = [(self.make_pipes)(self.frame_format, msaa), (self.make_pipes)(self.gamma_format, msaa)];
+            self.pipes = Default::default();
         }
         if s.soft_shadows != self.settings.soft_shadows {
             let side = if s.soft_shadows { SHADOW_MAP_SOFT } else { SHADOW_MAP };
@@ -2136,7 +2140,7 @@ impl Renderer {
             let size = scene.as_ref().map_or([self.config.width, self.config.height], |s| s.3).map(|d| (d / 2).max(1));
             self.glow_target(size);
         }
-        let pipes = &self.pipes[usize::from(gamma)];
+        let pipes = self.pipes[usize::from(gamma)].get_or_init(|| (self.make_pipes)(if gamma { self.gamma_format } else { self.frame_format }, self.settings.msaa));
         // Compile this pass only for games using world-space lit meshes.
         let surfaces = statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format })));
         let view_tex = match &scene {
@@ -2786,6 +2790,48 @@ impl Renderer {
         if let Some(o) = overlay {
             o.draw(&self.device, &self.queue, &mut enc, &overlay_view()?, [self.config.width, self.config.height]);
         }
+        self.finish(enc, frame);
+        Ok(stats)
+    }
+
+    /// Draw one frame of the `overlay` alone, no 3D under it, and present.
+    pub fn render_flat(&mut self, overlay: &mut dyn Overlay) -> Result<RenderStats> {
+        let frame = if self.surface.is_some() {
+            match self.acquire_surface() {
+                Ok(frame) => Some(frame),
+                Err(_) => return Ok(RenderStats { skipped: 1, ..Default::default() }),
+            }
+        } else {
+            None
+        };
+        let texture = match &frame {
+            Some(f) => &f.texture,
+            None => self.offscreen.as_ref().context("no render target")?,
+        };
+        let view = |format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+        let size = [self.config.width, self.config.height];
+        let target = view(self.overlay_format());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        if !overlay.covers() {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("no scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view(self.frame_format),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            overlay.draw_under(&self.device, &self.queue, &mut enc, &target, size, 1.0);
+        }
+        overlay.draw(&self.device, &self.queue, &mut enc, &target, size);
+        self.finish(enc, frame);
+        Ok(RenderStats::default())
+    }
+
+    /// Submit a frame's work, present it, and keep its picture if one was asked for.
+    fn finish(&mut self, mut enc: wgpu::CommandEncoder, frame: Option<wgpu::SurfaceTexture>) {
         let readback = match (&frame, self.capture_next) {
             (Some(f), true) if self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => Some(self.copy_out(&mut enc, &f.texture)),
             (Some(_), true) => {
@@ -2803,7 +2849,6 @@ impl Renderer {
         if let Some((buf, padded)) = readback {
             self.captured = Some(self.read_back(&buf, padded));
         }
-        Ok(stats)
     }
 
     /// Queue a copy of `tex` into a mappable buffer (rows padded to 256 bytes).

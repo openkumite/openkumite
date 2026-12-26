@@ -48,7 +48,7 @@ game's logic and how to play it.
 | `games/ledge/` | A tiny original game: the example of a pak |
 | `web/`, `packaging/` | The browser build, and the packages of the other platforms |
 | `fuzz/` | cargo-fuzz targets for everything read from files or the network |
-| `vendor/` | Patched egui-wgpu, ggrs, matchbox_socket and winit |
+| `vendor/` | Patched egui-wgpu, ggrs, matchbox_socket, wasmtime's instruction cache crate and winit |
 | `check.sh` | Every check, also run by the git hooks |
 
 See [the engine's services](docs/engine.md) for what belongs where. What the pak builders share is in
