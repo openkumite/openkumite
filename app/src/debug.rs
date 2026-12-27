@@ -325,6 +325,10 @@ impl Overlay for EguiFrame<'_> {
         paint(self.under_renderer, &self.under, device, queue, encoder, target, &screen);
     }
 
+    fn has_under(&self) -> bool {
+        !self.under.is_empty()
+    }
+
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]) {
         self.upload(device, queue);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: self.pixels_per_point };
