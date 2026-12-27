@@ -5,7 +5,7 @@
 //!
 //! `ConsolePass::upload_ps2` makes a `Ps2Model` (vertices in the glTF layout, its draws with their blend, filter and
 //! lighting, its textures with the material's filter: decoded from sRGB for the lit draws, their stored values as the
-//! GS filters them for the unlit); `ps2_instance` / `set_ps2_instance` place one
+//! GS filters them for the unlit); `set_ps2_instance` places one
 //! for a frame with its joint palette (up to `MAX_JOINTS`: the PS2 fighters have ~130 bones, past the main pipeline's
 //! 64) and its light; `frame_ps2` draws a list of them into the window with a depth buffer of its own, the opaque and
 //! masked draws of every model first, then the blended and added ones in the list's order, then a 2D layer of
@@ -15,6 +15,7 @@ use super::{ConsolePass, Target};
 use glam::Mat4;
 use kumite_assets::console::formats::palette_model::{Blend, PaletteModel};
 pub use kumite_assets::console::output::gpu::{Ps2Light, Quad2, QuadBlend, Rect};
+use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 /// The joint palette's size (`shaders/ps2.wgsl`, `formats::palette_model::MAX_PALETTE`): 192 × 64 bytes keeps an
@@ -29,8 +30,10 @@ struct Uniform {
     light: [f32; 4],
     params: [f32; 4],
     game: [[f32; 4]; 8],
-    joints: [[[f32; 4]; 4]; MAX_JOINTS],
 }
+
+/// What a draw sees of the instances' buffer: the uniform and the whole palette (`shaders/ps2.wgsl`'s `Inst`).
+const INSTANCE_BYTES: usize = size_of::<Uniform>() + MAX_JOINTS * size_of::<Mat4>();
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -69,15 +72,40 @@ pub struct Ps2Model {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     draws: Vec<Ps2Draw>,
+    /// the palette's joints its vertices name
+    joints: usize,
     /// per image: [for the unlit draws (its stored values), for the lit ones (decoded from sRGB)], each [bilinear, nearest]
     textures: Vec<[Option<[wgpu::BindGroup; 2]>; 2]>,
     /// GPU bytes (textures, buffers)
     pub bytes: [u64; 2],
 }
 
+/// Where a model is drawn: its uniform and its palette, on the GPU with the frame that draws it.
+#[derive(Default)]
 pub struct Ps2Instance {
-    ubuf: wgpu::Buffer,
-    bind: wgpu::BindGroup,
+    uniform: Option<Uniform>,
+    joints: Vec<Mat4>,
+}
+
+/// The frame's instances one after another, each with no more joints than its model has: one upload a frame.
+struct Instances {
+    buf: wgpu::Buffer,
+    /// what a draw sees, by its offset (made when an instance first lies there)
+    binds: HashMap<u32, wgpu::BindGroup>,
+}
+
+/// `inst` for a model of `joints` joints, appended to `bytes`: its offset, a multiple of `align`.
+fn pack(bytes: &mut Vec<u8>, inst: &Ps2Instance, joints: usize, align: usize) -> u32 {
+    bytes.resize(bytes.len().next_multiple_of(align), 0);
+    let at = bytes.len();
+    bytes.extend_from_slice(bytemuck::bytes_of(&inst.uniform.unwrap_or_else(bytemuck::Zeroable::zeroed)));
+    let given = &inst.joints[..inst.joints.len().min(joints)];
+    bytes.extend_from_slice(bytemuck::cast_slice(given));
+    // (a joint not given stands still)
+    for _ in given.len()..joints {
+        bytes.extend_from_slice(bytemuck::bytes_of(&Mat4::IDENTITY));
+    }
+    at as u32
 }
 
 /// The pipelines (per blend × [unlit, lit]), the 2D layer's, the layouts, samplers, the white texture and the depth
@@ -86,6 +114,7 @@ pub(super) struct Ps2Pipes {
     pipes: Vec<[wgpu::RenderPipeline; 2]>,
     flat: wgpu::RenderPipeline,
     inst_layout: wgpu::BindGroupLayout,
+    instances: Option<Instances>,
     tex_layout: wgpu::BindGroupLayout,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
@@ -284,7 +313,24 @@ impl Ps2Pipes {
             })
             .collect();
         let quad_white = Self::texture_gamma(device, queue, &tex_layout, &nearest, 1, 1, &[255; 4]);
-        Ps2Pipes { pipes, flat, inst_layout, tex_layout, linear, nearest, white, depth: None, flat_buf: None, quad_pipes, quad_buf: None, depths: Vec::new(), once_pipes, once: Vec::new(), quad_white }
+        Ps2Pipes {
+            pipes,
+            flat,
+            inst_layout,
+            instances: None,
+            tex_layout,
+            linear,
+            nearest,
+            white,
+            depth: None,
+            flat_buf: None,
+            quad_pipes,
+            quad_buf: None,
+            depths: Vec::new(),
+            once_pipes,
+            once: Vec::new(),
+            quad_white,
+        }
     }
 
     /// A texture kept in gamma (the GS's colours, modulated as they are).
@@ -387,7 +433,8 @@ impl ConsolePass {
             })
             .collect();
         let draws = m.draws.iter().map(|d| Ps2Draw { first: d.first, count: d.count, tex: d.image.filter(|&i| i < m.images.len()), nearest: d.nearest, blend: d.blend, lit: !d.unlit }).collect();
-        Ps2Model { bytes: [tex, vbuf.size() + ibuf.size()], vbuf, ibuf, draws, textures }
+        let joints = m.vertices.iter().flat_map(|v| v.joints).max().map_or(0, |j| (j as usize + 1).min(MAX_JOINTS));
+        Ps2Model { bytes: [tex, vbuf.size() + ibuf.size()], vbuf, ibuf, draws, joints, textures }
     }
 
     /// A 2D quad's texture (RGBA8 in gamma; `nearest` or bilinear sampling).
@@ -398,37 +445,17 @@ impl ConsolePass {
         Ps2Texture { bind, bytes: 4 * w as u64 * h as u64 }
     }
 
-    pub fn ps2_instance(&mut self) -> Ps2Instance {
-        self.ps2();
-        let p = self.ps2.as_ref().expect("made above");
-        let ubuf = self.engine.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ps2 instance"),
-            size: std::mem::size_of::<Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind = self.engine.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ps2 instance"),
-            layout: &p.inst_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
-        });
-        Ps2Instance { ubuf, bind }
-    }
-
     /// Places `inst` for the next frame: its camera, model matrix, joint palette (past `MAX_JOINTS`: dropped) and light.
-    pub fn set_ps2_instance(&self, inst: &Ps2Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], light: Ps2Light) {
-        let mut u = Uniform {
+    pub fn set_ps2_instance(&self, inst: &mut Ps2Instance, view_proj: Mat4, model: Mat4, joints: &[Mat4], light: Ps2Light) {
+        inst.uniform = Some(Uniform {
             view_proj: view_proj.to_cols_array_2d(),
             model: model.to_cols_array_2d(),
             light: [light.dir.x, light.dir.y, light.dir.z, 0.0],
             params: [light.ambient, light.diffuse, light.bright, if self.manual_srgb { 1.0 } else { 0.0 }],
             game: light.game,
-            joints: [Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS],
-        };
-        for (d, s) in u.joints.iter_mut().zip(joints) {
-            *d = s.to_cols_array_2d();
-        }
-        self.engine.queue.write_buffer(&inst.ubuf, 0, bytemuck::bytes_of(&u));
+        });
+        inst.joints.clear();
+        inst.joints.extend_from_slice(&joints[..joints.len().min(MAX_JOINTS)]);
     }
 
     /// One frame of PS2 models and the 2D layer, presented (module header). False when there was no surface texture
@@ -457,6 +484,38 @@ impl ConsolePass {
         let manual = self.manual_srgb;
         let depth = self.ps2_depth(size);
         let p = self.ps2.as_mut().expect("made above");
+        // the models' instances
+        let align = self.engine.device.limits().min_uniform_buffer_offset_alignment as usize;
+        let mut placed = Vec::new();
+        let offsets: Vec<u32> = items.iter().map(|(m, inst)| pack(&mut placed, inst, m.joints, align)).collect();
+        if !items.is_empty() {
+            // (a draw's view reaches past the last one's joints)
+            let need = (placed.len() + INSTANCE_BYTES) as u64;
+            if p.instances.as_ref().is_none_or(|i| i.buf.size() < need) {
+                let buf = self.engine.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("ps2 instances"),
+                    size: need.next_power_of_two(),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                p.instances = Some(Instances { buf, binds: HashMap::new() });
+            }
+            if let Some(Instances { buf, binds }) = &mut p.instances {
+                self.engine.queue.write_buffer(buf, 0, &placed);
+                for &offset in &offsets {
+                    binds.entry(offset).or_insert_with(|| {
+                        self.engine.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("ps2 instance"),
+                            layout: &p.inst_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: offset.into(), size: std::num::NonZeroU64::new(INSTANCE_BYTES as u64) }),
+                            }],
+                        })
+                    });
+                }
+            }
+        }
         // the 2D layer: two triangles per rectangle, window pixels → clip space; colours given in gamma space,
         // linearised for an sRGB surface
         let lin = |c: f32| if manual { c } else { c.powf(2.2) };
@@ -535,12 +594,14 @@ impl ConsolePass {
             }
             // the opaque and masked draws of every model (and the see-through ones that write their depth), then the blended and added ones
             for pass_blended in [false, true] {
-                for (i, (m, inst)) in items.iter().enumerate() {
+                for (i, ((m, _), offset)) in items.iter().zip(&offsets).enumerate() {
                     let once = once.contains(&(i as u32));
-                    pass.set_bind_group(0, &inst.bind, &[]);
+                    let blended = |d: &&Ps2Draw| matches!(d.blend, Blend::Alpha | Blend::Add | Blend::Sub) == pass_blended;
+                    let Some(bind) = p.instances.as_ref().and_then(|i| i.binds.get(offset)).filter(|_| m.draws.iter().any(|d| blended(&d))) else { continue };
+                    pass.set_bind_group(0, bind, &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    for d in m.draws.iter().filter(|d| matches!(d.blend, Blend::Alpha | Blend::Add | Blend::Sub) == pass_blended) {
+                    for d in m.draws.iter().filter(blended) {
                         pass.set_pipeline(&if once && d.blend == Blend::Alpha { &p.once_pipes } else { &p.pipes[blend_index(d.blend)] }[d.lit as usize]);
                         let tex = d.tex.and_then(|t| m.textures[t][d.lit as usize].as_ref()).map_or(&p.white, |t| &t[d.nearest as usize]);
                         pass.set_bind_group(1, tex, &[]);
@@ -705,8 +766,8 @@ mod tests {
             palette: 1,
         };
         let model = pass.upload_ps2(&model);
-        let inst = pass.ps2_instance();
-        pass.set_ps2_instance(&inst, Mat4::IDENTITY, Mat4::IDENTITY, &[Mat4::IDENTITY], Ps2Light { ambient: 1., bright: 1., ..Default::default() });
+        let mut inst = Ps2Instance::default();
+        pass.set_ps2_instance(&mut inst, Mat4::IDENTITY, Mat4::IDENTITY, &[Mat4::IDENTITY], Ps2Light { ambient: 1., bright: 1., ..Default::default() });
         let mut shown = |once: &[u32]| {
             pass.ps2_once(once);
             pass.ps2_capture = true;
@@ -719,5 +780,20 @@ mod tests {
         // (the third is no shadow; and it was for that frame only)
         near(shown(&[0, 1]), 0.2);
         near(shown(&[]), 0.1);
+    }
+
+    #[test]
+    fn an_instance_takes_its_models_joints() {
+        let two = Mat4::from_scale(glam::Vec3::splat(2.0));
+        let inst = |joints: &[Mat4]| Ps2Instance { uniform: Some(Uniform { params: [7.0; 4], ..bytemuck::Zeroable::zeroed() }), joints: joints.to_vec() };
+        let mut bytes = Vec::new();
+        let head = size_of::<Uniform>();
+        // more joints than the model names, then fewer
+        assert_eq!(pack(&mut bytes, &inst(&[two; 3]), 1, 256), 0);
+        assert_eq!(bytes.len(), head + 64);
+        let at = pack(&mut bytes, &inst(&[two]), 2, 256) as usize;
+        assert_eq!(at, (head + 64).next_multiple_of(256));
+        assert_eq!(bytes[at + head..], *bytemuck::cast_slice::<Mat4, u8>(&[two, Mat4::IDENTITY]));
+        assert_eq!(bytes[at..at + head], bytes[..head]);
     }
 }
