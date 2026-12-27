@@ -211,6 +211,9 @@ fn default_place(c: Control, cw: f32, ch: f32) -> (f32, f32, f32, f32) {
     let r = gap * 0.46;
     let (cx, cy) = (cw - gap * 1.6 - 12.0, ch - gap * 1.6 - 12.0);
     let face = |dx: f32, dy: f32, r: f32| (cx + dx * gap, cy + dy * gap, r, r);
+    // (the small ones under a fight's health bars and names, which reach the corners of a wide screen; held upright,
+    // the picture does not reach them)
+    let small = if cw > ch { (ch * 0.24).max(22.0) } else { 22.0 };
     match c {
         Control::Triangle => face(0.0, -1.0, r),
         Control::Square => face(-1.0, 0.0, r),
@@ -220,9 +223,9 @@ fn default_place(c: Control, cw: f32, ch: f32) -> (f32, f32, f32, f32) {
         Control::Pair34 => face(1.15, 1.15, r * 0.72),
         Control::Tag => face(1.15, -1.15, r * 0.72),
         Control::Target => face(-1.15, 1.15, r * 0.72),
-        Control::Select => (46.0, 22.0, 36.0, 14.0),
-        Control::Start => (cw - 46.0, 22.0, 36.0, 14.0),
-        Control::Gear => (104.0, 22.0, 14.0, 14.0),
+        Control::Select => (46.0, small, 36.0, 14.0),
+        Control::Start => (cw - 46.0, small, 36.0, 14.0),
+        Control::Gear => (104.0, small, 14.0, 14.0),
         Control::Dpad => (12.0 + gap * 1.6, cy, gap * 1.4, gap * 1.4),
         Control::Stick => (cw * 0.225, ch / 2.0, cw * 0.225, ch / 2.0),
     }
@@ -703,8 +706,13 @@ mod tests {
         assert_eq!(pad.held(w, h, dp), [Down, Left, South]);
         assert!(pad.touch(2, TouchPhase::Ended, cross.x, cross.y, w, h, dp));
         assert!(!pad.touch(9, TouchPhase::Moved, 1.0, 1.0, w, h, dp), "not a finger of the pad");
-        // START at the top right
+        // START at the right, the small ones clear of the health bars (the top fifth) and of the others
         let start = item(Control::Start);
+        for c in [Control::Select, Control::Start, Control::Gear] {
+            let s = item(c);
+            assert!(s.y - s.hh > h * 0.2);
+            assert!(l.items.iter().all(|o| o.control == c || (o.x - s.x).abs() > o.hw + s.hw || (o.y - s.y).abs() > o.hh + s.hh));
+        }
         pad.touch(3, TouchPhase::Started, start.x, start.y, w, h, dp);
         assert_eq!(pad.held(w, h, dp), [Down, Left, Start]);
         // the stick instead: the left of the screen
