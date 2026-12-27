@@ -101,6 +101,9 @@ impl Overlay for Under<'_> {
     fn draw_under(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2], scale: f32) {
         self.over.draw_under(device, queue, encoder, target, size, scale);
     }
+    fn has_under(&self) -> bool {
+        self.over.has_under()
+    }
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]) {
         if let Some((_, bind)) = &self.shot.picture {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

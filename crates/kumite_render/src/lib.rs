@@ -30,6 +30,10 @@ pub trait Overlay {
     /// HUD list B, linked behind the 3D characters). It goes into the 3D scene's target: `scale` is that target's size
     /// over the window's (the render scale).
     fn draw_under(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView, _size: [u32; 2], _scale: f32) {}
+    /// [`Self::draw_under`] draws something this frame (else the scene stays one pass).
+    fn has_under(&self) -> bool {
+        true
+    }
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]);
     /// [`Self::draw`] covers the whole frame: nothing under it shows.
     fn covers(&self) -> bool {
@@ -2278,18 +2282,21 @@ impl Renderer {
             let depth = if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
             (label, colour, depth)
         };
-        let begin = |enc: &mut wgpu::CommandEncoder, (label, colour, depth): (&'static str, wgpu::LoadOp<wgpu::Color>, wgpu::LoadOp<f32>)| {
+        // (a phone's GPU loads and stores the whole picture around each pass: as few as can be, and the last one resolves
+        // the samples itself and keeps neither them nor the depth)
+        let begin = |enc: &mut wgpu::CommandEncoder, (label, colour, depth): (&'static str, wgpu::LoadOp<wgpu::Color>, wgpu::LoadOp<f32>), last: bool| {
+            let store = |keep: bool| if keep { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
             enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view_tex,
                     depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: colour, store: wgpu::StoreOp::Store },
+                    resolve_target: resolved.as_ref().filter(|_| last),
+                    ops: wgpu::Operations { load: colour, store: store(!last || resolved.is_none()) },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations { load: depth, store: store(!last) }),
                     stencil_ops: stencil.then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
@@ -2322,8 +2329,86 @@ impl Renderer {
         }
         // (a drum drawn first is no model over the floor: a wall, a drum around the camera)
         let sky_depth = cam.sky_depth && !cam.sky_first;
+        // the stage's added, multiplying and blended strips (a PS2 game's), over the stage it lights, shades or fades
+        // (the grass's blended texels after the floor's strips: the PS2 draws every cell's ground, its overlay and its
+        // painted shadow (ALPHA 0x89) before any cell's grass)
+        let statics_in_order = statics.iter().filter(|m| m.blend != 4).chain(statics.iter().filter(|m| m.blend == 4));
+        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4 | 24) && !m.late && !m.in_order).collect();
+        // (then the late meshes: opaque with the stage's depth, then their own strips)
+        let late = sky.iter().filter(|m| m.late);
+        let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
+        // (then a layered arena's masks and the passes reading them, in their order)
+        let masked = sky.iter().filter(|m| matches!(m.blend, 10 | 11 | 13)).map(|m| (3, *m));
+        // (and the frame's alpha under the masks 1 again: what draws later reads it)
+        let masked = masked.chain(sky.iter().filter(|m| m.blend == 10).map(|m| (9, *m)));
+        let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).chain(masked).collect();
+        // (a layered arena's strips after the fighters: the PS2 draws the fighters first, then the arena over them by
+        // depth, Jungle's stream over the feet in it, GS dump t4fx23)
+        let (ordered_strips, strips): (Vec<(usize, &StaticMesh)>, Vec<(usize, &StaticMesh)>) = strips.into_iter().partition(|(_, m)| m.ordered);
+        let draw_strips = |pass: &mut wgpu::RenderPass<'static>, strips: &[(usize, &StaticMesh)], stats: &mut RenderStats| {
+            for &(base, m) in strips {
+                let opaque = if sky_depth { &pipes.sky_depth_pipeline } else { &pipes.sky_pipeline };
+                let pipeline = match (base, m.blend) {
+                    (usize::MAX, _) => Some(opaque),
+                    // the grass's other texels (a sky mesh's were cut with the drum)
+                    (0, 4) => Some(&pipes.static_fringe_pipeline),
+                    (_, 4) => None,
+                    (9, _) => pipes.stage_blends.get(8),
+                    (3, 1..=3) if m.ordered => pipes.stage_blends.get(8 + usize::from(m.blend)),
+                    (_, 10 | 11) => pipes.stage_blends.get(usize::from(m.blend) - 4),
+                    (_, 13) => pipes.stage_blends.get(12),
+                    (_, 24) => pipes.stage_blends.get(13 + base / 3),
+                    _ => pipes.stage_blends.get(base + usize::from(m.blend) - 1),
+                };
+                let Some(pipeline) = pipeline else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.count, 0, 0..1);
+                stats.draw_calls += 1;
+                stats.triangles += m.count / 3;
+            }
+        };
+        // the fighters' shadow picture: before the stage, or after one that reads the scenery's own
+        let shadow_picture = |enc: &mut wgpu::CommandEncoder, stats: &mut RenderStats| {
+            let view = self.shadow_map.create_view(&Default::default());
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow picture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            // (four fighters at most: the tag brawl's)
+            for (m, pipeline) in models.iter().filter(|m| m.shadow.is_some()).zip(&self.shadow_map_pipelines) {
+                let Some((vbuf, ibuf, count)) = &m.shadow else { continue };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, m.texture.group(smooth), &[]);
+                pass.set_bind_group(2, &m.bones_group, &[]);
+                pass.set_vertex_buffer(0, vbuf.slice(..));
+                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+                stats.draw_calls += 1;
+            }
+        };
+        let shadow_wanted = map_shadow.is_some() && (surfaces.is_none() || !models.is_empty());
+        if shadow_wanted && surfaces.is_none() {
+            shadow_picture(&mut enc, &mut stats);
+        }
+        let has_under = overlay.as_ref().is_some_and(|o| o.has_under());
+        // (the 2D behind the fighters: a layered arena's after its strips)
+        let (under_first, under_after) = (has_under && ordered_strips.is_empty(), has_under && !ordered_strips.is_empty());
+        let split = under_first || shadow_wanted && surfaces.is_some();
+        let mut pass = begin(&mut enc, pass_desc("stage", true), !split && !under_after);
         {
-            let mut pass = begin(&mut enc, pass_desc("stage", true));
             pass.set_bind_group(0, &self.globals_group, &[]);
             // the 2D pictures behind everything, their 4:3 picture's x brought to the window's
             let squeeze = (4.0 / 3.0) / self.aspect();
@@ -2395,56 +2480,11 @@ impl Renderer {
                 stats.triangles += m.count / 3;
             }
         }
-        // the stage's added, multiplying and blended strips (a PS2 game's), over the stage it lights, shades or fades
-        // (the grass's blended texels after the floor's strips: the PS2 draws every cell's ground, its overlay and its
-        // painted shadow (ALPHA 0x89) before any cell's grass)
-        let statics_in_order = statics.iter().filter(|m| m.blend != 4).chain(statics.iter().filter(|m| m.blend == 4));
-        let strips: Vec<(usize, &StaticMesh)> = statics_in_order.map(|m| (0, *m)).chain(sky.iter().map(|m| (3, *m))).filter(|(_, m)| matches!(m.blend, 1..=4 | 24) && !m.late && !m.in_order).collect();
-        // (then the late meshes: opaque with the stage's depth, then their own strips)
-        let late = sky.iter().filter(|m| m.late);
-        let late = late.clone().filter(|m| matches!(m.blend, 0 | 4)).map(|m| (usize::MAX, *m)).chain(late.filter(|m| matches!(m.blend, 1..=3)).map(|m| (3, *m)));
-        // (then a layered arena's masks and the passes reading them, in their order)
-        let masked = sky.iter().filter(|m| matches!(m.blend, 10 | 11 | 13)).map(|m| (3, *m));
-        // (and the frame's alpha under the masks 1 again: what draws later reads it)
-        let masked = masked.chain(sky.iter().filter(|m| m.blend == 10).map(|m| (9, *m)));
-        let strips: Vec<(usize, &StaticMesh)> = strips.into_iter().chain(late).chain(masked).collect();
-        // (a layered arena's strips after the fighters: the PS2 draws the fighters first, then the arena over them by
-        // depth, Jungle's stream over the feet in it, GS dump t4fx23)
-        let (ordered_strips, strips): (Vec<(usize, &StaticMesh)>, Vec<(usize, &StaticMesh)>) = strips.into_iter().partition(|(_, m)| m.ordered);
-        let draw_strips = |pass: &mut wgpu::RenderPass<'static>, strips: &[(usize, &StaticMesh)], stats: &mut RenderStats| {
-            for &(base, m) in strips {
-                let opaque = if sky_depth { &pipes.sky_depth_pipeline } else { &pipes.sky_pipeline };
-                let pipeline = match (base, m.blend) {
-                    (usize::MAX, _) => Some(opaque),
-                    // the grass's other texels (a sky mesh's were cut with the drum)
-                    (0, 4) => Some(&pipes.static_fringe_pipeline),
-                    (_, 4) => None,
-                    (9, _) => pipes.stage_blends.get(8),
-                    (3, 1..=3) if m.ordered => pipes.stage_blends.get(8 + usize::from(m.blend)),
-                    (_, 10 | 11) => pipes.stage_blends.get(usize::from(m.blend) - 4),
-                    (_, 13) => pipes.stage_blends.get(12),
-                    (_, 24) => pipes.stage_blends.get(13 + base / 3),
-                    _ => pipes.stage_blends.get(base + usize::from(m.blend) - 1),
-                };
-                let Some(pipeline) = pipeline else { continue };
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, m.texture.group(smooth), &[]);
-                pass.set_vertex_buffer(0, m.vbuf.slice(..));
-                pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..m.count, 0, 0..1);
-                stats.draw_calls += 1;
-                stats.triangles += m.count / 3;
-            }
-        };
         if !strips.is_empty() {
-            let mut pass = begin(&mut enc, ("stage strips", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
-            pass.set_bind_group(0, &self.globals_group, &[]);
             draw_strips(&mut pass, &strips, &mut stats);
         }
         if let Some(reflection) = self.reflection.as_ref().filter(|_| cam.reflection.is_some()) {
-            let mut pass = begin(&mut enc, ("reflection surfaces", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
             pass.set_pipeline(&pipes.reflection);
-            pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &reflection.group, &[]);
             for m in statics.iter().filter(|m| m.blend == 16) {
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -2486,8 +2526,6 @@ impl Renderer {
         };
         let (early, front): (Vec<&SkinnedModel>, Vec<&SkinnedModel>) = models.iter().partition(|m| m.early.load(std::sync::atomic::Ordering::Relaxed));
         if !early.is_empty() {
-            let mut pass = begin(&mut enc, ("early models", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
-            pass.set_bind_group(0, &self.globals_group, &[]);
             draw_skinned(&mut pass, &early, &mut stats);
         }
         // the 2D drawn behind the fighters, then the fighters over it
@@ -2499,47 +2537,24 @@ impl Renderer {
                 None => o.draw_under(&self.device, &self.queue, enc, &overlay_view()?, [self.config.width, self.config.height], 1.0),
             }
             if let Some((_, _, group)) = &msaa {
-                let mut pass = begin(enc, ("reload", wgpu::LoadOp::Load, wgpu::LoadOp::Load));
+                let mut pass = begin(enc, ("reload", wgpu::LoadOp::Load, wgpu::LoadOp::Load), false);
                 pass.set_pipeline(&pipes.reload);
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }
             Ok(())
         };
-        // (a layered arena's: after its strips, below)
-        if ordered_strips.is_empty() {
-            under(&mut enc)?;
-        }
-        if map_shadow.is_some() && (surfaces.is_none() || !models.is_empty()) {
-            let view = self.shadow_map.create_view(&Default::default());
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow picture"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, &self.globals_group, &[]);
-            // (four fighters at most: the tag brawl's)
-            for (m, pipeline) in models.iter().filter(|m| m.shadow.is_some()).zip(&self.shadow_map_pipelines) {
-                let Some((vbuf, ibuf, count)) = &m.shadow else { continue };
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, m.texture.group(smooth), &[]);
-                pass.set_bind_group(2, &m.bones_group, &[]);
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..1);
-                stats.draw_calls += 1;
+        if split {
+            drop(pass);
+            if under_first {
+                under(&mut enc)?;
             }
+            if shadow_wanted && surfaces.is_some() {
+                shadow_picture(&mut enc, &mut stats);
+            }
+            pass = begin(&mut enc, pass_desc("characters", false), !under_after);
         }
         {
-            let mut pass = begin(&mut enc, pass_desc("characters", false));
             pass.set_bind_group(0, &self.globals_group, &[]);
             // the shadows first, on the floor under the fighters (a PS2 game's after them, below)
             if map_shadow.is_none() && cam.shadow.is_some_and(|s| s.toward.y > 0.01) {
@@ -2596,10 +2611,10 @@ impl Renderer {
             }
             // a layered arena's strips (trees, fences, lights) would cover the 2D behind the fighters: it goes over them
             // shortcut: the fighters no longer cover that 2D on these arenas; upgrade: a depth-tested 2D (a game's HUD)
-            if !ordered_strips.is_empty() {
+            if under_after {
                 drop(pass);
                 under(&mut enc)?;
-                pass = begin(&mut enc, pass_desc("characters", false));
+                pass = begin(&mut enc, pass_desc("characters", false), true);
                 pass.set_bind_group(0, &self.globals_group, &[]);
             }
             // A two-light game's stage's listed batches (0x250008's 0x2AA4F0) after the fighters and the shadows, in the
@@ -2722,7 +2737,7 @@ impl Renderer {
                 stats.lines = lines.len() as u32 / 2;
             }
         }
-        resolve(&mut enc);
+        drop(pass);
         // the glow: the added lights drawn again into its picture at half size (behind the stage and the fighters,
         // drawn first), blurred, added to the scene
         if let (true, Some(gp), Some(gl)) = (glows, self.glow_pipes.as_ref(), self.glow.as_ref()) {
