@@ -314,14 +314,22 @@ pub fn mix(events: &[(u64, Event)], steps: u64, music_volume: f32) -> Vec<f32> {
         cache.get(p).cloned()
     };
     // the music: each track from its start to the next change
-    let changes: Vec<(usize, &Option<kumite_assets::sound::Track>)> = events.iter().filter_map(|(s, e)| if let Event::Music(m) = e { Some((sample_of(*s), m)) } else { None }).collect();
+    let changes: Vec<_> = events
+        .iter()
+        .filter_map(|(s, e)| match e {
+            Event::Music(m) => Some((sample_of(*s), m.as_ref(), None)),
+            Event::Song(t, song) => Some((sample_of(*s), Some(t), Some(song))),
+            _ => None,
+        })
+        .collect();
     let ducks: Vec<(usize, f32)> = events.iter().filter_map(|(s, e)| if let Event::Duck(d) = e { Some((sample_of(*s), *d)) } else { None }).collect();
-    for (k, (start, track)) in changes.iter().enumerate() {
+    for (k, (start, track, song)) in changes.iter().enumerate() {
         let Some(t) = track else { continue };
-        let Some(m) = clip(&t.file) else { continue };
+        let read = if song.is_none() { clip(&t.file) } else { None };
+        let Some(m) = song.map(|s| &s[..]).or(read.as_deref()) else { continue };
         // (stereo samples: the start and the loop point at a frame)
         let at = |s: f64| ((s.max(0.0) * RATE as f64) as usize * 2).min(m.len());
-        let (first, back) = (at(t.start), at(t.loop_at));
+        let (first, back) = (if song.is_some() { 0 } else { at(t.start) }, at(t.loop_at));
         let end = changes.get(k + 1).map_or(len, |c| c.0).min(len);
         for (n, i) in (*start..end).enumerate() {
             let j = first + n;
@@ -403,6 +411,20 @@ mod tests {
         assert_eq!(hardware(false, || Ok(1)), Some(1));
         assert_eq!(hardware(true, || -> Result<i32> { panic!("not tried when the software one is asked for") }), None);
         assert_eq!(hardware(false, || -> Result<i32> { anyhow::bail!("no hardware encoder") }), None);
+    }
+
+    #[test]
+    fn a_song_the_game_decodes_itself_loops_till_the_next_music() {
+        let mut a = kumite_audio::Audio::capture();
+        let track = kumite_assets::sound::Track::plain(std::path::Path::new(""), true);
+        a.music_pcm(&track, 24_000, [0.25, -0.25].repeat(600));
+        a.capture.as_mut().unwrap().step = 6;
+        a.music(None);
+        let out = mix(&a.capture.unwrap().events, 12, 1.);
+        // (25 ms of song, looped over six steps of 800 frames, then nothing)
+        let end = 6 * 800 * 2;
+        assert!(out[..end].as_chunks::<2>().0.iter().all(|[l, r]| *l > 0.1 && *r < -0.1));
+        assert!(out[end..].iter().all(|s| *s == 0.));
     }
 
     #[test]

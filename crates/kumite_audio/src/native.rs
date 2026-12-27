@@ -37,6 +37,8 @@ pub(crate) fn open(path: &Path) -> anyhow::Result<Decoded> {
 pub enum Event {
     /// The music: a track, or none.
     Music(Option<Track>),
+    /// The music as a game decoded it itself, interleaved stereo at 48 kHz (its track's start and file unused).
+    Song(Track, std::sync::Arc<[f32]>),
     /// A one-shot sound at this volume (the effects' volume included) and speed; a PS1 game's on its voice (cut at the
     /// voice's next sound or key off) and a looping one's loop point ([`Sound`]).
     Sfx(PathBuf, f32, f32, Option<u8>, Option<f64>),
@@ -182,6 +184,12 @@ impl Audio {
     /// controls as file-backed tracks. The caller trims any trailing padding.
     pub fn music_pcm(&mut self, track: &Track, rate: u32, stereo: Vec<f32>) {
         self.music(None);
+        if let Some(c) = &mut self.capture {
+            // Keep the sample data out of the debug event log.
+            c.events.push((c.step, Event::Song(track.clone(), crate::resample(&stereo, 2, rate as usize, 48_000).into())));
+            self.current = Some(track.clone());
+            return;
+        }
         let (Some(sink), Some(ch), Some(hz)) = (&self.sink, rodio::ChannelCount::new(2), rodio::SampleRate::new(rate)) else { return };
         if stereo.is_empty() || !stereo.len().is_multiple_of(2) {
             return;

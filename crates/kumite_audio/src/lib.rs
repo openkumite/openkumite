@@ -40,7 +40,12 @@ pub fn decode_stereo(path: &Path, rate_out: usize) -> anyhow::Result<Vec<f32>> {
     use rodio::Source;
     let d = native::open(path)?;
     let (rate, ch) = (d.sample_rate().get() as usize, d.channels().get() as usize);
-    let samples: Vec<f32> = d.collect();
+    Ok(resample(&d.collect::<Vec<f32>>(), ch, rate, rate_out))
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+/// `samples` of `ch` channels at `rate` as interleaved stereo at `rate_out`.
+pub(crate) fn resample(samples: &[f32], ch: usize, rate: usize, rate_out: usize) -> Vec<f32> {
     let frames = samples.len() / ch.max(1);
     let at = |i: usize, c: usize| samples.get(i * ch + c.min(ch - 1)).copied().unwrap_or(0.0);
     let out_frames = frames * rate_out / rate.max(1);
@@ -53,7 +58,7 @@ pub fn decode_stereo(path: &Path, rate_out: usize) -> anyhow::Result<Vec<f32>> {
             out.push(at(i, c) * (1.0 - t) + at(i + 1, c) * t);
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
