@@ -1,6 +1,6 @@
 #!/bin/sh
-# The checks: `sh check.sh [commit|push|all|games|fmt|lint|test|deny|fuzz] [fuzz seconds]`.
-#   commit (the pre-commit hook): no games in the engine; rustfmt; clippy (native, wasm, the fuzz crate) with warnings as errors; the tests;
+# The checks: `sh check.sh [commit|push|all|version|games|fmt|lint|test|deny|fuzz] [fuzz seconds]`.
+#   commit (the pre-commit hook): the Android app's version; no games in the engine; rustfmt; clippy (native, wasm, the fuzz crate) with warnings as errors; the tests;
 #   push (the pre-push hook):     those, and cargo deny (advisories, licences, sources, bans: deny.toml);
 #   all:                          those, and every fuzz target for a while (60 s each by default).
 # Tests that need a game's pak read its path from a variable (OK_PAK, OK_ONLINE_PAK) and are skipped without it.
@@ -8,6 +8,15 @@ set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
 step() { printf '\n== %s\n' "$*"; }
+# The Android app has a version of its own (its versionCode goes up with it).
+version() {
+    step "the Android app's version"
+    v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+    grep -q "android:versionName=\"$v\"" packaging/android/AndroidManifest.xml || {
+        echo "Cargo.toml is $v: raise versionCode and versionName in packaging/android/AndroidManifest.xml"
+        exit 1
+    }
+}
 # The engine plays any pak and knows no game: the builders it loads name them.
 games() {
     step "no games in the engine"
@@ -50,15 +59,16 @@ fuzz() {
     sh fuzz/run.sh "${1:-60}"
 }
 case "${1:-push}" in
-    commit) games; fmt; lint; tests ;;
-    push) games; fmt; lint; tests; deny ;;
-    all) games; fmt; lint; tests; deny; fuzz "$2" ;;
+    commit) version; games; fmt; lint; tests ;;
+    push) version; games; fmt; lint; tests; deny ;;
+    all) version; games; fmt; lint; tests; deny; fuzz "$2" ;;
+    version) version ;;
     games) games ;;
     fmt) fmt ;;
     lint) lint ;;
     test) tests ;;
     deny) deny ;;
     fuzz) fuzz "$2" ;;
-    *) echo "usage: sh check.sh [commit|push|all|games|fmt|lint|test|deny|fuzz] [fuzz seconds]"; exit 2 ;;
+    *) echo "usage: sh check.sh [commit|push|all|version|games|fmt|lint|test|deny|fuzz] [fuzz seconds]"; exit 2 ;;
 esac
 printf '\nchecks passed\n'
