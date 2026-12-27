@@ -177,14 +177,10 @@ impl Ps2Pipes {
                 }),
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::depth_format(device),
+                    format: depth_format(device),
                     depth_write_enabled: Some(matches!(b, Blend::Opaque | Blend::Mask | Blend::Over)),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: if once && crate::depth_format(device).has_stencil_aspect() {
-                        wgpu::StencilState { front: first, back: first, read_mask: 0xff, write_mask: 0xff }
-                    } else {
-                        Default::default()
-                    },
+                    stencil: if once { wgpu::StencilState { front: first, back: first, read_mask: 0xff, write_mask: 0xff } } else { Default::default() },
                     bias: Default::default(),
                 }),
                 multisample: Default::default(),
@@ -219,7 +215,7 @@ impl Ps2Pipes {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::depth_format(device),
+                format: depth_format(device),
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: Default::default(),
@@ -275,7 +271,7 @@ impl Ps2Pipes {
                     }),
                     primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                     depth_stencil: Some(wgpu::DepthStencilState {
-                        format: crate::depth_format(device),
+                        format: depth_format(device),
                         depth_write_enabled: Some(false),
                         depth_compare: Some(wgpu::CompareFunction::LessEqual),
                         stencil: Default::default(),
@@ -318,6 +314,16 @@ impl Ps2Pipes {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         })
+    }
+}
+
+/// The PS2 pictures' depth buffer: always with stencil bits (`ConsolePass::ps2_once`). Not every phone has them beside
+/// 32-bit depth; beside 24 bits, the GS's own depth, every device does.
+pub(super) fn depth_format(device: &wgpu::Device) -> wgpu::TextureFormat {
+    if device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
+        wgpu::TextureFormat::Depth32FloatStencil8
+    } else {
+        wgpu::TextureFormat::Depth24PlusStencil8
     }
 }
 
@@ -439,7 +445,6 @@ impl ConsolePass {
 
     /// The next frame's items (their numbers in its list) whose `Blend::Alpha` draws leave a pixel alone where one of
     /// them was drawn already: shadows whose parts lie over each other darken once (the GS's destination alpha test).
-    /// Without stencil bits they are drawn as the others.
     pub fn ps2_once(&mut self, items: &[u32]) {
         self.ps2().once = items.to_vec();
     }
@@ -514,7 +519,7 @@ impl ConsolePass {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: crate::depth_format(&self.engine.device).has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -602,7 +607,7 @@ impl ConsolePass {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: crate::depth_format(device),
+                format: depth_format(device),
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 texture_binding_view_dimension: None,
                 view_formats: &[],
@@ -685,7 +690,6 @@ mod tests {
             eprintln!("headless GPU unavailable");
             return;
         };
-        let stencil = crate::depth_format(&r.device).has_stencil_aspect();
         let pass = &mut ConsolePass::beside(&r);
         // a square over the whole picture, half black
         let corner = |[x, y]: [f32; 2]| Vertex { pos: [x, y, 0.5], normal: [0.; 3], uv: [0.; 2], color: [0., 0., 0., 0.5], joints: [0; 4], weights: [1., 0., 0., 0.] };
@@ -711,9 +715,9 @@ mod tests {
         };
         let near = |a: u8, b: f32| assert!((f32::from(a) - b * 255.).abs() <= 2., "{a} {b}");
         near(shown(&[]), 0.1);
-        near(shown(&[0, 1, 2]), if stencil { 0.4 } else { 0.1 });
+        near(shown(&[0, 1, 2]), 0.4);
         // (the third is no shadow; and it was for that frame only)
-        near(shown(&[0, 1]), if stencil { 0.2 } else { 0.1 });
+        near(shown(&[0, 1]), 0.2);
         near(shown(&[]), 0.1);
     }
 }
