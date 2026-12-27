@@ -780,6 +780,13 @@ mod tests {
         // (the third is no shadow; and it was for that frame only)
         near(shown(&[0, 1]), 0.2);
         near(shown(&[]), 0.1);
+        // the instance's alpha in place of the vertices'
+        let mut game = [[0.; 4]; 8];
+        game[7][3] = 0.25;
+        pass.set_ps2_instance(&mut inst, Mat4::IDENTITY, Mat4::IDENTITY, &[Mat4::IDENTITY], Ps2Light { ambient: 1., bright: 1., game, ..Default::default() });
+        pass.ps2_capture = true;
+        assert!(pass.frame_ps2_quads(&[(&model, &inst)], &[], &[], None, &[], [0.8; 3]));
+        near(pass.ps2_shot.take().unwrap().2[(8 * 16 + 8) * 4], 0.6);
     }
 
     #[test]
