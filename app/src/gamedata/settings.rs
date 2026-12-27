@@ -73,12 +73,18 @@ fn button(b: PadButton) -> &'static str {
 pub fn display(window: &winit::window::Window, renderer: &kumite_render::Renderer) -> Display {
     let mut display = Display::query(window.current_monitor().or_else(|| window.primary_monitor()), renderer.max_texture());
     display.gpu = kumite_settings::graphics::Gpu::of(renderer.device_type());
+    if cfg!(target_os = "android") {
+        display = display.on_phone(renderer.size());
+    }
     display
 }
 
 impl Shared {
     pub fn load(display: Display, alone: bool) -> Self {
-        let r = crate::save::Records::load();
+        let mut r = crate::save::Records::load();
+        if display.phone {
+            r.graphics = display.fit(r.graphics);
+        }
         Self { controls: r.controls, graphics: r.graphics, volume: r.volume.0, display, waiting: None, alone }
     }
 

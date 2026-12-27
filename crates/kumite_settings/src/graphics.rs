@@ -95,6 +95,9 @@ pub struct Display {
     pub gpu: Gpu,
     /// The engine runs in a browser.
     pub browser: bool,
+    /// A phone: the game always fills its screen, and the resolution is the 3D scene's ([`Display::on_phone`]).
+    #[serde(default)]
+    pub phone: bool,
 }
 
 /// A set of settings to start from: chosen for the screen and the GPU, or the defaults.
@@ -166,17 +169,43 @@ impl Default for Display {
     }
 }
 
+/// The lines of the 3D scene a phone offers under its screen's own.
+const PHONE_LINES: [u32; 5] = [360, 540, 720, 900, 1080];
+
 impl Display {
+    /// On a phone, whose picture fills `size` whatever the settings say: its modes are the 3D scene's resolutions, as
+    /// wide as the screen. The menus, a fight's bars and the text stay as sharp as the screen.
+    pub fn on_phone(self, size: [u32; 2]) -> Self {
+        let screen = [size[0].max(size[1]).max(1), size[0].min(size[1]).max(1)];
+        let wide = |lines: u32| [((screen[0] as f64 * lines as f64 / screen[1] as f64) / 2.0).round() as u32 * 2, lines];
+        let modes = PHONE_LINES.into_iter().filter(|l| *l < screen[1]).map(wide).chain([screen]).collect();
+        Self { screen: Some(screen), room: Some(screen), scale_factor: 1.0, modes, phone: true, ..self }
+    }
+
+    /// The 3D scene's size over the frame's for these settings.
+    fn scene_scale(&self, g: &Graphics) -> f32 {
+        match self.screen {
+            Some([_, h]) if self.phone && g.display == DisplayMode::Fullscreen => g.scale * g.resolution[1] as f32 / h as f32,
+            _ => g.scale,
+        }
+    }
+
+    /// What the renderer is to do for these settings on this display.
+    #[cfg(feature = "engine")]
+    pub fn render(&self, g: &Graphics) -> kumite_render::RenderSettings {
+        kumite_render::RenderSettings { scale: self.scene_scale(g), ..g.render() }
+    }
+
     /// Before the display is known: everything allowed.
     pub fn unknown() -> Self {
-        Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture: u32::MAX, gpu: Gpu::Unknown, browser: BROWSER }
+        Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture: u32::MAX, gpu: Gpu::Unknown, browser: BROWSER, phone: false }
     }
 
     /// The display a window is on (or would open on) and the GPU's texture limit (u32::MAX before the GPU is known).
     #[cfg(all(feature = "engine", not(target_arch = "wasm32")))]
     pub fn query(monitor: Option<winit::monitor::MonitorHandle>, max_texture: u32) -> Self {
         let Some(m) = monitor else {
-            return Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER };
+            return Self { screen: None, room: None, scale_factor: 1.0, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER, phone: false };
         };
         let sf = m.scale_factor().max(0.1);
         let size = m.size();
@@ -192,6 +221,7 @@ impl Display {
             max_texture,
             gpu: Gpu::Unknown,
             browser: false,
+            phone: false,
         }
     }
 
@@ -203,7 +233,7 @@ impl Display {
         let num = |v: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
         let room = w.as_ref().map(|w| [num(w.inner_width()) as u32, num(w.inner_height()) as u32]).filter(|r| r[0] > 0 && r[1] > 0);
         let screen = w.as_ref().and_then(|w| w.screen().ok()).and_then(|s| Some([(s.width().ok()? as f64 * sf) as u32, (s.height().ok()? as f64 * sf) as u32]));
-        Self { screen, room, scale_factor: sf, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER }
+        Self { screen, room, scale_factor: sf, modes: Vec::new(), max_texture, gpu: Gpu::Unknown, browser: BROWSER, phone: false }
     }
 
     /// The settings recommended for this screen and GPU: full screen at the screen's own resolution (its video
@@ -212,6 +242,11 @@ impl Display {
     /// GPU ([`Gpu::enhanced`]).
     pub fn recommended(&self) -> Graphics {
         let mut g = Graphics::default();
+        if self.phone {
+            // (its GPU has little fill rate: 720 lines, without the look's extras)
+            let lines = self.modes.iter().rev().copied().find(|m| m[1] <= 720).or_else(|| self.modes.first().copied());
+            return self.fit(Graphics { display: DisplayMode::Fullscreen, resolution: lines.unwrap_or(g.resolution), ..g });
+        }
         if self.browser {
             g.display = DisplayMode::Window;
             if let Some(&largest) = self.resolutions(DisplayMode::Window).iter().max_by_key(|r| r[0] as u64 * r[1] as u64) {
@@ -253,7 +288,9 @@ impl Display {
 
     /// The display modes offered: in a browser a window in the page or full screen (the browser's: borderless).
     pub fn display_modes(&self) -> &'static [DisplayMode] {
-        if self.browser || self.modes.is_empty() {
+        if self.phone {
+            &[DisplayMode::Fullscreen]
+        } else if self.browser || self.modes.is_empty() {
             &[DisplayMode::Window, DisplayMode::Borderless]
         } else {
             &DisplayMode::ALL
@@ -297,6 +334,10 @@ impl Display {
     /// Settings this display can show: a display mode it offers, a resolution from its list (the nearest at most
     /// as large, else the smallest), the render scale within the GPU's texture limit.
     pub fn fit(&self, mut g: Graphics) -> Graphics {
+        // (a window's size says nothing on a phone: its screen's own)
+        if let Some(screen) = self.screen.filter(|_| self.phone && g.display != DisplayMode::Fullscreen) {
+            (g.display, g.resolution) = (DisplayMode::Fullscreen, screen);
+        }
         let modes = self.display_modes();
         if !modes.contains(&g.display) {
             g.display = if g.display == DisplayMode::Fullscreen { DisplayMode::Borderless } else { DisplayMode::Window };
@@ -507,6 +548,9 @@ impl Setting {
         match self {
             Self::Display => {
                 let modes = display.display_modes();
+                if modes.len() < 2 {
+                    return false;
+                }
                 let i = modes.iter().position(|d| *d == g.display).unwrap_or(0);
                 g.display = modes[step(i, modes.len())];
                 // a resolution and a render scale the new mode can show
@@ -708,7 +752,24 @@ mod tests {
             modes: vec![[1024, 640], [1440, 900], [1680, 1050], [2880, 1800]],
             max_texture,
             gpu: Gpu::Integrated,
+            phone: false,
         }
+    }
+
+    #[test]
+    fn a_phones_resolution_is_its_scenes() {
+        let d = Display::unknown().on_phone([1080, 2400]);
+        assert_eq!(d.resolutions(DisplayMode::Fullscreen), vec![[800, 360], [1200, 540], [1600, 720], [2000, 900], [2400, 1080]]);
+        // a save from before, a window of no meaning: the whole screen's, as it was drawn
+        let mut g = d.fit(Graphics::default());
+        assert_eq!((g.display, g.resolution, d.scene_scale(&g)), (DisplayMode::Fullscreen, [2400, 1080], 1.0));
+        assert!(!Setting::Display.change(&mut g, &d, true));
+        assert!(Setting::Resolution.change(&mut g, &d, false) && Setting::Resolution.change(&mut g, &d, false));
+        assert_eq!(Setting::Resolution.value(&g, &d).as_deref(), Some("1600X720"));
+        assert!((d.scene_scale(&g) - 720.0 / 1080.0).abs() < 1e-6);
+        assert_eq!(d.recommended().resolution, [1600, 720]);
+        // a screen smaller than all of them has its own
+        assert_eq!(Display::unknown().on_phone([480, 320]).recommended().resolution, [480, 320]);
     }
 
     #[test]
