@@ -44,6 +44,9 @@ pub(super) struct Loads {
     depths: Vec<f32>,
     /// Those of the picture the game makes now.
     next_depths: Vec<f32>,
+    /// Its items drawn once a pixel, and the next one's.
+    once: Vec<u32>,
+    next_once: Vec<u32>,
     shows: bool,
 }
 const PALETTE: usize = 0;
@@ -284,10 +287,14 @@ impl Loads {
                     return None;
                 }
                 self.depths = std::mem::take(&mut self.next_depths);
+                self.once = std::mem::take(&mut self.next_once);
                 (self.frame, self.shows) = (Some(Shown::Ps2(f)), true);
             }
             Op::Ps2Depths(depths) => {
                 self.next_depths = list(depths).filter(|d: &Vec<f32>| d.len() <= MAX_KEPT * 4 && d.iter().all(|z| (0.0..=1.0).contains(z)))?;
+            }
+            Op::Ps2Once(items) => {
+                self.next_once = Some(items).filter(|i| i.len() <= MAX_KEPT * 4)?;
             }
             Op::GsTexture { id, picture } => {
                 let i = image(&picture)?;
@@ -370,9 +377,13 @@ impl Console {
                 pass.frame_capture(&items, &f.quads, &f.overlay, f.clear, false);
             }
             Shown::Ps2(f) => {
-                let items: Vec<_> = f.items.iter().filter_map(|(m, i)| Some((s.ps2_models.get(m)?, s.ps2_instances.get(i)?))).collect();
+                let known = f.items.iter().enumerate().filter_map(|(at, (m, i))| Some((at as u32, (s.ps2_models.get(m)?, s.ps2_instances.get(i)?))));
+                let (at, items): (Vec<u32>, Vec<_>) = known.unzip();
+                // (their numbers among the items there are)
+                let once: Vec<u32> = (0..).zip(&at).filter(|(_, at)| loads.once.contains(at)).map(|(k, _)| k).collect();
                 let textures = f.textures.iter().map(|t| s.ps2_textures.get(t)).collect::<Option<Vec<_>>>()?;
                 pass.ps2_depths(&loads.depths);
+                pass.ps2_once(&once);
                 pass.frame_ps2_quads(&items, &f.quads, &textures, f.clip, &f.rects, f.clear);
             }
             Shown::Gs { vertices, indices, draws, clear } => {
@@ -419,8 +430,13 @@ mod tests {
         assert_eq!(take(Op::Ps2Depths(bytemuck::cast_slice(&[0f32, 0.5, 1.]))), Some(vec![]), "not before its picture");
         assert_eq!(take(frame()), Some(vec![0., 0.5, 1.]));
         assert_eq!(take(frame()), Some(vec![]));
+        assert_eq!(take(Op::Ps2Once(vec![2])), Some(vec![]));
         for wrong in [-0.1, 1.1, f32::NAN] {
             assert_eq!(take(Op::Ps2Depths(bytemuck::cast_slice(&[wrong]))), None);
         }
+        assert!(take(frame()).is_some());
+        assert_eq!(loads.once, [2]);
+        assert!(loads.take(&postcard::to_allocvec(&frame()).unwrap()).is_some());
+        assert!(loads.once.is_empty());
     }
 }
