@@ -36,14 +36,14 @@ pub struct VideoInfo {
 }
 
 impl VideoInfo {
-    /// `page_full`: the browser itself is in full screen.
-    pub fn of(r: &kumite_render::Renderer, g: &crate::graphics::Graphics, window: Option<&winit::window::Window>, page_full: bool) -> Self {
+    /// `scale`: the 3D scene's size over the frame's. `page_full`: the browser itself is in full screen.
+    pub fn of(r: &kumite_render::Renderer, g: &crate::graphics::Graphics, scale: f32, window: Option<&winit::window::Window>, page_full: bool) -> Self {
         let frame = r.size();
         let adapter = r.adapter_name().to_string();
         Self {
             frame,
-            scene: frame.map(|side| ((side as f32 * g.scale).round() as u32).min(r.max_texture())),
-            scale: g.scale,
+            scene: frame.map(|side| ((side as f32 * scale).round() as u32).min(r.max_texture())),
+            scale,
             display: if page_full { "BROWSER FULLSCREEN" } else { g.display.label(cfg!(target_arch = "wasm32")) },
             refresh: window.and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0),
             vsync: if cfg!(target_arch = "wasm32") {
@@ -140,7 +140,7 @@ impl Stats {
                 ui.label(mono(format!("game  {:.0} steps/s", self.steps_per_second)));
                 ui.label(mono(format!("gpu   {} calls  {} tris  {} lines", self.drawn.draw_calls, self.drawn.triangles, self.drawn.lines)));
                 ui.label(mono(format!("frame {}x{}  {}{}", v.frame[0], v.frame[1], v.display, v.refresh.map_or(String::new(), |hz| format!(" @{hz:.0} Hz")))));
-                ui.label(mono(format!("3d    {}x{}  scale {}x", v.scene[0], v.scene[1], v.scale)));
+                ui.label(mono(format!("3d    {}x{}  scale {}x", v.scene[0], v.scene[1], (v.scale * 100.0).round() / 100.0)));
                 ui.label(mono(format!("vsync {}  textures {}", v.vsync, v.textures)));
                 ui.label(mono(format!("gpu   {}", v.adapter)));
                 ui.label(mono(format!("      {}  max texture {}", v.gpu, v.max_texture)));

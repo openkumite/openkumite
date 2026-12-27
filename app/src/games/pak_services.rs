@@ -62,7 +62,10 @@ impl Services {
     }
 
     fn settings(&mut self) -> Option<Vec<u8>> {
-        let r = Records::load();
+        let mut r = Records::load();
+        if self.display.phone {
+            r.graphics = self.display.fit(r.graphics);
+        }
         if self.graphics.is_none() {
             self.graphics = Some(r.graphics.clone());
             self.changed = Some((r.controls.clone(), r.graphics.clone()));

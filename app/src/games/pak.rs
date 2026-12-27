@@ -619,9 +619,13 @@ fn area([x, y, w, h]: [f32; 4]) -> Rect {
 }
 
 /// A 3D picture as the command line wants it, else as the game was made for, else as this graphics card can draw it.
-fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32), player: Option<&Graphics>) -> Result<()> {
+fn settings(r: &mut Renderer, args: &[String], (smooth, samples): (bool, u32), player: Option<&Graphics>, display: &Display) -> Result<()> {
     let opt = |key: &str| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
-    let mut graphics = player.cloned().unwrap_or_else(|| crate::save::Records::load().graphics).with_args(opt, |k| args.iter().any(|a| a == k))?.render();
+    let mut graphics = player.cloned().unwrap_or_else(|| crate::save::Records::load().graphics).with_args(opt, |k| args.iter().any(|a| a == k))?;
+    if display.phone {
+        graphics = display.fit(graphics);
+    }
+    let mut graphics = display.render(&graphics);
     if player.is_none() && opt("--aa").is_none() && opt("--look").is_none() {
         let [w, h] = r.size();
         let gpu = crate::graphics::Gpu::of(r.device_type());
@@ -806,7 +810,7 @@ fn picture(r: &mut Renderer, layer: &mut EguiLayer, window: Option<&winit::windo
     vm.host(|e| {
         // (before its textures are made)
         if (e.loads.used || e.gpu.used()) && !std::mem::replace(&mut shown.deep, true) {
-            settings(r, &e.args, e.gpu.look, e.services.graphics.as_ref())?;
+            settings(r, &e.args, e.gpu.look, e.services.graphics.as_ref(), &e.services.display)?;
         }
         if let Some(step) = e.gpu.motion {
             r.set_motion(step.0, if step.1 { 1. } else { shown.ahead });
@@ -927,8 +931,14 @@ impl Play {
         };
         self.game.compiling = None;
         let (file, args) = (self.game.file.take()?, self.game.args.clone());
+        // (a game asks for it once, as it starts)
+        if let (Some(w), Some(r)) = (&self.window, &self.renderer) {
+            self.game.display = crate::gamedata::settings::display(w, r);
+        }
+        let display = self.game.display.clone();
         Some(code.and_then(|code| {
             let mut vm = Vm::of(&code, Engine::new(file, args)?)?;
+            vm.host(|e| e.services.display = display);
             vm.start()?;
             Ok(vm)
         }))
@@ -1057,12 +1067,12 @@ impl Play {
                 if !self.game.full_screen_waits && w.fullscreen().is_some() {
                     w.set_fullscreen(None);
                 }
-            } else {
+            } else if !self.game.display.phone {
                 g.apply(w);
             }
         }
         if let Some(r) = self.renderer.as_mut().filter(|_| self.game.graphics.is_some()) {
-            r.set_settings(g.render());
+            r.set_settings(self.game.display.render(&g));
         }
         self.game.graphics = Some(g);
     }
@@ -1336,7 +1346,13 @@ impl Runtime for Play {
         }
         self.game.shown.ahead = self.elapsed.as_secs_f32() / TICK.as_secs_f32();
         let shown = &mut self.game.shown;
-        shown.info = self.game.graphics.as_ref().filter(|g| g.stats).zip(self.renderer.as_ref()).map(|(g, r)| crate::debug::VideoInfo::of(r, g, self.window.as_deref(), false));
+        shown.info = self
+            .game
+            .graphics
+            .as_ref()
+            .filter(|g| g.stats)
+            .zip(self.renderer.as_ref())
+            .map(|(g, r)| crate::debug::VideoInfo::of(r, g, self.game.display.render(g).scale, self.window.as_deref(), false));
         match &shown.info {
             Some(_) => shown.debug.get_or_insert_default().frame_tick(),
             None => shown.debug = None,
