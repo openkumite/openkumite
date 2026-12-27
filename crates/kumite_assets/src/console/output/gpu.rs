@@ -121,7 +121,8 @@ pub struct Ps2Light {
     pub bright: f32,
     /// the game's own vertex lighting (the game gives its lights), done per vertex from the normals
     /// turned by their joint: rows 0..2 the directions towards the lights, 3..5 their colours, 6 the ambient, 7 (x:
-    /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off
+    /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off. Row 7's w is not the
+    /// light's: above 0 it is every vertex's alpha (a blend by the GS's FIX, which a fade changes each frame)
     pub game: [[f32; 4]; 8],
 }
 

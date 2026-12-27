@@ -14,7 +14,7 @@ struct Inst {
     // surface)
     params: vec4<f32>,
     // the game's vertex lighting (`render/ps2.rs` Ps2Light::game): 0..2 towards the lights, 3..5 their colours,
-    // 6 the ambient, 7 x: on, y: the scale, z: the clamp
+    // 6 the ambient, 7 x: on, y: the scale, z: the clamp; w: the vertices' alpha when above 0
     game: array<vec4<f32>, 8>,
     // (the matrices column by column, 4 a joint: shader.wgsl's `bones` tells why)
     joints: array<vec4<f32>, 768>,
@@ -51,6 +51,9 @@ fn vs(v: VIn) -> VOut {
     out.clip = inst.view_proj * (m * vec4<f32>(v.pos, 1.0));
     out.uv = v.uv;
     out.col = v.col;
+    if (inst.game[7].w > 0.0) {
+        out.col.a = inst.game[7].w;
+    }
     out.n = (m * vec4<f32>(v.nrm, 0.0)).xyz;
     if (inst.game[7].x > 0.5 && dot(v.nrm, v.nrm) > 1e-12) {
         // the VU1 code's: the normal turned by the joint (not renormalised), min(colour x lights, 255) (z: 255 in
