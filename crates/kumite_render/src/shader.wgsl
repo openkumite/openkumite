@@ -316,6 +316,8 @@ fn fs_floor_shadow(i: VsOut) -> @location(0) vec4<f32> {
     let n = cross(dpdx(i.world), dpdy(i.world));
     let h = i.world.y - g.shadow.z;
     if (i.dropped > 0.0 || (n.y * n.y < 0.25 * dot(n, n) && h > 0.5)) { discard; }
+    // (what is cut away from the view would darken the fighter seen through it)
+    if (cut_away(i.world, i.clip.xy)) { discard; }
     let uv = 0.5 + 0.5 * shadow_picture_at(i.world);
     var f = shadow_at(uv, h);
     if (g.enhance.x > 0.5) {
