@@ -274,7 +274,7 @@ impl Loads {
                 let joints = matrices(joints, ps2::MAX_JOINTS)?;
                 self.keep(PS2_INSTANCE, id)?;
                 self.later(move |r, s| {
-                    let i = s.ps2_instances.entry(id).or_insert_with(|| r.ps2_instance());
+                    let i = s.ps2_instances.entry(id).or_default();
                     r.set_ps2_instance(i, view_proj, model, &joints, light);
                 });
             }
