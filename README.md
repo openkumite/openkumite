@@ -20,11 +20,23 @@ game's logic and how to play it.
 | Tekken 3 | full game | PlayStation, USA (SLUS-00402). Optional: Tekken 2 (USA v1.1), Half-Life's Counter-Strike levels, MAME's `tekken3.zip` | [ok_tekken_pak_builder](https://github.com/openkumite/ok_tekken_pak_builder) |
 | Tekken Tag Tournament | full game | PlayStation 2, USA v2.00 (SLUS-20001) | the same |
 | Tekken 4 | full game | PlayStation 2, Europe (SCES-50878) and Tekken Tag Tournament | the same |
+| Battle Arena Toshinden 2 | full game, run by the disc's own program | PlayStation, USA (SLUS-00220) | [ok_toshinden2_pak_builder](https://github.com/openkumite/ok_toshinden2_pak_builder) |
+| Mortal Kombat: Deception | **beta** | PlayStation 2, USA (SLUS-20881) | [ok_mk_deception_pak_builder](https://github.com/openkumite/ok_mk_deception_pak_builder) |
+| Tekken 5 | **alpha** | PlayStation 2, USA (SLUS-21059) | [ok_tekken5_pak_builder](https://github.com/openkumite/ok_tekken5_pak_builder) |
 | Virtua Fighter 4 Evolution | **alpha** | PlayStation 2, USA (SLUS-20616) | [ok_vf4_pak_builder](https://github.com/openkumite/ok_vf4_pak_builder) |
 | Dead or Alive 2 Hardcore | **alpha** | PlayStation 2, USA (SLUS-20071) or Japan (SLPS-25026) | [ok_doa2_pak_builder](https://github.com/openkumite/ok_doa2_pak_builder) |
 | Bloody Roar | **alpha**, versus mode | PlayStation, USA (SCUS-94199) and Bloody Roar 2 | [ok_bloody_roar_pak_builder](https://github.com/openkumite/ok_bloody_roar_pak_builder) |
 | Bloody Roar 2 | **alpha** | PlayStation, USA (SCUS-94424) | the same |
 | Bloody Roar 3 | **alpha** | PlayStation 2, USA (SLUS-20212) or Europe (SLES-50203) | the same |
+| Bushido Blade 2 | **alpha** | PlayStation, USA (SLUS-00663) | [ok_bushido_blade2_pak_builder](https://github.com/openkumite/ok_bushido_blade2_pak_builder) |
+| Dragon Ball Z: Budokai 3 | **alpha** | PlayStation 2, Europe (SLES-52730) | [ok_budokai3_pak_builder](https://github.com/openkumite/ok_budokai3_pak_builder) |
+| Ehrgeiz: God Bless the Ring | **alpha** | PlayStation, USA (SLUS-00809) | [ok_ehrgeiz_pak_builder](https://github.com/openkumite/ok_ehrgeiz_pak_builder) |
+| Garouden Breakblow: Fist or Twist | **alpha** | PlayStation 2, Japan (SLPS-25747) | [ok_garouden_pak_builder](https://github.com/openkumite/ok_garouden_pak_builder) |
+| The King of Fighters: Maximum Impact 2 | **alpha** | PlayStation 2, Europe (SLES-54255) | [ok_kofmi2_pak_builder](https://github.com/openkumite/ok_kofmi2_pak_builder) |
+| Last Bronx | **alpha** | Sega Saturn, USA (MK-81078) | [ok_lastbronx_pak_builder](https://github.com/openkumite/ok_lastbronx_pak_builder) |
+| Rival Schools: United by Fate | **alpha** | PlayStation, USA (SLUS-00681), disc 1 | [ok_rivalschools_pak_builder](https://github.com/openkumite/ok_rivalschools_pak_builder) |
+| Street Fighter EX3 | **alpha**, run by the disc's own program; from source, no download yet | PlayStation 2, USA (SLUS-20130) | [ok_sfex3_pak_builder](https://github.com/openkumite/ok_sfex3_pak_builder) |
+| Zero Divide | **alpha** | PlayStation, USA (SLUS-00183) | [ok_zero_divide_pak_builder](https://github.com/openkumite/ok_zero_divide_pak_builder) |
 | Tobal 2 | **playable prototype** | PlayStation, Japan (SLPM-86033) | [ok_tobal2_pak_builder](https://github.com/openkumite/ok_tobal2_pak_builder) |
 | Soulcalibur II | **prototype** | PlayStation 2, USA (SLUS-20643) | [ok_soulcalibur2_pak_builder](https://github.com/openkumite/ok_soulcalibur2_pak_builder) |
 | Cross-fight | experimental | the discs of any two of these games or more: their fighters against each other | [ok_crossfight_pak_builder](https://github.com/openkumite/ok_crossfight_pak_builder) |
