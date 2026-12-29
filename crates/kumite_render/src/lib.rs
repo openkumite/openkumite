@@ -256,12 +256,31 @@ pub struct Texture {
     bind_group_smooth: wgpu::BindGroup,
     /// Through its mipmaps, trilinear and anisotropic, for [`RenderSettings::mipmaps`].
     bind_group_filtered: wgpu::BindGroup,
+    /// The three with its colours as they are stored, not decoded to linear, where the GPU can ([`Renderer::stored`]).
+    stored: Option<[wgpu::BindGroup; 3]>,
     texture: wgpu::Texture,
     /// With mipmaps: its texels (the face animation's copies make the levels again).
     texels: Option<std::sync::Mutex<Vec<u8>>>,
+    /// No texel lets anything through.
+    opaque: std::sync::atomic::AtomicBool,
+}
+
+fn gloss(vertices: &[StaticVertex]) -> bool {
+    vertices.iter().all(|v| v.cell[2] > 0.5)
+}
+
+fn still(vertices: &[StaticVertex]) -> bool {
+    vertices.iter().all(|v| v.cell[0] <= 1.0 && v.cell[1] <= 1.0 && v.cell[2] >= 0.0)
+}
+
+fn opaque(rgba: &[u8]) -> bool {
+    rgba.iter().skip(3).step_by(4).all(|a| *a == 255)
 }
 
 impl Texture {
+    fn opaque(&self) -> bool {
+        self.opaque.load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Its bind group for the texture filter (0 sharp, 1 smooth, 2 filtered).
     fn group(&self, filter: usize) -> &wgpu::BindGroup {
         match filter {
@@ -269,6 +288,10 @@ impl Texture {
             1 => &self.bind_group_smooth,
             _ => &self.bind_group_filtered,
         }
+    }
+    /// The same for a [`Surface`], lit in the display's colours.
+    fn surface_group(&self, filter: usize) -> &wgpu::BindGroup {
+        self.stored.as_ref().map_or_else(|| self.group(filter), |g| &g[filter.min(2)])
     }
 }
 
@@ -355,6 +378,10 @@ impl SkinnedModel {
 
 pub struct StaticMesh {
     surface: Option<Surface>,
+    /// Its texture's alpha is a gloss all over, not holes ([`Surface`]'s material).
+    gloss: bool,
+    /// As a sheet, its texture is one picture that does not move.
+    still: bool,
     hidden: bool,
     mirror_plane: Option<Vec4>,
     vbuf: wgpu::Buffer,
@@ -613,6 +640,8 @@ pub struct Renderer {
     /// floor's plane around the camera's target, then the floor drawn again darkened where the picture covers it.
     shadow_map: wgpu::Texture,
     shadow_map_group: wgpu::BindGroup,
+    /// A texture can be read without decoding its colours to linear.
+    stored: bool,
     shadow_map_pipelines: Vec<wgpu::RenderPipeline>,
     /// This frame's blob shadows ([`Renderer::set_blob_shadows`]).
     blobs: Vec<StaticVertex>,
@@ -1290,6 +1319,7 @@ impl Renderer {
             motion_camera: None,
             shadow_map,
             shadow_map_group,
+            stored: texture_views,
             shadow_map_pipelines,
             blobs: Vec::new(),
             shadow_volumes: Vec::new(),
@@ -1610,7 +1640,7 @@ impl Renderer {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             texture_binding_view_dimension: None,
-            view_formats: &[],
+            view_formats: self.stored_format(),
         });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: Default::default(), aspect: Default::default() },
@@ -1623,10 +1653,27 @@ impl Renderer {
         let bind_group = self.bind(&view, sharp);
         let bind_group_smooth = self.bind(&view, smooth);
         let bind_group_filtered = self.bind(&tex.create_view(&Default::default()), filtered);
+        let stored = self.stored_groups(&tex, Some(1), [sharp, smooth, filtered]);
         let texels = (levels > 1).then(|| std::sync::Mutex::new(rgba.to_vec()));
-        let texture = Texture { bind_group, bind_group_smooth, bind_group_filtered, texture: tex, texels };
+        let texture = Texture { bind_group, bind_group_smooth, bind_group_filtered, stored, texture: tex, texels, opaque: opaque(rgba).into() };
         self.write_mips(&texture, rgba);
         Arc::new(texture)
+    }
+
+    fn stored_format(&self) -> &'static [wgpu::TextureFormat] {
+        if self.stored {
+            &[wgpu::TextureFormat::Rgba8Unorm]
+        } else {
+            &[]
+        }
+    }
+
+    /// [`Texture::stored`]: `sharp`: the levels that the sharp and the smooth one see.
+    fn stored_groups(&self, texture: &wgpu::Texture, sharp: Option<u32>, samplers: [&wgpu::Sampler; 3]) -> Option<[wgpu::BindGroup; 3]> {
+        let format = *self.stored_format().first()?;
+        let view = |levels| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), mip_level_count: levels, ..Default::default() });
+        let (few, all) = (view(sharp), view(None));
+        Some([self.bind(&few, samplers[0]), self.bind(&few, samplers[1]), self.bind(&all, samplers[2])])
     }
 
     /// A mipmapped texture's levels from its texels ([`halve`]).
@@ -1696,7 +1743,7 @@ impl Renderer {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             texture_binding_view_dimension: None,
-            view_formats: &[],
+            view_formats: self.stored_format(),
         });
         for (level, (w, h, px)) in levels.iter().enumerate() {
             self.queue.write_texture(
@@ -1710,7 +1757,8 @@ impl Renderer {
         let bind_group = self.bind(&view, &self.sampler_filtered);
         let bind_group_smooth = self.bind(&view, &self.sampler_filtered);
         let bind_group_filtered = self.bind(&view, &self.sampler_filtered);
-        Arc::new(Texture { bind_group, bind_group_smooth, bind_group_filtered, texture: tex, texels: None })
+        let stored = self.stored_groups(&tex, None, [&self.sampler_filtered; 3]);
+        Arc::new(Texture { bind_group, bind_group_smooth, bind_group_filtered, stored, texture: tex, texels: None, opaque: opaque(rgba).into() })
     }
 
     /// Replace the texels of rectangle (x, y, w, h) of `texture` with `rgba` (RGBA8 rows): the face animation's
@@ -1722,6 +1770,9 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        if !opaque(rgba) {
+            texture.opaque.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         // mipmapped: the rectangle into its texels, the levels made again
         let Some(Ok(mut texels)) = texture.texels.as_ref().map(|t| t.lock()) else { return };
         let tw = texture.texture.width() as usize;
@@ -1905,6 +1956,8 @@ impl Renderer {
     fn make_mesh(&self, vertices: &[StaticVertex], indices: &[u32], texture: Arc<Texture>, usage: wgpu::BufferUsages) -> StaticMesh {
         StaticMesh {
             hidden: false,
+            gloss: gloss(vertices),
+            still: still(vertices),
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), usage),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
@@ -1935,6 +1988,8 @@ impl Renderer {
         }
         self.queue.write_buffer(&mesh.vbuf, 0, bytes);
         mesh.bounds = bounds(vertices);
+        mesh.gloss = gloss(vertices);
+        mesh.still = still(vertices);
         mesh.flat = level(vertices);
     }
 
@@ -1945,6 +2000,8 @@ impl Renderer {
         let tris = indices.as_chunks::<3>().0.to_vec();
         StaticMesh {
             hidden: false,
+            gloss: gloss(vertices),
+            still: still(vertices),
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             ibuf: self.buffer(bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST),
@@ -2204,7 +2261,8 @@ impl Renderer {
         }
         let pipes = self.pipes[usize::from(gamma)].get_or_init(|| (self.make_pipes)(if gamma { self.gamma_format } else { self.frame_format }, self.settings.msaa));
         // Compile this pass only for games using world-space lit meshes.
-        let surfaces = statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format })));
+        let surfaces =
+            statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format }, gamma)));
         let view_tex = match &scene {
             Some(s) if gamma => s.1.clone(),
             Some(s) => s.0.clone(),
@@ -2467,7 +2525,7 @@ impl Renderer {
                 }
             }
             if let Some(p) = surfaces {
-                p.draw(self, &mut pass, statics, smooth, &mut stats);
+                p.draw(self, &mut pass, statics, cam.cutaway.is_some(), smooth, &mut stats);
             }
             for m in statics.iter().filter(|m| m.in_order && m.blend <= 3 && !m.late && !m.first) {
                 let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };

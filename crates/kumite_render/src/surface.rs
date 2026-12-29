@@ -6,14 +6,16 @@ use wgpu::*;
 
 pub(super) struct Pipelines {
     shadow: RenderPipeline,
-    actor: RenderPipeline,
-    scenery: RenderPipeline,
-    translucent: RenderPipeline,
-    additive: RenderPipeline,
+    /// For cut-outs, and for surfaces without a hole.
+    actor: [RenderPipeline; 2],
+    scenery: [RenderPipeline; 2],
+    /// For pictures that move, and for still ones.
+    translucent: [RenderPipeline; 2],
+    additive: [RenderPipeline; 2],
 }
 
 impl Pipelines {
-    pub(super) fn new(renderer: &Renderer, format: TextureFormat) -> Self {
+    pub(super) fn new(renderer: &Renderer, format: TextureFormat, gamma: bool) -> Self {
         let device = &renderer.device;
         // The world-space pass uses no screen-linear varyings. Use the GLES
         // compatible declaration on all backends.
@@ -34,6 +36,7 @@ impl Pipelines {
             let max = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Max };
             let count = if shadow { 1 } else { renderer.settings.msaa };
             let coverage = count > 1 && blend.is_none();
+            let solid = fs.ends_with("_solid");
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(if shadow { &map } else { &lit }),
@@ -46,11 +49,14 @@ impl Pipelines {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: MultisampleState { count, alpha_to_coverage_enabled: coverage, ..Default::default() },
+                multisample: MultisampleState { count, alpha_to_coverage_enabled: coverage && !solid, ..Default::default() },
                 fragment: Some(FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
-                    compilation_options: PipelineCompilationOptions { constants: if coverage { &[("coverage", 1.0)] } else { &[] }, ..Default::default() },
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &[("coverage", f64::from(coverage && !solid)), ("stored", f64::from(renderer.stored)), ("display", f64::from(gamma))],
+                        ..Default::default()
+                    },
                     targets: &[Some(ColorTargetState {
                         format: if shadow { TextureFormat::Rgba8Unorm } else { format },
                         blend: shadow.then_some(BlendState { color: max, alpha: max }).or(blend),
@@ -64,10 +70,10 @@ impl Pipelines {
         let glow = BlendState { color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::One, operation: BlendOperation::Add }, alpha: BlendComponent::OVER };
         Self {
             shadow: make("vs_depth_range", "fs_depth_range", true, None),
-            actor: make("vs_surface", "fs_actor", false, None),
-            scenery: make("vs_surface", "fs_scenery", false, None),
-            translucent: make("vs_surface", "fs_layer", false, Some(BlendState::ALPHA_BLENDING)),
-            additive: make("vs_surface", "fs_layer", false, Some(glow)),
+            actor: ["fs_actor", "fs_actor_solid"].map(|fs| make("vs_surface", fs, false, None)),
+            scenery: ["fs_scenery", "fs_scenery_solid"].map(|fs| make("vs_surface", fs, false, None)),
+            translucent: ["fs_layer", "fs_layer_still"].map(|fs| make("vs_surface", fs, false, Some(BlendState::ALPHA_BLENDING))),
+            additive: ["fs_layer", "fs_layer_still"].map(|fs| make("vs_surface", fs, false, Some(glow))),
         }
     }
 
@@ -90,14 +96,27 @@ impl Pipelines {
         }
     }
 
-    pub(super) fn draw(&self, r: &Renderer, pass: &mut RenderPass<'_>, meshes: &[&StaticMesh], smooth: usize, stats: &mut RenderStats) {
-        for (kind, pipeline) in [(Surface::Scenery, &self.scenery), (Surface::Actor, &self.actor), (Surface::Translucent, &self.translucent), (Surface::Additive, &self.additive)] {
-            pass.set_pipeline(pipeline);
+    /// `cutaway`: scenery is cut away before the fighters, so it has holes.
+    pub(super) fn draw(&self, r: &Renderer, pass: &mut RenderPass<'_>, meshes: &[&StaticMesh], cutaway: bool, smooth: usize, stats: &mut RenderStats) {
+        // (the fighters first: they stand before most of the scenery)
+        for (kind, pipelines) in [
+            (Surface::Actor, [&self.actor[0], &self.actor[1]]),
+            (Surface::Scenery, [&self.scenery[0], &self.scenery[usize::from(!cutaway)]]),
+            (Surface::Translucent, [&self.translucent[0], &self.translucent[1]]),
+            (Surface::Additive, [&self.additive[0], &self.additive[1]]),
+        ] {
+            let sheet = matches!(kind, Surface::Translucent | Surface::Additive);
+            let mut plain = false;
+            pass.set_pipeline(pipelines[0]);
             pass.set_bind_group(0, &r.globals_group, &[]);
             pass.set_bind_group(2, &r.shadow_map_group, &[]);
             // The shader skips planar samples when no mirror was requested.
             pass.set_bind_group(3, r.reflection.as_ref().map_or(&r.shadow_map_group, |t| &t.group), &[]);
             for mesh in meshes.iter().filter(|m| m.surface == Some(kind)) {
+                if plain != if sheet { mesh.still } else { mesh.gloss || mesh.texture.opaque() } {
+                    plain = !plain;
+                    pass.set_pipeline(pipelines[usize::from(plain)]);
+                }
                 draw_mesh(pass, mesh, smooth, stats);
             }
         }
@@ -105,7 +124,7 @@ impl Pipelines {
 }
 
 fn draw_mesh(pass: &mut RenderPass<'_>, mesh: &StaticMesh, smooth: usize, stats: &mut RenderStats) {
-    pass.set_bind_group(1, mesh.texture.group(smooth), &[]);
+    pass.set_bind_group(1, mesh.texture.surface_group(smooth), &[]);
     pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
     pass.set_index_buffer(mesh.ibuf.slice(..), IndexFormat::Uint32);
     pass.draw_indexed(0..mesh.count, 0, 0..1);
@@ -213,6 +232,30 @@ mod tests {
             assert_eq!(sample(&mut renderer, &cam, &flame), [r, g, b]);
             cam.surface_tick = 2;
             assert_eq!(sample(&mut renderer, &cam, &flame), [g, r, b]);
+        }
+    }
+
+    #[test]
+    fn a_picture_that_gets_a_hole_is_no_longer_solid() {
+        let Ok(mut renderer) = Renderer::headless(64, 64) else { return };
+        let mut cam = Camera::new(Vec3::new(0., 4., 0.01), Vec3::ZERO, 0.8);
+        cam.gamma = true;
+        cam.background = Some([0; 3]);
+        cam.light = Some(crate::StageLight { ambient: Vec3::ONE, key: Vec3::ZERO, toward: Vec3::Y, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: None });
+        for kind in [Surface::Scenery, Surface::Actor] {
+            let paint = renderer.texture(1, 1, &[200, 200, 200, 255]);
+            let mesh = renderer.static_mesh(&quad(0., 0., 1., false), &[0, 1, 2, 0, 2, 3], paint.clone()).lit_surface(kind);
+            let mut seen = || {
+                renderer.render_with(&cam, &[], &[&mesh], &[], None, &[], None).unwrap();
+                renderer.capture().unwrap().rgba[(32 * 64 + 32) * 4]
+            };
+            assert!(seen() > 50);
+            renderer.update_texture(&paint, [0, 0, 1, 1], &[200, 200, 200, 0]);
+            let mut seen = || {
+                renderer.render_with(&cam, &[], &[&mesh], &[], None, &[], None).unwrap();
+                renderer.capture().unwrap().rgba[(32 * 64 + 32) * 4]
+            };
+            assert_eq!(seen(), 0);
         }
     }
 

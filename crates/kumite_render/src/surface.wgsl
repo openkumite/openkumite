@@ -42,11 +42,14 @@ fn fs_depth_range(i: VsOut) -> @location(0) vec4<f32> {
     return vec4(h, 1.0 - h, 1.0, 1.0);
 }
 
+fn shadow_texel(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(depth_range, range_sampler, uv, 0.0).rgb;
+}
+
 // Body and weapon share a silhouette. The bottom of the depth range gives
 // tight contact shadow at the feet, the top occludes other visible surfaces.
-fn blocker(uv: vec2<f32>, h: f32, bias: f32) -> vec2<f32> {
-    let t = textureSampleLevel(depth_range, range_sampler, uv, 0.0).rgb;
-    if (any(abs(uv - 0.5) >= vec2(0.5))) { return vec2(0.0); }
+// `t`: a texel of the shadow's picture.
+fn blocker(t: vec3<f32>, h: f32, bias: f32) -> vec2<f32> {
     let heights = t.rg * (5.0 / max(t.b, 0.001));
     let covered = t.b * smoothstep(bias, bias + 0.036, heights.r - 1.0 - h);
     let contact = 1.0 - smoothstep(0.02, 0.20, abs(4.0 - heights.g - h));
@@ -55,23 +58,52 @@ fn blocker(uv: vec2<f32>, h: f32, bias: f32) -> vec2<f32> {
 
 fn visibility(p: vec3<f32>, bias: f32, radius: f32) -> vec2<f32> {
     let uv = 0.5 + 0.5 * shadow_picture_at(p);
-    if (g.shadow_map.w <= 0.0 || any(abs(uv - 0.5) >= vec2(0.5))) { return vec2(0.0); }
-    let h = p.y - g.shadow.z;
     let d = radius * 0.5 * g.shadow_map.z;
-    let mid = blocker(uv, h, bias);
+    // (all looks below fall within the picture: its sampler wraps)
+    if (g.shadow_map.w <= 0.0 || any(abs(uv - 0.5) >= vec2(0.5 - d))) { return vec2(0.0); }
+    let t = shadow_texel(uv);
+    let up = shadow_texel(uv + vec2(0.45, 0.88) * d);
+    let down = shadow_texel(uv - vec2(0.45, 0.88) * d);
+    let left = shadow_texel(uv + vec2(-0.88, 0.45) * d);
+    let right = shadow_texel(uv - vec2(-0.88, 0.45) * d);
+    // nothing in the middle nor at the rim: nothing between them
+    if (t.b + up.b + down.b + left.b + right.b == 0.0) { return vec2(0.0); }
+    let h = p.y - g.shadow.z;
+    let mid = blocker(t, h, bias);
+    let far = blocker(up, h, bias) + blocker(down, h, bias) + blocker(left, h, bias) + blocker(right, h, bias);
+    if (all(mid + far == vec2(0.0))) { return vec2(0.0); }
     // Two rotated crosses. Keep the contact footprint tighter than the
     // penumbra so shoes do not appear to hover over bright surfaces.
-    var near = blocker(uv + vec2(0.43, 0.18) * d, h, bias) + blocker(uv - vec2(0.43, 0.18) * d, h, bias);
-    near += blocker(uv + vec2(-0.18, 0.43) * d, h, bias) + blocker(uv - vec2(-0.18, 0.43) * d, h, bias);
-    var far = blocker(uv + vec2(0.45, 0.88) * d, h, bias) + blocker(uv - vec2(0.45, 0.88) * d, h, bias);
-    far += blocker(uv + vec2(-0.88, 0.45) * d, h, bias) + blocker(uv - vec2(-0.88, 0.45) * d, h, bias);
+    var near = blocker(shadow_texel(uv + vec2(0.43, 0.18) * d), h, bias) + blocker(shadow_texel(uv - vec2(0.43, 0.18) * d), h, bias);
+    near += blocker(shadow_texel(uv + vec2(-0.18, 0.43) * d), h, bias) + blocker(shadow_texel(uv - vec2(-0.18, 0.43) * d), h, bias);
     return vec2((2.0 * mid.x + near.x + far.x) * 0.1, (2.0 * mid.y + near.y) / 6.0);
+}
+
+// The frame takes the display's colours (g.gamma.x). Known when the pipeline is made: a phone's GPU does the work of both
+// sides of a choice that it is only told with the frame, and the other side has six powers for a pixel.
+override display: bool = false;
+
+// Textures are read as they are stored, in the display's colours: no work to encode what the sampler has just
+// decoded. Without it (WebGL): decoded by the sampler.
+override stored: bool = false;
+fn painted(texel: vec3<f32>) -> vec3<f32> {
+    if (stored) { return texel; }
+    return linear_to_srgb(texel);
 }
 
 // Work in display colours as the authored modulation values do, including
 // on a renderer whose surface only accepts linear fragment output.
+fn framed(rgb: vec3<f32>) -> vec3<f32> {
+    if (display) { return rgb; }
+    return srgb_to_linear(rgb);
+}
+
 fn finish_surface(rgb: vec3<f32>, a: f32) -> vec4<f32> {
-    return vec4(select(srgb_to_linear(rgb), rgb, g.gamma.x > 0.5), cut(a));
+    return vec4(framed(rgb), cut(a));
+}
+
+fn solid_surface(rgb: vec3<f32>) -> vec4<f32> {
+    return vec4(framed(rgb), 1.0);
 }
 
 fn safe_unit(v: vec3<f32>) -> vec3<f32> {
@@ -91,42 +123,72 @@ fn polished(p: vec3<f32>, facing: f32) -> vec4<f32> {
     c += textureSampleLevel(planar, planar_sampler, uv + vec2(d.x, -d.y), 0.0);
     c += textureSampleLevel(planar, planar_sampler, uv - vec2(d.x, -d.y), 0.0);
     c *= 1.0 / 6.0;
-    let reflection = select(linear_to_srgb(c.rgb), c.rgb, g.gamma.x > 0.5);
+    let reflection = select(linear_to_srgb(c.rgb), c.rgb, display);
     return vec4(reflection, c.a * (0.07 + 0.93 * pow(1.0 - clamp(facing, 0.0, 1.0), 5.0)));
 }
 
 // The fog's colour in the space the surfaces are lit in.
 fn hazed() -> vec3<f32> {
-    return select(linear_to_srgb(g.fog_colour.rgb), g.fog_colour.rgb, g.gamma.x > 0.5);
+    if (display) { return g.fog_colour.rgb; }
+    return linear_to_srgb(g.fog_colour.rgb);
 }
 
-@fragment
-fn fs_scenery(i: VsOut) -> @location(0) vec4<f32> {
+fn scenery(i: VsOut) -> vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
-    if (g.cutaway.w > 0.0 && cut_away(i.world, i.clip.xy)) { discard; }
     let n = safe_unit(cross(dpdx(i.world), dpdy(i.world)));
-    let view = safe_unit(g.eye.xyz - i.world);
     let gloss = i.env.x * t.a;
-    let spec = pow(abs(dot(n, safe_unit(view + g.light_dir.xyz))), i.env.y);
+    var shine = vec3(0.0);
+    if (gloss > 0.0) {
+        let spec = pow(abs(dot(n, safe_unit(safe_unit(g.eye.xyz - i.world) + g.light_dir.xyz))), i.env.y);
+        shine = g.key_color.rgb * gloss * (0.07 + 0.45 * spec);
+    }
     // Preserve baked colours while carrying the stage's ambient
     // hue onto the scenery. Shadows receive more of the skylight.
     let ambient = g.ambient.rgb;
     let bias = ambient - vec3(max(ambient.x,max(ambient.y,ambient.z)));
-    let base = linear_to_srgb(t.rgb) * i.color.rgb * (max(vec3(0.0), 1.0 + bias * 1.32));
+    let base = painted(t.rgb) * i.color.rgb * (max(vec3(0.0), 1.0 + bias * 1.32));
     let shade = visibility(i.world, 0.006, 0.049);
     let darkness = min(0.80, shade.x * g.shadow_map.w + shade.y * 0.27);
     let bounce = vec3(1.0) - darkness * vec3(1.0, 0.97, 0.90);
     // Firelight is a separate fill. The scenery normal is derived from
     // screen derivatives, so winding must not flip the response.
     let fire = g.fill.rgb * abs(n.y);
-    var rgb = base * (1.0 + fire) + g.key_color.rgb * gloss * (0.07 + 0.45 * spec);
+    var rgb = base * (1.0 + fire) + shine;
     if (g.enhance.y > 0.5 && i.env.w > 0.0 && abs(n.y) > 0.97) {
-        let reflected = polished(i.world, abs(dot(n, view)));
+        let reflected = polished(i.world, abs(dot(n, safe_unit(g.eye.xyz - i.world))));
         rgb = mix(rgb, reflected.rgb, reflected.a * i.env.w);
     }
-    return finish_surface(mix(rgb * bounce, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
+    return vec4(mix(rgb * bounce, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
 }
 
+@fragment
+fn fs_scenery(i: VsOut) -> @location(0) vec4<f32> {
+    if (g.cutaway.w > 0.0 && cut_away(i.world, i.clip.xy)) { discard; }
+    let c = scenery(i);
+    return finish_surface(c.rgb, c.a);
+}
+
+// Without a discard anywhere in it, the GPU leaves out what something nearer hides before it is lit.
+@fragment
+fn fs_scenery_solid(i: VsOut) -> @location(0) vec4<f32> {
+    return solid_surface(scenery(i).rgb);
+}
+
+fn sheet(i: VsOut, uv: vec2<f32>) -> vec4<f32> {
+    let t = textureSample(tex, samp, uv);
+    // most of a lamp's or a fence's picture is empty
+    if (t.a < 0.002) { return vec4(0.0); }
+    let color = painted(t.rgb) * i.color.rgb * i.env.w;
+    // The fog changes the colour alone, before the blending, as the PS2's GS does.
+    let fogged = mix(color, hazed(), i.fog);
+    return vec4(framed(fogged), t.a * clamp(i.color.a, 0.0, 1.0));
+}
+
+// A sheet with one still picture: most are.
+@fragment
+fn fs_layer_still(i: VsOut) -> @location(0) vec4<f32> {
+    return sheet(i, i.uv);
+}
 
 // Atmospheric sheets are drawn after the solids. They have continuous
 // alpha, including vertex fades at the edges of the geometry. For atlases
@@ -149,11 +211,7 @@ fn fs_layer(i: VsOut) -> @location(0) vec4<f32> {
         let boundary = smoothstep(vec2(0.0), vec2(0.05), min(fract(uv), 1.0-fract(uv)));
         uv += select(ripple,clouds,i.env.z < -1.5)*boundary*0.005;
     }
-    let t = textureSample(tex, samp, uv);
-    let color = linear_to_srgb(t.rgb) * i.color.rgb * i.env.w;
-    // The fog changes the colour alone, before the blending, as the PS2's GS does.
-    let fogged = mix(color, hazed(), i.fog);
-    return vec4(select(srgb_to_linear(fogged), fogged, g.gamma.x > 0.5), t.a * clamp(i.color.a, 0.0, 1.0));
+    return sheet(i, uv);
 }
 
 fn direct_light(n: vec3<f32>, view: vec3<f32>, l: vec3<f32>, gloss: f32, power: f32) -> vec2<f32> {
@@ -163,10 +221,9 @@ fn direct_light(n: vec3<f32>, view: vec3<f32>, l: vec3<f32>, gloss: f32, power: 
     return vec2(diffuse, gloss * highlight * smoothstep(0.0, 0.35, nl));
 }
 
-@fragment
-fn fs_actor(i: VsOut) -> @location(0) vec4<f32> {
+fn actor(i: VsOut) -> vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
-    let base = linear_to_srgb(t.rgb) * i.color.rgb;
+    let base = painted(t.rgb) * i.color.rgb;
     let n = safe_unit(i.normal);
     let v = safe_unit(g.eye.xyz - i.world);
     // The solid pass stores a gloss map in alpha. Skin also has
@@ -204,5 +261,16 @@ fn fs_actor(i: VsOut) -> @location(0) vec4<f32> {
     let bright = max(rgb.r, max(rgb.g, rgb.b));
     let high = max(bright - 0.85, 0.0);
     rgb *= (min(bright, 0.85) + high / (1.0 + high * 5.1)) / max(0.001, bright);
-    return finish_surface(mix(rgb, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
+    return vec4(mix(rgb, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
+}
+
+@fragment
+fn fs_actor(i: VsOut) -> @location(0) vec4<f32> {
+    let c = actor(i);
+    return finish_surface(c.rgb, c.a);
+}
+
+@fragment
+fn fs_actor_solid(i: VsOut) -> @location(0) vec4<f32> {
+    return solid_surface(actor(i).rgb);
 }
