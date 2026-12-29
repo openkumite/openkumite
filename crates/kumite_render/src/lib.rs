@@ -2261,7 +2261,8 @@ impl Renderer {
         }
         let pipes = self.pipes[usize::from(gamma)].get_or_init(|| (self.make_pipes)(if gamma { self.gamma_format } else { self.frame_format }, self.settings.msaa));
         // Compile this pass only for games using world-space lit meshes.
-        let surfaces = statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format })));
+        let surfaces =
+            statics.iter().any(|m| m.surface.is_some()).then(|| pipes.surfaces.get_or_init(|| surface::Pipelines::new(self, if gamma { self.gamma_format } else { self.frame_format }, gamma)));
         let view_tex = match &scene {
             Some(s) if gamma => s.1.clone(),
             Some(s) => s.0.clone(),

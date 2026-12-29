@@ -15,7 +15,7 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
-    pub(super) fn new(renderer: &Renderer, format: TextureFormat) -> Self {
+    pub(super) fn new(renderer: &Renderer, format: TextureFormat, gamma: bool) -> Self {
         let device = &renderer.device;
         // The world-space pass uses no screen-linear varyings. Use the GLES
         // compatible declaration on all backends.
@@ -53,7 +53,10 @@ impl Pipelines {
                 fragment: Some(FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
-                    compilation_options: PipelineCompilationOptions { constants: &[("coverage", f64::from(coverage && !solid)), ("stored", f64::from(renderer.stored))], ..Default::default() },
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &[("coverage", f64::from(coverage && !solid)), ("stored", f64::from(renderer.stored)), ("display", f64::from(gamma))],
+                        ..Default::default()
+                    },
                     targets: &[Some(ColorTargetState {
                         format: if shadow { TextureFormat::Rgba8Unorm } else { format },
                         blend: shadow.then_some(BlendState { color: max, alpha: max }).or(blend),
@@ -238,6 +241,7 @@ mod tests {
         let mut cam = Camera::new(Vec3::new(0., 4., 0.01), Vec3::ZERO, 0.8);
         cam.gamma = true;
         cam.background = Some([0; 3]);
+        cam.light = Some(crate::StageLight { ambient: Vec3::ONE, key: Vec3::ZERO, toward: Vec3::Y, material: Vec3::ONE, fill: Vec3::ZERO, pulse: None, more: None });
         for kind in [Surface::Scenery, Surface::Actor] {
             let paint = renderer.texture(1, 1, &[200, 200, 200, 255]);
             let mesh = renderer.static_mesh(&quad(0., 0., 1., false), &[0, 1, 2, 0, 2, 3], paint.clone()).lit_surface(kind);

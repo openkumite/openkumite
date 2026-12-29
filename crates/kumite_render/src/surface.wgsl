@@ -79,8 +79,12 @@ fn visibility(p: vec3<f32>, bias: f32, radius: f32) -> vec2<f32> {
     return vec2((2.0 * mid.x + near.x + far.x) * 0.1, (2.0 * mid.y + near.y) / 6.0);
 }
 
-// Textures are read as they are stored, in the display's colours: decoding and encoding them costs a phone's GPU more
-// than all else of a sheet. Without it (WebGL): decoded by the sampler.
+// The frame takes the display's colours (g.gamma.x). Known when the pipeline is made: a phone's GPU does the work of both
+// sides of a choice that it is only told with the frame, and the other side has six powers for a pixel.
+override display: bool = false;
+
+// Textures are read as they are stored, in the display's colours: no work to encode what the sampler has just
+// decoded. Without it (WebGL): decoded by the sampler.
 override stored: bool = false;
 fn painted(texel: vec3<f32>) -> vec3<f32> {
     if (stored) { return texel; }
@@ -90,7 +94,7 @@ fn painted(texel: vec3<f32>) -> vec3<f32> {
 // Work in display colours as the authored modulation values do, including
 // on a renderer whose surface only accepts linear fragment output.
 fn framed(rgb: vec3<f32>) -> vec3<f32> {
-    if (g.gamma.x > 0.5) { return rgb; }
+    if (display) { return rgb; }
     return srgb_to_linear(rgb);
 }
 
@@ -119,13 +123,13 @@ fn polished(p: vec3<f32>, facing: f32) -> vec4<f32> {
     c += textureSampleLevel(planar, planar_sampler, uv + vec2(d.x, -d.y), 0.0);
     c += textureSampleLevel(planar, planar_sampler, uv - vec2(d.x, -d.y), 0.0);
     c *= 1.0 / 6.0;
-    let reflection = select(linear_to_srgb(c.rgb), c.rgb, g.gamma.x > 0.5);
+    let reflection = select(linear_to_srgb(c.rgb), c.rgb, display);
     return vec4(reflection, c.a * (0.07 + 0.93 * pow(1.0 - clamp(facing, 0.0, 1.0), 5.0)));
 }
 
 // The fog's colour in the space the surfaces are lit in.
 fn hazed() -> vec3<f32> {
-    if (g.gamma.x > 0.5) { return g.fog_colour.rgb; }
+    if (display) { return g.fog_colour.rgb; }
     return linear_to_srgb(g.fog_colour.rgb);
 }
 
