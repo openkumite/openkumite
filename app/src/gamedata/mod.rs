@@ -1,6 +1,6 @@
 //! The Game data screen, one for every platform (the desktops' datascreen.rs, Android's android.rs, the browser's
-//! web.rs host it): where the player converts their own copies, drawn as the game's menus are (black, the title over
-//! a list, the chosen row on the menu's shaded bar) before there is any game art to draw them with.
+//! web.rs host it): where the player converts their own copies, drawn in OpenKumite's own look (its logo and
+//! colours: packaging/openkumite.svg, web/index.html), the games to choose from as a table of tiles.
 //!
 //! The screen knows nothing of the platform: each frame its host gives the game data's [`Status`] (the games that can
 //! be added, the paks here, the job running and its log, the last job's outcome) and does the [`Command`]s the player
@@ -384,10 +384,28 @@ fn listed(a: Act) -> bool {
     matches!(a, Act::Game(_) | Act::Offer(..) | Act::Pak(_) | Act::Builder(_) | Act::Version(..) | Act::ChooseMain(_))
 }
 
-const GOLD: Color32 = Color32::from_rgb(242, 193, 78);
+/// Rows shown as a table's tiles: the games to choose from.
+fn tiled(a: Act) -> bool {
+    matches!(a, Act::Game(_) | Act::Offer(..) | Act::Pak(_) | Act::ChooseMain(_))
+}
+
+/// The rows by the line they are drawn on: the tiles `cols` to a line, a long menu after them `after` to a line.
+fn lines(rows: &[Row], [cols, after]: [usize; 2]) -> Vec<Vec<usize>> {
+    let tiles = rows.iter().take_while(|r| tiled(r.act)).count();
+    let after = if tiles > 0 && rows.len() - tiles > 3 { after } else { 1 };
+    let all: Vec<usize> = (0..rows.len()).collect();
+    all[..tiles].chunks(cols).chain(all[tiles..].chunks(after)).map(<[usize]>::to_vec).collect()
+}
+
+const INK: Color32 = Color32::from_rgb(13, 13, 18);
+const TILE: Color32 = Color32::from_rgb(30, 30, 38);
+const SUN: Color32 = Color32::from_rgb(226, 50, 31);
+/// The chosen row: the sun, deep enough for small text on it.
+const CHOSEN: Color32 = Color32::from_rgb(200, 38, 24);
+const GOLD: Color32 = Color32::from_rgb(255, 209, 102);
 const WHITE: Color32 = Color32::from_rgb(245, 240, 230);
-const GREY: Color32 = Color32::from_rgb(150, 146, 140);
-const DIM: Color32 = Color32::from_rgb(80, 78, 74);
+const GREY: Color32 = Color32::from_rgb(163, 159, 174);
+const DIM: Color32 = Color32::from_rgb(92, 90, 102);
 const GREEN: Color32 = Color32::from_rgb(127, 216, 143);
 const ORANGE: Color32 = Color32::from_rgb(255, 179, 107);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
@@ -480,10 +498,12 @@ pub struct Screen {
     /// The log page open (over the job or its outcome), and its scroll: lines up from the end.
     log: bool,
     scroll: f32,
-    /// A long list: its first row shown, the focus it was moved for, and a row's height.
+    /// A long list: its first line shown, the focus it was moved for, and a row's height.
     first: f32,
     first_for: usize,
     row_h: f32,
+    /// How many tiles, and how many rows of the menu after them, the window has room for on a line.
+    cols: [usize; 2],
     /// The game whose builder is being downloaded, by name: its page opens once it is here.
     wanted: Option<String>,
     /// Window pixels per point (input positions come in pixels), and the host's own scale from input positions to the
@@ -529,7 +549,7 @@ pub struct Screen {
 enum Nav {
     Up,
     Down,
-    /// A setting's value; elsewhere as up and down.
+    /// A setting's value; elsewhere the row before and after.
     Left,
     Right,
     Go,
@@ -562,6 +582,7 @@ impl Screen {
             first: 0.0,
             first_for: 0,
             row_h: 40.0,
+            cols: [1; 2],
             wanted: None,
             ppp: 1.0,
             input_scale: None,
@@ -927,8 +948,16 @@ impl Screen {
                 }
             }
             Nav::Up | Nav::Down | Nav::Left | Nav::Right if enabled.is_empty() => {}
-            Nav::Up | Nav::Left => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
-            Nav::Down | Nav::Right => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
+            Nav::Up | Nav::Down => {
+                let lines: Vec<Vec<usize>> = lines(rows, self.cols).into_iter().map(|l| l.into_iter().filter(|&k| rows[k].on).collect()).filter(|l: &Vec<usize>| !l.is_empty()).collect();
+                let at = lines.iter().enumerate().find_map(|(y, l)| Some((y, l.iter().position(|&k| k == self.focus)?)));
+                self.focus = at.map_or(enabled[0], |(y, x)| {
+                    let to = &lines[(y + if n == Nav::Up { lines.len() - 1 } else { 1 }) % lines.len()];
+                    to[x.min(to.len() - 1)]
+                });
+            }
+            Nav::Left => self.focus = enabled[at.map_or(0, |a| (a + enabled.len() - 1) % enabled.len())],
+            Nav::Right => self.focus = enabled[at.map_or(0, |a| (a + 1) % enabled.len())],
             Nav::Go => {
                 if let Some(r) = rows.get(self.focus).filter(|r| r.on) {
                     self.act(r.act, status);
@@ -953,7 +982,9 @@ impl Screen {
                 }
             }
             Nav::PageUp | Nav::PageDown if !self.log => {
-                let to = at.map_or(0, |a| if n == Nav::PageUp { a.saturating_sub(8) } else { (a + 8).min(enabled.len() - 1) });
+                // (whole lines of a table)
+                let step = if rows.first().is_some_and(|r| tiled(r.act)) { 8usize.next_multiple_of(self.cols[0]) } else { 8 };
+                let to = at.map_or(0, |a| if n == Nav::PageUp { a.saturating_sub(step) } else { (a + step).min(enabled.len() - 1) });
                 self.focus = enabled.get(to).copied().unwrap_or(0);
             }
             Nav::PageUp => self.scroll += 12.0,
@@ -1364,15 +1395,17 @@ impl Screen {
     fn draw(&mut self, ctx: &egui::Context, status: &Status, rows: &[Row]) {
         let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::background());
-        painter.rect_filled(screen, 0.0, Color32::BLACK);
-        // the scale: the game's menus are 640 x 480
+        // the scale: laid out for 640 x 480
         let u = (screen.width() / 640.0).min(screen.height() / 480.0).clamp(0.6, 3.0);
         let t = self.started.elapsed().as_secs_f32();
-        backdrop(&painter, screen, u, t);
+        backdrop(&painter, screen, u);
         let cx = screen.center().x;
-        let col = (screen.width() - 32.0).min(600.0 * u);
-        let left = cx - col / 2.0;
-        let mut y = screen.top() + 26.0 * u;
+        // (all of it from one left edge; a table takes the whole width, a list less)
+        let wide = (screen.width() - 32.0 * u.max(1.0)).min(860.0 * u);
+        let left = cx - wide / 2.0;
+        let table = rows.first().is_some_and(|r| tiled(r.act));
+        let col = if table { wide } else { wide.min(600.0 * u) };
+        let mut y = screen.top() + 18.0 * u;
         // the heading
         let head: String = if self.log {
             "DETAILS".into()
@@ -1405,15 +1438,18 @@ impl Screen {
                 Page::Settings(part) => settings::Shared::title(part).into(),
             }
         };
-        let r = painter.text(pos2(cx, y), Align2::CENTER_TOP, head, display(46.0 * u), GOLD);
-        y = r.bottom() + 4.0 * u;
-        rule(&painter, cx, y, col * 0.6, u);
-        y += 14.0 * u;
+        // the engine's name, and the page's beside it
+        let bar_h = 44.0 * u;
+        logo(&painter, Rect::from_min_size(pos2(left, y), vec2(bar_h, bar_h)));
+        let name = painter.text(pos2(left + bar_h + 8.0 * u, y + bar_h / 2.0), Align2::LEFT_CENTER, "OPENKUMITE", display(30.0 * u), WHITE);
+        let g = fitted(&painter, &head, 30.0 * u, GOLD, vec2(left + wide - name.right() - 24.0 * u, bar_h));
+        painter.galley(pos2(left + wide - g.size().x, y + (bar_h - g.size().y) / 2.0), g, GOLD);
+        y += bar_h + 16.0 * u;
         let wrap = |s: &str, size: f32, c: Color32| painter.layout(s.to_string(), text(size), c, col);
         let say = |painter: &egui::Painter, y: &mut f32, s: &str, size: f32, c: Color32| {
             let g = wrap(s, size, c);
             let h = g.size().y;
-            painter.galley(pos2(cx - g.size().x / 2.0, *y), g, c);
+            painter.galley(pos2(left, *y), g, c);
             *y += h + 6.0 * u;
         };
         let small = (17.0 * u).max(13.0);
@@ -1427,10 +1463,10 @@ impl Screen {
             say(&painter, &mut y, &title(j.game), 26.0 * u, WHITE);
             let frac = j.share();
             y += 8.0 * u;
-            let pct = painter.text(pos2(cx, y), Align2::CENTER_TOP, format!("{}%", (frac * 100.0).floor() as u32), display(64.0 * u), WHITE);
+            let pct = painter.text(pos2(left, y), Align2::LEFT_TOP, format!("{}%", (frac * 100.0).floor() as u32), display(64.0 * u), WHITE);
             y = pct.bottom() + 8.0 * u;
-            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 22.0 * u)), frac, t, u);
-            y += 34.0 * u;
+            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 12.0 * u)), frac, t, u);
+            y += 24.0 * u;
             let times = match j.left() {
                 Some(l) => format!("{} elapsed · about {} left", clock(j.seconds), clock(l)),
                 None => format!("{} elapsed", clock(j.seconds)),
@@ -1438,14 +1474,14 @@ impl Screen {
             say(&painter, &mut y, &times, small, GREY);
             let doing = if j.cancelling { "Stopping at the next safe point…".to_string() } else { j.doing().to_string() };
             say(&painter, &mut y, &doing, small, WHITE);
-            say(&painter, &mut y, "Keep OpenKumite open. Nothing is uploaded: it all happens on this device.", small, DIM);
+            say(&painter, &mut y, "Keep OpenKumite open. Nothing is uploaded: it all happens on this device.", small, GREY);
         } else if let Some((done, all)) = status.copy {
             say(&painter, &mut y, "The chosen files are copied to the app first.", small, GREY);
             let frac = if all > 0 { done as f32 / all as f32 } else { 0.0 };
-            let pct = painter.text(pos2(cx, y), Align2::CENTER_TOP, format!("{}%", (frac * 100.0).floor() as u32), display(64.0 * u), WHITE);
+            let pct = painter.text(pos2(left, y), Align2::LEFT_TOP, format!("{}%", (frac * 100.0).floor() as u32), display(64.0 * u), WHITE);
             y = pct.bottom() + 8.0 * u;
-            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 22.0 * u)), frac, t, u);
-            y += 34.0 * u;
+            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 12.0 * u)), frac, t, u);
+            y += 24.0 * u;
             say(&painter, &mut y, &format!("{} of {}", gb(done), gb(all)), small, GREY);
         } else if let Some(p) = &status.pending {
             // (a browser gives a site an allowance, often less than the disk's free space; rounded so that the space
@@ -1507,8 +1543,8 @@ impl Screen {
                         say(&painter, &mut y, &text, small, GREY);
                         if let Some((_, share)) = status.store.getting.as_ref().filter(|g| g.0 == b.id) {
                             say(&painter, &mut y, &getting(*share), small, GOLD);
-                            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 22.0 * u)), *share, t, u);
-                            y += 34.0 * u;
+                            bar(&painter, Rect::from_min_size(pos2(left, y), vec2(col, 12.0 * u)), *share, t, u);
+                            y += 24.0 * u;
                         }
                     }
                 }
@@ -1569,72 +1605,86 @@ impl Screen {
         if let Some(m) = &status.message {
             say(&painter, &mut y, &sentence(m), small, RED);
         }
-        // the rows: centred, the chosen one on the menu's bar
+        // the rows: the chosen one on the sun's red
         let row_h = 40.0 * u;
-        let n = rows.len() as f32;
-        let mut top = (y + 10.0 * u).max(screen.bottom() - 34.0 * u - n * row_h - 8.0 * u);
-        if matches!(self.page, Page::Home) && status.job.is_none() && status.outcome.is_none() && status.pending.is_none() && !self.log {
-            top = y + 8.0 * u;
+        let top = y + 8.0 * u;
+        let gap = 8.0 * u;
+        let cols = [((wide / (195.0 * u).max(150.0)) as usize).max(1), if wide < 560.0 * u { 1 } else { 2 }];
+        if std::mem::replace(&mut self.cols, cols) != cols {
+            self.first_for = usize::MAX;
         }
+        let (cols, high, tight, least) = if table { (cols[0], 1.8, 0.68, 2) } else { (1, 1.0, 0.5, 3) };
         // (rows that would run under the hints: closer together, and a long list scrolls over the rows after it)
         let room = screen.bottom() - 38.0 * u - top;
-        let list = rows.iter().take_while(|r| listed(r.act)).count();
-        let after = rows.len() - list;
-        let fit = (room / (row_h * 0.5)) as usize;
-        let shown = if rows.len() > fit { fit.saturating_sub(after).clamp(list.min(3), list) } else { list };
-        if shown < list {
-            top = y + 8.0 * u;
-        }
-        let room = screen.bottom() - 38.0 * u - top;
-        let row_h = (room / ((shown + after) as f32).max(1.0)).clamp(row_h * 0.35, row_h);
-        if std::mem::replace(&mut self.first_for, self.focus) != self.focus && self.focus < list {
-            self.first = self.first.clamp((self.focus + 1).saturating_sub(shown) as f32, self.focus as f32);
+        let tiles = rows.iter().take_while(|r| listed(r.act)).count();
+        let list = tiles.div_ceil(cols);
+        let lines = lines(rows, self.cols);
+        let after = lines.len() - list;
+        let fit = room / (row_h * tight);
+        let shown = if list as f32 * high + after as f32 > fit { (((fit - after as f32) / high).max(0.0) as usize).clamp(list.min(least), list) } else { list };
+        let row_h = (room / (shown as f32 * high + after as f32).max(1.0)).clamp(row_h * 0.35, row_h);
+        let line_h = row_h * high;
+        let line = self.focus / cols;
+        if std::mem::replace(&mut self.first_for, self.focus) != self.focus && self.focus < tiles {
+            self.first = self.first.clamp((line + 1).saturating_sub(shown) as f32, line as f32);
         }
         self.first = self.first.clamp(0.0, (list - shown) as f32);
-        self.row_h = row_h;
+        self.row_h = line_h;
         let first = self.first as usize;
         if shown < list {
-            let track = Rect::from_min_size(pos2(left + col + 4.0 * u, top), vec2(3.0 * u, shown as f32 * row_h));
+            let track = Rect::from_min_size(pos2(left + col + 4.0 * u, top), vec2(3.0 * u, shown as f32 * line_h));
             painter.rect_filled(track, 0.0, DIM);
             let part = |k: usize| track.top() + track.height() * k as f32 / list as f32;
             painter.rect_filled(Rect::from_min_max(pos2(track.left(), part(first)), pos2(track.right(), part(first + shown).max(part(first) + 6.0 * u))), 0.0, GOLD);
         }
         self.hits.clear();
-        let label_size = (28.0 * u).min(row_h * 0.86);
+        let label_size = (if table { 20.0 } else { 28.0 } * u).min(row_h * 0.86);
         let small = small.min(row_h * 0.86);
-        let pulse = 0.75 + 0.25 * (t * 3.0).sin();
-        for (k, r) in rows.iter().enumerate() {
-            if k < list && !(first..first + shown).contains(&k) {
+        for (at, k, of) in lines.iter().enumerate().flat_map(|(at, l)| l.iter().enumerate().map(move |(x, &k)| (at, k, (x, l.len())))) {
+            let r = &rows[k];
+            if at < list && !(first..first + shown).contains(&at) {
                 self.hits.push(Rect::NOTHING);
                 continue;
             }
-            let line = if k < list { k - first } else { k - list + shown };
-            let rect = Rect::from_min_size(pos2(screen.left(), top + line as f32 * row_h), vec2(screen.width(), row_h));
-            self.hits.push(Rect::from_center_size(rect.center(), vec2(col.max(300.0 * u), row_h)));
             let chosen = k == self.focus && r.on;
-            if chosen {
-                highlight(&painter, rect.shrink2(vec2(0.0, 3.0 * u)), cx, col, pulse);
-            }
-            let colour = if !r.on {
-                DIM
-            } else if chosen {
-                GOLD
-            } else {
-                WHITE
+            let colour = if !r.on { DIM } else { WHITE };
+            let to = match r.act {
+                Act::Game(g) => status.games.get(g).map(|g| status.next_input(g)),
+                Act::Input(g, i) => slot(status, g, i),
+                _ => None,
             };
-            if let Some((note, c)) = &r.right {
-                // a game: its name left, its state right, inside the column
-                painter.text(pos2(left + 12.0 * u, rect.center().y), Align2::LEFT_CENTER, &r.text, display(label_size), colour);
-                painter.text(pos2(left + col - 12.0 * u, rect.center().y), Align2::RIGHT_CENTER, note, text(small), if r.on { *c } else { DIM });
-                let to = match r.act {
-                    Act::Game(g) => status.games.get(g).map(|g| status.next_input(g)),
-                    Act::Input(g, i) => slot(status, g, i),
-                    _ => None,
-                };
+            if table && at < list {
+                let w = (wide + gap) / cols as f32;
+                let rect = Rect::from_min_size(pos2(left + of.0 as f32 * w, top + (at - first) as f32 * line_h), vec2(w, line_h) - vec2(gap, gap));
+                self.hits.push(rect);
                 self.drop_targets.extend(to.map(|to| (rect, to)));
-            } else {
-                painter.text(rect.center(), Align2::CENTER_CENTER, &r.text, display(label_size), colour);
+                tile(&painter, rect, r, colour, chosen, u);
+                continue;
             }
+            let y = top + if at < list { (at - first) as f32 * row_h } else { shown as f32 * line_h + (at - list) as f32 * row_h };
+            // (the menu after a table: two rows to a line)
+            let w = if table && of.1 == 1 && lines.iter().skip(list).any(|l| l.len() > 1) { wide / 2.0 } else { col / of.1 as f32 };
+            let rect = Rect::from_min_size(pos2(left + of.0 as f32 * w, y), vec2(w, row_h));
+            self.hits.push(rect);
+            if chosen {
+                painter.rect_filled(rect.shrink2(vec2(0.0, 1.0 * u)), 4.0 * u, CHOSEN);
+            }
+            // its name left, its state (or what it is set to) right
+            let (name, set) = r.text.split_once("    ").map_or((&*r.text, None), |(name, set)| (name, Some((set.to_string(), GOLD))));
+            let mut room = w - 24.0 * u;
+            if let Some((note, c)) = r.right.as_ref().or(set.as_ref()) {
+                let c = if !r.on {
+                    DIM
+                } else if chosen {
+                    WHITE
+                } else {
+                    *c
+                };
+                room -= painter.text(pos2(rect.right() - 12.0 * u, rect.center().y), Align2::RIGHT_CENTER, note, text(small), c).width() + 12.0 * u;
+                self.drop_targets.extend(to.map(|to| (rect, to)));
+            }
+            let g = fitted(&painter, name, label_size, colour, vec2(room, row_h));
+            painter.galley(pos2(rect.left() + 12.0 * u, rect.center().y - g.size().y / 2.0), g, colour);
         }
         // files over the window: where they would go
         if self.hovering || status.hovering {
@@ -1657,11 +1707,12 @@ impl Screen {
             Device::Touch => "",
         };
         let hint = if matches!(self.page, Page::Settings(_)) && matches!(self.device, Device::Keys | Device::Pad) { "↑ ↓  CHOOSE     LEFT RIGHT  CHANGE     ESC / B / CIRCLE  BACK" } else { hint };
-        let hint = if self.log { "↑ ↓ / WHEEL / DRAG  SCROLL" } else { hint };
-        painter.text(pos2(cx, screen.bottom() - 14.0 * u), Align2::CENTER_BOTTOM, hint, text(small * 0.9), DIM);
+        let hint = if table { hint.replace("↑ ↓", if self.device == Device::Pad { "D-PAD" } else { "ARROWS" }) } else { hint.into() };
+        let hint = if self.log { "↑ ↓ / WHEEL / DRAG  SCROLL".into() } else { hint };
+        painter.text(pos2(left, screen.bottom() - 14.0 * u), Align2::LEFT_BOTTOM, hint, text(small * 0.9), GREY);
         if let Some((s, at)) = &self.toast {
             if at.elapsed().as_secs_f32() < 1.6 {
-                painter.text(pos2(cx, screen.bottom() - 40.0 * u), Align2::CENTER_BOTTOM, s, display(22.0 * u), GREEN);
+                painter.text(pos2(left + wide, screen.bottom() - 14.0 * u), Align2::RIGHT_BOTTOM, s, display(22.0 * u), GREEN);
             } else {
                 self.toast = None;
             }
@@ -1757,92 +1808,67 @@ fn key_nav(physical: &PhysicalKey) -> Option<Nav> {
     })
 }
 
-/// The background: black, a slow band of light across, as the game's menus behind their lists.
-fn backdrop(painter: &egui::Painter, screen: Rect, u: f32, t: f32) {
-    let band = 180.0 * u;
-    let y = screen.top() + screen.height() * (0.3 + 0.05 * (t * 0.2).sin());
-    let c = Color32::from_rgb(28, 22, 14);
-    let mut mesh = egui::Mesh::default();
-    let (l, r) = (screen.left(), screen.right());
-    for (k, (yy, col)) in [(y - band, Color32::BLACK), (y, c), (y + band, Color32::BLACK)].into_iter().enumerate() {
-        mesh.colored_vertex(pos2(l, yy), col);
-        mesh.colored_vertex(pos2(r, yy), col);
-        if k > 0 {
-            let b = (k as u32) * 2;
-            mesh.add_triangle(b - 2, b - 1, b);
-            mesh.add_triangle(b - 1, b, b + 1);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
+/// The background: ink, and the logo's sun rising dimly from the corner.
+fn backdrop(painter: &egui::Painter, screen: Rect, u: f32) {
+    painter.rect_filled(screen, 0.0, INK);
+    painter.circle_filled(screen.right_bottom() - vec2(70.0, 10.0) * u, 210.0 * u, Color32::from_rgb(44, 17, 19));
 }
 
-/// A rule under the heading: gold, fading to both ends.
-fn rule(painter: &egui::Painter, cx: f32, y: f32, w: f32, u: f32) {
-    let h = 2.0 * u;
-    let mut mesh = egui::Mesh::default();
-    for (x, c) in [(cx - w / 2.0, Color32::TRANSPARENT), (cx, GOLD), (cx + w / 2.0, Color32::TRANSPARENT)] {
-        mesh.colored_vertex(pos2(x, y), c);
-        mesh.colored_vertex(pos2(x, y + h), c);
-    }
-    for b in [0u32, 2] {
-        mesh.add_triangle(b, b + 1, b + 2);
-        mesh.add_triangle(b + 1, b + 2, b + 3);
-    }
-    painter.add(Shape::mesh(mesh));
+/// OpenKumite's logo without its tile: the shapes of packaging/openkumite.svg, in convex parts.
+fn logo(painter: &egui::Painter, rect: Rect) {
+    // (the picture's part of the icon's 512 x 512)
+    let s = rect.width() / 352.0;
+    let at = |x: f32, y: f32| rect.min + vec2(x - 96.0, y - 65.0) * s;
+    let part = |points: &[(f32, f32)], c: Color32| painter.add(Shape::convex_polygon(points.iter().map(|p| at(p.0, p.1)).collect(), c, Stroke::NONE));
+    painter.circle_filled(at(256.0, 256.0), 160.0 * s, SUN);
+    part(&[(166.0, 112.0), (232.0, 112.0), (214.0, 400.0), (148.0, 400.0)], WHITE);
+    part(&[(200.0, 236.0), (332.0, 120.0), (400.0, 120.0), (266.0, 258.0), (200.0, 292.0)], WHITE);
+    part(&[(200.0, 236.0), (266.0, 258.0), (406.0, 400.0), (336.0, 400.0), (200.0, 292.0)], WHITE);
+    part(&[(410.0, 66.0), (420.0, 94.0), (420.0, 114.0), (410.0, 142.0), (400.0, 114.0), (400.0, 94.0)], GOLD);
+    part(&[(372.0, 104.0), (400.0, 94.0), (420.0, 94.0), (448.0, 104.0), (420.0, 114.0), (400.0, 114.0)], GOLD);
 }
 
-/// The menu's highlight bar (as the game draws it: shaded black to grey to black across, a lighter line at its top
-/// and bottom), its light pulsing.
-fn highlight(painter: &egui::Painter, rect: Rect, cx: f32, col: f32, pulse: f32) {
-    let grey = |v: f32| Color32::from_gray((v * pulse).clamp(0.0, 255.0) as u8);
-    let half = (col * 0.75).max(rect.width() * 0.3);
-    let shade = |painter: &egui::Painter, r: Rect, mid: Color32| {
-        let mut mesh = egui::Mesh::default();
-        for (x, c) in [(cx - half, Color32::BLACK), (cx, mid), (cx + half, Color32::BLACK)] {
-            mesh.colored_vertex(pos2(x, r.top()), c);
-            mesh.colored_vertex(pos2(x, r.bottom()), c);
+/// Text no larger than its room, over as many lines as that takes.
+fn fitted(painter: &egui::Painter, s: &str, mut size: f32, colour: Color32, room: egui::Vec2) -> std::sync::Arc<egui::Galley> {
+    loop {
+        let g = painter.layout(s.to_string(), display(size), colour, room.x);
+        if size < 8.0 || (g.size().y <= room.y && g.size().x <= room.x) {
+            return g;
         }
-        for b in [0u32, 2] {
-            mesh.add_triangle(b, b + 1, b + 2);
-            mesh.add_triangle(b + 1, b + 2, b + 3);
-        }
-        painter.add(Shape::mesh(mesh));
-    };
-    shade(painter, rect, grey(96.0));
-    let line = (rect.height() * 0.06).max(1.0);
-    shade(painter, Rect::from_min_size(rect.min, vec2(rect.width(), line)), grey(190.0));
-    shade(painter, Rect::from_min_size(pos2(rect.left(), rect.bottom() - line), vec2(rect.width(), line)), grey(190.0));
+        size *= 0.92;
+    }
 }
 
-/// A progress bar in the game's HUD manner: a dark bevelled track, a gold fill with a moving sheen.
+/// A game in the table: its name, its state under it; the chosen one on the sun's red.
+fn tile(painter: &egui::Painter, rect: Rect, r: &Row, colour: Color32, chosen: bool, u: f32) {
+    painter.rect_filled(rect, 6.0 * u, if chosen { CHOSEN } else { TILE });
+    let inner = rect.shrink2(vec2(12.0, 5.0) * u);
+    let mut room = inner.size();
+    if let Some((note, c)) = &r.right {
+        let c = if !r.on {
+            DIM
+        } else if chosen {
+            WHITE
+        } else {
+            *c
+        };
+        room.y -= painter.text(inner.left_bottom(), Align2::LEFT_BOTTOM, note, text((13.0 * u).max(11.0)), c).height();
+    }
+    painter.galley(inner.min, fitted(painter, &r.text, (22.0 * u).max(15.0), colour, room), colour);
+}
+
+/// A progress bar, a light running along it while the job does.
 fn bar(painter: &egui::Painter, rect: Rect, frac: f32, t: f32, u: f32) {
-    painter.rect_filled(rect, 3.0 * u, Color32::from_rgb(24, 22, 20));
-    painter.rect_stroke(rect, 3.0 * u, Stroke::new(1.5 * u, Color32::from_rgb(90, 84, 70)), egui::StrokeKind::Outside);
-    let inner = rect.shrink(3.0 * u);
-    let w = inner.width() * frac.clamp(0.0, 1.0);
-    if w > 0.5 {
-        let fill = Rect::from_min_size(inner.min, vec2(w, inner.height()));
-        let mut mesh = egui::Mesh::default();
-        let (top, low) = (Color32::from_rgb(255, 214, 102), Color32::from_rgb(214, 120, 30));
-        mesh.colored_vertex(fill.left_top(), top);
-        mesh.colored_vertex(fill.right_top(), top);
-        mesh.colored_vertex(fill.left_bottom(), low);
-        mesh.colored_vertex(fill.right_bottom(), low);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(1, 2, 3);
-        painter.add(Shape::mesh(mesh));
-        // the sheen: a light stripe running along the fill
+    let round = rect.height() / 2.0;
+    painter.rect_filled(rect, round, TILE);
+    let fill = Rect::from_min_size(rect.min, vec2(rect.width() * frac.clamp(0.0, 1.0), rect.height()));
+    if fill.width() > 0.5 {
+        painter.rect_filled(fill, round, SUN);
         let x = fill.left() + (t * 0.5).fract() * (fill.width() + 60.0 * u) - 30.0 * u;
-        let sheen = Rect::from_min_max(pos2(x.max(fill.left()), fill.top()), pos2((x + 30.0 * u).min(fill.right()), fill.bottom()));
-        if sheen.width() > 0.0 {
-            painter.rect_filled(sheen, 0.0, Color32::from_white_alpha(46));
+        let light = Rect::from_min_max(pos2(x.max(fill.left() + round), fill.top()), pos2((x + 30.0 * u).min(fill.right() - round), fill.bottom()));
+        if light.width() > 0.0 {
+            painter.rect_filled(light, 0.0, Color32::from_white_alpha(46));
         }
-    }
-    // segments, as a health bar's
-    let n = 20;
-    for k in 1..n {
-        let x = inner.left() + inner.width() * k as f32 / n as f32;
-        painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], Stroke::new(1.0, Color32::from_black_alpha(90)));
     }
 }
 
@@ -1910,14 +1936,14 @@ mod tests {
         let mut s = Screen::new();
         s.act(Act::Paks, &st);
         assert_eq!(s.rows(&st).len(), 4);
-        assert!(go(&mut s, &st, &[Nav::Down, Nav::Go]).is_empty());
+        assert!(go(&mut s, &st, &[Nav::Right, Nav::Go]).is_empty());
         assert_eq!(s.page, Page::Pak(1, false));
         assert_eq!(go(&mut s, &st, &[Nav::Go]), [Command::PlayPak("bbb".into())]);
         // (the question starts on KEEP IT)
         assert!(go(&mut s, &st, &[Nav::Down, Nav::Go, Nav::Go]).is_empty());
         assert_eq!(s.page, Page::Pak(1, false));
         assert_eq!(go(&mut s, &st, &[Nav::Go, Nav::Up, Nav::Go]), [Command::RemovePak("bbb".into())]);
-        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Down, Nav::Go]), [Command::PickPak]);
+        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::PickPak]);
         go(&mut s, &st, &[Nav::Back]);
         assert_eq!(s.page, Page::Home);
         // a builder is removed after a question too
@@ -2049,7 +2075,7 @@ mod tests {
         st.store.busy = false;
         run(&mut s, &st);
         assert_eq!(s.focus, 0);
-        assert_eq!(go(&mut s, &st, &[Nav::Down, Nav::Go]), [Command::GetBuilder("old".into(), None)]);
+        assert_eq!(go(&mut s, &st, &[Nav::Right, Nav::Go]), [Command::GetBuilder("old".into(), None)]);
         run(&mut s, &st);
         assert_eq!(s.page, Page::Builder(0, false));
         (st.games, st.builders) = (vec![&ONE, &TWO], vec![pak("old", "1.0.0")]);
@@ -2079,6 +2105,31 @@ mod tests {
         assert!(s.focus == 17 && *seen(&s).last().unwrap() == 499);
         go(&mut s, &st, &[Nav::Up]);
         assert!(seen(&s).contains(&16));
+    }
+
+    #[test]
+    fn the_games_are_a_table_the_arrows_cross_and_it_scrolls() {
+        let mut st = status();
+        st.games.clear();
+        st.paks = (0..42).map(|k| pak(&format!("p{k:02}"), "1")).collect();
+        let mut s = Screen::new();
+        s.go(Page::MainGame, None, &st);
+        run(&mut s, &st);
+        // (1280 x 720: four to a line, the 42nd on one that is not full, BACK after them)
+        assert_eq!(s.cols[0], 4);
+        assert!(s.hits[0].top() == s.hits[3].top() && s.hits[3].right() < 1280.0 && s.hits[4].top() >= s.hits[0].bottom());
+        let mut to = |navs: &[Nav]| {
+            go(&mut s, &st, navs);
+            assert!(s.hits[s.focus].is_positive() && s.hits[42].bottom() < 720.0, "{} is seen", s.focus);
+            s.focus
+        };
+        assert_eq!(to(&[Nav::Right, Nav::Right, Nav::Down]), 6);
+        assert_eq!(to(&[Nav::Left, Nav::Up]), 1);
+        assert_eq!(to(&[Nav::Up]), 42);
+        assert_eq!(to(&[Nav::Up]), 40);
+        assert_eq!(to(&[Nav::Up, Nav::Right, Nav::Right, Nav::Right, Nav::Down]), 41);
+        assert_eq!(to(&[Nav::PageUp]), 33);
+        assert_eq!(to(&[Nav::Down, Nav::Down, Nav::Down, Nav::Down]), 0);
     }
 
     /// The keys reach a game of one disc and pick it: choosing it is all there is to do (the host converts).
@@ -2174,7 +2225,8 @@ mod tests {
         assert_eq!(run(&mut s, &st), [Command::Quit]);
         st.main = Some("one".into());
         st.paks = vec![pak("one", "1.0")];
-        s.key(&PhysicalKey::Code(KeyCode::ArrowUp));
+        // (beside SETTINGS, over QUIT)
+        s.key(&PhysicalKey::Code(KeyCode::ArrowLeft));
         s.key(&PhysicalKey::Code(KeyCode::Enter));
         assert_eq!(run(&mut s, &st), [Command::Play]);
     }
@@ -2259,7 +2311,7 @@ mod tests {
     }
 
     /// Every page drawn as the platforms will show it, into PNGs (`OK_SHOTS=<folder> cargo test --release -p
-    /// openkumite -- --ignored game_data_screenshots`), at 1280 x 720 and a phone's 800 x 360.
+    /// openkumite -- --ignored game_data_screenshots`), at 1280 x 720, a phone's 800 x 360 and that upright.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[ignore = "OK_SHOTS and a GPU"]
@@ -2287,6 +2339,7 @@ mod tests {
             ("6-most-inputs", full.clone(), Page::Game(most)),
             ("7-one-input", empty, Page::Game(games.iter().position(|g| g.inputs.len() == 1).unwrap())),
             ("8-main-game", full.clone(), Page::MainGame),
+            ("21-paks", full.clone(), Page::Paks),
             ("9-converting", job, Page::Home),
             ("10-space", Status { pending: Some(Pending { game: first, needed: 2_700_000_000, free: 1_100_000_000 }), ..full.clone() }, Page::Home),
             ("11-done", Status { outcome: Some(outcome(first, Ok(()), log.clone())), ..full.clone() }, Page::Home),
@@ -2332,7 +2385,7 @@ mod tests {
                 ),
             ])
             .collect::<Vec<_>>();
-        for (w, h, tag) in [(1280u32, 720u32, ""), (800, 360, "-phone")] {
+        for (w, h, tag) in [(1280u32, 720u32, ""), (800, 360, "-phone"), (360, 800, "-upright")] {
             let mut r = kumite_render::Renderer::headless(w, h).unwrap();
             for (name, st, page) in &shots {
                 let mut st = st.clone();
