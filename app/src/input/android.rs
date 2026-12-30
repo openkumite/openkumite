@@ -104,15 +104,14 @@ impl Gamepads {
     /// A finger on the screen (`w` x `h` physical pixels, `dp` to a dp): taken (true) when it is the on-screen pad's.
     #[allow(clippy::too_many_arguments)] // one touch, and the screen it is on
     pub fn finger(&mut self, id: u64, phase: winit::event::TouchPhase, x: f32, y: f32, w: f32, h: f32, dp: f32) -> bool {
-        if !self.touch.get_mut().touch(id, phase, x, y, w, h, dp) {
-            return false;
-        }
+        let taken = self.touch.get_mut().touch(id, phase, x, y, w, h, dp);
+        // (the game's fingers count too: one may slide on to a control, or off it)
         let now = self.touch.get_mut().held(w, h, dp);
-        let Some(p) = self.seat(None, !now.is_empty()) else { return true };
+        let Some(p) = self.seat(None, !now.is_empty()) else { return taken };
         let held = &mut self.pads[p].1;
         self.pressed.extend(now.iter().filter(|b| !held.contains(b)).map(|&b| (p, b)));
         *held = now;
-        true
+        taken
     }
 
     /// Android may deliver the release to a different activity while we

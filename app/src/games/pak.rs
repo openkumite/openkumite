@@ -1604,6 +1604,7 @@ mod tests {
         std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak(), vec![]).unwrap()))
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     #[test]
     fn the_game_data_button_is_in_the_corner_at_any_width() {
         for width in [320., 900., 3840.] {
