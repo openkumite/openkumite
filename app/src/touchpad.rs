@@ -357,6 +357,8 @@ enum Finger {
         y: f32,
     },
     Buttons(Vec<PadButton>),
+    /// Landed on no control: the game's (a window of its own), and the buttons it has slid on to.
+    Loose(Vec<PadButton>),
     Sys(PadButton),
 }
 
@@ -387,8 +389,8 @@ impl Default for TouchPad {
 }
 
 impl TouchPad {
-    /// Finger `id` landed, moved or lifted at (`x`, `y`) on a `w` x `h` screen: true when it is the pad's (the
-    /// editor's: every finger).
+    /// Finger `id` landed, moved or lifted at (`x`, `y`) on a `w` x `h` screen: true when it is the pad's (one that
+    /// landed on a control or brought the pad back; the editor's: one that grabs a control).
     #[allow(clippy::too_many_arguments)] // one touch, and the screen it is on
     pub fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, w: f32, h: f32, dp: f32) -> bool {
         let l = layout(w, h, dp, &self.settings, &self.buttons);
@@ -421,15 +423,19 @@ impl TouchPad {
                 true
             }
             TouchPhase::Started => {
-                self.shown = true;
+                let back = !std::mem::replace(&mut self.shown, true);
                 let f = match l.at(x, y) {
                     Some(i) if matches!(i.control, Control::Select | Control::Start) => Finger::Sys(i.control.buttons()[0]),
                     Some(i) if i.control == Control::Dpad => Finger::Dpad { x, y },
                     Some(i) if i.control == Control::Stick => Finger::Stick { x0: x, y0: y, x, y },
-                    _ => Finger::Buttons(l.under(x, y)),
+                    _ => match l.under(x, y) {
+                        b if b.is_empty() && !back => Finger::Loose(b),
+                        b => Finger::Buttons(b),
+                    },
                 };
+                let ours = !matches!(f, Finger::Loose(_));
                 self.fingers.insert(id, f);
-                true
+                ours
             }
             TouchPhase::Moved => match self.fingers.get_mut(&id) {
                 Some(Finger::Stick { x: fx, y: fy, .. } | Finger::Dpad { x: fx, y: fy }) => {
@@ -440,10 +446,14 @@ impl TouchPad {
                     *b = l.under(x, y);
                     true
                 }
+                Some(Finger::Loose(b)) => {
+                    *b = l.under(x, y);
+                    false
+                }
                 Some(Finger::Sys(_)) => true,
                 None => false,
             },
-            TouchPhase::Ended | TouchPhase::Cancelled => self.fingers.remove(&id).is_some(),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.fingers.remove(&id).is_some_and(|f| !matches!(f, Finger::Loose(_))),
         }
     }
 
@@ -463,7 +473,7 @@ impl TouchPad {
             match f {
                 Finger::Stick { x0, y0, x, y } => add(&mut out, stick(x - x0, y - y0, dp)),
                 Finger::Dpad { x, y } => add(&mut out, pad.map_or(&[][..], |p| dpad(x - p.x, y - p.y, p.hw))),
-                Finger::Buttons(b) => add(&mut out, b),
+                Finger::Buttons(b) | Finger::Loose(b) => add(&mut out, b),
                 Finger::Sys(b) => add(&mut out, std::slice::from_ref(b)),
             }
         }
@@ -666,6 +676,30 @@ mod tests {
         for i in &l.items {
             assert!(i.x - i.hw >= 0.0 && i.x + i.hw <= 2400.0 && i.y - i.hh >= 0.0 && i.y + i.hh <= 1080.0, "{i:?}");
         }
+    }
+
+    #[test]
+    fn a_finger_on_no_control_is_the_games() {
+        let (w, h, dp) = (2400.0, 1080.0, 2.625);
+        let mut t = TouchPad::default();
+        let cross = *layout(w, h, dp, &t.settings, &t.buttons).item(Control::Cross).unwrap();
+        let touch = |t: &mut TouchPad, phase, x, y| t.touch(1, phase, x, y, w, h, dp);
+        // the middle of the screen: the game hears all of it, the pad presses nothing
+        assert!(!touch(&mut t, TouchPhase::Started, w / 2.0, h / 2.0));
+        assert!(t.held(w, h, dp).is_empty());
+        assert!(!touch(&mut t, TouchPhase::Ended, w / 2.0, h / 2.0));
+        // slid on to a control: that is pressed, as before
+        assert!(!touch(&mut t, TouchPhase::Started, w / 2.0, h / 2.0));
+        assert!(!touch(&mut t, TouchPhase::Moved, cross.x, cross.y));
+        assert_eq!(t.held(w, h, dp), Control::Cross.buttons());
+        assert!(!touch(&mut t, TouchPhase::Ended, cross.x, cross.y));
+        assert!(t.held(w, h, dp).is_empty());
+        // on a control, and the touch that brings a hidden pad back: the pad's
+        assert!(touch(&mut t, TouchPhase::Started, cross.x, cross.y));
+        assert!(touch(&mut t, TouchPhase::Ended, cross.x, cross.y));
+        t.shown = false;
+        assert!(touch(&mut t, TouchPhase::Started, w / 2.0, h / 2.0) && t.shown);
+        assert!(touch(&mut t, TouchPhase::Ended, w / 2.0, h / 2.0));
     }
 
     #[test]
