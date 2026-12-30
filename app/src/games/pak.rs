@@ -124,6 +124,9 @@ impl std::io::Seek for Blob {
     }
 }
 
+const PREPARING: &str = "Preparing the game";
+const STARTING: &str = "Starting";
+
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// A game may ask for this much: textures of a frame, shapes of a picture, players of a room.
 const MAX_SIDE: u32 = 4096;
@@ -521,6 +524,9 @@ pub(crate) struct Game {
     /// Its code, until it is ready.
     #[cfg(not(target_arch = "wasm32"))]
     compiling: Option<Compiling>,
+    #[cfg(not(target_arch = "wasm32"))]
+    code: Option<Result<kumite_vm::Code>>,
+    loading: Loading,
     vm: Option<Vm<Engine>>,
     shown: Shown,
     muted: bool,
@@ -546,6 +552,26 @@ pub(crate) struct Game {
 }
 
 pub(crate) type Play = Host<Game>;
+
+/// The picture until the game is ready.
+struct Loading {
+    since: web_time::Instant,
+    /// How much of it is on the screen: it fades over the game's first pictures. (0: it was not needed)
+    left: f32,
+}
+impl Loading {
+    /// A game that is ready before then starts without it.
+    const AFTER: Duration = Duration::from_millis(120);
+    const FADE: f32 = 0.4;
+
+    fn seconds(&self) -> f32 {
+        self.since.elapsed().as_secs_f32()
+    }
+    /// The game is there. (a game's first pictures may take long: the fade is still seen)
+    fn fade(&mut self, passed: Duration) {
+        self.left = (self.left - passed.as_secs_f32().min(1. / 30.) / Self::FADE).max(0.);
+    }
+}
 
 /// A match or a room with other computers: leaving it is not for a press beside it.
 fn with_others(e: &Engine) -> bool {
@@ -894,6 +920,9 @@ impl Play {
             music: None,
             #[cfg(target_arch = "wasm32")]
             starting: Started::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            code: None,
+            loading: Loading { since: web_time::Instant::now(), left: 0. },
             vm: None,
             shown: Shown::default(),
             muted: false,
@@ -924,12 +953,19 @@ impl Play {
     #[cfg(not(target_arch = "wasm32"))]
     fn started(&mut self) -> Option<Result<Vm<Engine>>> {
         use std::sync::mpsc::TryRecvError;
-        let code = match self.game.compiling.as_ref()?.try_recv() {
-            Ok(code) => code,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("its code could not be compiled")),
-        };
-        self.game.compiling = None;
+        if let Some(compiling) = &self.game.compiling {
+            self.game.code = Some(match compiling.try_recv() {
+                Ok(code) => code,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("its code could not be compiled")),
+            });
+            self.game.compiling = None;
+            // (its start holds the window's thread up: the picture says so first)
+            if self.game.loading.left > 0. {
+                return None;
+            }
+        }
+        let code = self.game.code.take()?;
         let (file, args) = (self.game.file.take()?, self.game.args.clone());
         // (a game asks for it once, as it starts)
         if let (Some(w), Some(r)) = (&self.window, &self.renderer) {
@@ -947,13 +983,16 @@ impl Play {
     /// The picture until the game is ready.
     fn wait(&mut self) -> Result<()> {
         let (Some(r), Some(layer)) = (&mut self.renderer, &mut self.layer) else { return Ok(()) };
-        let name = &self.game.name;
-        let mut overlay = layer.run(self.window.as_deref(), r.size(), |ctx| {
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            let all = ctx.content_rect();
-            painter.rect_filled(all, 0., Color32::BLACK);
-            painter.text(all.center(), Align2::CENTER_CENTER, format!("{name}\nLoading…"), FontId::proportional(20.), Color32::from_gray(170));
-        });
+        if self.game.loading.since.elapsed() < Loading::AFTER {
+            return Ok(());
+        }
+        self.game.loading.left = 1.;
+        let (name, t) = (&self.game.name, self.game.loading.seconds());
+        #[cfg(target_arch = "wasm32")]
+        let doing = PREPARING;
+        #[cfg(not(target_arch = "wasm32"))]
+        let doing = if self.game.code.is_some() { STARTING } else { PREPARING };
+        let mut overlay = layer.run(self.window.as_deref(), r.size(), |ctx| crate::gamedata::loading(ctx, name, doing, t, 1.));
         r.render_flat(&mut overlay).map(drop)
     }
 
@@ -1252,7 +1291,12 @@ impl Runtime for Play {
     }
 
     fn pressed(&mut self, code: KeyCode, event: KeyEvent) {
-        let Some(vm) = &mut self.game.vm else { return };
+        let Some(vm) = &mut self.game.vm else {
+            if code == KeyCode::Escape {
+                self.command(0, Key::Back);
+            }
+            return;
+        };
         if vm.host(|e| e.typing) {
             let text = if code == KeyCode::Backspace { Some("\u{8}".into()) } else { event.text };
             let end = matches!(code, KeyCode::Enter | KeyCode::Escape);
@@ -1318,6 +1362,9 @@ impl Runtime for Play {
         self.look_around();
         let now = web_time::Instant::now();
         self.elapsed += (now - self.clock).min(TICK * 6);
+        if self.game.vm.is_some() {
+            self.game.loading.fade(now - self.clock);
+        }
         self.clock = now;
         #[cfg(target_arch = "wasm32")]
         let asked = crate::gamedata::web::settings_asked();
@@ -1365,6 +1412,7 @@ impl Runtime for Play {
         if self.game.vm.is_none() && !self.game_data {
             return self.wait();
         }
+        let (loading, name) = (&self.game.loading, &self.game.name);
         let (Some(r), Some(layer), Some(vm)) = (&mut self.renderer, &mut self.layer, &mut self.game.vm) else { return Ok(()) };
         #[cfg(target_os = "android")]
         let (pads, size, rests) = (&self.pads, r.size(), self.game.rests == Some(true));
@@ -1383,6 +1431,9 @@ impl Runtime for Play {
                 egui::Area::new(egui::Id::unique("notice")).anchor(Align2::CENTER_TOP, [0., 12.]).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_black_alpha(215)).corner_radius(6).inner_margin(10).show(ui, |ui| ui.colored_label(Color32::WHITE, text));
                 });
+            }
+            if loading.left > 0. {
+                crate::gamedata::loading(ctx, name, STARTING, loading.seconds(), loading.left);
             }
         };
         let drawn = picture(r, layer, self.window.as_deref(), vm, &mut self.game.shown, over);
@@ -1543,11 +1594,14 @@ mod tests {
     use super::*;
     use kumite_sdk::button;
 
-    fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
+    fn pak() -> File {
         let manifest = kumite_pak::Manifest { format: kumite_pak::FORMAT, id: "test".into(), name: "Test".into(), version: "1".into(), api: kumite_sdk::API, data: 0 };
         let pak = kumite_pak::Writer::new(std::io::Cursor::new(vec![]), &manifest, b"\0asm").unwrap().finish().unwrap();
-        let pak = File { pak: kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), path: PathBuf::new() };
-        std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak, vec![]).unwrap()))
+        File { pak: kumite_pak::Pak::open(Box::new(pak) as Box<dyn Source>).unwrap(), path: PathBuf::new() }
+    }
+
+    fn engine() -> std::rc::Rc<std::cell::RefCell<Engine>> {
+        std::rc::Rc::new(std::cell::RefCell::new(Engine::new(pak(), vec![]).unwrap()))
     }
 
     #[test]
@@ -1556,6 +1610,25 @@ mod tests {
             let at = data_button(width);
             assert!(at.min.x > width / 2. && at.max.x < width && at.contains(pos2(width - 60., 24.)) && !at.contains(pos2(width / 2., 24.)), "{width}");
         }
+    }
+
+    #[test]
+    fn the_loading_picture_fades_through_slow_first_pictures() {
+        let mut l = Loading { since: web_time::Instant::now(), left: 0. };
+        l.fade(TICK);
+        assert_eq!(l.left, 0., "a game that was ready at once shows none of it");
+        l.left = 1.;
+        l.fade(Duration::from_secs(2));
+        assert!((0.9..1.).contains(&l.left), "a long wait is one step");
+        (0..24).for_each(|_| l.fade(TICK));
+        assert_eq!(l.left, 0.);
+    }
+
+    #[test]
+    fn a_game_can_be_left_while_it_loads() {
+        let mut play = Play::new(pak(), &[]).unwrap();
+        play.command(0, Key::Back);
+        assert!(play.game_data);
     }
 
     #[test]
