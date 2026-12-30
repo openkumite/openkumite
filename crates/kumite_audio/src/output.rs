@@ -4,22 +4,80 @@
 mod native {
     use rodio::{ChannelCount, SampleRate, Source};
 
+    #[cfg(not(target_os = "android"))]
+    use rodio::MixerDeviceSink as Sink;
     use std::sync::{Arc, Weak};
-    pub type Device = Arc<rodio::MixerDeviceSink>;
+    pub type Device = Arc<Sink>;
+
+    /// rodio's sink, but closed as Android needs it: up to Android 11 a stream closed while it plays can still call for
+    /// samples, from an object already destroyed ("Pure virtual function called!", the whole app gone). Oboe's way round
+    /// it: stop it, and wait a little, first.
+    #[cfg(target_os = "android")]
+    pub struct Sink {
+        mixer: rodio::mixer::Mixer,
+        rate: SampleRate,
+        stream: rodio::cpal::Stream,
+    }
+    #[cfg(target_os = "android")]
+    impl Sink {
+        fn open() -> anyhow::Result<Self> {
+            use anyhow::Context;
+            use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+            let device = rodio::cpal::default_host().default_output_device().context("no output device")?;
+            let config = device.default_output_config()?;
+            let channels = ChannelCount::new(config.channels()).context("an output of no channels")?;
+            let rate = SampleRate::new(config.sample_rate()).context("an output of no rate")?;
+            let (mixer, mut samples) = rodio::mixer::mixer(channels, rate);
+            let fill = move |out: &mut [f32], _: &_| out.iter_mut().for_each(|s| *s = samples.next().unwrap_or(0.));
+            let stream = device.build_output_stream(config.config(), fill, |e| log::warn!("audio: {e}"), None)?;
+            stream.play()?;
+            Ok(Self { mixer, rate, stream })
+        }
+        pub fn mixer(&self) -> &rodio::mixer::Mixer {
+            &self.mixer
+        }
+    }
+    #[cfg(target_os = "android")]
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            use rodio::cpal::traits::StreamTrait;
+            if let Err(e) = self.stream.pause() {
+                log::warn!("audio: {e}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn open_sink() -> anyhow::Result<Sink> {
+        Sink::open()
+    }
+    #[cfg(not(target_os = "android"))]
+    fn open_sink() -> anyhow::Result<Sink> {
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
+        sink.log_on_drop(false);
+        Ok(sink)
+    }
+    #[cfg(target_os = "android")]
+    fn rate(sink: &Sink) -> SampleRate {
+        sink.rate
+    }
+    #[cfg(not(target_os = "android"))]
+    fn rate(sink: &Sink) -> SampleRate {
+        sink.config().sample_rate()
+    }
 
     /// File playback and generated samples share one mixer while their lifetimes overlap.
     /// The final session releasing its handle also releases the device on suspend.
     pub fn open() -> anyhow::Result<Device> {
         thread_local! {
-            static ACTIVE:std::cell::RefCell<Weak<rodio::MixerDeviceSink>> = Default::default();
+            static ACTIVE:std::cell::RefCell<Weak<Sink>> = Default::default();
         }
         ACTIVE.with(|active| {
             if let Some(device) = active.borrow().upgrade() {
                 return Ok(device);
             }
-            let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
-            sink.log_on_drop(false);
-            let device = Arc::new(sink);
+            let device = Arc::new(open_sink()?);
             *active.borrow_mut() = Arc::downgrade(&device);
             Ok(device)
         })
@@ -65,7 +123,7 @@ mod native {
     }
     pub fn play(fill: impl FnMut(&mut [f32], usize, u32) + Send + 'static) -> Option<Stream> {
         let sink = open().map_err(|e| log::warn!("audio: {e}")).ok()?;
-        let rate = sink.config().sample_rate();
+        let rate = rate(&sink);
         let player = rodio::Player::connect_new(sink.mixer());
         player.append(Pcm { fill, rate, data: [0.; BLOCK], pos: BLOCK });
         Some(Stream { _player: player, _device: sink })
