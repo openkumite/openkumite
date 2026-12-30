@@ -1828,6 +1828,59 @@ fn logo(painter: &egui::Painter, rect: Rect) {
     part(&[(372.0, 104.0), (400.0, 94.0), (420.0, 94.0), (448.0, 104.0), (420.0, 114.0), (400.0, 114.0)], GOLD);
 }
 
+/// The picture until a game is ready, over whatever is behind it once it goes (`opacity`): the sun comes up behind the
+/// game's name. How long it still takes nobody knows, so a light only runs along the horizon. `t`: seconds since then.
+pub fn loading(ctx: &egui::Context, name: &str, doing: &str, t: f32, opacity: f32) {
+    install_fonts(ctx);
+    let screen = ctx.content_rect();
+    let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("loading")));
+    painter.set_opacity(opacity);
+    let u = (screen.width() / 640.0).min(screen.height() / 480.0).clamp(0.6, 3.0);
+    let wide = (screen.width() - 32.0 * u.max(1.0)).min(860.0 * u);
+    let left = screen.center().x - wide / 2.0;
+    let horizon = screen.bottom() - 88.0 * u;
+    painter.rect_filled(screen, 0.0, INK);
+
+    let up = 1.0 - (-t / 1.1).exp();
+    let (radius, x) = (165.0 * u, left + wide - 175.0 * u);
+    let above = egui::lerp(radius * -0.9..=radius * 0.3, up);
+    let sun = Color32::from_rgb(44, 17, 19).lerp_to_gamma(SUN, up);
+    painter.with_clip_rect(Rect::from_min_max(screen.min, pos2(screen.right(), horizon))).circle_filled(pos2(x, horizon - above), radius, sun);
+    painter.with_clip_rect(Rect::from_min_max(pos2(screen.left(), horizon), screen.max)).circle_filled(pos2(x, horizon + above), radius, INK.lerp_to_gamma(SUN, 0.16 * up));
+
+    painter.hline(screen.x_range(), horizon, Stroke::new(1.5 * u, DIM));
+    let half = 110.0 * u;
+    let at = screen.left() - half + (t * 0.55).fract() * (screen.width() + 2.0 * half);
+    let mut light = egui::Mesh::default();
+    for (x, c) in [(at - half, Color32::TRANSPARENT), (at, GOLD), (at + half, Color32::TRANSPARENT)] {
+        light.colored_vertex(pos2(x, horizon - 1.5 * u), c);
+        light.colored_vertex(pos2(x, horizon + 1.5 * u), c);
+    }
+    for i in [0, 2] {
+        light.add_triangle(i, i + 1, i + 2);
+        light.add_triangle(i + 1, i + 2, i + 3);
+    }
+    painter.add(Shape::mesh(light));
+
+    let top = screen.top() + 18.0 * u;
+    let mark = 44.0 * u;
+    logo(&painter, Rect::from_min_size(pos2(left, top), vec2(mark, mark)));
+    painter.text(pos2(left + mark + 8.0 * u, top + mark / 2.0), Align2::LEFT_CENTER, "OPENKUMITE", display(30.0 * u), WHITE);
+    let room = vec2(wide * if screen.width() > screen.height() { 0.66 } else { 1.0 }, horizon - top - mark - 40.0 * u);
+    let title = fitted(&painter, &name.to_uppercase(), 88.0 * u, WHITE, room);
+    painter.galley(pos2(left, horizon - 12.0 * u - title.size().y), title, WHITE);
+
+    let small = (17.0 * u).max(13.0);
+    let y = horizon + 14.0 * u;
+    let line = painter.text(pos2(left, y), Align2::LEFT_TOP, doing, text(small), WHITE);
+    if t > 1.5 {
+        painter.text(pos2(left, line.bottom() + 4.0 * u), Align2::LEFT_TOP, "The first start of a game takes longer.", text(small), GREY);
+    }
+    if cfg!(not(any(target_arch = "wasm32", target_os = "android"))) {
+        painter.text(pos2(left + wide, y), Align2::RIGHT_TOP, "Esc: back", text(small), GREY);
+    }
+}
+
 /// Text no larger than its room, over as many lines as that takes.
 fn fitted(painter: &egui::Painter, s: &str, mut size: f32, colour: Color32, room: egui::Vec2) -> std::sync::Arc<egui::Galley> {
     loop {
@@ -2402,6 +2455,12 @@ mod tests {
                     r.render_with(&camera(), &[], &[], &[], None, &[], Some(&mut frame)).unwrap();
                 }
                 crate::write_png(&dir.join(format!("{name}{tag}.png")), &r.capture().unwrap()).unwrap();
+            }
+            for (k, (name, t, opacity)) in [("Old Fighter", 0.3, 1.), ("Old Fighter 2: The Tournament", 3., 1.), ("Old Fighter", 2., 0.5)].into_iter().enumerate() {
+                let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
+                let mut frame = egui.run(None, [w, h], |ctx| loading(ctx, name, "Preparing the game", t, opacity));
+                r.render_flat(&mut frame).unwrap();
+                crate::write_png(&dir.join(format!("21-loading-{k}{tag}.png")), &r.capture().unwrap()).unwrap();
             }
         }
     }
