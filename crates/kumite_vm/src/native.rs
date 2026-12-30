@@ -14,6 +14,38 @@ struct State<H> {
     limits: StoreLimits,
 }
 
+/// While this lives, an ARM processor makes every NaN the one the compiler would put in its place (0x7FC00000,
+/// 0x7FF8000000000000): FPCR's "default NaN". The compiler's check of each result makes a game's step take three times
+/// as long there. Other processors have no such switch: their code has the checks.
+struct Nans(#[cfg(target_arch = "aarch64")] u64);
+
+impl Nans {
+    #[cfg(target_arch = "aarch64")]
+    #[allow(unsafe_code)]
+    fn same() -> Self {
+        let before: u64;
+        // SAFETY: the bit only changes which NaN this thread's operations make, which Rust leaves open
+        unsafe {
+            std::arch::asm!("mrs {}, fpcr", out(reg) before, options(nomem, nostack, preserves_flags));
+            std::arch::asm!("msr fpcr, {}", in(reg) before | 1 << 25, options(nomem, nostack, preserves_flags));
+        }
+        Self(before)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    fn same() -> Self {
+        Self()
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Drop for Nans {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: as it was before `same`
+        unsafe { std::arch::asm!("msr fpcr, {}", in(reg) self.0, options(nomem, nostack, preserves_flags)) }
+    }
+}
+
 /// A game's code, compiled.
 pub struct Code {
     engine: Engine,
@@ -24,8 +56,8 @@ impl Code {
     /// `kept`: the folder where compiled code is kept for the next time.
     pub fn new(logic: &[u8], kept: Option<&Path>) -> Result<Self> {
         let mut config = Config::new();
-        // (the same numbers on every processor, NaN's bits included)
-        config.cranelift_nan_canonicalization(true).epoch_interruption(true);
+        // (the same numbers on every processor, NaN's bits included: ARM makes the same NaN itself, [`Nans`])
+        config.cranelift_nan_canonicalization(!cfg!(target_arch = "aarch64")).epoch_interruption(true);
         if let Some(folder) = kept {
             let mut c = CacheConfig::new();
             c.with_directory(folder);
@@ -135,6 +167,7 @@ impl<H: Host> Vm<H> {
                 std::thread::sleep(BEAT);
             }
         });
+        let _nans = Nans::same();
         let instance = link(engine, module).and_then(|l| l.instantiate(&mut store, module)).map_err(error)?;
         let mut vm = Self { store, instance };
         if vm.instance.get_func(&mut vm.store, "_initialize").is_some() {
@@ -146,11 +179,13 @@ impl<H: Host> Vm<H> {
     pub fn api(&mut self) -> Result<u32> {
         let f = self.instance.get_typed_func::<(), i32>(&mut self.store, "kumite_api").map_err(error)?;
         self.store.set_epoch_deadline(BEATS);
+        let _nans = Nans::same();
         f.call(&mut self.store, ()).map(|v| v as u32).map_err(error)
     }
 
     pub fn run(&mut self, name: &str, size: Option<[f32; 2]>) -> Result<()> {
         self.store.set_epoch_deadline(BEATS);
+        let _nans = Nans::same();
         let run = match size {
             None => self.instance.get_typed_func::<(), ()>(&mut self.store, name).and_then(|f| f.call(&mut self.store, ())),
             Some([w, h]) => self.instance.get_typed_func::<(f32, f32), ()>(&mut self.store, name).and_then(|f| f.call(&mut self.store, (w, h))),
@@ -241,6 +276,43 @@ mod tests {
         tick(&format!("{now} {now}")).unwrap();
         // asked for a folder, there is none: the library goes on, its file calls fail
         tick("(if (i32.ne (call $folder (i32.const 3) (i32.const 32)) (i32.const 8)) (then unreachable))").unwrap();
+    }
+
+    /// Every operation makes the same NaN on every processor, whatever NaNs it is given (computers online compare the
+    /// games' numbers bit by bit).
+    #[test]
+    fn a_nan_has_the_same_bits_everywhere() {
+        // (read from memory: the compiler cannot work them out; 32 on: a NaN of other bits, below 0, 48 on: -1)
+        let load = "(i32.store (i32.const 32) (i32.const 0xFFA00001)) (i32.store (i32.const 48) (i32.const 0xBF800000))
+            (i64.store (i32.const 64) (i64.const 0xFFF4000000000001)) (i64.store (i32.const 72) (i64.const 0xBFF0000000000000))";
+        let (n, m) = ("(f32.load (i32.const 32))", "(f32.load (i32.const 48))");
+        let (dn, dm) = ("(f64.load (i32.const 64))", "(f64.load (i32.const 72))");
+        let check32 = |x: String| format!("(if (i32.ne (i32.reinterpret_f32 {x}) (i32.const 0x7FC00000)) (then unreachable))");
+        let check64 = |x: String| format!("(if (i64.ne (i64.reinterpret_f64 {x}) (i64.const 0x7FF8000000000000)) (then unreachable))");
+        let mut body = load.to_string();
+        for op in ["add", "sub", "mul", "div", "min", "max"] {
+            for (a, b) in [(n, m), (m, n), (n, n)] {
+                body += &check32(format!("(f32.{op} {a} {b})"));
+                body += &check32(format!("(f32x4.extract_lane 2 (f32x4.{op} (f32x4.splat {a}) (f32x4.splat {b})))"));
+            }
+            for (a, b) in [(dn, dm), (dm, dn), (dn, dn)] {
+                body += &check64(format!("(f64.{op} {a} {b})"));
+                body += &check64(format!("(f64x2.extract_lane 1 (f64x2.{op} (f64x2.splat {a}) (f64x2.splat {b})))"));
+            }
+        }
+        for op in ["sqrt", "ceil", "floor", "trunc", "nearest"] {
+            body += &check32(format!("(f32.{op} {n})"));
+            body += &check64(format!("(f64.{op} {dn})"));
+            body += &check32(format!("(f32x4.extract_lane 1 (f32x4.{op} (f32x4.splat {n})))"));
+        }
+        body += &check32(format!("(f32.sqrt {m})"));
+        body += &check64(format!("(f64.sqrt {dm})"));
+        body += &check32(format!("(f32.sub (f32.div {m} (f32.const 0)) (f32.div {m} (f32.const 0)))"));
+        body += &check32(format!("(f32.demote_f64 {dn})"));
+        body += &check64(format!("(f64.promote_f32 {n})"));
+        tick(&body).unwrap();
+        // a sign alone changes no other bit
+        tick(&format!("{load} (if (i32.ne (i32.reinterpret_f32 (f32.neg {n})) (i32.const 0x7FA00001)) (then unreachable))")).unwrap();
     }
 
     #[test]
