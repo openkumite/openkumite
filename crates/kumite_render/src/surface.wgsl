@@ -61,6 +61,8 @@ fn visibility(p: vec3<f32>, bias: f32, radius: f32) -> vec2<f32> {
     let d = radius * 0.5 * g.shadow_map.z;
     // (all looks below fall within the picture: its sampler wraps)
     if (g.shadow_map.w <= 0.0 || any(abs(uv - 0.5) >= vec2(0.5 - d))) { return vec2(0.0); }
+    // (no look from here finds anything)
+    if (any(uv + d < g.shadow_reach.xy) || any(uv - d > g.shadow_reach.zw)) { return vec2(0.0); }
     let t = shadow_texel(uv);
     let up = shadow_texel(uv + vec2(0.45, 0.88) * d);
     let down = shadow_texel(uv - vec2(0.45, 0.88) * d);
@@ -133,32 +135,43 @@ fn hazed() -> vec3<f32> {
     return linear_to_srgb(g.fog_colour.rgb);
 }
 
+// What a mesh of the scenery can have: a highlight, firelight or a mirror on it; the fighters' shadow on it. Without
+// them the colours are the same (nothing is added, and times 1), and a phone's GPU does none of their work: it does the
+// work of both sides of a choice made for each pixel.
+override polish: bool = true;
+override shade: bool = true;
+
 fn scenery(i: VsOut) -> vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
-    let n = safe_unit(cross(dpdx(i.world), dpdy(i.world)));
-    let gloss = i.env.x * t.a;
-    var shine = vec3(0.0);
-    if (gloss > 0.0) {
-        let spec = pow(abs(dot(n, safe_unit(safe_unit(g.eye.xyz - i.world) + g.light_dir.xyz))), i.env.y);
-        shine = g.key_color.rgb * gloss * (0.07 + 0.45 * spec);
-    }
     // Preserve baked colours while carrying the stage's ambient
     // hue onto the scenery. Shadows receive more of the skylight.
     let ambient = g.ambient.rgb;
     let bias = ambient - vec3(max(ambient.x,max(ambient.y,ambient.z)));
     let base = painted(t.rgb) * i.color.rgb * (max(vec3(0.0), 1.0 + bias * 1.32));
-    let shade = visibility(i.world, 0.006, 0.049);
-    let darkness = min(0.80, shade.x * g.shadow_map.w + shade.y * 0.27);
-    let bounce = vec3(1.0) - darkness * vec3(1.0, 0.97, 0.90);
-    // Firelight is a separate fill. The scenery normal is derived from
-    // screen derivatives, so winding must not flip the response.
-    let fire = g.fill.rgb * abs(n.y);
-    var rgb = base * (1.0 + fire) + shine;
-    if (g.enhance.y > 0.5 && i.env.w > 0.0 && abs(n.y) > 0.97) {
-        let reflected = polished(i.world, abs(dot(n, safe_unit(g.eye.xyz - i.world))));
-        rgb = mix(rgb, reflected.rgb, reflected.a * i.env.w);
+    var rgb = base;
+    if (polish) {
+        let n = safe_unit(cross(dpdx(i.world), dpdy(i.world)));
+        let gloss = i.env.x * t.a;
+        var shine = vec3(0.0);
+        if (gloss > 0.0) {
+            let spec = pow(abs(dot(n, safe_unit(safe_unit(g.eye.xyz - i.world) + g.light_dir.xyz))), i.env.y);
+            shine = g.key_color.rgb * gloss * (0.07 + 0.45 * spec);
+        }
+        // Firelight is a separate fill. The scenery normal is derived from
+        // screen derivatives, so winding must not flip the response.
+        let fire = g.fill.rgb * abs(n.y);
+        rgb = base * (1.0 + fire) + shine;
+        if (g.enhance.y > 0.5 && i.env.w > 0.0 && abs(n.y) > 0.97) {
+            let reflected = polished(i.world, abs(dot(n, safe_unit(g.eye.xyz - i.world))));
+            rgb = mix(rgb, reflected.rgb, reflected.a * i.env.w);
+        }
     }
-    return vec4(mix(rgb * bounce, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
+    if (shade) {
+        let seen = visibility(i.world, 0.006, 0.049);
+        let darkness = min(0.80, seen.x * g.shadow_map.w + seen.y * 0.27);
+        rgb *= vec3(1.0) - darkness * vec3(1.0, 0.97, 0.90);
+    }
+    return vec4(mix(rgb, hazed(), i.fog), select(t.a, 1.0, i.env.z > 0.5));
 }
 
 @fragment
@@ -221,6 +234,10 @@ fn direct_light(n: vec3<f32>, view: vec3<f32>, l: vec3<f32>, gloss: f32, power: 
     return vec2(diffuse, gloss * highlight * smoothstep(0.0, 0.35, nl));
 }
 
+// The same for a fighter: skin among its materials, and the short light of a blow.
+override skin: bool = true;
+override flash: bool = true;
+
 fn actor(i: VsOut) -> vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
     let base = painted(t.rgb) * i.color.rgb;
@@ -242,7 +259,7 @@ fn actor(i: VsOut) -> vec4<f32> {
     let edge = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 3.0);
     let rim = edge * max(n.y + 0.25, 0.0) * (g.ambient.rgb + sun) * 0.145;
     var rgb = base * diffuse + gloss_light + rim;
-    if (i.env.z > 1.5) {
+    if (skin && i.env.z > 1.5) {
         // Skin. A wider red lobe softens the boundary of direct light.
         // Preserve the texture in shadow and keep the grazing sheen faint.
         let nl = dot(n, g.light_dir.xyz);
@@ -253,10 +270,12 @@ fn actor(i: VsOut) -> vec4<f32> {
         rgb = base * (indirect * 0.91 + sun * key.x + wrap + bounce) + gloss_light + rim * 0.27;
     }
     // Short-lived light on nearby surfaces from a hit or a weapon clash.
-    let delta = g.hit_pos.xyz - i.world;
-    let falloff = max(0.0, 1.0 - dot(delta, delta) * g.hit_colour.w);
-    let wrap = 0.19 + 0.81 * max(dot(n, safe_unit(delta)), 0.0);
-    rgb += g.hit_colour.rgb * falloff * falloff * wrap * (base + vec3(0.22));
+    if (flash) {
+        let delta = g.hit_pos.xyz - i.world;
+        let falloff = max(0.0, 1.0 - dot(delta, delta) * g.hit_colour.w);
+        let wrap = 0.19 + 0.81 * max(dot(n, safe_unit(delta)), 0.0);
+        rgb += g.hit_colour.rgb * falloff * falloff * wrap * (base + vec3(0.22));
+    }
     // Preserve colour detail in white fabric and polished metal.
     let bright = max(rgb.r, max(rgb.g, rgb.b));
     let high = max(bright - 0.85, 0.0);

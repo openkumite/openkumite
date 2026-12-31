@@ -1,14 +1,17 @@
 //! World-space meshes with per-pixel lighting and a shared depth range map.
 //! The map is consumed during the opaque pass. The later skinned pass can
 //! reuse the same allocation for its own shadow picture.
-use super::{depth_format, RenderStats, Renderer, StaticMesh, StaticVertex, Surface};
+use super::{depth_format, Globals, RenderStats, Renderer, StaticMesh, StaticVertex, Surface};
+use glam::Vec3;
 use wgpu::*;
 
 pub(super) struct Pipelines {
     shadow: RenderPipeline,
-    /// For cut-outs, and for surfaces without a hole.
-    actor: [RenderPipeline; 2],
-    scenery: [RenderPipeline; 2],
+    /// For cut-outs, and for surfaces without a hole; each without and with skin, and of these without and with a blow's
+    /// light.
+    actor: [[[RenderPipeline; 2]; 2]; 2],
+    /// ... each without and with a polish (a highlight, firelight, a mirror), and of these without and with the shadow.
+    scenery: [[[RenderPipeline; 2]; 2]; 2],
     /// For pictures that move, and for still ones.
     translucent: [RenderPipeline; 2],
     additive: [RenderPipeline; 2],
@@ -32,7 +35,7 @@ impl Pipelines {
             step_mode: VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
         };
-        let make = |vs: &str, fs: &str, shadow: bool, blend: Option<BlendState>| {
+        let make_for = |vs: &str, fs: &str, shadow: bool, blend: Option<BlendState>, has: [(&str, bool); 2]| {
             let max = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Max };
             let count = if shadow { 1 } else { renderer.settings.msaa };
             let coverage = count > 1 && blend.is_none();
@@ -54,7 +57,13 @@ impl Pipelines {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: PipelineCompilationOptions {
-                        constants: &[("coverage", f64::from(coverage && !solid)), ("stored", f64::from(renderer.stored)), ("display", f64::from(gamma))],
+                        constants: &[
+                            ("coverage", f64::from(coverage && !solid)),
+                            ("stored", f64::from(renderer.stored)),
+                            ("display", f64::from(gamma)),
+                            (has[0].0, f64::from(has[0].1)),
+                            (has[1].0, f64::from(has[1].1)),
+                        ],
                         ..Default::default()
                     },
                     targets: &[Some(ColorTargetState {
@@ -67,11 +76,13 @@ impl Pipelines {
                 cache: None,
             })
         };
+        let make = |vs, fs, shadow, blend| make_for(vs, fs, shadow, blend, [("polish", true), ("shade", true)]);
+        let kinds = |fs: [&str; 2], [a, b]: [&str; 2]| fs.map(|fs| [false, true].map(|x| [false, true].map(|y| make_for("vs_surface", fs, false, None, [(a, x), (b, y)]))));
         let glow = BlendState { color: BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::One, operation: BlendOperation::Add }, alpha: BlendComponent::OVER };
         Self {
             shadow: make("vs_depth_range", "fs_depth_range", true, None),
-            actor: ["fs_actor", "fs_actor_solid"].map(|fs| make("vs_surface", fs, false, None)),
-            scenery: ["fs_scenery", "fs_scenery_solid"].map(|fs| make("vs_surface", fs, false, None)),
+            actor: kinds(["fs_actor", "fs_actor_solid"], ["skin", "flash"]),
+            scenery: kinds(["fs_scenery", "fs_scenery_solid"], ["polish", "shade"]),
             translucent: ["fs_layer", "fs_layer_still"].map(|fs| make("vs_surface", fs, false, Some(BlendState::ALPHA_BLENDING))),
             additive: ["fs_layer", "fs_layer_still"].map(|fs| make("vs_surface", fs, false, Some(glow))),
         }
@@ -97,30 +108,62 @@ impl Pipelines {
     }
 
     /// `cutaway`: scenery is cut away before the fighters, so it has holes.
-    pub(super) fn draw(&self, r: &Renderer, pass: &mut RenderPass<'_>, meshes: &[&StaticMesh], cutaway: bool, smooth: usize, stats: &mut RenderStats) {
+    pub(super) fn draw(&self, r: &Renderer, pass: &mut RenderPass<'_>, meshes: &[&StaticMesh], g: &Globals, cutaway: bool, smooth: usize, stats: &mut RenderStats) {
+        let fire = g.fill[..3] != [0.0; 3];
+        let flash = g.hit_colour[..3] != [0.0; 3];
+        // (the looks around a pixel, a little more than there is)
+        let look = 0.05 * 0.5 * g.shadow_map[2];
+        let shades = |m: &StaticMesh| {
+            let [x, y, to_x, to_y] = on_shadow_picture(m.bounds, g);
+            let r = g.shadow_reach;
+            g.shadow_map[3] > 0.0 && x - look <= r[2] && y - look <= r[3] && to_x + look >= r[0] && to_y + look >= r[1]
+        };
         // (the fighters first: they stand before most of the scenery)
-        for (kind, pipelines) in [
-            (Surface::Actor, [&self.actor[0], &self.actor[1]]),
-            (Surface::Scenery, [&self.scenery[0], &self.scenery[usize::from(!cutaway)]]),
-            (Surface::Translucent, [&self.translucent[0], &self.translucent[1]]),
-            (Surface::Additive, [&self.additive[0], &self.additive[1]]),
-        ] {
-            let sheet = matches!(kind, Surface::Translucent | Surface::Additive);
-            let mut plain = false;
-            pass.set_pipeline(pipelines[0]);
+        for kind in [Surface::Actor, Surface::Scenery, Surface::Translucent, Surface::Additive] {
+            let pipeline = |m: &StaticMesh| {
+                let solid = m.gloss || m.texture.opaque();
+                match kind {
+                    Surface::Actor => &self.actor[usize::from(solid)][usize::from(m.skin)][usize::from(flash)],
+                    Surface::Scenery => &self.scenery[usize::from(solid && !cutaway)][usize::from(fire || !m.matt)][usize::from(shades(m))],
+                    Surface::Translucent => &self.translucent[usize::from(m.still)],
+                    Surface::Additive => &self.additive[usize::from(m.still)],
+                }
+            };
+            let mut set = None;
             pass.set_bind_group(0, &r.globals_group, &[]);
             pass.set_bind_group(2, &r.shadow_map_group, &[]);
             // The shader skips planar samples when no mirror was requested.
             pass.set_bind_group(3, r.reflection.as_ref().map_or(&r.shadow_map_group, |t| &t.group), &[]);
             for mesh in meshes.iter().filter(|m| m.surface == Some(kind)) {
-                if plain != if sheet { mesh.still } else { mesh.gloss || mesh.texture.opaque() } {
-                    plain = !plain;
-                    pass.set_pipeline(pipelines[usize::from(plain)]);
+                let wanted = pipeline(mesh);
+                if set.is_none_or(|p| !std::ptr::eq(p, wanted)) {
+                    set = Some(wanted);
+                    pass.set_pipeline(wanted);
                 }
                 draw_mesh(pass, mesh, smooth, stats);
             }
         }
     }
+}
+
+/// Where what is within these bounds is on the shadow picture (the shader's `shadow_picture_at`): the least and the most uv.
+fn on_shadow_picture([lo, hi]: [Vec3; 2], g: &Globals) -> [f32; 4] {
+    let l = Vec3::new(g.shadow[0], 1.0, g.shadow[1]).normalize();
+    let across = Vec3::new(l.z, 0.0, -l.x);
+    let a = if across.length_squared() > 1e-12 { across.normalize() } else { Vec3::X };
+    let middle = (lo + hi) * 0.5 - Vec3::new(g.shadow_map[0], g.shadow[2], g.shadow_map[1]);
+    let [x, y] = [a, l.cross(a)].map(|axis| (middle.dot(axis) * g.shadow_map[2], ((hi - lo) * 0.5).dot(axis.abs()) * g.shadow_map[2]));
+    [x.0 - x.1, y.0 - y.1, x.0 + x.1, y.0 + y.1].map(|q| 0.5 + 0.5 * q)
+}
+
+/// Where the fighters are on it, with what the filter spreads ([`Globals::shadow_reach`]).
+pub(super) fn shadow_reach(meshes: &[&StaticMesh], g: &Globals) -> [f32; 4] {
+    const SPREAD: f32 = 2.5 / super::SHADOW_MAP as f32;
+    meshes
+        .iter()
+        .filter(|m| m.surface == Some(Surface::Actor))
+        .map(|m| on_shadow_picture(m.bounds, g))
+        .fold([2.0, 2.0, -1.0, -1.0], |r, q| [r[0].min(q[0] - SPREAD), r[1].min(q[1] - SPREAD), r[2].max(q[2] + SPREAD), r[3].max(q[3] + SPREAD)])
 }
 
 fn draw_mesh(pass: &mut RenderPass<'_>, mesh: &StaticMesh, smooth: usize, stats: &mut RenderStats) {
@@ -302,6 +345,122 @@ mod tests {
             let i = (32 * 64 + 32) * 4;
             let rgba = renderer.capture().unwrap().rgba;
             assert!(rgba[i] < 3 && rgba[i + 2].abs_diff(blue) < 4, "{kind:?} {:?}", &rgba[i..i + 3]);
+        }
+    }
+
+    #[test]
+    fn a_fighter_without_skin_or_a_blow_looks_the_same() {
+        let Ok(mut renderer) = Renderer::headless(64, 64) else { return };
+        let mut cam = Camera::new(Vec3::new(0.5, 3., 2.), Vec3::ZERO, 0.8);
+        cam.gamma = true;
+        let paint = renderer.texture(2, 2, &[210, 90, 60, 255, 30, 200, 90, 200, 90, 90, 240, 255, 255, 255, 255, 140]);
+        for hit in [None, Some(([0.; 3], Vec3::Y))] {
+            for z in [0., 1.] {
+                let mut q = quad(0., 0., 1., false).to_vec();
+                for (v, uv) in q.iter_mut().zip([[0., 0.], [1., 0.], [1., 1.], [0., 1.]]) {
+                    (v.uv, v.cell, v.normal) = (uv, [0.4, 14., z, 1.], [uv[0] - 0.5, 1., uv[1] - 0.4, 0.]);
+                }
+                let own = renderer.static_mesh(&q, &[0, 1, 2, 0, 2, 3], paint.clone()).lit_surface(Surface::Actor);
+                q.push(StaticVertex { cell: [0.4, 14., 2., 1.], ..q[0] });
+                let whole = renderer.static_mesh(&q, &[0, 1, 2, 0, 2, 3], paint.clone()).lit_surface(Surface::Actor);
+                assert!(whole.skin && !own.skin);
+                cam.hit_light = hit;
+                let plain = picture(&mut renderer, &cam, &[&own]);
+                assert!(plain.is_some());
+                assert!(plain == picture(&mut renderer, &cam, &[&whole]));
+                // (a blow too faint for a byte: the shader with its light)
+                cam.hit_light = Some(([1e-7; 3], Vec3::Y));
+                assert!(plain == picture(&mut renderer, &cam, &[&own]));
+            }
+        }
+    }
+
+    fn picture(r: &mut Renderer, cam: &Camera, meshes: &[&crate::StaticMesh]) -> Option<Vec<u8>> {
+        r.render_with(cam, &[], meshes, &[], None, &[], None).ok()?;
+        Some(r.capture().ok()?.rgba)
+    }
+
+    #[test]
+    fn a_polished_floor_shows_the_same_when_only_its_part_is_reflected() {
+        let Ok(mut renderer) = Renderer::headless(160, 100) else { return };
+        let texels: Vec<u8> = (0..64u32).flat_map(|i| [(i * 37 % 256) as u8, (i * 91 % 256) as u8, (i * 53 % 256) as u8, 255]).collect();
+        let paint = renderer.texture_filtered(8, 8, &texels);
+        let indices = [0, 1, 2, 0, 2, 3];
+        let floor = |r: &Renderer, half: f32| {
+            let mut q = quad(0.4, 0., half, false);
+            for v in &mut q {
+                v.cell = [0.1, 30., 0., 0.6];
+            }
+            r.static_mesh(&q, &indices, paint.clone()).lit_surface(Surface::Scenery)
+        };
+        // walls and lamps around it, over and under the floor
+        let mut around = vec![];
+        for (i, x) in [-3., -1.5, 0., 1., 2.5, 9.].into_iter().enumerate() {
+            let mut q = quad(0., 0., 0.5, false);
+            for v in &mut q {
+                v.pos = [x + v.pos[0], 0.6 + v.pos[2] * 2.2 - if i == 1 { 3. } else { 0. }, -1.5 + 0.5 * i as f32];
+                v.uv = [v.pos[0], v.pos[1]];
+            }
+            around.push(renderer.static_mesh(&q, &indices, paint.clone()).lit_surface(if i == 3 { Surface::Actor } else { Surface::Scenery }));
+        }
+        // a mesh that is never seen but makes the whole of the reflection wanted
+        let far = renderer.static_mesh(&quad(0., -500., 0.01, false), &indices, paint.clone());
+        for (eye, half) in [(Vec3::new(0., 1.4, 4.), 1.2), (Vec3::new(1., 0.3, 3.), 40.), (Vec3::new(-2., 3., 1.), 2.)] {
+            for samples in [1, 4] {
+                renderer.set_settings(RenderSettings { msaa: samples, ..Default::default() });
+                let mut cam = Camera::new(eye, Vec3::new(0., 0.5, 0.), 0.8);
+                (cam.gamma, cam.reflection) = (true, Some(0.));
+                let floor = floor(&renderer, half);
+                let mut all: Vec<_> = around.iter().chain([&floor]).collect();
+                let part = picture(&mut renderer, &cam, &all).unwrap();
+                cam.reflection = None;
+                assert!(part != picture(&mut renderer, &cam, &all).unwrap(), "no reflection");
+                cam.reflection = Some(0.);
+                all.push(&far);
+                let whole = picture(&mut renderer, &cam, &all).unwrap();
+                let most = part.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max();
+                assert_eq!(most, Some(0), "from {eye}");
+            }
+        }
+    }
+
+    #[test]
+    fn scenery_without_a_polish_or_a_shadow_looks_the_same() {
+        let Ok(mut renderer) = Renderer::headless(96, 96) else { return };
+        let mut cam = Camera::new(Vec3::new(0., 4., 3.), Vec3::ZERO, 0.8);
+        cam.shadow = Some(Shadow { toward: Vec3::new(-0.3, 1., 0.2), floor: 0., colour: Vec3::ZERO, alpha: Some(0.45), around: None });
+        cam.fog = Some(([0.2, 0.3, 0.5], [40., -0.05, 0.]));
+        let texels: Vec<u8> = (0..64u32).flat_map(|i| [(i * 37 % 256) as u8, (i * 91 % 256) as u8, (i * 53 % 256) as u8, if i % 5 == 0 { 90 } else { 255 }]).collect();
+        let paint = renderer.texture_filtered(8, 8, &texels);
+        let solid: Vec<u8> = texels.chunks(4).flat_map(|t| [t[0], t[1], t[2], 255]).collect();
+        let solid = renderer.texture_filtered(8, 8, &solid);
+        let skin = renderer.texture(1, 1, &[200, 150, 120, 255]);
+        let actor = renderer.static_mesh(&quad(0., 0.9, 0.43, true), &[0, 1, 2, 0, 2, 3], skin).lit_surface(Surface::Actor);
+        // (at the fighters, beside their shadow and across its picture's edge)
+        for x in [0., 1.2, 3.1, 5.5] {
+            for texture in [&paint, &solid] {
+                let mut q = quad(x, 0., 1.4, false).to_vec();
+                for (v, uv) in q.iter_mut().zip([[0., 0.], [3., 0.2], [2.8, 3.], [0.1, 2.7]]) {
+                    (v.uv, v.color, v.normal[3]) = (uv, [0.9, 0.7, 0.8, 1.], 16.);
+                }
+                let own = renderer.static_mesh(&q, &[0, 1, 2, 0, 2, 3], texture.clone()).lit_surface(Surface::Scenery);
+                // the same with a polished corner that is never drawn, and that reaches everywhere: with all the work
+                q.extend([-90., 90.].map(|at| StaticVertex { pos: [at; 3], cell: [1.; 4], ..q[0] }));
+                let whole = renderer.static_mesh(&q, &[0, 1, 2, 0, 2, 3], texture.clone()).lit_surface(Surface::Scenery);
+                assert!(own.matt && !whole.matt);
+                for (samples, gamma) in [(1, false), (4, true)] {
+                    renderer.set_settings(RenderSettings { msaa: samples, ..Default::default() });
+                    cam.gamma = gamma;
+                    cam.target = Vec3::X * x;
+                    let mut picture = |mesh| {
+                        renderer.render_with(&cam, &[], &[mesh, &actor], &[], None, &[], None).unwrap();
+                        renderer.capture().unwrap().rgba
+                    };
+                    let (a, b) = (picture(&own), picture(&whole));
+                    let far = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert_eq!(far, Some(0), "at {x}, {samples} samples");
+                }
+            }
         }
     }
 

@@ -25,6 +25,9 @@ use wgpu::util::DeviceExt;
 pub use wgpu;
 
 /// Something drawn over the finished scene (e.g. a debug UI), into the same frame.
+/// Draws what lies under everything else of a pass.
+pub type First<'a> = &'a dyn Fn(&mut wgpu::RenderPass<'static>);
+
 pub trait Overlay {
     /// 2D drawn behind the characters: after the sky and the stage, before the fighters (the original hardware game's
     /// HUD list B, linked behind the 3D characters). It goes into the 3D scene's target: `scale` is that target's size
@@ -35,6 +38,11 @@ pub trait Overlay {
         true
     }
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]);
+    /// [`Self::draw`] in one pass with what is under it: a phone's GPU loads and stores the whole picture around each.
+    /// False: it was not drawn.
+    fn draw_after(&mut self, _first: First, _device: &wgpu::Device, _queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView, _size: [u32; 2]) -> bool {
+        false
+    }
     /// [`Self::draw`] covers the whole frame: nothing under it shows.
     fn covers(&self) -> bool {
         false
@@ -154,6 +162,8 @@ struct Globals {
     floor_shades: [[f32; 4]; 31],
     // a layered arena's turn in its place: cos, sin (Camera::env_turn); 1 on one; the picture's aspect
     env_turn: [f32; 4],
+    // where the world-space fighters are on their shadow picture
+    shadow_reach: [f32; 4],
 }
 
 /// The 3D pass's pipelines for one colour target format.
@@ -269,6 +279,18 @@ fn gloss(vertices: &[StaticVertex]) -> bool {
     vertices.iter().all(|v| v.cell[2] > 0.5)
 }
 
+fn matt(vertices: &[StaticVertex]) -> bool {
+    vertices.iter().all(|v| v.cell[0] <= 0.0 && v.cell[3] <= 0.0)
+}
+
+fn mirrors(vertices: &[StaticVertex]) -> bool {
+    vertices.iter().any(|v| v.cell[3] > 0.0)
+}
+
+fn skin(vertices: &[StaticVertex]) -> bool {
+    vertices.iter().any(|v| v.cell[2] > 1.5)
+}
+
 fn still(vertices: &[StaticVertex]) -> bool {
     vertices.iter().all(|v| v.cell[0] <= 1.0 && v.cell[1] <= 1.0 && v.cell[2] >= 0.0)
 }
@@ -380,6 +402,11 @@ pub struct StaticMesh {
     surface: Option<Surface>,
     /// Its texture's alpha is a gloss all over, not holes ([`Surface`]'s material).
     gloss: bool,
+    /// As scenery, it has no highlight and mirrors nothing.
+    matt: bool,
+    /// As scenery, some of it mirrors what is over it; as a fighter's, some of it is skin.
+    mirrors: bool,
+    skin: bool,
     /// As a sheet, its texture is one picture that does not move.
     still: bool,
     hidden: bool,
@@ -635,6 +662,7 @@ pub struct Renderer {
     /// Smooth motion ([`Renderer::set_motion`]): the game's step and the share of the next gone; the camera's step,
     /// the step before's camera and its own.
     motion: (u64, f32),
+    one_pass: bool,
     motion_camera: Option<(u64, Camera, Camera)>,
     /// A PS2 game's shadows (0x340E28): each fighter's silhouette along the light into a channel of a picture of the
     /// floor's plane around the camera's target, then the floor drawn again darkened where the picture covers it.
@@ -1316,6 +1344,7 @@ impl Renderer {
             make_pipes,
             msaa_ok,
             motion: (0, 1.0),
+            one_pass: false,
             motion_camera: None,
             shadow_map,
             shadow_map_group,
@@ -1928,6 +1957,11 @@ impl Renderer {
         self.queue.write_buffer(&model.bones, 0, bytemuck::cast_slice(&bones[..n]));
     }
 
+    /// The 2D over a pak's world is drawn in one pass with the world's copy to the window ([`Overlay::draw_after`]).
+    pub fn set_one_pass(&mut self, on: bool) {
+        self.one_pass = on;
+    }
+
     /// Smooth motion: the game's step now and the share of the next one gone (0..1); the fighters and the camera
     /// are drawn that far from the step before to this one.
     pub fn set_motion(&mut self, step: u64, k: f32) {
@@ -1957,6 +1991,9 @@ impl Renderer {
         StaticMesh {
             hidden: false,
             gloss: gloss(vertices),
+            matt: matt(vertices),
+            mirrors: mirrors(vertices),
+            skin: skin(vertices),
             still: still(vertices),
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), usage),
@@ -1989,6 +2026,8 @@ impl Renderer {
         self.queue.write_buffer(&mesh.vbuf, 0, bytes);
         mesh.bounds = bounds(vertices);
         mesh.gloss = gloss(vertices);
+        mesh.matt = matt(vertices);
+        (mesh.mirrors, mesh.skin) = (mirrors(vertices), skin(vertices));
         mesh.still = still(vertices);
         mesh.flat = level(vertices);
     }
@@ -2001,6 +2040,9 @@ impl Renderer {
         StaticMesh {
             hidden: false,
             gloss: gloss(vertices),
+            matt: matt(vertices),
+            mirrors: mirrors(vertices),
+            skin: skin(vertices),
             still: still(vertices),
             mirror_plane: None,
             vbuf: self.buffer(bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
@@ -2130,7 +2172,7 @@ impl Renderer {
         // PS2 modulation and blending use the displayed colour bytes.
         // A surface without a plain view uses the internal gamma target.
         let gamma = cam.gamma && !self.gamma_format.has_srgb_suffix();
-        let g = Globals {
+        let mut g = Globals {
             reflection_clip: [0.0; 4],
             view_proj: (proj * view).to_cols_array_2d(),
             sky_view_proj: sky_view_proj.to_cols_array_2d(),
@@ -2196,7 +2238,9 @@ impl Renderer {
             floor_grid: cam.floor_shades.map_or([0.0; 4], |f| [f.centre[0], f.centre[1], f.tile, (self.config.height as f32 * self.settings.scale).round().max(1.0) / 480.0]),
             floor_shades: std::array::from_fn(|i| std::array::from_fn(|k| cam.floor_shades.and_then(|f| f.shades.get(4 * i + k).copied()).map_or(0.0, f32::from))),
             env_turn: cam.env_turn.map_or([1.0, 0.0, 0.0, 0.0], |t| [t.cos(), t.sin(), 1.0, proj.y_axis.y / proj.x_axis.x]),
+            shadow_reach: [0.0; 4],
         };
+        g.shadow_reach = surface::shadow_reach(statics, &g);
         self.reflect(cam, &g, statics, models);
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -2525,7 +2569,7 @@ impl Renderer {
                 }
             }
             if let Some(p) = surfaces {
-                p.draw(self, &mut pass, statics, cam.cutaway.is_some(), smooth, &mut stats);
+                p.draw(self, &mut pass, statics, &g, cam.cutaway.is_some(), smooth, &mut stats);
             }
             for m in statics.iter().filter(|m| m.in_order && m.blend <= 3 && !m.late && !m.first) {
                 let Some(pipeline) = (if m.blend == 0 { Some(&pipes.static_pipeline) } else { pipes.strips_in_order.get(usize::from(m.blend) - 1) }) else { continue };
@@ -2885,6 +2929,19 @@ impl Renderer {
             );
         }
         // the scene to the window
+        let mut overlay = overlay;
+        // (a pak's world with the 2D over it in one pass, where both have the same format)
+        if let (Some(t), Some(_), Some(o)) = (self.scene.as_ref().filter(|_| self.one_pass && surfaces.is_some() && overlay_format == self.frame_format), &scene, overlay.as_deref_mut()) {
+            let first = |pass: &mut wgpu::RenderPass<'static>| {
+                pass.set_pipeline(&self.blit_pipeline);
+                pass.set_bind_group(0, &t.group, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            if o.draw_after(&first, &self.device, &self.queue, &mut enc, &frame_view, [self.config.width, self.config.height]) {
+                self.finish(enc, frame);
+                return Ok(stats);
+            }
+        }
         if let (Some(t), Some(_)) = (self.scene.as_ref(), &scene) {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blit"),

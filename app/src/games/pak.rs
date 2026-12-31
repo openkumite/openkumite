@@ -205,6 +205,8 @@ struct Engine {
     duck: bool,
     /// The music's and the effects' loudness, one channel, and the pause's.
     levels: Option<Levels>,
+    /// The 2D goes with the world's copy ([`Call::OnePass`]).
+    one_pass: bool,
     loads: pak_scene::Loads,
     gpu: pak_gpu::Loads,
     console: pak_console::Loads,
@@ -251,6 +253,7 @@ impl Engine {
             sounds: Vec::new(),
             stream: STREAM,
             levels: None,
+            one_pass: false,
             duck: false,
             loads: Default::default(),
             gpu: Default::default(),
@@ -467,6 +470,7 @@ impl kumite_vm::Host for Engine {
                 let file = if s.path.is_empty() { PathBuf::new() } else { self.hear(s.path)? };
                 self.sounds.push(Heard::File(Sound { file, volume: s.volume, speed: s.speed, voice: s.voice, loop_at: s.loop_at }));
             }
+            Call::OnePass => self.one_pass = true,
             Call::Devices
             | Call::Settings
             | Call::SettingsWrite(_)
@@ -841,6 +845,7 @@ fn picture(r: &mut Renderer, layer: &mut EguiLayer, window: Option<&winit::windo
         if let Some(step) = e.gpu.motion {
             r.set_motion(step.0, if step.1 { 1. } else { shown.ahead });
         }
+        r.set_one_pass(e.one_pass);
         shown.gpu.load(r, &mut e.gpu);
         if let Some(stats) = shown.gpu.draw(r, &e.gpu, &mut overlay)? {
             if let Some(d) = &mut shown.debug {
