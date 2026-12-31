@@ -106,7 +106,7 @@ pub enum QuadBlend {
 pub struct Quad2 {
     pub xy: [[f32; 2]; 4],
     pub uv: [[f32; 2]; 4],
-    /// each corner's colour (in `xy`'s order; 1.0 = the GS's 0x80)
+    /// each corner's colour (in `xy`'s order; 1.0 = the GS's 0x80, the alpha to 2.0 as its blends take it)
     pub col: [[f32; 4]; 4],
     pub tex: Option<usize>,
     pub blend: QuadBlend,
@@ -121,7 +121,9 @@ pub struct Ps2Light {
     pub bright: f32,
     /// the game's own vertex lighting (the game gives its lights), done per vertex from the normals
     /// turned by their joint: rows 0..2 the directions towards the lights, 3..5 their colours, 6 the ambient, 7 (x:
-    /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off. Row 7's w is not the
+    /// 1 = on, y: the lit colour's scale, z: its clamp in the colour's units); all zero: off. Its x 2: fogged too, `dir`
+    /// the fog's colour (gamma) and `ambient` + `diffuse` / the depth (clip w) how much of an unlit model's own colour is left,
+    /// clamped to 0..1, and rows 0 and 1's w move the texture (u, v) (an engine without it draws neither). Row 7's w is not the
     /// light's: above 0 it is every vertex's alpha (a blend by the GS's FIX, which a fade changes each frame)
     pub game: [[f32; 4]; 8],
 }

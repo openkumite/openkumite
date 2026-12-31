@@ -14,7 +14,8 @@ struct Inst {
     // surface)
     params: vec4<f32>,
     // the game's vertex lighting (`render/ps2.rs` Ps2Light::game): 0..2 towards the lights, 3..5 their colours,
-    // 6 the ambient, 7 x: on, y: the scale, z: the clamp; w: the vertices' alpha when above 0
+    // 6 the ambient, 7 x: on (2: and fogged, `light` the fog's colour and `params` x + y / the depth how much of the
+    // model's own is left), y: the scale, z: the clamp; w: the vertices' alpha when above 0
     game: array<vec4<f32>, 8>,
     // (the matrices column by column, 4 a joint: shader.wgsl's `bones` tells why)
     joints: array<vec4<f32>, 768>,
@@ -36,6 +37,8 @@ struct VOut {
     @location(0) uv: vec2<f32>,
     @location(1) col: vec4<f32>,
     @location(2) n: vec3<f32>,
+    // what is left of the colour in the fog, times the depth (so that it runs straight over the screen, as the GS's)
+    @location(3) clear: f32,
 };
 
 fn joint(i: u32) -> mat4x4<f32> {
@@ -55,6 +58,13 @@ fn vs(v: VIn) -> VOut {
         out.col.a = inst.game[7].w;
     }
     out.n = (m * vec4<f32>(v.nrm, 0.0)).xyz;
+    out.clear = out.clip.w;
+    if (inst.game[7].x > 1.5 && out.clip.w > 0.0) {
+        out.clear = clamp(inst.params.x + inst.params.y / out.clip.w, 0.0, 1.0) * out.clip.w;
+    }
+    if (inst.game[7].x > 1.5) {
+        out.uv += vec2<f32>(inst.game[0].w, inst.game[1].w);
+    }
     if (inst.game[7].x > 0.5 && dot(v.nrm, v.nrm) > 1e-12) {
         // the VU1 code's: the normal turned by the joint (not renormalised), min(colour x lights, 255) (z: 255 in
         // the colour's units)
@@ -84,7 +94,10 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 // the GS's modulation: the texel's stored values (a texture the GPU does not decode) times the vertex colour, clamped as the GS clamps (1.0 = 255), then as the surface takes it
 fn gs_texel(in: VOut) -> vec4<f32> {
     let t = textureSample(tex, smp, in.uv);
-    let g = min(t.rgb * in.col.rgb * inst.params.z, vec3<f32>(1.0));
+    var g = min(t.rgb * in.col.rgb * inst.params.z, vec3<f32>(1.0));
+    if (inst.game[7].x > 1.5) {
+        g = mix(inst.light.xyz, g, clamp(in.clear * in.clip.w, 0.0, 1.0));
+    }
     // (a branch: the powers cost a phone too much to work out for nothing)
     if (inst.params.w > 0.5) {
         return vec4<f32>(g, t.a * in.col.a);
@@ -105,6 +118,13 @@ fn shade(c: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     return gs_texel(in);
+}
+
+// added or taken away: colour x alpha, which can be past 1
+@fragment
+fn fs_add(in: VOut) -> @location(0) vec4<f32> {
+    let t = gs_texel(in);
+    return vec4<f32>(min(t.rgb * t.a, vec3<f32>(1.0)), 1.0);
 }
 
 @fragment
@@ -195,14 +215,59 @@ fn vs_quad(v: QIn) -> QOut {
     return out;
 }
 
-@fragment
-fn fs_quad(in: QOut) -> @location(0) vec4<f32> {
+// (the alpha to 2: the GS's goes past its 1.0, and draws more than the colour)
+fn quad(in: QOut) -> vec4<f32> {
     let t = textureSample(tex, smp, in.uv) * in.col;
-    return vec4<f32>(clamp(t.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(t.a, 0.0, 1.0));
+    return vec4<f32>(clamp(t.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(t.a, 0.0, 2.0));
+}
+
+override LINEAR: bool = false;
+fn surface(c: vec3<f32>) -> vec3<f32> {
+    if (LINEAR) {
+        return pow(c, vec3<f32>(2.2));
+    }
+    return c;
 }
 
 @fragment
-fn fs_quad_lin(in: QOut) -> @location(0) vec4<f32> {
-    let t = textureSample(tex, smp, in.uv) * in.col;
-    return vec4<f32>(pow(clamp(t.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2)), clamp(t.a, 0.0, 1.0));
+fn fs_quad(in: QOut) -> @location(0) vec4<f32> {
+    let t = quad(in);
+    return vec4<f32>(surface(t.rgb), t.a);
+}
+
+// blended over, where the alpha is no more than 1
+@fragment
+fn fs_quad_alpha(in: QOut) -> @location(0) vec4<f32> {
+    let t = quad(in);
+    if (t.a > 1.0) {
+        discard;
+    }
+    return vec4<f32>(surface(t.rgb), t.a);
+}
+
+// where it is more: colour x alpha less what is there x (alpha - 1) ...
+@fragment
+fn fs_quad_past(in: QOut) -> @location(0) vec4<f32> {
+    let t = quad(in);
+    if (t.a <= 1.0) {
+        discard;
+    }
+    return vec4<f32>(surface(min(t.rgb * t.a, vec3<f32>(1.0))), t.a - 1.0);
+}
+
+// ... and what of colour x alpha is past the target's 1
+@fragment
+fn fs_quad_rest(in: QOut) -> @location(0) vec4<f32> {
+    let t = quad(in);
+    if (t.a <= 1.0) {
+        discard;
+    }
+    return vec4<f32>(surface(max(t.rgb * t.a - 1.0, vec3<f32>(0.0))), 0.0);
+}
+
+// added or taken away: colour x alpha
+@fragment
+fn fs_quad_add(in: QOut) -> @location(0) vec4<f32> {
+    let t = quad(in);
+    return vec4<f32>(surface(min(t.rgb * t.a, vec3<f32>(1.0))), 0.0);
 }
