@@ -634,7 +634,7 @@ pub struct Renderer {
     sampler_smooth: wgpu::Sampler,
     /// Sharp texels tiling both ways, and the same filtered.
     sampler_tiled: [wgpu::Sampler; 2],
-    sampler_u_clamped: [[wgpu::Sampler; 3]; 2],
+    sampler_u_clamped: [wgpu::Sampler; 2],
     /// Trilinear, 16x anisotropic: the atlas's addressing, and tiling both ways.
     sampler_aniso: [wgpu::Sampler; 2],
     /// Linear, and trilinear 16x anisotropic, both clamped both ways: a PS2 game's pictures the GS clamps.
@@ -922,18 +922,16 @@ impl Renderer {
         };
         let sampler_tiled = [tiled(wgpu::FilterMode::Nearest), tiled(wgpu::FilterMode::Linear)];
         let sampler_u_clamped = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|v| {
-            [0, 1, 2]
-                .map(|mode| wgpu::SamplerDescriptor {
-                    label: Some("independent texture axes"),
-                    address_mode_u: wgpu::AddressMode::ClampToEdge,
-                    address_mode_v: v,
-                    mag_filter: if mode == 0 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
-                    min_filter: if mode == 0 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
-                    mipmap_filter: if mode == 2 { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
-                    anisotropy_clamp: if mode == 2 { 16 } else { 1 },
-                    ..Default::default()
-                })
-                .map(|descriptor| device.create_sampler(&descriptor))
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("u clamped"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: v,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 16,
+                ..Default::default()
+            })
         });
         let sampler_aniso = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|v| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1647,17 +1645,17 @@ impl Renderer {
         self.upload(width, height, rgba, [&self.sampler_tiled[0], &self.sampler_tiled[1], &self.sampler_aniso[1]])
     }
 
-    /// Preserve each authored texture address axis independently.
+    /// Preserve each authored texture address axis independently. One that clamps is always filtered through its
+    /// mipmaps: 128-bit consoles' arenas, whose fine texels sparkle when they are drawn sharp.
     pub fn texture_addressed(&self, width: u32, height: u32, rgba: &[u8], repeat: [bool; 2]) -> Arc<Texture> {
         if repeat[0] {
             if repeat[1] {
                 self.texture_tiled(width, height, rgba)
             } else {
-                self.texture(width, height, rgba)
+                self.filtered_levels(width, height, rgba, true, &self.sampler_aniso[0])
             }
         } else {
-            let s = &self.sampler_u_clamped[usize::from(repeat[1])];
-            self.upload(width, height, rgba, [&s[0], &s[1], &s[2]])
+            self.filtered_levels(width, height, rgba, true, &self.sampler_u_clamped[usize::from(repeat[1])])
         }
     }
 
@@ -1730,16 +1728,16 @@ impl Renderer {
     /// Transparent texels keep their alpha; the mip levels average the opaque texels' colours so cut-outs do not
     /// darken at their edges.
     pub fn texture_filtered(&self, width: u32, height: u32, rgba: &[u8]) -> Arc<Texture> {
-        self.filtered_levels(width, height, rgba, true)
+        self.filtered_levels(width, height, rgba, true, &self.sampler_filtered)
     }
 
     /// Filter a solid material whose fourth channel carries gloss. All
     /// texels contribute to the diffuse mip levels, even completely matte ones.
     pub fn texture_gloss(&self, width: u32, height: u32, rgba: &[u8]) -> Arc<Texture> {
-        self.filtered_levels(width, height, rgba, false)
+        self.filtered_levels(width, height, rgba, false, &self.sampler_filtered)
     }
 
-    fn filtered_levels(&self, width: u32, height: u32, rgba: &[u8], coverage: bool) -> Arc<Texture> {
+    fn filtered_levels(&self, width: u32, height: u32, rgba: &[u8], coverage: bool, sampler: &wgpu::Sampler) -> Arc<Texture> {
         let mut levels = vec![(width, height, rgba.to_vec())];
         while let Some((w, h, px)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
@@ -1788,10 +1786,10 @@ impl Renderer {
             );
         }
         let view = tex.create_view(&Default::default());
-        let bind_group = self.bind(&view, &self.sampler_filtered);
-        let bind_group_smooth = self.bind(&view, &self.sampler_filtered);
-        let bind_group_filtered = self.bind(&view, &self.sampler_filtered);
-        let stored = self.stored_groups(&tex, None, [&self.sampler_filtered; 3]);
+        let bind_group = self.bind(&view, sampler);
+        let bind_group_smooth = self.bind(&view, sampler);
+        let bind_group_filtered = self.bind(&view, sampler);
+        let stored = self.stored_groups(&tex, None, [sampler; 3]);
         Arc::new(Texture { bind_group, bind_group_smooth, bind_group_filtered, stored, texture: tex, texels: None, opaque: opaque(rgba).into() })
     }
 
