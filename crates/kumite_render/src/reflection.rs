@@ -8,7 +8,15 @@ pub(super) struct Target {
     pub(super) group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
-    pipes: Pipes,
+}
+
+/// What mirrors draw with, by the picture's format (`Renderer::pipes`' order). Kept when no mirror is left: a phone
+/// takes seconds over a whole set, and stood still whenever a scene with a mirror began.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// Without skinned models this one is enough.
+    still: OnceLock<wgpu::RenderPipeline>,
+    all: OnceLock<Pipes>,
 }
 
 impl Renderer {
@@ -67,9 +75,14 @@ impl Renderer {
                 layout: &self.globals_layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
             });
-            saved = Some(Target { texture, depth, group, globals: buffer, globals_group, pipes: (self.make_pipes)(format, 1) });
+            saved = Some(Target { texture, depth, group, globals: buffer, globals_group });
         }
         let target = saved.as_ref()?;
+        let kept = &self.mirror_pipes[usize::from(cam.gamma)];
+        // (not anti-aliased, the scene's own are the same)
+        let all = if self.settings.msaa == 1 { &*self.pipes[usize::from(cam.gamma)] } else { &kept.all };
+        let skinned = (!models.is_empty()).then(|| all.get_or_init(|| (self.make_pipes)(format, 1)));
+        let still = all.get().map_or_else(|| kept.still.get_or_init(|| (self.make_still)(format)), |p| &p.static_pipeline);
         let n = capture.plane.truncate();
         let mirror = Mat4::from_cols((Vec3::X - 2.0 * n.x * n).extend(0.0), (Vec3::Y - 2.0 * n.y * n).extend(0.0), (Vec3::Z - 2.0 * n.z * n).extend(0.0), (-2.0 * capture.plane.w * n).extend(1.0));
         let mut g = *globals;
@@ -114,15 +127,15 @@ impl Renderer {
                     && hidden(m.bounds, &seen, capture.plane, [x as f32 / width as f32, y as f32 / height as f32, (x + w) as f32 / width as f32, (y + h) as f32 / height as f32])
             };
             pass.set_bind_group(0, &target.globals_group, &[]);
-            pass.set_pipeline(&target.pipes.static_pipeline);
+            pass.set_pipeline(still);
             for m in statics.iter().filter(|m| m.blend == 0 && !hidden(m)) {
                 pass.set_bind_group(1, m.texture.group(1), &[]);
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
                 pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..m.count, 0, 0..1);
             }
-            for layer in 0..7 {
-                pass.set_pipeline(if layer == 0 { &target.pipes.skinned_pipeline } else { &target.pipes.skinned_blend_pipelines[layer - 1] });
+            for (layer, pipes) in skinned.into_iter().flat_map(|p| (0..7).map(move |layer| (layer, p))) {
+                pass.set_pipeline(if layer == 0 { &pipes.skinned_pipeline } else { &pipes.skinned_blend_pipelines[layer - 1] });
                 for m in models {
                     let bounds = [0, m.blend_from, m.layers[0], m.layers[1], m.count];
                     let i = if layer == 0 { 0 } else { 1 + (layer - 1) / 2 };

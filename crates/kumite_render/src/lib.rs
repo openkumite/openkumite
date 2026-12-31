@@ -217,8 +217,54 @@ struct Pipes {
 
 #[cfg(not(target_arch = "wasm32"))]
 type MakePipes = Arc<dyn Fn(wgpu::TextureFormat, u32) -> Pipes + Send + Sync>;
+/// Only [`Pipes::static_pipeline`], for one sample.
+#[cfg(not(target_arch = "wasm32"))]
+type MakeStill = Arc<dyn Fn(wgpu::TextureFormat) -> wgpu::RenderPipeline + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type MakeStill = Arc<dyn Fn(wgpu::TextureFormat) -> wgpu::RenderPipeline>;
 #[cfg(target_arch = "wasm32")]
 type MakePipes = Arc<dyn Fn(wgpu::TextureFormat, u32) -> Pipes>;
+
+/// A pipeline of the 3D pass, for a colour target format and a sample count.
+#[allow(clippy::too_many_arguments)]
+fn scene_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    (format, samples): (wgpu::TextureFormat, u32),
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    (vs, fs): (&str, &str),
+    buffers: &[wgpu::VertexBufferLayout],
+    (depth_write, depth_compare): (bool, wgpu::CompareFunction),
+    topology: wgpu::PrimitiveTopology,
+    blend: Option<wgpu::BlendState>,
+    bias: wgpu::DepthBiasState,
+) -> wgpu::RenderPipeline {
+    // anti-aliased, the cut-outs' edges as coverage (the alpha itself not written); not the backdrops'
+    // (fs_unlit: their half-transparent texels' edges would show as lines)
+    let coverage = samples > 1 && matches!(fs, "fs_lit" | "fs_static");
+    // (the fighters' pixels marked 0x80, as the GS's FBA 1 under FBMSK 0x7F000000 sets their alpha's top bit:
+    // A two-light game's shadows (DATE) skip them)
+    let fighter = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, pass_op: wgpu::StencilOperation::Replace, ..Default::default() };
+    let stencil =
+        if vs == "vs_skinned" && depth_format(device).has_stencil_aspect() { wgpu::StencilState { front: fighter, back: fighter, read_mask: 0, write_mask: 0x80 } } else { Default::default() };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
+        primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil, bias }),
+        multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: if coverage { &[("coverage", 1.0)] } else { &[] }, ..Default::default() },
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: if coverage { wgpu::ColorWrites::COLOR } else { wgpu::ColorWrites::ALL } })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
 
 /// The threads making pipelines: waited for at the end, as a program that ends inside the driver may crash.
 #[derive(Default)]
@@ -602,6 +648,8 @@ const SHADOW_HALF: f32 = 2.9;
 const MIPS: u32 = 4;
 
 pub struct Renderer {
+    mirror_pipes: [reflection::Kept; 2],
+    make_still: MakeStill,
     reflection: Option<reflection::Target>,
     refraction: Option<reflection::Target>,
     mirrors: Vec<(Vec4, reflection::Target)>,
@@ -1045,6 +1093,13 @@ impl Renderer {
             .to_vec();
         // the 3D pass's pipelines for a colour target format and a sample count (kept: anti-aliasing changes it)
         let (dev, reload_layout, blit_shader) = (device.clone(), blit_layout.clone(), blit_shader.clone());
+        let make_still: MakeStill = {
+            let (device, shader, layout) = (device.clone(), shader.clone(), static_layout.clone());
+            Arc::new(move |format| {
+                let buffers = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<StaticVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &static_attrs }];
+                scene_pipeline(&device, &shader, (format, 1), "static", &layout, ("vs_static", "fs_static"), &buffers, (true, Less), tri, None, Default::default())
+            })
+        };
         let make_pipes = move |format: wgpu::TextureFormat, samples: u32| -> Pipes {
             let device = &dev;
             let skin_vb = [wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuSkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attrs }];
@@ -1060,33 +1115,7 @@ impl Renderer {
                              topology: wgpu::PrimitiveTopology,
                              blend: Option<wgpu::BlendState>,
                              bias: wgpu::DepthBiasState| {
-                // anti-aliased, the cut-outs' edges as coverage (the alpha itself not written); not the backdrops'
-                // (fs_unlit: their half-transparent texels' edges would show as lines)
-                let coverage = samples > 1 && matches!(fs, "fs_lit" | "fs_static");
-                // (the fighters' pixels marked 0x80, as the GS's FBA 1 under FBMSK 0x7F000000 sets their alpha's top bit:
-                // A two-light game's shadows (DATE) skip them)
-                let fighter = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, pass_op: wgpu::StencilOperation::Replace, ..Default::default() };
-                let stencil = if vs == "vs_skinned" && depth_format(device).has_stencil_aspect() {
-                    wgpu::StencilState { front: fighter, back: fighter, read_mask: 0, write_mask: 0x80 }
-                } else {
-                    Default::default()
-                };
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers.iter().cloned().map(Some).collect::<Vec<_>>() },
-                    primitive: wgpu::PrimitiveState { topology, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(depth_write), depth_compare: Some(depth_compare), stencil, bias }),
-                    multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: coverage, ..Default::default() },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(fs),
-                        compilation_options: wgpu::PipelineCompilationOptions { constants: if coverage { &[("coverage", 1.0)] } else { &[] }, ..Default::default() },
-                        targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: if coverage { wgpu::ColorWrites::COLOR } else { wgpu::ColorWrites::ALL } })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                scene_pipeline(device, &shader, (format, samples), label, layout, (vs, fs), buffers, (depth_write, depth_compare), topology, blend, bias)
             };
             let make = |label: &str,
                         layout: &wgpu::PipelineLayout,
@@ -1310,6 +1339,8 @@ impl Renderer {
         };
         let msaa_ok = [1, 2, 4].into_iter().filter(|&n| n == 1 || samples_ok(n)).collect();
         Ok(Self {
+            mirror_pipes: Default::default(),
+            make_still,
             reflection: None,
             refraction: None,
             mirrors: Vec::new(),
