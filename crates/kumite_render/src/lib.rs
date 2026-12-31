@@ -1205,7 +1205,8 @@ impl Renderer {
                     // layers t4conv laid apart by fractions of a mm, of other triangles than the face under them, do not
                     // fight it; a quarter of the slope, so a frame 1 mm before a pass still covers it (Mall's screens))
                     [("fs_stage_add", add), ("fs_stage_shade", shade), ("fs_stage_blend", wgpu::BlendState::ALPHA_BLENDING.color)].map(|(fs, c)| {
-                        let bias = wgpu::DepthBiasState { constant: 0, slope_scale: -0.25, clamp: 0.0 };
+                        // (a wall that faces the camera has no slope: 4 steps of the depth, a tenth of a mm at 5 m, 2 mm at 20 m)
+                        let bias = wgpu::DepthBiasState { constant: -4, slope_scale: -0.25, clamp: 0.0 };
                         make_with("stage strips", &static_layout, "vs_sky", fs, &static_vb, false, LessEqual, tri, Some(wgpu::BlendState { color: c, alpha: keep }), bias)
                     }),
                 )
