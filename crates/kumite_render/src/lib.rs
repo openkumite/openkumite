@@ -178,6 +178,8 @@ struct Pipes {
     /// The fighters' shadows.
     shadow_pipeline: wgpu::RenderPipeline,
     floor_shadow_pipeline: wgpu::RenderPipeline,
+    /// [`Self::floor_shadow_pipeline`] of what is seen through.
+    clear_shadow_pipeline: wgpu::RenderPipeline,
     /// [`Self::floor_shadow_pipeline`] without writing depth: a layered arena's blended floors (`shadowed`, 9).
     blended_shadow_pipeline: wgpu::RenderPipeline,
     /// Force's blob shadows: the floor darkened (the original hardware's subtraction).
@@ -1226,7 +1228,8 @@ impl Renderer {
             // the floor again over itself (a hair nearer), its depth written: a strip on the same face (Jin-A's gloss,
             // the wall's reflection in the floor) does not take the factor again, the floor darkened once
             // (x 1 - alpha) as on the PS2
-            let floor_shadow_pipeline = make("floor shadow", &static_layout, "vs_floor_shadow", "fs_floor_shadow", &static_vb, true, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
+            let [floor_shadow_pipeline, clear_shadow_pipeline] = ["fs_floor_shadow", "fs_clear_floor_shadow"]
+                .map(|fs| make("floor shadow", &static_layout, "vs_floor_shadow", fs, &static_vb, true, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep })));
             let blended_shadow_pipeline =
                 make("blended floor shadow", &static_layout, "vs_floor_shadow", "fs_floor_shadow", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
             // blobs: the frame times the fragment's factor
@@ -1262,6 +1265,7 @@ impl Renderer {
                 skinned_blend_pipelines,
                 shadow_pipeline,
                 floor_shadow_pipeline,
+                clear_shadow_pipeline,
                 blended_shadow_pipeline,
                 blob_pipeline,
                 static_pipeline,
@@ -2780,7 +2784,6 @@ impl Renderer {
             // A PS2 game's: the floor darkened under the shadow picture, after the fighters: its depth, a hair nearer
             // than the floor's, would hide their feet where they meet it
             if map_shadow.is_some() && (surfaces.is_none() || !models.is_empty()) {
-                pass.set_pipeline(&pipes.floor_shadow_pipeline);
                 pass.set_bind_group(1, &self.shadow_map_group, &[]);
                 // (a mesh wholly off the picture would only be multiplied by 1: #418, 5616 meshes on stage 0)
                 // (and a layered arena's floors, `shadowed`: the solid ones' overlapping layers darkened once, by the
@@ -2790,6 +2793,7 @@ impl Renderer {
                     .filter(|m| m.surface.is_none() && !matches!(m.blend, 15..=19) && !off_shadow_picture(m.bounds, cam.floor, g.shadow, g.shadow_map))
                     .chain(sky.iter().filter(|m| m.shadowed && m.blend != 9))
                 {
+                    pass.set_pipeline(if matches!(m.blend, 3 | 14) { &pipes.clear_shadow_pipeline } else { &pipes.floor_shadow_pipeline });
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.count, 0, 0..1);

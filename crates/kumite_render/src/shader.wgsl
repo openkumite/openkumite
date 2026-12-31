@@ -315,9 +315,18 @@ fn vs_floor_shadow(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @loc
 @fragment
 fn fs_floor_shadow(i: VsOut) -> @location(0) vec4<f32> {
     // (a face standing up (a wall) above a step's half metre takes none)
+    return floor_shadow(i, 0.5);
+}
+// A blended mesh's: no face standing up takes any, dust or a wire fence. Its clear texels would darken too, and their
+// depth hide the feet behind them.
+@fragment
+fn fs_clear_floor_shadow(i: VsOut) -> @location(0) vec4<f32> {
+    return floor_shadow(i, -1e9);
+}
+fn floor_shadow(i: VsOut, step: f32) -> vec4<f32> {
     let n = cross(dpdx(i.world), dpdy(i.world));
     let h = i.world.y - g.shadow.z;
-    if (i.dropped > 0.0 || (n.y * n.y < 0.25 * dot(n, n) && h > 0.5)) { discard; }
+    if (i.dropped > 0.0 || (n.y * n.y < 0.25 * dot(n, n) && h > step)) { discard; }
     // (what is cut away from the view would darken the fighter seen through it)
     if (cut_away(i.world, i.clip.xy)) { discard; }
     let uv = 0.5 + 0.5 * shadow_picture_at(i.world);
