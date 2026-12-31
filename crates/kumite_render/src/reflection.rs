@@ -15,10 +15,12 @@ impl Renderer {
     pub(super) fn reflect(&mut self, cam: &Camera, globals: &Globals, statics: &[&StaticMesh], models: &[&SkinnedModel]) {
         let floor = cam.reflection.filter(|f| f.is_finite());
         let old = self.reflection.take();
-        self.reflection = floor.and_then(|y| self.capture_planar(cam, globals, statics, models, Capture { plane: Vec4::new(0.0, 1.0, 0.0, -y), mirror: true, limit: 1024.0 }, old));
+        self.reflection =
+            floor.and_then(|y| self.capture_planar(cam, globals, statics, models, Capture { plane: Vec4::new(0.0, 1.0, 0.0, -y), mirror: true, limit: 1024.0, shown: shown(globals, statics) }, old));
         let old = self.refraction.take();
-        self.refraction =
-            floor.filter(|_| cam.refraction).and_then(|y| self.capture_planar(cam, globals, statics, models, Capture { plane: Vec4::new(0.0, -1.0, 0.0, y), mirror: false, limit: 1024.0 }, old));
+        self.refraction = floor
+            .filter(|_| cam.refraction)
+            .and_then(|y| self.capture_planar(cam, globals, statics, models, Capture { plane: Vec4::new(0.0, -1.0, 0.0, y), mirror: false, limit: 1024.0, shown: WHOLE }, old));
         let mut planes = Vec::new();
         for p in statics.iter().filter_map(|m| m.mirror_plane) {
             if !planes.iter().any(|q: &Vec4| (*q - p).abs().max_element() < 0.01) {
@@ -32,7 +34,7 @@ impl Renderer {
         let mut old = std::mem::take(&mut self.mirrors);
         for original in planes {
             let plane = if original.dot(cam.eye.extend(1.0)) < 0.0 { -original } else { original };
-            if let Some(target) = self.capture_planar(cam, globals, statics, models, Capture { plane, mirror: true, limit: 512.0 }, old.pop().map(|(_, t)| t)) {
+            if let Some(target) = self.capture_planar(cam, globals, statics, models, Capture { plane, mirror: true, limit: 512.0, shown: WHOLE }, old.pop().map(|(_, t)| t)) {
                 self.mirrors.push((original, target));
             }
         }
@@ -98,9 +100,22 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // (with what the blur of a rough floor takes from beside it)
+            let part = |least: f32, most: f32, size: u32| {
+                let from = ((least * size as f32).floor() - 4.0).clamp(0.0, size as f32 - 1.0) as u32;
+                (from, ((most * size as f32).ceil() + 4.0).clamp(from as f32 + 1.0, size as f32) as u32 - from)
+            };
+            let ((x, w), (y, h)) = (part(capture.shown[0], capture.shown[2], width), part(capture.shown[1], capture.shown[3], height));
+            pass.set_scissor_rect(x, y, w, h);
+            let seen = Mat4::from_cols_array_2d(&g.view_proj);
+            let hidden = |m: &StaticMesh| {
+                m.surface.is_some()
+                    && cam.floor == Mat4::IDENTITY
+                    && hidden(m.bounds, &seen, capture.plane, [x as f32 / width as f32, y as f32 / height as f32, (x + w) as f32 / width as f32, (y + h) as f32 / height as f32])
+            };
             pass.set_bind_group(0, &target.globals_group, &[]);
             pass.set_pipeline(&target.pipes.static_pipeline);
-            for m in statics.iter().filter(|m| m.blend == 0) {
+            for m in statics.iter().filter(|m| m.blend == 0 && !hidden(m)) {
                 pass.set_bind_group(1, m.texture.group(1), &[]);
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
                 pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -131,4 +146,51 @@ struct Capture {
     plane: Vec4,
     mirror: bool,
     limit: f32,
+    /// The part of it that is looked at: from the left top.
+    shown: [f32; 4],
+}
+
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+fn corners([lo, hi]: [Vec3; 2]) -> [Vec3; 8] {
+    std::array::from_fn(|i| Vec3::select(glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0), hi, lo))
+}
+
+/// Where a pak's polished floor is in the picture, when nothing else shows the reflection.
+fn shown(globals: &Globals, statics: &[&StaticMesh]) -> [f32; 4] {
+    // (before the nearest that is drawn)
+    const NEAR: f32 = 0.01;
+    if statics.iter().any(|m| m.surface.is_none()) {
+        return WHOLE;
+    }
+    let seen = Mat4::from_cols_array_2d(&globals.view_proj);
+    let mut all = [1.0f32, 1.0, 0.0, 0.0];
+    for m in statics.iter().filter(|m| m.surface == Some(Surface::Scenery) && m.mirrors) {
+        let at = corners(m.bounds).map(|p| seen * p.extend(1.0));
+        let mut add = |p: Vec4| {
+            let (x, y) = (0.5 + 0.5 * p.x / p.w, 0.5 - 0.5 * p.y / p.w);
+            all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
+        };
+        for (i, a) in at.iter().enumerate() {
+            if a.w >= NEAR {
+                add(*a);
+            }
+            // (an edge that comes from behind the eye)
+            for b in [1, 2, 4].map(|k| at[i ^ k]).into_iter().filter(|b| a.w < NEAR && b.w > NEAR) {
+                add(a.lerp(b, (NEAR - a.w) / (b.w - a.w)));
+            }
+        }
+    }
+    all.map(|v| v.clamp(0.0, 1.0))
+}
+
+/// Whether a mesh within `bounds` is wholly behind the mirror or beside the part of the picture.
+fn hidden(bounds: [Vec3; 2], seen: &Mat4, plane: Vec4, part: [f32; 4]) -> bool {
+    let at = corners(bounds);
+    if at.iter().all(|p| plane.dot(p.extend(1.0)) < -0.001) {
+        return true;
+    }
+    let at = at.map(|p| *seen * p.extend(1.0));
+    let [x, y, to_x, to_y] = [2.0 * part[0] - 1.0, 1.0 - 2.0 * part[1], 2.0 * part[2] - 1.0, 1.0 - 2.0 * part[3]];
+    at.iter().all(|p| p.w <= 0.0) || at.iter().all(|p| p.x < x * p.w) || at.iter().all(|p| p.x > to_x * p.w) || at.iter().all(|p| p.y > y * p.w) || at.iter().all(|p| p.y < to_y * p.w)
 }

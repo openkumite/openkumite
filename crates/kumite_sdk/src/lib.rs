@@ -457,6 +457,9 @@ pub enum Call<'a> {
     Stream(#[serde(serialize_with = "block")] &'a [u8]),
     /// The game's own menu takes the fingers ([`Event::Finger`]): the on-screen pad rests, or is back.
     TouchMenu(bool),
+    /// From now on the 2D is drawn together with the world's copy to the window, which a phone does faster. The edges of
+    /// what is seen through may be rounded otherwise, by one of 255. (an engine from before it does nothing)
+    OnePass,
 }
 
 /// A button of the on-screen pad ([`Call::TouchPad`]).
@@ -826,6 +829,11 @@ pub fn levels(music: f32, effects: f32, mono: bool, pause: (f32, u32)) {
 /// [`Call::Id`]
 pub fn id() -> String {
     ask(&Call::Id).unwrap_or_default()
+}
+
+/// [`Call::OnePass`]
+pub fn one_pass() {
+    call(&Call::OnePass);
 }
 
 /// [`Call::Random`]

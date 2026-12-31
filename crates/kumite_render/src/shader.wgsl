@@ -62,6 +62,8 @@ struct Globals {
     floor_shades: array<vec4<f32>, 31>,
     // a layered arena's turn in its place: cos, sin; z 1 on a layered arena, w the picture's aspect
     env_turn: vec4<f32>,
+    // where the world-space fighters are on their shadow picture: its uv, the least and the most
+    shadow_reach: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var tex: texture_2d<f32>;

@@ -1,6 +1,6 @@
 //! The video statistics in the corner, and the layer that draws egui over (and under) the 3D scene.
 
-use kumite_render::{wgpu, Overlay, RenderStats};
+use kumite_render::{wgpu, First, Overlay, RenderStats};
 use std::collections::VecDeque;
 use web_time::{Duration, Instant};
 
@@ -282,7 +282,8 @@ impl EguiFrame<'_> {
     }
 }
 
-/// Record one egui render pass of `jobs` onto `target`.
+/// Record one egui render pass of `jobs` onto `target`, or onto what `first` draws there.
+#[allow(clippy::too_many_arguments)]
 fn paint(
     renderer: &mut egui_wgpu::Renderer,
     jobs: &[egui::ClippedPrimitive],
@@ -291,6 +292,7 @@ fn paint(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     screen: &egui_wgpu::ScreenDescriptor,
+    first: Option<First>,
 ) {
     if jobs.is_empty() {
         return;
@@ -306,7 +308,7 @@ fn paint(
                 view: target,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations { load: if first.is_some() { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -314,6 +316,9 @@ fn paint(
             multiview_mask: None,
         })
         .forget_lifetime();
+    if let Some(first) = first {
+        first(&mut pass);
+    }
     renderer.render(&mut pass, jobs, screen);
 }
 
@@ -322,7 +327,7 @@ impl Overlay for EguiFrame<'_> {
         self.upload(device, queue);
         // into the 3D scene's target: its pixels are the window's times the render scale
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: self.pixels_per_point * scale };
-        paint(self.under_renderer, &self.under, device, queue, encoder, target, &screen);
+        paint(self.under_renderer, &self.under, device, queue, encoder, target, &screen, None);
     }
 
     fn has_under(&self) -> bool {
@@ -330,9 +335,23 @@ impl Overlay for EguiFrame<'_> {
     }
 
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]) {
+        self.over(device, queue, encoder, target, size, None);
+    }
+
+    fn draw_after(&mut self, first: First, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2]) -> bool {
+        if self.jobs.is_empty() {
+            return false;
+        }
+        self.over(device, queue, encoder, target, size, Some(first));
+        true
+    }
+}
+
+impl EguiFrame<'_> {
+    fn over(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [u32; 2], first: Option<First>) {
         self.upload(device, queue);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: self.pixels_per_point };
-        paint(self.renderer, &self.jobs, device, queue, encoder, target, &screen);
+        paint(self.renderer, &self.jobs, device, queue, encoder, target, &screen, first);
         for id in std::mem::take(&mut self.textures.free) {
             self.renderer.free_texture(&id);
             self.under_renderer.free_texture(&id);
