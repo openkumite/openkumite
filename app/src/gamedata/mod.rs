@@ -381,7 +381,7 @@ struct Row {
 
 /// Rows of a list that may be long: they scroll over the page's other rows.
 fn listed(a: Act) -> bool {
-    matches!(a, Act::Game(_) | Act::Offer(..) | Act::Pak(_) | Act::Builder(_) | Act::Version(..) | Act::ChooseMain(_))
+    matches!(a, Act::Game(_) | Act::Offer(..) | Act::Pak(_) | Act::Builder(_) | Act::Version(..) | Act::ChooseMain(_) | Act::Input(..) | Act::Skip(..))
 }
 
 /// Rows shown as a table's tiles: the games to choose from.
@@ -1613,10 +1613,13 @@ impl Screen {
         if std::mem::replace(&mut self.cols, cols) != cols {
             self.first_for = usize::MAX;
         }
-        let (cols, high, tight, least) = if table { (cols[0], 1.8, 0.68, 2) } else { (1, 1.0, 0.5, 3) };
+        // (a finger needs its rows as high as they are)
+        let close = if self.device == Device::Touch { 1.0 } else { 0.5 };
+        let (cols, high, tight, least) = if table { (cols[0], 1.8, 0.68, 2) } else { (1, 1.0, close, 3) };
         // (rows that would run under the hints: closer together, and a long list scrolls over the rows after it)
         let room = screen.bottom() - 38.0 * u - top;
-        let tiles = rows.iter().take_while(|r| listed(r.act)).count();
+        // (what stands before a list, a game's PLAY over its copies, scrolls with it)
+        let tiles = rows.iter().rposition(|r| listed(r.act)).map_or(0, |k| k + 1);
         let list = tiles.div_ceil(cols);
         let lines = lines(rows, self.cols);
         let after = lines.len() - list;
@@ -2161,6 +2164,25 @@ mod tests {
     }
 
     #[test]
+    fn a_game_of_many_copies_scrolls_by_finger_to_the_last_one() {
+        let inputs: Vec<Input> = (0..40).map(|_| MAPS).collect();
+        let many: &'static Game = Box::leak(Box::new(Game { id: "many", inputs: inputs.leak(), ..ONE }));
+        // (added already: PLAY stands before its copies)
+        let st = Status { games: vec![many], paks: vec![pak("many", "1.0")], ..status() };
+        let mut s = Screen::new();
+        s.go(Page::Game(0), None, &st);
+        run(&mut s, &st);
+        let last = s.acts.iter().position(|a| *a == Act::Input(0, 39)).unwrap();
+        assert!(!s.hits[last].is_positive() && s.hits[last + 1..].iter().all(|r| r.is_positive() && r.bottom() < 720.0));
+        for (phase, y) in [(TouchPhase::Started, 600.0), (TouchPhase::Moved, -5000.0), (TouchPhase::Ended, -5000.0)] {
+            let location = winit::dpi::PhysicalPosition::new(300.0, y);
+            s.event(&WindowEvent::Touch(winit::event::Touch { device_id: winit::event::DeviceId::dummy(), phase, location, force: None, id: 1 }));
+        }
+        run(&mut s, &st);
+        assert!(s.page == Page::Game(0) && s.hits[last].is_positive() && !s.hits[0].is_positive());
+    }
+
+    #[test]
     fn the_games_are_a_table_the_arrows_cross_and_it_scrolls() {
         let mut st = status();
         st.games.clear();
@@ -2445,6 +2467,9 @@ mod tests {
                 st.can.folders = !tag.is_empty();
                 let mut s = Screen::new();
                 s.page = *page;
+                if !tag.is_empty() {
+                    s.device = Device::Touch;
+                }
                 s.hash = "a3b1c2d4a3b1".into();
                 s.address = kumite_builders::packages::INDEX.into();
                 let mut egui = crate::debug::EguiLayer::new(r.device(), r.overlay_format(), None);
