@@ -171,16 +171,24 @@ fn vertex_lights(o: VsOut, look: vec4<f32>) -> vec3<f32> {
     let cap = vec3(255.0 / 128.0);
     if (mode > 4.5) {
         // A hemisphere-lit game's (El3D, GL's terms): the global ambient by the material's ambient share (look.z) and each
-        // infinite light on the normalised normal
+        // infinite light on the normalised normal; chrome (6) shines too, as its stages' materials do: the square of the way
+        // to the eye reflected, ten times what look.y has over 6 (the highlight over the tint) by each light
         let m = normalize(n);
-        if (model_light.ambient.w > 0.5) {
-            var light = model_light.ambient.rgb * look.z;
-            for (var i = 0u; i < 3u; i++) {
-                light += model_light.lights[i * 2u + 1u].rgb * max(0.0, dot(m, model_light.lights[i * 2u].xyz));
-            }
-            return min(light, cap);
+        let own = model_light.ambient.w > 0.5;
+        let v = normalize(g.eye.xyz - o.world);
+        let facing = dot(m, v);
+        let strength = select(0.0, max(mode - 6.0, 0.0) * 10.0, facing > 0.0);
+        var shine = vec3(0.0);
+        var light = select(g.ambient.rgb, model_light.ambient.rgb, own) * look.z;
+        var lit = array(g.light_dir.xyz, g.key_color.rgb, g.lights[0].xyz, g.lights[1].rgb, g.lights[2].xyz, g.lights[3].rgb);
+        for (var i = 0u; i < 3u; i++) {
+            let toward = select(lit[i * 2u], model_light.lights[i * 2u].xyz, own);
+            let s = max(0.0, dot(2.0 * facing * m - v, toward));
+            let colour = select(lit[i * 2u + 1u], model_light.lights[i * 2u + 1u].rgb, own);
+            light += colour * max(0.0, dot(m, toward));
+            shine += colour * s * s;
         }
-        return min(g.ambient.rgb * look.z + g.key_color.rgb * max(0.0, dot(m, g.light_dir.xyz)) + g.lights[1].rgb * max(0.0, dot(m, g.lights[0].xyz)) + g.lights[3].rgb * max(0.0, dot(m, g.lights[2].xyz)), cap);
+        return min(light, cap) + shine * strength;
     }
     if (mode > 3.5) { return min(g.key_color.rgb * s, cap); }
     let hit = g.hit_colour.rgb * max(0.0, dot(n, normalize(g.hit_pos.xyz - o.world + vec3(0.0, 0.0001, 0.0))));
