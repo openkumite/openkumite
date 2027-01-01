@@ -9,6 +9,8 @@ pub(crate) mod gamepad;
 // (Android has the desktop's and the browser's own layouts, not used)
 #[cfg_attr(target_os = "android", allow(dead_code))]
 mod pad_layout;
+#[cfg(target_os = "macos")]
+mod system_mac;
 
 /// Physical ports exposed by the current local modes. Network rosters use the negotiated size.
 /// Players at one computer.
@@ -47,7 +49,16 @@ type Hub = std::rc::Rc<std::cell::RefCell<Controllers>>;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 struct Controllers {
     gilrs: Option<gilrs::Gilrs>,
-    slots: devices::PadSlots<gilrs::GamepadId>,
+    slots: devices::PadSlots<Id>,
+}
+
+/// A pad: gilrs's, or one only the system reads, by its controller's address.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Id {
+    Hid(gilrs::GamepadId),
+    #[cfg(target_os = "macos")]
+    System(usize),
 }
 
 /// The user's SDL gamepad mappings, `gamecontrollerdb.txt`: beside the saves, else where OpenKumiteBeast had it.
@@ -94,7 +105,7 @@ fn controllers() -> Hub {
         }
         // gilrs adds its bundled database and then SDL_GAMECONTROLLERCONFIG over these: a line of the user's file
         // counts for the pads the database does not know
-        let gilrs = gilrs::GilrsBuilder::new().add_mappings(&user.text).build().map_err(|e| log::warn!("gamepads unavailable: {e}")).ok();
+        let gilrs = gilrs::GilrsBuilder::new().add_mappings(&(pad_layout::xbox_mappings() + &user.text)).build().map_err(|e| log::warn!("gamepads unavailable: {e}")).ok();
         let hub = std::rc::Rc::new(std::cell::RefCell::new(Controllers { gilrs, slots: Default::default() }));
         *cached.borrow_mut() = std::rc::Rc::downgrade(&hub);
         hub

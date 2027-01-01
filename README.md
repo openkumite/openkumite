@@ -127,6 +127,10 @@ if the game reports no GPU, start it through [nixGL](https://github.com/nix-comm
 | Two players, player 2 | arrows | ; ' . / (or numpad 4 5 1 2) | |
 | Gamepad | d-pad or stick | Square Triangle Cross Circle | Start (Select = back) |
 
+Gamepads need no setup, also when plugged in during a game: PS5 and PS4 pads, Xbox Series and One pads, and other USB and
+Bluetooth pads. On a Mac an Xbox pad on a cable needs macOS 15. The first pad used plays P1, the next P2, up to four.
+A pad with a wrong layout takes an SDL line in `gamecontrollerdb.txt` beside the saves.
+
 F7 opens the settings in any game: the picture, the volume, the keys and the gamepads, and the way back to Game data.
 
 ## Android build

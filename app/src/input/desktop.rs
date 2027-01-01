@@ -2,7 +2,7 @@
 //! the player's KEY CONFIGURATION says ([`crate::controls::PadLayout`]; by default the original's: square LP,
 //! triangle RP, cross LK, circle RK, START, SELECT back); the d-pad or the left stick moves.
 
-use super::{pad_layout::raw_button, LOCAL_PORTS as PORTS};
+use super::{pad_layout::raw_button, Controllers, Id, LOCAL_PORTS as PORTS};
 use crate::controls::{merge, raw_menu_key, Controls, PadButton, Step};
 use gilrs::{Axis, Button, EventType};
 use kumite_settings::Key;
@@ -18,6 +18,9 @@ pub struct Gamepads {
     rumble: [Rumble; PORTS],
     #[cfg(target_os = "macos")]
     haptics: crate::rumble_mac::Haptics,
+    /// What the pads only the system reads held at the last poll.
+    #[cfg(target_os = "macos")]
+    system: Vec<(usize, Vec<PadButton>)>,
 }
 
 /// A pad's motors as the DualShock's: the large one 0..255, the small one's strength 0..1.
@@ -100,6 +103,24 @@ fn held_buttons(pad: &gilrs::Gamepad) -> Vec<PadButton> {
     held
 }
 
+/// The Xbox pads the system reads in gilrs's place.
+#[cfg(target_os = "macos")]
+fn system(g: &gilrs::Gilrs) -> Vec<(usize, super::system_mac::State)> {
+    super::system_mac::xbox(g.gamepads().filter(|(_, p)| p.vendor_id() == Some(super::system_mac::MICROSOFT)).count())
+}
+
+/// The buttons pad `id` holds now, and its left stick. None: it is gone.
+fn state(g: &gilrs::Gilrs, id: Id) -> Option<(Vec<PadButton>, (f32, f32))> {
+    match id {
+        Id::Hid(id) => {
+            let pad = g.connected_gamepad(id)?;
+            Some((held_buttons(&pad), (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY))))
+        }
+        #[cfg(target_os = "macos")]
+        Id::System(id) => system(g).into_iter().find(|p| p.0 == id).map(|p| p.1),
+    }
+}
+
 impl Gamepads {
     pub fn new() -> Self {
         Self {
@@ -109,6 +130,8 @@ impl Gamepads {
             rumble: Default::default(),
             #[cfg(target_os = "macos")]
             haptics: Default::default(),
+            #[cfg(target_os = "macos")]
+            system: Default::default(),
         }
     }
 
@@ -117,27 +140,50 @@ impl Gamepads {
     pub fn poll(&mut self, controls: &Controls) -> Vec<(usize, PadButton, Option<Key>)> {
         let mut out = Vec::new();
         let mut hub = self.hub.borrow_mut();
-        let super::Controllers { gilrs, slots, .. } = &mut *hub;
+        let Controllers { gilrs, slots } = &mut *hub;
         let Some(g) = gilrs.as_mut() else {
             return out;
         };
+        let mut press = |player: usize, b: PadButton| {
+            out.push((player, b, raw_menu_key(b)));
+            self.tapped[player] = merge(self.tapped[player], controls.pad(player).pad(std::iter::once(b), (0.0, 0.0)).0);
+        };
+        #[cfg(target_os = "macos")]
+        let by_system = {
+            let now = system(g);
+            for (id, _) in self.system.iter().filter(|(id, _)| now.iter().all(|p| p.0 != *id)) {
+                slots.removed(Id::System(*id));
+            }
+            for (id, (held, _)) in &now {
+                let was = self.system.iter().find(|p| p.0 == *id).map_or(&[][..], |p| &p.1);
+                for &b in held.iter().filter(|b| !was.contains(b)) {
+                    if let Some(player) = slots.player(Id::System(*id), super::pad_layout::model_hash(&[b"Xbox"])) {
+                        press(player, b);
+                    }
+                }
+            }
+            self.system = now.into_iter().map(|(id, (held, _))| (id, held)).collect();
+            !self.system.is_empty()
+        };
         while let Some(e) = g.next_event() {
             if matches!(e.event, EventType::Disconnected) {
-                slots.removed(e.id);
+                slots.removed(Id::Hid(e.id));
                 continue;
             }
             let Some(pad) = g.connected_gamepad(e.id) else {
                 continue;
             };
-            let Some(player) = slots.player(e.id, super::pad_layout::model_hash(&[&pad.uuid(), pad.name().as_bytes()])) else {
+            #[cfg(target_os = "macos")]
+            if by_system && pad.vendor_id() == Some(super::system_mac::MICROSOFT) {
+                slots.removed(Id::Hid(e.id));
+                continue;
+            }
+            let Some(player) = slots.player(Id::Hid(e.id), super::pad_layout::model_hash(&[&pad.uuid(), pad.name().as_bytes()])) else {
                 continue;
             };
             if let EventType::ButtonPressed(b, code) = e.event {
                 let Some(b) = (if unknown(&pad) { raw_button(code.into_u32()) } else { pad_button(b) }) else { continue };
-                let layout = controls.pad(player);
-                out.push((player, b, raw_menu_key(b)));
-                let tap = layout.pad(std::iter::once(b), (0.0, 0.0)).0;
-                self.tapped[player] = merge(self.tapped[player], tap);
+                press(player, b);
             }
         }
         out
@@ -150,6 +196,14 @@ impl Gamepads {
             return;
         };
         let Some(g) = hub.gilrs.as_mut() else { return };
+        #[cfg(target_os = "macos")]
+        let name = match id {
+            Id::Hid(id) => g.gamepad(id).name().to_string(),
+            Id::System(_) => "Xbox".into(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let Id::Hid(id) = id;
+        #[cfg(not(target_os = "macos"))]
         if !g.gamepad(id).is_connected() {
             return;
         }
@@ -159,7 +213,6 @@ impl Gamepads {
         #[cfg(target_os = "macos")]
         {
             let _ = changed;
-            let name = g.gamepad(id).name().to_string();
             self.haptics.set(&name, p, large as f32 / 255.0, small);
         }
         #[cfg(not(target_os = "macos"))]
@@ -200,10 +253,7 @@ impl Gamepads {
             let Some(id) = hub.slots.dev(player) else {
                 continue;
             };
-            let pad = g.gamepad(id);
-            if pad.is_connected() {
-                *output = Some(held_buttons(&pad));
-            }
+            *output = state(g, id).map(|(held, _)| held);
         }
         out
     }
@@ -217,12 +267,8 @@ impl Gamepads {
             let Some(id) = hub.slots.dev(player) else {
                 continue;
             };
-            let pad = g.gamepad(id);
-            if !pad.is_connected() {
-                continue;
-            }
-            let stick = (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
-            let (state, steps) = controls.pad(player).pad(held_buttons(&pad).into_iter(), stick);
+            let Some((held, stick)) = state(g, id) else { continue };
+            let (state, steps) = controls.pad(player).pad(held.into_iter(), stick);
             *output = Some(self.steps[player].apply(merge(state, self.tapped[player]), steps));
         }
         self.tapped = [Pad::default(); PORTS];

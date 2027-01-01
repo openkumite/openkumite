@@ -63,6 +63,16 @@ fn windows_button(code: u32) -> Option<PadButton> {
     hid_button(code.checked_add(1)?)
 }
 
+/// macOS: the Xbox pads over Bluetooth whatever their firmware. SDL's database names each version, and a new one would
+/// get the layout of an unknown pad.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+pub(super) fn xbox_mappings() -> String {
+    const LAYOUT: &str = "a:b0,b:b1,x:b3,y:b4,leftshoulder:b6,rightshoulder:b7,back:b10,start:b11,guide:b12,leftstick:b13,rightstick:b14,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,rightx:a2,righty:a3,righttrigger:a4,lefttrigger:a5";
+    let versions = |model: &'static str| (0..=255).map(move |v| format!("030000005e040000{model}0000{v:02x}050000,Xbox Wireless Controller,{LAYOUT},platform:Mac OS X,\n"));
+    // (Series X|S; One S)
+    versions("130b").chain(versions("200b")).collect()
+}
+
 /// The current system's raw code.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(super) fn raw_button(code: u32) -> Option<PadButton> {
@@ -368,6 +378,15 @@ mod tests {
         assert!(err("030000004c050000e60c000000010000,Pad,a:x0").contains("value"));
         assert!(err("030000004c050000e60c000000010000,Pad,dpup:h0").contains("value"));
         assert!(err("030000004c050000e60c000000010000,Pad,platform:Linux").contains("no buttons"));
+    }
+
+    #[test]
+    fn every_firmware_of_an_xbox_pad_has_its_buttons() {
+        let m = UserMappings::parse(&xbox_mappings(), "Mac OS X");
+        assert!(m.errors.is_empty());
+        // (5.23, which SDL's database does not have)
+        assert!(m.pads.iter().any(|(guid, _)| guid == "030000005e040000130b000023050000"));
+        assert_eq!(m.pads.len(), 512);
     }
 
     #[test]
