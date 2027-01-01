@@ -1744,7 +1744,7 @@ impl Renderer {
         let (mut w, mut h) = (texture.texture.width(), texture.texture.height());
         let mut px = rgba.to_vec();
         for level in 1..texture.texture.mip_level_count() {
-            let Some((nw, nh, out)) = halve(w, h, &px) else { return };
+            let Some((nw, nh, out)) = halve(w, h, &px, true) else { return };
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &texture.texture, mip_level: level, origin: Default::default(), aspect: Default::default() },
                 &out,
@@ -1756,8 +1756,8 @@ impl Renderer {
     }
 
     /// Upload an RGBA8 texture for linear filtering with mipmaps (box-filtered on the CPU), tiling both ways.
-    /// Transparent texels keep their alpha; the mip levels average the opaque texels' colours so cut-outs do not
-    /// darken at their edges.
+    /// Transparent texels keep their alpha; the mip levels weigh the colours by it so neither cut-outs nor soft edges
+    /// darken.
     pub fn texture_filtered(&self, width: u32, height: u32, rgba: &[u8]) -> Arc<Texture> {
         self.filtered_levels(width, height, rgba, true, &self.sampler_filtered)
     }
@@ -1771,30 +1771,8 @@ impl Renderer {
     fn filtered_levels(&self, width: u32, height: u32, rgba: &[u8], coverage: bool, sampler: &wgpu::Sampler) -> Arc<Texture> {
         let mut levels = vec![(width, height, rgba.to_vec())];
         while let Some((w, h, px)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
-            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-            let mut out = vec![0u8; (nw * nh * 4) as usize];
-            for y in 0..nh {
-                for x in 0..nw {
-                    let (mut c, mut a, mut n) = ([0u32; 3], 0u32, 0u32);
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let (sx, sy) = ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1));
-                        let i = ((sy * w + sx) * 4) as usize;
-                        a += px[i + 3] as u32;
-                        if !coverage || px[i + 3] >= 128 {
-                            n += 1;
-                            for k in 0..3 {
-                                c[k] += px[i + k] as u32;
-                            }
-                        }
-                    }
-                    let o = ((y * nw + x) * 4) as usize;
-                    for k in 0..3 {
-                        out[o + k] = c[k].checked_div(n).unwrap_or(0) as u8;
-                    }
-                    out[o + 3] = (a / 4) as u8;
-                }
-            }
-            levels.push((nw, nh, out));
+            let Some(next) = halve(*w, *h, px, coverage) else { break };
+            levels.push(next);
         }
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -3133,8 +3111,9 @@ impl Renderer {
 }
 
 /// The next mip level of RGBA8 texels (None: fewer texels than `w` x `h`): each texel the four above it, their
-/// colours weighted by their alpha (a cut-out's transparent texels do not darken its edges), the alpha averaged.
-fn halve(w: u32, h: u32, px: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// colours weighted by their alpha if it is `coverage` (a cut-out's transparent texels do not darken its edges), the
+/// alpha averaged.
+fn halve(w: u32, h: u32, px: &[u8], coverage: bool) -> Option<(u32, u32, Vec<u8>)> {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let mut out = vec![0u8; (nw * nh * 4) as usize];
     for (i, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -3144,7 +3123,7 @@ fn halve(w: u32, h: u32, px: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             let at = (((2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)) * 4) as usize;
             let t = px.get(at..at + 4)?;
             // (+1: a block all transparent keeps its colours' average)
-            let weight = u32::from(t[3]) + 1;
+            let weight = if coverage { u32::from(t[3]) + 1 } else { 1 };
             (a, k) = (a + u32::from(t[3]), k + weight);
             for (c, t) in c.iter_mut().zip(t) {
                 *c += u32::from(*t) * weight;
@@ -3412,8 +3391,9 @@ mod tests {
     #[test]
     fn mips_weigh_by_alpha() {
         let px = [200, 100, 50, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(halve(2, 2, &px), Some((1, 1, vec![197, 98, 49, 63])));
-        assert_eq!(halve(2, 2, &px[..8]), None);
+        assert_eq!(halve(2, 2, &px, true), Some((1, 1, vec![197, 98, 49, 63])));
+        assert_eq!(halve(2, 2, &px, false), Some((1, 1, vec![50, 25, 12, 63])));
+        assert_eq!(halve(2, 2, &px[..8], true), None);
     }
 
     /// A roll turns the picture anticlockwise: what is to the right of the target goes up.
