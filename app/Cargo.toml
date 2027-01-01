@@ -87,11 +87,12 @@ js-sys = "0.3"
 console_error_panic_hook = "0.1"
 console_log = "1"
 
-# gamepad rumble on macOS (gilrs has none there): the GameController framework's haptics
+# gamepad rumble on macOS (gilrs has none there) and the Xbox pads on a cable (gilrs does not see them): the
+# GameController framework
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSError", "NSDate"] }
-objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "GCController", "GCDevice", "GCDeviceHaptics", "objc2-core-haptics"] }
+objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "GCController", "GCControllerAxisInput", "GCControllerButtonInput", "GCControllerDirectionPad", "GCControllerElement", "GCDevice", "GCDeviceHaptics", "GCExtendedGamepad", "GCPhysicalInputProfile", "objc2-core-haptics"] }
 objc2-core-haptics = { version = "0.3", default-features = false, features = ["std", "CHHapticEngine", "CHHapticEvent", "CHHapticParameter", "CHHapticPattern", "CHHapticPatternPlayer"] }
 # replays to video on the Mac's hardware HEVC encoder (video_mac.rs)
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
