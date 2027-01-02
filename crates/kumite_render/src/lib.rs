@@ -3448,6 +3448,57 @@ mod tests {
         }
     }
 
+    /// The displayed bytes stay what they are whatever else the frame draws (#779).
+    #[test]
+    fn gamma_bytes_survive_every_path() {
+        struct Under(bool);
+        impl super::Overlay for Under {
+            fn has_under(&self) -> bool {
+                self.0
+            }
+            fn draw(&mut self, _: &wgpu::Device, _: &wgpu::Queue, _: &mut wgpu::CommandEncoder, _: &wgpu::TextureView, _: [u32; 2]) {}
+        }
+        let Ok(mut renderer) = Renderer::headless(32, 32) else { return };
+        eprintln!("{} {:?} {:?}", renderer.adapter_name(), renderer.frame_format, renderer.gamma_format);
+        let quad = |c: f32, z: f32, half: f32| {
+            [[-half, -half], [half, -half], [half, half], [-half, half]].map(|[x, y]| StaticVertex {
+                pos: [x, y, z],
+                uv: [0.0; 2],
+                color: [c, c, c, 1.0],
+                cell: [0.0; 4],
+                normal: [0.0, 0.0, 0.0, 16.0],
+            })
+        };
+        let grey = renderer.texture(1, 1, &[128, 128, 128, 255]);
+        let wall = renderer.static_mesh(&quad(0.5, -2.0, 2.0), &[0, 1, 2, 0, 2, 3], grey.clone());
+        let mut lamp = renderer.static_mesh(&quad(0.5, -1.9, 0.01), &[0, 1, 2, 0, 2, 3], grey.clone());
+        lamp.blend = 1;
+        let mut before = renderer.static_mesh(&quad(0.5, -1.9, 0.01), &[0, 1, 2, 0, 2, 3], grey);
+        before.blend = 5;
+        let mut wrong = Vec::new();
+        for (scale, msaa) in [(1.0, 1), (1.5, 1), (0.5, 1), (1.0, 2), (1.0, 4), (1.5, 4)] {
+            for (glow, mipmaps) in [(false, false), (true, true)] {
+                renderer.set_settings(RenderSettings { scale, msaa, glow, mipmaps, ..Default::default() });
+                for under in [false, true] {
+                    for prev in [false, true] {
+                        for gamma in [false, true, true, false, true] {
+                            let mut camera = Camera::new(Vec3::ZERO, -Vec3::Z, 45f32.to_radians());
+                            camera.gamma = gamma;
+                            let sky: &[&super::StaticMesh] = if prev { &[&before] } else { &[] };
+                            renderer.render_with(&camera, sky, &[&wall, &lamp], &[], None, &[], Some(&mut Under(under))).unwrap();
+                            let v = renderer.capture().unwrap().rgba[(4 * 32 + 4) * 4];
+                            let want = if gamma { 64 } else { 93 };
+                            if v.abs_diff(want) > 2 {
+                                wrong.push((scale, msaa, glow, under, prev, gamma, v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Law-A's floor light (an added plane 360 m wide) is level, its lanterns' glow (51 m high) not: only those glow.
     #[test]
     fn the_floor_shadow_skips_only_meshes_off_its_picture() {
