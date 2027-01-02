@@ -1482,16 +1482,19 @@ impl Renderer {
         }
         let max = self.max_texture();
         let size = [((self.config.width as f32 * scale).round() as u32).clamp(1, max), ((self.config.height as f32 * scale).round() as u32).clamp(1, max)];
-        if self.scene.as_ref().is_none_or(|t| t.size != size) {
-            let overlay = [self.gamma_format];
-            let views: &[wgpu::TextureFormat] = if overlay[0] != self.frame_format { &overlay } else { &[] };
+        // (made in the pass's own format, the other as a view: a driver may convert where it resolves samples into a
+        // view of another format, and the picture comes out pale (#779))
+        if self.scene.as_ref().is_none_or(|t| t.size != size || t.colour.format() != format) {
+            let formats = [self.frame_format, self.gamma_format];
+            let other = formats.map(|f| [f]).into_iter().find(|f| f[0] != format);
+            let views: &[wgpu::TextureFormat] = other.as_ref().map_or(&[], |f| f);
             let colour = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("scene"),
                 size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: self.frame_format,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 texture_binding_view_dimension: None,
                 view_formats: views,
@@ -1512,9 +1515,9 @@ impl Renderer {
                 .create_view(&Default::default());
             // a lower resolution shows its pixels (nearest); a higher one is averaged down (linear)
             let sampler = if scale <= 1.0 { &self.blit_nearest } else { &self.blit_linear };
-            let group = self.bind(&colour.create_view(&Default::default()), sampler);
-            let reload = [colour.create_view(&Default::default()), colour.create_view(&wgpu::TextureViewDescriptor { format: Some(overlay[0]), ..Default::default() })]
-                .map(|v| self.bind(&v, &self.blit_nearest));
+            let view = |format| colour.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+            let group = self.bind(&view(self.frame_format), sampler);
+            let reload = formats.map(|f| self.bind(&view(f), &self.blit_nearest));
             self.scene = Some(SceneTarget { size, colour, depth, group, msaa: None, reload });
         }
         let t = self.scene.as_mut()?;
@@ -2306,12 +2309,11 @@ impl Renderer {
         let overlay_format = self.overlay_format();
         // (the texture filter: 0 sharp, 1 smooth, 2 filtered)
         let smooth = if self.settings.mipmaps { 2 } else { usize::from(self.settings.smooth_textures) };
-        let gamma_format = self.gamma_format;
+        let (frame_format, gamma_format) = (self.frame_format, self.gamma_format);
         let scene = self.scene_target(if gamma { gamma_format } else { self.frame_format }).map(|t| {
-            let ov = wgpu::TextureViewDescriptor { format: Some(gamma_format), ..Default::default() };
             // (the overlay's part in the overlay's own format: not the plain one where the screen has no plain view)
-            let under = wgpu::TextureViewDescriptor { format: Some(overlay_format), ..Default::default() };
-            (t.colour.create_view(&Default::default()), t.colour.create_view(&ov), t.depth.clone(), t.size, t.colour.create_view(&under))
+            let view = |format| t.colour.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+            (view(frame_format), view(gamma_format), t.depth.clone(), t.size, view(overlay_format))
         });
         // the frame before, wanted by a mesh: what the 3D is drawn in, its 4:3 middle (the original's picture) copied
         // after it
