@@ -213,6 +213,8 @@ struct Pipes {
     soft_under: wgpu::RenderPipeline,
     /// Anti-aliased: the resolved picture drawn back into the samples (after the HUD under the fighters).
     reload: wgpu::RenderPipeline,
+    /// The pass's clear as a triangle: the blend constant, the far depth, stencil 0.
+    blank: wgpu::RenderPipeline,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -713,6 +715,11 @@ pub struct Renderer {
     /// the step before's camera and its own.
     motion: (u64, f32),
     one_pass: bool,
+    /// Paint the 3D pass's clear as well: an Adreno 610's driver leaves the frames before in it (#786).
+    paint_clear: bool,
+    /// Draw as that driver does.
+    #[cfg(test)]
+    no_clear: bool,
     motion_camera: Option<(u64, Camera, Camera)>,
     /// A PS2 game's shadows (0x340E28): each fighter's silhouette along the light into a channel of a picture of the
     /// floor's plane around the camera's target, then the floor drawn again darkened where the picture covers it.
@@ -757,10 +764,14 @@ fn scene_shader(backend: wgpu::Backend) -> std::borrow::Cow<'static, str> {
     }
 }
 
+fn phone_adreno(android: bool, name: &str) -> bool {
+    android && name.to_ascii_lowercase().contains("adreno")
+}
+
 // Keep the original shader source and entry point on every other device.
 fn scene_program(backend: wgpu::Backend, android: bool, name: &str) -> (std::borrow::Cow<'static, str>, &'static str) {
     let mut shader = scene_shader(backend);
-    if android && name.to_ascii_lowercase().contains("adreno") {
+    if phone_adreno(android, name) {
         shader.to_mut().push_str(concat!("\n", include_str!("adreno.wgsl")));
         (shader, "vs_particle_adreno")
     } else {
@@ -1262,6 +1273,33 @@ impl Renderer {
             // blobs: the frame times the fragment's factor
             let blob_pipeline = make("blob shadows", &static_layout, "vs_world", "fs_blob", &static_vb, false, Less, tri, Some(wgpu::BlendState { color: times, alpha: keep }));
             // anti-aliased: the picture so far (with the HUD drawn under the fighters) back into the samples
+            let blank_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("blank"),
+                source: wgpu::ShaderSource::Wgsl(
+                    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return vec4(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0); }
+                    @fragment fn fs() -> @location(0) vec4<f32> { return vec4(1.0); }"
+                        .into(),
+                ),
+            });
+            let fill = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+            let zero = wgpu::StencilFaceState { compare: Always, pass_op: wgpu::StencilOperation::Zero, ..Default::default() };
+            let stencil = if depth_format(device).has_stencil_aspect() { wgpu::StencilState { front: zero, back: zero, read_mask: 0, write_mask: 0xFF } } else { Default::default() };
+            let blank = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("blank"),
+                layout: Some(&device.create_pipeline_layout(&Default::default())),
+                vertex: wgpu::VertexState { module: &blank_shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: depth_format(device), depth_write_enabled: Some(true), depth_compare: Some(Always), stencil, bias: Default::default() }),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &blank_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: fill, alpha: fill }), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
             let reload = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("reload"),
                 layout: Some(&reload_layout),
@@ -1315,6 +1353,7 @@ impl Renderer {
                 soft_sub,
                 soft_under,
                 reload,
+                blank,
             }
         };
         // (the frame's linear colour; its sRGB bytes where it has a plain view, else the same)
@@ -1379,6 +1418,9 @@ impl Renderer {
             msaa_ok,
             motion: (0, 1.0),
             one_pass: false,
+            paint_clear: phone_adreno(cfg!(target_os = "android"), &info.name),
+            #[cfg(test)]
+            no_clear: false,
             motion_camera: None,
             shadow_map,
             shadow_map_group,
@@ -2391,7 +2433,12 @@ impl Renderer {
         };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let fill = self.fill(cam, gamma);
+        #[cfg(test)]
+        let no_clear = self.no_clear;
+        #[cfg(not(test))]
+        let no_clear = false;
         let pass_desc = |label, clear: bool| {
+            let clear = clear && !no_clear;
             let colour = if clear { wgpu::LoadOp::Clear(fill) } else { wgpu::LoadOp::Load };
             let depth = if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load };
             (label, colour, depth)
@@ -2410,7 +2457,7 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: depth, store: store(!last) }),
+                    depth_ops: Some(wgpu::Operations { load: depth, store: store(!last || no_clear) }),
                     stencil_ops: stencil.then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
@@ -2522,6 +2569,11 @@ impl Renderer {
         let (under_first, under_after) = (has_under && ordered_strips.is_empty(), has_under && !ordered_strips.is_empty());
         let split = under_first || shadow_wanted && surfaces.is_some();
         let mut pass = begin(&mut enc, pass_desc("stage", true), !split && !under_after);
+        if self.paint_clear {
+            pass.set_pipeline(&pipes.blank);
+            pass.set_blend_constant(fill);
+            pass.draw(0..3, 0..1);
+        }
         {
             pass.set_bind_group(0, &self.globals_group, &[]);
             // the 2D pictures behind everything, their 4:3 picture's x brought to the window's
@@ -3277,6 +3329,36 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 80);
         assert_eq!([std::mem::offset_of!(GpuSkinVertex, joints), std::mem::offset_of!(GpuSkinVertex, weights), std::mem::offset_of!(GpuSkinVertex, look)], [0, 16, 32]);
         assert_eq!([std::mem::offset_of!(GpuSkinVertex, pos), std::mem::offset_of!(GpuSkinVertex, normal), std::mem::offset_of!(GpuSkinVertex, uv)], [48, 60, 72]);
+    }
+
+    #[test]
+    fn a_painted_clear_leaves_nothing_of_the_frame_before() {
+        for msaa in [1, 4] {
+            let Ok(mut r) = Renderer::headless(64, 64) else { return };
+            r.set_settings(RenderSettings { msaa, ..Default::default() });
+            let mut cam = Camera::new(Vec3::new(0., 0., 4.), Vec3::ZERO, 0.8);
+            cam.background = Some([40, 90, 160]);
+            let paint = r.texture(1, 1, &[255; 4]);
+            let quad = |at: f32, z: f32, half: f32, c: f32| {
+                let corner = |[u, v]: [f32; 2]| StaticVertex { pos: [at + u * half, v * half, z], uv: [0.5; 2], color: [c, 0., 0., 1.], cell: [0.; 4], normal: [0., 0., 1., 0.] };
+                r.static_mesh(&[[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(corner), &[0, 1, 2, 0, 2, 3], paint.clone())
+            };
+            // a body at the left, then at the right, before a wall that leaves the background around it
+            let (wall, left, right) = (quad(0., -1., 1.2, 0.3), quad(-0.8, 0.5, 0.3, 1.), quad(0.8, 0.5, 0.3, 1.));
+            let mut second = |no_clear, paint_clear| {
+                let mut frame = |body, no_clear, paint_clear| {
+                    (r.no_clear, r.paint_clear) = (no_clear, paint_clear);
+                    r.render_with(&cam, &[], &[&wall, body], &[], None, &[], None).unwrap();
+                };
+                frame(&left, false, false);
+                frame(&right, no_clear, paint_clear);
+                r.capture().unwrap().rgba
+            };
+            let clean = second(false, false);
+            assert!(clean == second(false, true), "the same picture where the driver clears");
+            assert!(clean != second(true, false), "the fault is there without it");
+            assert!(clean == second(true, true), "{msaa}x: nothing left of the frame before");
+        }
     }
 
     #[test]
