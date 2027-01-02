@@ -715,7 +715,8 @@ pub struct Renderer {
     /// the step before's camera and its own.
     motion: (u64, f32),
     one_pass: bool,
-    /// Paint the 3D pass's clear as well: an Adreno 610's driver leaves the frames before in it (#786).
+    /// An Adreno 610 shows the fighters of the frames before (#786, #791), likely since the 3D's depth is discarded
+    /// (#750): there it is kept, the fighters have a pass of their own as before that, and the clear is painted too.
     paint_clear: bool,
     /// Draw as that driver does.
     #[cfg(test)]
@@ -2459,7 +2460,7 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: depth, store: store(!last || no_clear) }),
+                    depth_ops: Some(wgpu::Operations { load: depth, store: store(!last || no_clear || self.paint_clear) }),
                     stencil_ops: stencil.then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
@@ -2569,7 +2570,7 @@ impl Renderer {
         let has_under = overlay.as_ref().is_some_and(|o| o.has_under());
         // (the 2D behind the fighters: a layered arena's after its strips)
         let (under_first, under_after) = (has_under && ordered_strips.is_empty(), has_under && !ordered_strips.is_empty());
-        let split = under_first || shadow_wanted && surfaces.is_some();
+        let split = self.paint_clear || under_first || shadow_wanted && surfaces.is_some();
         let mut pass = begin(&mut enc, pass_desc("stage", true), !split && !under_after);
         if self.paint_clear {
             pass.set_pipeline(&pipes.blank);
